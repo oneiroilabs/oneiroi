@@ -21,13 +21,9 @@ use super::nurbs::{CubicNurbsSegmentCache, MovingFrame, NurbsPiece, clamped_unif
 #[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
 pub struct EvaluatedFrame {
     position: Vec3,
-    _padding0: f32,
     tangent: Vec3,
-    _padding1: f32,
     normal: Vec3,
-    _padding2: f32,
     binormal: Vec3,
-    _padding3: f32,
 }
 
 impl DataType for EvaluatedFrame {
@@ -38,13 +34,9 @@ impl DataType for EvaluatedFrame {
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("position", FieldType::Vec3),
-        Field::pad(1),
         Field::new("tangent", FieldType::Vec3),
-        Field::pad(1),
         Field::new("normal", FieldType::Vec3),
-        Field::pad(1),
         Field::new("binormal", FieldType::Vec3),
-        Field::pad(1),
     ]);
 }
 
@@ -121,7 +113,6 @@ impl From<MovingFrame> for EvaluatedFrame {
             tangent: frame.tangent,
             normal: frame.normal,
             binormal: frame.binormal,
-            ..Self::zeroed()
         }
     }
 }

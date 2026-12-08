@@ -13,6 +13,9 @@ use oneiroi_nodes::curve::{
 };
 use oneiroi_wgpu::{GpuExecutor, GpuStats};
 
+/// Floats in one frame, so lengths below count frames.
+const FLOATS: usize = size_of::<EvaluatedFrame>() / 4;
+
 /// Nodes on the GPU, nodes on the CPU, compute passes and downloads.
 fn counts(stats: GpuStats) -> (usize, usize, usize, usize) {
     (stats.gpu, stats.cpu, stats.dispatches, stats.downloads)
@@ -100,8 +103,7 @@ fn both_backends_compute_the_same_frames() {
 
         let a = frames(&mut gpu, &mut on_gpu);
         let b = frames(&mut cpu, &mut on_cpu);
-        // 16 floats per frame, 8 frames.
-        assert_eq!(a.len(), 8 * 16);
+        assert_eq!(a.len(), 8 * FLOATS);
         assert_close(&a, &b);
 
         // More samples than one workgroup covers.
@@ -132,7 +134,7 @@ fn nodes_run_once_on_the_gpu() {
     assert_eq!(counts(gpu.executor().stats()), (2, 0, 3, 1));
 
     gpu.set_param(&mut instance, "samples", &[3u32]).unwrap();
-    assert_eq!(frames(&mut gpu, &mut instance).len(), 3 * 16);
+    assert_eq!(frames(&mut gpu, &mut instance).len(), 3 * FLOATS);
     assert_eq!(counts(gpu.executor().stats()), (3, 0, 4, 2));
 }
 
@@ -208,7 +210,7 @@ fn edge_cases_match_the_cpu() {
         gpu.set_param(&mut on_gpu, "samples", &[samples]).unwrap();
         cpu.set_param(&mut on_cpu, "samples", &[samples]).unwrap();
         let a = frames(&mut gpu, &mut on_gpu);
-        assert_eq!(a.len(), expected * 16);
+        assert_eq!(a.len(), expected * FLOATS);
         assert_close(&a, &frames(&mut cpu, &mut on_cpu));
     }
 
@@ -479,7 +481,7 @@ mod for_each {
         cpu.evaluate([&mut b]);
 
         let each = frames(&mut gpu, &a, "each");
-        assert_eq!(each.len(), 2 * 16 * 16);
+        assert_eq!(each.len(), 2 * 16 * FLOATS);
         assert_close(&each, &frames(&mut cpu, &b, "each"));
         // Curve by curve is the same as all at once, and the curves stay
         // apart.
