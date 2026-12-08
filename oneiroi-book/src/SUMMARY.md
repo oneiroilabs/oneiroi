@@ -11,6 +11,13 @@
 
 # Cookbook
 
+# Design
+
+- [One item per node](./design/one-item-per-node.md)
+- [Gizmos](./design/gizmos.md)
+- [Constants](./design/constants.md)
+- [Scenes](./design/scenes.md)
+
 # Roadmap
 
 # Contributing

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
-use oneiroi_core::curve::nurbs::{CubicNurbs, CubicNurbsSegmentCache};
+use oneiroi_nodes::curve::nurbs::{CubicNurbs, CubicNurbsSegmentCache};
 use wgpu::{
     BindGroup, BindGroupLayout, Buffer, ComputePipeline, MeshState, RenderPipeline, TextureFormat,
     util::DeviceExt,
@@ -10,7 +10,16 @@ use winit::{event_loop::OwnedDisplayHandle, window::Window};
 
 use crate::orbit::OrbitCamera;
 
+pub mod budget;
+pub mod draw;
+pub mod executor;
+pub mod mesh;
 pub mod orbit;
+
+pub use budget::DetailBudget;
+pub use draw::{AutoDetail, DrawStage, DrawView, Instanced};
+pub use executor::{DeferredExecutor, FEATURES, GpuExecutor, GpuStats, MAX_PAGES, compute_disabled};
+pub use mesh::{MeshData, MeshPreview};
 
 pub const DEBUG: bool = true;
 
@@ -906,7 +915,7 @@ impl State {
             knot_vec[i] = interior_t;
         }
 
-        let curve = oneiroi_core::curve::nurbs::CubicNurbs::new(control_points, knot_vec);
+        let curve = oneiroi_nodes::curve::nurbs::CubicNurbs::new(control_points, knot_vec);
 
         let camera = OrbitCamera::new(glam::Vec3::new(0., 0., 0.0), 10.0);
 

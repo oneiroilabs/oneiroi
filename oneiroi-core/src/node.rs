@@ -1,70 +1,84 @@
-use std::{borrow::Cow, marker::PhantomData, sync::Arc};
+//! How a node describes itself to the core.
+//!
+//! A node is plain static data: its ports and one kernel per backend.
+//! The CPU kernel is mandatory, GPU kernels are optional.
 
-use crate::{
-    arena::{ArenaAccess, ExecutionContext},
-    types::DataType,
-};
+mod io;
+mod kernel;
+mod port;
+mod registry;
+#[cfg(test)]
+mod tests;
 
-pub trait Node<Ctx: ExecutionContext>: Send + Sync {
-    fn id(&self) -> &'static str;
+pub use io::{Inputs, Outputs};
+pub use kernel::{Caps, CpuKernel, GpuKernel, GpuOutput, GpuStage};
+pub(crate) use port::{hidden_input, hidden_output, hidden_prototype, hidden_total};
+pub use port::{Card, Groups, Items, PortDecl};
+pub use registry::{Drawable, GenericNode, GenericPort, NodeRegistry, PortType, Topology};
 
-    fn display_name(&self) -> &str; //Cow<'_, str>;
-
-    fn evaluate(&self, ctx: &mut Ctx, inputs: &[u32], outputs: &[u32]);
+pub struct NodeDef {
+    /// Unique and stable. It is part of every [`ContentKey`] the node
+    /// produces, so it has to change when the node's results change.
+    ///
+    /// [`ContentKey`]: crate::store::ContentKey
+    pub id: &'static str,
+    /// Counts up whenever what the node computes changes. Results of an
+    /// older version are never mistaken for ones of the newer.
+    pub version: u32,
+    pub inputs: &'static [PortDecl],
+    pub outputs: &'static [PortDecl],
+    pub cpu: CpuKernel,
+    /// Variants of the same kernel, the first one the device satisfies wins.
+    pub gpu: &'static [GpuKernel],
 }
 
-pub struct ErasedNode<Ctx: ExecutionContext> {
-    node: Arc<dyn Node<Ctx>>,
+impl NodeDef {
+    pub fn gpu_kernel(&self, caps: Caps) -> Option<&'static GpuKernel> {
+        self.gpu.iter().find(|kernel| caps.satisfies(kernel.requires))
+    }
 
-    schmode: Box<dyn Fn(&mut Ctx, &[u32], &[u32])>,
+    /// The offsets which are handed over behind the declared inputs: one
+    /// for every grouped input, by its index.
+    pub fn hidden_inputs(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.inputs.len()).filter(|index| hidden_input(self.inputs, *index).is_some())
+    }
 
-    inputs: Box<[u32]>,
-    outputs: Box<[u32]>,
-}
+    /// The inputs of instances, whose shapes are handed over behind the
+    /// offsets of the grouped ones: the shape, its offsets and the total of
+    /// the instances each.
+    pub fn prototype_inputs(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.inputs.len()).filter(|index| self.inputs[*index].ty.prototype.is_some())
+    }
 
-trait IntoErased<Ctx: ExecutionContext> {
-    fn into_erased(&self) -> ErasedNode<Ctx>;
-}
+    /// How many inputs a call of the node gets: the declared ones and
+    /// everything which comes along with them.
+    pub fn all_inputs(&self) -> usize {
+        self.inputs.len() + self.hidden_inputs().count() + 3 * self.prototype_inputs().count()
+    }
 
-impl<Ctx: ExecutionContext, Func: Fn(&mut Ctx, &[u32], &[u32])> IntoErased<Ctx> for Func {
-    fn into_erased(&self) -> ErasedNode<Ctx> {
-        todo!()
+    /// The offsets which are made behind the declared outputs: one for
+    /// every output which makes its own groups, by its index.
+    pub fn hidden_outputs(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.outputs.len()).filter(|index| hidden_output(self.outputs, *index).is_some())
+    }
+
+    /// The outputs of instances, whose totals are made behind the offsets
+    /// of the outputs with groups of their own.
+    pub fn total_outputs(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.outputs.len()).filter(|index| self.outputs[*index].ty.prototype.is_some())
+    }
+
+    /// How many outputs a call of the node makes: the declared ones, the
+    /// offsets of those with groups of their own, and the totals of
+    /// instances. All of them but the declared ones are single `u32`s or
+    /// lists of them.
+    pub fn all_outputs(&self) -> usize {
+        self.outputs.len() + self.hidden_outputs().count() + self.total_outputs().count()
     }
 }
 
-trait DebugNode {}
-
-/* pub struct VariableMetadata {
-    pub buffer_id: u32,
-    pub byte_offset: u32,
-    pub data_type: DataType,
-} */
-
-struct Hmmge<T: DataType> {
-    access: u32,
-    _phantom: PhantomData<T>,
-}
-
-impl<T: DataType> Hmmge<T> {
-    fn get<Ctx: ExecutionContext + ArenaAccess<T>>(&self, ctx: Ctx) -> T {
-        ctx.get_unchecked::<T>(self.access)
-    }
-}
-
-struct NodeThing {
-    first: Hmmge<u32>,
-}
-
-impl<Ctx: ExecutionContext> Node<Ctx> for NodeThing {
-    fn id(&self) -> &'static str {
-        todo!()
-    }
-
-    fn display_name(&self) -> &str {
-        todo!()
-    }
-
-    fn evaluate(&self, ctx: &mut Ctx, inputs: &[u32], outputs: &[u32]) {
-        self.first.get(ctx);
+impl std::fmt::Debug for NodeDef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeDef").field("id", &self.id).finish()
     }
 }

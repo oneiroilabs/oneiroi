@@ -1,0 +1,2890 @@
+//! What the editor edits: one graph, and the engine which previews it.
+//!
+//! Nothing in here knows about the user interface, so all of it can be
+//! tested without opening a window.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use glam::{Vec2, Vec3};
+use oneiroi_core::{
+    engine::{Engine, Instance, Overflow},
+    node::{Card, Drawable, Items, NodeRegistry, PortType, Topology},
+    store::ContentKey,
+    types::{DataType, InstanceRow, Scalar, Trait, TypeInfo},
+};
+use oneiroi_wgpu::{DeferredExecutor, orbit::OrbitCamera};
+use oneiroi_core::program::ProgramId;
+use oneiroi_graph::{
+    About, Context, Graph, Inline, Input, Library, LibraryError, LowerError, LowerErrorKind, NodeId, NodeKind,
+    GraphParam, Note, Value,
+};
+use oneiroi_nodes::{
+    curve::{
+        CURVE_2D, curve2d::INTERPOLATIONS, curve_through,
+        nurbs::{CubicNurbsSegmentCache, clamped_uniform_knots},
+    },
+    meta::{
+        Hue, MetaRegistry,
+        gizmo::{Gizmo, GizmoInputs, GizmoMeta, Handle, Point as GizmoPoint},
+        label_of, markdown,
+    },
+};
+
+/// How many 32-bit words of results the preview keeps around.
+const BUDGET_WORDS: u64 = 1 << 26;
+
+/// What a pin carries, as far as it is known.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PinType {
+    Exact(TypeInfo),
+    Trait(Trait),
+    /// The node is not registered, so nothing is known about its pins.
+    Unknown,
+}
+
+impl PinType {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Exact(ty) => ty.name,
+            Self::Trait(tr) => tr.name,
+            Self::Unknown => "?",
+        }
+    }
+}
+
+impl From<PortType> for PinType {
+    fn from(ty: PortType) -> Self {
+        match ty {
+            PortType::Exact(ty) => Self::Exact(ty),
+            PortType::Trait(tr) => Self::Trait(tr),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PortView {
+    pub name: String,
+    /// What it is called where it is shown.
+    pub label: String,
+    /// How the node uses it, as markdown.
+    pub doc: String,
+    pub ty: PinType,
+    /// How many elements it carries.
+    pub card: Card,
+    /// The value of an input nothing is set on.
+    pub default: Vec<u32>,
+    /// The names of what an input of a single `u32` can say, if it is one
+    /// to pick from.
+    pub choices: Vec<String>,
+}
+
+/// The pin of an input or output node which makes a new parameter or
+/// output of what is linked to it.
+pub const NEW_PORT: &str = "+";
+
+/// A port called like `name`, with a number behind it if `taken` says that
+/// one is taken already.
+fn unique(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..)
+        .map(|number| match number {
+            1 => name.to_string(),
+            _ => format!("{name} {number}"),
+        })
+        .find(|name| !taken(name))
+        .unwrap()
+}
+
+fn new_port() -> PortView {
+    PortView {
+        name: NEW_PORT.into(),
+        label: String::new(),
+        doc: String::new(),
+        ty: PinType::Unknown,
+        card: Card::Many,
+        default: Vec::new(),
+        choices: Vec::new(),
+    }
+}
+
+/// Which side of a node a port is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Input,
+    Output,
+}
+
+/// A node as it is shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeView {
+    pub title: String,
+    /// What the node does, as markdown.
+    pub doc: String,
+    pub inputs: Vec<PortView>,
+    pub outputs: Vec<PortView>,
+    /// Whether the registry knows the node.
+    pub known: bool,
+}
+
+/// A value the GPU draws as it is, without a mesh in between. For
+/// instances, `key` is their rows and `shape` the elements and offsets of
+/// the shape they refer to.
+#[derive(Debug, Clone, Copy)]
+pub struct Drawn {
+    pub key: ContentKey,
+    pub drawable: Drawable,
+    pub shape: Option<(ContentKey, ContentKey)>,
+}
+
+impl PartialEq for Drawn {
+    fn eq(&self, other: &Self) -> bool {
+        (self.key, self.drawable.ty, self.shape) == (other.key, other.drawable.ty, other.shape)
+    }
+}
+
+/// What the preview shows of the displayed node.
+#[derive(Debug, Clone)]
+pub enum Shown {
+    Nothing,
+    /// Values drawn as they are, all together: every output of the node
+    /// which can be.
+    Drawn(Vec<Drawn>),
+    /// A triangle mesh somebody made on purpose.
+    Mesh {
+        positions: ContentKey,
+        indices: ContentKey,
+        normals: Option<ContentKey>,
+    },
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Nothing, Self::Nothing) => true,
+            (Self::Drawn(a), Self::Drawn(b)) => a == b,
+            (
+                Self::Mesh { positions: a, indices: b, normals: c },
+                Self::Mesh { positions: x, indices: y, normals: z },
+            ) => (a, b, c) == (x, y, z),
+            _ => false,
+        }
+    }
+}
+
+/// A triangle mesh of the displayed node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewMesh {
+    pub positions: Vec<Vec3>,
+    pub normals: Option<Vec<Vec3>>,
+    pub indices: Vec<u32>,
+}
+
+/// The part of a document which computes: the engine and what it is asked
+/// to show.
+///
+/// It is shared between the application, which plans, and the preview,
+/// which has the graphics device and therefore is where things run.
+pub struct Session {
+    engine: Engine<DeferredExecutor>,
+    instance: Option<Instance>,
+    shown: Shown,
+    /// Counts up every time something else is shown.
+    generation: u64,
+    /// The camera which was aimed at what is shown, and the request it
+    /// was aimed for.
+    pub framed: Option<(u64, OrbitCamera)>,
+    /// How many nodes ran for what is shown since it was last planned.
+    ran: usize,
+    /// How many of those ran on the GPU.
+    ran_on_gpu: usize,
+    /// What the preview draws surfaces with, once it drew one.
+    pub drawn_with: Option<&'static str>,
+    /// How many triangles the preview drew the last time they were counted.
+    pub triangles: Option<u32>,
+    /// How many more frames the preview wants, to find the detail of its
+    /// budget of triangles.
+    pub settling: u32,
+    /// The graphs which ran for fewer elements than they were given.
+    overflows: Vec<Overflow>,
+    /// The shapes of the instances which are shown.
+    summaries: Vec<ShapeSummary>,
+    /// The camera the preview drew with last, which gizmos are drawn with.
+    pub camera: Option<OrbitCamera>,
+}
+
+/// What drawing instances needs to know of the shape they refer to, see
+/// [`Session::shape_summary`].
+#[derive(Debug, Clone)]
+pub struct ShapeSummary {
+    /// The keys of the shape and of its offsets.
+    key: (ContentKey, ContentKey),
+    /// Center and radius around each group, a negative radius for an
+    /// empty one.
+    pub spheres: Vec<[f32; 4]>,
+    pub elements: u32,
+    /// How many elements the longest group has.
+    pub slots: u32,
+}
+
+impl Session {
+    fn new() -> Self {
+        Self {
+            engine: Engine::new(DeferredExecutor::default()),
+            instance: None,
+            shown: Shown::Nothing,
+            generation: 0,
+            framed: None,
+            ran: 0,
+            ran_on_gpu: 0,
+            drawn_with: None,
+            triangles: None,
+            settling: 0,
+            overflows: Vec::new(),
+            summaries: Vec::new(),
+            camera: None,
+        }
+    }
+
+    pub fn engine_mut(&mut self) -> &mut Engine<DeferredExecutor> {
+        &mut self.engine
+    }
+
+    pub fn shown(&self) -> Shown {
+        self.shown.clone()
+    }
+
+    /// Different whenever something else is shown.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn show(&mut self, shown: Shown) {
+        if self.shown != shown {
+            // What is known of shapes which are not shown anymore is of no use.
+            if let Shown::Drawn(drawn) = &shown {
+                self.summaries.retain(|summary| drawn.iter().any(|drawn| drawn.shape == Some(summary.key)));
+            }
+            self.shown = shown;
+            self.generation += 1;
+        }
+    }
+
+    /// Runs what was planned. On the GPU once a device is attached to the
+    /// executor, on the CPU before that.
+    pub fn run(&mut self) -> usize {
+        if self.engine.pending() == 0 {
+            return 0;
+        }
+        let on_gpu = |engine: &Engine<DeferredExecutor>| {
+            engine.executor().gpu().map_or(0, |gpu| gpu.stats().gpu)
+        };
+        let before = on_gpu(&self.engine);
+        let ran = self.engine.flush();
+        self.ran += ran;
+        self.ran_on_gpu += on_gpu(&self.engine) - before;
+        self.overflows = self.engine.overflows().to_vec();
+        if ran > 0 {
+            self.engine.end_frame(BUDGET_WORDS);
+        }
+        ran
+    }
+
+    /// The mesh which is shown, brought over from the GPU if need be.
+    pub fn mesh(&mut self) -> Option<PreviewMesh> {
+        let Shown::Mesh { positions, indices, normals } = self.shown.clone() else {
+            return None;
+        };
+        self.run();
+        let positions = self.engine.fetch_key::<Vec3>(positions)?.to_vec();
+        let indices = self.engine.fetch_key::<u32>(indices)?.to_vec();
+        let normals = normals
+            .and_then(|key| self.engine.fetch_key::<Vec3>(key))
+            .map(<[Vec3]>::to_vec);
+        (!positions.is_empty() && !indices.is_empty()).then_some(PreviewMesh {
+            positions,
+            normals,
+            indices,
+        })
+    }
+
+    /// What drawing instances needs to know of their shape: a sphere
+    /// around each of its groups, how many elements it has and how many
+    /// its longest group has. The shape is brought over once, and its
+    /// summary kept while it stays the same.
+    pub fn shape_summary(&mut self, drawable: &Drawable, elements: ContentKey, groups: ContentKey) -> Option<&ShapeSummary> {
+        let key = (elements, groups);
+        if !self.summaries.iter().any(|summary| summary.key == key) {
+            let shape = drawable.ty.prototype?;
+            let words = self.engine.fetch_key::<u32>(elements)?.to_vec();
+            let offsets = self.engine.fetch_key::<u32>(groups)?.to_vec();
+            let len = words.len() / shape.words as usize;
+            let ranges: Vec<std::ops::Range<usize>> = match offsets.is_empty() {
+                true => vec![0..len],
+                false => offsets
+                    .windows(2)
+                    .map(|pair| (pair[0] as usize).min(len)..(pair[1] as usize).min(len))
+                    .collect(),
+            };
+            let at = |index: usize| index * shape.words as usize;
+            let spheres = ranges
+                .iter()
+                .map(|range| match (drawable.bounds)(&words[at(range.start)..at(range.end)]) {
+                    Some((center, radius)) => center.extend(radius).to_array(),
+                    None => [0.0, 0.0, 0.0, -1.0],
+                })
+                .collect();
+            self.summaries.push(ShapeSummary {
+                key,
+                spheres,
+                elements: len as u32,
+                slots: ranges.iter().map(|range| range.len() as u32).max().unwrap_or(0),
+            });
+        }
+        self.summaries.iter().find(|summary| summary.key == key)
+    }
+
+    /// A sphere around all instances: the one around each group of the
+    /// shape, put where every instance is, and a sphere around those.
+    fn instances_bounds(
+        &mut self,
+        rows: ContentKey,
+        drawable: &Drawable,
+        elements: ContentKey,
+        groups: ContentKey,
+    ) -> Option<(Vec3, f32)> {
+        let spheres = self.shape_summary(drawable, elements, groups)?.spheres.clone();
+        let rows = self.engine.fetch_key::<InstanceRow>(rows)?;
+        let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
+        for row in rows {
+            let Some([x, y, z, radius]) = spheres.get(row.group as usize).copied() else {
+                continue;
+            };
+            if radius < 0.0 {
+                continue;
+            }
+            let center = row.transform.point(Vec3::new(x, y, z));
+            let radius = radius * row.transform.scale.abs();
+            min = min.min(center - radius);
+            max = max.max(center + radius);
+        }
+        (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+    }
+
+    /// Center and radius of a sphere around what is shown.
+    pub fn bounds(&mut self) -> Option<(Vec3, f32)> {
+        self.run();
+        match self.shown.clone() {
+            Shown::Nothing => None,
+            Shown::Drawn(drawn) => {
+                // A sphere around the spheres around each of them.
+                let spheres: Vec<_> = drawn
+                    .iter()
+                    .filter_map(|drawn| match drawn.shape {
+                        None => {
+                            let (center, radius) = (drawn.drawable.bounds)(self.engine.fetch_key::<u32>(drawn.key)?)?;
+                            Some((center, radius))
+                        }
+                        Some((elements, groups)) => self.instances_bounds(drawn.key, &drawn.drawable, elements, groups),
+                    })
+                    .collect();
+                let (min, max) = spheres.iter().fold((Vec3::MAX, Vec3::MIN), |(min, max), (center, radius)| {
+                    (min.min(center - radius), max.max(center + radius))
+                });
+                (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+            }
+            Shown::Mesh { positions, .. } => {
+                let positions = self.engine.fetch_key::<Vec3>(positions)?;
+                let (min, max) = positions
+                    .iter()
+                    .fold((Vec3::MAX, Vec3::MIN), |(min, max), p| (min.min(*p), max.max(*p)));
+                (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+            }
+        }
+    }
+}
+
+pub fn format_value(value: &Value) -> String {
+    let join = |values: Vec<String>| values.join(", ");
+    match value {
+        Value::F32(values) => join(values.iter().map(|v| v.to_string()).collect()),
+        Value::U32(values) => join(values.iter().map(|v| v.to_string()).collect()),
+    }
+}
+
+/// Reads numbers separated by commas or spaces.
+pub fn parse_value(text: &str, scalar: Scalar) -> Option<Value> {
+    let numbers = text
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|part| !part.is_empty());
+    Some(match scalar {
+        Scalar::F32 => Value::F32(numbers.map(|n| n.parse().ok()).collect::<Option<_>>()?),
+        Scalar::U32 => Value::U32(numbers.map(|n| n.parse().ok()).collect::<Option<_>>()?),
+    })
+}
+
+fn words_to_value(words: &[u32], scalar: Scalar) -> Value {
+    match scalar {
+        Scalar::F32 => Value::F32(bytemuck::cast_slice(words).to_vec()),
+        Scalar::U32 => Value::U32(words.to_vec()),
+    }
+}
+
+fn value_words(value: &Value) -> Vec<u32> {
+    match value {
+        Value::F32(values) => bytemuck::cast_slice(values).to_vec(),
+        Value::U32(values) => values.clone(),
+    }
+}
+
+/// One number of every element of a type, as it is typed in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Component {
+    /// What it is called: the axis of a vector, the name of a field, both
+    /// for a vector which is one of many fields, or nothing at all for a
+    /// plain number.
+    pub label: String,
+    /// `x`, `y`, `z` or `w` if it is one of a vector.
+    pub axis: Option<&'static str>,
+    pub scalar: Scalar,
+}
+
+const AXES: [&str; 4] = ["x", "y", "z", "w"];
+
+/// The numbers an element of `ty` is typed in as, one after the other like
+/// its words. None for a type which is not typed in but linked, like a
+/// curve: one with matrices, padding or more than four numbers.
+pub fn components(ty: &TypeInfo) -> Option<Vec<Component>> {
+    use oneiroi_core::types::{FieldType, Layout};
+
+    fn of(field: &'static str, ty: FieldType, vectors: usize, out: &mut Vec<Component>) -> Option<()> {
+        let axes = match ty {
+            FieldType::F32 | FieldType::U32 => 0,
+            FieldType::Vec2 => 2,
+            FieldType::Vec3 => 3,
+            FieldType::Vec4 => 4,
+            FieldType::Mat4 | FieldType::Pad(_) | FieldType::Struct { .. } => return None,
+        };
+        let scalar = match ty {
+            FieldType::U32 => Scalar::U32,
+            _ => Scalar::F32,
+        };
+        if axes == 0 {
+            out.push(Component { label: field.into(), axis: None, scalar });
+        }
+        for axis in &AXES[..axes] {
+            // A vector among other vectors needs the name of its field.
+            let label = match vectors > 1 {
+                true => format!("{field} {axis}"),
+                false => axis.to_string(),
+            };
+            out.push(Component { label, axis: Some(axis), scalar });
+        }
+        Some(())
+    }
+
+    let mut out = Vec::new();
+    match ty.layout {
+        Layout::Value(field) => of("", field, 1, &mut out)?,
+        Layout::Struct(fields) => {
+            let is_vector = |field: &&oneiroi_core::types::Field| {
+                matches!(field.ty, FieldType::Vec2 | FieldType::Vec3 | FieldType::Vec4)
+            };
+            let vectors = fields.iter().filter(is_vector).count();
+            for field in fields {
+                of(field.name, field.ty, vectors, &mut out)?;
+            }
+        }
+    }
+    (out.len() <= 4 && out.len() == ty.words as usize).then_some(out)
+}
+
+/// A number as it is shown to edit.
+fn format_word(word: u32, scalar: Scalar) -> String {
+    match scalar {
+        Scalar::F32 => f32::from_bits(word).to_string(),
+        Scalar::U32 => word.to_string(),
+    }
+}
+
+/// A number typed in, as its word: a finite one for a float.
+pub fn parse_word(text: &str, scalar: Scalar) -> Option<u32> {
+    let text = text.trim();
+    match scalar {
+        Scalar::F32 => text.parse::<f32>().ok().filter(|value| value.is_finite()).map(f32::to_bits),
+        Scalar::U32 => text.parse::<u32>().ok(),
+    }
+}
+
+/// What can be typed in, number by number: an input of a node, or what a
+/// parameter of the open graph starts at.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Target {
+    Input(NodeId, String),
+    Param(String),
+}
+
+/// A curve drawn as a graph over `x`, see [`Document::curve_drawing`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveDrawing {
+    /// The points it goes through or is pulled by.
+    pub points: Vec<Vec2>,
+    /// Which of [`INTERPOLATIONS`] gets it from point to point.
+    pub interpolation: usize,
+    /// Whether it is drawn right at an input, without a node of its own.
+    pub inline: bool,
+}
+
+impl CurveDrawing {
+    /// The curve as points close enough together to draw it as straight
+    /// lines between them.
+    pub fn line(&self) -> Vec<Vec2> {
+        const STEPS: usize = 16;
+        curve_through(&self.points, self.interpolation as u32)
+            .iter()
+            .flat_map(|segment| (0..=STEPS).map(move |step| segment.evaluate(step as f32 / STEPS as f32).0.truncate()))
+            .collect()
+    }
+}
+
+/// What a [`Target`] holds, to type in number by number.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fields {
+    pub components: Vec<Component>,
+    /// The text of every component of every element.
+    pub elements: Vec<Vec<String>>,
+    /// Whether it takes a single element, or as many as there are.
+    pub card: Card,
+}
+
+/// Something which can be added to a graph as a node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaletteEntry {
+    pub label: String,
+    /// Where it is found, like `Curve`. Other graphs are in `Graph`.
+    pub category: String,
+    pub kind: NodeKind,
+}
+
+impl std::fmt::Display for PaletteEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} / {}", self.category, self.label)
+    }
+}
+
+pub struct Document {
+    /// Every graph of the document. They can use each other as nodes.
+    library: Library,
+    /// The name of the graph which is being edited.
+    current: String,
+    /// What the graphs lowered to the last time, the ones which could be.
+    programs: HashMap<String, ProgramId>,
+    library_errors: Vec<LibraryError>,
+    registry: NodeRegistry,
+    /// What people see of the nodes: their names and documentation.
+    meta: MetaRegistry,
+    session: Arc<Mutex<Session>>,
+    error: Option<LowerError>,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Self::new(Graph::new("untitled"))
+    }
+}
+
+impl Document {
+    /// What node `id` is called, by its description.
+    fn label(&self, id: &str) -> String {
+        self.meta.node(id).map_or_else(|| id.to_string(), |meta| meta.label.to_string())
+    }
+
+    pub fn new(graph: Graph) -> Self {
+        let mut library = Library::new();
+        let current = graph.name.clone();
+        library.insert(graph);
+        Self::with_library(library, &current)
+    }
+
+    /// A document of several graphs, with `current` opened. An empty
+    /// library gets a graph to start with.
+    pub fn with_library(mut library: Library, current: &str) -> Self {
+        if library.is_empty() {
+            library.insert(Graph::new("untitled"));
+        }
+        let current = match library.get(current) {
+            Some(graph) => graph.name.clone(),
+            None => library.iter().next().unwrap().name.clone(),
+        };
+
+        let mut registry = NodeRegistry::new();
+        oneiroi_nodes::register(&mut registry);
+        let mut meta = MetaRegistry::new();
+        oneiroi_nodes::describe(&mut meta);
+        let mut document = Self {
+            library,
+            current,
+            programs: HashMap::new(),
+            library_errors: Vec::new(),
+            registry,
+            meta,
+            session: Arc::new(Mutex::new(Session::new())),
+            error: None,
+        };
+        document.refresh();
+        document
+    }
+
+    /// Something to look at: a circle swept along a curve, and in a second
+    /// graph small rings put onto points along the same curve.
+    pub fn example() -> Self {
+        let mut library = Library::new();
+        library.insert(Self::tube_example());
+        library.insert(Self::instances_example());
+        library.insert(oneiroi_graph::examples::fence());
+        Self::with_library(library, "tube")
+    }
+
+    /// The curve both examples start from.
+    fn example_curve(graph: &mut Graph) -> NodeId {
+        let points: Vec<f32> = (0..8)
+            .flat_map(|i| {
+                let side = if i % 2 == 0 { -1.0 } else { 1.0 };
+                [side * 0.8, i as f32, 0.5 * (i as f32 * 1.3).cos(), 1.0]
+            })
+            .collect();
+        let curve = graph.add("curve.nurbs");
+        let edits = [
+            graph.set(curve, "points", Value::F32(points)),
+            graph.set(curve, "knots", Value::F32(clamped_uniform_knots(8))),
+        ];
+        debug_assert!(edits.iter().all(Result::is_ok));
+        curve
+    }
+
+    fn place(graph: &mut Graph, positions: &[(NodeId, [f32; 2])]) {
+        for (node, position) in positions {
+            graph.node_mut(*node).unwrap().meta.position = *position;
+        }
+    }
+
+    /// A circle swept along a curve.
+    fn tube_example() -> Graph {
+        let mut graph = Graph::new("tube");
+        let curve = Self::example_curve(&mut graph);
+        let circle = graph.add("curve.circle");
+        let sweep = graph.add("curve.sweep");
+        let edits = [
+            graph.set(circle, "radius", 0.25f32),
+            graph.connect(curve, "segments", sweep, "spine"),
+            graph.connect(circle, "circle", sweep, "profile"),
+        ];
+        debug_assert!(edits.iter().all(Result::is_ok));
+        let output = graph.add_node(NodeKind::Output);
+        let shown = graph.connect(sweep, "surface", output, "surface");
+        debug_assert!(shown.is_ok());
+        Self::place(
+            &mut graph,
+            &[(curve, [40., 40.]), (circle, [40., 220.]), (sweep, [300., 110.]), (output, [560., 110.])],
+        );
+        // The surface is drawn as it is, it never has to become a mesh. The
+        // output node shows it.
+        graph
+    }
+
+    /// Small rings, a thin tube swept around a circle of a curve, put onto
+    /// frames along the curve of the tube.
+    fn instances_example() -> Graph {
+        let mut graph = Graph::new("instances");
+        let curve = Self::example_curve(&mut graph);
+        let around: Vec<f32> = (0..=12)
+            .flat_map(|i| {
+                let angle = i as f32 / 12.0 * std::f32::consts::TAU;
+                [0.45 * angle.cos(), 0.45 * angle.sin(), 0.0, 1.0]
+            })
+            .collect();
+        let ring = graph.add("curve.nurbs");
+        let thin = graph.add("curve.circle");
+        let torus = graph.add("curve.sweep");
+        let sample = graph.add("curve.sample");
+        let instances = graph.add("instance.on_points");
+        let edits = [
+            graph.set(ring, "points", Value::F32(around)),
+            graph.set(thin, "radius", 0.06f32),
+            graph.connect(ring, "segments", torus, "spine"),
+            graph.connect(thin, "circle", torus, "profile"),
+            graph.set(sample, "count", 12u32),
+            graph.connect(curve, "segments", sample, "segments"),
+            graph.connect(sample, "frames", instances, "points"),
+            graph.connect(torus, "surface", instances, "shape"),
+        ];
+        debug_assert!(edits.iter().all(Result::is_ok));
+        let output = graph.add_node(NodeKind::Output);
+        let shown = graph.connect(instances, "instances", output, "rings");
+        debug_assert!(shown.is_ok());
+        Self::place(
+            &mut graph,
+            &[
+                (curve, [40., 40.]),
+                (sample, [300., 40.]),
+                (ring, [40., 220.]),
+                (thin, [40., 400.]),
+                (torus, [300., 260.]),
+                (instances, [560., 140.]),
+                (output, [820., 140.]),
+            ],
+        );
+        graph
+    }
+
+    /// The graph which is being edited.
+    pub fn graph(&self) -> &Graph {
+        self.library.get(&self.current).expect("the current graph is in the library")
+    }
+
+    fn graph_mut(&mut self) -> &mut Graph {
+        self.library
+            .get_mut(&self.current)
+            .expect("the current graph is in the library")
+    }
+
+    /// The names of all graphs of the document.
+    pub fn graphs(&self) -> Vec<String> {
+        self.library.iter().map(|graph| graph.name.clone()).collect()
+    }
+
+    pub fn current(&self) -> &str {
+        &self.current
+    }
+
+    /// Switches to editing another graph. Returns whether there is one
+    /// with that name.
+    pub fn open(&mut self, name: &str) -> bool {
+        let known = self.library.get(name).is_some();
+        if known {
+            self.current = name.into();
+            self.refresh();
+        }
+        known
+    }
+
+    /// Adds an empty graph, opens it and returns its name.
+    pub fn new_graph(&mut self) -> String {
+        let name = (1..)
+            .map(|number| match number {
+                1 => "graph".to_string(),
+                _ => format!("graph {number}"),
+            })
+            .find(|name| self.library.get(name).is_none())
+            .unwrap();
+        // What it takes and what it gives, to link to.
+        let mut graph = Graph::new(name.clone());
+        let input = graph.add_node(NodeKind::Input);
+        let output = graph.add_node(NodeKind::Output);
+        Self::place(&mut graph, &[(input, [40., 120.]), (output, [600., 120.])]);
+        self.library.insert(graph);
+        self.open(&name);
+        name
+    }
+
+    /// Everything which can be added to the current graph as a node:
+    /// the nodes of the registry, and the other graphs of the document
+    /// as long as they do not use this one themselves.
+    /// Sorted by category and label, so that what belongs together is
+    /// next to each other.
+    pub fn palette(&self) -> Vec<PaletteEntry> {
+        let ids = self.registry.palette();
+        let mut nodes: Vec<_> = ids
+            .into_iter()
+            .map(|id| {
+                let meta = self.meta.node(id);
+                PaletteEntry {
+                    label: meta.map_or_else(|| id.to_string(), |meta| meta.label.to_string()),
+                    category: meta.map_or("Other", |meta| meta.category).to_string(),
+                    kind: NodeKind::Node(id.into()),
+                }
+            })
+            .collect();
+        nodes.sort_by(|a, b| (&a.category, &a.label).cmp(&(&b.category, &b.label)));
+        let ends = [("Input", NodeKind::Input), ("Output", NodeKind::Output)].map(|(label, kind)| PaletteEntry {
+            label: label.into(),
+            category: "Graph".into(),
+            kind,
+        });
+        let graphs = self
+            .library
+            .iter()
+            .filter(|graph| !self.library.uses(&graph.name, &self.current))
+            .map(|graph| PaletteEntry {
+                label: graph.name.clone(),
+                category: "Graph".into(),
+                kind: NodeKind::Graph(graph.name.clone()),
+            });
+        nodes.into_iter().chain(ends).chain(graphs).collect()
+    }
+
+    /// The hue of what a pin carries: of its type, or of the types which
+    /// implement its trait.
+    pub fn hue(&self, ty: &PinType) -> Hue {
+        let hue = match ty {
+            PinType::Exact(ty) => self.meta.ty(ty.name).map(|meta| meta.hue),
+            PinType::Trait(tr) => self.meta.tr(tr.name).map(|meta| meta.hue),
+            PinType::Unknown => None,
+        };
+        hue.unwrap_or(Hue::Zinc)
+    }
+
+    /// What a pin carries in words, like `Curve` or `any Profile`, and what
+    /// that is, as markdown.
+    pub fn type_text(&self, ty: &PinType) -> (String, String) {
+        match ty {
+            PinType::Exact(ty) => self.meta.ty(ty.name).map_or_else(
+                || (ty.name.to_string(), String::new()),
+                |meta| (meta.label.to_string(), markdown(meta.doc)),
+            ),
+            PinType::Trait(tr) => self.meta.tr(tr.name).map_or_else(
+                || (format!("any {}", tr.name), String::new()),
+                |meta| (format!("any {}", meta.label), markdown(meta.doc)),
+            ),
+            PinType::Unknown => ("unknown".into(), String::new()),
+        }
+    }
+
+    /// Node `id` of the open graph as it is shown: its pins, and what they
+    /// are called and do.
+    pub fn view(&self, id: NodeId) -> Option<NodeView> {
+        let mut view = self.pins(id)?;
+        let graph = self.graph();
+        let kind = &graph.node(id)?.kind;
+        view.doc = self.node_doc(kind);
+        for (side, ports) in [(Side::Input, &mut view.inputs), (Side::Output, &mut view.outputs)] {
+            for port in ports {
+                (port.label, port.doc) = self.port_text(graph, id, side, &port.name, 0);
+            }
+        }
+        Some(view)
+    }
+
+    /// What a node of `kind` does, as markdown.
+    fn node_doc(&self, kind: &NodeKind) -> String {
+        match kind {
+            NodeKind::Node(id) => self.meta.node(id).map_or_else(String::new, |meta| markdown(meta.doc)),
+            NodeKind::Graph(name) => {
+                self.library.get(name).and_then(|graph| graph.about.doc.clone()).unwrap_or_default()
+            }
+            NodeKind::Input => "The parameters of the graph: what it takes where another graph \
+                uses it. Each is set there, or starts at its default."
+                .into(),
+            NodeKind::Output => "The outputs of the graph: what another graph which uses it gets, \
+                and what the preview shows of the graph as a whole."
+                .into(),
+        }
+    }
+
+    /// What `port` of node `id` of `graph` is called and how it is used:
+    /// the note on the node if there is one, else what describes the node.
+    /// A graph used as a node says so for its parameters and outputs, or
+    /// they are described like the ports they come from.
+    fn port_text(&self, graph: &Graph, id: NodeId, side: Side, port: &str, depth: u32) -> (String, String) {
+        let Some(node) = graph.node(id) else {
+            return (label_of(port), String::new());
+        };
+        if port == NEW_PORT && matches!(node.kind, NodeKind::Input | NodeKind::Output) {
+            let doc = match node.kind {
+                NodeKind::Input => "Link to an input to make it a new parameter of the graph.",
+                _ => "Link an output to it to make it a new output of the graph.",
+            };
+            return (NEW_PORT.into(), doc.into());
+        }
+        let notes = match side {
+            Side::Input => &node.meta.inputs,
+            Side::Output => &node.meta.outputs,
+        };
+        let note = notes.get(port);
+        let (label, doc) = match &node.kind {
+            NodeKind::Node(node) => self
+                .meta
+                .node(node)
+                .and_then(|meta| match side {
+                    Side::Input => meta.inputs.iter().find(|p| p.name == port),
+                    Side::Output => meta.outputs.iter().find(|p| p.name == port),
+                })
+                .map_or_else(|| (label_of(port), String::new()), |meta| (meta.label(), markdown(meta.doc))),
+            // Graphs can not use themselves, the depth only guards against
+            // a library which was edited by hand.
+            NodeKind::Graph(name) if depth < 32 => match self.library.get(name) {
+                Some(inner) => {
+                    let (note, source) = match side {
+                        Side::Input => (
+                            inner.about.params.get(port),
+                            inner.param_source(port).map(|(node, port)| (node, Side::Input, port)),
+                        ),
+                        Side::Output => (
+                            inner.about.outputs.get(port),
+                            inner
+                                .outputs()
+                                .iter()
+                                .find(|output| output.name == port)
+                                .map(|output| (output.node, Side::Output, output.output.as_str())),
+                        ),
+                    };
+                    let doc = note.and_then(|note| note.doc.clone()).unwrap_or_else(|| {
+                        source.map_or_else(String::new, |(node, side, port)| {
+                            self.port_text(inner, node, side, port, depth + 1).1
+                        })
+                    });
+                    // A parameter is called what the graph calls it.
+                    let label = note.and_then(|note| note.label.clone()).unwrap_or_else(|| label_of(port));
+                    (label, doc)
+                }
+                None => (label_of(port), String::new()),
+            },
+            NodeKind::Graph(_) => (label_of(port), String::new()),
+            // A parameter and an output of this graph are described by their
+            // note, or like the port they come from.
+            NodeKind::Input | NodeKind::Output if depth < 32 => {
+                let (note, source) = match node.kind {
+                    NodeKind::Input => (
+                        graph.about.params.get(port),
+                        graph.param_source(port).map(|(node, port)| (node, Side::Input, port)),
+                    ),
+                    _ => (
+                        graph.about.outputs.get(port),
+                        graph
+                            .outputs()
+                            .iter()
+                            .find(|output| output.name == port)
+                            .map(|output| (output.node, Side::Output, output.output.as_str())),
+                    ),
+                };
+                let doc = note.and_then(|note| note.doc.clone()).unwrap_or_else(|| {
+                    source.map_or_else(String::new, |(node, side, port)| {
+                        self.port_text(graph, node, side, port, depth + 1).1
+                    })
+                });
+                (note.and_then(|note| note.label.clone()).unwrap_or_else(|| label_of(port)), doc)
+            }
+            NodeKind::Input | NodeKind::Output => (label_of(port), String::new()),
+        };
+        (
+            note.and_then(|note| note.label.clone()).unwrap_or(label),
+            note.and_then(|note| note.doc.clone()).unwrap_or(doc),
+        )
+    }
+
+    /// A parameter of the open graph as a port: of its own type, or of the
+    /// type of the first port it is linked to.
+    fn param_view(&self, param: &GraphParam) -> PortView {
+        let source = self.graph().param_source(&param.name).and_then(|(node, port)| {
+            let view = self.pins(node)?;
+            view.inputs.into_iter().find(|input| input.name == port)
+        });
+        let ty = match &param.ty {
+            Some(name) => self.registry.type_named(name).map_or(PinType::Unknown, PinType::Exact),
+            None => source.as_ref().map_or(PinType::Unknown, |port| port.ty),
+        };
+        let default = match (&param.default, &ty) {
+            (Some(value), _) => value_words(value),
+            (None, _) => source.as_ref().map(|port| port.default.clone()).unwrap_or_default(),
+        };
+        PortView {
+            name: param.name.clone(),
+            label: String::new(),
+            doc: String::new(),
+            ty,
+            card: param.card.or(source.as_ref().map(|port| port.card)).unwrap_or(Card::Many),
+            default,
+            choices: source.map(|port| port.choices).unwrap_or_default(),
+        }
+    }
+
+    /// The pins of node `id` of the open graph, without their text.
+    fn pins(&self, id: NodeId) -> Option<NodeView> {
+        let node = self.graph().node(id)?;
+        let name = match &node.kind {
+            NodeKind::Node(id) | NodeKind::Graph(id) => id.as_str(),
+            NodeKind::Input => "Input",
+            NodeKind::Output => "Output",
+        };
+        let custom = node.meta.name.clone();
+
+        // The parameters of the graph are the outputs of its input node, and
+        // its outputs the inputs of the output node.
+        match node.kind {
+            NodeKind::Input => {
+                let outputs = self
+                    .graph()
+                    .params()
+                    .iter()
+                    .map(|param| self.param_view(param))
+                    .chain([new_port()])
+                    .collect();
+                return Some(NodeView {
+                    title: custom.unwrap_or_else(|| name.into()),
+                    doc: String::new(),
+                    inputs: Vec::new(),
+                    outputs,
+                    known: true,
+                });
+            }
+            NodeKind::Output => {
+                let inputs = self
+                    .graph()
+                    .outputs()
+                    .iter()
+                    .map(|output| PortView {
+                        name: output.name.clone(),
+                        label: String::new(),
+                        doc: String::new(),
+                        // It takes whatever is linked to it.
+                        ty: PinType::Unknown,
+                        card: Card::Many,
+                        default: Vec::new(),
+                        choices: Vec::new(),
+                    })
+                    .chain([new_port()])
+                    .collect();
+                return Some(NodeView {
+                    title: custom.unwrap_or_else(|| name.into()),
+                    doc: String::new(),
+                    inputs,
+                    outputs: Vec::new(),
+                    known: true,
+                });
+            }
+            _ => {}
+        }
+
+        // Another graph shows up with its parameters and outputs as pins.
+        if let NodeKind::Graph(graph) = &node.kind
+            && let Some(program) = self.programs.get(graph)
+        {
+            let session = self.session.lock().unwrap();
+            let program = session.engine.programs().get(*program);
+            return Some(NodeView {
+                title: custom.unwrap_or_else(|| graph.clone()),
+                doc: String::new(),
+                inputs: program
+                    .visible_params()
+                    .map(|param| PortView {
+                        name: param.name.clone(),
+                        label: String::new(),
+                        doc: String::new(),
+                        ty: PinType::Exact(program.slot(param.slot).ty),
+                        card: program.slot(param.slot).card,
+                        default: param.default.to_vec(),
+                        choices: Vec::new(),
+                    })
+                    .collect(),
+                outputs: program
+                    .outputs
+                    .iter()
+                    .map(|output| PortView {
+                        name: output.name.clone(),
+                        label: String::new(),
+                        doc: String::new(),
+                        ty: PinType::Exact(program.slot(output.slot).ty),
+                        card: program.slot(output.slot).card,
+                        default: Vec::new(),
+                        choices: Vec::new(),
+                    })
+                    .collect(),
+                known: true,
+            });
+        }
+        let is_graph = matches!(node.kind, NodeKind::Graph(_));
+
+        if let Some(generic) = self.registry.generic(name).filter(|_| !is_graph) {
+            let port = |port: &oneiroi_core::node::GenericPort| PortView {
+                name: port.name.into(),
+                label: String::new(),
+                doc: String::new(),
+                ty: port.ty.into(),
+                card: port.card,
+                default: port.default.words().into(),
+                choices: port.choices.iter().map(|choice| choice.to_string()).collect(),
+            };
+            return Some(NodeView {
+                title: custom.unwrap_or_else(|| self.label(generic.id)),
+                doc: String::new(),
+                inputs: generic.inputs.iter().map(port).collect(),
+                outputs: generic.outputs.iter().map(port).collect(),
+                known: true,
+            });
+        }
+        if let Some(def) = self.registry.get(name).filter(|_| !is_graph) {
+            let port = |port: &oneiroi_core::node::PortDecl| PortView {
+                name: port.name.into(),
+                label: String::new(),
+                doc: String::new(),
+                ty: PinType::Exact(port.ty),
+                card: port.card,
+                default: port.default.words().into(),
+                choices: port.choices.iter().map(|choice| choice.to_string()).collect(),
+            };
+            return Some(NodeView {
+                title: custom.unwrap_or_else(|| self.label(def.id)),
+                doc: String::new(),
+                inputs: def.inputs.iter().map(port).collect(),
+                outputs: def.outputs.iter().map(port).collect(),
+                known: true,
+            });
+        }
+
+        // Keep showing what the file says about a node nobody knows, so
+        // its links stay visible and nothing is lost.
+        let unknown = |name: &str| PortView {
+            name: name.into(),
+            label: String::new(),
+            doc: String::new(),
+            ty: PinType::Unknown,
+            card: Card::Many,
+            default: Vec::new(),
+            choices: Vec::new(),
+        };
+        let mut outputs: Vec<String> = self
+            .graph()
+            .nodes()
+            .flat_map(|(_, other)| other.inputs.values())
+            .filter_map(|input| match input {
+                Input::Link { node, output, .. } if *node == id => Some(output.clone()),
+                _ => None,
+            })
+            .collect();
+        outputs.sort();
+        outputs.dedup();
+        Some(NodeView {
+            title: custom.unwrap_or_else(|| name.into()),
+            doc: String::new(),
+            inputs: node.inputs.keys().map(|name| unknown(name)).collect(),
+            outputs: outputs.iter().map(|name| unknown(name)).collect(),
+            known: false,
+        })
+    }
+
+    /// Whether `output` of `from` may be plugged into `input` of `to`.
+    pub fn accepts(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> bool {
+        self.link(from, output, to, input).is_some()
+    }
+
+    /// Whether a link from `output` of `from` to `input` of `to` goes
+    /// through a conversion, like instances which are copied into the shape
+    /// they refer to.
+    pub fn converts(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> bool {
+        self.link(from, output, to, input) == Some(true)
+    }
+
+    /// Whether the link can be made, and if so whether it goes through a
+    /// conversion.
+    fn link(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> Option<bool> {
+        let port = |id, name: &str, outputs: bool| {
+            let view = self.view(id)?;
+            let ports = if outputs { view.outputs } else { view.inputs };
+            ports.into_iter().find(|port| port.name == name)
+        };
+        let (source, target) = (port(from, output, true)?, port(to, input, false)?);
+        let takes = |found: &TypeInfo| match target.ty {
+            PinType::Exact(expected) => *found == expected,
+            PinType::Trait(tr) => self.registry.implements(found, tr),
+            PinType::Unknown => true,
+        };
+        match source.ty {
+            PinType::Exact(found) if takes(&found) => Some(false),
+            PinType::Exact(found) => self.registry.conversion(&found, takes).map(|_| true),
+            // Only lowering can tell once a trait or an unknown node is involved.
+            _ => Some(false),
+        }
+    }
+
+    pub fn add_node(&mut self, id: &str, position: [f32; 2]) -> NodeId {
+        self.add(NodeKind::Node(id.into()), position)
+    }
+
+    /// Adds a node from the [palette](Document::palette).
+    pub fn add(&mut self, kind: NodeKind, position: [f32; 2]) -> NodeId {
+        let graph = self.graph_mut();
+        let node = graph.add_node(kind);
+        graph.node_mut(node).unwrap().meta.position = position;
+        // Without an output node, a graph shows what was added first.
+        if graph.display.is_none() && graph.output_node().is_none() {
+            graph.display = Some(node);
+        }
+        self.refresh();
+        node
+    }
+
+    pub fn remove_nodes(&mut self, nodes: &[NodeId]) {
+        for node in nodes {
+            self.graph_mut().remove_node(*node);
+        }
+        self.refresh();
+    }
+
+    pub fn move_nodes(&mut self, nodes: &[NodeId], delta: [f32; 2]) {
+        for node in nodes {
+            if let Some(node) = self.graph_mut().node_mut(*node) {
+                node.meta.position[0] += delta[0];
+                node.meta.position[1] += delta[1];
+            }
+        }
+    }
+
+    /// The note on `port` of `node`, what it shows over what describes the
+    /// node.
+    pub fn note(&self, node: NodeId, side: Side, port: &str) -> Note {
+        let notes = self.graph().node(node).map(|node| match side {
+            Side::Input => &node.meta.inputs,
+            Side::Output => &node.meta.outputs,
+        });
+        notes.and_then(|notes| notes.get(port)).cloned().unwrap_or_default()
+    }
+
+    /// Gives `port` of `node` another name or documentation, or with an
+    /// empty note takes them away again. Nothing has to run again for it.
+    pub fn set_note(&mut self, node: NodeId, side: Side, port: &str, note: Note) {
+        let note = Note {
+            label: note.label.filter(|label| !label.trim().is_empty()),
+            doc: note.doc.filter(|doc| !doc.trim().is_empty()),
+        };
+        if let Some(node) = self.graph_mut().node_mut(node) {
+            match side {
+                Side::Input => node.meta.set_input_note(port, note),
+                Side::Output => node.meta.set_output_note(port, note),
+            }
+        }
+    }
+
+    /// What the open graph says about itself where it is used as a node.
+    pub fn about(&self) -> &About {
+        &self.graph().about
+    }
+
+    /// Changes what the open graph says about itself. Its parameters and
+    /// outputs are by their names.
+    pub fn set_about(&mut self, about: About) {
+        self.graph_mut().about = about;
+    }
+
+    /// Returns whether the link was made. A link to the [new port](NEW_PORT)
+    /// of the output node makes a new output of the graph, named after what
+    /// is linked. One from that of an input node makes a new parameter, of
+    /// the type of the input it goes to, which starts at what that input had.
+    pub fn connect(&mut self, from: NodeId, output: &str, to: NodeId, input: &str) -> bool {
+        if !self.accepts(from, output, to, input) {
+            return false;
+        }
+        let kind = |node: NodeId| self.graph().node(node).map(|node| node.kind.clone());
+        let (from_kind, to_kind) = (kind(from), kind(to));
+        let (output, input) = (output.to_string(), input.to_string());
+        let (output, input) = match (from_kind, to_kind) {
+            (_, Some(NodeKind::Output)) if input == NEW_PORT => {
+                let graph = self.graph();
+                let name = unique(&output, |name| graph.outputs().iter().any(|o| o.name == name));
+                (output, name)
+            }
+            (Some(NodeKind::Input), _) if output == NEW_PORT => {
+                let Some(port) = self.view(to).and_then(|view| view.inputs.into_iter().find(|p| p.name == input))
+                else {
+                    return false;
+                };
+                let graph = self.graph_mut();
+                let name = unique(&input, |name| graph.param(name).is_some());
+                let (ty, card) = match port.ty {
+                    PinType::Exact(ty) => (Some(ty.name.to_string()), Some(port.card)),
+                    _ => (None, None),
+                };
+                let default = match graph.input_of(to, &input) {
+                    Some(Input::Value(value)) => Some(value.clone()),
+                    _ => None,
+                };
+                let param = GraphParam { ty, card, default, ..GraphParam::new(name.clone()) };
+                if graph.add_param(param).is_err() {
+                    return false;
+                }
+                (name, input)
+            }
+            _ => (output, input),
+        };
+        let connected = self.graph_mut().connect(from, &output, to, &input).is_ok();
+        if connected {
+            self.refresh();
+        }
+        connected
+    }
+
+    /// Removes the link into `input` of `to` if it comes from `from`.
+    pub fn disconnect(&mut self, from: NodeId, output: &str, to: NodeId, input: &str) {
+        if self.graph().output_node() == Some(to) {
+            let linked = self.graph().outputs().iter().any(|o| o.name == input && o.node == from && o.output == output);
+            if linked {
+                self.reset(to, input);
+            }
+            return;
+        }
+        let linked = self.graph().node(to).and_then(|node| node.inputs.get(input));
+        if matches!(linked, Some(Input::Link { node, output: o, .. }) if *node == from && o == output) {
+            self.reset(to, input);
+        }
+    }
+
+    /// The node the preview shows: the one picked, or else the output node.
+    pub fn displayed(&self) -> Option<NodeId> {
+        self.graph().display.or(self.graph().output_node())
+    }
+
+    /// Gives a parameter of the open graph another name. Returns whether
+    /// it could have it.
+    pub fn rename_param(&mut self, name: &str, to: &str) -> bool {
+        let renamed = !to.trim().is_empty() && self.graph_mut().rename_param(name, to.trim()).is_ok();
+        if renamed {
+            self.refresh();
+        }
+        renamed
+    }
+
+    /// Moves a parameter up (`-1`) or down (`1`) among them.
+    pub fn move_param(&mut self, name: &str, by: isize) {
+        let Some(at) = self.graph().params().iter().position(|param| param.name == name) else {
+            return;
+        };
+        let _ = self.graph_mut().move_param(name, at.saturating_add_signed(by));
+        self.refresh();
+    }
+
+    pub fn remove_param(&mut self, name: &str) {
+        self.graph_mut().remove_param(name);
+        self.refresh();
+    }
+
+    /// Gives an output of the open graph another name. Returns whether it
+    /// could have it.
+    pub fn rename_output(&mut self, name: &str, to: &str) -> bool {
+        let renamed = !to.trim().is_empty() && self.graph_mut().rename_output(name, to.trim()).is_ok();
+        if renamed {
+            self.refresh();
+        }
+        renamed
+    }
+
+    /// Moves an output up (`-1`) or down (`1`) among them.
+    pub fn move_output(&mut self, name: &str, by: isize) {
+        let Some(at) = self.graph().outputs().iter().position(|output| output.name == name) else {
+            return;
+        };
+        self.graph_mut().move_output(name, at.saturating_add_signed(by));
+        self.refresh();
+    }
+
+    pub fn remove_output(&mut self, name: &str) {
+        self.graph_mut().remove_output(name);
+        self.refresh();
+    }
+
+    /// Puts an input back to its default.
+    pub fn reset(&mut self, node: NodeId, input: &str) {
+        self.graph_mut().reset(node, input);
+        self.refresh();
+    }
+
+    pub fn set_display(&mut self, node: Option<NodeId>) {
+        self.graph_mut().display = node;
+        self.refresh();
+    }
+
+    /// What an input holds as text, and whether that text can be edited.
+    /// A linked input and one of a type nobody can type in can not.
+    pub fn input_text(&self, node: NodeId, input: &str) -> Option<(String, bool)> {
+        let view = self.view(node)?;
+        let port = view.inputs.iter().find(|port| port.name == input)?;
+        let stored = self.graph().node(node)?.inputs.get(input);
+        match stored {
+            Some(Input::Link { each: true, .. }) => return Some(("each element".into(), false)),
+            Some(Input::Link { .. }) => {
+                return Some(match self.graph().exposed_as(node, input) {
+                    Some(name) => (format!("parameter `{name}`"), false),
+                    None => ("linked".into(), false),
+                });
+            }
+            Some(Input::Inline(inline)) => {
+                let label = self.meta.node(&inline.node).map_or(inline.node.as_str(), |meta| meta.label);
+                return Some((format!("{label}, drawn here"), false));
+            }
+            _ => {}
+        }
+        let PinType::Exact(ty) = port.ty else {
+            return Some(("needs a link".into(), false));
+        };
+        if components(&ty).is_none() {
+            return Some(("needs a link".into(), false));
+        }
+        Some(match stored {
+            Some(Input::Value(value)) => (format_value(value), true),
+            _ => (format_value(&words_to_value(&port.default, ty.scalar)), true),
+        })
+    }
+
+    /// What parameter `name` of the open graph starts at, as text.
+    pub fn param_text(&self, name: &str) -> Option<String> {
+        let param = self.graph().param(name)?;
+        let view = self.param_view(param);
+        let scalar = match view.ty {
+            PinType::Exact(ty) => ty.scalar,
+            _ => return param.default.as_ref().map(format_value),
+        };
+        Some(format_value(&words_to_value(&view.default, scalar)))
+    }
+
+    /// Sets what parameter `name` of the open graph starts at from text.
+    /// Returns whether the text was a value of its type.
+    pub fn set_param(&mut self, name: &str, text: &str) -> bool {
+        let Some(param) = self.graph().param(name) else {
+            return false;
+        };
+        let view = self.param_view(param);
+        let PinType::Exact(ty) = view.ty else {
+            return false;
+        };
+        match parse_value(text, ty.scalar) {
+            Some(value) => self.store(&Target::Param(name.into()), ty, view.card, &value_words(&value)),
+            None => false,
+        }
+    }
+
+    /// The type, card and words of what `target` holds, if numbers can be
+    /// typed into it: nothing is linked to it and its type is known.
+    fn typed(&self, target: &Target) -> Option<(TypeInfo, Card, Vec<u32>)> {
+        match target {
+            Target::Input(node, input) => {
+                let view = self.view(*node)?;
+                let port = view.inputs.into_iter().find(|port| port.name == *input)?;
+                let PinType::Exact(ty) = port.ty else {
+                    return None;
+                };
+                let words = match self.graph().node(*node)?.inputs.get(input) {
+                    Some(Input::Link { .. } | Input::Inline(_)) => return None,
+                    Some(Input::Value(value)) => value_words(value),
+                    None => port.default,
+                };
+                Some((ty, port.card, words))
+            }
+            Target::Param(name) => {
+                let view = self.param_view(self.graph().param(name)?);
+                let PinType::Exact(ty) = view.ty else {
+                    return None;
+                };
+                Some((ty, view.card, view.default))
+            }
+        }
+    }
+
+    /// Makes `target` hold `words`. Returns whether they are elements of its
+    /// type, and as many as it takes.
+    fn store(&mut self, target: &Target, ty: TypeInfo, card: Card, words: &[u32]) -> bool {
+        if words.len() % ty.words as usize != 0 || (card == Card::One && words.len() != ty.words as usize) {
+            return false;
+        }
+        let value = words_to_value(words, ty.scalar);
+        match target {
+            Target::Input(node, input) => {
+                if self.graph_mut().set(*node, input, value).is_err() {
+                    return false;
+                }
+            }
+            Target::Param(name) => match self.graph_mut().param_mut(name) {
+                Some(param) => param.default = Some(value),
+                None => return false,
+            },
+        }
+        self.refresh();
+        true
+    }
+
+    /// What `target` holds, number by number, if it can be typed into.
+    /// An input to pick from is picked from instead.
+    pub fn fields(&self, target: &Target) -> Option<Fields> {
+        let (ty, card, words) = self.typed(target)?;
+        if let Target::Input(node, input) = target
+            && self.input_choice(*node, input).is_some()
+        {
+            return None;
+        }
+        let components = components(&ty)?;
+        let elements = words
+            .chunks_exact(components.len())
+            .map(|element| element.iter().zip(&components).map(|(word, c)| format_word(*word, c.scalar)).collect())
+            .collect();
+        Some(Fields { components, elements, card })
+    }
+
+    /// Sets one number of one element of `target` from text. Returns
+    /// whether the text is a number of its kind.
+    pub fn set_component(&mut self, target: &Target, element: usize, component: usize, text: &str) -> bool {
+        let Some((ty, card, mut words)) = self.typed(target) else {
+            return false;
+        };
+        let Some(components) = components(&ty) else {
+            return false;
+        };
+        let (Some(c), Some(word)) = (components.get(component), words.get_mut(element * components.len() + component))
+        else {
+            return false;
+        };
+        match parse_word(text, c.scalar) {
+            Some(parsed) if parsed == *word => true,
+            Some(parsed) => {
+                *word = parsed;
+                self.store(target, ty, card, &words)
+            }
+            None => false,
+        }
+    }
+
+    /// Adds an element to the end of a list: a copy of the last one, or of
+    /// the first of its default, or zeros.
+    pub fn add_element(&mut self, target: &Target) -> bool {
+        let Some((ty, card, mut words)) = self.typed(target) else {
+            return false;
+        };
+        let size = ty.words as usize;
+        if card == Card::One {
+            return false;
+        }
+        let default = match target {
+            Target::Input(node, input) => self
+                .view(*node)
+                .and_then(|view| view.inputs.into_iter().find(|port| port.name == *input))
+                .map(|port| port.default)
+                .unwrap_or_default(),
+            Target::Param(_) => Vec::new(),
+        };
+        let element = match (words.len() >= size, default.len() >= size) {
+            (true, _) => words[words.len() - size..].to_vec(),
+            (false, true) => default[..size].to_vec(),
+            (false, false) => vec![0; size],
+        };
+        words.extend(element);
+        self.store(target, ty, card, &words)
+    }
+
+    /// Takes element `element` out of a list.
+    pub fn remove_element(&mut self, target: &Target, element: usize) -> bool {
+        let Some((ty, card, mut words)) = self.typed(target) else {
+            return false;
+        };
+        let size = ty.words as usize;
+        if card == Card::One || (element + 1) * size > words.len() {
+            return false;
+        }
+        words.drain(element * size..(element + 1) * size);
+        self.store(target, ty, card, &words)
+    }
+
+    /// The curve drawn at `input` of `node`, if it is one: the points of a
+    /// Curve 2D node, or a Curve 2D drawn right at an input which takes a
+    /// curve.
+    pub fn curve_drawing(&self, node: NodeId, input: &str) -> Option<CurveDrawing> {
+        let stored = &self.graph().node(node)?.inputs;
+        let value = |port: &str, inputs: &dyn Fn(&str) -> Option<Value>| {
+            let declared = CURVE_2D.inputs.iter().find(|declared| declared.name == port).unwrap();
+            inputs(port).map_or_else(|| declared.default.words().to_vec(), |value| value_words(&value))
+        };
+        let drawing = |inputs: &dyn Fn(&str) -> Option<Value>, inline| {
+            let points = value("points", inputs);
+            let interpolation = value("interpolation", inputs).first().copied().unwrap_or(0) as usize;
+            CurveDrawing {
+                points: bytemuck::cast_slice::<u32, f32>(&points).chunks_exact(2).map(Vec2::from_slice).collect(),
+                interpolation: interpolation.min(INTERPOLATIONS.len() - 1),
+                inline,
+            }
+        };
+        let is_curve_2d = matches!(&self.graph().node(node)?.kind, NodeKind::Node(id) if id == CURVE_2D.id);
+        if is_curve_2d && input == "points" {
+            if matches!(stored.get("points"), Some(Input::Link { .. })) {
+                return None;
+            }
+            let values = |port: &str| match stored.get(port) {
+                Some(Input::Value(value)) => Some(value.clone()),
+                _ => None,
+            };
+            return Some(drawing(&values, false));
+        }
+        match stored.get(input) {
+            Some(Input::Inline(inline)) if inline.node == CURVE_2D.id => {
+                Some(drawing(&|port: &str| inline.inputs.get(port).cloned(), true))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a curve could be drawn right at `input` of `node`: it takes
+    /// a single curve, and nothing is linked to it or drawn there yet.
+    pub fn can_draw_curve(&self, node: NodeId, input: &str) -> bool {
+        let Some(port) = self.view(node).and_then(|view| view.inputs.into_iter().find(|port| port.name == input)) else {
+            return false;
+        };
+        let curve = matches!(port.ty, PinType::Exact(ty) if ty == CubicNurbsSegmentCache::INFO);
+        let free = self.graph().node(node).is_some_and(|node| node.inputs.get(input).is_none());
+        curve && port.card.items_of(true) == Items::One && free
+    }
+
+    /// Draws a curve right at `input` of `node`, flat at `1` from `x` of `0`
+    /// to `1`, to edit from there.
+    pub fn draw_curve(&mut self, node: NodeId, input: &str) -> bool {
+        if !self.can_draw_curve(node, input) {
+            return false;
+        }
+        self.set_curve(node, input, &[Vec2::new(0.0, 1.0), Vec2::new(1.0, 1.0)], 0)
+    }
+
+    /// Sets the curve drawn at `input` of `node`, see [`Document::curve_drawing`].
+    pub fn set_curve(&mut self, node: NodeId, input: &str, points: &[Vec2], interpolation: usize) -> bool {
+        let flat = Value::F32(points.iter().flat_map(|point| point.to_array()).collect());
+        let interpolation = Value::U32(vec![interpolation.min(INTERPOLATIONS.len() - 1) as u32]);
+        let is_curve_2d = matches!(
+            self.graph().node(node).map(|node| &node.kind),
+            Some(NodeKind::Node(id)) if id == CURVE_2D.id
+        );
+        let done = match is_curve_2d && input == "points" {
+            true => {
+                let graph = self.graph_mut();
+                graph.set(node, "points", flat).is_ok() && graph.set(node, "interpolation", interpolation).is_ok()
+            }
+            false => {
+                let inline = Inline::new(CURVE_2D.id).with("points", flat).with("interpolation", interpolation);
+                self.graph_mut().set_inline(node, input, inline).is_ok()
+            }
+        };
+        if done {
+            self.refresh();
+        }
+        done
+    }
+
+    /// The gizmo of `node`, if it has one: what the viewport draws of its
+    /// inputs to drag. Inputs which are linked are none of its business.
+    pub fn gizmo(&self, node: NodeId) -> Option<Gizmo> {
+        let (meta, inputs) = self.gizmo_inputs(node)?;
+        Some((meta.show)(&inputs))
+    }
+
+    /// The gizmo of `node` and the inputs it shows, as words.
+    fn gizmo_inputs(&self, node: NodeId) -> Option<(GizmoMeta, GizmoInputs)> {
+        let NodeKind::Node(id) = &self.graph().node(node)?.kind else {
+            return None;
+        };
+        let meta = *self.meta.gizmo(id)?;
+        let stored = &self.graph().node(node)?.inputs;
+        let mut inputs = GizmoInputs::new();
+        for port in self.view(node)?.inputs {
+            let words = match stored.get(&port.name) {
+                Some(Input::Value(value)) => value_words(value),
+                None => port.default,
+                Some(Input::Link { .. } | Input::Inline(_)) => continue,
+            };
+            inputs = inputs.with(port.name, words);
+        }
+        Some((meta, inputs))
+    }
+
+    /// Drags `handle` of the gizmo of `node` to `to`: sets the inputs the
+    /// gizmo says. Returns whether anything changed.
+    pub fn drag_gizmo(&mut self, node: NodeId, handle: &Handle, to: GizmoPoint) -> bool {
+        let Some((meta, inputs)) = self.gizmo_inputs(node) else {
+            return false;
+        };
+        let Some(view) = self.view(node) else {
+            return false;
+        };
+        let mut changed = false;
+        for edit in (meta.drag)(&inputs, handle, to) {
+            let Some(PinType::Exact(ty)) = view.inputs.iter().find(|port| port.name == edit.port).map(|port| port.ty)
+            else {
+                continue;
+            };
+            if inputs.get(edit.port) == Some(edit.words.as_slice()) {
+                continue;
+            }
+            changed |= self.graph_mut().set(node, edit.port, words_to_value(&edit.words, ty.scalar)).is_ok();
+        }
+        if changed {
+            self.refresh();
+        }
+        changed
+    }
+
+    /// What an input to pick from can say, and which of it is picked, if
+    /// it is one and nothing is linked to it.
+    pub fn input_choice(&self, node: NodeId, input: &str) -> Option<(Vec<String>, usize)> {
+        let view = self.view(node)?;
+        let port = view.inputs.into_iter().find(|port| port.name == input)?;
+        if port.choices.is_empty() {
+            return None;
+        }
+        let picked = match self.graph().node(node)?.inputs.get(input) {
+            Some(Input::Link { .. }) => return None,
+            Some(Input::Value(Value::U32(value))) => value.first().copied(),
+            _ => port.default.first().copied(),
+        };
+        let last = port.choices.len() - 1;
+        Some((port.choices, (picked.unwrap_or(0) as usize).min(last)))
+    }
+
+    /// Picks `choice` for an input to pick from. Returns whether it is one
+    /// of its choices.
+    pub fn choose(&mut self, node: NodeId, input: &str, choice: &str) -> bool {
+        let Some((choices, _)) = self.input_choice(node, input) else {
+            return false;
+        };
+        match choices.iter().position(|known| known == choice) {
+            Some(index) => self.set_input(node, input, &index.to_string()),
+            None => false,
+        }
+    }
+
+    /// Sets an input from text. Returns whether the text was a value of
+    /// the type of the input.
+    pub fn set_input(&mut self, node: NodeId, input: &str, text: &str) -> bool {
+        let port = self.view(node).and_then(|view| {
+            let port = view.inputs.into_iter().find(|port| port.name == input)?;
+            match port.ty {
+                PinType::Exact(ty) => Some((ty, port.card)),
+                _ => None,
+            }
+        });
+        let Some((ty, card)) = port else {
+            return false;
+        };
+        match parse_value(text, ty.scalar) {
+            Some(value) => self.store(&Target::Input(node, input.into()), ty, card, &value_words(&value)),
+            None => false,
+        }
+    }
+
+    /// The engine and what it shows, for the preview to run and draw.
+    pub fn session(&self) -> Arc<Mutex<Session>> {
+        self.session.clone()
+    }
+
+    /// Lowers the displayed node again and plans what has to run for it.
+    /// Everything which did not change is found in the store and is not
+    /// computed twice. Running happens in the [`Session`].
+    fn refresh(&mut self) {
+        self.error = None;
+        let mut session = self.session.lock().unwrap();
+        let session = &mut *session;
+        session.instance = None;
+
+        // Every graph first, so the ones used as nodes are there.
+        let (programs, errors) = self
+            .library
+            .lower_all(&self.registry, session.engine.programs_mut());
+        self.programs = programs;
+        self.library_errors = errors;
+        let keep: Vec<_> = self.programs.values().copied().collect();
+
+        let graph = self.library.get(&self.current).unwrap();
+        // What the preview can not draw goes through a conversion into
+        // something it can, if there is one.
+        let drawable = |ty: &TypeInfo| self.registry.drawable(ty).is_some();
+        let lowered = graph.display.or(graph.output_node()).map(|display| {
+            graph.lower_preview(
+                Context {
+                    registry: &self.registry,
+                    programs: session.engine.programs(),
+                    graphs: &self.programs,
+                },
+                display,
+                drawable,
+            )
+        });
+        let program = match lowered {
+            Some(Ok(program)) => program,
+            Some(Err(error)) => {
+                self.error = Some(error);
+                session.engine.programs_mut().retain(keep);
+                return session.show(Shown::Nothing);
+            }
+            None => {
+                session.engine.programs_mut().retain(keep);
+                return session.show(Shown::Nothing);
+            }
+        };
+
+        let id = match session.engine.programs().find(program.hash) {
+            Some(id) => id,
+            None => session.engine.add_program(program),
+        };
+        // Whatever the graphs lowered to before the edit is of no use now.
+        session.engine.programs_mut().retain(keep.into_iter().chain([id]));
+
+        let mut instance = session.engine.instantiate(id);
+        // What was planned for before the edit is of no use anymore.
+        session.engine.discard();
+        session.engine.plan([&mut instance]);
+        session.ran = 0;
+        session.ran_on_gpu = 0;
+        session.overflows.clear();
+
+        // What can be shown of the outputs: a value which can be drawn as
+        // it is if there is one, a mesh otherwise.
+        let program = session.engine.programs().get(id);
+        let output = |name: &str, ty: TypeInfo| {
+            let output = &program.outputs[program.output_index(name)?];
+            (program.slot(output.slot).ty == ty)
+                .then(|| session.engine.output_key(&instance, name))
+                .flatten()
+        };
+        let drawn: Vec<_> = program
+            .outputs
+            .iter()
+            .filter_map(|output| {
+                let drawable = *self.registry.drawable(&program.slot(output.slot).ty)?;
+                let key = session.engine.output_key(&instance, &output.name)?;
+                let shape = session.engine.prototype_keys(&instance, &output.name);
+                Some(Drawn { key, drawable, shape })
+            })
+            .collect();
+        let drawn = (!drawn.is_empty()).then_some(Shown::Drawn(drawn));
+        let mesh = || {
+            Some(Shown::Mesh {
+                positions: output("positions", Vec3::INFO)?,
+                indices: output("indices", u32::INFO)?,
+                normals: output("normals", Vec3::INFO),
+            })
+        };
+        let shown = drawn.or_else(mesh).unwrap_or(Shown::Nothing);
+
+        session.instance = Some(instance);
+        session.show(shown);
+    }
+
+    /// The mesh of the displayed node, if it has one. This runs whatever
+    /// is still planned.
+    pub fn mesh(&self) -> Option<PreviewMesh> {
+        self.session.lock().unwrap().mesh()
+    }
+
+    pub fn shown(&self) -> Shown {
+        self.session.lock().unwrap().shown()
+    }
+
+    pub fn error(&self) -> Option<&LowerError> {
+        self.error.as_ref()
+    }
+
+    /// One line about the state of the preview.
+    pub fn status(&self) -> String {
+        // What is planned runs here if the preview did not get to it yet,
+        // so what is said is what happened.
+        let (ran, on_gpu, overflows, drawn_with) = {
+            let mut session = self.session.lock().unwrap();
+            session.run();
+            let on_gpu = session.ran_on_gpu;
+            (session.ran, on_gpu, session.overflows.clone(), session.drawn_with)
+        };
+        // Without binding arrays the device can not run the graph at all.
+        let cpu_only = {
+            let session = self.session.lock().unwrap();
+            let gpu = session.engine.executor().gpu();
+            gpu.is_some_and(|gpu| !gpu.is_supported())
+        };
+        let ran = match (cpu_only, oneiroi_wgpu::compute_disabled()) {
+            (true, true) => format!("{ran} (all on the CPU, as ONEIROI_COMPUTE asks)"),
+            (true, false) => format!("{ran} (all on the CPU, the device can not run kernels)"),
+            (false, _) => ran.to_string(),
+        };
+        let ran = match on_gpu {
+            0 => ran,
+            on_gpu => format!("{ran} ({on_gpu} on the GPU)"),
+        };
+        if let Some(overflow) = overflows.first() {
+            return format!(
+                "`{}` ran for {} of {} elements, the rest is left out",
+                overflow.program, overflow.max, overflow.elements
+            );
+        }
+        if let Some(error) = &self.error {
+            // A graph which is used here and broken itself says more
+            // than that it could not be found.
+            if let LowerErrorKind::UnknownGraph(name) = &error.kind
+                && let Some(inner) = self.library_errors.iter().find(
+                    |inner| matches!(inner, LibraryError::Lower { graph, .. } if graph == name),
+                )
+            {
+                return inner.to_string();
+            }
+            return error.to_string();
+        }
+        match (self.shown(), self.displayed()) {
+            (Shown::Drawn(drawn), _) => {
+                let surfaces = drawn.iter().any(|drawn| drawn.drawable.topology == Topology::Surface);
+                let with = match (surfaces, drawn_with) {
+                    (true, Some(with)) => format!(" with {with}"),
+                    _ => String::new(),
+                };
+                match drawn.as_slice() {
+                    [one] => format!("`{}` drawn as it is{with}, {ran} nodes ran", one.drawable.ty.name),
+                    all => format!("{} values drawn as they are{with}, {ran} nodes ran", all.len()),
+                }
+            }
+            (Shown::Mesh { .. }, _) => format!("a mesh, {ran} nodes ran"),
+            (Shown::Nothing, Some(_)) => "the displayed node has nothing to show".into(),
+            (Shown::Nothing, None) => "no node is displayed".into(),
+        }
+    }
+
+    /// Whether a node runs for each element of what is linked to `input`.
+    pub fn is_each(&self, node: NodeId, input: &str) -> bool {
+        matches!(
+            self.graph().input_of(node, input),
+            Some(Input::Link { each: true, .. })
+        )
+    }
+
+    /// Whether a node can run for each element of an input: it is another
+    /// graph and something is linked there.
+    pub fn can_be_each(&self, node: NodeId, input: &str) -> bool {
+        let graph = matches!(self.graph().node(node).map(|n| &n.kind), Some(NodeKind::Graph(_)));
+        graph && matches!(self.graph().input_of(node, input), Some(Input::Link { .. }))
+    }
+
+    /// Lets a node which is another graph run for each element of what is
+    /// linked to `input`, or once for all of it again.
+    pub fn toggle_each(&mut self, node: NodeId, input: &str) {
+        if self.can_be_each(node, input) {
+            let each = !self.is_each(node, input);
+            self.graph_mut().set_each(node, input, each);
+            self.refresh();
+        }
+    }
+
+    /// Whether an input is linked to a parameter of the graph.
+    pub fn is_exposed(&self, node: NodeId, input: &str) -> bool {
+        self.graph().exposed_as(node, input).is_some()
+    }
+
+    /// Links an input to a parameter of the graph named after the input,
+    /// which is made if there is none, or makes it a plain value again: the
+    /// default of the parameter. A parameter nothing is linked to anymore,
+    /// and which has no type of its own, goes with it. Any other link stays
+    /// what it is. Returns whether anything changed.
+    pub fn toggle_exposed(&mut self, node: NodeId, input: &str) -> bool {
+        let graph = self.graph_mut();
+        let changed = match (graph.exposed_as(node, input).map(str::to_string), graph.input_of(node, input).cloned()) {
+            (Some(name), _) => {
+                let param = graph.param(&name).cloned();
+                match param.as_ref().and_then(|param| param.default.clone()) {
+                    Some(value) => graph.set(node, input, value).is_ok(),
+                    None => graph.reset(node, input).is_some(),
+                };
+                if graph.param_source(&name).is_none() && param.is_some_and(|param| param.ty.is_none()) {
+                    graph.remove_param(&name);
+                }
+                true
+            }
+            // A link, or a node drawn right at the input, is no value.
+            (None, Some(Input::Link { .. } | Input::Inline(_))) => false,
+            (None, Some(Input::Value(value))) => graph.expose(node, input, input, Some(value)).is_ok(),
+            (None, None) => graph.expose(node, input, input, None).is_ok(),
+        };
+        if changed {
+            self.refresh();
+        }
+        changed
+    }
+
+    /// Whether an output of a node is an output of the whole graph.
+    pub fn is_output(&self, node: NodeId, output: &str) -> bool {
+        self.graph()
+            .outputs()
+            .iter()
+            .any(|declared| declared.node == node && declared.output == output)
+    }
+
+    /// Makes an output of a node an output of the whole graph, which is
+    /// what other graphs see of it, or takes it away again.
+    pub fn toggle_output(&mut self, node: NodeId, output: &str) {
+        let declared = self
+            .graph()
+            .outputs()
+            .iter()
+            .find(|declared| declared.node == node && declared.output == output)
+            .map(|declared| declared.name.clone());
+        let graph = self.graph_mut();
+        match declared {
+            Some(name) => graph.remove_output(&name),
+            None => {
+                // Named after the port, with a number if that is taken.
+                let name = (1..)
+                    .map(|number| match number {
+                        1 => output.to_string(),
+                        _ => format!("{output} {number}"),
+                    })
+                    .find(|name| graph.outputs().iter().all(|declared| declared.name != *name))
+                    .unwrap();
+                let _ = graph.add_output(&name, node, output);
+                // The outputs are what is linked to the output node.
+                if graph.output_node().is_none() {
+                    let right = graph.nodes().map(|(_, node)| node.meta.position[0]).fold(0.0, f32::max);
+                    let top = graph.node(node).map_or(0.0, |node| node.meta.position[1]);
+                    let added = graph.add_node(NodeKind::Output);
+                    graph.node_mut(added).unwrap().meta.position = [right + 260.0, top];
+                }
+            }
+        }
+        self.refresh();
+    }
+
+    /// All graphs of the document as one file.
+    pub fn to_json(&self) -> String {
+        self.library.to_json()
+    }
+
+    /// Reads a document back, also one which was saved as a single graph.
+    pub fn from_json(json: &str) -> Result<Self, oneiroi_graph::FormatError> {
+        Library::from_json(json).map(|library| Self::with_library(library, ""))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nodes(document: &Document) -> [NodeId; 3] {
+        let find = |id: &str| {
+            document
+                .graph()
+                .nodes()
+                .find(|(_, node)| node.kind == NodeKind::Node(id.into()))
+                .unwrap()
+                .0
+        };
+        [find("curve.nurbs"), find("curve.circle"), find("curve.sweep")]
+    }
+
+    /// A mesh of the sweep of the example. It is in no palette, but a
+    /// file can still name it.
+    fn add_mesh(document: &mut Document) -> NodeId {
+        let [_, _, sweep] = nodes(document);
+        let mesh = document.add_node("surface.mesh", [540.0, 110.0]);
+        assert!(document.connect(sweep, "surface", mesh, "surface"));
+        mesh
+    }
+
+    /// The example with a mesh node shown.
+    fn meshed() -> (Document, [NodeId; 4]) {
+        let mut document = Document::example();
+        let [curve, circle, sweep] = nodes(&document);
+        // The surface was looked at before, so it is there already.
+        document.status();
+        let mesh = add_mesh(&mut document);
+        document.set_display(Some(mesh));
+        (document, [curve, circle, sweep, mesh])
+    }
+
+    #[test]
+    fn the_example_shows_its_surface() {
+        let document = Document::example();
+        // Nothing is picked, so the output node shows the surface.
+        assert_eq!(document.graph().display, None);
+        assert_eq!(document.displayed(), document.graph().output_node());
+
+        // The sweep is drawn as it is: only the curve, the circle and the
+        // sweep run, and nobody makes a mesh.
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("a surface can be drawn");
+        };
+        let Drawn { key, drawable, .. } = drawn[0];
+        assert_eq!(drawable.ty.name, "tube_patch");
+        assert_eq!(document.status(), "`tube_patch` drawn as it is, 3 nodes ran");
+        assert!(document.mesh().is_none() && document.error().is_none());
+
+        // Saying how many nodes ran runs them, if the preview did not.
+        let session = document.session();
+        let mut session = session.lock().unwrap();
+        assert_eq!(session.run(), 0);
+        // One patch for each of the 5 segments of the curve.
+        let patches = session.engine_mut().fetch_key::<u32>(key).unwrap().len() / 42;
+        // One for each of its 5 segments, and its 2 caps.
+        assert_eq!(patches, 5 + 2);
+        let (center, radius) = session.bounds().unwrap();
+        assert!(radius > 3.0 && (center.y - 3.5).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_mesh_node_shows_its_mesh() {
+        let (document, _) = meshed();
+        let mesh = document.mesh().unwrap();
+        // 5 segments and 2 caps, each a grid of the same size.
+        assert!(!mesh.positions.is_empty() && mesh.positions.len() % 7 == 0);
+        assert!(mesh.normals.is_some());
+        // Only the mesh was new, the surface was there from before.
+        assert_eq!(document.status(), "a mesh, 1 nodes ran");
+        assert!(document.session().lock().unwrap().bounds().unwrap().1 > 3.0);
+    }
+
+    #[test]
+    fn edits_show_up_in_the_preview() {
+        let (mut document, [curve, circle, sweep, mesh]) = meshed();
+        let before = document.session().lock().unwrap().generation();
+
+        let fine = document.mesh().unwrap().positions.len();
+        assert!(document.set_input(mesh, "tolerance", "0.05"));
+        assert_ne!(before, document.session().lock().unwrap().generation());
+        assert!(document.mesh().unwrap().positions.len() < fine);
+        // The surface is what it was, only its mesh had to be made again.
+        assert!(document.status().contains("1 nodes ran"));
+
+        // Text which is not a value of the input changes nothing.
+        let after = document.session().lock().unwrap().generation();
+        assert!(!document.set_input(mesh, "tolerance", "tiny"));
+        // A single value, not a list.
+        assert!(!document.set_input(mesh, "tolerance", "0.1, 0.2"));
+        assert!(!document.set_input(curve, "points", "1, 2, 3"));
+        assert!(!document.set_input(sweep, "profile", "1"));
+        assert_eq!(document.session().lock().unwrap().generation(), after);
+
+        assert_eq!(document.input_text(circle, "radius").unwrap(), ("0.25".into(), true));
+        assert_eq!(document.input_text(mesh, "tolerance").unwrap(), ("0.05".into(), true));
+        assert_eq!(document.input_text(sweep, "spine").unwrap(), ("linked".into(), false));
+        assert_eq!(document.input_text(sweep, "profile").unwrap(), ("linked".into(), false));
+        document.reset(sweep, "profile");
+        assert_eq!(
+            document.input_text(sweep, "profile").unwrap(),
+            ("needs a link".into(), false)
+        );
+    }
+
+    #[test]
+    fn edits_do_not_pile_up_programs() {
+        let (mut document, [_, _, _, mesh]) = meshed();
+        for step in 1..20 {
+            assert!(document.set_input(mesh, "tolerance", &(step as f32 * 0.01).to_string()));
+        }
+        // The one of each of the three graphs and the one of the preview.
+        let session = document.session();
+        assert_eq!(session.lock().unwrap().engine_mut().programs().len(), 4);
+    }
+
+    #[test]
+    fn links_are_checked_and_can_be_undone() {
+        let mut document = Document::example();
+        let [curve, circle, sweep] = nodes(&document);
+        let mesh = add_mesh(&mut document);
+
+        // A radius is not a profile and a curve is not a number.
+        assert!(!document.connect(curve, "segments", circle, "radius"));
+        assert!(!document.connect(mesh, "positions", sweep, "profile"));
+        // A curve is a profile too, and only a surface can become a mesh.
+        assert!(document.accepts(curve, "segments", sweep, "profile"));
+        assert!(document.accepts(sweep, "surface", mesh, "surface"));
+        assert!(!document.accepts(curve, "segments", mesh, "surface"));
+        // A link back would be a cycle.
+        assert!(!document.connect(mesh, "positions", mesh, "surface"));
+
+        document.disconnect(circle, "circle", sweep, "profile");
+        assert_eq!(document.shown(), Shown::Nothing);
+        assert!(document.status().contains("something has to be connected"));
+        assert_eq!(document.error().unwrap().node, Some(sweep));
+
+        assert!(document.connect(circle, "circle", sweep, "profile"));
+        assert!(matches!(document.shown(), Shown::Drawn(_)) && document.error().is_none());
+    }
+
+    #[test]
+    fn any_node_can_be_displayed() {
+        let mut document = Document::example();
+        let [curve, circle, sweep] = nodes(&document);
+        let mesh = add_mesh(&mut document);
+
+        // A curve and a circle are shown as the lines they are. The sweep
+        // was never looked at, so only the curve had to run.
+        document.set_display(Some(curve));
+        assert_eq!(
+            document.status(),
+            "`cubic_nurbs_segment` drawn as it is, 1 nodes ran"
+        );
+        document.set_display(Some(circle));
+        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        assert!(document.session().lock().unwrap().bounds().unwrap().1 > 0.2);
+
+        // Frames are neither a line nor a surface nor a mesh.
+        let frames = document.add_node("curve.sample", [0.0, 0.0]);
+        document.connect(curve, "segments", frames, "segments");
+        document.set_display(Some(frames));
+        assert_eq!(document.shown(), Shown::Nothing);
+        assert_eq!(document.status(), "the displayed node has nothing to show");
+
+        document.set_display(Some(mesh));
+        assert!(matches!(document.shown(), Shown::Mesh { .. }));
+        document.set_display(Some(sweep));
+        assert!(matches!(document.shown(), Shown::Drawn(_)));
+
+        // Without it the output node is shown again, which has nothing.
+        document.remove_nodes(&[sweep]);
+        assert_eq!(document.graph().display, None);
+        assert_eq!(document.displayed(), document.graph().output_node());
+        assert_eq!(document.status(), "the displayed node has nothing to show");
+    }
+
+    #[test]
+    fn nodes_are_shown_as_the_registry_describes_them() {
+        let mut document = Document::example();
+        let [_, _, sweep] = nodes(&document);
+        let mesh = add_mesh(&mut document);
+
+        let view = document.view(sweep).unwrap();
+        assert_eq!(view.title, "Sweep");
+        let ports = |ports: &[PortView]| -> Vec<_> {
+            ports.iter().map(|p| (p.name.clone(), p.ty.name())).collect()
+        };
+        assert_eq!(
+            ports(&view.inputs),
+            [
+                ("spine".to_string(), "cubic_nurbs_segment"),
+                ("profile".to_string(), "profile"),
+                ("ends".to_string(), "u32"),
+                ("scale".to_string(), "cubic_nurbs_segment")
+            ]
+        );
+        assert_eq!(ports(&view.outputs), [("surface".to_string(), "surface")]);
+        assert_eq!(document.view(mesh).unwrap().outputs.len(), 4);
+
+        let labels: Vec<_> = document.palette().into_iter().map(|e| e.to_string()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Curve / Circle",
+                "Curve / Curve 2D",
+                "Curve / Line",
+                "Curve / NURBS Curve",
+                "Curve / Points to Frames",
+                "Curve / Polyline",
+                "Curve / Rectangle",
+                "Curve / Sample Curve",
+                "Curve / Sweep",
+                "Curve / To Curve",
+                "Curve / Translate Curve",
+                "Instance / Instance on Points",
+                "Instance / Realize Instances",
+                "Instance / Transform",
+                "Value / Combine XYZ",
+                "Value / Math",
+                "Value / Numbers",
+                "Value / Vectors",
+                "Graph / Input",
+                "Graph / Output",
+                "Graph / fence",
+                "Graph / instances"
+            ]
+        );
+
+        let added = document.add_node("curve.sample", [10.0, 20.0]);
+        assert_eq!(document.graph().node(added).unwrap().meta.position, [10.0, 20.0]);
+        document.move_nodes(&[added], [5.0, -5.0]);
+        assert_eq!(document.graph().node(added).unwrap().meta.position, [15.0, 15.0]);
+    }
+
+    fn radius(document: &Document) -> f32 {
+        document.session().lock().unwrap().bounds().unwrap().1
+    }
+
+    #[test]
+    fn pins_are_coloured_by_what_they_carry() {
+        let document = Document::example();
+        let [curve, circle, sweep] = nodes(&document);
+        let hue = |node, output: bool| {
+            let view = document.view(node).unwrap();
+            let port = if output { &view.outputs[0] } else { &view.inputs[1] };
+            document.hue(&port.ty)
+        };
+        assert_eq!(hue(curve, true), Hue::Amber);
+        assert_eq!(hue(circle, true), Hue::Orange);
+        // A trait has its own hue, near the ones of the types which have it.
+        assert_eq!(hue(sweep, false), Hue::Orange);
+        assert_eq!(document.type_text(&document.view(sweep).unwrap().inputs[1].ty).0, "any Profile");
+        assert_eq!(document.hue(&PinType::Unknown), Hue::Zinc);
+    }
+
+    #[test]
+    fn ports_are_described_by_notes_over_their_nodes() {
+        let mut document = Document::example();
+        let [curve, _, sweep] = nodes(&document);
+
+        let view = document.view(curve).unwrap();
+        assert_eq!(view.title, "NURBS Curve");
+        assert!(view.doc.starts_with("A smooth curve"), "{}", view.doc);
+        let points = &view.inputs[0];
+        assert_eq!((points.name.as_str(), points.label.as_str()), ("points", "Control points"));
+        assert!(points.doc.contains("weight"), "{}", points.doc);
+
+        // A note changes what is shown.
+        document.set_note(sweep, Side::Input, "spine", Note {
+            label: Some("Path".into()),
+            doc: Some("Where the tube *goes*.".into()),
+        });
+        let spine = document.view(sweep).unwrap().inputs[0].clone();
+        assert_eq!((spine.label.as_str(), spine.doc.as_str()), ("Path", "Where the tube *goes*."));
+
+        // An empty one takes it away again.
+        document.set_note(sweep, Side::Input, "spine", Note {
+            label: Some(" ".into()),
+            doc: None,
+        });
+        assert_eq!(document.note(sweep, Side::Input, "spine"), Note::default());
+        assert_eq!(document.view(sweep).unwrap().inputs[0].label, "Spine");
+    }
+
+    #[test]
+    fn a_graph_as_a_node_is_described_by_what_is_inside() {
+        let mut document = Document::example();
+        document.new_graph();
+        let circle = document.add_node("curve.circle", [0.0, 0.0]);
+        assert!(document.toggle_exposed(circle, "radius"));
+        document.toggle_output(circle, "circle");
+
+        document.open("tube");
+        let used = document.add(NodeKind::Graph("graph".into()), [0.0, 0.0]);
+        let view = document.view(used).unwrap();
+        // Without notes, like the ports the parameters and outputs come from.
+        assert_eq!(view.doc, "");
+        assert_eq!(view.inputs[0].label, "Radius");
+        assert_eq!(view.inputs[0].doc, "The radius.");
+
+        // A note inside wins over the node, and one of the graph over both.
+        document.open("graph");
+        document.set_note(circle, Side::Input, "radius", Note {
+            label: None,
+            doc: Some("How round.".into()),
+        });
+        document.open("tube");
+        assert_eq!(document.view(used).unwrap().inputs[0].doc, "How round.");
+        document.open("graph");
+        let mut about = document.about().clone();
+        about.doc = Some("A circle of its own.".into());
+        about.set_param_note("radius", Note {
+            label: Some("Size".into()),
+            doc: Some("How large.".into()),
+        });
+        document.set_about(about);
+        document.open("tube");
+        let view = document.view(used).unwrap();
+        assert_eq!(view.doc, "A circle of its own.");
+        assert_eq!((view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()), ("Size", "How large."));
+        assert_eq!(view.outputs[0].doc, "The circle.");
+
+        // And a note on the node in this graph wins over all of them.
+        document.set_note(used, Side::Input, "radius", Note {
+            label: Some("Thickness".into()),
+            doc: None,
+        });
+        let view = document.view(used).unwrap();
+        assert_eq!((view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()), ("Thickness", "How large."));
+
+        let mut loaded = Document::from_json(&document.to_json()).unwrap();
+        loaded.open("tube");
+        assert_eq!(loaded.view(used), document.view(used));
+    }
+
+    #[test]
+    fn graphs_are_nodes_in_other_graphs() {
+        let mut document = Document::example();
+        let [_, _, sweep] = nodes(&document);
+        let thin = radius(&document);
+
+        // A graph of its own for the profile: a circle whose radius is a
+        // parameter and which is what the graph gives.
+        let profile = document.new_graph();
+        assert_eq!((profile.as_str(), document.current()), ("graph", "graph"));
+        let circle = document.add_node("curve.circle", [0.0, 0.0]);
+        assert!(document.set_input(circle, "radius", "0.5"));
+        assert!(document.toggle_exposed(circle, "radius"));
+        document.toggle_output(circle, "circle");
+        assert!(document.is_exposed(circle, "radius") && document.is_output(circle, "circle"));
+
+        // Back in the first graph it can be picked like any node.
+        assert!(document.open("tube"));
+        let entry = document
+            .palette()
+            .into_iter()
+            .find(|entry| entry.to_string() == "Graph / graph")
+            .unwrap();
+        let used = document.add(entry.kind, [0.0, 0.0]);
+        let view = document.view(used).unwrap();
+        assert_eq!((view.title.as_str(), view.known), ("graph", true));
+        assert_eq!(view.inputs[0].name, "radius");
+        assert_eq!(view.outputs[0].ty.name(), "circle");
+        assert_eq!(document.input_text(used, "radius").unwrap().0, "0.5");
+
+        // Its circle is a profile, and a thicker one than before.
+        assert!(document.connect(used, "circle", sweep, "profile"));
+        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        let thick = radius(&document);
+        assert!(thick > thin + 0.2, "{thick} {thin}");
+        assert!(document.set_input(used, "radius", "0.25"));
+        assert!((radius(&document) - thin).abs() < 1e-3);
+
+        // An edit inside the other graph is seen here.
+        document.reset(used, "radius");
+        document.open("graph");
+        assert!(document.is_exposed(circle, "radius"));
+        assert!(document.set_param("radius", "1"));
+        assert_eq!(document.param_text("radius").as_deref(), Some("1"));
+        document.open("tube");
+        assert!(radius(&document) > thick);
+
+        // A graph can not be put into one which it is used by.
+        document.open("graph");
+        assert!(document.palette().iter().all(|entry| entry.kind != NodeKind::Graph("tube".into())));
+
+        // One program per graph and the one of the preview, however many
+        // edits there were.
+        let graphs = document.graphs().len();
+        let session = document.session();
+        assert!(session.lock().unwrap().engine_mut().programs().len() <= graphs + 1);
+        drop(session);
+
+        // All of it survives its file.
+        let loaded = Document::from_json(&document.to_json()).unwrap();
+        assert_eq!(loaded.graphs(), ["fence", "graph", "instances", "tube"]);
+        let mut loaded = loaded;
+        loaded.open("tube");
+        assert!(radius(&loaded) > thick);
+    }
+
+    #[test]
+    fn a_graph_can_run_for_each_element() {
+        let mut document = Document::example();
+        let [curve, circle, sweep] = nodes(&document);
+
+        // A graph which sweeps a circle of any radius along the curve.
+        let name = document.new_graph();
+        let inner_curve = document.add_node("curve.nurbs", [0.0, 0.0]);
+        let points: Vec<String> = (0..8)
+            .flat_map(|i| [((i % 2) as f32).to_string(), i.to_string(), "0".into(), "1".into()])
+            .collect();
+        assert!(document.set_input(inner_curve, "points", &points.join(",")));
+        let knots: Vec<_> = clamped_uniform_knots(8).iter().map(f32::to_string).collect();
+        assert!(document.set_input(inner_curve, "knots", &knots.join(",")));
+        let inner_circle = document.add_node("curve.circle", [0.0, 0.0]);
+        document.toggle_exposed(inner_circle, "radius");
+        let inner_sweep = document.add_node("curve.sweep", [0.0, 0.0]);
+        assert!(document.connect(inner_curve, "segments", inner_sweep, "spine"));
+        assert!(document.connect(inner_circle, "circle", inner_sweep, "profile"));
+        document.toggle_output(inner_sweep, "surface");
+
+        // Back in the first graph, three tubes of three radii.
+        document.open("tube");
+        let radii = document.add_node("value.f32", [0.0, 0.0]);
+        assert!(document.set_input(radii, "values", "0.1, 0.2, 0.3"));
+        let tubes = document.add(NodeKind::Graph(name), [0.0, 0.0]);
+        assert!(document.connect(radii, "values", tubes, "radius"));
+        assert!(document.can_be_each(tubes, "radius") && !document.can_be_each(sweep, "spine"));
+        document.toggle_each(tubes, "radius");
+        assert!(document.is_each(tubes, "radius"));
+        assert_eq!(document.input_text(tubes, "radius").unwrap().0, "each element");
+
+        document.set_display(Some(tubes));
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("the tubes are a surface");
+        };
+        let Drawn { key, drawable, .. } = drawn[0];
+        assert_eq!(drawable.ty.name, "tube_patch");
+        // The numbers, the curve once, and a circle and a sweep for each.
+        assert_eq!(document.status(), "`tube_patch` drawn as it is, 8 nodes ran");
+        let session = document.session();
+        let patches = session.lock().unwrap().engine_mut().fetch_key::<u32>(key).unwrap().len() / 42;
+        // Three tubes, each of the five segments of the curve and two caps.
+        assert_eq!(patches, 3 * (5 + 2));
+        drop(session);
+
+        // Once for all of it again, which is one tube of the first radius.
+        document.toggle_each(tubes, "radius");
+        assert!(!document.is_each(tubes, "radius"));
+        let _ = (curve, circle);
+    }
+
+    #[test]
+    fn a_broken_graph_says_what_is_wrong_where_it_is_used() {
+        let mut document = Document::example();
+        let [_, _, sweep] = nodes(&document);
+
+        let name = document.new_graph();
+        let inner = document.add_node("curve.sweep", [0.0, 0.0]);
+        document.toggle_output(inner, "surface");
+        document.open("tube");
+        let used = document.add(NodeKind::Graph(name), [0.0, 0.0]);
+        document.set_display(Some(used));
+
+        // The sweep in there has no profile, which is the real problem.
+        assert!(document.status().contains("something has to be connected"), "{}", document.status());
+        assert!(!document.view(used).unwrap().known);
+
+        // Everything else keeps working.
+        document.set_display(Some(sweep));
+        assert!(matches!(document.shown(), Shown::Drawn(_)));
+    }
+
+    #[test]
+    fn outputs_and_parameters_can_be_taken_back() {
+        let mut document = Document::example();
+        let [_, circle, sweep] = nodes(&document);
+
+        // The surface is an output of the example already.
+        document.toggle_output(circle, "circle");
+        let names: Vec<_> = document.graph().outputs().iter().map(|o| o.name.clone()).collect();
+        assert_eq!(names, ["surface", "circle"]);
+        document.toggle_output(sweep, "surface");
+        assert!(!document.is_output(sweep, "surface") && document.is_output(circle, "circle"));
+
+        // The value an input had is what the parameter starts with, and
+        // what it goes back to.
+        assert!(document.toggle_exposed(circle, "radius"));
+        assert_eq!(document.input_text(circle, "radius").unwrap(), ("parameter `radius`".into(), false));
+        assert_eq!(document.param_text("radius").as_deref(), Some("0.25"));
+        assert!(document.toggle_exposed(circle, "radius"));
+        // Nothing takes the parameter anymore, so it is gone.
+        assert!(document.graph().param("radius").is_none());
+        assert!(!document.is_exposed(circle, "radius"));
+        assert_eq!(document.input_text(circle, "radius").unwrap().0, "0.25");
+        // A link is not a value to expose.
+        assert!(!document.toggle_exposed(sweep, "spine"));
+    }
+
+    /// The second example puts rings onto points along its curve.
+    #[test]
+    fn the_examples_run() {
+        let mut document = Document::example();
+        assert_eq!(document.graphs(), ["fence", "instances", "tube"]);
+        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        assert!(document.open("instances"));
+        assert!(document.error().is_none(), "{:?}", document.error());
+        assert!(matches!(document.shown(), Shown::Drawn(_)));
+    }
+
+    #[test]
+    fn a_document_survives_its_file() {
+        let document = Document::example();
+        let mut loaded = Document::from_json(&document.to_json()).unwrap();
+        assert_eq!(loaded.graphs(), ["fence", "instances", "tube"]);
+        assert!(loaded.open("tube"));
+        assert_eq!(loaded.graph(), document.graph());
+        // The same graph is the same work, so it shows the very same value.
+        assert_eq!(loaded.shown(), document.shown());
+
+        // A node nobody knows is still shown with its links.
+        let mut graph = document.graph().clone();
+        let [curve, _, _] = nodes(&document);
+        let unknown = graph.add("someone_elses.node");
+        graph.connect(curve, "segments", unknown, "curve").unwrap();
+        let loaded = Document::new(graph);
+        let view = loaded.view(unknown).unwrap();
+        assert!(!view.known);
+        assert_eq!(view.inputs[0].name, "curve");
+    }
+
+    #[test]
+    fn an_input_to_pick_from_offers_its_choices() {
+        use oneiroi_core::node::{NodeDef, PortDecl};
+        static PICK: NodeDef = NodeDef {
+            id: "test.pick",
+            version: 0,
+            inputs: &[PortDecl::new::<u32>("mode").choices(&["first", "second", "third"])],
+            outputs: &[PortDecl::new::<u32>("mode")],
+            cpu: |inputs, outputs| outputs.set(0, &[inputs.choice(0) as u32]),
+            gpu: &[],
+        };
+        let mut document = Document::example();
+        document.registry.register(&PICK);
+        let node = document.add(NodeKind::Node("test.pick".into()), [0.0, 0.0]);
+
+        let first = vec!["first".to_string(), "second".into(), "third".into()];
+        assert_eq!(document.input_choice(node, "mode"), Some((first.clone(), 0)));
+        assert!(document.choose(node, "mode", "third"));
+        assert_eq!(document.input_choice(node, "mode"), Some((first, 2)));
+        assert!(!document.choose(node, "mode", "fourth"));
+        // Other inputs have nothing to pick from.
+        let [curve, ..] = nodes(&document);
+        assert_eq!(document.input_choice(curve, "points"), None);
+    }
+
+    #[test]
+    fn what_can_not_be_drawn_is_shown_through_a_conversion() {
+        use oneiroi_core::node::{GenericNode, GenericPort, NodeDef, PortDecl};
+        use oneiroi_nodes::primitive::Circle;
+        // Numbers as circles of that radius, only for this test.
+        static AS_CIRCLES: GenericNode = GenericNode {
+            id: "test.as_circles",
+            inputs: &[GenericPort::exact::<f32>("values")],
+            outputs: &[GenericPort::exact::<Circle>("circles")],
+        };
+        static F32_AS_CIRCLES: NodeDef = NodeDef {
+            id: "test.as_circles.f32",
+            version: 0,
+            inputs: &[PortDecl::new::<f32>("values")],
+            outputs: &[PortDecl::new::<Circle>("circles")],
+            cpu: |inputs, outputs| {
+                let circles: Vec<_> = inputs.get::<f32>(0).iter().map(|r| Circle::new(*r)).collect();
+                outputs.set(0, &circles);
+            },
+            gpu: &[],
+        };
+        let mut document = Document::example();
+        let value = document.add_node("value.f32", [0.0, 0.0]);
+        document.set_display(Some(value));
+        assert!(matches!(document.shown(), Shown::Nothing));
+
+        document.registry.register_instance(&AS_CIRCLES, &F32_AS_CIRCLES);
+        document.registry.add_conversion(&AS_CIRCLES);
+        document.set_display(Some(value));
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("the numbers are not drawn as circles");
+        };
+        let Drawn { drawable, .. } = drawn[0];
+        assert_eq!(drawable.ty, Circle::INFO);
+        // A link into a port which takes circles goes through it as well.
+        let [_, circle, sweep] = nodes(&document);
+        assert!(document.converts(value, "values", sweep, "profile"));
+        assert!(!document.converts(circle, "circle", sweep, "profile"));
+    }
+
+    #[test]
+    fn a_rectangle_is_shown_as_its_curve() {
+        let mut document = Document::example();
+        let rectangle = document.add_node("curve.rectangle", [0.0, 0.0]);
+        document.set_display(Some(rectangle));
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("the rectangle is not drawn");
+        };
+        let Drawn { drawable, .. } = drawn[0];
+        assert_eq!(drawable.ty.name, "cubic_nurbs_segment");
+        assert!(document.error().is_none());
+    }
+
+    #[test]
+    fn the_new_ports_make_parameters_and_outputs() {
+        let mut document = Document::example();
+        let [_, circle, sweep] = nodes(&document);
+        let output = document.graph().output_node().unwrap();
+        let input = document.add(NodeKind::Input, [0.0, 0.0]);
+        assert!(document.view(input).unwrap().outputs.iter().any(|port| port.name == NEW_PORT));
+
+        // The circle becomes a second output, next to the surface: the output
+        // node shows both, each drawn as it is.
+        assert!(document.connect(circle, "circle", output, NEW_PORT));
+        let names: Vec<_> = document.graph().outputs().iter().map(|o| o.name.clone()).collect();
+        assert_eq!(names, ["surface", "circle"]);
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("the outputs are not drawn");
+        };
+        let types: Vec<_> = drawn.iter().map(|drawn| drawn.drawable.ty.name).collect();
+        assert_eq!(types, ["tube_patch", "circle"]);
+        assert!(document.status().starts_with("2 values drawn as they are"));
+        // Named after the output, with a number when that is taken.
+        assert!(document.connect(sweep, "surface", output, NEW_PORT));
+        assert_eq!(document.graph().outputs()[2].name, "surface 2");
+
+        // The radius becomes a parameter of its type, which starts at the
+        // radius the circle had.
+        assert!(document.connect(input, NEW_PORT, circle, "radius"));
+        let param = document.graph().param("radius").unwrap();
+        assert_eq!((param.ty.as_deref(), param.card), (Some("f32"), Some(Card::One)));
+        assert_eq!(document.param_text("radius").as_deref(), Some("0.25"));
+        assert!(document.is_exposed(circle, "radius"));
+        assert!(document.set_param("radius", "0.5"));
+        assert!(!document.set_param("radius", "nope"));
+
+        assert!(document.rename_param("radius", "size"));
+        assert!(!document.rename_param("size", " "));
+        assert_eq!(document.graph().exposed_as(circle, "radius"), Some("size"));
+        assert!(document.rename_output("surface 2", "again"));
+        document.move_output("again", -1);
+        let names: Vec<_> = document.graph().outputs().iter().map(|o| o.name.clone()).collect();
+        assert_eq!(names, ["surface", "again", "circle"]);
+        document.remove_output("again");
+        document.remove_param("size");
+        assert!(!document.is_exposed(circle, "radius"));
+        // Taking an output back is cutting its link.
+        document.disconnect(circle, "circle", output, "circle");
+        assert_eq!(document.graph().outputs().len(), 1);
+    }
+
+    #[test]
+    fn a_new_graph_has_an_input_and_an_output() {
+        let mut document = Document::example();
+        document.new_graph();
+        assert!(document.graph().input_node().is_some() && document.graph().output_node().is_some());
+        assert_eq!(document.displayed(), document.graph().output_node());
+        assert_eq!(document.shown(), Shown::Nothing);
+    }
+
+    #[test]
+    fn the_fence_is_shown_as_a_whole() {
+        let mut document = Document::example();
+        assert!(document.open("fence"));
+        assert!(document.error().is_none(), "{:?}", document.error());
+        // Its output node shows every part of it at once, each made once and
+        // put where it goes: the rails, the posts and their caps, and the
+        // pickets.
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("the fence is not drawn");
+        };
+        assert_eq!(drawn.len(), 8);
+        assert_eq!(drawn.iter().filter(|drawn| drawn.shape.is_some()).count(), 8);
+        assert!(document.set_param("length", "6"));
+        assert!(matches!(document.shown(), Shown::Drawn(_)));
+    }
+
+    #[test]
+    fn types_are_typed_in_by_their_components() {
+        use oneiroi_nodes::curve::{ControlPoint, EvaluatedFrame, nurbs::CubicNurbsSegmentCache};
+
+        let labels = |ty: &TypeInfo| components(ty).map(|all| all.into_iter().map(|c| c.label).collect::<Vec<_>>());
+        assert_eq!(labels(&f32::INFO), Some(vec![String::new()]));
+        assert_eq!(labels(&Vec3::INFO), Some(vec!["x".into(), "y".into(), "z".into()]));
+        assert_eq!(components(&u32::INFO).unwrap()[0].scalar, Scalar::U32);
+        // The position is the only vector, so its numbers are its axes.
+        assert_eq!(labels(&ControlPoint::INFO), Some(vec!["x".into(), "y".into(), "z".into(), "weight".into()]));
+        // Curves and frames are linked, never typed in.
+        assert_eq!(labels(&CubicNurbsSegmentCache::INFO), None);
+        assert_eq!(labels(&EvaluatedFrame::INFO), None);
+    }
+
+    #[test]
+    fn inputs_are_typed_in_number_by_number() {
+        let (mut document, [curve, circle, sweep, mesh]) = meshed();
+        let points = Target::Input(curve, "points".into());
+        let fields = document.fields(&points).unwrap();
+        assert_eq!((fields.components.len(), fields.card), (4, Card::Many));
+        let count = fields.elements.len();
+        assert!(count >= 4);
+
+        // One number of one point.
+        assert!(document.set_component(&points, 1, 2, "0.75"));
+        assert_eq!(document.fields(&points).unwrap().elements[1][2], "0.75");
+        let generation = document.session().lock().unwrap().generation();
+        assert!(!document.set_component(&points, 1, 2, "0.7x"));
+        assert!(!document.set_component(&points, 1, 2, "inf"));
+        assert!(!document.set_component(&points, count, 0, "1"));
+        // The same number again changes nothing.
+        assert!(document.set_component(&points, 1, 2, "0.750"));
+        assert_eq!(document.session().lock().unwrap().generation(), generation);
+
+        // Another point copies the last one, and points can be taken out.
+        assert!(document.add_element(&points));
+        let elements = document.fields(&points).unwrap().elements;
+        assert_eq!((elements.len(), &elements[count]), (count + 1, &elements[count - 1]));
+        assert!(document.remove_element(&points, 1));
+        assert!(!document.remove_element(&points, count));
+        assert_eq!(document.fields(&points).unwrap().elements.len(), count);
+
+        // A single number has no elements to add or take out.
+        let tolerance = Target::Input(mesh, "tolerance".into());
+        assert_eq!(document.fields(&tolerance).unwrap().card, Card::One);
+        assert!(!document.add_element(&tolerance) && !document.remove_element(&tolerance, 0));
+        assert!(document.set_component(&tolerance, 0, 0, "0.05"));
+        assert_eq!(document.input_text(mesh, "tolerance").unwrap().0, "0.05");
+
+        // A link is no number, and a choice is picked instead.
+        assert!(document.fields(&Target::Input(sweep, "spine".into())).is_none());
+        assert!(document.fields(&Target::Input(sweep, "ends".into())).is_none());
+
+        // What a parameter starts at is typed in the same way.
+        assert!(document.toggle_exposed(circle, "radius"));
+        let radius = Target::Param("radius".into());
+        assert_eq!(document.fields(&radius).unwrap().elements, [["0.25"]]);
+        assert!(document.set_component(&radius, 0, 0, "0.5"));
+        assert_eq!(document.param_text("radius").as_deref(), Some("0.5"));
+    }
+
+    #[test]
+    fn a_curve_is_drawn_right_at_an_input() {
+        let (mut document, [_, _, sweep, _]) = meshed();
+        // Nothing scales the sweep of the example yet, so a curve can be
+        // drawn there, flat at 1 to start with.
+        assert!(document.curve_drawing(sweep, "scale").is_none());
+        assert!(document.can_draw_curve(sweep, "scale"));
+        assert!(!document.can_draw_curve(sweep, "spine"));
+        let before = document.session().lock().unwrap().generation();
+        assert!(document.draw_curve(sweep, "scale"));
+        let drawing = document.curve_drawing(sweep, "scale").unwrap();
+        assert_eq!((drawing.points.len(), drawing.interpolation, drawing.inline), (2, 0, true));
+        assert!(!document.can_draw_curve(sweep, "scale"));
+        assert_eq!(document.input_text(sweep, "scale").unwrap(), ("Curve 2D, drawn here".into(), false));
+
+        // Down to a point: the surface changes.
+        let points = [Vec2::new(0.0, 1.0), Vec2::new(0.5, 0.8), Vec2::new(1.0, 0.0)];
+        assert!(document.set_curve(sweep, "scale", &points, 1));
+        assert_ne!(document.session().lock().unwrap().generation(), before);
+        assert!(document.error().is_none(), "{:?}", document.error());
+        let drawing = document.curve_drawing(sweep, "scale").unwrap();
+        assert_eq!((drawing.points, drawing.interpolation), (points.to_vec(), 1));
+        // As straight lines, the curve is drawn through its points.
+        let line = document.curve_drawing(sweep, "scale").unwrap().line();
+        assert!(points.iter().all(|point| line.iter().any(|drawn| drawn.distance(*point) < 1e-4)));
+
+        // Put back, there is nothing drawn there anymore.
+        document.reset(sweep, "scale");
+        assert!(document.curve_drawing(sweep, "scale").is_none());
+    }
+
+    #[test]
+    fn a_curve_2d_node_is_drawn_too() {
+        let mut document = Document::example();
+        let curve = document.add_node("curve.curve_2d", [0.0, 0.0]);
+        // At its default: flat at 1.
+        let drawing = document.curve_drawing(curve, "points").unwrap();
+        assert_eq!((drawing.points, drawing.inline), (vec![Vec2::new(0.0, 1.0), Vec2::ONE], false));
+        assert!(document.curve_drawing(curve, "interpolation").is_none());
+        assert!(document.set_curve(curve, "points", &[Vec2::ZERO, Vec2::new(1.0, 2.0)], 2));
+        assert_eq!(document.input_choice(curve, "interpolation").unwrap().1, 2);
+        assert_eq!(document.curve_drawing(curve, "points").unwrap().points[1], Vec2::new(1.0, 2.0));
+    }
+
+    #[test]
+    fn a_gizmo_drags_what_a_node_is_made_of() {
+        let (mut document, [curve, circle, sweep, _]) = meshed();
+        // The control points of the curve, joined as its control polygon.
+        let gizmo = document.gizmo(curve).unwrap();
+        let count = document.fields(&Target::Input(curve, "points".into())).unwrap().elements.len();
+        assert_eq!(gizmo.handles.len(), count);
+        assert_eq!(gizmo.guides.len(), 1);
+
+        let before = document.session().lock().unwrap().generation();
+        let handle = gizmo.handles[2].clone();
+        assert!(document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+        assert_ne!(document.session().lock().unwrap().generation(), before);
+        assert_eq!(document.gizmo(curve).unwrap().handles[2].at, [1.0, 2.0, 3.0]);
+        let point = &document.fields(&Target::Input(curve, "points".into())).unwrap().elements[2];
+        assert_eq!(point[..3], ["1", "2", "3"]);
+        // Dragged to where it is, nothing changes.
+        let handle = document.gizmo(curve).unwrap().handles[2].clone();
+        assert!(!document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+
+        // A circle's radius, and a sweep has no gizmo.
+        let radius = document.gizmo(circle).unwrap().handles[0].clone();
+        assert!(document.drag_gizmo(circle, &radius, [0.5, 0.0, 0.0]));
+        assert_eq!(document.input_text(circle, "radius").unwrap().0, "0.5");
+        assert!(document.gizmo(sweep).is_none());
+
+        // A linked input is not the gizmo's to show.
+        let points = document.add_node("value.vec3", [0.0, 0.0]);
+        let line = document.add_node("curve.polyline", [0.0, 0.0]);
+        assert!(document.connect(points, "values", line, "points"));
+        assert!(document.gizmo(line).unwrap().handles.is_empty());
+        assert_eq!(document.gizmo(points).unwrap().handles.len(), 1);
+    }
+
+    #[test]
+    fn values_are_read_and_written_as_text() {
+        assert_eq!(
+            parse_value("1, 2.5  3", Scalar::F32),
+            Some(Value::F32(vec![1.0, 2.5, 3.0]))
+        );
+        assert_eq!(parse_value("4,5", Scalar::U32), Some(Value::U32(vec![4, 5])));
+        assert_eq!(parse_value("-1", Scalar::U32), None);
+        assert_eq!(parse_value("", Scalar::F32), Some(Value::F32(vec![])));
+        assert_eq!(format_value(&Value::F32(vec![0.5, 2.0])), "0.5, 2");
+    }
+}

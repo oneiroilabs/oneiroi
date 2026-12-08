@@ -1,235 +1,1035 @@
-use iced::widget::{
-    Text, button, center, center_x, column, container, operation, scrollable, shader, space, text,
-    text_input,
-};
-use iced::{Center, Color, Element, Fill, Function, Subscription, Task, Theme, Vector};
-use iced::{Point, window};
-use iced_nodegraph::{
-    ColorQuad, EdgeId, Node, NodeGraph, NodeId, PinStyle, default_pin_style, node, node_graph,
-};
-use oneiroi_editor::Message;
-use oneiroi_editor::node_test::my_node;
-//use iced_aw::{TabBar, TabLabel, Tabs};
-use oneiroi_editor::viewport::OneiroiScene;
+use std::collections::HashMap;
 
-use std::collections::BTreeMap;
+use iced::widget::{
+    button, canvas, checkbox, stack, column, container, markdown, pick_list, row, scrollable, shader, space,
+    text, text_input, tooltip,
+};
+use iced::{Center, Color, Element, Fill, Point, Theme, Vector};
+use iced_nodegraph::{
+    ColorQuad, EdgeStyle, Keymap, NodeGraph, NodeStyle, Pattern, PinDirection, PinRef,
+    default_can_connect, default_edge_style,
+    default_node_style, edge, node, node_header, pin,
+};
+use oneiroi_core::node::Card;
+use oneiroi_core::shader::LodColors;
+use oneiroi_editor::curve_edit::CurveEdit;
+use oneiroi_editor::gizmo_view::GizmoOverlay;
+use oneiroi_editor::document::{CurveDrawing, Document, Fields, PaletteEntry, Side, Target, parse_word};
+use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
+use oneiroi_editor::look::{self, PinLook};
+use oneiroi_graph::Note;
+use oneiroi_editor::preview::{Detail, Preview};
+use oneiroi_graph::{Input, NodeId, NodeKind};
+
+/// How finely the preview draws surfaces, from fine to coarse, and last
+/// as fine as a budget of triangles allows.
+const DETAIL: [(&str, Detail); 5] = [
+    ("finest", Detail::Pixels(4.0)),
+    ("fine", Detail::Pixels(8.0)),
+    ("coarse", Detail::Pixels(16.0)),
+    ("coarsest", Detail::Pixels(32.0)),
+    ("20k triangles", Detail::Triangles(20_000)),
+];
+
+/// How the preview can colour surfaces, by what the editor calls it.
+const COLORS: [(&str, LodColors); 3] = [
+    ("shaded", LodColors::Shaded),
+    ("detail", LodColors::Detail),
+    ("meshlets", LodColors::Meshlets),
+];
+
+/// Where a graph is saved to and loaded from, next to where the editor runs.
+const FILE: &str = "graph.json";
 
 fn main() -> iced::Result {
     env_logger::init();
 
-    iced::daemon(Example::new, Example::update, Example::view)
-        .subscription(Example::subscription)
-        .title(Example::title)
-        .theme(Example::theme)
-        .scale_factor(Example::scale_factor)
+    iced::application(Editor::new, Editor::update, Editor::view)
+        .title("Oneiroi")
+        .theme(Editor::theme)
+        .window_size((1280.0, 720.0))
         .run()
 }
 
-struct Example {
-    windows: BTreeMap<window::Id, Window>,
+type Pin = PinRef<u32, String>;
+
+#[derive(Debug, Clone)]
+enum Message {
+    Connected(Pin, Pin),
+    Disconnected(Pin, Pin),
+    Moved(Vector, Vec<u32>),
+    Deleted(Vec<u32>),
+    Selected(Vec<u32>),
+    Panned(Point, f32),
+    EdgesCut(Vec<String>),
+    Add(PaletteEntry),
+    Open(String),
+    NewGraph,
+    Expose(u32, String),
+    Export(u32, String),
+    Each(u32, String),
+    Display(u32),
+    Edited(u32, String, String),
+    Committed(u32, String),
+    /// One of the choices of an input to pick from was picked.
+    Chosen(u32, String, String),
+    Reset(u32, String),
+    Frame,
+    Detail(usize),
+    /// How surfaces are coloured, by the name of one of [`COLORS`].
+    Colors(String),
+    Save,
+    Load,
+    /// Whether the inspector shows the notes of the ports to edit.
+    EditNotes(bool),
+    NoteLabel(u32, Side, String, String),
+    NoteDoc(u32, Side, String, String),
+    /// What the open graph says about itself.
+    GraphDoc(String),
+    /// A new name typed for a parameter or an output of the graph, by the
+    /// input or output node it is a port of.
+    PortName(u32, String, String),
+    /// The new name is done.
+    PortRenamed(u32, String),
+    /// A parameter or an output moves up or down among them.
+    PortMoved(u32, String, isize),
+    PortRemoved(u32, String),
+    /// What a parameter starts at, typed in.
+    ParamDefault(u32, String, String),
+    ParamDefaultCommitted(u32, String),
+    /// A number of an element of an input or a parameter typed in: which
+    /// element, which of its numbers, and the text.
+    Component(Target, usize, usize, String),
+    /// Another element at the end of a list.
+    AddElement(Target),
+    RemoveElement(Target, usize),
+    /// The points of a curve drawn at an input, moved, added or taken out.
+    CurveEdited(u32, String, Vec<glam::Vec2>),
+    /// How a curve drawn at an input gets from point to point.
+    CurveInterpolation(u32, String, String),
+    /// A curve drawn right at an input which takes one.
+    DrawCurve(u32, String),
+    /// A handle of the gizmo of a node dragged to a point.
+    GizmoDragged(u32, usize, [f32; 3]),
+    /// A link in documentation was clicked, which leads nowhere yet.
+    Link,
 }
 
-#[derive(Debug)]
-struct Window {
-    title: String,
-    scale_input: String,
-    current_scale: f32,
-    theme: Theme,
-    scene: OneiroiScene,
+struct Editor {
+    document: Document,
+    selected: Vec<NodeId>,
+    /// Pan and zoom of the graph.
+    camera: (Point, f32),
+    /// What is typed into an input and not committed yet.
+    edits: HashMap<(NodeId, String), String>,
+    /// What is typed into a number of an element, by its target, element
+    /// and component. It is kept while it is typed, even when it is
+    /// already set, so a number can be typed as `1.` on the way to `1.5`.
+    typing: HashMap<(Target, usize, usize), String>,
+    /// Counts up to aim the preview at the mesh again.
+    frame: u64,
+    /// What the last save, load or edit had to say.
+    note: Option<String>,
+    /// Which of [`DETAIL`] the preview uses.
+    detail: usize,
+    colors: LodColors,
+    edit_notes: bool,
+    /// The documentation shown in tooltips, parsed, by its markdown. Made
+    /// anew after every update, since a view can only borrow it.
+    docs: HashMap<String, markdown::Content>,
 }
 
-impl Example {
-    fn new() -> (Self, Task<Message>) {
-        let (_, open) = window::open(window::Settings::default());
+/// The pins of a node are named after its ports. An input and an output
+/// may share a name, so they get told apart.
+fn input_pin(name: &str) -> String {
+    format!("in:{name}")
+}
 
-        (
-            Self {
-                windows: BTreeMap::new(),
-            },
-            open.map(Message::WindowOpened),
-        )
-    }
+fn output_pin(name: &str) -> String {
+    format!("out:{name}")
+}
 
-    fn title(&self, window: window::Id) -> String {
-        self.windows
-            .get(&window)
-            .map(|window| window.title.clone())
-            .unwrap_or_default()
-    }
+/// Sorts the two ends of a link into `(node, output)` and `(node, input)`.
+fn ends(a: &Pin, b: &Pin) -> Option<((NodeId, String), (NodeId, String))> {
+    let output = |pin: &Pin| Some((pin.node_id.into(), pin.pin_id.strip_prefix("out:")?.to_owned()));
+    let input = |pin: &Pin| Some((pin.node_id.into(), pin.pin_id.strip_prefix("in:")?.to_owned()));
+    output(a)
+        .zip(input(b))
+        .or_else(|| output(b).zip(input(a)))
+}
 
-    fn update(&mut self, message: Message) -> Task<Message> {
-        match message {
-            Message::OpenWindow => {
-                let Some(last_window) = self.windows.keys().last() else {
-                    return Task::none();
-                };
-
-                window::position(*last_window)
-                    .then(|last_position| {
-                        let position =
-                            last_position.map_or(window::Position::Default, |last_position| {
-                                window::Position::Specific(last_position + Vector::new(20.0, 20.0))
-                            });
-
-                        let (_, open) = window::open(window::Settings {
-                            position,
-                            ..window::Settings::default()
-                        });
-
-                        open
-                    })
-                    .map(Message::WindowOpened)
-            }
-            Message::WindowOpened(id) => {
-                let window = Window::new(self.windows.len() + 1);
-                let focus_input = operation::focus(format!("input-{id}"));
-
-                self.windows.insert(id, window);
-
-                focus_input
-            }
-            Message::WindowClosed(id) => {
-                self.windows.remove(&id);
-
-                if self.windows.is_empty() {
-                    iced::exit()
-                } else {
-                    Task::none()
-                }
-            }
-            Message::ScaleInputChanged(id, scale) => {
-                if let Some(window) = self.windows.get_mut(&id) {
-                    window.scale_input = scale;
-                }
-
-                Task::none()
-            }
-            Message::ScaleChanged(id, scale) => {
-                if let Some(window) = self.windows.get_mut(&id) {
-                    window.current_scale = scale
-                        .parse()
-                        .unwrap_or(window.current_scale)
-                        .clamp(0.5, 5.0);
-                }
-
-                Task::none()
-            }
-            Message::TitleChanged(id, title) => {
-                if let Some(window) = self.windows.get_mut(&id) {
-                    window.title = title;
-                }
-
-                Task::none()
-            }
-            Message::TabSelected(a) => {
-                println!("{a}");
-                Task::none()
-            }
-            Message::SphereHit(id) => {
-                println!("Message published.");
-                Task::none()
-            }
-        }
-    }
-
-    fn view(&self, window_id: window::Id) -> Element<'_, Message> {
-        if let Some(window) = self.windows.get(&window_id) {
-            center(window.view(window_id)).into()
-        } else {
-            space().into()
-        }
-    }
-
-    fn theme(&self, window: window::Id) -> Option<Theme> {
-        Some(self.windows.get(&window)?.theme.clone())
-    }
-
-    fn scale_factor(&self, window: window::Id) -> f32 {
-        self.windows
-            .get(&window)
-            .map(|window| window.current_scale)
-            .unwrap_or(1.0)
-    }
-
-    fn subscription(&self) -> Subscription<Message> {
-        window::close_events().map(Message::WindowClosed)
+/// What the tooltip of a node title says, as markdown.
+fn node_tip(title: &str, doc: &str) -> String {
+    match doc.trim().is_empty() {
+        true => format!("**{title}**"),
+        false => format!("**{title}**\n\n{}", doc.trim()),
     }
 }
 
-impl Window {
-    fn new(count: usize) -> Self {
+impl Editor {
+    fn new() -> Self {
         Self {
-            title: format!("Oneiroi - {}", env!("CARGO_PKG_VERSION")),
-            scale_input: "1.0".to_string(),
-            current_scale: 1.0,
-            theme: Theme::ALL[count % Theme::ALL.len()].clone(),
-            scene: OneiroiScene::new(),
+            document: Document::example(),
+            selected: Vec::new(),
+            camera: (Point::ORIGIN, 1.0),
+            edits: HashMap::new(),
+            typing: HashMap::new(),
+            frame: 0,
+            note: None,
+            detail: 1,
+            colors: LodColors::Shaded,
+            edit_notes: false,
+            docs: HashMap::new(),
+        }
+        .with_docs()
+    }
+
+    fn with_docs(mut self) -> Self {
+        self.parse_docs();
+        self
+    }
+
+    /// Parses the documentation of everything on the screen which is not
+    /// parsed yet, and forgets what is not on it anymore.
+    fn parse_docs(&mut self) {
+        let mut shown = Vec::new();
+        for (id, _) in self.document.graph().nodes() {
+            let Some(view) = self.document.view(id) else {
+                continue;
+            };
+            shown.push(node_tip(&view.title, &view.doc));
+            for port in view.inputs.iter().chain(&view.outputs) {
+                shown.push(look::port_tip(&self.document, port));
+            }
+        }
+        self.docs.retain(|doc, _| shown.contains(doc));
+        for doc in shown {
+            self.docs.entry(doc).or_insert_with_key(|doc| markdown::Content::parse(doc));
         }
     }
 
-    fn view(&self, id: window::Id) -> Element<'_, Message> {
-        /* let scale_input = iced::widget::column![
-            text("Window scale factor:"),
-            text_input("Window Scale", &self.scale_input)
-                .on_input(Message::ScaleInputChanged.with(id))
-                .on_submit(Message::ScaleChanged(id, self.scale_input.to_string()))
-        ];
+    /// `doc` rendered, in a box to float over the graph.
+    fn tip(&self, doc: &str) -> Element<'_, Message> {
+        let content: Element<'_, Message> = match self.docs.get(doc) {
+            Some(content) => markdown::view(content.items(), markdown::Settings::with_text_size(12, Theme::Dark))
+                .map(|_| Message::Link),
+            None => text(doc.to_string()).size(12).into(),
+        };
+        container(content)
+            .width(320)
+            .padding([6, 8])
+            .style(container::rounded_box)
+            .into()
+    }
 
-        let title_input = iced::widget::column![
-            text("Window title:"),
-            text_input("Window Title", &self.title)
-                .on_input(Message::TitleChanged.with(id))
-                .id(format!("input-{id}"))
-        ]; */
+    fn theme(&self) -> Theme {
+        Theme::Dark
+    }
 
-        //let new_window_button = button(text("New Window")).on_press(Message::OpenWindow);
+    fn update(&mut self, message: Message) {
+        self.on(message);
+        self.parse_docs();
+    }
 
-        /* let tab = TabBar::new(Message::TabSelected)
-        .push(1, iced_aw::TabLabel::Text("Snakish".into()))
-        .set_active_tab(&1); */
-        /* let tabs = Tabs::new(Message::TabSelected)
-        .push(
-            1,
-            TabLabel::Text(String::from("One")),
-            Text::new(String::from("One")).into(),
-        )
-        /* .push(
-            2,
-            TabLabel::Text(String::from("Two")),
-            Text::new(String::from("Two")).into(),
-        )
-        .push(
-            3,
-            TabLabel::Text(String::from("Three")),
-            Text::new(String::from("Three")).into(),
-        ) */
-        .set_active_tab(&1)
-        //.tab_bar_style(|t, s| Sty)
-        //.icon_font(ICON)
-        .tab_bar_position(iced_aw::TabBarPosition::Top)
-        .into(); */
+    fn on(&mut self, message: Message) {
+        self.note = None;
+        match message {
+            Message::Connected(a, b) => {
+                if let Some(((from, output), (to, input))) = ends(&a, &b) {
+                    self.document.connect(from, &output, to, &input);
+                }
+            }
+            Message::Disconnected(a, b) => {
+                if let Some(((from, output), (to, input))) = ends(&a, &b) {
+                    self.document.disconnect(from, &output, to, &input);
+                }
+            }
+            Message::Moved(delta, nodes) => {
+                let nodes: Vec<_> = nodes.into_iter().map(NodeId::from).collect();
+                self.document.move_nodes(&nodes, [delta.x, delta.y]);
+            }
+            Message::Deleted(nodes) => {
+                let nodes: Vec<_> = nodes.into_iter().map(NodeId::from).collect();
+                self.document.remove_nodes(&nodes);
+                self.selected.retain(|node| !nodes.contains(node));
+            }
+            Message::Selected(nodes) => {
+                self.selected = nodes.into_iter().map(NodeId::from).collect();
+                self.typing.clear();
+            }
+            Message::Panned(position, zoom) => self.camera = (position, zoom),
+            Message::EdgesCut(edges) => {
+                self.typing.clear();
+                for edge in edges {
+                    if let Some((node, input)) = edge.split_once(':')
+                        && let Ok(node) = node.parse::<u32>()
+                    {
+                        self.document.reset(node.into(), input);
+                    }
+                }
+            }
+            Message::Add(entry) => {
+                // Roughly the middle of what is visible of the graph.
+                let (pan, zoom) = self.camera;
+                let position = [300.0 / zoom - pan.x, 200.0 / zoom - pan.y];
+                let node = self.document.add(entry.kind, position);
+                self.selected = vec![node];
+            }
+            Message::Open(name) => {
+                if self.document.open(&name) {
+                    self.switched();
+                }
+            }
+            Message::NewGraph => {
+                self.document.new_graph();
+                self.switched();
+            }
+            Message::Expose(node, input) => {
+                self.edits.remove(&(node.into(), input.clone()));
+                self.forget(&Target::Input(node.into(), input.clone()));
+                self.document.toggle_exposed(node.into(), &input);
+            }
+            Message::Export(node, output) => {
+                self.document.toggle_output(node.into(), &output);
+            }
+            Message::Each(node, input) => {
+                self.forget(&Target::Input(node.into(), input.clone()));
+                self.document.toggle_each(node.into(), &input);
+            }
+            Message::Display(node) => {
+                // Another node is another thing to look at, which can be
+                // anywhere and of any size. Edits leave the camera alone.
+                if self.document.graph().display != Some(node.into()) {
+                    self.document.set_display(Some(node.into()));
+                    self.frame += 1;
+                }
+            }
+            Message::Edited(node, input, text) => {
+                self.edits.insert((node.into(), input), text);
+            }
+            Message::Committed(node, input) => {
+                let key = (NodeId::from(node), input);
+                if let Some(text) = self.edits.remove(&key)
+                    && !self.document.set_input(key.0, &key.1, &text)
+                {
+                    self.note = Some(format!("`{text}` is not a value for `{}`", key.1));
+                }
+            }
+            Message::Chosen(node, input, choice) => {
+                self.edits.remove(&(node.into(), input.clone()));
+                self.document.choose(node.into(), &input, &choice);
+            }
+            Message::Reset(node, input) => {
+                self.edits.remove(&(node.into(), input.clone()));
+                self.forget(&Target::Input(node.into(), input.clone()));
+                self.document.reset(node.into(), &input);
+            }
+            Message::Frame => self.frame += 1,
+            Message::Detail(detail) => {
+                self.detail = detail;
+                // A budget needs some frames to find its detail.
+                self.document.session().lock().unwrap().settling = 30;
+            }
+            Message::Colors(name) => {
+                if let Some((_, colors)) = COLORS.iter().find(|(known, _)| *known == name) {
+                    self.colors = *colors;
+                }
+            }
+            Message::Save => {
+                self.note = Some(match std::fs::write(FILE, self.document.to_json()) {
+                    Ok(()) => format!("saved to {FILE}"),
+                    Err(error) => format!("could not save to {FILE}: {error}"),
+                });
+            }
+            Message::Load => {
+                let loaded = std::fs::read_to_string(FILE)
+                    .map_err(|error| error.to_string())
+                    .and_then(|json| Document::from_json(&json).map_err(|error| error.to_string()));
+                self.note = Some(match loaded {
+                    Ok(document) => {
+                        self.document = document;
+                        self.switched();
+                        format!("loaded {FILE}")
+                    }
+                    Err(error) => format!("could not load {FILE}: {error}"),
+                });
+            }
+            Message::EditNotes(edit) => self.edit_notes = edit,
+            Message::NoteLabel(node, side, port, label) => {
+                let note = self.document.note(node.into(), side, &port);
+                let note = Note { label: Some(label), ..note };
+                self.document.set_note(node.into(), side, &port, note);
+            }
+            Message::NoteDoc(node, side, port, doc) => {
+                let note = self.document.note(node.into(), side, &port);
+                let note = Note { doc: Some(doc), ..note };
+                self.document.set_note(node.into(), side, &port, note);
+            }
+            Message::GraphDoc(doc) => {
+                let mut about = self.document.about().clone();
+                about.doc = Some(doc).filter(|doc| !doc.trim().is_empty());
+                self.document.set_about(about);
+            }
+            Message::PortName(node, port, name) => {
+                self.edits.insert((node.into(), format!("name:{port}")), name);
+            }
+            Message::PortRenamed(node, port) => {
+                let node = NodeId::from(node);
+                if let Some(name) = self.edits.remove(&(node, format!("name:{port}"))) {
+                    let renamed = match self.kind(node) {
+                        Some(NodeKind::Input) => self.document.rename_param(&port, &name),
+                        _ => self.document.rename_output(&port, &name),
+                    };
+                    if !renamed {
+                        self.note = Some(format!("`{name}` is taken or no name"));
+                    }
+                }
+            }
+            Message::PortMoved(node, port, by) => match self.kind(node.into()) {
+                Some(NodeKind::Input) => self.document.move_param(&port, by),
+                _ => self.document.move_output(&port, by),
+            },
+            Message::PortRemoved(node, port) => match self.kind(node.into()) {
+                Some(NodeKind::Input) => self.document.remove_param(&port),
+                _ => self.document.remove_output(&port),
+            },
+            Message::ParamDefault(node, param, text) => {
+                self.edits.insert((node.into(), format!("default:{param}")), text);
+            }
+            Message::ParamDefaultCommitted(node, param) => {
+                if let Some(text) = self.edits.remove(&(node.into(), format!("default:{param}")))
+                    && !self.document.set_param(&param, &text)
+                {
+                    self.note = Some(format!("`{text}` is not a value for `{param}`"));
+                }
+            }
+            Message::Component(target, element, component, text) => {
+                self.document.set_component(&target, element, component, &text);
+                self.typing.insert((target, element, component), text);
+            }
+            Message::AddElement(target) => {
+                self.forget(&target);
+                self.document.add_element(&target);
+            }
+            Message::RemoveElement(target, element) => {
+                self.forget(&target);
+                self.document.remove_element(&target, element);
+            }
+            Message::CurveEdited(node, input, points) => {
+                if let Some(drawing) = self.document.curve_drawing(node.into(), &input) {
+                    self.document.set_curve(node.into(), &input, &points, drawing.interpolation);
+                }
+            }
+            Message::CurveInterpolation(node, input, choice) => {
+                let index = INTERPOLATIONS.iter().position(|known| *known == choice);
+                if let (Some(index), Some(drawing)) = (index, self.document.curve_drawing(node.into(), &input)) {
+                    self.document.set_curve(node.into(), &input, &drawing.points, index);
+                }
+            }
+            Message::DrawCurve(node, input) => {
+                self.document.draw_curve(node.into(), &input);
+            }
+            Message::GizmoDragged(node, index, to) => {
+                let node = NodeId::from(node);
+                if let Some(handle) = self.document.gizmo(node).and_then(|gizmo| gizmo.handles.get(index).cloned()) {
+                    self.document.drag_gizmo(node, &handle, to);
+                }
+            }
+            Message::Link => {}
+        }
+    }
 
-        //let tab_bar = TabBar::new(Message::TabSelected)
-        //    .push(1, iced_aw::TabLabel::Text("Test".into()))
-        //    .set_active_tab(&1);
+    /// Lets go of what is typed into `target`, whose numbers changed some
+    /// other way.
+    fn forget(&mut self, target: &Target) {
+        self.typing.retain(|(typed, _, _), _| typed != target);
+    }
 
-        let mut node_graph = node_graph().width(500).height(300);
-        node_graph.push_node(node(0, Point::default(), my_node(&self.theme)));
+    fn kind(&self, node: NodeId) -> Option<NodeKind> {
+        self.document.graph().node(node).map(|node| node.kind.clone())
+    }
 
-        let viewport = shader(&self.scene).width(400).height(300);
-        let content = iced::widget::column![
-            node_graph, //new_window_button,
-            viewport    //tab_bar,
+    /// Another graph is on the screen: nothing of the old one applies.
+    fn switched(&mut self) {
+        self.selected.clear();
+        self.edits.clear();
+        self.camera = (Point::ORIGIN, 1.0);
+        self.frame += 1;
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let toolbar = row![
+            pick_list(
+                Some(self.document.current().to_string()),
+                self.document.graphs(),
+                |name| name.clone()
+            )
+            .on_select(Message::Open),
+            button("New graph").on_press(Message::NewGraph),
+            pick_list(None::<PaletteEntry>, self.document.palette(), |entry| entry.to_string())
+                .placeholder("Add node")
+                .on_select(Message::Add),
+            button("Save").on_press(Message::Save),
+            button("Load").on_press(Message::Load),
+            button("Frame").on_press(Message::Frame),
+            text(self.note.clone().unwrap_or_else(|| self.document.status())).size(13),
         ]
-        .spacing(50)
-        .width(Fill)
-        //.align_x(Center)
-        .height(Fill);
+        .spacing(8)
+        .align_y(Center);
+        let legend = text(
+            "●  one     [●]  a list     {●}  a list of lists     filled: exactly this type     ring: any type of a trait     dotted link: instances copied",
+        )
+        .size(11)
+        .color(Color::from_rgb(0.6, 0.6, 0.65));
 
-        container(scrollable(center_x(content))).padding(10).into()
+        let preview = shader(Preview {
+            session: self.document.session(),
+            frame: self.frame,
+            detail: DETAIL[self.detail].1,
+            colors: self.colors,
+        })
+        .width(Fill)
+        .height(Fill);
+        // The gizmo of the selected node, over the preview.
+        let gizmo = self
+            .selected
+            .first()
+            .and_then(|node| Some((*node, self.document.gizmo(*node)?)))
+            .filter(|(_, gizmo)| !gizmo.handles.is_empty() || !gizmo.guides.is_empty());
+        let preview: Element<'_, Message> = match gizmo {
+            Some((node, gizmo)) => {
+                let overlay: Element<'_, (usize, [f32; 3])> = canvas(GizmoOverlay {
+                    gizmo,
+                    session: self.document.session(),
+                })
+                .width(Fill)
+                .height(Fill)
+                .into();
+                let overlay = overlay.map(move |(handle, to)| Message::GizmoDragged(node.raw(), handle, to));
+                stack![preview, overlay].into()
+            }
+            None => preview.into(),
+        };
+
+        let mut detail = row![text("Detail").size(12)].spacing(4).align_y(Center);
+        for (index, (label, _)) in DETAIL.into_iter().enumerate() {
+            let button = button(text(label).size(11)).padding([1, 6]);
+            detail = detail.push(match index == self.detail {
+                true => button,
+                false => button.on_press(Message::Detail(index)),
+            });
+        }
+        // Coloured by how fine a patch is drawn, or by what it is drawn in.
+        let names: Vec<String> = COLORS.iter().map(|(name, _)| name.to_string()).collect();
+        let picked = COLORS.iter().find(|(_, colors)| *colors == self.colors).map(|(name, _)| name.to_string());
+        let detail = detail.push(
+            pick_list(picked, names, |name: &String| name.clone())
+                .text_size(11)
+                .padding([1, 6])
+                .on_select(Message::Colors),
+        );
+
+        let preview = column![preview, detail].spacing(4);
+
+        // The inspector has to come before the graph: a key typed into one
+        // of its fields is then taken by the field, and the graph only
+        // treats it as a shortcut (like deleting the selection) otherwise.
+        let side = column![preview, self.inspector()].spacing(8).width(420);
+        let content = row![side, column![toolbar, legend, self.graph()].spacing(8)].spacing(8);
+        container(content).padding(8).into()
+    }
+
+    fn graph(&self) -> Element<'_, Message> {
+        let document = &self.document;
+        let mut graph: NodeGraph<'_, u32, String, PinLook, Message, iced::Renderer, String> =
+            NodeGraph::default()
+                .view(self.camera.0, self.camera.1)
+                .on_connect(Message::Connected)
+                .on_disconnect(Message::Disconnected)
+                .on_move(Message::Moved)
+                .on_delete(Message::Deleted)
+                .on_select(Message::Selected)
+                .on_pan(Message::Panned)
+                .on_edge_delete(Message::EdgesCut)
+                // Selecting everything would fire while selecting the text
+                // of an input, and swap the inspector to another node.
+                .keymap(Keymap {
+                    select_all: None,
+                    ..Keymap::default()
+                })
+                .can_connect(move |a, b| {
+                    let (from, to) = match a.direction() {
+                        PinDirection::Output => (a, b),
+                        _ => (b, a),
+                    };
+                    let output = from.pin_id().strip_prefix("out:");
+                    let input = to.pin_id().strip_prefix("in:");
+                    default_can_connect(a, b)
+                        && output.zip(input).is_some_and(|(output, input)| {
+                            let (from, to) = ((*from.node_id()).into(), (*to.node_id()).into());
+                            document.accepts(from, output, to, input)
+                        })
+                })
+                .width(Fill)
+                .height(Fill);
+
+        for (id, data) in document.graph().nodes() {
+            let Some(view) = document.view(id) else {
+                continue;
+            };
+            let displayed = document.displayed() == Some(id);
+            let broken = !view.known || document.error().is_some_and(|e| e.node == Some(id));
+
+            let header = node_header(
+                container(
+                    row![
+                        tooltip(
+                            text(view.title.clone()).size(13).color(Color::WHITE),
+                            self.tip(&node_tip(&view.title, &view.doc)),
+                            tooltip::Position::Top,
+                        ),
+                        space::horizontal(),
+                        button(text(if displayed { "shown" } else { "show" }).size(11))
+                            .padding([1, 6])
+                            .on_press(Message::Display(id.raw())),
+                    ]
+                    .align_y(Center),
+                )
+                .padding([4, 8]),
+                if displayed {
+                    Color::from_rgb(0.15, 0.35, 0.6)
+                } else {
+                    Color::BLACK
+                },
+                1.0,
+            );
+
+            let mut pins = column![].spacing(4);
+            for port in &view.inputs {
+                let tip = self.tip(&look::port_tip(document, port));
+                let label = container(text(port.label.clone()).size(12)).padding(iced::Padding::ZERO.left(6));
+                let label = tooltip(label, tip, tooltip::Position::Left);
+                let look = look::pin_look(document, port);
+                pins = pins.push(
+                    container(pin!(Left, input_pin(&port.name), label, Input, look))
+                        .width(Fill)
+                        .align_left(Fill),
+                );
+            }
+            for port in &view.outputs {
+                let tip = self.tip(&look::port_tip(document, port));
+                let label = container(text(port.label.clone()).size(12)).padding(iced::Padding::ZERO.right(6));
+                let label = tooltip(label, tip, tooltip::Position::Right);
+                let look = look::pin_look(document, port);
+                pins = pins.push(
+                    container(pin!(Right, output_pin(&port.name), label, Output, look))
+                        .width(Fill)
+                        .align_right(Fill),
+                );
+            }
+
+            let body = column![header, container(pins).padding([8, 10])].width(190);
+            let position = Point::new(data.meta.position[0], data.meta.position[1]);
+            graph.push_node(
+                node(id.raw(), position, body)
+                    .selected(self.selected.contains(&id))
+                    .style(move |theme, status| {
+                        let base = default_node_style(theme, status);
+                        if broken {
+                            NodeStyle {
+                                border_color: ColorQuad::solid(Color::from_rgb(0.9, 0.2, 0.2)),
+                                ..base
+                            }
+                        } else {
+                            base
+                        }
+                    })
+                    .pin_style(|theme, pin, _, status| {
+                        let look: &PinLook = pin.info();
+                        iced_nodegraph::PinStyle {
+                            color: ColorQuad::solid(look.color),
+                            brackets: look.brackets,
+                            fill: look.fill,
+                            ..iced_nodegraph::default_pin_style(theme, status)
+                        }
+                    }),
+            );
+
+            for (name, input) in &data.inputs {
+                if let Input::Link { node, output, each } = input {
+                    let edge = edge!(
+                        PinRef::new(node.raw(), output_pin(output)),
+                        PinRef::new(id.raw(), input_pin(name)),
+                        format!("{}:{name}", id.raw()),
+                    );
+                    // A link a graph runs for each element of is dashed, one
+                    // which goes through a conversion dotted, like instances
+                    // copied into their shape: both cost work for every element.
+                    let converts = document.converts(*node, output, id, name);
+                    let edge = match (each, converts) {
+                        (true, _) => edge.style(|theme, status, _, _| EdgeStyle {
+                            pattern: Pattern::dashed(2.5, 8.0, 5.0),
+                            ..default_edge_style(theme, status)
+                        }),
+                        (false, true) => edge.style(|theme, status, _, _| EdgeStyle {
+                            pattern: Pattern::dashed(2.5, 2.5, 3.5),
+                            ..default_edge_style(theme, status)
+                        }),
+                        (false, false) => edge,
+                    };
+                    graph.push_edge(edge);
+                }
+            }
+        }
+        // The outputs of the graph are what is linked to its output node.
+        if let Some(output_node) = document.graph().output_node() {
+            for output in document.graph().outputs() {
+                graph.push_edge(edge!(
+                    PinRef::new(output.node.raw(), output_pin(&output.output)),
+                    PinRef::new(output_node.raw(), input_pin(&output.name)),
+                    format!("{}:{}", output_node.raw(), output.name),
+                ));
+            }
+        }
+
+        container(graph).width(Fill).height(Fill).into()
+    }
+
+    /// The inputs of the selected node, to type values into.
+    fn inspector(&self) -> Element<'_, Message> {
+        let selected = self.selected.first().copied();
+        let notes = checkbox(self.edit_notes)
+            .label("notes")
+            .text_size(11)
+            .on_toggle(Message::EditNotes);
+        let Some((node, view)) = selected.and_then(|node| Some((node, self.document.view(node)?)))
+        else {
+            // Without a node, what the graph says about itself where it is
+            // used in another.
+            let mut rows = column![row![text("Select a node to edit its inputs.").size(13), space::horizontal(), notes]]
+                .spacing(6);
+            if self.edit_notes {
+                let doc = self.document.about().doc.clone().unwrap_or_default();
+                rows = rows.push(
+                    text_input("What this graph does, where it is used as a node (markdown)", doc)
+                        .size(12)
+                        .on_input(Message::GraphDoc),
+                );
+            }
+            return container(rows).height(260).into();
+        };
+
+        let title = tooltip(
+            text(view.title.clone()).size(15),
+            self.tip(&node_tip(&view.title, &view.doc)),
+            tooltip::Position::Bottom,
+        );
+        let mut rows = column![row![title, space::horizontal(), notes].align_y(Center)].spacing(6);
+        if let Some(kind @ (NodeKind::Input | NodeKind::Output)) = self.kind(node) {
+            return container(scrollable(self.ports_of_graph(node, &kind, rows).padding(iced::Padding::ZERO.right(14)))).height(260).into();
+        }
+        for port in &view.inputs {
+            let key = (node, port.name.clone());
+            let (stored, editable) = self
+                .document
+                .input_text(node, &port.name)
+                .unwrap_or_default();
+            let label = tooltip(
+                text(port.label.clone()).size(12).width(150),
+                self.tip(&look::port_tip(&self.document, port)),
+                tooltip::Position::Right,
+            );
+
+            let choice = self.document.input_choice(node, &port.name);
+            let fields = self.document.fields(&Target::Input(node, port.name.clone()));
+            let drawing = self.document.curve_drawing(node, &port.name);
+            // A list, a vector or a curve gets a line of its own, under its
+            // label.
+            let stacked = drawing.is_some()
+                || fields.as_ref().is_some_and(|fields| fields.card != Card::One || fields.components.len() > 1);
+            let field: Element<'_, Message> = if let Some(drawing) = drawing {
+                self.curve_field(node, &port.name, drawing)
+            } else if self.document.can_draw_curve(node, &port.name) {
+                button(text("draw a curve").size(11))
+                    .padding([1, 6])
+                    .on_press(Message::DrawCurve(node.raw(), port.name.clone()))
+                    .into()
+            } else if let Some((choices, picked)) = choice {
+                let name = port.name.clone();
+                let picked = choices[picked].clone();
+                pick_list(Some(picked), choices, |choice: &String| choice.clone())
+                    .text_size(12)
+                    .on_select(move |choice| Message::Chosen(node.raw(), name.clone(), choice))
+                    .into()
+            } else if let Some(fields) = fields {
+                self.value_fields(Target::Input(node, port.name.clone()), fields)
+            } else if editable {
+                let name = port.name.clone();
+                let shown = self.edits.get(&key).cloned().unwrap_or(stored);
+                text_input("", shown)
+                    .size(12)
+                    .on_input(move |text| Message::Edited(node.raw(), name.clone(), text))
+                    .on_submit(Message::Committed(node.raw(), port.name.clone()))
+                    .into()
+            } else {
+                text(stored).size(12).width(Fill).into()
+            };
+            let small = |label: &'static str, message| {
+                button(text(label).size(11)).padding([1, 6]).on_press(message)
+            };
+            // An exposed input is a parameter of the graph, which is what
+            // another graph sees of it as an input.
+            let exposed = self.document.is_exposed(node, &port.name);
+            let expose = small(
+                if exposed { "exposed" } else { "expose" },
+                Message::Expose(node.raw(), port.name.clone()),
+            );
+            let reset = small("reset", Message::Reset(node.raw(), port.name.clone()));
+            // A graph can run once for each element of what is linked.
+            let middle: Element<'_, Message> = if self.document.can_be_each(node, &port.name) {
+                let each = self.document.is_each(node, &port.name);
+                small(
+                    if each { "each element" } else { "all at once" },
+                    Message::Each(node.raw(), port.name.clone()),
+                )
+                .into()
+            } else {
+                expose.into()
+            };
+            rows = match stacked {
+                true => rows.push(
+                    column![
+                        row![label, space::horizontal(), middle, reset].spacing(6).align_y(Center),
+                        container(field).padding(iced::Padding::ZERO.left(8)),
+                    ]
+                    .spacing(3),
+                ),
+                false => rows.push(row![label, field, middle, reset].spacing(6).align_y(Center)),
+            };
+            if self.edit_notes {
+                rows = rows.push(self.note_fields(node, Side::Input, port));
+            }
+        }
+        for port in &view.outputs {
+            let label = tooltip(
+                text(port.label.clone()).size(12).width(Fill),
+                self.tip(&look::port_tip(&self.document, port)),
+                tooltip::Position::Right,
+            );
+            // An exported output is one of the whole graph.
+            let exported = self.document.is_output(node, &port.name);
+            let export = button(text(if exported { "exported" } else { "export" }).size(11))
+                .padding([1, 6])
+                .on_press(Message::Export(node.raw(), port.name.clone()));
+            rows = rows.push(row![label, export].spacing(6).align_y(Center));
+            if self.edit_notes {
+                rows = rows.push(self.note_fields(node, Side::Output, port));
+            }
+        }
+        container(scrollable(rows.padding(iced::Padding::ZERO.right(14)))).height(260).into()
+    }
+
+    /// The parameters or the outputs of the graph, as the input or output
+    /// node shows them: to rename, move, take away, and for a parameter
+    /// what it starts at.
+    fn ports_of_graph<'a>(
+        &'a self,
+        node: NodeId,
+        kind: &NodeKind,
+        mut rows: iced::widget::Column<'a, Message>,
+    ) -> iced::widget::Column<'a, Message> {
+        let small = |label: &'static str, message| button(text(label).size(11)).padding([1, 6]).on_press(message);
+        let names: Vec<String> = match kind {
+            NodeKind::Input => self.document.graph().params().iter().map(|param| param.name.clone()).collect(),
+            _ => self.document.graph().outputs().iter().map(|output| output.name.clone()).collect(),
+        };
+        let hint = match kind {
+            NodeKind::Input => "Link the + pin to an input to make a parameter of it.",
+            _ => "Link an output to the + pin to make an output of the graph.",
+        };
+        if names.is_empty() {
+            rows = rows.push(text(hint).size(12));
+        }
+        for name in names {
+            let edited = self.edits.get(&(node, format!("name:{name}"))).cloned();
+            let (raw, port) = (node.raw(), name.clone());
+            let field = text_input("name", edited.unwrap_or_else(|| name.clone()))
+                .size(12)
+                .width(150)
+                .on_input(move |text| Message::PortName(raw, port.clone(), text))
+                .on_submit(Message::PortRenamed(raw, name.clone()));
+            let mut row = row![field].spacing(6).align_y(Center);
+            // What a parameter starts at, under its name if it is a list or
+            // a vector.
+            let mut below = None;
+            if *kind == NodeKind::Input
+                && let Some(fields) = self.document.fields(&Target::Param(name.clone()))
+            {
+                let stacked = fields.card != Card::One || fields.components.len() > 1;
+                let fields = self.value_fields(Target::Param(name.clone()), fields);
+                match stacked {
+                    true => {
+                        row = row.push(space::horizontal());
+                        below = Some(container(fields).padding(iced::Padding::ZERO.left(8)));
+                    }
+                    false => row = row.push(fields),
+                }
+            } else if *kind == NodeKind::Input {
+                let default = self
+                    .edits
+                    .get(&(node, format!("default:{name}")))
+                    .cloned()
+                    .or_else(|| self.document.param_text(&name))
+                    .unwrap_or_default();
+                let param = name.clone();
+                row = row.push(
+                    text_input("default", default)
+                        .size(12)
+                        .on_input(move |text| Message::ParamDefault(raw, param.clone(), text))
+                        .on_submit(Message::ParamDefaultCommitted(raw, name.clone())),
+                );
+            } else {
+                row = row.push(space::horizontal());
+            }
+            row = row
+                .push(small("up", Message::PortMoved(raw, name.clone(), -1)))
+                .push(small("down", Message::PortMoved(raw, name.clone(), 1)))
+                .push(small("remove", Message::PortRemoved(raw, name.clone())));
+            rows = rows.push(row);
+            if let Some(below) = below {
+                rows = rows.push(below);
+            }
+        }
+        rows
+    }
+
+    /// The editor of a curve drawn at `input` of `node`, and how it gets from
+    /// point to point if it is drawn right at the input.
+    fn curve_field(&self, node: NodeId, input: &str, drawing: CurveDrawing) -> Element<'_, Message> {
+        let inline = drawing.inline;
+        let picked = INTERPOLATIONS[drawing.interpolation].to_string();
+        let name = input.to_string();
+        let editor: Element<'_, Vec<glam::Vec2>> = canvas(CurveEdit { drawing }).width(Fill).height(110).into();
+        let editor = editor.map(move |points| Message::CurveEdited(node.raw(), name.clone(), points));
+        let mut column = column![editor].spacing(4);
+        if inline {
+            let name = input.to_string();
+            let choices: Vec<String> = INTERPOLATIONS.iter().map(|choice| choice.to_string()).collect();
+            column = column.push(
+                row![
+                    text("interpolation").size(11),
+                    pick_list(Some(picked), choices, |choice: &String| choice.clone())
+                        .text_size(11)
+                        .on_select(move |choice| Message::CurveInterpolation(node.raw(), name.clone(), choice)),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            );
+        }
+        column = column.push(text("drag a point, click to add one, right click to take one out").size(10));
+        column.into()
+    }
+
+    /// A field for every number of every element of `target`: in a row for
+    /// a single element, or in a table with a row per element, to take
+    /// out, and a button for another one.
+    fn value_fields(&self, target: Target, fields: Fields) -> Element<'_, Message> {
+        const INDEX: u32 = 22;
+        // As wide as the button which takes an element out.
+        const REMOVE: u32 = 24;
+        let Fields { components, elements, card } = fields;
+        let input = |element: usize, component: usize, stored: &str| -> Element<'_, Message> {
+            let key = (target.clone(), element, component);
+            let typed = self.typing.get(&key);
+            let scalar = components[component].scalar;
+            let invalid = typed.is_some_and(|typed| parse_word(typed, scalar).is_none());
+            let target = target.clone();
+            text_input("", typed.map_or(stored, String::as_str).to_string())
+                .size(12)
+                .width(Fill)
+                .padding([2, 4])
+                .on_input(move |text| Message::Component(target.clone(), element, component, text))
+                .style(move |theme: &Theme, status| {
+                    let mut style = text_input::default(theme, status);
+                    if invalid {
+                        style.border.color = theme.palette().danger.base.color;
+                    }
+                    style
+                })
+                .into()
+        };
+        let label = |component: &oneiroi_editor::document::Component| {
+            text(component.label.clone()).size(11).color(look::axis_color(component.axis))
+        };
+
+        if card == Card::One {
+            let mut line = row![].spacing(4).align_y(Center);
+            for (index, (component, stored)) in components.iter().zip(&elements[0]).enumerate() {
+                if !component.label.is_empty() {
+                    line = line.push(label(component));
+                }
+                line = line.push(input(0, index, stored));
+            }
+            return line.into();
+        }
+
+        let mut table = column![].spacing(2);
+        if components.iter().any(|component| !component.label.is_empty()) && !elements.is_empty() {
+            let mut header = row![space().width(INDEX)].spacing(4);
+            for component in &components {
+                header = header.push(container(label(component)).width(Fill).padding([0, 4]));
+            }
+            table = table.push(header.push(space().width(REMOVE)));
+        }
+        for (element, numbers) in elements.iter().enumerate() {
+            let mut line = row![text((element + 1).to_string()).size(11).width(INDEX)].spacing(4).align_y(Center);
+            for (component, stored) in numbers.iter().enumerate() {
+                line = line.push(input(element, component, stored));
+            }
+            line = line.push(
+                button(text("×").size(11).center())
+                    .width(REMOVE)
+                    .padding([1, 0])
+                    .style(button::text)
+                    .on_press(Message::RemoveElement(target.clone(), element)),
+            );
+            table = table.push(line);
+        }
+        let count = match elements.len() {
+            0 => "empty".to_string(),
+            1 => "1 element".to_string(),
+            len => format!("{len} elements"),
+        };
+        table = table.push(
+            row![
+                space().width(INDEX),
+                button(text("+ add").size(11)).padding([1, 6]).on_press(Message::AddElement(target.clone())),
+                text(count).size(11),
+            ]
+            .spacing(6)
+            .align_y(Center),
+        );
+        table.width(Fill).into()
+    }
+
+    /// Fields for another name of `port` and how this node uses it. Left
+    /// empty, the port is described as its node describes it.
+    fn note_fields(
+        &self,
+        node: NodeId,
+        side: Side,
+        port: &oneiroi_editor::document::PortView,
+    ) -> Element<'_, Message> {
+        let note = self.document.note(node, side, &port.name);
+        let name = port.name.clone();
+        let label = text_input(port.label.clone(), note.label.unwrap_or_default())
+            .size(11)
+            .width(150)
+            .on_input(move |label| Message::NoteLabel(node.raw(), side, name.clone(), label));
+        let name = port.name.clone();
+        let doc = text_input("How it is used here (markdown)", note.doc.unwrap_or_default())
+            .size(11)
+            .on_input(move |doc| Message::NoteDoc(node.raw(), side, name.clone(), doc));
+        row![label, doc].spacing(6).padding([0, 0]).into()
     }
 }
-
-/* enum TabMessage {
-    TabSelected(u32),
-} */

@@ -1,0 +1,408 @@
+//! The displayed node, to orbit around.
+//!
+//! This is where the graph actually runs: the user interface hands out its
+//! graphics device only while it draws, so what the application planned is
+//! executed here, on that device, right before it is shown.
+
+use std::sync::{Arc, Mutex};
+
+use glam::{Vec2, Vec3};
+use iced::{
+    Event, Rectangle, mouse,
+    widget::shader::{self, Action, Pipeline, Primitive},
+};
+use oneiroi_core::{node::Topology, shader::LodColors};
+use oneiroi_wgpu::{
+    AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, orbit::OrbitCamera,
+};
+
+use crate::document::{Drawn, Session, Shown};
+
+/// How finely surfaces are drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Detail {
+    /// Every step along a surface is about this long on screen, in pixels.
+    /// The finer it is, the more triangles everything gets.
+    Pixels(f32),
+    /// As fine as this many triangles allow, whatever is in view.
+    Triangles(u32),
+}
+
+/// How many frames are drawn after something changed, for a budget of
+/// triangles to find its detail. Triangles are counted a frame or two
+/// late, and the detail only changes by a little every frame.
+const SETTLE_FRAMES: u32 = 30;
+
+/// How many steps every piece of a line is drawn with.
+const LINE_STEPS: u32 = 64;
+
+/// A patch of a surface gets at most `2^MAX_LEVEL` steps along a side.
+const MAX_LEVEL: u32 = 6;
+
+/// Shows what a [`Session`] shows. Drag with the middle mouse button to
+/// orbit, scroll to zoom.
+#[derive(Clone)]
+pub struct Preview {
+    pub session: Arc<Mutex<Session>>,
+    /// The camera is aimed at what is shown again whenever this changes.
+    pub frame: u64,
+    /// How finely surfaces are drawn.
+    pub detail: Detail,
+    /// How surfaces are coloured: by how fine a patch is drawn, or by the
+    /// meshlet it is drawn in.
+    pub colors: LodColors,
+}
+
+pub struct CameraState {
+    camera: OrbitCamera,
+    last_cursor: Vec2,
+    /// The [`Preview::frame`] the camera was last aimed for.
+    framed: Option<u64>,
+}
+
+impl Default for CameraState {
+    fn default() -> Self {
+        let mut camera = OrbitCamera::default();
+        camera.yaw_pitch_delta(0.6, -0.35);
+        Self {
+            camera,
+            last_cursor: Vec2::ZERO,
+            framed: None,
+        }
+    }
+}
+
+impl Preview {
+    /// The camera which was aimed for the current request, once drawing
+    /// has found out where to aim it.
+    fn aimed(&self) -> Option<OrbitCamera> {
+        let (request, camera) = self.session.lock().unwrap().framed?;
+        (request == self.frame).then_some(camera)
+    }
+}
+
+impl<Message> shader::Program<Message> for Preview {
+    type State = CameraState;
+    type Primitive = Shot;
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<Action<Message>> {
+        let budget = matches!(self.detail, Detail::Triangles(_));
+        if let Event::Window(iced::window::Event::RedrawRequested(_)) = event {
+            // Draw again while the detail of a budget is not found yet.
+            let mut session = self.session.lock().unwrap();
+            if budget && session.settling > 0 {
+                session.settling -= 1;
+                return Some(Action::request_redraw());
+            }
+            return None;
+        }
+        // Whatever moves the camera changes how many triangles it takes.
+        if budget && matches!(event, Event::Mouse(_)) && cursor.position_in(bounds).is_some() {
+            self.session.lock().unwrap().settling = SETTLE_FRAMES;
+        }
+        if state.framed != Some(self.frame)
+            && let Some(camera) = self.aimed()
+        {
+            let dragging = state.camera.dragging();
+            state.camera = camera;
+            state.camera.set_dragging(dragging);
+            state.framed = Some(self.frame);
+        }
+
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Middle)) => {
+                let position = cursor.position_in(bounds)?;
+                state.camera.set_dragging(true);
+                state.last_cursor = Vec2::new(position.x, position.y);
+                None
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle)) => {
+                state.camera.set_dragging(false);
+                None
+            }
+            Event::Mouse(mouse::Event::CursorMoved { .. }) if state.camera.dragging() => {
+                let position = cursor.position_in(bounds)?;
+                let position = Vec2::new(position.x, position.y);
+                let delta = (position - state.last_cursor) * 0.005;
+                state.last_cursor = position;
+                state.camera.yaw_pitch_delta(delta.x, delta.y);
+                Some(Action::request_redraw())
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                cursor.position_in(bounds)?;
+                let amount = match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => *y,
+                    mouse::ScrollDelta::Pixels { y, .. } => y * 0.02,
+                };
+                // Steps which get smaller the closer the camera is.
+                let distance = (state.camera.position() - state.camera.target()).length();
+                state.camera.radius_delta(amount * distance * 0.1);
+                Some(Action::request_redraw().and_capture())
+            }
+            _ => None,
+        }
+    }
+
+    fn draw(
+        &self,
+        state: &Self::State,
+        _cursor: mouse::Cursor,
+        _bounds: Rectangle,
+    ) -> Self::Primitive {
+        // Where to aim is only known once things ran, which is while
+        // drawing. Until then the request is passed along.
+        let (camera, frame) = if state.framed == Some(self.frame) {
+            (state.camera, None)
+        } else {
+            match self.aimed() {
+                Some(camera) => (camera, None),
+                None => (state.camera, Some(self.frame)),
+            }
+        };
+        // Gizmos are drawn over the preview with the same camera.
+        self.session.lock().unwrap().camera = Some(camera);
+        Shot {
+            session: self.session.clone(),
+            camera,
+            frame,
+            detail: self.detail,
+            colors: self.colors,
+        }
+    }
+}
+
+/// One frame of the preview.
+pub struct Shot {
+    session: Arc<Mutex<Session>>,
+    camera: OrbitCamera,
+    /// A request to aim the camera which nobody answered yet.
+    frame: Option<u64>,
+    detail: Detail,
+    colors: LodColors,
+}
+
+impl std::fmt::Debug for Shot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shot").field("camera", &self.camera).finish()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Drawing {
+    Nothing,
+    /// Straight from the store, by the [`DrawStage`].
+    Value,
+    Mesh,
+}
+
+pub struct PreviewPipeline {
+    stage: DrawStage,
+    mesh: MeshPreview,
+    drawing: Drawing,
+    /// The generation of the session the mesh was uploaded for.
+    uploaded: Option<u64>,
+    /// Where the widget is, in pixels of the target.
+    bounds: (f32, f32, f32, f32),
+    /// Finds the detail of a budget of triangles, if there is one.
+    budget: DetailBudget,
+}
+
+impl Pipeline for PreviewPipeline {
+    fn new(
+        device: &iced::wgpu::Device,
+        _queue: &iced::wgpu::Queue,
+        format: iced::wgpu::TextureFormat,
+    ) -> Self {
+        Self {
+            stage: DrawStage::new(device, format),
+            mesh: MeshPreview::new(device, format),
+            drawing: Drawing::Nothing,
+            uploaded: None,
+            bounds: (0.0, 0.0, 1.0, 1.0),
+            budget: DetailBudget::new(0, 8.0),
+        }
+    }
+}
+
+impl Primitive for Shot {
+    type Pipeline = PreviewPipeline;
+
+    fn prepare(
+        &self,
+        pipeline: &mut Self::Pipeline,
+        device: &iced::wgpu::Device,
+        queue: &iced::wgpu::Queue,
+        bounds: &Rectangle,
+        viewport: &shader::Viewport,
+    ) {
+        let mut session = self.session.lock().unwrap();
+        let session = &mut *session;
+
+        // From here on the graph runs on the device the interface draws with.
+        if session.engine_mut().executor().gpu().is_none() {
+            session
+                .engine_mut()
+                .executor_mut()
+                .attach(device.clone(), queue.clone());
+        }
+        session.run();
+
+        let mut camera = self.camera;
+        if let Some(request) = self.frame
+            && let Some((center, radius)) = session.bounds()
+        {
+            camera.frame(center, (radius * 3.0).max(0.1));
+            session.framed = Some((request, camera));
+        }
+
+        let scale = viewport.scale_factor();
+        pipeline.bounds = (
+            bounds.x * scale,
+            bounds.y * scale,
+            bounds.width * scale,
+            bounds.height * scale,
+        );
+        let size = viewport.physical_size();
+        let size = (size.width, size.height);
+        let mut view = DrawView {
+            view_projection: camera.view_projection(bounds.width / bounds.height.max(1.0)),
+            light: camera.position() - camera.target(),
+            color: Vec3::new(0.8, 0.7, 0.6),
+            rings: LINE_STEPS,
+            sides: 1,
+            // A surface gets as much detail as there is to see of it.
+            auto: Some(AutoDetail {
+                pixels: match self.detail {
+                    Detail::Pixels(pixels) => pixels,
+                    Detail::Triangles(triangles) => {
+                        pipeline.budget.triangles = triangles;
+                        pipeline.budget.pixels()
+                    }
+                },
+                max_level: MAX_LEVEL,
+                viewport: (pipeline.bounds.2, pipeline.bounds.3),
+                colors: self.colors,
+                count: true,
+            }),
+        };
+
+        pipeline.drawing = Drawing::Nothing;
+        match session.shown() {
+            Shown::Nothing => {}
+            Shown::Drawn(drawn) => {
+                // Every value into a view of its own, all seen the same way.
+                pipeline.stage.clear();
+                let mut counted = Some(0);
+                for (index, Drawn { key, drawable, shape }) in drawn.iter().copied().enumerate() {
+                    // What is known of the shape of instances, which the GPU
+                    // culls them with.
+                    let summary = shape
+                        .and_then(|(elements, groups)| session.shape_summary(&drawable, elements, groups))
+                        .cloned();
+                    let (store, executor) = session.engine_mut().parts_mut();
+                    let Some(gpu) = executor.gpu_mut() else {
+                        return;
+                    };
+                    gpu.sync(store);
+                    let mut view = view;
+                    if drawable.topology == Topology::Line {
+                        view.color = Vec3::new(1.0, 0.75, 0.3);
+                    }
+                    match shape {
+                        None => {
+                            if let Some(handle) = store.get(key)
+                                && let Some(page) = gpu.page(handle.page)
+                            {
+                                pipeline
+                                    .stage
+                                    .prepare_view(index, device, queue, size, &drawable, page, handle, &view);
+                                pipeline.drawing = Drawing::Value;
+                            }
+                        }
+                        Some((elements, groups)) => {
+                            let handles = (store.get(key), store.get(elements), store.get(groups));
+                            if let (Some(rows), Some(elements), Some(groups), Some(summary)) =
+                                (handles.0, handles.1, handles.2, &summary)
+                                && let (Some(rows_page), Some(page)) = (gpu.page(rows.page), gpu.page(elements.page))
+                            {
+                                // Offsets which are empty may live in no page,
+                                // nothing reads them then.
+                                let groups_page = gpu.page(groups.page).unwrap_or(rows_page);
+                                let instanced = Instanced {
+                                    rows: (rows_page, rows),
+                                    groups: (groups_page, groups),
+                                    spheres: &summary.spheres,
+                                    elements: summary.elements,
+                                    slots: summary.slots,
+                                    // Smaller than a pixel across is too small
+                                    // to see.
+                                    min_pixels: 1.0,
+                                };
+                                pipeline.stage.prepare_instances_view(
+                                    index, device, queue, size, &drawable, page, elements, instanced, &view,
+                                );
+                                pipeline.drawing = Drawing::Value;
+                            }
+                        }
+                    }
+                    // What was counted arrives a few frames later, for every
+                    // surface which is drawn.
+                    if drawable.topology == Topology::Surface {
+                        counted = counted.zip(pipeline.stage.triangles(device, index)).map(|(a, b)| a + b);
+                    }
+                }
+
+                session.drawn_with = Some(match pipeline.stage.uses_mesh_shaders() {
+                    true => "mesh shaders",
+                    false => "vertex shaders",
+                });
+
+                // The budget adjusts the detail a little every time.
+                let surfaces = drawn.iter().any(|drawn| drawn.drawable.topology == Topology::Surface);
+                session.triangles = counted.filter(|_| surfaces);
+                if let (Detail::Triangles(_), Some(triangles)) = (self.detail, session.triangles) {
+                    pipeline.budget.update(triangles);
+                    if !pipeline.budget.settled(triangles) {
+                        session.settling = session.settling.max(SETTLE_FRAMES / 3);
+                    }
+                }
+            }
+            Shown::Mesh { .. } => {
+                if pipeline.uploaded != Some(session.generation()) {
+                    pipeline.uploaded = Some(session.generation());
+                    let mesh = session.mesh();
+                    let mesh = mesh.as_ref().map(|mesh| MeshData {
+                        positions: &mesh.positions,
+                        normals: mesh.normals.as_deref(),
+                        indices: &mesh.indices,
+                    });
+                    pipeline.mesh.set_mesh(device, queue, mesh);
+                }
+                pipeline
+                    .mesh
+                    .prepare(device, queue, size, view.view_projection, view.light);
+                pipeline.drawing = Drawing::Mesh;
+            }
+        }
+    }
+
+    fn render(
+        &self,
+        pipeline: &Self::Pipeline,
+        encoder: &mut iced::wgpu::CommandEncoder,
+        target: &iced::wgpu::TextureView,
+        _clip_bounds: &Rectangle<u32>,
+    ) {
+        match pipeline.drawing {
+            Drawing::Nothing => {}
+            Drawing::Value => pipeline.stage.render_all(encoder, target, Some(pipeline.bounds)),
+            Drawing::Mesh => pipeline.mesh.render(encoder, target, Some(pipeline.bounds)),
+        }
+    }
+}

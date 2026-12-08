@@ -4,11 +4,14 @@ members = [
     "oneiroi-godot",
     "oneiroi",
     "oneiroi-cpp",
-    #"oneiroi-bevy",
+    "oneiroi-bevy",
     "oneiroi-wgpu",
     "oneiroi-core",
     "oneiroi-editor",
     "oneiroi-nodes",
+    "oneiroi-graph",
+    "oneiroi-bench",
+    "oneiroi-meta",
     "oneiroi-core-macro",
 ]
 package.authors = ["kistz (Kilian Strunz)"]
@@ -33,26 +36,31 @@ panic = "abort"
 oneiroi = { path = "./oneiroi" }
 oneiroi-core = { path = "./oneiroi-core" }
 oneiroi-core-macro = { path = "./oneiroi-core-macro" }
+oneiroi-nodes = { path = "./oneiroi-nodes" }
+oneiroi-graph = { path = "./oneiroi-graph" }
 oneiroi-cpp = { path = "./oneiroi-cpp" }
 oneiroi-godot = { path = "./oneiroi-godot" }
 oneiroi-wgpu = { path = "./oneiroi-wgpu" }
+oneiroi-meta = { path = "./oneiroi-meta" }
 
-wgpu = { version = "30", features = ["trace"] }
+wgpu = { version = "30.0.2", features = ["trace"] }
 glam = { version = "=0.32.1", features = ["bytemuck"] }
-bytemuck = { version = "1.25" }
+bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 encase = { version = "0.12" }
 env_logger = { version = "0.11" }
 serde = { version = "1", features = ["derive"] }
 mlua = { version = "0.12", features = ["luau"] }
 fixedbitset = { version = "0" }
 petgraph = { version = "0.8", features = ["serde-1"] }
+rayon = { version = "1.11" }
+serde_json = { version = "1" }
+insta = { version = "1", features = ["yaml"] }
 
 
 [patch.crates-io]
-iced = { path = "../iced/" }                                   #git = "https://github.com/kistz/iced.git",branch = "patch-features" }
-iced_core = { path = "../iced/core" }                          #git = "https://github.com/kistz/iced.git",branch = "patch-features" }
-iced_runtime = { path = "../iced/runtime" }                    #git = "https://github.com/kistz/iced.git",branch = "patch-features" }
-iced_widget = { path = "../iced/widget" }                      #git = "https://github.com/kistz/iced.git",branch = "patch-features" }
-iced_nodegraph = { path = "../iced_nodegraph/iced_nodegraph" }
-iced_wgpu = { path = "../iced/wgpu" }
-iced_test = { path = "../iced/test" }
+iced = { git = "https://github.com/kistz/iced.git", rev = "95d2b2b1a91b8ea3293c50142bbb0a8788f31291" }
+iced_core = { git = "https://github.com/kistz/iced.git", rev = "95d2b2b1a91b8ea3293c50142bbb0a8788f31291" }
+iced_runtime = { git = "https://github.com/kistz/iced.git", rev = "95d2b2b1a91b8ea3293c50142bbb0a8788f31291" }
+iced_widget = { git = "https://github.com/kistz/iced.git", rev = "95d2b2b1a91b8ea3293c50142bbb0a8788f31291" }
+iced_wgpu = { git = "https://github.com/kistz/iced.git", rev = "95d2b2b1a91b8ea3293c50142bbb0a8788f31291" }
+iced_nodegraph = { git = "https://github.com/kistz/iced_nodegraph.git", rev = "69503b7b76173c5c2e04a32566a3f2057fd691b6" }
