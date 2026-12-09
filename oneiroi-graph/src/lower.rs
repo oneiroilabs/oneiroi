@@ -44,7 +44,8 @@ pub enum LowerErrorKind {
     UnknownOutput { node: NodeId, output: String },
     /// A node depends on itself.
     Cycle,
-    /// The port takes a trait, so only a link can tell which type it has.
+    /// Nothing is linked to a required port: one without a default, or one
+    /// which takes a trait, so only a link can tell which type it has.
     NeedsLink,
     /// A written out value does not fit the type of the port.
     Value { expected: &'static str },
@@ -131,6 +132,8 @@ struct Port {
     ty: PortType,
     card: Card,
     default: Vec<u32>,
+    /// Whether lowering fails while nothing is linked to it.
+    required: bool,
 }
 
 impl Target<'_> {
@@ -144,6 +147,7 @@ impl Target<'_> {
                     ty: PortType::Exact(port.ty),
                     card: port.card,
                     default: port.default.words().into(),
+                    required: port.default.is_none(),
                 })
                 .collect(),
             Self::Generic(node) => node
@@ -154,6 +158,7 @@ impl Target<'_> {
                     ty: port.ty,
                     card: port.card,
                     default: port.default.words().into(),
+                    required: port.is_required(),
                 })
                 .collect(),
             // The offsets of grouped parameters go along with them, and
@@ -165,6 +170,7 @@ impl Target<'_> {
                     ty: PortType::Exact(program.slot(param.slot).ty),
                     card: program.slot(param.slot).card,
                     default: param.default.to_vec(),
+                    required: false,
                 })
                 .collect(),
         }
@@ -330,6 +336,7 @@ impl<'a> Lowerer<'a> {
             let slot = match node.inputs.get(&port.name) {
                 // A graph fills in its own defaults.
                 None if matches!(target, Target::Graph(..)) => None,
+                None if port.required => return Err(at(Some(&port.name), LowerErrorKind::NeedsLink)),
                 None => {
                     let ty = exact(LowerErrorKind::NeedsLink)?;
                     Some(self.builder.constant_words(ty, &port.default))
@@ -434,6 +441,7 @@ impl<'a> Lowerer<'a> {
         for input in node.inputs {
             let words = match inline.inputs.get(input.name) {
                 Some(value) => value.words(&input.ty).ok_or(LowerErrorKind::Value { expected: input.ty.name })?,
+                None if input.default.is_none() => return Err(LowerErrorKind::NeedsLink),
                 None => input.default.words(),
             };
             if input.card == Card::One && words.len() != input.ty.words as usize {

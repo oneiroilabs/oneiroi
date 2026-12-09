@@ -32,7 +32,7 @@ pub(crate) fn version(
 
 /// `generic` of `given` and, for every input behind them, its default: what
 /// a program written by hand calls, which only cares about the first few.
-/// Every input left out has to be of one type.
+/// Every input left out has to be of one type, and optional.
 pub fn with_defaults(
     builder: &mut ProgramBuilder,
     registry: &NodeRegistry,
@@ -44,6 +44,7 @@ pub fn with_defaults(
         let PortType::Exact(ty) = port.ty else {
             panic!("`{}` of `{}` takes a trait, so it has no default", port.name, generic.id);
         };
+        assert!(!port.default.is_none(), "`{}` of `{}` is required, so it has no default", port.name, generic.id);
         inputs.push(builder.constant_words(ty, port.default.words()));
     }
     builder.generic(registry, generic, &inputs)

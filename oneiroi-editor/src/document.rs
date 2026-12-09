@@ -76,6 +76,9 @@ pub struct PortView {
     pub card: Card,
     /// The value of an input nothing is set on.
     pub default: Vec<u32>,
+    /// Whether an input has to be linked, see `PortDefault::NONE`. One
+    /// which is not, and has no default, gets nothing.
+    pub required: bool,
     /// The names of what an input of a single `u32` can say, if it is one
     /// to pick from.
     pub choices: Vec<String>,
@@ -105,6 +108,7 @@ fn new_port() -> PortView {
         ty: PinType::Unknown,
         card: Card::Many,
         default: Vec::new(),
+        required: false,
         choices: Vec::new(),
     }
 }
@@ -995,6 +999,8 @@ impl Document {
             ty,
             card: param.card.or(source.as_ref().map(|port| port.card)).unwrap_or(Card::Many),
             default,
+            // A graph fills in its own defaults, so a parameter is never required.
+            required: false,
             choices: source.map(|port| port.choices).unwrap_or_default(),
         }
     }
@@ -1041,6 +1047,7 @@ impl Document {
                         ty: PinType::Unknown,
                         card: Card::Many,
                         default: Vec::new(),
+                        required: false,
                         choices: Vec::new(),
                     })
                     .chain([new_port()])
@@ -1074,6 +1081,7 @@ impl Document {
                         ty: PinType::Exact(program.slot(param.slot).ty),
                         card: program.slot(param.slot).card,
                         default: param.default.to_vec(),
+                        required: false,
                         choices: Vec::new(),
                     })
                     .collect(),
@@ -1087,6 +1095,7 @@ impl Document {
                         ty: PinType::Exact(program.slot(output.slot).ty),
                         card: program.slot(output.slot).card,
                         default: Vec::new(),
+                        required: false,
                         choices: Vec::new(),
                     })
                     .collect(),
@@ -1103,6 +1112,7 @@ impl Document {
                 ty: port.ty.into(),
                 card: port.card,
                 default: port.default.words().into(),
+                required: port.is_required(),
                 choices: port.choices.iter().map(|choice| choice.to_string()).collect(),
             };
             return Some(NodeView {
@@ -1121,6 +1131,7 @@ impl Document {
                 ty: PinType::Exact(port.ty),
                 card: port.card,
                 default: port.default.words().into(),
+                required: port.default.is_none(),
                 choices: port.choices.iter().map(|choice| choice.to_string()).collect(),
             };
             return Some(NodeView {
@@ -1141,6 +1152,7 @@ impl Document {
             ty: PinType::Unknown,
             card: Card::Many,
             default: Vec::new(),
+            required: false,
             choices: Vec::new(),
         };
         let mut outputs: Vec<String> = self
@@ -1416,7 +1428,12 @@ impl Document {
             return Some(("needs a link".into(), false));
         };
         if components(&ty).is_none() {
-            return Some(("needs a link".into(), false));
+            // Nothing can be typed in, so it is linked or it is nothing.
+            let unset = match port.required || !port.default.is_empty() {
+                true => "needs a link",
+                false => "none",
+            };
+            return Some((unset.into(), false));
         }
         Some(match stored {
             Some(Input::Value(value)) => (format_value(value), true),
@@ -2154,6 +2171,43 @@ mod tests {
             document.input_text(sweep, "profile").unwrap(),
             ("needs a link".into(), false)
         );
+        // A curve can not be typed in: the scale is nothing without a link,
+        // and the spine can not do without one.
+        assert_eq!(document.input_text(sweep, "scale").unwrap(), ("none".into(), false));
+        document.reset(sweep, "spine");
+        assert_eq!(document.input_text(sweep, "spine").unwrap(), ("needs a link".into(), false));
+    }
+
+    #[test]
+    fn required_inputs_are_told_from_optional_ones() {
+        let document = Document::example();
+        let [curve, _, sweep] = nodes(&document);
+        let required = |node, name: &str| {
+            let view = document.view(node).unwrap();
+            let port = view.inputs.into_iter().find(|port| port.name == name).unwrap();
+            (port.required, crate::look::optional(&port))
+        };
+        // Linked or not, the spine and the profile are needed, the scale
+        // and the knots are not, and the ends always have one.
+        assert_eq!(required(sweep, "spine"), (true, false));
+        assert_eq!(required(sweep, "profile"), (true, false));
+        assert_eq!(required(sweep, "scale"), (false, true));
+        assert_eq!(required(sweep, "ends"), (false, false));
+        assert_eq!(required(curve, "points"), (true, false));
+        assert_eq!(required(curve, "knots"), (false, true));
+    }
+
+    #[test]
+    fn a_missing_required_input_breaks_its_node() {
+        let mut document = Document::example();
+        let [curve, _, sweep] = nodes(&document);
+        assert!(document.error().is_none(), "{:?}", document.error());
+        document.reset(sweep, "spine");
+        let error = document.error().unwrap();
+        assert_eq!((error.node, error.port.as_deref()), (Some(sweep), Some("spine")));
+        assert!(matches!(error.kind, LowerErrorKind::NeedsLink));
+        assert!(document.connect(curve, "segments", sweep, "spine"));
+        assert!(document.error().is_none(), "{:?}", document.error());
     }
 
     #[test]

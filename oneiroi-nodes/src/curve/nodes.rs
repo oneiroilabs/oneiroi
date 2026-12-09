@@ -139,7 +139,7 @@ node! {
             /// The control points. The larger the weight of a point, the closer the
             /// curve comes to it. Use `1` for all of them unless the curve has to be
             /// a circle or another conic.
-            port PortDecl::new::<ControlPoint>("points"), "Control points";
+            port PortDecl::new::<ControlPoint>("points").required(), "Control points";
             /// Where on the curve each control point pulls, four more than there are
             /// points.
             ///
@@ -150,7 +150,7 @@ node! {
         }
         outputs {
             /// The curve.
-            port PortDecl::new::<CubicNurbsSegmentCache>("segments").one(), "Curve";
+            port PortDecl::new::<CubicNurbsSegmentCache>("segments").required().one(), "Curve";
         }
         cpu: nurbs,
         gpu: &[GpuKernel {
@@ -191,7 +191,7 @@ pub static NURBS_BATCH: NodeDef = NodeDef {
     id: "curve.nurbs.batch",
     version: 1,
     inputs: &[
-        PortDecl::new::<ControlPoint>("points").grouped(),
+        PortDecl::new::<ControlPoint>("points").required().grouped(),
         PortDecl::new::<f32>("knots").grouped(),
     ],
     outputs: &[PortDecl::new::<CubicNurbsSegmentCache>("segments").grouped()],
@@ -411,7 +411,7 @@ node! {
         version: 3,
         inputs {
             /// The curve to put frames on.
-            port PortDecl::new::<CubicNurbsSegmentCache>("segments").one(), "Curve";
+            port PortDecl::new::<CubicNurbsSegmentCache>("segments").required().one(), "Curve";
             /// How many frames, from the start of the curve to its end. Used only
             /// without `t` and `spacing`.
             port PortDecl::new::<u32>("count").with_default(&[32u32]).one();
@@ -458,7 +458,7 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
     id: "curve.sample.batch",
     version: 1,
     inputs: &[
-        PortDecl::new::<CubicNurbsSegmentCache>("segments").grouped(),
+        PortDecl::new::<CubicNurbsSegmentCache>("segments").required().grouped(),
         PortDecl::new::<u32>("count").with_default(&[32u32]).one(),
         PortDecl::new::<f32>("spacing").with_default(&[0.0f32]).one(),
         PortDecl::new::<f32>("t"),
@@ -611,7 +611,7 @@ node! {
         version: 1,
         inputs {
             /// The curves to move.
-            port PortDecl::new::<CubicNurbsSegmentCache>("segments").grouped(), "Curves";
+            port PortDecl::new::<CubicNurbsSegmentCache>("segments").required().grouped(), "Curves";
             /// How far to move them, the same for every curve.
             port PortDecl::new::<Vec3>("offset").with_default(&[Vec3::ZERO]).one();
         }
@@ -701,7 +701,7 @@ generic_node! {
         category: "Curve",
         inputs {
             /// The points.
-            port GenericPort::exact::<Vec3>("points");
+            port GenericPort::exact::<Vec3>("points").required();
         }
         outputs {
             /// A frame at each point.
@@ -714,7 +714,7 @@ generic_node! {
 static TO_FRAMES_VEC3: NodeDef = NodeDef {
     id: "curve.to_frames<vec3>",
     version: 1,
-    inputs: &[PortDecl::new::<Vec3>("points")],
+    inputs: &[PortDecl::new::<Vec3>("points").required()],
     outputs: &[PortDecl::new::<EvaluatedFrame>("frames").follows(&[0])],
     cpu: to_frames,
     gpu: &[GpuKernel {

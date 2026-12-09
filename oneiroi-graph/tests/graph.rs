@@ -480,6 +480,28 @@ fn broken_graphs_say_where_they_are_broken() {
         )
     );
 
+    // Nothing connected where the port has no default.
+    let mut broken = graph.clone();
+    broken.reset(nodes.sweep, "spine");
+    assert_eq!(
+        error(&broken),
+        (
+            Some(nodes.sweep),
+            Some("spine".into()),
+            LowerErrorKind::NeedsLink
+        )
+    );
+    // An optional input is fine without, like the scale of the sweep: it
+    // gets no elements, which keeps the profile as it is.
+    assert!(!graph.node(nodes.sweep).unwrap().inputs.contains_key("scale"));
+    graph
+        .lower(Context {
+            registry: &registry(),
+            programs: Engine::default().programs(),
+            graphs: &HashMap::new(),
+        })
+        .unwrap();
+
     // A curve is a profile, a list of numbers is not.
     let mut broken = graph.clone();
     let knots = broken.add("curve.circle");
