@@ -20,6 +20,25 @@ fn a_default_is_the_words_of_its_elements() {
 }
 
 #[test]
+fn a_required_input_has_no_default_and_an_optional_one_no_elements() {
+    const SPINE: PortDecl = PortDecl::new::<glam::Vec3>("spine").required();
+    const SCALE: PortDecl = PortDecl::new::<glam::Vec3>("scale");
+    // Both hand no words to whoever wants them, and fit any port, but only
+    // one of them has to be linked.
+    assert!(SPINE.default.is_none() && !SCALE.default.is_none());
+    assert_eq!((SPINE.default.words(), SCALE.default.words()), (&[][..], &[][..]));
+    assert_ne!(SPINE.default, SCALE.default);
+    assert!(SPINE.default.fits(&f32::INFO));
+    // A default given after makes it optional again.
+    const GIVEN: PortDecl = PortDecl::new::<f32>("given").required().with_default(&[1.0f32]);
+    assert!(!GIVEN.default.is_none());
+    // A port of a trait only gets a type from a link.
+    assert!(GenericPort::implementing("shape", crate::types::Trait { name: "test.shape" }).is_required());
+    assert!(!GenericPort::exact::<f32>("scale").is_required());
+    assert!(GenericPort::exact::<f32>("spine").required().is_required());
+}
+
+#[test]
 fn a_choice_starts_at_the_first_and_ends_at_the_last() {
     let port = &PICK.inputs[0];
     assert_eq!((port.card, port.default.words()), (Card::One, &[0][..]));

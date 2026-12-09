@@ -325,7 +325,7 @@ generic_node! {
         inputs {
             /// Where the copies go, like the frames of Sample Curve. Every point
             /// gets a copy of all of the shape.
-            port GenericPort::exact::<EvaluatedFrame>("points");
+            port GenericPort::exact::<EvaluatedFrame>("points").required();
             /// What is copied: a shape, or instances, which are then put onto
             /// every point together. Each group of the shape is an instance of
             /// its own.
@@ -615,13 +615,13 @@ struct Ports<S>(PhantomData<S>);
 
 impl<S: Shape> Ports<S> {
     const INSTANCE: &'static [PortDecl] = &[
-        PortDecl::new::<EvaluatedFrame>("points"),
+        PortDecl::new::<EvaluatedFrame>("points").required(),
         PortDecl::new::<S>("shape").grouped(),
         PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
         PortDecl::new::<u32>("align").choices(ALIGNS),
     ];
     const INSTANCE_INSTANCES: &'static [PortDecl] = &[
-        PortDecl::new::<EvaluatedFrame>("points"),
+        PortDecl::new::<EvaluatedFrame>("points").required(),
         PortDecl::of("shape", S::INSTANCES).grouped(),
         PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
         PortDecl::new::<u32>("align").choices(ALIGNS),

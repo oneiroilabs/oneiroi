@@ -606,10 +606,16 @@ impl Editor {
 
             let mut pins = column![].spacing(4);
             for port in &view.inputs {
-                let tip = self.tip(&look::port_tip(document, port));
-                let label = container(text(port.label.clone()).size(12)).padding(iced::Padding::ZERO.left(6));
+                let tip = self.tip(&look::input_tip(document, port));
+                let missing = port.required && !data.inputs.contains_key(&port.name);
+                let label = text(port.label.clone()).size(12);
+                let label = match missing {
+                    true => label.color(look::MISSING),
+                    false => label,
+                };
+                let label = container(label).padding(iced::Padding::ZERO.left(6));
                 let label = tooltip(label, tip, tooltip::Position::Left);
-                let look = look::pin_look(document, port);
+                let look = look::input_look(document, port);
                 pins = pins.push(
                     container(pin!(Left, input_pin(&port.name), label, Input, look))
                         .width(Fill)
@@ -736,7 +742,7 @@ impl Editor {
                 .unwrap_or_default();
             let label = tooltip(
                 text(port.label.clone()).size(12).width(150),
-                self.tip(&look::port_tip(&self.document, port)),
+                self.tip(&look::input_tip(&self.document, port)),
                 tooltip::Position::Right,
             );
 

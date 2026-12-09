@@ -72,6 +72,13 @@ impl PortDecl {
         self
     }
 
+    /// An input which has to be linked, see [`PortDefault::NONE`]. An
+    /// input without a default is optional instead: it gets no elements.
+    pub const fn required(mut self) -> Self {
+        self.default = PortDefault::NONE;
+        self
+    }
+
     /// A port of a single element.
     pub const fn one(mut self) -> Self {
         self.card = Card::One;

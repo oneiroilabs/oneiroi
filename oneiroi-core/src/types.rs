@@ -377,16 +377,38 @@ impl DataType for InstanceRow {
 
 /// The value an input has while nothing is connected to it: elements of
 /// its type, as the words they are stored as.
+///
+/// Whether an input is optional is said by its default too, so there is
+/// nothing else to keep: [`PortDefault::EMPTY`] makes it optional, and a
+/// kernel reads no elements as nothing given, [`PortDefault::NONE`] makes
+/// it required. Any other default is always there.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PortDefault {
     /// The name of the type of the elements, or none for no elements.
+    /// [`REQUIRED`] is no type, see [`PortDefault::NONE`].
     ty: Option<&'static str>,
     words: &'static [u32],
 }
 
+/// The name no type has, which marks [`PortDefault::NONE`].
+const REQUIRED: &str = "";
+
 impl PortDefault {
-    /// No elements at all.
+    /// No elements at all: the input is optional.
     pub const EMPTY: Self = Self { ty: None, words: &[] };
+
+    /// No default at all: the input is required, and lowering fails while
+    /// nothing is linked to it. It has no elements, like [`Self::EMPTY`],
+    /// for whoever only wants its words.
+    pub const NONE: Self = Self { ty: Some(REQUIRED), words: &[] };
+
+    /// Whether the input is required, see [`Self::NONE`].
+    pub const fn is_none(&self) -> bool {
+        match self.ty {
+            Some(name) => same(name, REQUIRED),
+            None => false,
+        }
+    }
 
     /// The elements `values`.
     pub const fn of<T: DataType>(values: &'static [T]) -> Self {
@@ -410,7 +432,7 @@ impl PortDefault {
     pub const fn fits(&self, ty: &TypeInfo) -> bool {
         match self.ty {
             None => true,
-            Some(name) => same(name, ty.name),
+            Some(name) => self.is_none() || same(name, ty.name),
         }
     }
 }

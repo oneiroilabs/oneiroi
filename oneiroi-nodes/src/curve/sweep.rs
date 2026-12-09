@@ -556,7 +556,7 @@ generic_node! {
         category: "Curve",
         inputs {
             /// The curve to move the profile along.
-            port GenericPort::exact::<CubicNurbsSegmentCache>("spine").one();
+            port GenericPort::exact::<CubicNurbsSegmentCache>("spine").required().one();
             /// The cross-section, in the plane of `x` and `y`: `x` points along the
             /// normal of the curve, `y` along its binormal.
             port GenericPort::implementing("profile", PROFILE).one();
@@ -584,7 +584,7 @@ generic_node! {
 pub static SWEEP_BATCH: GenericNode = GenericNode {
     id: "curve.sweep.batch",
     inputs: &[
-        GenericPort::exact::<CubicNurbsSegmentCache>("spine").grouped(),
+        GenericPort::exact::<CubicNurbsSegmentCache>("spine").required().grouped(),
         GenericPort::implementing("profile", PROFILE),
         GenericPort::exact::<u32>("ends").choices(&["capped", "open"]),
         GenericPort::exact::<CubicNurbsSegmentCache>("scale").grouped(),
@@ -617,7 +617,7 @@ struct Ports<P>(PhantomData<P>);
 
 impl<P: Profile> Ports<P> {
     const SINGLE: &'static [PortDecl] = &[
-        PortDecl::new::<CubicNurbsSegmentCache>("spine").one(),
+        PortDecl::new::<CubicNurbsSegmentCache>("spine").required().one(),
         PortDecl::new::<P>("profile").one(),
         PortDecl::new::<u32>("ends").choices(&["capped", "open"]),
         PortDecl::new::<CubicNurbsSegmentCache>("scale").one(),
@@ -642,7 +642,7 @@ impl<P: Profile> Ports<P> {
         stages: &[],
     }];
     const INPUTS: &'static [PortDecl] = &[
-        PortDecl::new::<CubicNurbsSegmentCache>("spine").grouped(),
+        PortDecl::new::<CubicNurbsSegmentCache>("spine").required().grouped(),
         PortDecl::new::<P>("profile"),
         PortDecl::new::<u32>("ends").choices(&["capped", "open"]),
         PortDecl::new::<CubicNurbsSegmentCache>("scale").grouped(),

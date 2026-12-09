@@ -58,6 +58,18 @@ impl GenericPort {
         self
     }
 
+    /// See [`PortDecl::required`]. A port of a trait is always required,
+    /// as only a link tells its type.
+    pub const fn required(mut self) -> Self {
+        self.default = PortDefault::NONE;
+        self
+    }
+
+    /// Whether lowering fails while nothing is linked to the input.
+    pub const fn is_required(&self) -> bool {
+        matches!(self.ty, PortType::Trait(_)) || self.default.is_none()
+    }
+
     pub const fn one(mut self) -> Self {
         self.card = Card::One;
         self

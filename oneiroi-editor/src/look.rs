@@ -97,6 +97,26 @@ pub fn pin_look(document: &Document, port: &PortView) -> PinLook {
     }
 }
 
+/// Whether an input takes nothing while nothing is linked to it: it is
+/// neither required nor has a default. Its pin is drawn faint, as the node
+/// works without it.
+pub fn optional(port: &PortView) -> bool {
+    !port.required && port.default.is_empty()
+}
+
+/// The look of the pin of an input: faint where it is [`optional`].
+pub fn input_look(document: &Document, port: &PortView) -> PinLook {
+    let mut look = pin_look(document, port);
+    if optional(port) {
+        look.color.a = 0.45;
+    }
+    look
+}
+
+/// The colour of the label of an input which is required and has nothing
+/// linked, so the node can not run: the red of a broken node.
+pub const MISSING: Color = Color::from_rgb(0.9, 0.2, 0.2);
+
 /// How many a pin carries, in words.
 pub fn count(items: Items) -> &'static str {
     match items {
@@ -104,6 +124,17 @@ pub fn count(items: Items) -> &'static str {
         Items::Many => "a list",
         Items::Nested => "a list of lists",
     }
+}
+
+/// [`port_tip`] of an input, and what happens while nothing is linked to it.
+pub fn input_tip(document: &Document, port: &PortView) -> String {
+    let mut tip = port_tip(document, port);
+    if port.required {
+        tip += "\n\n*Required:* something has to be linked.";
+    } else if optional(port) {
+        tip += "\n\n*Optional:* without a link the node does without it.";
+    }
+    tip
 }
 
 /// What the tooltip of a pin says, as markdown: what it is called, what it
