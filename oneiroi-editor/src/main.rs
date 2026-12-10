@@ -19,6 +19,8 @@ use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
 use oneiroi_editor::look::{self, PinLook};
 use oneiroi_graph::Note;
 use oneiroi_editor::preview::{Detail, Preview};
+use oneiroi_editor::profile;
+use iced::{Subscription, Task};
 use oneiroi_graph::{Input, NodeId, NodeKind};
 
 /// How finely the preview draws surfaces, from fine to coarse, and last
@@ -48,6 +50,7 @@ fn main() -> iced::Result {
         .title("Oneiroi")
         .theme(Editor::theme)
         .window_size((1280.0, 720.0))
+        .subscription(Editor::subscription)
         .run()
 }
 
@@ -113,6 +116,8 @@ enum Message {
     GizmoDragged(u32, usize, [f32; 3]),
     /// A link in documentation was clicked, which leads nowhere yet.
     Link,
+    /// A frame of the run `ONEIROI_PROFILE=script` asks for.
+    Script,
 }
 
 struct Editor {
@@ -137,6 +142,14 @@ struct Editor {
     /// The documentation shown in tooltips, parsed, by its markdown. Made
     /// anew after every update, since a view can only borrow it.
     docs: HashMap<String, markdown::Content>,
+    /// How far the run of `ONEIROI_PROFILE=script` got.
+    script: Script,
+}
+
+#[derive(Default)]
+struct Script {
+    step: u32,
+    since: Option<std::time::Instant>,
 }
 
 /// The pins of a node are named after its ports. An input and an output
@@ -180,6 +193,7 @@ impl Editor {
             colors: LodColors::Shaded,
             edit_notes: false,
             docs: HashMap::new(),
+            script: Script::default(),
         }
         .with_docs()
     }
@@ -226,9 +240,97 @@ impl Editor {
         Theme::Dark
     }
 
-    fn update(&mut self, message: Message) {
-        self.on(message);
+    fn update(&mut self, message: Message) -> Task<Message> {
+        let name = match &message {
+            Message::Panned(..) => "update Panned",
+            Message::Moved(..) => "update Moved",
+            Message::Open(..) => "update Open",
+            Message::Script => "update Script",
+            _ => "update other",
+        };
+        let _span = profile::span(name);
+        if let Message::Script = message {
+            return self.script();
+        }
+        {
+            let _span = profile::span("update.on");
+            self.on(message);
+        }
+        let _span = profile::span("update.parse_docs");
         self.parse_docs();
+        Task::none()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        match profile::scripted() {
+            true => iced::window::frames().map(|_| Message::Script),
+            false => Subscription::none(),
+        }
+    }
+
+    /// One frame of the scripted run: settle, open the fence and wait until
+    /// it is drawn, pan, zoom, drag a node, quit.
+    fn script(&mut self) -> Task<Message> {
+        use std::time::{Duration, Instant};
+        const PAN: u32 = 240;
+        const ZOOM: u32 = 120;
+        const DRAG: u32 = 120;
+        let script = &mut self.script;
+        let since = *script.since.get_or_insert_with(Instant::now);
+        script.step += 1;
+        let step = script.step;
+        let elapsed = since.elapsed();
+        match step {
+            // Startup: whatever compiles in the background gets two seconds.
+            _ if elapsed < Duration::from_secs(2) => {
+                script.step = 0;
+                Task::none()
+            }
+            1 => {
+                profile::report("startup");
+                profile::mark("script: open fence");
+                self.update(Message::Open("fence".into()))
+            }
+            2 => {
+                // Until the preview drew it, or ten seconds.
+                let drawn = self.document.session().lock().unwrap().drawn_with.is_some();
+                if !drawn && elapsed < Duration::from_secs(12) {
+                    self.script.step = 1;
+                } else {
+                    profile::mark(format!("script: fence drawn = {drawn}"));
+                    profile::report("open fence");
+                }
+                Task::none()
+            }
+            step if step < 3 + PAN => {
+                let (position, zoom) = self.camera;
+                self.update(Message::Panned(Point::new(position.x + 2.0, position.y + 1.0), zoom))
+            }
+            step if step == 3 + PAN => {
+                profile::report("pan");
+                Task::none()
+            }
+            step if step < 4 + PAN + ZOOM => {
+                let (position, zoom) = self.camera;
+                let zoom = if step < 4 + PAN + ZOOM / 2 { zoom * 0.99 } else { zoom / 0.99 };
+                self.update(Message::Panned(position, zoom))
+            }
+            step if step == 4 + PAN + ZOOM => {
+                profile::report("zoom");
+                Task::none()
+            }
+            step if step < 5 + PAN + ZOOM + DRAG => {
+                let first = self.document.graph().nodes().next().map(|(id, _)| id.raw());
+                match first {
+                    Some(node) => self.update(Message::Moved(Vector::new(1.0, 0.5), vec![node])),
+                    None => Task::none(),
+                }
+            }
+            _ => {
+                profile::report("drag a node");
+                iced::exit()
+            }
+        }
     }
 
     fn on(&mut self, message: Message) {
@@ -435,7 +537,7 @@ impl Editor {
                     self.document.drag_gizmo(node, &handle, to);
                 }
             }
-            Message::Link => {}
+            Message::Link | Message::Script => {}
         }
     }
 
@@ -458,6 +560,15 @@ impl Editor {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let _span = profile::span("view");
+        let status = self.note.clone().unwrap_or_else(|| {
+            let _span = profile::span("view.status");
+            self.document.status()
+        });
+        let palette = {
+            let _span = profile::span("view.palette");
+            self.document.palette()
+        };
         let toolbar = row![
             pick_list(
                 Some(self.document.current().to_string()),
@@ -466,13 +577,13 @@ impl Editor {
             )
             .on_select(Message::Open),
             button("New graph").on_press(Message::NewGraph),
-            pick_list(None::<PaletteEntry>, self.document.palette(), |entry| entry.to_string())
+            pick_list(None::<PaletteEntry>, palette, |entry| entry.to_string())
                 .placeholder("Add node")
                 .on_select(Message::Add),
             button("Save").on_press(Message::Save),
             button("Load").on_press(Message::Load),
             button("Frame").on_press(Message::Frame),
-            text(self.note.clone().unwrap_or_else(|| self.document.status())).size(13),
+            text(status).size(13),
         ]
         .spacing(8)
         .align_y(Center);
@@ -534,8 +645,16 @@ impl Editor {
         // The inspector has to come before the graph: a key typed into one
         // of its fields is then taken by the field, and the graph only
         // treats it as a shortcut (like deleting the selection) otherwise.
-        let side = column![preview, self.inspector()].spacing(8).width(420);
-        let content = row![side, column![toolbar, legend, self.graph()].spacing(8)].spacing(8);
+        let inspector = {
+            let _span = profile::span("view.inspector");
+            self.inspector()
+        };
+        let side = column![preview, inspector].spacing(8).width(420);
+        let graph = {
+            let _span = profile::span("view.graph");
+            self.graph()
+        };
+        let content = row![side, column![toolbar, legend, graph].spacing(8)].spacing(8);
         container(content).padding(8).into()
     }
 
