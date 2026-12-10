@@ -151,6 +151,29 @@ struct MeshOutput {
 
 var<workgroup> mesh_output: MeshOutput;
 
+// What the points of each ring share, worked out once for all of them:
+// as many rings as there can be vertices. `mesh_row_u` is the `u` each
+// was made for.
+var<workgroup> mesh_rows: array<SurfaceRow, 81>;
+var<workgroup> mesh_row_u: array<f32, 81>;
+
+// Where along the patch the vertices of ring `ring` are, inside of it.
+// The rim of an edge which is coarser than the inside may put them
+// elsewhere, those vertices make their own row.
+fn mesh_ring_u(lod: Lod, levels: vec2<u32>, ring: u32) -> f32 {
+    // Whether a vertex is on a rim is all that matters across, and the
+    // middle of the grid is not, unless the patch has no inside at all.
+    let middle = (1u << levels.y) / 2u;
+    return lod_uv(lod, levels, vec2<u32>(ring, middle)).x;
+}
+
+fn mesh_lod(place: u32) -> Lod {
+    return Lod(
+        vec2<f32>(payload.along_from[place], payload.along_to[place]),
+        vec2<f32>(payload.across_from[place], payload.across_to[place]),
+    );
+}
+
 // A mesh shader makes either one block of a large patch, or several small
 // patches each whole.
 @mesh(mesh_output) @payload(payload) @workgroup_size(32)
@@ -181,11 +204,36 @@ fn ms_main(
         triangles += size.x * size.y * 2u;
     }
 
+    // First a row for every ring, every invocation every 32nd of them.
+    var rings = 0u;
+    for (var k = 0u; k < count; k++) {
+        rings += select(block_size, cells_of(levels_of(payload.levels[start + k])), whole).x + 1u;
+    }
+    for (var ring = lane; ring < rings; ring += LANES) {
+        var k = 0u;
+        var base = 0u;
+        var size = select(block_size, cells_of(levels_of(payload.levels[start])), whole);
+        loop {
+            if (k + 1u >= count || ring < base + size.x + 1u) {
+                break;
+            }
+            base += size.x + 1u;
+            k++;
+            size = cells_of(levels_of(payload.levels[start + k]));
+        }
+        let place = start + k;
+        let u = mesh_ring_u(mesh_lod(place), levels_of(payload.levels[place]), block.x + ring - base);
+        mesh_rows[ring] = surface_row(element(payload.first + place), u);
+        mesh_row_u[ring] = u;
+    }
+    workgroupBarrier();
+
     // Every invocation makes every 32nd vertex and triangle. Which of the
     // pieces one belongs to is found by going over them.
     for (var vertex = lane; vertex < vertices; vertex += LANES) {
         var k = 0u;
         var base = 0u;
+        var ring_base = 0u;
         var size = select(block_size, cells_of(levels_of(payload.levels[start])), whole);
         loop {
             let here = (size.x + 1u) * (size.y + 1u);
@@ -193,18 +241,22 @@ fn ms_main(
                 break;
             }
             base += here;
+            ring_base += size.x + 1u;
             k++;
             size = cells_of(levels_of(payload.levels[start + k]));
         }
         let place = start + k;
         let local_vertex = vertex - base;
         let at = vec2<u32>(local_vertex / (size.y + 1u), local_vertex % (size.y + 1u));
-        let lod = Lod(
-            vec2<f32>(payload.along_from[place], payload.along_to[place]),
-            vec2<f32>(payload.across_from[place], payload.across_to[place]),
-        );
+        let lod = mesh_lod(place);
         let uv = lod_uv(lod, levels_of(payload.levels[place]), block + at);
-        let point = surface_point(element(payload.first + place), uv);
+        let piece = element(payload.first + place);
+        let ring = ring_base + at.x;
+        var row = mesh_rows[ring];
+        if (mesh_row_u[ring] != uv.x) {
+            row = surface_row(piece, uv.x);
+        }
+        let point = surface_at(piece, row, uv);
         mesh_output.vertices[vertex] = VertexOutput(
             args.view_projection * vec4<f32>(point.position, 1.0),
             point.normal,

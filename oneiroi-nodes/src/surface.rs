@@ -28,19 +28,34 @@ describe_trait! {
 /// exact, and how fine it gets meshed is only decided where it is drawn
 /// or turned into a [mesh](MESH).
 pub trait Surface: DataType + Send + Sync {
+    /// What all points at one `u` share, worked out once for all of them:
+    /// a ring of a sweep is one frame of its spine, whatever `v` is.
+    type Row: Copy;
+
+    /// The [`Surface::Row`] at `u` along the patch.
+    fn row(&self, u: f32) -> Self::Row;
+
+    /// Position and normal at `u` along and `v` across the patch, where
+    /// `row` is [`Surface::row`] at the same `u`.
+    fn at(&self, row: &Self::Row, u: f32, v: f32) -> (Vec3, Vec3);
+
     /// Position and normal at `u` along and `v` across the patch.
-    fn point(&self, u: f32, v: f32) -> (Vec3, Vec3);
+    fn point(&self, u: f32, v: f32) -> (Vec3, Vec3) {
+        self.at(&self.row(u), u, v)
+    }
 
     /// The texture coordinate at the same place.
     fn uv(&self, u: f32, v: f32) -> Vec2 {
         Vec2::new(v, u)
     }
 
-    /// [`Surface::point`] for the GPU, which draws a surface without it
-    /// ever becoming a mesh:
-    /// `fn surface_point(piece: Self, uv: vec2<f32>) -> SurfacePoint`,
-    /// where a `SurfacePoint` is a `position` and a `normal`. Both have to
-    /// compute the same thing.
+    /// [`Surface::row`] and [`Surface::at`] for the GPU, which draws a
+    /// surface without it ever becoming a mesh: a type `SurfaceRow` (a
+    /// struct or an alias),
+    /// `fn surface_row(piece: Self, u: f32) -> SurfaceRow` and
+    /// `fn surface_at(piece: Self, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint`,
+    /// where a `SurfacePoint` is a `position` and a `normal`. Both sides
+    /// have to compute the same thing.
     const WGSL: &'static str;
 }
 
@@ -52,11 +67,9 @@ fn bounds<S: Surface>(words: &[u32]) -> Option<(Vec3, f32)> {
     let patches: &[S] = bytemuck::try_cast_slice(words).ok()?;
     let points = patches.iter().flat_map(|patch| {
         (0..=STEPS).flat_map(move |ring| {
-            (0..=STEPS).map(move |side| {
-                patch
-                    .point(ring as f32 / STEPS as f32, side as f32 / STEPS as f32)
-                    .0
-            })
+            let u = ring as f32 / STEPS as f32;
+            let row = patch.row(u);
+            (0..=STEPS).map(move |side| patch.at(&row, u, side as f32 / STEPS as f32).0)
         })
     });
     let (min, max) = points.fold((Vec3::MAX, Vec3::MIN), |(min, max), point| {
@@ -174,6 +187,7 @@ pub fn detail<S: Surface>(patches: &[S], tolerance: f32) -> (usize, usize) {
         .map(|patch| {
             let (mut along, mut across) = (0.0f32, 0.0f32);
             for line in 0..=PROBES {
+                let row = patch.row(at(line));
                 for step in 0..PROBES {
                     let (from, to) = (at(step), at(step + 1));
                     let middle = (from + to) * 0.5;
@@ -181,7 +195,7 @@ pub fn detail<S: Surface>(patches: &[S], tolerance: f32) -> (usize, usize) {
                         point(middle).distance((point(from) + point(to)) * 0.5)
                     };
                     along = along.max(sag(&|u| patch.point(u, at(line)).0));
-                    across = across.max(sag(&|v| patch.point(at(line), v).0));
+                    across = across.max(sag(&|v| patch.at(&row, at(line), v).0));
                 }
             }
             (along, across)
@@ -216,9 +230,10 @@ fn grid<S: Surface>(
     let mut vertex = 0;
     for ring in 0..=rings {
         let u = ring as f32 / rings as f32;
+        let row = patch.row(u);
         for side in 0..=sides {
             let v = side as f32 / sides as f32;
-            (positions[vertex], normals[vertex]) = patch.point(u, v);
+            (positions[vertex], normals[vertex]) = patch.at(&row, u, v);
             uvs[vertex] = patch.uv(u, v);
             vertex += 1;
         }

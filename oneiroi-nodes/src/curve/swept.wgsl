@@ -1,14 +1,16 @@
-fn surface_point(piece: SweptPatch, uv: vec2<f32>) -> SurfacePoint {
+alias SurfaceRow = SweepRow;
+
+fn surface_row(piece: SweptPatch, u: f32) -> SweepRow {
+    return sweep_row(piece.spine, piece.kind, piece.span, piece.scale, u);
+}
+
+fn surface_at(piece: SweptPatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
     let outline = curve_point(piece.profile, uv.y).position;
+    let frame = row.frame;
+    let across = frame.normal * outline.x + frame.binormal * outline.y;
     if (piece.kind != 0u) {
-        let cap = sweep_cap(piece.spine, piece.kind, uv.x);
-        let across = cap.frame.normal * outline.x + cap.frame.binormal * outline.y;
-        return SurfacePoint(cap.frame.position + across * cap.scale * piece.scale.x, cap.facing);
+        return SurfacePoint(frame.position + across * row.scale * piece.scale.x, row.facing);
     }
-    let t = mix(piece.span.x, piece.span.y, uv.x);
-    let frame = curve_frame(piece.spine, t);
-    let speed = curve_speed(piece.spine, t) * (piece.span.y - piece.span.x);
-    let scale = sweep_scale(piece.scale, uv.x);
     let tangent = curve_tangent(piece.profile, uv.y).xy;
 
     // To the right of the direction the profile runs in.
@@ -18,8 +20,7 @@ fn surface_point(piece: SweptPatch, uv: vec2<f32>) -> SurfacePoint {
         flat_out = vec2<f32>(tangent.y, -tangent.x) / len;
     }
     let outwards = frame.normal * flat_out.x + frame.binormal * flat_out.y;
-    let across = frame.normal * outline.x + frame.binormal * outline.y;
-    let offset = across * scale.x;
+    let offset = across * row.scale;
     let along = mix(
         sweep_cut(offset, frame.tangent, piece.miter_start),
         sweep_cut(offset, frame.tangent, piece.miter_end),
@@ -27,6 +28,6 @@ fn surface_point(piece: SweptPatch, uv: vec2<f32>) -> SurfacePoint {
     );
     return SurfacePoint(
         frame.position + offset + frame.tangent * along,
-        sweep_leaning(outwards, across, frame.tangent, speed, scale.y),
+        sweep_leaning(outwards, across, frame.tangent, row.speed, row.growth),
     );
 }

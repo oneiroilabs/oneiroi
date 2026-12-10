@@ -117,10 +117,13 @@ pub enum Topology {
 /// A data type a backend can draw as it is, without anybody having turned
 /// it into triangles first.
 ///
-/// `wgsl` holds the function which says where the points of an element
-/// are. For a [`Topology::Surface`] that is
-/// `fn surface_point(piece: Type, uv: vec2<f32>) -> SurfacePoint`, and
-/// for a [`Topology::Line`] `fn line_point(piece: Type, u: f32) -> vec3<f32>`.
+/// `wgsl` holds the functions which say where the points of an element
+/// are. For a [`Topology::Surface`] that is a type `SurfaceRow` of what
+/// all points at one `u` share (a struct or an alias),
+/// `fn surface_row(piece: Type, u: f32) -> SurfaceRow` and
+/// `fn surface_at(piece: Type, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint`,
+/// which only gets rows of the same `u` as `uv`. For a
+/// [`Topology::Line`] it is `fn line_point(piece: Type, u: f32) -> vec3<f32>`.
 /// See [`shader::draw`](crate::shader::draw).
 #[derive(Debug, Clone, Copy)]
 pub struct Drawable {
