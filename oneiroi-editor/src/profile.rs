@@ -101,3 +101,54 @@ pub fn report(title: &str) {
         );
     }
 }
+
+thread_local! {
+    /// What happened on this thread since the frame began, with when.
+    static FRAME: std::cell::RefCell<(Option<Instant>, Vec<(&'static str, Instant)>)> =
+        const { std::cell::RefCell::new((None, Vec::new())) };
+}
+
+/// Frames which take longer than this are printed step by step.
+const SLOW: Duration = Duration::from_millis(25);
+
+/// Notes a step of the frame which is being made. A frame begins with
+/// `"frame"`, when the preview prepares; the one before is printed with
+/// everything which happened in it if it took longer than [`SLOW`].
+pub fn checkpoint(what: &'static str) {
+    if profile().is_none() {
+        return;
+    }
+    let now = Instant::now();
+    FRAME.with(|frame| {
+        let mut frame = frame.borrow_mut();
+        if what == "frame" {
+            if let Some(start) = frame.0
+                && now - start > SLOW
+            {
+                let mut line = format!("slow frame {:.1} ms:", (now - start).as_secs_f64() * 1e3);
+                let mut last = start;
+                for (step, at) in &frame.1 {
+                    line += &format!(" +{:.1} {step}", (*at - last).as_secs_f64() * 1e3);
+                    last = *at;
+                }
+                line += &format!(" +{:.1} next frame", (now - last).as_secs_f64() * 1e3);
+                drop(frame);
+                mark(line);
+                FRAME.with(|frame| *frame.borrow_mut() = (Some(now), Vec::new()));
+                return;
+            }
+            *frame = (Some(now), Vec::new());
+        } else {
+            frame.1.push((what, now));
+        }
+    });
+}
+
+/// A checkpoint when it is dropped.
+pub struct Checkpoint(pub &'static str);
+
+impl Drop for Checkpoint {
+    fn drop(&mut self) {
+        checkpoint(self.0);
+    }
+}

@@ -276,7 +276,9 @@ impl Primitive for Shot {
         bounds: &Rectangle,
         viewport: &shader::Viewport,
     ) {
+        crate::profile::checkpoint("frame");
         let _span = crate::profile::span("prepare");
+        let _end = crate::profile::Checkpoint("prepare end");
         frame_interval();
         let mut session = self.session.lock().unwrap();
         let session = &mut *session;
@@ -308,6 +310,7 @@ impl Primitive for Shot {
             let _span = crate::profile::span("prepare.run");
             session.run();
         }
+        crate::profile::checkpoint("prepare run");
 
         let mut camera = self.camera;
         if let Some(request) = self.frame
@@ -350,6 +353,7 @@ impl Primitive for Shot {
 
         pipeline.drawing = Drawing::Nothing;
         let _span = crate::profile::span("prepare.views");
+        crate::profile::checkpoint("prepare views");
         match session.shown() {
             Shown::Nothing => {}
             Shown::Drawn(drawn) => {
@@ -479,6 +483,7 @@ impl Primitive for Shot {
         target: &iced::wgpu::TextureView,
         _clip_bounds: &Rectangle<u32>,
     ) {
+        crate::profile::checkpoint("render");
         match pipeline.drawing {
             Drawing::Nothing => {}
             Drawing::Value => pipeline

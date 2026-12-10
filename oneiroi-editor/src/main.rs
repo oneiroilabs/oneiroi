@@ -300,7 +300,9 @@ impl Editor {
             Message::Script => "update Script",
             _ => "update other",
         };
+        profile::checkpoint("update start");
         let _span = profile::span(name);
+        let _end = profile::Checkpoint("update end");
         if let Message::Script = message {
             return self.script();
         }
@@ -324,6 +326,7 @@ impl Editor {
             let _span = profile::span("update.on");
             self.on(message);
         }
+        profile::checkpoint("update on");
         if docs_change {
             let _span = profile::span("update.parse_docs");
             self.parse_docs();
@@ -703,7 +706,9 @@ impl Editor {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        profile::checkpoint("view start");
         let _span = profile::span("view");
+        let _end = profile::Checkpoint("view end");
         let status = self.note.clone().unwrap_or_else(|| {
             let _span = profile::span("view.status");
             self.document.status()
