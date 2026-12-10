@@ -101,15 +101,26 @@ where
 pub struct PipelineCache {
     cache: wgpu::PipelineCache,
     path: Arc<PathBuf>,
-    /// What the file holds, by [`fingerprint`]: saving the same again
-    /// would only write it once more.
-    on_disk: Arc<Mutex<Option<u64>>>,
+    /// The pipelines made with the cache, by [`key`], in this run and in
+    /// the ones whose cache is on disk. What the driver hands back is
+    /// shuffled anew every time (AMD), so whether anything was compiled
+    /// which the file does not have yet is told by these.
+    keys: Arc<Mutex<Keys>>,
 }
 
-/// Length and hash of what a cache holds, to tell whether it changed.
-fn fingerprint(data: &[u8]) -> u64 {
+#[derive(Default)]
+struct Keys {
+    /// In the file next to the cache.
+    on_disk: HashSet<u64>,
+    /// Made in this run.
+    made: HashSet<u64>,
+}
+
+/// What tells a pipeline apart: its source and whatever else it is made
+/// for, hashed the same in every run.
+fn key(what: impl Hash) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
-    BuildHasherDefault::<DefaultHasher>::default().hash_one(data)
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(what)
 }
 
 impl PipelineCache {
@@ -133,35 +144,48 @@ impl PipelineCache {
                 fallback: true,
             })
         };
-        let on_disk = Arc::new(Mutex::new(data.as_deref().map(fingerprint)));
-        Some(Self { cache, path: Arc::new(path), on_disk })
+        // The keys only count along with the cache they were saved with.
+        let on_disk = match data {
+            Some(_) => std::fs::read(path.with_extension("keys"))
+                .map(|bytes| bytes.chunks_exact(8).map(|key| u64::from_le_bytes(key.try_into().unwrap())).collect())
+                .unwrap_or_default(),
+            None => HashSet::new(),
+        };
+        let keys = Keys { on_disk, made: HashSet::new() };
+        Some(Self { cache, path: Arc::new(path), keys: Arc::new(Mutex::new(keys)) })
     }
 
-    pub fn get(&self) -> &wgpu::PipelineCache {
+    /// The cache, for a pipeline told apart from others by `what`: its
+    /// source and whatever else it is made for.
+    pub fn get(&self, what: impl Hash) -> &wgpu::PipelineCache {
+        self.keys.lock().unwrap().made.insert(key(what));
         &self.cache
     }
 
-    /// Writes the cache to its file, unless the file holds just that
-    /// already. A file which is read meanwhile is either the old one or the
-    /// new one, never half of it.
+    /// Writes the cache to its file, unless every pipeline made with it is
+    /// in there already. A file which is read meanwhile is either the old
+    /// one or the new one, never half of it.
     pub fn save(&self) -> io::Result<()> {
+        let mut keys = self.keys.lock().unwrap();
+        if keys.made.is_subset(&keys.on_disk) {
+            return Ok(());
+        }
         let Some(data) = self.cache.get_data() else {
             return Ok(());
         };
-        // Nothing new was compiled: the driver hands back what it was given.
-        let mut on_disk = self.on_disk.lock().unwrap();
-        let new = fingerprint(&data);
-        if *on_disk == Some(new) {
-            return Ok(());
-        }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let temporary = self.path.with_extension("partial");
         std::fs::write(&temporary, data)?;
         std::fs::rename(&temporary, &*self.path)?;
-        *on_disk = Some(new);
-        Ok(())
+        // The driver keeps what it had loaded, so the file now has both.
+        let made = std::mem::take(&mut keys.made);
+        keys.on_disk.extend(made);
+        let bytes: Vec<u8> = keys.on_disk.iter().flat_map(|key| key.to_le_bytes()).collect();
+        // Written after the cache: keys without their pipelines in it would
+        // stop it from ever being saved again.
+        std::fs::write(self.path.with_extension("keys"), bytes)
     }
 
     /// [`PipelineCache::save`] which only says when it fails.
