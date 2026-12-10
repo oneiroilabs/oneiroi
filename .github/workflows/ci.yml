@@ -1,0 +1,76 @@
+# Lints and tests of the engine crates. The legacy `oneiroi` crate and the
+# Godot and C++ hosts are left out, Bevy has a workflow of its own.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned so that a new release of clippy can't turn main red on its own.
+  # Bevy needs at least 1.97.1.
+  RUST_TOOLCHAIN: "1.100"
+  CARGO_TERM_COLOR: always
+  PACKAGES: >-
+    -p oneiroi-core
+    -p oneiroi-core-macro
+    -p oneiroi-meta
+    -p oneiroi-nodes
+    -p oneiroi-graph
+    -p oneiroi-wgpu
+    -p oneiroi-editor
+    -p oneiroi-bench
+
+jobs:
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
+      - run: cargo fmt --check $PACKAGES -p oneiroi-bevy
+
+  clippy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev libudev-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy $PACKAGES --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-24.04
+    env:
+      # A GPU test which finds no adapter, or not what it needs of one,
+      # fails instead of passing without having checked anything.
+      ONEIROI_REQUIRE_GPU: "1"
+      WGPU_BACKEND: vulkan
+    steps:
+      - uses: actions/checkout@v6
+      - name: System libraries and lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev libudev-dev mesa-vulkan-drivers
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build tests
+        run: cargo test $PACKAGES --no-run
+      - name: Run tests
+        run: cargo test $PACKAGES --no-fail-fast
