@@ -20,6 +20,7 @@ pub use generic::with_defaults;
 #[cfg(feature = "meta")]
 pub mod gizmo;
 pub mod instance;
+pub mod nurbs_surface;
 mod parallel;
 pub mod primitive;
 pub mod property;
@@ -31,6 +32,7 @@ pub fn register(registry: &mut NodeRegistry) {
     curve::register(registry);
     value::register(registry);
     instance::register(registry);
+    nurbs_surface::register(registry);
 }
 
 /// A data type with what people see of it, see [`describe_type!`].
@@ -66,6 +68,9 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &instance::INSTANCE_META,
         &instance::TRANSFORM_META,
         &instance::REALIZE_META,
+        &nurbs_surface::ARC_META,
+        &nurbs_surface::REVOLVE_META,
+        &nurbs_surface::LOFT_META,
     ] {
         meta.add_node(*node);
     }
@@ -81,6 +86,7 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         primitive::Rectangle::META,
         TubePatch::META,
         SweptPatch::META,
+        nurbs_surface::NurbsPatch::META,
     ] {
         meta.add_type(ty);
     }

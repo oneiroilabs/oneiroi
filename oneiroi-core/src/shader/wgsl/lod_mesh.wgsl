@@ -151,11 +151,12 @@ struct MeshOutput {
 
 var<workgroup> mesh_output: MeshOutput;
 
-// What the points of each ring share, worked out once for all of them:
-// as many rings as there can be vertices. `mesh_row_u` is the `u` each
-// was made for.
-var<workgroup> mesh_rows: array<SurfaceRow, 81>;
-var<workgroup> mesh_row_u: array<f32, 81>;
+// What the points of each ring share, worked out once for all of them.
+// Every ring has at least two vertices, so there are at most 40 rings in
+// the 81 vertices. `mesh_row_u` is the `u` each was made for.
+const RINGS: u32 = 41u;
+var<workgroup> mesh_rows: array<SurfaceRow, RINGS>;
+var<workgroup> mesh_row_u: array<f32, RINGS>;
 
 // Where along the patch the vertices of ring `ring` are, inside of it.
 // The rim of an edge which is coarser than the inside may put them

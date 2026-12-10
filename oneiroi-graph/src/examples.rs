@@ -4,6 +4,9 @@ use oneiroi_core::node::Card;
 
 use crate::{Graph, GraphParam, Inline, NodeId, NodeKind, Value};
 
+mod palace;
+pub use palace::palace;
+
 /// What an input of a node in [`fence`] gets.
 enum Arg {
     Link(NodeId, &'static str),

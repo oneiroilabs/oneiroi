@@ -1481,6 +1481,6 @@ mod tests {
             names
         };
         assert_eq!(names(PROFILE), ["circle", "cubic_nurbs_segment"]);
-        assert_eq!(names(SURFACE), ["swept_patch", "tube_patch"]);
+        assert_eq!(names(SURFACE), ["nurbs_patch", "swept_patch", "tube_patch"]);
     }
 }

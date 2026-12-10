@@ -985,10 +985,12 @@ mod tests {
                 checked += 1;
             }
         }
-        assert_eq!(checked, 32);
+        // 32 before NURBS surfaces, which add Revolve, Loft, and Instance on
+        // Points, Transform both ways and Realize for their patches.
+        assert_eq!(checked, 32 + 2 + 5);
 
         // And so does everything which says it can be drawn as it is: the
-        // two kinds of surface, the curve and the circle.
+        // three kinds of surface, the curve and the circle.
         for ty in registry.implementors(crate::surface::SURFACE) {
             assert!(
                 registry.drawable(&ty).is_some(),
@@ -1012,8 +1014,8 @@ mod tests {
                 }
             }
         }
-        // And instances of each of them.
-        assert_eq!((drawn, detailed), (8, 8));
+        // And instances of each of them: 10 drawables, 6 of them surfaces.
+        assert_eq!((drawn, detailed), (10, 12));
     }
 
     #[test]
@@ -1026,8 +1028,10 @@ mod tests {
         // surfaces, a sweep and its batch for each of the 2 profiles and 4
         // values. For each of the 4 shapes Instance on Points and
         // Transform, given the shape or instances of it, and Realize for
-        // the 3 which can be copied.
-        assert_eq!(registry.iter().count(), 23 + 4 * 4 + 3);
+        // the 3 which can be copied. And for NURBS surfaces Arc, Revolve,
+        // Loft, a mesh, Instance on Points and Transform both ways, and
+        // Realize.
+        assert_eq!(registry.iter().count(), 23 + 4 * 4 + 3 + 3 + 1 + 4 + 1);
         assert!(registry.get("curve.nurbs").is_some());
     }
 }

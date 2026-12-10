@@ -712,12 +712,16 @@ impl Document {
     }
 
     /// Something to look at: a circle swept along a curve, and in a second
-    /// graph small rings put onto points along the same curve.
+    /// graph small rings put onto points along the same curve; a fence, and
+    /// a palace of graphs which use each other.
     pub fn example() -> Self {
         let mut library = Library::new();
         library.insert(Self::tube_example());
         library.insert(Self::instances_example());
         library.insert(oneiroi_graph::examples::fence());
+        for graph in oneiroi_graph::examples::palace().iter() {
+            library.insert(graph.clone());
+        }
         Self::with_library(library, "tube")
     }
 
@@ -2527,9 +2531,9 @@ mod tests {
         for step in 1..20 {
             assert!(document.set_input(mesh, "tolerance", &(step as f32 * 0.01).to_string()));
         }
-        // The one of each of the three graphs and the one of the preview.
+        // The one of each of the graphs and the one of the preview.
         let session = document.session();
-        assert_eq!(session.lock().unwrap().engine_mut().programs().len(), 4);
+        assert_eq!(session.lock().unwrap().engine_mut().programs().len(), EXAMPLES.len() + 1);
     }
 
     #[test]
@@ -2627,6 +2631,7 @@ mod tests {
         assert_eq!(
             labels,
             [
+                "Curve / Arc",
                 "Curve / Circle",
                 "Curve / Curve 2D",
                 "Curve / Line",
@@ -2641,14 +2646,24 @@ mod tests {
                 "Instance / Instance on Points",
                 "Instance / Realize Instances",
                 "Instance / Transform",
+                "Surface / Loft",
+                "Surface / Revolve",
                 "Value / Combine XYZ",
                 "Value / Math",
                 "Value / Numbers",
                 "Value / Vectors",
                 "Graph / Input",
                 "Graph / Output",
+                "Graph / baluster",
+                "Graph / bay",
+                "Graph / column",
                 "Graph / fence",
-                "Graph / instances"
+                "Graph / instances",
+                "Graph / palace",
+                "Graph / portico",
+                "Graph / roof ring",
+                "Graph / window",
+                "Graph / wing"
             ]
         );
 
@@ -2874,7 +2889,7 @@ mod tests {
 
         // All of it survives its file.
         let loaded = Document::from_json(&document.to_json()).unwrap();
-        assert_eq!(loaded.graphs(), ["fence", "graph", "instances", "tube"]);
+        assert_eq!(loaded.graphs(), ["baluster", "bay", "column", "fence", "graph", "instances", "palace", "portico", "roof ring", "tube", "window", "wing"]);
         let mut loaded = loaded;
         loaded.open("tube");
         assert!(radius(&loaded) > thick);
@@ -3015,21 +3030,27 @@ mod tests {
     }
 
     /// The second example puts rings onto points along its curve.
+    /// The graphs of [`Document::example`], by name.
+    const EXAMPLES: [&str; 11] = ["baluster", "bay", "column", "fence", "instances", "palace", "portico", "roof ring", "tube", "window", "wing"];
+
     #[test]
     fn the_examples_run() {
         let mut document = Document::example();
-        assert_eq!(document.graphs(), ["fence", "instances", "tube"]);
+        assert_eq!(document.graphs(), EXAMPLES);
         assert!(matches!(document.shown(), Shown::Drawn(_)));
-        assert!(document.open("instances"));
-        assert!(document.error().is_none(), "{:?}", document.error());
-        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        // The palace through every graph it uses, down to a window.
+        for graph in ["instances", "palace", "wing", "window"] {
+            assert!(document.open(graph));
+            assert!(document.error().is_none(), "{graph}: {:?}", document.error());
+            assert!(matches!(document.shown(), Shown::Drawn(_)), "{graph}");
+        }
     }
 
     #[test]
     fn a_document_survives_its_file() {
         let document = Document::example();
         let mut loaded = Document::from_json(&document.to_json()).unwrap();
-        assert_eq!(loaded.graphs(), ["fence", "instances", "tube"]);
+        assert_eq!(loaded.graphs(), EXAMPLES);
         assert!(loaded.open("tube"));
         assert_eq!(loaded.graph(), document.graph());
         // The same graph is the same work, so it shows the very same value.

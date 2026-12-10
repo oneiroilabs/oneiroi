@@ -1195,3 +1195,104 @@ fn a_curve_drawn_at_an_input_is_the_node_it_would_be_linked_to() {
         LowerErrorKind::UnknownNode("curve.nope".into())
     );
 }
+
+/// Where the shapes of an output of the palace are, all copies of them
+/// together: the lowest corner and the highest.
+fn palace_extent(engine: &Engine, instance: &oneiroi_core::engine::Instance, name: &str) -> (Vec3, Vec3) {
+    use oneiroi_core::types::{DataType, InstanceRow, Similarity};
+    use oneiroi_nodes::{curve::SweptPatch, nurbs_surface::NurbsPatch, surface::Surface};
+
+    fn corners<S: Surface + DataType>(engine: &Engine, key: oneiroi_core::store::ContentKey) -> Vec<Vec3> {
+        let shapes = engine.store().read::<S>(key).unwrap();
+        shapes
+            .iter()
+            .flat_map(|shape| {
+                let (low, high) = shape.extent();
+                (0..8).map(move |c| Vec3::select(glam::BVec3::new(c & 1 == 0, c & 2 == 0, c & 4 == 0), low, high))
+            })
+            .collect()
+    }
+    let program = engine.programs().get(instance.program());
+    let output = program.outputs.iter().find(|output| output.name == name).unwrap();
+    let ty = program.slot(output.slot).ty.name;
+    let (rows, key) = match ty.starts_with("instances") {
+        true => (
+            engine.read::<InstanceRow>(instance, name).unwrap().iter().map(|row| row.transform).collect(),
+            engine.prototype_keys(instance, name).unwrap().0,
+        ),
+        false => (vec![Similarity::IDENTITY], engine.output_key(instance, name).unwrap()),
+    };
+    let corners = match ty.contains("nurbs_patch") {
+        true => corners::<NurbsPatch>(engine, key),
+        false => corners::<SweptPatch>(engine, key),
+    };
+    let placed = rows.iter().flat_map(|row: &Similarity| corners.iter().map(|corner| row.point(*corner)));
+    placed.fold((Vec3::MAX, Vec3::MIN), |(low, high), point| (low.min(point), high.max(point)))
+}
+
+#[test]
+fn the_palace_stands() {
+    use oneiroi_core::types::InstanceRow;
+
+    let library = oneiroi_graph::examples::palace();
+    assert_eq!(Library::from_json(&library.to_json()).unwrap(), library);
+    // A window is in the palace three graphs down, a ring of the roof run
+    // for each level two down.
+    assert!(library.uses("palace", "window") && library.uses("palace", "roof ring"));
+    assert!(!library.uses("wing", "column"));
+
+    let mut engine = Engine::default();
+    let programs = library.lower_into(&registry(), engine.programs_mut()).unwrap();
+    assert_eq!(programs.len(), 8);
+    let mut instance = engine.instantiate(programs["palace"]);
+    engine.evaluate([&mut instance]);
+    assert!(engine.overflows().is_empty());
+    let rows = |engine: &Engine, instance: &oneiroi_core::engine::Instance, name: &str| {
+        engine.read::<InstanceRow>(instance, name).map_or(0, <[_]>::len)
+    };
+
+    // Three wings of five bays, a window on each of two storeys of a bay,
+    // all one shape: a frame of four sides along each of its four edges,
+    // and as it is closed, caps which are not there.
+    assert_eq!(rows(&engine, &instance, "walls"), 3);
+    assert_eq!(rows(&engine, &instance, "frames"), 3 * 5 * 2);
+    assert_eq!(rows(&engine, &instance, "hoods"), 3 * 5 * 2);
+    assert_eq!(rows(&engine, &instance, "pilasters"), 3 * 5);
+    let (frames, _) = engine.prototype_keys(&instance, "frames").unwrap();
+    let frame = engine.store().read::<oneiroi_nodes::curve::SweptPatch>(frames).unwrap();
+    let sides = frame.iter().filter(|patch| patch.kind() == oneiroi_nodes::curve::kind::SIDE).count();
+    assert_eq!((frame.len(), sides), (4 * 4 + 8, 4 * 4));
+    // A column of six, and a roof on each wing which is lofted from four
+    // sides at the eaves to four at the ridge.
+    assert_eq!(rows(&engine, &instance, "shafts"), 6);
+    assert_eq!(rows(&engine, &instance, "roofs"), 3);
+    let (roof, _) = engine.prototype_keys(&instance, "roofs").unwrap();
+    assert_eq!(engine.store().read::<oneiroi_nodes::nurbs_surface::NurbsPatch>(roof).unwrap().len(), 4);
+
+    // It holds together: every window is in the front of a wall, the
+    // columns stand on the plinth and carry the beam, the roof starts on
+    // top of the balustrade's foot and the dome on the roof.
+    let close = |a: f32, b: f32| (a - b).abs() < 1e-3;
+    let (walls_low, walls_high) = palace_extent(&engine, &instance, "walls");
+    for part in ["frames", "sills", "hoods", "pilasters"] {
+        let (low, high) = palace_extent(&engine, &instance, part);
+        let inside = low.x >= walls_low.x - 1e-3 && high.x <= walls_high.x + 1e-3;
+        assert!(inside && low.y > 0.0 && high.y <= walls_high.y + 1e-3, "{part}: {low} {high}");
+        assert!(low.z > -0.5 && high.z < walls_high.z + 0.5, "{part}: in front of the wall");
+    }
+    let (bases, _) = palace_extent(&engine, &instance, "bases");
+    let (_, capitals) = palace_extent(&engine, &instance, "capitals");
+    let (beam, _) = palace_extent(&engine, &instance, "entablature");
+    assert!(close(bases.y, 0.6) && close(capitals.y, beam.y), "{bases} {capitals} {beam}");
+    let (balusters, _) = palace_extent(&engine, &instance, "balusters");
+    let (roof, ridge) = palace_extent(&engine, &instance, "roofs");
+    let (drum, _) = palace_extent(&engine, &instance, "drum");
+    assert!(close(roof.y, balusters.y) && close(drum.y, roof.y) && ridge.y > drum.y, "{roof} {drum}");
+
+    // More bays make longer wings, with the same window more often.
+    engine.set_param(&mut instance, "bays", &[7.0f32]).unwrap();
+    engine.evaluate([&mut instance]);
+    assert_eq!(rows(&engine, &instance, "frames"), 3 * 7 * 2);
+    let (low, high) = palace_extent(&engine, &instance, "walls");
+    assert!(close(high.x - low.x, 3.0 * 7.0 * 3.4), "{low} {high}");
+}
