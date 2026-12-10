@@ -1,7 +1,10 @@
 //! Draws the mesh of a graph into a texture and looks at the pixels.
 //!
 //! These tests need a graphics adapter. A software one is enough. Without
-//! any they pass without having checked anything.
+//! any they pass without having checked anything, unless
+//! `ONEIROI_REQUIRE_GPU=1`, as on CI.
+
+mod common;
 
 use glam::Vec3;
 use oneiroi_core::{engine::Engine, node::NodeRegistry, program::ProgramBuilder};
@@ -19,10 +22,14 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
     let Ok(adapter) = adapter else {
-        eprintln!("no graphics adapter, nothing was checked");
+        common::unchecked("no graphics adapter, nothing was checked");
         return None;
     };
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()
+    let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()));
+    if device.is_err() {
+        common::unchecked("no device of the adapter, nothing was checked");
+    }
+    device.ok()
 }
 
 /// The positions, normals and indices of a tube along a bent curve.
