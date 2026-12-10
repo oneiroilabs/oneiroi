@@ -12,7 +12,8 @@ fn samples(patches: &[NurbsPatch]) -> Vec<(Vec3, Vec3)> {
         .iter()
         .flat_map(|patch| {
             (0..=STEPS).flat_map(move |i| {
-                (0..=STEPS).map(move |j| patch.point(i as f32 / STEPS as f32, j as f32 / STEPS as f32))
+                (0..=STEPS)
+                    .map(move |j| patch.point(i as f32 / STEPS as f32, j as f32 / STEPS as f32))
             })
         })
         .collect()
@@ -57,9 +58,15 @@ fn a_slanted_line_turned_around_the_axis_is_a_cone() {
     // The slant of the side: out by 2 for every 1 up.
     let slant = Vec2::new(2.0, 1.0).normalize();
     for (point, normal) in samples(&patches) {
-        assert!((radius(point) - (1.0 - point.y / 2.0)).abs() < 1e-5, "{point}");
+        assert!(
+            (radius(point) - (1.0 - point.y / 2.0)).abs() < 1e-5,
+            "{point}"
+        );
         // At the tip as well, which is a pole.
-        assert!(normal.is_finite() && (normal.length() - 1.0).abs() < 1e-4, "{normal} at {point}");
+        assert!(
+            normal.is_finite() && (normal.length() - 1.0).abs() < 1e-4,
+            "{normal} at {point}"
+        );
         if radius(point) > 1e-3 {
             let outwards = Vec3::new(point.x, 0.0, point.z).normalize();
             let expected = outwards * slant.x + Vec3::Y * slant.y;
@@ -92,7 +99,10 @@ fn part_of_a_turn_stays_within_it() {
     assert!(last.distance(expected) < 1e-5, "{last} {expected}");
     for (point, _) in samples(&patches) {
         let angle = (-point.z).atan2(point.x);
-        assert!((-1e-4..=135f32.to_radians() + 1e-4).contains(&angle), "{point}");
+        assert!(
+            (-1e-4..=135f32.to_radians() + 1e-4).contains(&angle),
+            "{point}"
+        );
     }
 }
 
@@ -104,13 +114,23 @@ fn an_arc_is_round() {
         for segment in &curve {
             for step in 0..=8 {
                 let point = segment.evaluate(step as f32 / 8.0).0;
-                assert!((point.length() - 2.0).abs() < 1e-5 && point.z == 0.0, "{point}");
+                assert!(
+                    (point.length() - 2.0).abs() < 1e-5 && point.z == 0.0,
+                    "{point}"
+                );
             }
         }
         let first = curve[0].evaluate(0.0).0;
         let last = curve.last().unwrap().evaluate(1.0).0;
-        assert!(first.distance(Vec3::new(start.to_radians().cos(), start.to_radians().sin(), 0.0) * 2.0) < 1e-5);
-        assert!(last.distance(Vec3::new(end.to_radians().cos(), end.to_radians().sin(), 0.0) * 2.0) < 1e-5);
+        assert!(
+            first
+                .distance(Vec3::new(start.to_radians().cos(), start.to_radians().sin(), 0.0) * 2.0)
+                < 1e-5
+        );
+        assert!(
+            last.distance(Vec3::new(end.to_radians().cos(), end.to_radians().sin(), 0.0) * 2.0)
+                < 1e-5
+        );
     }
 }
 
@@ -119,7 +139,13 @@ fn ring(radius: f32, z: f32, segments: usize) -> Vec<CubicNurbsSegmentCache> {
     let pieces: Vec<_> = (0..segments)
         .map(|k| {
             let step = TAU / segments as f32;
-            arc_around(Vec3::new(radius, 0.0, z), Vec3::Z, step * k as f32, step * (k + 1) as f32, 1.0)
+            arc_around(
+                Vec3::new(radius, 0.0, z),
+                Vec3::Z,
+                step * k as f32,
+                step * (k + 1) as f32,
+                1.0,
+            )
         })
         .collect();
     pieces_to_curve(&pieces)
@@ -164,7 +190,12 @@ fn curves_of_different_segments_are_cut_alike() {
 
 #[test]
 fn a_smooth_loft_goes_through_every_curve() {
-    let rings = [ring(1.0, 0.0, 4), ring(0.6, 1.0, 4), ring(1.2, 2.0, 4), ring(1.0, 3.0, 4)];
+    let rings = [
+        ring(1.0, 0.0, 4),
+        ring(0.6, 1.0, 4),
+        ring(1.2, 2.0, 4),
+        ring(1.0, 3.0, 4),
+    ];
     let curves: Vec<&[CubicNurbsSegmentCache]> = rings.iter().map(Vec::as_slice).collect();
     let patches = loft(&curves, lofted::SMOOTH);
     assert_eq!(patches.len(), 3 * 4);
@@ -174,7 +205,10 @@ fn a_smooth_loft_goes_through_every_curve() {
             for step in 0..=4 {
                 let v = step as f32 / 4.0;
                 let point = patches[span * 4 + piece].point(u, v).0;
-                assert!(point.distance(segment.evaluate(v).0) < 1e-4, "curve {k}: {point}");
+                assert!(
+                    point.distance(segment.evaluate(v).0) < 1e-4,
+                    "curve {k}: {point}"
+                );
             }
         }
     }
@@ -189,7 +223,10 @@ fn a_smooth_loft_goes_through_every_curve() {
 fn too_many_pieces_make_no_loft() {
     let (a, b) = (ring(1.0, 0.0, 1021), ring(1.0, 1.0, 1019));
     assert!(loft(&[&a, &b], lofted::RULED).is_empty());
-    assert!(loft(&[&a], lofted::RULED).is_empty(), "one curve is no loft");
+    assert!(
+        loft(&[&a], lofted::RULED).is_empty(),
+        "one curve is no loft"
+    );
 }
 
 #[test]
@@ -205,7 +242,11 @@ fn placing_a_patch_places_its_points() {
         for (u, v) in [(0.0, 0.0), (0.3, 0.7), (1.0, 0.5), (0.5, 1.0)] {
             let (point, normal) = patch.point(u, v);
             let (moved, turned) = placed.point(u, v);
-            assert!(moved.distance(place.point(point)) < 1e-4, "{moved} {}", place.point(point));
+            assert!(
+                moved.distance(place.point(point)) < 1e-4,
+                "{moved} {}",
+                place.point(point)
+            );
             assert!(turned.distance(place.rotation * normal) < 1e-3);
         }
     }
@@ -217,7 +258,10 @@ fn the_extent_holds_every_point() {
     for patch in &patches {
         let (min, max) = patch.extent();
         for (point, _) in samples(std::slice::from_ref(patch)) {
-            assert!(point.cmpge(min - 1e-4).all() && point.cmple(max + 1e-4).all(), "{point}");
+            assert!(
+                point.cmpge(min - 1e-4).all() && point.cmple(max + 1e-4).all(),
+                "{point}"
+            );
         }
     }
 }

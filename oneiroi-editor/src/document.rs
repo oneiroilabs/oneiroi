@@ -2533,7 +2533,10 @@ mod tests {
         }
         // The one of each of the graphs and the one of the preview.
         let session = document.session();
-        assert_eq!(session.lock().unwrap().engine_mut().programs().len(), EXAMPLES.len() + 1);
+        assert_eq!(
+            session.lock().unwrap().engine_mut().programs().len(),
+            EXAMPLES.len() + 1
+        );
     }
 
     #[test]
@@ -2889,7 +2892,23 @@ mod tests {
 
         // All of it survives its file.
         let loaded = Document::from_json(&document.to_json()).unwrap();
-        assert_eq!(loaded.graphs(), ["baluster", "bay", "column", "fence", "graph", "instances", "palace", "portico", "roof ring", "tube", "window", "wing"]);
+        assert_eq!(
+            loaded.graphs(),
+            [
+                "baluster",
+                "bay",
+                "column",
+                "fence",
+                "graph",
+                "instances",
+                "palace",
+                "portico",
+                "roof ring",
+                "tube",
+                "window",
+                "wing"
+            ]
+        );
         let mut loaded = loaded;
         loaded.open("tube");
         assert!(radius(&loaded) > thick);
@@ -3031,7 +3050,19 @@ mod tests {
 
     /// The second example puts rings onto points along its curve.
     /// The graphs of [`Document::example`], by name.
-    const EXAMPLES: [&str; 11] = ["baluster", "bay", "column", "fence", "instances", "palace", "portico", "roof ring", "tube", "window", "wing"];
+    const EXAMPLES: [&str; 11] = [
+        "baluster",
+        "bay",
+        "column",
+        "fence",
+        "instances",
+        "palace",
+        "portico",
+        "roof ring",
+        "tube",
+        "window",
+        "wing",
+    ];
 
     #[test]
     fn the_examples_run() {
@@ -3041,7 +3072,11 @@ mod tests {
         // The palace through every graph it uses, down to a window.
         for graph in ["instances", "palace", "wing", "window"] {
             assert!(document.open(graph));
-            assert!(document.error().is_none(), "{graph}: {:?}", document.error());
+            assert!(
+                document.error().is_none(),
+                "{graph}: {:?}",
+                document.error()
+            );
             assert!(matches!(document.shown(), Shown::Drawn(_)), "{graph}");
         }
     }
