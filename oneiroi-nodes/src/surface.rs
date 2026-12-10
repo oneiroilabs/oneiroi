@@ -44,6 +44,23 @@ pub trait Surface: DataType + Send + Sync {
         self.at(&self.row(u), u, v)
     }
 
+    /// The corners of a box around the patch. Unless a type knows better,
+    /// it is found by looking at a few points of it, so a bulge between
+    /// them can stick out a little.
+    fn extent(&self) -> (Vec3, Vec3) {
+        const STEPS: usize = 4;
+        let mut extent = (Vec3::MAX, Vec3::MIN);
+        for ring in 0..=STEPS {
+            let u = ring as f32 / STEPS as f32;
+            let row = self.row(u);
+            for side in 0..=STEPS {
+                let point = self.at(&row, u, side as f32 / STEPS as f32).0;
+                extent = (extent.0.min(point), extent.1.max(point));
+            }
+        }
+        extent
+    }
+
     /// The texture coordinate at the same place.
     fn uv(&self, u: f32, v: f32) -> Vec2 {
         Vec2::new(v, u)
@@ -59,22 +76,14 @@ pub trait Surface: DataType + Send + Sync {
     const WGSL: &'static str;
 }
 
-/// A sphere around the patches in `words`, found by looking at a few
-/// points of each of them.
+/// A sphere around the patches in `words`, around the boxes of all of
+/// them, see [`Surface::extent`].
 fn bounds<S: Surface>(words: &[u32]) -> Option<(Vec3, f32)> {
-    const STEPS: usize = 4;
-
     let patches: &[S] = bytemuck::try_cast_slice(words).ok()?;
-    let points = patches.iter().flat_map(|patch| {
-        (0..=STEPS).flat_map(move |ring| {
-            let u = ring as f32 / STEPS as f32;
-            let row = patch.row(u);
-            (0..=STEPS).map(move |side| patch.at(&row, u, side as f32 / STEPS as f32).0)
-        })
-    });
-    let (min, max) = points.fold((Vec3::MAX, Vec3::MIN), |(min, max), point| {
-        (min.min(point), max.max(point))
-    });
+    let (min, max) = patches
+        .iter()
+        .map(Surface::extent)
+        .fold((Vec3::MAX, Vec3::MIN), |(min, max), (low, high)| (min.min(low), max.max(high)));
     (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
 }
 

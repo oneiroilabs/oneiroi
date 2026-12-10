@@ -163,6 +163,14 @@ impl CubicNurbsSegmentCache {
         (pos, velocity, tangent)
     }
 
+    /// The four homogeneous control points of the segment as a cubic
+    /// Bézier piece: `xyz` times the weight, and the weight.
+    pub fn bezier(&self) -> [Vec4; 4] {
+        let m = Mat4::from_cols_array_2d(&self.monomial_basis);
+        let (a, b, c, d) = (m.col(0), m.col(1), m.col(2), m.col(3));
+        [d, d + c / 3.0, d + (c * 2.0 + b) / 3.0, a + b + c + d]
+    }
+
     /// The unit tangents at the start and at the end, the same as
     /// [`evaluate`](Self::evaluate) gives there. They come right out of the
     /// coefficients: the point and the derivative at `0` are the last two

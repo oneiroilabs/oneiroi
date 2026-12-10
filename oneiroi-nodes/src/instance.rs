@@ -149,12 +149,23 @@ pub trait Placeable: Shape {
 }
 
 /// The kernel of [`REALIZE`]: the curve functions, placing, `body` which
-/// defines `Shape` and `placed` for the type, and the entries.
+/// defines `Shape` and `placed` for the type, and the entries. A shape
+/// which has no curves in it leaves out the curve functions with
+/// `realize_wgsl!(without_curves "...")`.
 macro_rules! realize_wgsl {
     ($body:literal) => {
         concat!(
             include_str!("curve/curve.wgsl"),
+            include_str!("placement.wgsl"),
             include_str!("curve/place.wgsl"),
+            $crate::instance::realize_wgsl!(@entries $body)
+        )
+    };
+    (without_curves $body:literal) => {
+        concat!(include_str!("placement.wgsl"), $crate::instance::realize_wgsl!(@entries $body))
+    };
+    (@entries $body:literal) => {
+        concat!(
             include_str!("similarity.wgsl"),
             $body,
             "
@@ -187,6 +198,8 @@ fn realize_offsets(group: u32) -> u32 {
         )
     };
 }
+
+pub(crate) use realize_wgsl;
 
 impl Shape for CubicNurbsSegmentCache {
     const INSTANCES: TypeInfo =
@@ -975,6 +988,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
     of::<TubePatch>(meta);
     of::<SweptPatch>(meta);
     of::<Circle>(meta);
+    of::<crate::nurbs_surface::NurbsPatch>(meta);
 }
 
 #[cfg(test)]

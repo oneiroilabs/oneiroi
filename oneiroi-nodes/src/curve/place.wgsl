@@ -1,12 +1,6 @@
 // Turning, scaling and moving curves, the same as
-// `CubicNurbsSegmentCache::placed`. Needs `curve.wgsl`.
-
-struct Placement {
-    // Its columns are where x, y and z of the shape go.
-    rotation: mat3x3<f32>,
-    scale: f32,
-    offset: vec3<f32>,
-}
+// `CubicNurbsSegmentCache::placed`. Needs `curve.wgsl` and
+// `placement.wgsl`.
 
 fn curve_placed(segment: CubicNurbsSegmentCache, place: Placement) -> CubicNurbsSegmentCache {
     var placed = segment;
