@@ -36,6 +36,8 @@ bytemuck.workspace = true
 oneiroi-wgpu.workspace = true
 glam.workspace = true
 env_logger.workspace = true
+# Screenshots of the run of `ONEIROI_PROFILE=script`, already a dependency of iced.
+png = "0.18"
 
 # Windows needs no windowing feature, the other platforms have to pick.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

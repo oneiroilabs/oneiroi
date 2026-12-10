@@ -55,6 +55,10 @@ pub struct Preview {
     /// How surfaces are coloured: by how fine a patch is drawn, or by the
     /// meshlet it is drawn in.
     pub colors: LodColors,
+    /// Turned this far around what it looks at and brought this much
+    /// closer (a share of the distance), on top of where the camera is:
+    /// how the run of `ONEIROI_PROFILE=script` orbits.
+    pub orbit: Option<(f32, f32)>,
 }
 
 pub struct CameraState {
@@ -169,6 +173,12 @@ impl<Message> shader::Program<Message> for Preview {
                 None => (state.camera, Some(self.frame)),
             }
         };
+        let mut camera = camera;
+        if let Some((yaw, closer)) = self.orbit {
+            let distance = (camera.position() - camera.target()).length();
+            camera.yaw_pitch_delta(yaw, 0.0);
+            camera.radius_delta(distance * closer);
+        }
         // Gizmos are drawn over the preview with the same camera.
         self.session.lock().unwrap().camera = Some(camera);
         Shot {
