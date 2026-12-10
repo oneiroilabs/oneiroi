@@ -86,12 +86,6 @@ fn nurbs_basis(curve: u32, span: u32, origin: vec3<f32>) -> mat4x4<f32> {
     return points * bezier;
 }
 
-fn nurbs_encode(normal: vec3<f32>, tangent: vec3<f32>) -> vec2<f32> {
-    let n = curve_reference_normal(tangent);
-    let b = curve_normalize_or_zero(cross(tangent, n));
-    return vec2<f32>(dot(normal, n), dot(normal, b));
-}
-
 // The curve a segment belongs to, by a binary search through where the
 // segments of each curve start.
 fn nurbs_curve_of(index: u32) -> u32 {
@@ -149,8 +143,8 @@ fn nurbs_piece(index: u32) -> NurbsPiece {
         nurbs_basis(curve, span, origin),
         0.0,
         0.0,
-        vec2<f32>(0.0),
-        vec2<f32>(0.0),
+        vec3<f32>(0.0),
+        vec3<f32>(0.0),
     );
     var transport = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
     var position = curve_point(local, 0.0).position;
@@ -200,11 +194,11 @@ fn nurbs_segment(index: u32) -> CubicNurbsSegmentCache {
     var tangent = stage_pieces(first).start_tangent;
     var normal = curve_reference_normal(tangent);
     var total = 0.0;
-    var start_normal = vec2<f32>(0.0);
+    var start_normal = vec3<f32>(0.0);
     for (var at = first; at <= index; at++) {
         let piece = stage_pieces(at);
         normal = nurbs_turn(tangent, piece.start_tangent, normal);
-        start_normal = nurbs_encode(normal, piece.start_tangent);
+        start_normal = normal;
         normal = mat3x3<f32>(piece.transport_x, piece.transport_y, piece.transport_z) * normal;
         tangent = piece.end_tangent;
         total += piece.length;
@@ -215,6 +209,6 @@ fn nurbs_segment(index: u32) -> CubicNurbsSegmentCache {
         piece.length,
         total,
         start_normal,
-        nurbs_encode(normal, tangent),
+        normal,
     );
 }

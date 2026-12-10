@@ -35,7 +35,7 @@ node! {
     pub static CURVE_2D = "curve.curve_2d" {
         label: "Curve 2D",
         category: "Curve",
-        version: 1,
+        version: 2,
         inputs {
             /// The points, taken from the left to the right by their `x`. Of points
             /// with the same `x`, only the last counts.

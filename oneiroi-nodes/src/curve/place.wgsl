@@ -8,13 +8,6 @@ struct Placement {
     offset: vec3<f32>,
 }
 
-// The inverse of `curve_decode_normal`.
-fn curve_encode_normal(normal: vec3<f32>, tangent: vec3<f32>) -> vec2<f32> {
-    let n = curve_reference_normal(tangent);
-    let b = curve_normalize_or_zero(cross(tangent, n));
-    return vec2<f32>(dot(normal, n), dot(normal, b));
-}
-
 fn curve_placed(segment: CubicNurbsSegmentCache, place: Placement) -> CubicNurbsSegmentCache {
     var placed = segment;
     let m = segment.monomial_basis;
@@ -28,15 +21,7 @@ fn curve_placed(segment: CubicNurbsSegmentCache, place: Placement) -> CubicNurbs
     placed.length = segment.length * place.scale;
     placed.cumulative_length = segment.cumulative_length * place.scale;
 
-    let start = curve_tangent(segment, 0.0);
-    let end = curve_tangent(segment, 1.0);
-    placed.rmf_start_normal = curve_encode_normal(
-        place.rotation * curve_decode_normal(segment.rmf_start_normal, start),
-        place.rotation * start,
-    );
-    placed.rmf_end_normal = curve_encode_normal(
-        place.rotation * curve_decode_normal(segment.rmf_end_normal, end),
-        place.rotation * end,
-    );
+    placed.rmf_start_normal = place.rotation * segment.rmf_start_normal;
+    placed.rmf_end_normal = place.rotation * segment.rmf_end_normal;
     return placed;
 }

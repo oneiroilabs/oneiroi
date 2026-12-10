@@ -134,7 +134,7 @@ node! {
     pub static NURBS = "curve.nurbs" {
         label: "NURBS Curve",
         category: "Curve",
-        version: 3,
+        version: 4,
         inputs {
             /// The control points. The larger the weight of a point, the closer the
             /// curve comes to it. Use `1` for all of them unless the curve has to be
@@ -189,7 +189,7 @@ node! {
 /// last group if there are fewer.
 pub static NURBS_BATCH: NodeDef = NodeDef {
     id: "curve.nurbs.batch",
-    version: 1,
+    version: 2,
     inputs: &[
         PortDecl::new::<ControlPoint>("points").required().grouped(),
         PortDecl::new::<f32>("knots").grouped(),
@@ -408,7 +408,7 @@ node! {
     pub static SAMPLE_CURVE = "curve.sample" {
         label: "Sample Curve",
         category: "Curve",
-        version: 3,
+        version: 4,
         inputs {
             /// The curve to put frames on.
             port PortDecl::new::<CubicNurbsSegmentCache>("segments").required().one(), "Curve";
@@ -456,7 +456,7 @@ node! {
 /// curve.
 pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
     id: "curve.sample.batch",
-    version: 1,
+    version: 2,
     inputs: &[
         PortDecl::new::<CubicNurbsSegmentCache>("segments").required().grouped(),
         PortDecl::new::<u32>("count").with_default(&[32u32]).one(),
@@ -608,7 +608,7 @@ node! {
     pub static TRANSLATE = "curve.translate" {
         label: "Translate Curve",
         category: "Curve",
-        version: 1,
+        version: 2,
         inputs {
             /// The curves to move.
             port PortDecl::new::<CubicNurbsSegmentCache>("segments").required().grouped(), "Curves";

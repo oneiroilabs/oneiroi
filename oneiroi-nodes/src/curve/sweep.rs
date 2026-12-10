@@ -712,7 +712,7 @@ pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
         id,
         inputs: Ports::<P>::SINGLE,
         outputs: Ports::<P>::SINGLE_OUTPUTS,
-        version: 3,
+        version: 4,
         cpu: sweep::<P>,
         gpu: Ports::<P>::SINGLE_GPU,
     });
@@ -721,7 +721,7 @@ pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
         id,
         inputs: Ports::<P>::INPUTS,
         outputs: Ports::<P>::OUTPUTS,
-        version: 2,
+        version: 3,
         cpu: sweep::<P>,
         gpu: Ports::<P>::GPU,
     });

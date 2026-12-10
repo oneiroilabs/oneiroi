@@ -4,8 +4,14 @@ struct CubicNurbsSegmentCache {
     length: f32,
     cumulative_length: f32,
 
-    rmf_start_normal: vec2<f32>,
-    rmf_end_normal: vec2<f32>,
+    // Scalars rather than vectors, so the struct is laid out word by word
+    // like `CubicNurbsSegmentCache` is.
+    rmf_start_normal_x: f32,
+    rmf_start_normal_y: f32,
+    rmf_start_normal_z: f32,
+    rmf_end_normal_x: f32,
+    rmf_end_normal_y: f32,
+    rmf_end_normal_z: f32,
 }
 
 @group(0) @binding(0)
@@ -113,21 +119,7 @@ fn main(
     let final_col2 = subgroupShuffleUp(local_R[2], 1u);
     let final_chain_matrix = mat3x3<f32>(final_col0, final_col1, final_col2);
 
-    let tangent_start = normalize(C.xyz);
-
-    let abs_t = abs(tangent_start);
-    var ref_v = vec3<f32>(0.0, 0.0, 1.0);
-    if (abs_t.x < abs_t.y && abs_t.x < abs_t.z) {
-        ref_v = vec3<f32>(1.0, 0.0, 0.0);
-    } else if (abs_t.y < abs_t.z) {
-        ref_v = vec3<f32>(0.0, 1.0, 0.0);
-    }
-
-    let n_ref = normalize(cross(ref_v, tangent_start));
-    // We already know its normalized so no need to.
-    let b_ref = cross(tangent_start, n_ref); 
-
-    let rmf_start_normal = fma(n_ref, vec3<f32>(segment.rmf_start_normal.x), b_ref * segment.rmf_start_normal.y);
+    let rmf_start_normal = vec3<f32>(segment.rmf_start_normal_x, segment.rmf_start_normal_y, segment.rmf_start_normal_z);
 
     let normal=select(rmf_start_normal,normalize(final_chain_matrix * rmf_start_normal),lane_id > 0u);    
 
