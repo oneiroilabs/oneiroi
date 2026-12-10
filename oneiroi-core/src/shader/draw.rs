@@ -65,6 +65,9 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
             let _ = writeln!(out, "fn piece_count() -> u32 {{\n    return args.patches;\n}}\n");
         }
         let _ = writeln!(out, "{}\n", drawable.wgsl.trim());
+        if drawable.topology == Topology::Surface {
+            let _ = writeln!(out, "{}", surface_point(ty.wgsl));
+        }
         return ty.wgsl;
     };
 
@@ -113,15 +116,20 @@ fn element(index: u32) -> Placed {{
     // piece around them.
     let wgsl = drawable
         .wgsl
-        .replace("fn surface_point(", "fn shape_surface_point(")
+        .replace("fn surface_row(", "fn shape_surface_row(")
+        .replace("fn surface_at(", "fn shape_surface_at(")
         .replace("fn line_point(", "fn shape_line_point(");
     let _ = writeln!(out, "{}\n", wgsl.trim());
     let _ = writeln!(
         out,
         "{}",
         match drawable.topology {
-            Topology::Surface => "fn surface_point(placed: Placed, uv: vec2<f32>) -> SurfacePoint {
-    let point = shape_surface_point(placed.piece, uv);
+            Topology::Surface => "fn surface_row(placed: Placed, u: f32) -> SurfaceRow {
+    return shape_surface_row(placed.piece, u);
+}
+
+fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
+    let point = shape_surface_at(placed.piece, row, uv);
     return SurfacePoint(
         instance_place(placed.transform, point.position),
         instance_rotate(placed.transform.rotation, point.normal),
@@ -134,7 +142,21 @@ fn element(index: u32) -> Placed {{
 ",
         }
     );
+    if drawable.topology == Topology::Surface {
+        let _ = writeln!(out, "{}", surface_point("Placed"));
+    }
     "Placed"
+}
+
+/// `surface_point` of a piece of type `piece`, for whatever needs single
+/// points: the row at its `u`, and the point of that.
+fn surface_point(piece: &str) -> String {
+    format!(
+        "fn surface_point(piece: {piece}, uv: vec2<f32>) -> SurfacePoint {{
+    return surface_at(piece, surface_row(piece, uv.x), uv);
+}}
+"
+    )
 }
 
 /// The shader which finds the instances which are worth drawing, before

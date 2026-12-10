@@ -48,3 +48,32 @@ fn sweep_leaning(outwards: vec3<f32>, offset: vec3<f32>, tangent: vec3<f32>, spe
     }
     return outwards;
 }
+
+// What every point of a ring of a sweep shares, the same as `SweepRow` on
+// the CPU: the frame of the spine, how fast it runs, how large the profile
+// is and how fast that changes. On a cap `scale` is how far out the ring
+// is, and `facing` where the cap faces.
+struct SweepRow {
+    frame: CurveFrame,
+    speed: f32,
+    scale: f32,
+    growth: f32,
+    facing: vec3<f32>,
+}
+
+// The ring at `u` of a patch of `kind` which covers `span` of `spine`.
+fn sweep_row(spine: CubicNurbsSegmentCache, kind: u32, span: vec2<f32>, scale: vec4<f32>, u: f32) -> SweepRow {
+    if (kind != 0u) {
+        let cap = sweep_cap(spine, kind, u);
+        return SweepRow(cap.frame, 0.0, cap.scale, 0.0, cap.facing);
+    }
+    let t = mix(span.x, span.y, u);
+    let sized = sweep_scale(scale, u);
+    return SweepRow(
+        curve_frame(spine, t),
+        curve_speed(spine, t) * (span.y - span.x),
+        sized.x,
+        sized.y,
+        vec3<f32>(0.0),
+    );
+}

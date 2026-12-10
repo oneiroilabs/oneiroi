@@ -115,6 +115,34 @@ fn leaning(outwards: Vec3, offset: Vec3, tangent: Vec3, speed: f32, growth: f32)
         .unwrap_or(outwards)
 }
 
+/// What every point of a ring of a sweep shares: the frame of the spine
+/// there and how the profile is scaled, see [`Surface::row`].
+#[derive(Debug, Clone, Copy)]
+pub struct SweepRow {
+    frame: MovingFrame,
+    /// How fast the spine runs per `u` of the patch.
+    speed: f32,
+    /// How large the profile is, and how fast that changes per `u`. On a
+    /// cap how far out from its middle the ring is.
+    scale: f32,
+    growth: f32,
+    /// Where a cap faces. Nothing on a side.
+    facing: Vec3,
+}
+
+impl SweepRow {
+    /// The ring at `u` of a patch of `kind` which covers `span` of `spine`.
+    fn of(spine: &CubicNurbsSegmentCache, kind: u32, span: [f32; 2], scale: [f32; 4], u: f32) -> Self {
+        if kind != kind::SIDE {
+            let (frame, scale, facing) = cap(spine, kind, u);
+            return Self { frame, speed: 0.0, scale, growth: 0.0, facing };
+        }
+        let (frame, speed) = spine_at(spine, span, u);
+        let (scale, growth) = scale_at(scale, u);
+        Self { frame, speed, scale, growth, facing: Vec3::ZERO }
+    }
+}
+
 /// A circle swept along one segment of a curve, or a cap of the tube.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -194,19 +222,22 @@ describe_type! {
 }
 
 impl Surface for TubePatch {
-    fn point(&self, u: f32, v: f32) -> (Vec3, Vec3) {
+    type Row = SweepRow;
+
+    fn row(&self, u: f32) -> SweepRow {
+        SweepRow::of(&self.segment, self.kind, self.span, self.scale, u)
+    }
+
+    fn at(&self, row: &SweepRow, u: f32, v: f32) -> (Vec3, Vec3) {
         let around = Vec2::from_angle(v * TAU);
-        if self.kind != kind::SIDE {
-            let (frame, scale, facing) = cap(&self.segment, self.kind, u);
-            let out = frame.normal * around.x + frame.binormal * around.y;
-            return (frame.position + out * self.radius * scale * self.scale[0], facing);
-        }
-        let (frame, speed) = spine_at(&self.segment, self.span, u);
-        let (scale, growth) = scale_at(self.scale, u);
+        let frame = &row.frame;
         let outwards = frame.normal * around.x + frame.binormal * around.y;
-        let offset = outwards * self.radius * scale;
+        if self.kind != kind::SIDE {
+            return (frame.position + outwards * self.radius * row.scale * self.scale[0], row.facing);
+        }
+        let offset = outwards * self.radius * row.scale;
         let along = lerp(cut(offset, frame.tangent, self.miters[0]), cut(offset, frame.tangent, self.miters[1]), u);
-        let normal = leaning(outwards, outwards * self.radius, frame.tangent, speed, growth);
+        let normal = leaning(outwards, outwards * self.radius, frame.tangent, row.speed, row.growth);
         (frame.position + offset + frame.tangent * along, normal)
     }
 
@@ -313,25 +344,28 @@ describe_type! {
 }
 
 impl Surface for SweptPatch {
-    fn point(&self, u: f32, v: f32) -> (Vec3, Vec3) {
+    type Row = SweepRow;
+
+    fn row(&self, u: f32) -> SweepRow {
+        SweepRow::of(&self.spine, self.kind, self.span, self.scale, u)
+    }
+
+    fn at(&self, row: &SweepRow, u: f32, v: f32) -> (Vec3, Vec3) {
         let (outline, _, tangent) = self.profile.evaluate(v);
+        let frame = &row.frame;
+        let across = frame.normal * outline.x + frame.binormal * outline.y;
         if self.kind != kind::SIDE {
-            let (frame, scale, facing) = cap(&self.spine, self.kind, u);
-            let across = frame.normal * outline.x + frame.binormal * outline.y;
-            return (frame.position + across * scale * self.scale[0], facing);
+            return (frame.position + across * row.scale * self.scale[0], row.facing);
         }
-        let (frame, speed) = spine_at(&self.spine, self.span, u);
-        let (scale, growth) = scale_at(self.scale, u);
         let tangent = tangent.xy().normalize_or_zero();
         // To the right of the direction the profile runs in.
         let outwards = Vec2::new(tangent.y, -tangent.x);
         let outwards = frame.normal * outwards.x + frame.binormal * outwards.y;
-        let across = frame.normal * outline.x + frame.binormal * outline.y;
-        let offset = across * scale;
+        let offset = across * row.scale;
         let along = lerp(cut(offset, frame.tangent, self.miters[0]), cut(offset, frame.tangent, self.miters[1]), u);
         (
             frame.position + offset + frame.tangent * along,
-            leaning(outwards, across, frame.tangent, speed, growth),
+            leaning(outwards, across, frame.tangent, row.speed, row.growth),
         )
     }
 
