@@ -264,6 +264,8 @@ impl Primitive for Shot {
         bounds: &Rectangle,
         viewport: &shader::Viewport,
     ) {
+        let _span = crate::profile::span("prepare");
+        frame_interval();
         let mut session = self.session.lock().unwrap();
         let session = &mut *session;
 
@@ -280,10 +282,16 @@ impl Primitive for Shot {
                 gpu.use_pipeline_cache(cache.clone());
                 pipeline.stage.use_pipeline_cache(cache);
             }
+            let _span = crate::profile::span("prepare.start compiling");
+            crate::profile::mark(format!("device attached: {:?}", device.adapter_info()));
             gpu.compile_in_background(registry.iter());
             pipeline.stage.compile_in_background(device, registry.drawables());
         }
-        session.run();
+        compiled(session, &pipeline.stage);
+        {
+            let _span = crate::profile::span("prepare.run");
+            session.run();
+        }
 
         let mut camera = self.camera;
         if let Some(request) = self.frame
@@ -325,6 +333,7 @@ impl Primitive for Shot {
         };
 
         pipeline.drawing = Drawing::Nothing;
+        let _span = crate::profile::span("prepare.views");
         match session.shown() {
             Shown::Nothing => {}
             Shown::Drawn(drawn) => {
@@ -334,14 +343,21 @@ impl Primitive for Shot {
                 for (index, Drawn { key, drawable, shape }) in drawn.iter().copied().enumerate() {
                     // What is known of the shape of instances, which the GPU
                     // culls them with.
-                    let summary = shape
-                        .and_then(|(elements, groups)| session.shape_summary(&drawable, elements, groups))
-                        .cloned();
+                    let summary = {
+                        let _span = crate::profile::span("views.shape_summary");
+                        shape
+                            .and_then(|(elements, groups)| session.shape_summary(&drawable, elements, groups))
+                            .cloned()
+                    };
                     let (store, executor) = session.engine_mut().parts_mut();
                     let Some(gpu) = executor.gpu_mut() else {
                         return;
                     };
-                    gpu.sync(store);
+                    {
+                        let _span = crate::profile::span("views.sync");
+                        gpu.sync(store);
+                    }
+                    let _span = crate::profile::span("views.prepare_view");
                     let mut view = view;
                     if drawable.topology == Topology::Line {
                         view.color = Vec3::new(1.0, 0.75, 0.3);
@@ -436,5 +452,38 @@ impl Primitive for Shot {
             Drawing::Value => pipeline.stage.render_all(encoder, target, Some(pipeline.bounds)),
             Drawing::Mesh => pipeline.mesh.render(encoder, target, Some(pipeline.bounds)),
         }
+    }
+}
+
+/// Records the time between two frames of the preview.
+fn frame_interval() {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if !crate::profile::enabled() {
+        return;
+    }
+    let now = Instant::now();
+    if let Some(last) = LAST.lock().unwrap().replace(now) {
+        crate::profile::record("frame interval", now - last);
+    }
+}
+
+/// Marks when kernels and shaders are done compiling.
+fn compiled(session: &mut Session, stage: &DrawStage) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static DONE: AtomicU8 = AtomicU8::new(0);
+    if !crate::profile::enabled() || DONE.load(Ordering::Relaxed) == 3 {
+        return;
+    }
+    let kernels = session.engine_mut().executor().gpu().is_some_and(|gpu| !gpu.compiling());
+    let shaders = !stage.compiling();
+    let done = kernels as u8 | (shaders as u8) << 1;
+    let before = DONE.fetch_or(done, Ordering::Relaxed);
+    if done & 1 != 0 && before & 1 == 0 {
+        crate::profile::mark("kernels compiled");
+    }
+    if done & 2 != 0 && before & 2 == 0 {
+        crate::profile::mark(format!("shaders compiled, mesh shaders: {}", stage.uses_mesh_shaders()));
     }
 }

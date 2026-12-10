@@ -281,6 +281,8 @@ impl Session {
         if self.engine.pending() == 0 {
             return 0;
         }
+        let start = std::time::Instant::now();
+        let pending = self.engine.pending();
         let on_gpu = |engine: &Engine<DeferredExecutor>| {
             engine.executor().gpu().map_or(0, |gpu| gpu.stats().gpu)
         };
@@ -292,6 +294,13 @@ impl Session {
         if ran > 0 {
             self.engine.end_frame(BUDGET_WORDS);
         }
+        let took = start.elapsed();
+        crate::profile::record("session.run", took);
+        crate::profile::mark(format!(
+            "session.run: {pending} pending, {ran} ran, {} on the GPU, {:.1} ms",
+            on_gpu(&self.engine) - before,
+            took.as_secs_f64() * 1e3
+        ));
         ran
     }
 
@@ -1787,6 +1796,7 @@ impl Document {
     /// Everything which did not change is found in the store and is not
     /// computed twice. Running happens in the [`Session`].
     fn refresh(&mut self) {
+        let _span = crate::profile::span("document.refresh");
         self.error = None;
         let mut session = self.session.lock().unwrap();
         let session = &mut *session;
