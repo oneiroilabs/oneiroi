@@ -18,7 +18,10 @@ use oneiroi_core::{
     store::Handle,
 };
 
-use crate::mesh::{depth_texture, restrict};
+use crate::{
+    background::{Background, PipelineCache},
+    mesh::{depth_texture, restrict},
+};
 
 /// From where and how finely something is drawn.
 /// What is drawn of instances besides the elements of their shape: the
@@ -94,7 +97,7 @@ struct CullPipelines {
 }
 
 impl CullPipelines {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
         let wgsl = shader::cull().expect("the cull shader is valid, a test checks it");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Oneiroi Cull"),
@@ -132,7 +135,7 @@ impl CullPipelines {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: cache.map(PipelineCache::get),
             })
         };
         Self {
@@ -232,6 +235,239 @@ enum Kind {
     Fixed,
     Lod(LodMethod),
 }
+
+/// The pipeline of the shader `kind` of `drawable`, or why it has none.
+fn compile(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    cache: Option<&PipelineCache>,
+    drawable: &Drawable,
+    kind: Kind,
+) -> Result<Pipeline, ShaderError> {
+    let wgsl = match kind {
+        Kind::Fixed => shader::draw(drawable).map(|shader| shader.wgsl),
+        Kind::Lod(method) => shader::draw_lod(drawable, method).map(|shader| shader.wgsl),
+    }?;
+    try_build(device, format, cache, drawable, kind, &wgsl).map_err(|message| ShaderError::Invalid {
+        node: drawable.ty.name,
+        message,
+    })
+}
+
+/// What [`DrawStage::compile_in_background`] compiles: a shader of a type,
+/// or the culling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Job {
+    Draw(&'static str, Kind),
+    Cull,
+}
+
+enum Built {
+    Draw(Result<Pipeline, ShaderError>),
+    Cull(CullPipelines),
+}
+
+/// [`build`], or what the backend said when it refused the
+/// shader. naga can be fine with a shader which the compiler of the
+/// backend then refuses, which only shows here.
+fn try_build(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    cache: Option<&PipelineCache>,
+    drawable: &Drawable,
+    kind: Kind,
+    wgsl: &str,
+) -> Result<Pipeline, String> {
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let pipeline = build(device, format, cache, drawable, kind, wgsl);
+    let errors = [
+        pollster::block_on(validation.pop()),
+        pollster::block_on(internal.pop()),
+    ];
+    match errors.into_iter().flatten().next() {
+        Some(error) => Err(error.to_string()),
+        None => Ok(pipeline),
+    }
+}
+
+fn build(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    cache: Option<&PipelineCache>,
+    drawable: &Drawable,
+    kind: Kind,
+    wgsl: &str,
+) -> Pipeline {
+    let mesh = kind == Kind::Lod(LodMethod::MeshShader);
+    let visibility = match mesh {
+        true => {
+            wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH | wgpu::ShaderStages::FRAGMENT
+        }
+        false => wgpu::ShaderStages::VERTEX_FRAGMENT,
+    };
+    let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let mut entries = vec![
+        buffer(0, wgpu::BufferBindingType::Storage { read_only: true }),
+        buffer(1, wgpu::BufferBindingType::Uniform),
+    ];
+    if drawable.ty.prototype.is_some() {
+        entries.extend(instanced_entries(buffer));
+    }
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(drawable.ty.name),
+        entries: &entries,
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(drawable.ty.name),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(drawable.ty.name),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+    });
+    let targets = [Some(wgpu::ColorTargetState {
+        format,
+        blend: None,
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    let fragment = Some(wgpu::FragmentState {
+        module: &module,
+        entry_point: Some("fs_main"),
+        targets: &targets,
+        compilation_options: Default::default(),
+    });
+    let primitive = wgpu::PrimitiveState {
+        topology: match drawable.topology {
+            Topology::Surface => wgpu::PrimitiveTopology::TriangleList,
+            Topology::Line => wgpu::PrimitiveTopology::LineList,
+        },
+        cull_mode: None,
+        ..Default::default()
+    };
+    let depth_stencil = Some(wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth32Float,
+        depth_write_enabled: Some(true),
+        depth_compare: Some(wgpu::CompareFunction::Greater),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    });
+
+    // naga zeroes workgroup memory with an index of the invocation of
+    // its own. In SPIR-V a mesh shader then has two of them, which is
+    // invalid and makes some drivers lose the device. In HLSL it is the
+    // other way round: without the zeroing the task shader uses the
+    // index without declaring it. The shaders write all of the memory
+    // before they read it, so it only has to be right for the backend.
+    let unzeroed = wgpu::PipelineCompilationOptions {
+        zero_initialize_workgroup_memory: device.adapter_info().backend
+            != wgpu::Backend::Vulkan,
+        ..Default::default()
+    };
+    let pipeline = if mesh {
+        device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+            label: Some(drawable.ty.name),
+            layout: Some(&pipeline_layout),
+            task: Some(wgpu::TaskState {
+                module: &module,
+                entry_point: Some("ts_main"),
+                compilation_options: unzeroed.clone(),
+            }),
+            mesh: wgpu::MeshState {
+                module: &module,
+                entry_point: Some("ms_main"),
+                compilation_options: unzeroed,
+            },
+            fragment,
+            primitive,
+            depth_stencil,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: cache.map(PipelineCache::get),
+        })
+    } else {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(drawable.ty.name),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment,
+            primitive,
+            depth_stencil,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: cache.map(PipelineCache::get),
+        })
+    };
+    let count = match kind {
+        Kind::Lod(_) => Some(build_count(device, cache, drawable, &module)),
+        Kind::Fixed => None,
+    };
+    Pipeline {
+        pipeline,
+        layout,
+        count,
+    }
+}
+
+fn build_count(
+    device: &wgpu::Device,
+    cache: Option<&PipelineCache>,
+    drawable: &Drawable,
+    module: &wgpu::ShaderModule,
+) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+    let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let mut entries = vec![
+        buffer(0, wgpu::BufferBindingType::Storage { read_only: true }),
+        buffer(1, wgpu::BufferBindingType::Uniform),
+        buffer(2, wgpu::BufferBindingType::Storage { read_only: false }),
+    ];
+    if drawable.ty.prototype.is_some() {
+        entries.extend(instanced_entries(buffer));
+    }
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(drawable.ty.name),
+        entries: &entries,
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(drawable.ty.name),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(drawable.ty.name),
+        layout: Some(&pipeline_layout),
+        module,
+        entry_point: Some("cs_count"),
+        compilation_options: Default::default(),
+        cache: cache.map(PipelineCache::get),
+    });
+    (pipeline, layout)
+}
+
 
 struct Pipeline {
     pipeline: wgpu::RenderPipeline,
@@ -388,6 +624,9 @@ pub struct DrawStage {
     views: Vec<View>,
     bind_groups: usize,
     cull: Option<CullPipelines>,
+    /// The shaders still being compiled on another thread.
+    background: Option<Background<Job, Built>>,
+    cache: Option<PipelineCache>,
 }
 
 impl DrawStage {
@@ -405,6 +644,8 @@ impl DrawStage {
             views: Vec::new(),
             bind_groups: 0,
             cull: None,
+            background: None,
+            cache: None,
         }
     }
 
@@ -431,196 +672,103 @@ impl DrawStage {
         self
     }
 
-    /// [`DrawStage::build`], or what the backend said when it refused the
-    /// shader. naga can be fine with a shader which the compiler of the
-    /// backend then refuses, which only shows here.
-    fn try_build(
-        &self,
-        device: &wgpu::Device,
-        drawable: &Drawable,
-        kind: Kind,
-        wgsl: &str,
-    ) -> Result<Pipeline, String> {
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let pipeline = self.build(device, drawable, kind, wgsl);
-        let errors = [
-            pollster::block_on(validation.pop()),
-            pollster::block_on(internal.pop()),
-        ];
-        match errors.into_iter().flatten().next() {
-            Some(error) => Err(error.to_string()),
-            None => Ok(pipeline),
+    /// Uses `cache` for every pipeline made from now on. See
+    /// [`DrawStage::compile_in_background`] for when it is saved.
+    pub fn use_pipeline_cache(&mut self, cache: PipelineCache) {
+        self.cache = Some(cache);
+    }
+
+    /// Starts compiling the shaders of every one of `drawables` on another
+    /// thread, `registry.drawables()` for all there are: first the culling
+    /// and the ones of fixed steps, then the ones which pick their own
+    /// detail. Call it once there is a device, before anything is drawn.
+    /// Until a shader is ready a value is drawn with fixed steps instead,
+    /// or not at all yet, but a frame never waits for the driver. The
+    /// pipeline cache, if there is one, is saved once all are done.
+    pub fn compile_in_background<'a>(&mut self, device: &wgpu::Device, drawables: impl IntoIterator<Item = &'a Drawable>) {
+        self.wait_for_pipelines();
+        let drawables: HashMap<&'static str, Drawable> =
+            drawables.into_iter().map(|drawable| (drawable.ty.name, *drawable)).collect();
+        let lod = Kind::Lod(match self.mesh_shaders {
+            true => LodMethod::MeshShader,
+            false => LodMethod::VertexPulling,
+        });
+        let mut names: Vec<&'static str> = drawables.keys().copied().collect();
+        names.sort_unstable();
+        let surfaces = names.iter().filter(|name| drawables[*name].topology == Topology::Surface);
+        let jobs: Vec<Job> = (self.cull.is_none().then_some(Job::Cull).into_iter())
+            .chain(names.iter().map(|name| Job::Draw(name, Kind::Fixed)))
+            .chain(surfaces.map(|name| Job::Draw(name, lod)))
+            .filter(|job| match job {
+                Job::Draw(name, kind) => !self.pipelines.contains_key(&(*name, *kind)),
+                Job::Cull => true,
+            })
+            .collect();
+        if jobs.is_empty() {
+            return;
+        }
+        let (device, format, cache) = (device.clone(), self.format, self.cache.clone());
+        let saved = self.cache.clone();
+        self.background = Some(Background::spawn(
+            "oneiroi shaders",
+            jobs,
+            move |job| match *job {
+                Job::Draw(name, kind) => Built::Draw(compile(&device, format, cache.as_ref(), &drawables[name], kind)),
+                Job::Cull => Built::Cull(CullPipelines::new(&device, cache.as_ref())),
+            },
+            move || {
+                if let Some(cache) = saved {
+                    cache.save_or_warn();
+                }
+            },
+        ));
+    }
+
+    /// Whether shaders are still being compiled on another thread.
+    pub fn compiling(&self) -> bool {
+        self.background.as_ref().is_some_and(|background| !background.is_done())
+    }
+
+    /// Waits until every shader being compiled on another thread is ready.
+    pub fn wait_for_pipelines(&mut self) {
+        if let Some(mut background) = self.background.take() {
+            background.wait(|job, built| self.keep(job, built));
         }
     }
 
-    fn build(&self, device: &wgpu::Device, drawable: &Drawable, kind: Kind, wgsl: &str) -> Pipeline {
-        let mesh = kind == Kind::Lod(LodMethod::MeshShader);
-        let visibility = match mesh {
-            true => {
-                wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH | wgpu::ShaderStages::FRAGMENT
+    fn is_pending(&self, job: Job) -> bool {
+        self.background.as_ref().is_some_and(|background| background.is_pending(&job))
+    }
+
+    fn receive_pipelines(&mut self) {
+        let Some(mut background) = self.background.take() else {
+            return;
+        };
+        background.receive(|job, built| self.keep(job, built));
+        if !background.is_done() {
+            self.background = Some(background);
+        }
+    }
+
+    fn keep(&mut self, job: Job, built: Built) {
+        match (job, built) {
+            (Job::Draw(name, kind), Built::Draw(Ok(pipeline))) => {
+                self.pipelines.insert((name, kind), Some(pipeline));
             }
-            false => wgpu::ShaderStages::VERTEX_FRAGMENT,
-        };
-        let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty: wgpu::BindingType::Buffer {
-                ty,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let mut entries = vec![
-            buffer(0, wgpu::BufferBindingType::Storage { read_only: true }),
-            buffer(1, wgpu::BufferBindingType::Uniform),
-        ];
-        if drawable.ty.prototype.is_some() {
-            entries.extend(instanced_entries(buffer));
+            (Job::Draw(_, Kind::Lod(LodMethod::MeshShader)), Built::Draw(Err(error))) => {
+                // Drawn with vertex shaders instead, which are compiled
+                // where they are needed.
+                eprintln!("oneiroi: drawing without mesh shaders: {error}");
+                self.errors.push(error);
+                self.mesh_shaders = false;
+            }
+            (Job::Draw(name, kind), Built::Draw(Err(error))) => {
+                self.errors.push(error);
+                self.pipelines.insert((name, kind), None);
+            }
+            (_, Built::Cull(cull)) => self.cull = Some(cull),
+            (Job::Cull, Built::Draw(_)) => unreachable!("the job of the culling builds the culling"),
         }
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some(drawable.ty.name),
-            entries: &entries,
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(drawable.ty.name),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(drawable.ty.name),
-            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-        });
-        let targets = [Some(wgpu::ColorTargetState {
-            format: self.format,
-            blend: None,
-            write_mask: wgpu::ColorWrites::ALL,
-        })];
-        let fragment = Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
-            targets: &targets,
-            compilation_options: Default::default(),
-        });
-        let primitive = wgpu::PrimitiveState {
-            topology: match drawable.topology {
-                Topology::Surface => wgpu::PrimitiveTopology::TriangleList,
-                Topology::Line => wgpu::PrimitiveTopology::LineList,
-            },
-            cull_mode: None,
-            ..Default::default()
-        };
-        let depth_stencil = Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Greater),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        });
-
-        // naga zeroes workgroup memory with an index of the invocation of
-        // its own. In SPIR-V a mesh shader then has two of them, which is
-        // invalid and makes some drivers lose the device. In HLSL it is the
-        // other way round: without the zeroing the task shader uses the
-        // index without declaring it. The shaders write all of the memory
-        // before they read it, so it only has to be right for the backend.
-        let unzeroed = wgpu::PipelineCompilationOptions {
-            zero_initialize_workgroup_memory: device.adapter_info().backend
-                != wgpu::Backend::Vulkan,
-            ..Default::default()
-        };
-        let pipeline = if mesh {
-            device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
-                label: Some(drawable.ty.name),
-                layout: Some(&pipeline_layout),
-                task: Some(wgpu::TaskState {
-                    module: &module,
-                    entry_point: Some("ts_main"),
-                    compilation_options: unzeroed.clone(),
-                }),
-                mesh: wgpu::MeshState {
-                    module: &module,
-                    entry_point: Some("ms_main"),
-                    compilation_options: unzeroed,
-                },
-                fragment,
-                primitive,
-                depth_stencil,
-                multisample: wgpu::MultisampleState::default(),
-                multiview: None,
-                cache: None,
-            })
-        } else {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(drawable.ty.name),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment,
-                primitive,
-                depth_stencil,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let count = match kind {
-            Kind::Lod(_) => Some(Self::build_count(device, drawable, &module)),
-            Kind::Fixed => None,
-        };
-        Pipeline {
-            pipeline,
-            layout,
-            count,
-        }
-    }
-
-    fn build_count(
-        device: &wgpu::Device,
-        drawable: &Drawable,
-        module: &wgpu::ShaderModule,
-    ) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
-        let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let mut entries = vec![
-            buffer(0, wgpu::BufferBindingType::Storage { read_only: true }),
-            buffer(1, wgpu::BufferBindingType::Uniform),
-            buffer(2, wgpu::BufferBindingType::Storage { read_only: false }),
-        ];
-        if drawable.ty.prototype.is_some() {
-            entries.extend(instanced_entries(buffer));
-        }
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some(drawable.ty.name),
-            entries: &entries,
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(drawable.ty.name),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(drawable.ty.name),
-            layout: Some(&pipeline_layout),
-            module,
-            entry_point: Some("cs_count"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        (pipeline, layout)
     }
 
     /// Draws nothing into any view until something is prepared again.
@@ -698,6 +846,7 @@ impl DrawStage {
         instanced: Option<Instanced<'_>>,
         view: &DrawView,
     ) {
+        self.receive_pipelines();
         while self.views.len() <= index {
             self.views.push(View::new(device));
         }
@@ -721,18 +870,16 @@ impl DrawStage {
             if self.pipelines.contains_key(&key) {
                 break kind;
             }
-            let wgsl = match kind {
-                Kind::Fixed => shader::draw(drawable).map(|shader| shader.wgsl),
-                Kind::Lod(method) => shader::draw_lod(drawable, method).map(|shader| shader.wgsl),
-            };
-            let built = wgsl.and_then(|wgsl| {
-                self.try_build(device, drawable, kind, &wgsl)
-                    .map_err(|message| ShaderError::Invalid {
-                        node: drawable.ty.name,
-                        message,
-                    })
-            });
-            match built {
+            if self.is_pending(Job::Draw(key.0, kind)) {
+                // While the shader which picks its own detail compiles, the
+                // one of fixed steps draws, which is compiled first. Until
+                // that one is there as well, nothing is drawn.
+                if kind != Kind::Fixed && self.pipelines.contains_key(&(key.0, Kind::Fixed)) {
+                    break Kind::Fixed;
+                }
+                return;
+            }
+            match compile(device, self.format, self.cache.as_ref(), drawable, kind) {
                 Ok(pipeline) => {
                     self.pipelines.insert(key, Some(pipeline));
                     break kind;
@@ -752,7 +899,10 @@ impl DrawStage {
             }
         };
         if instanced.is_some() && self.cull.is_none() {
-            self.cull = Some(CullPipelines::new(device));
+            if self.is_pending(Job::Cull) {
+                return;
+            }
+            self.cull = Some(CullPipelines::new(device, self.cache.as_ref()));
         }
         let key = (drawable.ty.name, kind);
         let Some(pipeline) = &self.pipelines[&key] else {

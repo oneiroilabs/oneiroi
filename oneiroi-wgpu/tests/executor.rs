@@ -628,3 +628,36 @@ fn a_program_folds_on_the_gpu_as_on_the_cpu() {
 fn numbers<E: Executor, T: oneiroi_core::types::DataType>(engine: &mut Engine<E>, instance: &Instance, name: &str) -> Vec<f32> {
     bytemuck::cast_slice(engine.fetch::<T>(instance, name).unwrap()).to_vec()
 }
+
+fn registry() -> oneiroi_core::node::NodeRegistry {
+    let mut registry = oneiroi_core::node::NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    registry
+}
+
+#[test]
+fn values_are_right_while_kernels_compile_in_the_background() {
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    let mut cpu = Engine::default();
+    gpu.executor_mut().compile_in_background(registry().iter());
+
+    // Whatever is ready by now runs on the GPU and the rest on the CPU,
+    // which has to come out the same either way.
+    let (gpu_program, cpu_program) = (program(&mut gpu, 30), program(&mut cpu, 30));
+    let (mut on_gpu, mut on_cpu) = (gpu.instantiate(gpu_program), cpu.instantiate(cpu_program));
+    assert_close(&frames(&mut gpu, &mut on_gpu), &frames(&mut cpu, &mut on_cpu));
+    let before = gpu.executor().stats();
+    assert_eq!(before.gpu + before.cpu, 2);
+
+    // Once all are compiled, every node with a kernel runs on the GPU.
+    gpu.executor_mut().wait_for_pipelines();
+    assert!(!gpu.executor().compiling());
+    assert!(gpu.executor().errors().is_empty(), "{:?}", gpu.executor().errors());
+    gpu.set_param(&mut on_gpu, "samples", &[40u32]).unwrap();
+    cpu.set_param(&mut on_cpu, "samples", &[40u32]).unwrap();
+    assert_close(&frames(&mut gpu, &mut on_gpu), &frames(&mut cpu, &mut on_cpu));
+    let after = gpu.executor().stats();
+    assert_eq!((after.gpu - before.gpu, after.cpu - before.cpu), (1, 0));
+}

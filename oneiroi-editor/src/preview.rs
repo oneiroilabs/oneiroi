@@ -11,9 +11,13 @@ use iced::{
     Event, Rectangle, mouse,
     widget::shader::{self, Action, Pipeline, Primitive},
 };
-use oneiroi_core::{node::Topology, shader::LodColors};
+use oneiroi_core::{
+    node::{NodeRegistry, Topology},
+    shader::LodColors,
+};
 use oneiroi_wgpu::{
-    AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, orbit::OrbitCamera,
+    AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
+    orbit::OrbitCamera,
 };
 
 use crate::document::{Drawn, Session, Shown};
@@ -201,6 +205,25 @@ enum Drawing {
     Mesh,
 }
 
+/// Where compiled pipelines are kept between runs: the cache directory of
+/// the user, or `ONEIROI_PIPELINE_CACHE` if it is set.
+fn pipeline_cache_dir() -> Option<std::path::PathBuf> {
+    use std::{env::var_os, path::PathBuf};
+    if let Some(dir) = var_os("ONEIROI_PIPELINE_CACHE") {
+        return Some(dir.into());
+    }
+    let base = if cfg!(target_os = "windows") {
+        var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        var_os("HOME").map(|home| PathBuf::from(home).join("Library/Caches"))
+    } else {
+        var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+    };
+    base.map(|base| base.join("oneiroi").join("pipelines"))
+}
+
 pub struct PreviewPipeline {
     stage: DrawStage,
     mesh: MeshPreview,
@@ -245,11 +268,20 @@ impl Primitive for Shot {
         let session = &mut *session;
 
         // From here on the graph runs on the device the interface draws with.
+        // Every kernel and shader there is gets compiled on threads of their
+        // own right away, so that no graph waits for them when it is loaded.
         if session.engine_mut().executor().gpu().is_none() {
-            session
-                .engine_mut()
-                .executor_mut()
-                .attach(device.clone(), queue.clone());
+            let executor = session.engine_mut().executor_mut();
+            executor.attach(device.clone(), queue.clone());
+            let gpu = executor.gpu_mut().expect("it was just attached");
+            let mut registry = NodeRegistry::new();
+            oneiroi_nodes::register(&mut registry);
+            if let Some(cache) = pipeline_cache_dir().and_then(|dir| PipelineCache::open(device, &dir)) {
+                gpu.use_pipeline_cache(cache.clone());
+                pipeline.stage.use_pipeline_cache(cache);
+            }
+            gpu.compile_in_background(registry.iter());
+            pipeline.stage.compile_in_background(device, registry.drawables());
         }
         session.run();
 
