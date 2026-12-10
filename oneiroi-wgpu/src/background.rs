@@ -101,6 +101,15 @@ where
 pub struct PipelineCache {
     cache: wgpu::PipelineCache,
     path: Arc<PathBuf>,
+    /// What the file holds, by [`fingerprint`]: saving the same again
+    /// would only write it once more.
+    on_disk: Arc<Mutex<Option<u64>>>,
+}
+
+/// Length and hash of what a cache holds, to tell whether it changed.
+fn fingerprint(data: &[u8]) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(data)
 }
 
 impl PipelineCache {
@@ -124,25 +133,35 @@ impl PipelineCache {
                 fallback: true,
             })
         };
-        Some(Self { cache, path: Arc::new(path) })
+        let on_disk = Arc::new(Mutex::new(data.as_deref().map(fingerprint)));
+        Some(Self { cache, path: Arc::new(path), on_disk })
     }
 
     pub fn get(&self) -> &wgpu::PipelineCache {
         &self.cache
     }
 
-    /// Writes the cache to its file. A file which is read meanwhile is
-    /// either the old one or the new one, never half of it.
+    /// Writes the cache to its file, unless the file holds just that
+    /// already. A file which is read meanwhile is either the old one or the
+    /// new one, never half of it.
     pub fn save(&self) -> io::Result<()> {
         let Some(data) = self.cache.get_data() else {
             return Ok(());
         };
+        // Nothing new was compiled: the driver hands back what it was given.
+        let mut on_disk = self.on_disk.lock().unwrap();
+        let new = fingerprint(&data);
+        if *on_disk == Some(new) {
+            return Ok(());
+        }
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
         let temporary = self.path.with_extension("partial");
         std::fs::write(&temporary, data)?;
-        std::fs::rename(&temporary, &*self.path)
+        std::fs::rename(&temporary, &*self.path)?;
+        *on_disk = Some(new);
+        Ok(())
     }
 
     /// [`PipelineCache::save`] which only says when it fails.
