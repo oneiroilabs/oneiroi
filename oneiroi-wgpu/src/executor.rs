@@ -472,7 +472,7 @@ impl GpuExecutor {
             module: &module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            cache: cache.map(PipelineCache::get),
+            cache: cache.map(|cache| cache.get((wgsl, entry))),
         });
         match pollster::block_on(scope.pop()) {
             Some(error) => Err(error.to_string()),

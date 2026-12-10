@@ -101,7 +101,7 @@ impl CullPipelines {
         let wgsl = shader::cull().expect("the cull shader is valid, a test checks it");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Oneiroi Cull"),
-            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),
         });
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -135,7 +135,7 @@ impl CullPipelines {
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: cache.map(PipelineCache::get),
+                cache: cache.map(|cache| cache.get((&*wgsl, entry))),
             })
         };
         Self {
@@ -393,7 +393,7 @@ fn build(
             depth_stencil,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
-            cache: cache.map(PipelineCache::get),
+            cache: cache.map(|cache| cache.get((wgsl, format, "ms_main"))),
         })
     } else {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -410,7 +410,7 @@ fn build(
             depth_stencil,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: cache.map(PipelineCache::get),
+            cache: cache.map(|cache| cache.get((wgsl, format, "vs_main"))),
         })
     };
     let count = match kind {
@@ -463,7 +463,9 @@ fn build_count(
         module,
         entry_point: Some("cs_count"),
         compilation_options: Default::default(),
-        cache: cache.map(PipelineCache::get),
+        // Its source is the one of the pipeline it counts for, whose key
+        // already changes with it.
+        cache: cache.map(|cache| cache.get((drawable.ty.name, "cs_count"))),
     });
     (pipeline, layout)
 }
