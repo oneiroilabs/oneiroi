@@ -5955,6 +5955,7 @@ dependencies = [
  "oneiroi-graph",
  "oneiroi-nodes",
  "oneiroi-wgpu",
+ "png",
 ]
 
 [[package]]

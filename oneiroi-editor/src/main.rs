@@ -151,6 +151,40 @@ struct Editor {
 struct Script {
     step: u32,
     since: Option<std::time::Instant>,
+    /// When the current phase began.
+    phase: Option<std::time::Instant>,
+    orbit: Option<(f32, f32)>,
+}
+
+/// Saves a screenshot of the window as `profile-<name>.png` where the
+/// editor runs.
+fn save_screenshot(name: &'static str) -> Task<Message> {
+    iced::window::latest().then(move |id| match id {
+        Some(id) => iced::window::screenshot(id).map(move |shot| {
+            let path = format!("profile-{name}.png");
+            let saved = std::fs::File::create(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|file| {
+                    let mut encoder = png::Encoder::new(
+                        std::io::BufWriter::new(file),
+                        shot.size.width,
+                        shot.size.height,
+                    );
+                    encoder.set_color(png::ColorType::Rgba);
+                    encoder.set_depth(png::BitDepth::Eight);
+                    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+                    writer
+                        .write_image_data(&shot.rgba)
+                        .map_err(|e| e.to_string())
+                });
+            profile::mark(match saved {
+                Ok(()) => format!("screenshot saved: {path}"),
+                Err(error) => format!("screenshot {path} failed: {error}"),
+            });
+            Message::Link
+        }),
+        None => Task::none(),
+    })
 }
 
 /// The pins of a node are named after its ports. An input and an output
@@ -304,73 +338,117 @@ impl Editor {
         }
     }
 
-    /// One frame of the scripted run: settle, open the fence and wait until
-    /// it is drawn, pan, zoom, drag a node, quit.
+    /// One frame of the scripted run: settle, open a graph
+    /// (`ONEIROI_PROFILE_GRAPH`, the fence if unset) and wait until it is
+    /// drawn, pan, zoom, drag a node, orbit the preview close up, quit.
+    /// Screenshots are saved of the whole graph and of the close up.
     fn script(&mut self) -> Task<Message> {
         use std::time::{Duration, Instant};
         const PAN: u32 = 240;
         const ZOOM: u32 = 120;
         const DRAG: u32 = 120;
+        const ORBIT: u32 = 360;
+        /// Frames to wait before a screenshot, for the detail to settle.
+        const HOLD: u32 = 60;
+        let graph = std::env::var("ONEIROI_PROFILE_GRAPH").unwrap_or_else(|_| "fence".into());
         let script = &mut self.script;
         let since = *script.since.get_or_insert_with(Instant::now);
         script.step += 1;
         let step = script.step;
         let elapsed = since.elapsed();
+        // The steps where each phase ends.
+        let opened = 2;
+        let held = opened + HOLD;
+        let panned = held + 1 + PAN;
+        let zoomed = panned + 1 + ZOOM;
+        let dragged = zoomed + 1 + DRAG;
+        let close = dragged + 1 + HOLD;
+        let orbited = close + 1 + ORBIT;
+        let mut report = |title: &str| {
+            profile::report(title);
+            self.script.phase = Some(Instant::now());
+        };
         match step {
             // Startup: whatever compiles in the background gets two seconds.
             _ if elapsed < Duration::from_secs(2) => {
-                script.step = 0;
+                self.script.step = 0;
                 Task::none()
             }
             1 => {
-                profile::report("startup");
-                profile::mark("script: open fence");
-                self.update(Message::Open("fence".into()))
+                report("startup");
+                profile::mark(format!("script: open {graph}"));
+                let open = self.update(Message::Open(graph.clone()));
+                if self.document.current() != graph {
+                    profile::mark(format!("script: there is no graph {graph}"));
+                    return iced::exit();
+                }
+                open
             }
             2 => {
-                // Until the preview drew it, or ten seconds.
+                // Until the preview drew it, or twenty seconds.
                 let drawn = self.document.session().lock().unwrap().drawn_with.is_some();
-                if !drawn && elapsed < Duration::from_secs(12) {
+                if !drawn && elapsed < Duration::from_secs(22) {
                     self.script.step = 1;
                 } else {
-                    profile::mark(format!("script: fence drawn = {drawn}"));
-                    profile::report("open fence");
+                    profile::mark(format!("script: {graph} drawn = {drawn}"));
+                    report("open");
                 }
                 Task::none()
             }
-            step if step < 3 + PAN => {
+            step if step < held => Task::none(),
+            step if step == held => {
+                report("settle");
+                save_screenshot("overview")
+            }
+            step if step < panned => {
                 let (position, zoom) = self.camera;
                 self.update(Message::Panned(
                     Point::new(position.x + 2.0, position.y + 1.0),
                     zoom,
                 ))
             }
-            step if step == 3 + PAN => {
-                profile::report("pan");
+            step if step == panned => {
+                report("pan");
                 Task::none()
             }
-            step if step < 4 + PAN + ZOOM => {
+            step if step < zoomed => {
                 let (position, zoom) = self.camera;
-                let zoom = if step < 4 + PAN + ZOOM / 2 {
+                let zoom = if step < panned + 1 + ZOOM / 2 {
                     zoom * 0.99
                 } else {
                     zoom / 0.99
                 };
                 self.update(Message::Panned(position, zoom))
             }
-            step if step == 4 + PAN + ZOOM => {
-                profile::report("zoom");
+            step if step == zoomed => {
+                report("zoom");
                 Task::none()
             }
-            step if step < 5 + PAN + ZOOM + DRAG => {
+            step if step < dragged => {
                 let first = self.document.graph().nodes().next().map(|(id, _)| id.raw());
                 match first {
                     Some(node) => self.update(Message::Moved(Vector::new(1.0, 0.5), vec![node])),
                     None => Task::none(),
                 }
             }
+            step if step == dragged => {
+                report("drag a node");
+                // Close up, at a third of the distance.
+                self.script.orbit = Some((0.0, 0.65));
+                Task::none()
+            }
+            step if step < close => Task::none(),
+            step if step == close => {
+                report("settle close up");
+                save_screenshot("close")
+            }
+            step if step < orbited => {
+                let turned = (step - close) as f32 / ORBIT as f32 * std::f32::consts::TAU;
+                self.script.orbit = Some((turned, 0.65));
+                Task::none()
+            }
             _ => {
-                profile::report("drag a node");
+                report("orbit close up");
                 iced::exit()
             }
         }
@@ -663,6 +741,7 @@ impl Editor {
             frame: self.frame,
             detail: DETAIL[self.detail].1,
             colors: self.colors,
+            orbit: self.script.orbit,
         })
         .width(Fill)
         .height(Fill);
