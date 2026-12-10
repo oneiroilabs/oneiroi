@@ -469,7 +469,7 @@ fn instances_example<S: Shape>(which: usize) -> (Vec<u32>, Vec<u32>, Vec<u32>, V
 
 /// The rows of instances of a shape on every point: one per point and
 /// group of the shape.
-fn instance<S: Shape>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<EvaluatedFrame>(0);
     let groups = inputs.groups(1);
     let covered = covered(inputs, 1);
@@ -532,7 +532,7 @@ fn per_point(points: usize, each: usize) -> Vec<u32> {
 }
 
 /// Instances on every point, all of them together on each.
-fn instance_instances<S: Shape>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+fn instance_instances(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<EvaluatedFrame>(0);
     let given = inputs.get::<InstanceRow>(1);
     let scale = inputs.get::<f32>(2).first().copied().unwrap_or(1.0);
@@ -564,7 +564,7 @@ fn given_transform(inputs: &Inputs<'_>) -> Similarity {
 }
 
 /// An instance of every group of a shape, all of them put the same way.
-fn transform<S: Shape>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+fn transform(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let transform = given_transform(inputs);
     let rows: Vec<InstanceRow> = inputs
         .groups(0)
@@ -585,7 +585,7 @@ fn transform<S: Shape>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 }
 
 /// Instances put further: the transform on top of where they are.
-fn transform_instances<S: Shape>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+fn transform_instances(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let transform = given_transform(inputs);
     let rows: Vec<InstanceRow> = inputs
         .get::<InstanceRow>(0)
@@ -922,10 +922,10 @@ impl<P: Placeable> Ports<P> {
 /// [`TRANSFORM`], given itself or instances of it.
 pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
     let versions = [
-        (&INSTANCE, S::NAME, Ports::<S>::INSTANCE, Ports::<S>::INSTANCE_OUT, instance::<S> as fn(&Inputs<'_>, &mut Outputs), Ports::<S>::INSTANCE_GPU),
-        (&INSTANCE, S::INSTANCES.name, Ports::<S>::INSTANCE_INSTANCES, Ports::<S>::INSTANCE_OUT, instance_instances::<S>, Ports::<S>::INSTANCE_INSTANCES_GPU),
-        (&TRANSFORM, S::NAME, Ports::<S>::TRANSFORM, Ports::<S>::TRANSFORM_OUT, transform::<S>, Ports::<S>::TRANSFORM_GPU),
-        (&TRANSFORM, S::INSTANCES.name, Ports::<S>::TRANSFORM_INSTANCES, Ports::<S>::TRANSFORM_INSTANCES_OUT, transform_instances::<S>, Ports::<S>::TRANSFORM_INSTANCES_GPU),
+        (&INSTANCE, S::NAME, Ports::<S>::INSTANCE, Ports::<S>::INSTANCE_OUT, instance as fn(&Inputs<'_>, &mut Outputs), Ports::<S>::INSTANCE_GPU),
+        (&INSTANCE, S::INSTANCES.name, Ports::<S>::INSTANCE_INSTANCES, Ports::<S>::INSTANCE_OUT, instance_instances, Ports::<S>::INSTANCE_INSTANCES_GPU),
+        (&TRANSFORM, S::NAME, Ports::<S>::TRANSFORM, Ports::<S>::TRANSFORM_OUT, transform, Ports::<S>::TRANSFORM_GPU),
+        (&TRANSFORM, S::INSTANCES.name, Ports::<S>::TRANSFORM_INSTANCES, Ports::<S>::TRANSFORM_INSTANCES_OUT, transform_instances, Ports::<S>::TRANSFORM_INSTANCES_GPU),
     ];
     for (generic, ty, inputs, outputs, cpu, gpu) in versions {
         let node = version(generic, ty, |id| NodeDef {
@@ -1144,7 +1144,7 @@ mod tests {
         assert_eq!(engine.groups(&instance, "instances"), Some(&[0, 2, 4, 6, 8][..]));
         let (elements, _) = engine.prototype_keys(&instance, "instances").unwrap();
         assert_eq!(engine.read::<CubicNurbsSegmentCache>(&instance, "copies").unwrap().len(), 4 * shape.len());
-        assert_eq!(engine.output_key(&instance, "frames").is_some(), true);
+        assert!(engine.output_key(&instance, "frames").is_some());
         // The shape is referred to, stored once.
         assert_eq!(engine.fetch_key::<CubicNurbsSegmentCache>(elements).unwrap(), &shape[..]);
 

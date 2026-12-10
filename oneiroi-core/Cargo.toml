@@ -16,3 +16,6 @@ serde.workspace = true
 naga = { version = "30", features = ["wgsl-in"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 nohash-hasher = "0.2"
+
+[lints]
+workspace = true

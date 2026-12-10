@@ -7,7 +7,7 @@ use iced_nodegraph::{node_header, pin};
 
 struct TypedSlot;
 
-pub fn my_node<'a, Message>(theme: &'a iced::Theme) -> iced::Element<'a, Message>
+pub fn my_node<'a, Message>(_theme: &'a iced::Theme) -> iced::Element<'a, Message>
 where
     Message: Clone + 'a,
 {

@@ -115,7 +115,7 @@ impl Value {
             (Self::U32(values), Scalar::U32) => values,
             _ => return None,
         };
-        (words.len() % ty.words as usize == 0).then_some(words)
+        words.len().is_multiple_of(ty.words as usize).then_some(words)
     }
 }
 

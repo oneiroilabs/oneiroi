@@ -58,6 +58,7 @@ enum Space {
 pub struct Lens {
     view_projection: Mat4,
     size: Vec2,
+    #[expect(dead_code, reason = "not read yet")]
     eye: Vec3,
     forward: Vec3,
 }

@@ -196,7 +196,7 @@ pub trait DataType: Pod {
 
     const INFO: TypeInfo = {
         assert!(
-            align_of::<Self>() <= 4 && size_of::<Self>() % 4 == 0 && size_of::<Self>() > 0,
+            align_of::<Self>() <= 4 && size_of::<Self>().is_multiple_of(4) && size_of::<Self>() > 0,
             "a DataType must be made of whole 32-bit words"
         );
         assert!(

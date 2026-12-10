@@ -94,7 +94,7 @@ static REALIZE: NodeDef = NodeDef {
 fn make_shape(b: &mut ProgramBuilder) -> SlotId {
     let values = b.param::<f32>("values", &[1., 2., 3.]);
     let size = b.constant(&[2u32]);
-    b.node(&groups_split(), &[values, size]).unwrap()[0]
+    b.node(groups_split(), &[values, size]).unwrap()[0]
 }
 
 fn groups_split() -> &'static NodeDef {
@@ -154,7 +154,7 @@ fn instances_go_into_and_out_of_programs() {
     let mut engine = Engine::default();
     let mut b = ProgramBuilder::new("inner");
     let given = b.param_words("instances", NUMBERS, &[]);
-    assert_eq!(b.slot(given).prototype.map(|p| p.elements).is_some(), true);
+    assert!(b.slot(given).prototype.map(|p| p.elements).is_some());
     let by = b.constant(&[1000f32]);
     let moved = b.node(&MOVE, &[given, by]).unwrap()[0];
     b.output("instances", moved);

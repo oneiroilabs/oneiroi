@@ -247,14 +247,14 @@ fn grid<S: Surface>(
             vertex += 1;
         }
     }
-    let mut corners = indices.chunks_exact_mut(6);
+    let mut corners = indices.as_chunks_mut::<6>().0.iter_mut();
     for ring in 0..rings {
         for side in 0..sides {
             let a = (first + ring * (sides + 1) + side) as u32;
             let b = a + 1;
             let c = a + sides as u32 + 1;
             let d = c + 1;
-            corners.next().unwrap().copy_from_slice(&[a, b, c, b, d, c]);
+            *corners.next().unwrap() = [a, b, c, b, d, c];
         }
     }
 }

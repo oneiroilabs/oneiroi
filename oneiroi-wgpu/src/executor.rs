@@ -661,6 +661,7 @@ impl GpuExecutor {
                 .is_none_or(|page| page.size() <= max_bytes)
     }
 
+    #[expect(dead_code, reason = "not called yet")]
     fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
         self.encoder.get_or_insert_with(|| {
             self.device
@@ -718,8 +719,8 @@ impl GpuExecutor {
             // Mapped memory is only as aligned as the driver placed the
             // buffer, which can be less than a tick needs.
             let ticks: Vec<u64> = bytemuck::pod_collect_to_vec(&mapped);
-            for pass in ticks.chunks_exact(2) {
-                profiler.nanoseconds += pass[1].saturating_sub(pass[0]) as f64 * profiler.period;
+            for [start, end] in ticks.as_chunks::<2>().0 {
+                profiler.nanoseconds += end.saturating_sub(*start) as f64 * profiler.period;
             }
         }
         profiler.read.unmap();

@@ -892,7 +892,7 @@ mod tests {
         let indices = engine.read::<u32>(instance, "indices").unwrap();
         assert!(!indices.is_empty());
 
-        for triangle in indices.chunks_exact(3) {
+        for triangle in indices.as_chunks::<3>().0 {
             let [a, b, c] = [0, 1, 2].map(|i| triangle[i] as usize);
             let face = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
             // Where a cap meets in its middle, triangles have no area.

@@ -36,8 +36,8 @@ struct Buffers {
 /// One normal per position, each the average of the triangles around it.
 fn smooth_normals(positions: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
     let mut normals = vec![Vec3::ZERO; positions.len()];
-    for triangle in indices.chunks_exact(3) {
-        let [a, b, c] = [0, 1, 2].map(|i| triangle[i] as usize);
+    for triangle in indices.as_chunks::<3>().0 {
+        let [a, b, c] = triangle.map(|i| i as usize);
         if a.max(b).max(c) < positions.len() {
             let face = (positions[b] - positions[a]).cross(positions[c] - positions[a]);
             normals[a] += face;
