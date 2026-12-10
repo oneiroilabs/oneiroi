@@ -58,7 +58,13 @@ fn tube_along_curve(oneiroi: &mut Oneiroi) -> ProgramId {
     let outputs = b
         .call(oneiroi.programs(), tube, &[Some(spine), Some(radius), None])
         .unwrap();
-    let names: Vec<_> = oneiroi.programs().get(tube).outputs.iter().map(|o| o.name.clone()).collect();
+    let names: Vec<_> = oneiroi
+        .programs()
+        .get(tube)
+        .outputs
+        .iter()
+        .map(|o| o.name.clone())
+        .collect();
     for (name, slot) in names.into_iter().zip(outputs) {
         b.output(name, slot);
     }
@@ -68,7 +74,13 @@ fn tube_along_curve(oneiroi: &mut Oneiroi) -> ProgramId {
 /// The same curve with a square swept along it. The square is a NURBS
 /// curve whose knots repeat, which gives it straight edges and corners.
 fn beam_along_curve(oneiroi: &mut Oneiroi) -> ProgramId {
-    let corners = [(0.2, -0.2), (0.2, 0.2), (-0.2, 0.2), (-0.2, -0.2), (0.2, -0.2)];
+    let corners = [
+        (0.2, -0.2),
+        (0.2, 0.2),
+        (-0.2, 0.2),
+        (-0.2, -0.2),
+        (0.2, -0.2),
+    ];
     let mut square = vec![ControlPoint::from([0.2, -0.2, 0.0, 1.0])];
     for pair in corners.windows(2) {
         let (from, to) = (Vec2::from(pair[0]), Vec2::from(pair[1]));
@@ -154,7 +166,11 @@ fn pulse(
     }
 }
 
-fn wave(time: Res<Time>, mut oneiroi: ResMut<Oneiroi>, mut tubes: Query<&mut OneiroiInstance, With<Wave>>) {
+fn wave(
+    time: Res<Time>,
+    mut oneiroi: ResMut<Oneiroi>,
+    mut tubes: Query<&mut OneiroiInstance, With<Wave>>,
+) {
     for mut tube in &mut tubes {
         oneiroi
             .set(&mut tube, "points", &points(time.elapsed_secs()))

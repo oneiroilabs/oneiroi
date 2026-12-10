@@ -37,7 +37,11 @@ pub enum Guide {
     /// Straight lines through the points, one after the other.
     Polyline(Vec<Point>),
     /// A circle around `center`, in the plane with the normal `normal`.
-    Circle { center: Point, radius: f32, normal: Point },
+    Circle {
+        center: Point,
+        radius: f32,
+        normal: Point,
+    },
 }
 
 /// What a gizmo shows of a node.
@@ -74,7 +78,10 @@ impl GizmoInputs {
 
     /// The words of input `port`, unless it is linked.
     pub fn get(&self, port: &str) -> Option<&[u32]> {
-        self.values.iter().find(|(name, _)| name == port).map(|(_, words)| words.as_slice())
+        self.values
+            .iter()
+            .find(|(name, _)| name == port)
+            .map(|(_, words)| words.as_slice())
     }
 }
 

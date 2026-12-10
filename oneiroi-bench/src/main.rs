@@ -42,7 +42,9 @@ fn options() -> Options {
         match arg.as_str() {
             "--quick" => options.quick = true,
             "--accept" => options.accept = true,
-            "--only" => options.only.push(args.next().expect("--only needs a scenario")),
+            "--only" => options
+                .only
+                .push(args.next().expect("--only needs a scenario")),
             "--backends" => {
                 let list = args.next().expect("--backends needs a list");
                 options.backends = list
@@ -80,7 +82,9 @@ fn commit() -> String {
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .map_or("unknown".into(), |output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .map_or("unknown".into(), |output| {
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        })
 }
 
 fn main() {
@@ -88,7 +92,11 @@ fn main() {
     if cfg!(debug_assertions) {
         eprintln!("warning: a debug build, the numbers mean little. Use --release.");
     }
-    let settings = if options.quick { Settings::QUICK } else { Settings::FULL };
+    let settings = if options.quick {
+        Settings::QUICK
+    } else {
+        Settings::FULL
+    };
 
     let device = options
         .backends
@@ -111,14 +119,20 @@ fn main() {
         if !options.only.is_empty() && !options.only.iter().any(|name| name == scenario.name) {
             continue;
         }
-        let sizes = if options.quick { scenario.quick } else { scenario.sizes };
+        let sizes = if options.quick {
+            scenario.quick
+        } else {
+            scenario.sizes
+        };
         for &size in sizes {
             for &backend in &options.backends {
                 let measurement = match backend {
                     Backend::Cpu1 => measure_cpu(scenario, size, settings, Some(1)),
                     Backend::Cpu => measure_cpu(scenario, size, settings, None),
                     Backend::Gpu => match &device {
-                        Some((device, queue, _)) => measure_gpu(device, queue, scenario, size, settings),
+                        Some((device, queue, _)) => {
+                            measure_gpu(device, queue, scenario, size, settings)
+                        }
                         None => continue,
                     },
                 };

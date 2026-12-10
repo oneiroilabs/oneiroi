@@ -83,8 +83,6 @@ fn reference_basis(tangent: Vec3) -> (Vec3, Vec3) {
     (n_ref, b_ref)
 }
 
-
-
 impl CubicNurbsSegmentCache {
     fn from_basis(monomial_basis: Mat4) -> Self {
         Self {
@@ -123,7 +121,8 @@ impl CubicNurbsSegmentCache {
         let mut placed = *self;
         for column in &mut placed.monomial_basis {
             // Homogeneous, so the offset is scaled by the weight.
-            let point = rotation * Vec3::new(column[0], column[1], column[2]) * scale + offset * column[3];
+            let point =
+                rotation * Vec3::new(column[0], column[1], column[2]) * scale + offset * column[3];
             column[..3].copy_from_slice(&point.to_array());
         }
         placed.length *= scale;
@@ -241,7 +240,9 @@ impl CubicNurbsSegmentCache {
         let (position, velocity, tangent) = self.evaluate(u);
 
         let (start_tangent, end_tangent) = self.end_tangents();
-        let carry = |normal: [f32; 3], from: Vec3| Quat::from_rotation_arc(from, tangent) * Vec3::from_array(normal);
+        let carry = |normal: [f32; 3], from: Vec3| {
+            Quat::from_rotation_arc(from, tangent) * Vec3::from_array(normal)
+        };
         let start = carry(self.rmf_start_normal, start_tangent);
         let end = carry(self.rmf_end_normal, end_tangent);
         let blended = start.lerp(end, u);
@@ -348,7 +349,8 @@ impl NurbsPiece {
         let (mut position, _, mut tangent) = at(0);
         for step in 1..=RMF_STEPS {
             let (next_position, _, next_tangent) = at(step);
-            transport = double_reflection(position, tangent, next_position, next_tangent) * transport;
+            transport =
+                double_reflection(position, tangent, next_position, next_tangent) * transport;
             (position, tangent) = (next_position, next_tangent);
         }
         let column = |v: Vec3| v.extend(0.0).to_array();
@@ -421,7 +423,12 @@ fn turn(from: Vec3, to: Vec3, normal: Vec3) -> Vec3 {
 /// One step of the double reflection method as a matrix: carries a normal
 /// from one sample of the curve to the next without twisting it around the
 /// tangent. The same as on the GPU.
-fn double_reflection(position: Vec3, tangent: Vec3, next_position: Vec3, next_tangent: Vec3) -> Mat3 {
+fn double_reflection(
+    position: Vec3,
+    tangent: Vec3,
+    next_position: Vec3,
+    next_tangent: Vec3,
+) -> Mat3 {
     let v1 = next_position - position;
     let c1 = v1.length_squared();
     if c1 <= 1e-8 {
@@ -451,7 +458,6 @@ pub fn spans(points: usize, knots: &[f32]) -> impl Iterator<Item = usize> + '_ {
     (3..points).filter(move |span| knots[*span] < knots[span + 1])
 }
 
-
 /// Where a span is computed relative to: its first control point. A curve
 /// can be far from the origin while its segments are small, and then the
 /// numbers of a segment lose their precision in what all of them share.
@@ -465,7 +471,11 @@ fn span_origin(points: &[Vec4], span: usize) -> Vec3 {
 
 /// The segment of the span which starts at knot `span`, moved by minus
 /// its origin, and that origin. Moved back by it, it is the segment.
-fn local_span_segment(points: &[Vec4], knots: &[f32], span: usize) -> (CubicNurbsSegmentCache, Vec3) {
+fn local_span_segment(
+    points: &[Vec4],
+    knots: &[f32],
+    span: usize,
+) -> (CubicNurbsSegmentCache, Vec3) {
     let origin = span_origin(points, span);
     let (a, b) = (knots[span], knots[span + 1]);
     let bezier = [[a, a, a], [a, a, b], [a, b, b], [b, b, b]]
@@ -477,7 +487,10 @@ fn local_span_segment(points: &[Vec4], knots: &[f32], span: usize) -> (CubicNurb
         Vec4::new(1.0, 0.0, 0.0, 0.0),
     );
     let points = Mat4::from_cols(bezier[0], bezier[1], bezier[2], bezier[3]);
-    (CubicNurbsSegmentCache::from_basis(points * bezier_basis), origin)
+    (
+        CubicNurbsSegmentCache::from_basis(points * bezier_basis),
+        origin,
+    )
 }
 
 /// The blossom of the span at the three parameters `at`: de Boor's
@@ -496,14 +509,16 @@ fn blossom(points: &[Vec4], knots: &[f32], span: usize, at: [f32; 3], origin: Ve
         for j in (level..=3).rev() {
             let i = span - 3 + j;
             let width = knots[i + 4 - level] - knots[i];
-            let alpha = if width > 0.0 { (at[level - 1] - knots[i]) / width } else { 0.0 };
+            let alpha = if width > 0.0 {
+                (at[level - 1] - knots[i]) / width
+            } else {
+                0.0
+            };
             d[j] = d[j - 1] + (d[j] - d[j - 1]) * alpha;
         }
     }
     d[3]
 }
-
-
 
 /// Splits `t` in `0..=1` into the index of a segment and the `u` inside it.
 /// Every segment covers the same share of `t`.
@@ -982,7 +997,6 @@ pub struct TransformAtT {
     pub rotation_radians: f32,
 }
 
-
 impl Curve<Vec3> for CubicNurbs {
     fn domain(&self) -> std::ops::Range<f32> {
         0.0..1.
@@ -1074,7 +1088,10 @@ mod tests {
                 let (start, end) = segment.end_tangents();
                 for (found, u) in [(start, 0.0), (end, 1.0)] {
                     let expected = segment.evaluate(u).2;
-                    assert!(found.distance(expected) < 1e-4, "segment {index} at {u}: {found} != {expected}");
+                    assert!(
+                        found.distance(expected) < 1e-4,
+                        "segment {index} at {u}: {found} != {expected}"
+                    );
                 }
             }
         }
@@ -1089,10 +1106,19 @@ mod tests {
         for (index, segment) in segments.iter().enumerate() {
             let start = segment.frame(0.0).normal;
             let end = segment.frame(1.0).normal;
-            assert!(start.distance(Vec3::from_array(segment.rmf_start_normal)) < 1e-4, "segment {index}");
-            assert!(end.distance(Vec3::from_array(segment.rmf_end_normal)) < 1e-4, "segment {index}");
+            assert!(
+                start.distance(Vec3::from_array(segment.rmf_start_normal)) < 1e-4,
+                "segment {index}"
+            );
+            assert!(
+                end.distance(Vec3::from_array(segment.rmf_end_normal)) < 1e-4,
+                "segment {index}"
+            );
             if let Some(next) = segments.get(index + 1) {
-                assert!(end.distance(next.frame(0.0).normal) < 1e-4, "between {index} and the next");
+                assert!(
+                    end.distance(next.frame(0.0).normal) < 1e-4,
+                    "between {index} and the next"
+                );
             }
         }
     }
@@ -1172,8 +1198,7 @@ mod tests {
             let t = curve.t_at_distance(i as f32 * step);
             let (index, u) = locate(curve.segments().len(), t);
             let segment = &curve.segments()[index];
-            let distance =
-                segment.cumulative_length() - segment.length() + segment.length_until(u);
+            let distance = segment.cumulative_length() - segment.length() + segment.length_until(u);
             assert!((distance - i as f32 * step).abs() < 1e-2 * curve.length());
         }
     }
@@ -1234,7 +1259,10 @@ mod tests {
         assert_eq!(corner.segments().len(), 2);
         assert!(corner.evaluate(0.5).distance(points()[3].xyz()) < 1e-4);
 
-        let (end, start) = (corner.segments()[0].frame(1.0), corner.segments()[1].frame(0.0));
+        let (end, start) = (
+            corner.segments()[0].frame(1.0),
+            corner.segments()[1].frame(0.0),
+        );
         assert!(start.normal.dot(start.tangent).abs() < 1e-4);
         assert!(end.normal.dot(end.tangent).abs() < 1e-4);
     }

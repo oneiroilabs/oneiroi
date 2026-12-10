@@ -68,7 +68,10 @@ impl PortDecl {
     /// ```
     pub const fn with_default<T: DataType>(mut self, values: &'static [T]) -> Self {
         self.default = PortDefault::of(values);
-        assert!(self.default.fits(&self.ty), "a default must be of the type of its port");
+        assert!(
+            self.default.fits(&self.ty),
+            "a default must be of the type of its port"
+        );
         self
     }
 
@@ -198,7 +201,11 @@ pub enum Groups {
 /// declared inputs, in the order of the grouped ones.
 pub(crate) fn hidden_input(ports: &[PortDecl], index: usize) -> Option<usize> {
     (ports[index].card == Card::Grouped).then(|| {
-        ports.len() + ports[..index].iter().filter(|p| p.card == Card::Grouped).count()
+        ports.len()
+            + ports[..index]
+                .iter()
+                .filter(|p| p.card == Card::Grouped)
+                .count()
     })
 }
 
@@ -208,7 +215,10 @@ pub(crate) fn hidden_input(ports: &[PortDecl], index: usize) -> Option<usize> {
 pub(crate) fn hidden_prototype(ports: &[PortDecl], index: usize) -> Option<usize> {
     ports[index].ty.prototype.map(|_| {
         let grouped = ports.iter().filter(|p| p.card == Card::Grouped).count();
-        let before = ports[..index].iter().filter(|p| p.ty.prototype.is_some()).count();
+        let before = ports[..index]
+            .iter()
+            .filter(|p| p.ty.prototype.is_some())
+            .count();
         ports.len() + grouped + 3 * before
     })
 }
@@ -219,7 +229,10 @@ pub(crate) fn hidden_prototype(ports: &[PortDecl], index: usize) -> Option<usize
 pub(crate) fn hidden_total(ports: &[PortDecl], index: usize) -> Option<usize> {
     let own = |port: &PortDecl| port.card == Card::Grouped && port.groups == Groups::Own;
     ports[index].ty.prototype.map(|_| {
-        let before = ports[..index].iter().filter(|p| p.ty.prototype.is_some()).count();
+        let before = ports[..index]
+            .iter()
+            .filter(|p| p.ty.prototype.is_some())
+            .count();
         ports.len() + ports.iter().filter(|p| own(p)).count() + before
     })
 }

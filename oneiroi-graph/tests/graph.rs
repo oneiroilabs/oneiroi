@@ -7,8 +7,8 @@ use oneiroi_core::{
     program::{BuildError, ProgramBuilder, ProgramId},
 };
 use oneiroi_graph::{
-    About, Context, EditError, FormatError, Graph, Inline, Library, LibraryError, LowerErrorKind, NodeId,
-    Note, Value,
+    About, Context, EditError, FormatError, Graph, Inline, Library, LibraryError, LowerErrorKind,
+    NodeId, Note, Value,
 };
 use oneiroi_nodes::{
     curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots, swept},
@@ -139,7 +139,9 @@ fn a_graph_survives_its_file() {
     graph.node_mut(nodes.sweep).unwrap().meta.comment = Some("the mesh".into());
     // This build has never heard of this node.
     let unknown = graph.add("someone_elses.node");
-    graph.connect(nodes.curve, "segments", unknown, "curve").unwrap();
+    graph
+        .connect(nodes.curve, "segments", unknown, "curve")
+        .unwrap();
 
     let json = graph.to_json();
     assert_eq!(Graph::from_json(&json).unwrap(), graph);
@@ -153,10 +155,7 @@ fn a_graph_survives_its_file() {
         Graph::from_json(&newer),
         Err(FormatError::Version(3))
     ));
-    assert!(matches!(
-        Graph::from_json("{"),
-        Err(FormatError::Syntax(_))
-    ));
+    assert!(matches!(Graph::from_json("{"), Err(FormatError::Syntax(_))));
 }
 
 fn hash(graph: &Graph, engine: &mut Engine) -> u64 {
@@ -173,16 +172,22 @@ fn metadata_does_not_change_the_program() {
     let meta = &mut graph.node_mut(nodes.circle).unwrap().meta;
     meta.position = [10.0, 20.0];
     meta.name = Some("Profile".into());
-    meta.set_input_note("radius", Note {
-        label: Some("Thickness".into()),
-        doc: Some("How thick the tube is.".into()),
-    });
+    meta.set_input_note(
+        "radius",
+        Note {
+            label: Some("Thickness".into()),
+            doc: Some("How thick the tube is.".into()),
+        },
+    );
     graph.display = Some(nodes.circle);
     graph.about.doc = Some("A tube along a curve.".into());
-    graph.about.set_param_note("radius", Note {
-        label: None,
-        doc: Some("Half the thickness.".into()),
-    });
+    graph.about.set_param_note(
+        "radius",
+        Note {
+            label: None,
+            doc: Some("Half the thickness.".into()),
+        },
+    );
     let moved = hash(&graph, &mut engine);
     assert_eq!(before, moved);
 
@@ -212,7 +217,12 @@ fn a_node_can_be_previewed_on_its_own() {
     let id = engine.add_program(program);
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
-    assert!(!engine.read::<Vec3>(&instance, "normals").unwrap().is_empty());
+    assert!(
+        !engine
+            .read::<Vec3>(&instance, "normals")
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -336,7 +346,9 @@ fn moved_tube() -> Graph {
     graph.connect(curve, "segments", moved, "segments").unwrap();
     graph.expose(moved, "offset", "offset", None).unwrap();
     let circle = graph.add("curve.circle");
-    graph.expose(circle, "radius", "radius", Some(0.2.into())).unwrap();
+    graph
+        .expose(circle, "radius", "radius", Some(0.2.into()))
+        .unwrap();
     let sweep = graph.add("curve.sweep");
     graph.connect(moved, "segments", sweep, "spine").unwrap();
     graph.connect(circle, "circle", sweep, "profile").unwrap();
@@ -351,7 +363,11 @@ fn row_of_tubes() -> (Graph, NodeId, NodeId) {
     let mut graph = Graph::new("row");
     let offsets = graph.add("value.vec3");
     graph
-        .set(offsets, "values", Value::F32(vec![0., 0., 0., 3., 0., 0., 6., 0., 0.]))
+        .set(
+            offsets,
+            "values",
+            Value::F32(vec![0., 0., 0., 3., 0., 0., 6., 0., 0.]),
+        )
         .unwrap();
     let tubes = graph.add_graph("moved tube");
     graph.connect(offsets, "values", tubes, "offset").unwrap();
@@ -369,7 +385,9 @@ fn a_graph_can_run_for_each_element() {
 
     let mut engine = Engine::default();
     let registry = registry();
-    let programs = library.lower_into(&registry, engine.programs_mut()).unwrap();
+    let programs = library
+        .lower_into(&registry, engine.programs_mut())
+        .unwrap();
     let mut instance = engine.instantiate(programs["row"]);
     engine.evaluate([&mut instance]);
 
@@ -452,9 +470,21 @@ fn editing_keeps_the_graph_consistent() {
 
     // Removing a node takes its links and outputs with it.
     graph.remove_node(nodes.circle).unwrap();
-    assert!(!graph.node(nodes.sweep).unwrap().inputs.contains_key("profile"));
+    assert!(
+        !graph
+            .node(nodes.sweep)
+            .unwrap()
+            .inputs
+            .contains_key("profile")
+    );
     graph.remove_node(nodes.sweep).unwrap();
-    assert!(!graph.node(nodes.mesh).unwrap().inputs.contains_key("surface"));
+    assert!(
+        !graph
+            .node(nodes.mesh)
+            .unwrap()
+            .inputs
+            .contains_key("surface")
+    );
     graph.remove_node(nodes.mesh).unwrap();
     assert!(graph.outputs().is_empty());
     assert_eq!(graph.display, None);
@@ -493,7 +523,13 @@ fn broken_graphs_say_where_they_are_broken() {
     );
     // An optional input is fine without, like the scale of the sweep: it
     // gets no elements, which keeps the profile as it is.
-    assert!(!graph.node(nodes.sweep).unwrap().inputs.contains_key("scale"));
+    assert!(
+        !graph
+            .node(nodes.sweep)
+            .unwrap()
+            .inputs
+            .contains_key("scale")
+    );
     graph
         .lower(Context {
             registry: &registry(),
@@ -505,40 +541,64 @@ fn broken_graphs_say_where_they_are_broken() {
     // A curve is a profile, a list of numbers is not.
     let mut broken = graph.clone();
     let knots = broken.add("curve.circle");
-    broken.connect(knots, "circle", nodes.curve, "knots").unwrap();
+    broken
+        .connect(knots, "circle", nodes.curve, "knots")
+        .unwrap();
     let (node, port, kind) = error(&broken);
     assert_eq!((node, port.as_deref()), (Some(nodes.curve), Some("knots")));
-    assert!(matches!(kind, LowerErrorKind::Build(BuildError::Type { .. })));
+    assert!(matches!(
+        kind,
+        LowerErrorKind::Build(BuildError::Type { .. })
+    ));
 
     let mut broken = graph.clone();
-    broken.connect(nodes.sweep, "surface", nodes.sweep, "profile").unwrap_err();
+    broken
+        .connect(nodes.sweep, "surface", nodes.sweep, "profile")
+        .unwrap_err();
     let frames = broken.add("curve.sample");
-    broken.connect(nodes.curve, "segments", frames, "segments").unwrap();
-    broken.connect(frames, "frames", nodes.sweep, "profile").unwrap();
+    broken
+        .connect(nodes.curve, "segments", frames, "segments")
+        .unwrap();
+    broken
+        .connect(frames, "frames", nodes.sweep, "profile")
+        .unwrap();
     let (node, port, kind) = error(&broken);
-    assert_eq!((node, port.as_deref()), (Some(nodes.sweep), Some("profile")));
-    assert!(matches!(kind, LowerErrorKind::Build(BuildError::Trait { .. })));
+    assert_eq!(
+        (node, port.as_deref()),
+        (Some(nodes.sweep), Some("profile"))
+    );
+    assert!(matches!(
+        kind,
+        LowerErrorKind::Build(BuildError::Trait { .. })
+    ));
 
     // Values have to be whole elements of the right kind of number.
     let mut broken = graph.clone();
     broken.set(nodes.mesh, "tolerance", 6u32).unwrap();
-    assert_eq!(
-        error(&broken).2,
-        LowerErrorKind::Value { expected: "f32" }
-    );
+    assert_eq!(error(&broken).2, LowerErrorKind::Value { expected: "f32" });
     let mut broken = graph.clone();
-    broken.set(nodes.curve, "points", Value::F32(vec![1.0; 7])).unwrap();
+    broken
+        .set(nodes.curve, "points", Value::F32(vec![1.0; 7]))
+        .unwrap();
     assert_eq!(
         error(&broken).2,
-        LowerErrorKind::Value { expected: "control_point" }
+        LowerErrorKind::Value {
+            expected: "control_point"
+        }
     );
 
     // A port of a single value takes no list.
     let mut broken = graph.clone();
-    broken.set(nodes.mesh, "tolerance", Value::F32(vec![0.1, 0.2])).unwrap();
+    broken
+        .set(nodes.mesh, "tolerance", Value::F32(vec![0.1, 0.2]))
+        .unwrap();
     assert_eq!(
         error(&broken),
-        (Some(nodes.mesh), Some("tolerance".into()), LowerErrorKind::NotOne)
+        (
+            Some(nodes.mesh),
+            Some("tolerance".into()),
+            LowerErrorKind::NotOne
+        )
     );
 
     let mut broken = graph.clone();
@@ -553,7 +613,9 @@ fn broken_graphs_say_where_they_are_broken() {
     );
 
     let mut broken = graph.clone();
-    broken.connect(nodes.curve, "nope", nodes.sweep, "spine").unwrap();
+    broken
+        .connect(nodes.curve, "nope", nodes.sweep, "spine")
+        .unwrap();
     assert!(matches!(
         error(&broken).2,
         LowerErrorKind::UnknownOutput { .. }
@@ -561,24 +623,38 @@ fn broken_graphs_say_where_they_are_broken() {
 
     let mut broken = graph.clone();
     let frames = broken.add("curve.sample");
-    broken.connect(nodes.curve, "segments", frames, "segments").unwrap();
+    broken
+        .connect(nodes.curve, "segments", frames, "segments")
+        .unwrap();
     // The parameter has the type of the radius it was linked to first.
     broken.expose(frames, "count", "radius", None).unwrap();
     broken.add_output("frames", frames, "frames").unwrap();
     let (node, port, kind) = error(&broken);
     assert_eq!((node, port.as_deref()), (Some(frames), Some("count")));
-    assert!(matches!(kind, LowerErrorKind::Build(BuildError::Type { .. })), "{kind:?}");
+    assert!(
+        matches!(kind, LowerErrorKind::Build(BuildError::Type { .. })),
+        "{kind:?}"
+    );
 
     // A parameter nothing tells the type of can not be taken.
     let mut broken = graph.clone();
-    broken.add_param(oneiroi_graph::GraphParam::new("anything")).unwrap();
+    broken
+        .add_param(oneiroi_graph::GraphParam::new("anything"))
+        .unwrap();
     let input = broken.input_node().unwrap();
-    broken.connect(input, "anything", nodes.sweep, "profile").unwrap();
-    assert_eq!(error(&broken).2, LowerErrorKind::ParamType("anything".into()));
+    broken
+        .connect(input, "anything", nodes.sweep, "profile")
+        .unwrap();
+    assert_eq!(
+        error(&broken).2,
+        LowerErrorKind::ParamType("anything".into())
+    );
 
     let mut broken = graph.clone();
     let unknown = broken.add("someone_elses.node");
-    broken.connect(unknown, "curve", nodes.sweep, "spine").unwrap();
+    broken
+        .connect(unknown, "curve", nodes.sweep, "spine")
+        .unwrap();
     assert_eq!(
         error(&broken),
         (
@@ -590,7 +666,9 @@ fn broken_graphs_say_where_they_are_broken() {
 
     let mut broken = graph.clone();
     let pipe = broken.add_graph("pipe");
-    broken.connect(pipe, "positions", nodes.sweep, "spine").unwrap();
+    broken
+        .connect(pipe, "positions", nodes.sweep, "spine")
+        .unwrap();
     assert_eq!(
         error(&broken).2,
         LowerErrorKind::UnknownGraph("pipe".into())
@@ -641,7 +719,9 @@ fn inputs_exposed_under_one_name_are_one_parameter() {
 fn exposed_inputs_keep_what_they_carry() {
     let (mut graph, nodes) = tube();
     graph.expose(nodes.curve, "points", "points", None).unwrap();
-    graph.expose(nodes.mesh, "tolerance", "tolerance", None).unwrap();
+    graph
+        .expose(nodes.mesh, "tolerance", "tolerance", None)
+        .unwrap();
 
     let mut engine = Engine::default();
     let id = lower(&graph, &mut engine);
@@ -662,7 +742,9 @@ fn exposed_inputs_keep_what_they_carry() {
     // A graph used as a node shows only those three.
     let mut outer = Graph::new("outer");
     let tube = outer.add_graph("tube");
-    outer.set(tube, "points#groups", Value::U32(vec![0, 5])).unwrap();
+    outer
+        .set(tube, "points#groups", Value::U32(vec![0, 5]))
+        .unwrap();
     outer.add_output("positions", tube, "positions").unwrap();
     let graphs = HashMap::from([("tube".to_string(), id)]);
     let error = outer
@@ -682,17 +764,23 @@ fn notes_survive_the_file_and_empty_ones_are_left_out() {
     assert!(!empty.contains("\"about\"") && !empty.contains("\"inputs\": {}"));
 
     let meta = &mut graph.node_mut(nodes.sweep).unwrap().meta;
-    meta.set_output_note("surface", Note {
-        label: Some("Tube".into()),
-        doc: None,
-    });
+    meta.set_output_note(
+        "surface",
+        Note {
+            label: Some("Tube".into()),
+            doc: None,
+        },
+    );
     meta.set_input_note("spine", Note::default());
     assert!(meta.inputs.is_empty(), "an empty note is no note");
     graph.about.doc = Some("A *tube*.".into());
-    graph.about.set_output_note("mesh", Note {
-        label: None,
-        doc: Some("Triangles of it.".into()),
-    });
+    graph.about.set_output_note(
+        "mesh",
+        Note {
+            label: None,
+            doc: Some("Triangles of it.".into()),
+        },
+    );
 
     let json = graph.to_json();
     assert_eq!(Graph::from_json(&json).unwrap(), graph);
@@ -722,10 +810,14 @@ fn a_parameter_is_described_like_the_input_it_comes_from() {
 fn instances_are_copied_where_the_shape_is_needed() {
     let mut graph = Graph::new("instances");
     let curve = graph.add("curve.nurbs");
-    graph.set(curve, "points", Value::F32(POINTS.as_flattened().to_vec())).unwrap();
+    graph
+        .set(curve, "points", Value::F32(POINTS.as_flattened().to_vec()))
+        .unwrap();
     let sample = graph.add("curve.sample");
     graph.set(sample, "count", 3u32).unwrap();
-    graph.connect(curve, "segments", sample, "segments").unwrap();
+    graph
+        .connect(curve, "segments", sample, "segments")
+        .unwrap();
     let placed = graph.add("instance.on_points");
     graph.connect(sample, "frames", placed, "points").unwrap();
     graph.connect(curve, "segments", placed, "shape").unwrap();
@@ -734,7 +826,9 @@ fn instances_are_copied_where_the_shape_is_needed() {
     graph.connect(placed, "instances", moved, "shape").unwrap();
     // Translate takes curves, so these are copied.
     let translate = graph.add("curve.translate");
-    graph.connect(moved, "instances", translate, "segments").unwrap();
+    graph
+        .connect(moved, "instances", translate, "segments")
+        .unwrap();
     graph.add_output("segments", translate, "segments").unwrap();
     graph.add_output("instances", moved, "instances").unwrap();
 
@@ -750,7 +844,9 @@ fn instances_are_copied_where_the_shape_is_needed() {
         })
         .collect();
     assert_eq!(
-        ids.iter().filter(|id| id.starts_with("instance.realize")).count(),
+        ids.iter()
+            .filter(|id| id.starts_with("instance.realize"))
+            .count(),
         1,
         "{ids:?}"
     );
@@ -758,7 +854,8 @@ fn instances_are_copied_where_the_shape_is_needed() {
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     let segments = POINTS.len() - 3;
-    let copies = engine.read::<oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache>(&instance, "segments");
+    let copies =
+        engine.read::<oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache>(&instance, "segments");
     assert_eq!(copies.map(<[_]>::len), Some(3 * segments));
     let rows = engine.read::<oneiroi_core::types::InstanceRow>(&instance, "instances");
     assert_eq!(rows.map(<[_]>::len), Some(3));
@@ -778,7 +875,9 @@ fn circles_and_rectangles_are_curves_where_curves_are_needed() {
     graph.set(rectangle, "height", 0.1f32).unwrap();
     let sweep = graph.add("curve.sweep");
     graph.connect(circle, "circle", sweep, "spine").unwrap();
-    graph.connect(rectangle, "rectangle", sweep, "profile").unwrap();
+    graph
+        .connect(rectangle, "rectangle", sweep, "profile")
+        .unwrap();
     graph.add_output("surface", sweep, "surface").unwrap();
     // A line on its own, which needs nothing in between.
     let line = graph.add("curve.line");
@@ -791,18 +890,30 @@ fn circles_and_rectangles_are_curves_where_curves_are_needed() {
         .ops
         .iter()
         .filter_map(|op| match op.kind {
-            oneiroi_core::program::OpKind::Node(node) if node.id.starts_with("curve.to_curve") => Some(node.id),
+            oneiroi_core::program::OpKind::Node(node) if node.id.starts_with("curve.to_curve") => {
+                Some(node.id)
+            }
             _ => None,
         })
         .collect();
-    assert_eq!(conversions, ["curve.to_curve<circle>", "curve.to_curve<rectangle>"]);
+    assert_eq!(
+        conversions,
+        ["curve.to_curve<circle>", "curve.to_curve<rectangle>"]
+    );
 
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     // 4 quarters of the ring, each swept by the 4 sides of the bar, and
     // caps which are not there: the ring is closed.
-    assert_eq!(engine.read::<SweptPatch>(&instance, "surface").map(<[_]>::len), Some(16 + 8));
-    let line = engine.read::<CubicNurbsSegmentCache>(&instance, "line").unwrap();
+    assert_eq!(
+        engine
+            .read::<SweptPatch>(&instance, "surface")
+            .map(<[_]>::len),
+        Some(16 + 8)
+    );
+    let line = engine
+        .read::<CubicNurbsSegmentCache>(&instance, "line")
+        .unwrap();
     assert_eq!(line.len(), 1);
     assert!((line[0].length() - 1.0).abs() < 1e-5);
 }
@@ -826,9 +937,16 @@ fn a_file_of_before_gets_input_and_output_nodes() {
     let input = graph.input_node().unwrap();
     let output = graph.output_node().unwrap();
     assert_eq!((input.raw(), output.raw()), (3, 4));
-    let names: Vec<_> = graph.params().iter().map(|param| param.name.as_str()).collect();
+    let names: Vec<_> = graph
+        .params()
+        .iter()
+        .map(|param| param.name.as_str())
+        .collect();
     assert_eq!(names, ["size", "end"]);
-    assert_eq!(graph.param("size").unwrap().default, Some(Value::F32(vec![2.0])));
+    assert_eq!(
+        graph.param("size").unwrap().default,
+        Some(Value::F32(vec![2.0]))
+    );
     assert_eq!(graph.exposed_as(NodeId::from(0), "radius"), Some("size"));
     assert_eq!(graph.exposed_as(NodeId::from(1), "radius"), Some("size"));
     // Left of everything and right of it.
@@ -838,7 +956,12 @@ fn a_file_of_before_gets_input_and_output_nodes() {
 
     let mut engine = Engine::default();
     let id = lower(&graph, &mut engine);
-    let names: Vec<_> = engine.programs().get(id).visible_params().map(|p| p.name.as_str()).collect();
+    let names: Vec<_> = engine
+        .programs()
+        .get(id)
+        .visible_params()
+        .map(|p| p.name.as_str())
+        .collect();
     assert_eq!(names, ["size", "end"]);
 }
 
@@ -876,7 +999,12 @@ fn parameters_have_a_type_and_an_order_of_their_own() {
     assert!(graph.rename_param("size", "count").is_err());
     assert_eq!(graph.exposed_as(circle, "radius"), Some("size"));
     let id = lower(&graph, &mut engine);
-    let names: Vec<_> = engine.programs().get(id).visible_params().map(|p| p.name.as_str()).collect();
+    let names: Vec<_> = engine
+        .programs()
+        .get(id)
+        .visible_params()
+        .map(|p| p.name.as_str())
+        .collect();
     assert_eq!(names, ["size", "count"]);
 
     // Gone with its links: the circle has its own radius again.
@@ -891,18 +1019,37 @@ fn the_output_node_holds_the_outputs() {
 
     let (mut graph, nodes) = tube();
     let output = graph.add_node(NodeKind::Output);
-    assert_eq!(graph.add_node(NodeKind::Output), output, "there is only one");
+    assert_eq!(
+        graph.add_node(NodeKind::Output),
+        output,
+        "there is only one"
+    );
     // Linking into it adds an output, linking again replaces it.
-    graph.connect(nodes.sweep, "surface", output, "surface").unwrap();
-    graph.connect(nodes.circle, "circle", output, "surface").unwrap();
-    let names: Vec<_> = graph.outputs().iter().map(|output| output.name.as_str()).collect();
+    graph
+        .connect(nodes.sweep, "surface", output, "surface")
+        .unwrap();
+    graph
+        .connect(nodes.circle, "circle", output, "surface")
+        .unwrap();
+    let names: Vec<_> = graph
+        .outputs()
+        .iter()
+        .map(|output| output.name.as_str())
+        .collect();
     assert_eq!(names, ["positions", "indices", "surface"]);
     assert_eq!(graph.outputs()[2].node, nodes.circle);
-    assert_eq!(graph.connect(output, "surface", nodes.sweep, "spine"), Err(EditError::FromOutputNode));
+    assert_eq!(
+        graph.connect(output, "surface", nodes.sweep, "spine"),
+        Err(EditError::FromOutputNode)
+    );
 
     graph.rename_output("surface", "profile").unwrap();
     graph.move_output("profile", 0);
-    let names: Vec<_> = graph.outputs().iter().map(|output| output.name.as_str()).collect();
+    let names: Vec<_> = graph
+        .outputs()
+        .iter()
+        .map(|output| output.name.as_str())
+        .collect();
     assert_eq!(names, ["profile", "positions", "indices"]);
     graph.reset(output, "indices");
 
@@ -917,7 +1064,11 @@ fn the_output_node_holds_the_outputs() {
             output,
         )
         .unwrap();
-    let names: Vec<_> = program.outputs.iter().map(|output| output.name.as_str()).collect();
+    let names: Vec<_> = program
+        .outputs
+        .iter()
+        .map(|output| output.name.as_str())
+        .collect();
     assert_eq!(names, ["profile", "positions"]);
 
     graph.remove_node(output);
@@ -933,26 +1084,48 @@ fn the_fence_stands() {
     assert_eq!(Graph::from_json(&fence.to_json()).unwrap(), fence);
     let mut engine = Engine::default();
     let id = lower(&fence, &mut engine);
-    let names: Vec<_> = engine.programs().get(id).visible_params().map(|p| p.name.as_str()).collect();
+    let names: Vec<_> = engine
+        .programs()
+        .get(id)
+        .visible_params()
+        .map(|p| p.name.as_str())
+        .collect();
     assert_eq!(names, ["length", "height", "spacing"]);
 
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     fn rows(engine: &Engine, instance: &oneiroi_core::engine::Instance, name: &str) -> usize {
-        engine.read::<InstanceRow>(instance, name).map_or(0, <[_]>::len)
+        engine
+            .read::<InstanceRow>(instance, name)
+            .map_or(0, <[_]>::len)
     }
     // A rail of 4 sides and 2 caps of 4 each, put at 3 heights; a post the
     // same, and its pointed cap, the tip of which is not there, put at
     // both ends.
     let shape = |name| {
         let (elements, _) = engine.prototype_keys(&instance, name).unwrap();
-        engine.store().read::<SweptPatch>(elements).unwrap().to_vec()
+        engine
+            .store()
+            .read::<SweptPatch>(elements)
+            .unwrap()
+            .to_vec()
     };
-    assert_eq!((rows(&engine, &instance, "rails"), shape("rails").len()), (3, 4 + 8));
-    assert_eq!((rows(&engine, &instance, "posts"), shape("posts").len()), (2, 4 + 8));
+    assert_eq!(
+        (rows(&engine, &instance, "rails"), shape("rails").len()),
+        (3, 4 + 8)
+    );
+    assert_eq!(
+        (rows(&engine, &instance, "posts"), shape("posts").len()),
+        (2, 4 + 8)
+    );
     let tips: Vec<_> = shape("caps").iter().map(SweptPatch::kind).collect();
     assert_eq!((rows(&engine, &instance, "caps"), tips.len()), (2, 4 + 8));
-    assert_eq!(tips.iter().filter(|kind| **kind == oneiroi_nodes::curve::kind::NONE).count(), 4);
+    assert_eq!(
+        tips.iter()
+            .filter(|kind| **kind == oneiroi_nodes::curve::kind::NONE)
+            .count(),
+        4
+    );
     // From one spacing in to one before the end: 0.4, 0.8 up to 3.6.
     let pickets = rows(&engine, &instance, "frames");
     assert_eq!(pickets, 9);
@@ -963,7 +1136,9 @@ fn the_fence_stands() {
     assert_eq!(rows(&engine, &instance, "band"), pickets - 1);
 
     // Longer, it has more pickets of the same shape.
-    engine.set_param(&mut instance, "length", &[8.0f32]).unwrap();
+    engine
+        .set_param(&mut instance, "length", &[8.0f32])
+        .unwrap();
     engine.evaluate([&mut instance]);
     assert_eq!(rows(&engine, &instance, "frames"), 19);
 }
@@ -972,34 +1147,53 @@ fn the_fence_stands() {
 fn a_curve_drawn_at_an_input_is_the_node_it_would_be_linked_to() {
     let spike = Inline::new("curve.curve_2d").with("points", Value::F32(vec![0.0, 1.0, 1.0, 0.2]));
     let (mut graph, nodes) = tube();
-    graph.set_inline(nodes.sweep, "scale", spike.clone()).unwrap();
+    graph
+        .set_inline(nodes.sweep, "scale", spike.clone())
+        .unwrap();
     graph.add_output("surface", nodes.sweep, "surface").unwrap();
     assert_eq!(Graph::from_json(&graph.to_json()).unwrap(), graph);
 
     // The same curve as a node of the graph, linked.
     let (mut linked, nodes) = tube();
     let curve = linked.add("curve.curve_2d");
-    linked.set(curve, "points", spike.inputs["points"].clone()).unwrap();
-    linked.connect(curve, "curve", nodes.sweep, "scale").unwrap();
-    linked.add_output("surface", nodes.sweep, "surface").unwrap();
+    linked
+        .set(curve, "points", spike.inputs["points"].clone())
+        .unwrap();
+    linked
+        .connect(curve, "curve", nodes.sweep, "scale")
+        .unwrap();
+    linked
+        .add_output("surface", nodes.sweep, "surface")
+        .unwrap();
 
     let mut engine = Engine::default();
     let (a, b) = (lower(&graph, &mut engine), lower(&linked, &mut engine));
     let (mut a, mut b) = (engine.instantiate(a), engine.instantiate(b));
     engine.evaluate([&mut a, &mut b]);
-    assert_eq!(engine.output_key(&a, "surface"), engine.output_key(&b, "surface"));
+    assert_eq!(
+        engine.output_key(&a, "surface"),
+        engine.output_key(&b, "surface")
+    );
     // It is a spike now, not a tube: the end of it is thinner.
     let (mut plain, _) = tube();
     plain.add_output("surface", nodes.sweep, "surface").unwrap();
     let plain = lower(&plain, &mut engine);
     let mut plain = engine.instantiate(plain);
     engine.evaluate([&mut plain]);
-    assert_ne!(engine.output_key(&a, "surface"), engine.output_key(&plain, "surface"));
+    assert_ne!(
+        engine.output_key(&a, "surface"),
+        engine.output_key(&plain, "surface")
+    );
 
     // A node nobody knows is said to be one where it is used.
     let (mut broken, nodes) = tube();
-    broken.set_inline(nodes.sweep, "scale", Inline::new("curve.nope")).unwrap();
-    assert_eq!(error(&broken).2, LowerErrorKind::UnknownNode("curve.nope".into()));
+    broken
+        .set_inline(nodes.sweep, "scale", Inline::new("curve.nope"))
+        .unwrap();
+    assert_eq!(
+        error(&broken).2,
+        LowerErrorKind::UnknownNode("curve.nope".into())
+    );
 }
 
 /// Where the shapes of an output of the palace are, all copies of them

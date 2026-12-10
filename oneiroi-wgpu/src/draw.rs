@@ -12,8 +12,8 @@ use glam::{Mat4, Vec3};
 use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{
-        self, CULL_COUNT, CULL_DRAW, CULL_TASKS, CULL_WORDS, CullArgs, DrawArgs, FOLD, InstanceArgs, LodArgs,
-        LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, ShaderError,
+        self, CULL_COUNT, CULL_DRAW, CULL_TASKS, CULL_WORDS, CullArgs, DrawArgs, FOLD,
+        InstanceArgs, LodArgs, LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, ShaderError,
     },
     store::Handle,
 };
@@ -248,9 +248,11 @@ fn compile(
         Kind::Fixed => shader::draw(drawable).map(|shader| shader.wgsl),
         Kind::Lod(method) => shader::draw_lod(drawable, method).map(|shader| shader.wgsl),
     }?;
-    try_build(device, format, cache, drawable, kind, &wgsl).map_err(|message| ShaderError::Invalid {
-        node: drawable.ty.name,
-        message,
+    try_build(device, format, cache, drawable, kind, &wgsl).map_err(|message| {
+        ShaderError::Invalid {
+            node: drawable.ty.name,
+            message,
+        }
     })
 }
 
@@ -301,9 +303,7 @@ fn build(
 ) -> Pipeline {
     let mesh = kind == Kind::Lod(LodMethod::MeshShader);
     let visibility = match mesh {
-        true => {
-            wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH | wgpu::ShaderStages::FRAGMENT
-        }
+        true => wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH | wgpu::ShaderStages::FRAGMENT,
         false => wgpu::ShaderStages::VERTEX_FRAGMENT,
     };
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -370,8 +370,7 @@ fn build(
     // index without declaring it. The shaders write all of the memory
     // before they read it, so it only has to be right for the backend.
     let unzeroed = wgpu::PipelineCompilationOptions {
-        zero_initialize_workgroup_memory: device.adapter_info().backend
-            != wgpu::Backend::Vulkan,
+        zero_initialize_workgroup_memory: device.adapter_info().backend != wgpu::Backend::Vulkan,
         ..Default::default()
     };
     let pipeline = if mesh {
@@ -470,7 +469,6 @@ fn build_count(
     (pipeline, layout)
 }
 
-
 struct Pipeline {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -479,11 +477,19 @@ struct Pipeline {
 }
 
 enum Draw {
-    Vertices { vertices: u32, instances: u32 },
+    Vertices {
+        vertices: u32,
+        instances: u32,
+    },
     /// One task shader for every few patches, folded.
-    Tasks { groups: (u32, u32) },
+    Tasks {
+        groups: (u32, u32),
+    },
     /// What the culling found worth drawing, with task shaders or without.
-    Indirect { buffer: wgpu::Buffer, tasks: bool },
+    Indirect {
+        buffer: wgpu::Buffer,
+        tasks: bool,
+    },
 }
 
 /// How many patches counting goes over.
@@ -687,17 +693,25 @@ impl DrawStage {
     /// Until a shader is ready a value is drawn with fixed steps instead,
     /// or not at all yet, but a frame never waits for the driver. The
     /// pipeline cache, if there is one, is saved once all are done.
-    pub fn compile_in_background<'a>(&mut self, device: &wgpu::Device, drawables: impl IntoIterator<Item = &'a Drawable>) {
+    pub fn compile_in_background<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        drawables: impl IntoIterator<Item = &'a Drawable>,
+    ) {
         self.wait_for_pipelines();
-        let drawables: HashMap<&'static str, Drawable> =
-            drawables.into_iter().map(|drawable| (drawable.ty.name, *drawable)).collect();
+        let drawables: HashMap<&'static str, Drawable> = drawables
+            .into_iter()
+            .map(|drawable| (drawable.ty.name, *drawable))
+            .collect();
         let lod = Kind::Lod(match self.mesh_shaders {
             true => LodMethod::MeshShader,
             false => LodMethod::VertexPulling,
         });
         let mut names: Vec<&'static str> = drawables.keys().copied().collect();
         names.sort_unstable();
-        let surfaces = names.iter().filter(|name| drawables[*name].topology == Topology::Surface);
+        let surfaces = names
+            .iter()
+            .filter(|name| drawables[*name].topology == Topology::Surface);
         let jobs: Vec<Job> = (self.cull.is_none().then_some(Job::Cull).into_iter())
             .chain(names.iter().map(|name| Job::Draw(name, Kind::Fixed)))
             .chain(surfaces.map(|name| Job::Draw(name, lod)))
@@ -715,7 +729,13 @@ impl DrawStage {
             "oneiroi shaders",
             jobs,
             move |job| match *job {
-                Job::Draw(name, kind) => Built::Draw(compile(&device, format, cache.as_ref(), &drawables[name], kind)),
+                Job::Draw(name, kind) => Built::Draw(compile(
+                    &device,
+                    format,
+                    cache.as_ref(),
+                    &drawables[name],
+                    kind,
+                )),
                 Job::Cull => Built::Cull(CullPipelines::new(&device, cache.as_ref())),
             },
             move || {
@@ -728,7 +748,9 @@ impl DrawStage {
 
     /// Whether shaders are still being compiled on another thread.
     pub fn compiling(&self) -> bool {
-        self.background.as_ref().is_some_and(|background| !background.is_done())
+        self.background
+            .as_ref()
+            .is_some_and(|background| !background.is_done())
     }
 
     /// Waits until every shader being compiled on another thread is ready.
@@ -739,7 +761,9 @@ impl DrawStage {
     }
 
     fn is_pending(&self, job: Job) -> bool {
-        self.background.as_ref().is_some_and(|background| background.is_pending(&job))
+        self.background
+            .as_ref()
+            .is_some_and(|background| background.is_pending(&job))
     }
 
     fn receive_pipelines(&mut self) {
@@ -769,7 +793,9 @@ impl DrawStage {
                 self.pipelines.insert((name, kind), None);
             }
             (_, Built::Cull(cull)) => self.cull = Some(cull),
-            (Job::Cull, Built::Draw(_)) => unreachable!("the job of the culling builds the culling"),
+            (Job::Cull, Built::Draw(_)) => {
+                unreachable!("the job of the culling builds the culling")
+            }
         }
     }
 
@@ -811,7 +837,17 @@ impl DrawStage {
         handle: Handle,
         view: &DrawView,
     ) {
-        self.prepare_any(index, device, queue, target_size, drawable, page, handle, None, view);
+        self.prepare_any(
+            index,
+            device,
+            queue,
+            target_size,
+            drawable,
+            page,
+            handle,
+            None,
+            view,
+        );
     }
 
     /// [`DrawStage::prepare_view`] for instances, whose `drawable` is the
@@ -832,7 +868,17 @@ impl DrawStage {
         instanced: Instanced<'_>,
         view: &DrawView,
     ) {
-        self.prepare_any(index, device, queue, target_size, drawable, page, handle, Some(instanced), view);
+        self.prepare_any(
+            index,
+            device,
+            queue,
+            target_size,
+            drawable,
+            page,
+            handle,
+            Some(instanced),
+            view,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -937,7 +983,11 @@ impl DrawStage {
             queue.write_buffer(&slot.instance_uniform, 0, bytemuck::bytes_of(&args));
             let culling = slot.culling.get_or_insert_with(|| Culling::new(device));
             culling.fit(device, instances, instanced.spheres.len());
-            (instanced.rows.0.clone(), instanced.groups.0.clone(), culling.visible.clone())
+            (
+                instanced.rows.0.clone(),
+                instanced.groups.0.clone(),
+                culling.visible.clone(),
+            )
         });
         let view_projection = view.view_projection.to_cols_array_2d();
         let light = view.light.extend(0.0).to_array();
@@ -969,7 +1019,10 @@ impl DrawStage {
                     LodMethod::MeshShader => Draw::Tasks {
                         groups: folded(instances, LodShader::TASK_GROUP),
                     },
-                    LodMethod::VertexPulling => Draw::Vertices { vertices, instances },
+                    LodMethod::VertexPulling => Draw::Vertices {
+                        vertices,
+                        instances,
+                    },
                 };
                 (&slot.lod_uniform, draw, vertices, auto.count)
             }
@@ -989,13 +1042,26 @@ impl DrawStage {
                     Topology::Surface => rings * sides * 6,
                     Topology::Line => rings * 2,
                 };
-                (&slot.uniform, Draw::Vertices { vertices, instances }, vertices, false)
+                (
+                    &slot.uniform,
+                    Draw::Vertices {
+                        vertices,
+                        instances,
+                    },
+                    vertices,
+                    false,
+                )
             }
         };
 
         // Instances are culled first, and then drawn as many as are left.
-        if let (Some(instanced), Some(culling), Some(cull)) = (instanced, &slot.culling, &self.cull) {
-            let viewport = view.auto.map_or((target_size.0 as f32, target_size.1 as f32), |auto| auto.viewport);
+        if let (Some(instanced), Some(culling), Some(cull)) = (instanced, &slot.culling, &self.cull)
+        {
+            let viewport = view
+                .auto
+                .map_or((target_size.0 as f32, target_size.1 as f32), |auto| {
+                    auto.viewport
+                });
             let args = CullArgs {
                 view_projection,
                 viewport: [viewport.0.max(1.0), viewport.1.max(1.0)],
@@ -1068,8 +1134,20 @@ impl DrawStage {
                 Some(culling) if instanced.is_some() => Counted::Culled(&culling.indirect),
                 _ => Counted::Patches(instances),
             };
-            let extra = extra.as_ref().map(|(rows, groups, visible)| (rows, groups, &slot.instance_uniform, visible));
-            Self::count(device, queue, counter, pipeline, layout, page, &slot.lod_uniform, extra, counted);
+            let extra = extra
+                .as_ref()
+                .map(|(rows, groups, visible)| (rows, groups, &slot.instance_uniform, visible));
+            Self::count(
+                device,
+                queue,
+                counter,
+                pipeline,
+                layout,
+                page,
+                &slot.lod_uniform,
+                extra,
+                counted,
+            );
         }
 
         let bind_key = BindKey {
@@ -1092,7 +1170,12 @@ impl DrawStage {
                     },
                 ];
                 if let Some((rows, groups, visible)) = &extra {
-                    entries.extend(instanced_bindings(rows, groups, &slot.instance_uniform, visible));
+                    entries.extend(instanced_bindings(
+                        rows,
+                        groups,
+                        &slot.instance_uniform,
+                        visible,
+                    ));
                 }
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some(key.0),
@@ -1160,16 +1243,20 @@ impl DrawStage {
                     let (x, y) = folded(patches, LodShader::COUNT_GROUP);
                     pass.dispatch_workgroups(x, y, 1);
                 }
-                Counted::Culled(indirect) => pass.dispatch_workgroups_indirect(indirect, CULL_COUNT * 4),
+                Counted::Culled(indirect) => {
+                    pass.dispatch_workgroups_indirect(indirect, CULL_COUNT * 4)
+                }
             }
         }
         encoder.copy_buffer_to_buffer(&counter.buffer, 0, &counter.readback, 0, 4);
         queue.submit([encoder.finish()]);
 
         let ready = counter.ready.clone();
-        counter.readback.map_async(wgpu::MapMode::Read, .., move |result| {
-            ready.store(result.is_ok(), Ordering::Release);
-        });
+        counter
+            .readback
+            .map_async(wgpu::MapMode::Read, .., move |result| {
+                ready.store(result.is_ok(), Ordering::Release);
+            });
         counter.pending = true;
     }
 
@@ -1293,9 +1380,18 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, pipeline: &Pipeline, prepared: &Prepare
     pass.set_pipeline(&pipeline.pipeline);
     pass.set_bind_group(0, &prepared.bind_group, &[]);
     match &prepared.draw {
-        Draw::Vertices { vertices, instances } => pass.draw(0..*vertices, 0..*instances),
+        Draw::Vertices {
+            vertices,
+            instances,
+        } => pass.draw(0..*vertices, 0..*instances),
         Draw::Tasks { groups } => pass.draw_mesh_tasks(groups.0, groups.1, 1),
-        Draw::Indirect { buffer, tasks: true } => pass.draw_mesh_tasks_indirect(buffer, CULL_TASKS * 4),
-        Draw::Indirect { buffer, tasks: false } => pass.draw_indirect(buffer, CULL_DRAW * 4),
+        Draw::Indirect {
+            buffer,
+            tasks: true,
+        } => pass.draw_mesh_tasks_indirect(buffer, CULL_TASKS * 4),
+        Draw::Indirect {
+            buffer,
+            tasks: false,
+        } => pass.draw_indirect(buffer, CULL_DRAW * 4),
     }
 }

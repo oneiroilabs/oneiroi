@@ -85,7 +85,11 @@ pub fn compute(node: &NodeDef, kernel: &GpuKernel) -> Result<ComputeShader, Shad
         .map(|port| &port.ty)
         .chain(&outputs)
         .chain(stages.iter().map(|stage| &stage.ty))
-        .chain(prototypes.iter().filter_map(|index| node.inputs[*index].ty.prototype))
+        .chain(
+            prototypes
+                .iter()
+                .filter_map(|index| node.inputs[*index].ty.prototype),
+        )
     {
         declare(out, &mut declared, ty);
     }
@@ -93,7 +97,10 @@ pub fn compute(node: &NodeDef, kernel: &GpuKernel) -> Result<ComputeShader, Shad
     // A call is every input, then every stage, then where the pass writes.
     let call_words = (inputs + stages.len()) * 3 + 3;
     let _ = writeln!(out, "{BINDLESS}");
-    let _ = writeln!(out, "// Where the call this invocation works on starts in `calls`.");
+    let _ = writeln!(
+        out,
+        "// Where the call this invocation works on starts in `calls`."
+    );
     let _ = writeln!(out, "var<private> call: u32;\n");
 
     for (index, port) in node.inputs.iter().enumerate() {

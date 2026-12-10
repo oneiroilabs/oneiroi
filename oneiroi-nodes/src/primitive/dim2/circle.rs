@@ -8,7 +8,8 @@ use oneiroi_core::{
 };
 
 use crate::curve::{
-    Curve, Piece, Profile, TubePatch, cornered_curve, example_curve, sweep_example, sweep_single_example,
+    Curve, Piece, Profile, TubePatch, cornered_curve, example_curve, sweep_example,
+    sweep_single_example,
 };
 
 /// A circle around the origin. It is its radius and nothing else, every
@@ -87,7 +88,11 @@ impl Profile for Circle {
         TubePatch::of(piece, profile[0].radius)
     }
 
-    const SWEEP_WGSL: &'static str = concat!(include_str!("../../curve/curve.wgsl"), include_str!("../../curve/fractions.wgsl"), include_str!("../../curve/sweep.wgsl"), "
+    const SWEEP_WGSL: &'static str = concat!(
+        include_str!("../../curve/curve.wgsl"),
+        include_str!("../../curve/fractions.wgsl"),
+        include_str!("../../curve/sweep.wgsl"),
+        "
 alias Patch = TubePatch;
 
 fn sweep_pieces() -> u32 {
@@ -108,7 +113,8 @@ fn sweep_piece(
     let circle = in_profile(min(curve, in_profile_len() - 1u));
     return TubePatch(segment, circle.radius, along, kind, miter_start, miter_end, span, scale);
 }
-");
+"
+    );
 
     const SWEEP_EXAMPLES: &'static [fn() -> Vec<Vec<u32>>] = &[
         || sweep_example(&[6, 5, 7], &[Circle::new(0.25), Circle::new(0.5)], 0),
@@ -126,7 +132,13 @@ fn sweep_piece(
         },
         || {
             let (spine, offsets) = crate::curve::cornered_spine();
-            crate::curve::sweep_example_along(&spine, &offsets, &[Circle::new(0.1)], 1, &[crate::curve::LATE])
+            crate::curve::sweep_example_along(
+                &spine,
+                &offsets,
+                &[Circle::new(0.1)],
+                1,
+                &[crate::curve::LATE],
+            )
         },
     ];
 
@@ -136,8 +148,22 @@ fn sweep_piece(
         || sweep_single_example::<Circle>(&example_curve(6), &[], 0, None),
         || sweep_single_example(&[], &[Circle::new(1.0)], 0, None),
         || sweep_single_example(&cornered_curve(0), &[Circle::new(0.1)], 0, None),
-        || sweep_single_example(&cornered_curve(1), &[Circle::new(0.1)], 1, Some(crate::curve::LATE)),
-        || sweep_single_example(&example_curve(9), &[Circle::new(0.3)], 0, Some(crate::curve::SPIKE)),
+        || {
+            sweep_single_example(
+                &cornered_curve(1),
+                &[Circle::new(0.1)],
+                1,
+                Some(crate::curve::LATE),
+            )
+        },
+        || {
+            sweep_single_example(
+                &example_curve(9),
+                &[Circle::new(0.3)],
+                0,
+                Some(crate::curve::SPIKE),
+            )
+        },
     ];
 }
 
@@ -149,7 +175,10 @@ pub const CIRCLE_LINE: Drawable = Drawable {
     wgsl: include_str!("circle.wgsl"),
     bounds: |words| {
         let circles: &[Circle] = bytemuck::try_cast_slice(words).ok()?;
-        let radius = circles.iter().map(|circle| circle.radius.abs()).reduce(f32::max)?;
+        let radius = circles
+            .iter()
+            .map(|circle| circle.radius.abs())
+            .reduce(f32::max)?;
         Some((glam::Vec3::ZERO, radius))
     },
 };
@@ -191,6 +220,11 @@ node! {
 }
 
 fn circle(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let circles: Vec<_> = inputs.get(0).iter().take(1).map(|r| Circle::new(*r)).collect();
+    let circles: Vec<_> = inputs
+        .get(0)
+        .iter()
+        .take(1)
+        .map(|r| Circle::new(*r))
+        .collect();
     outputs.set(0, &circles);
 }

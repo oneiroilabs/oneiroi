@@ -310,7 +310,10 @@ impl fmt::Display for EditError {
             Self::DuplicateOutput(name) => write!(f, "there already is an output `{name}`"),
             Self::DuplicateParam(name) => write!(f, "there already is a parameter `{name}`"),
             Self::UnknownParam(name) => write!(f, "there is no parameter `{name}`"),
-            Self::FromOutputNode => write!(f, "the outputs of the graph go into its output node, nothing comes out"),
+            Self::FromOutputNode => write!(
+                f,
+                "the outputs of the graph go into its output node, nothing comes out"
+            ),
         }
     }
 }
@@ -386,12 +389,18 @@ impl Graph {
     /// The node which shows the parameters of the graph, the first one if
     /// there are several.
     pub fn input_node(&self) -> Option<NodeId> {
-        self.nodes.iter().find(|(_, node)| node.kind == NodeKind::Input).map(|(id, _)| *id)
+        self.nodes
+            .iter()
+            .find(|(_, node)| node.kind == NodeKind::Input)
+            .map(|(id, _)| *id)
     }
 
     /// The node which shows the outputs of the graph.
     pub fn output_node(&self) -> Option<NodeId> {
-        self.nodes.iter().find(|(_, node)| node.kind == NodeKind::Output).map(|(id, _)| *id)
+        self.nodes
+            .iter()
+            .find(|(_, node)| node.kind == NodeKind::Output)
+            .map(|(id, _)| *id)
     }
 
     fn is_kind(&self, id: NodeId, kind: &NodeKind) -> bool {
@@ -440,12 +449,22 @@ impl Graph {
     }
 
     /// Gives an input a fixed value.
-    pub fn set(&mut self, node: NodeId, port: &str, value: impl Into<Value>) -> Result<(), EditError> {
+    pub fn set(
+        &mut self,
+        node: NodeId,
+        port: &str,
+        value: impl Into<Value>,
+    ) -> Result<(), EditError> {
         self.input(node, port, Input::Value(value.into()))
     }
 
     /// Gives an input a node of its own, see [`Input::Inline`].
-    pub fn set_inline(&mut self, node: NodeId, port: &str, inline: Inline) -> Result<(), EditError> {
+    pub fn set_inline(
+        &mut self,
+        node: NodeId,
+        port: &str,
+        inline: Inline,
+    ) -> Result<(), EditError> {
         self.input(node, port, Input::Inline(inline))
     }
 
@@ -472,7 +491,11 @@ impl Graph {
             Some(input) => input,
             None => {
                 let input = self.add_node(NodeKind::Input);
-                let left = self.nodes.values().map(|node| node.meta.position[0]).fold(0.0, f32::min);
+                let left = self
+                    .nodes
+                    .values()
+                    .map(|node| node.meta.position[0])
+                    .fold(0.0, f32::min);
                 self.nodes.get_mut(&input).unwrap().meta.position = [left - 220.0, 0.0];
                 input
             }
@@ -484,7 +507,9 @@ impl Graph {
     /// is linked to one.
     pub fn exposed_as(&self, node: NodeId, port: &str) -> Option<&str> {
         match self.input_of(node, port)? {
-            Input::Link { node: from, output, .. } if self.is_kind(*from, &NodeKind::Input) => Some(output),
+            Input::Link {
+                node: from, output, ..
+            } if self.is_kind(*from, &NodeKind::Input) => Some(output),
             _ => None,
         }
     }
@@ -532,7 +557,9 @@ impl Graph {
         if self.param(to).is_some() {
             return Err(EditError::DuplicateParam(to.into()));
         }
-        let param = self.param_mut(name).ok_or_else(|| EditError::UnknownParam(name.into()))?;
+        let param = self
+            .param_mut(name)
+            .ok_or_else(|| EditError::UnknownParam(name.into()))?;
         param.name = to.into();
         let inputs: HashSet<_> = self.input_nodes().collect();
         for node in self.nodes.values_mut() {
@@ -613,7 +640,10 @@ impl Graph {
     /// Makes a linked input one the node runs for each element of, or a
     /// plain link again. Returns whether the input is linked.
     pub fn set_each(&mut self, node: NodeId, input: &str, each: bool) -> bool {
-        let input = self.nodes.get_mut(&node).and_then(|node| node.inputs.get_mut(input));
+        let input = self
+            .nodes
+            .get_mut(&node)
+            .and_then(|node| node.inputs.get_mut(input));
         match input {
             Some(Input::Link { each: flag, .. }) => {
                 *flag = each;
@@ -728,9 +758,9 @@ impl Graph {
     pub fn param_source(&self, name: &str) -> Option<(NodeId, &str)> {
         self.nodes.iter().find_map(|(id, node)| {
             node.inputs.iter().find_map(|(port, input)| match input {
-                Input::Link { node: from, output, .. }
-                    if output == name && self.is_kind(*from, &NodeKind::Input) =>
-                {
+                Input::Link {
+                    node: from, output, ..
+                } if output == name && self.is_kind(*from, &NodeKind::Input) => {
                     Some((*id, port.as_str()))
                 }
                 _ => None,
@@ -750,8 +780,12 @@ impl Graph {
     /// Reads a graph back. Nodes this build does not know are kept as they
     /// are, they only matter once the graph is lowered.
     pub fn from_json(json: &str) -> Result<Self, FormatError> {
-        let mut file: serde_json::Value = serde_json::from_str(json).map_err(FormatError::Syntax)?;
-        let version = file.get("version").and_then(serde_json::Value::as_u64).unwrap_or(0) as u32;
+        let mut file: serde_json::Value =
+            serde_json::from_str(json).map_err(FormatError::Syntax)?;
+        let version = file
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as u32;
         if version > FORMAT_VERSION {
             return Err(FormatError::Version(version));
         }
@@ -803,13 +837,22 @@ fn upgrade_exposed(file: &mut serde_json::Value) {
         }
     }
     if !params.is_empty() {
-        nodes.insert(input.to_string(), json!({ "kind": "input", "meta": { "position": [left - 220.0, top] } }));
+        nodes.insert(
+            input.to_string(),
+            json!({ "kind": "input", "meta": { "position": [left - 220.0, top] } }),
+        );
         next += 1;
     }
-    let has_outputs = file.get("outputs").and_then(Json::as_array).is_some_and(|outputs| !outputs.is_empty());
+    let has_outputs = file
+        .get("outputs")
+        .and_then(Json::as_array)
+        .is_some_and(|outputs| !outputs.is_empty());
     if has_outputs {
         let nodes = file["nodes"].as_object_mut().unwrap();
-        nodes.insert(next.to_string(), json!({ "kind": "output", "meta": { "position": [right + 260.0, top] } }));
+        nodes.insert(
+            next.to_string(),
+            json!({ "kind": "output", "meta": { "position": [right + 260.0, top] } }),
+        );
         next += 1;
     }
     file["next_id"] = json!(next);

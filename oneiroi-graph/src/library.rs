@@ -16,7 +16,10 @@ use crate::{Context, Graph, LowerError};
 pub enum LibraryError {
     /// The graph uses itself, directly or through other graphs.
     Cycle(String),
-    Lower { graph: String, error: LowerError },
+    Lower {
+        graph: String,
+        error: LowerError,
+    },
 }
 
 impl fmt::Display for LibraryError {
@@ -82,7 +85,12 @@ impl Library {
             }
             if !seen.contains(&name) {
                 seen.push(name);
-                open.extend(self.graphs.get(name).into_iter().flat_map(Graph::dependencies));
+                open.extend(
+                    self.graphs
+                        .get(name)
+                        .into_iter()
+                        .flat_map(Graph::dependencies),
+                );
             }
         }
         false
@@ -102,7 +110,8 @@ impl Library {
         }
         // Every graph is read on its own, which checks its version and
         // brings an older one up to date.
-        let file: serde_json::Value = serde_json::from_str(json).map_err(crate::FormatError::Syntax)?;
+        let file: serde_json::Value =
+            serde_json::from_str(json).map_err(crate::FormatError::Syntax)?;
         let graphs = file
             .get("graphs")
             .and_then(serde_json::Value::as_object)
@@ -126,7 +135,8 @@ impl Library {
         let mut errors = Vec::new();
         for name in self.graphs.keys() {
             let mut visiting = Vec::new();
-            if let Err(error) = self.lower_graph(name, registry, programs, &mut lowered, &mut visiting)
+            if let Err(error) =
+                self.lower_graph(name, registry, programs, &mut lowered, &mut visiting)
                 && !errors.contains(&error)
             {
                 errors.push(error);

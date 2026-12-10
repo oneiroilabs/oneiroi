@@ -1,6 +1,9 @@
 use oneiroi_core::types::DataType;
 
-use super::{nurbs::CubicNurbsSegmentCache, sweep::{Piece, SweptPatch}};
+use super::{
+    nurbs::CubicNurbsSegmentCache,
+    sweep::{Piece, SweptPatch},
+};
 use crate::surface::Surface;
 
 describe_trait! {
@@ -80,7 +83,11 @@ pub(crate) fn cornered_curve(index: usize) -> Vec<CubicNurbsSegmentCache> {
 /// The inputs of a sweep as words: curves with as many `points` each
 /// as spine, `profile`, whether the ends are capped and the offsets of the
 /// spine.
-pub(crate) fn sweep_example<P: Profile>(points: &[usize], profile: &[P], ends: u32) -> Vec<Vec<u32>> {
+pub(crate) fn sweep_example<P: Profile>(
+    points: &[usize],
+    profile: &[P],
+    ends: u32,
+) -> Vec<Vec<u32>> {
     let (segments, offsets) = super::nodes::example_curves(points);
     sweep_example_along(&segments, &offsets, profile, ends, &[])
 }
@@ -97,7 +104,10 @@ pub(crate) fn sweep_example_along<P: Profile>(
     let mut scales = Vec::new();
     let mut scale_offsets = vec![0];
     for curve in scale {
-        let points: Vec<_> = curve.iter().map(|(x, y)| glam::Vec3::new(*x, *y, 0.0)).collect();
+        let points: Vec<_> = curve
+            .iter()
+            .map(|(x, y)| glam::Vec3::new(*x, *y, 0.0))
+            .collect();
         scales.extend(super::polyline(&points, false));
         scale_offsets.push(scales.len() as u32);
     }
@@ -123,15 +133,28 @@ pub(crate) const LATE: &[(f32, f32)] = &[(0.0, 1.0), (0.3, 1.2), (0.85, 1.0), (1
 /// turns twice, and a rectangle.
 pub(crate) fn cornered_spine() -> (Vec<CubicNurbsSegmentCache>, Vec<u32>) {
     use glam::Vec3;
-    let turns = super::polyline(&[Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 1.5, 0.5), Vec3::new(0.0, 2.0, 0.0)], false);
-    let closed = super::polyline(&[Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y], true);
+    let turns = super::polyline(
+        &[
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 1.5, 0.5),
+            Vec3::new(0.0, 2.0, 0.0),
+        ],
+        false,
+    );
+    let closed = super::polyline(
+        &[Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y],
+        true,
+    );
     let offsets = vec![0, turns.len() as u32, (turns.len() + closed.len()) as u32];
     ([turns, closed].concat(), offsets)
 }
 
 /// Where along the whole curve each of its segments starts and ends, as
 /// fractions of its length.
-pub(crate) fn fractions(segments: &[CubicNurbsSegmentCache]) -> impl Iterator<Item = [f32; 2]> + '_ {
+pub(crate) fn fractions(
+    segments: &[CubicNurbsSegmentCache],
+) -> impl Iterator<Item = [f32; 2]> + '_ {
     let total = segments
         .last()
         .map_or(1.0, |last| last.cumulative_length())
@@ -206,7 +229,13 @@ fn sweep_piece(
 
 /// A square as a curve, with straight edges and sharp corners.
 fn square_profile() -> Vec<CubicNurbsSegmentCache> {
-    let corners = [(0.2, -0.2), (0.2, 0.2), (-0.2, 0.2), (-0.2, -0.2), (0.2, -0.2)];
+    let corners = [
+        (0.2, -0.2),
+        (0.2, 0.2),
+        (-0.2, 0.2),
+        (-0.2, -0.2),
+        (0.2, -0.2),
+    ];
     let mut points = vec![glam::Vec4::new(0.2, -0.2, 0., 1.)];
     for pair in corners.windows(2) {
         let (a, b) = (glam::Vec2::from(pair[0]), glam::Vec2::from(pair[1]));

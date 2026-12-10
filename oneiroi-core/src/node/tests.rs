@@ -1,5 +1,8 @@
 use super::*;
-use crate::{store::Store, types::{DataType, PortDefault}};
+use crate::{
+    store::Store,
+    types::{DataType, PortDefault},
+};
 
 static PICK: NodeDef = NodeDef {
     id: "test.pick",
@@ -12,7 +15,8 @@ static PICK: NodeDef = NodeDef {
 
 #[test]
 fn a_default_is_the_words_of_its_elements() {
-    const END: PortDecl = PortDecl::new::<glam::Vec3>("end").with_default(&[glam::Vec3::new(1.0, 2.0, 3.0)]);
+    const END: PortDecl =
+        PortDecl::new::<glam::Vec3>("end").with_default(&[glam::Vec3::new(1.0, 2.0, 3.0)]);
     let words: Vec<u32> = [1.0f32, 2.0, 3.0].map(f32::to_bits).into();
     assert_eq!(END.default.words(), words);
     assert!(END.default.fits(&glam::Vec3::INFO) && !END.default.fits(&f32::INFO));
@@ -26,14 +30,22 @@ fn a_required_input_has_no_default_and_an_optional_one_no_elements() {
     // Both hand no words to whoever wants them, and fit any port, but only
     // one of them has to be linked.
     assert!(SPINE.default.is_none() && !SCALE.default.is_none());
-    assert_eq!((SPINE.default.words(), SCALE.default.words()), (&[][..], &[][..]));
+    assert_eq!(
+        (SPINE.default.words(), SCALE.default.words()),
+        (&[][..], &[][..])
+    );
     assert_ne!(SPINE.default, SCALE.default);
     assert!(SPINE.default.fits(&f32::INFO));
     // A default given after makes it optional again.
-    const GIVEN: PortDecl = PortDecl::new::<f32>("given").required().with_default(&[1.0f32]);
+    const GIVEN: PortDecl = PortDecl::new::<f32>("given")
+        .required()
+        .with_default(&[1.0f32]);
     assert!(!GIVEN.default.is_none());
     // A port of a trait only gets a type from a link.
-    assert!(GenericPort::implementing("shape", crate::types::Trait { name: "test.shape" }).is_required());
+    assert!(
+        GenericPort::implementing("shape", crate::types::Trait { name: "test.shape" })
+            .is_required()
+    );
     assert!(!GenericPort::exact::<f32>("scale").is_required());
     assert!(GenericPort::exact::<f32>("spine").required().is_required());
 }
@@ -74,9 +86,15 @@ fn a_conversion_is_found_by_what_it_makes() {
     registry.add_conversion(&TO_U32);
     registry.add_conversion(&TO_U32);
 
-    let (conversion, to) = registry.conversion(&f32::INFO, |ty| *ty == u32::INFO).unwrap();
+    let (conversion, to) = registry
+        .conversion(&f32::INFO, |ty| *ty == u32::INFO)
+        .unwrap();
     assert_eq!((conversion.id, to), ("test.to_u32", u32::INFO));
-    assert!(registry.conversion(&f32::INFO, |ty| *ty == f32::INFO).is_none());
+    assert!(
+        registry
+            .conversion(&f32::INFO, |ty| *ty == f32::INFO)
+            .is_none()
+    );
     assert!(registry.conversion(&u32::INFO, |_| true).is_none());
 }
 

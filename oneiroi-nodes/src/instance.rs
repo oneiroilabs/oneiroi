@@ -12,7 +12,10 @@ use std::marker::PhantomData;
 
 use glam::{Mat3, Quat, Vec3};
 use oneiroi_core::{
-    node::{Caps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl},
+    node::{
+        Caps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
+        PortDecl,
+    },
     types::{DataType, InstanceRow, InstanceTotal, Similarity, TypeInfo},
 };
 use rayon::prelude::*;
@@ -91,7 +94,10 @@ pub fn quat_from_basis(x: Vec3, y: Vec3, z: Vec3) -> Quat {
 /// Turning by `degrees` around x, then y, then z, seen from the turned axes.
 pub fn quat_from_degrees(degrees: Vec3) -> Quat {
     let radians = degrees * (std::f32::consts::PI / 180.0);
-    (Quat::from_rotation_x(radians.x) * Quat::from_rotation_y(radians.y) * Quat::from_rotation_z(radians.z)).normalize()
+    (Quat::from_rotation_x(radians.x)
+        * Quat::from_rotation_y(radians.y)
+        * Quat::from_rotation_z(radians.z))
+    .normalize()
 }
 
 /// Where a shape put onto `frame` goes, see [`Placement::onto`].
@@ -117,7 +123,9 @@ pub fn aligned(frame: &EvaluatedFrame, scale: f32, align: u32) -> Similarity {
         ALIGN_FRAME => quat_from_basis(frame.normal, frame.binormal, frame.tangent),
         ALIGN_UPRIGHT => {
             // Where it heads, flat; straight up or down it heads nowhere.
-            let heading = Vec3::new(frame.tangent.x, 0.0, frame.tangent.z).try_normalize().unwrap_or(Vec3::X);
+            let heading = Vec3::new(frame.tangent.x, 0.0, frame.tangent.z)
+                .try_normalize()
+                .unwrap_or(Vec3::X);
             quat_from_basis(heading, Vec3::Y, heading.cross(Vec3::Y))
         }
         _ => Quat::IDENTITY,
@@ -202,12 +210,17 @@ fn realize_offsets(group: u32) -> u32 {
 pub(crate) use realize_wgsl;
 
 impl Shape for CubicNurbsSegmentCache {
-    const INSTANCES: TypeInfo =
-        TypeInfo::instances("instances<cubic_nurbs_segment>", &<CubicNurbsSegmentCache as DataType>::INFO);
+    const INSTANCES: TypeInfo = TypeInfo::instances(
+        "instances<cubic_nurbs_segment>",
+        &<CubicNurbsSegmentCache as DataType>::INFO,
+    );
     const INSTANCES_LABEL: &'static str = "Curve instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
-        vec![crate::curve::example_curves(&[6, 9]), crate::curve::example_curves(&[5])]
+        vec![
+            crate::curve::example_curves(&[6, 9]),
+            crate::curve::example_curves(&[5]),
+        ]
     }
 }
 
@@ -229,19 +242,29 @@ fn placed(value: Shape, place: Placement) -> Shape {
 
 /// The patches of the curves of `points` swept with `profile`, a group
 /// per curve.
-pub(crate) fn swept_example<P: Profile>(points: &[usize], profile: &[P]) -> (Vec<P::Patch>, Vec<u32>) {
+pub(crate) fn swept_example<P: Profile>(
+    points: &[usize],
+    profile: &[P],
+) -> (Vec<P::Patch>, Vec<u32>) {
     let (segments, offsets) = crate::curve::example_curves(points);
     let mut patches = Vec::new();
     let mut patch_offsets = vec![0];
     for curve in offsets.windows(2) {
-        patches.extend(crate::curve::sweep_curve(&segments[curve[0] as usize..curve[1] as usize], profile, true, &[], 1));
+        patches.extend(crate::curve::sweep_curve(
+            &segments[curve[0] as usize..curve[1] as usize],
+            profile,
+            true,
+            &[],
+            1,
+        ));
         patch_offsets.push(patches.len() as u32);
     }
     (patches, patch_offsets)
 }
 
 impl Shape for TubePatch {
-    const INSTANCES: TypeInfo = TypeInfo::instances("instances<tube_patch>", &<TubePatch as DataType>::INFO);
+    const INSTANCES: TypeInfo =
+        TypeInfo::instances("instances<tube_patch>", &<TubePatch as DataType>::INFO);
     const INSTANCES_LABEL: &'static str = "Tube instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
@@ -272,7 +295,8 @@ fn placed(value: Shape, place: Placement) -> Shape {
 }
 
 impl Shape for SweptPatch {
-    const INSTANCES: TypeInfo = TypeInfo::instances("instances<swept_patch>", &<SweptPatch as DataType>::INFO);
+    const INSTANCES: TypeInfo =
+        TypeInfo::instances("instances<swept_patch>", &<SweptPatch as DataType>::INFO);
     const INSTANCES_LABEL: &'static str = "Swept surface instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
@@ -314,11 +338,15 @@ fn placed(value: Shape, place: Placement) -> Shape {
 /// of x and y. Instances of it can be anywhere, but there is nothing to
 /// copy them into.
 impl Shape for Circle {
-    const INSTANCES: TypeInfo = TypeInfo::instances("instances<circle>", &<Circle as DataType>::INFO);
+    const INSTANCES: TypeInfo =
+        TypeInfo::instances("instances<circle>", &<Circle as DataType>::INFO);
     const INSTANCES_LABEL: &'static str = "Circle instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
-        vec![(vec![Circle::new(0.5), Circle::new(1.0), Circle::new(2.0)], vec![0, 1, 3])]
+        vec![(
+            vec![Circle::new(0.5), Circle::new(1.0), Circle::new(2.0)],
+            vec![0, 1, 3],
+        )]
     }
 }
 
@@ -463,8 +491,17 @@ fn instances_example<S: Shape>(which: usize) -> (Vec<u32>, Vec<u32>, Vec<u32>, V
     let examples = S::examples();
     let (shape, offsets) = &examples[which.min(examples.len() - 1)];
     let rows = example_rows(shape.len(), offsets);
-    let total = group_ranges(shape.len(), offsets).iter().map(|range| range.len() as u32).sum();
-    (words(&rows), Vec::new(), words(shape), offsets.clone(), InstanceTotal::single(rows.len() as u32, total).words())
+    let total = group_ranges(shape.len(), offsets)
+        .iter()
+        .map(|range| range.len() as u32)
+        .sum();
+    (
+        words(&rows),
+        Vec::new(),
+        words(shape),
+        offsets.clone(),
+        InstanceTotal::single(rows.len() as u32, total).words(),
+    )
 }
 
 /// The rows of instances of a shape on every point: one per point and
@@ -481,11 +518,14 @@ fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         .enumerate()
         .flat_map_iter(|(point, frame)| {
             let transform = aligned(frame, scale, align);
-            starts.iter().enumerate().map(move |(group, start)| InstanceRow {
-                transform,
-                group: group as u32,
-                first: point as u32 * covered + start,
-            })
+            starts
+                .iter()
+                .enumerate()
+                .map(move |(group, start)| InstanceRow {
+                    transform,
+                    group: group as u32,
+                    first: point as u32 * covered + start,
+                })
         })
         .collect();
     outputs.set(0, &rows);
@@ -500,7 +540,11 @@ fn groups_count(inputs: &Inputs<'_>) -> usize {
 /// How many elements the groups of input `index` cover together: as many
 /// as one copy of all of them has.
 fn covered(inputs: &Inputs<'_>, index: usize) -> u32 {
-    inputs.groups(index).iter().map(|range| range.len() as u32).sum()
+    inputs
+        .groups(index)
+        .iter()
+        .map(|range| range.len() as u32)
+        .sum()
 }
 
 /// Where the copy of each group starts in a copy of all of them.
@@ -518,7 +562,11 @@ fn group_firsts(groups: &[std::ops::Range<usize>]) -> Vec<u32> {
 /// A block of instances per point of a shape, each with a row per group.
 fn instance_total(inputs: &Inputs<'_>) -> InstanceTotal {
     let groups = inputs.group_count(1) as u32;
-    InstanceTotal::repeated(inputs.len(0) as u32, InstanceTotal::single(groups, covered(inputs, 1)), groups)
+    InstanceTotal::repeated(
+        inputs.len(0) as u32,
+        InstanceTotal::single(groups, covered(inputs, 1)),
+        groups,
+    )
 }
 
 /// A block of the given instances per point.
@@ -580,7 +628,10 @@ fn transform(inputs: &Inputs<'_>, outputs: &mut Outputs) {
             Some(row)
         })
         .collect();
-    outputs.set_total(0, InstanceTotal::single(rows.len() as u32, covered(inputs, 0)));
+    outputs.set_total(
+        0,
+        InstanceTotal::single(rows.len() as u32, covered(inputs, 0)),
+    );
     outputs.set(0, &rows);
 }
 
@@ -639,23 +690,36 @@ impl<S: Shape> Ports<S> {
         PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
         PortDecl::new::<u32>("align").choices(ALIGNS),
     ];
-    const INSTANCE_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES).grouped().instances_of(1)];
+    const INSTANCE_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES)
+        .grouped()
+        .instances_of(1)];
 
     const TRANSFORM: &'static [PortDecl] = &[
         PortDecl::new::<S>("shape").grouped(),
-        PortDecl::new::<Vec3>("translate").with_default(&[Vec3::ZERO]).one(),
-        PortDecl::new::<Vec3>("rotate").with_default(&[Vec3::ZERO]).one(),
+        PortDecl::new::<Vec3>("translate")
+            .with_default(&[Vec3::ZERO])
+            .one(),
+        PortDecl::new::<Vec3>("rotate")
+            .with_default(&[Vec3::ZERO])
+            .one(),
         PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
     ];
     const TRANSFORM_INSTANCES: &'static [PortDecl] = &[
         PortDecl::of("shape", S::INSTANCES).grouped(),
-        PortDecl::new::<Vec3>("translate").with_default(&[Vec3::ZERO]).one(),
-        PortDecl::new::<Vec3>("rotate").with_default(&[Vec3::ZERO]).one(),
+        PortDecl::new::<Vec3>("translate")
+            .with_default(&[Vec3::ZERO])
+            .one(),
+        PortDecl::new::<Vec3>("rotate")
+            .with_default(&[Vec3::ZERO])
+            .one(),
         PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
     ];
-    const TRANSFORM_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES).grouped().instances_of(0)];
-    const TRANSFORM_INSTANCES_OUT: &'static [PortDecl] =
-        &[PortDecl::of("instances", S::INSTANCES).grouped_like(0).instances_of(0)];
+    const TRANSFORM_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES)
+        .grouped()
+        .instances_of(0)];
+    const TRANSFORM_INSTANCES_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES)
+        .grouped_like(0)
+        .instances_of(0)];
 
     const INSTANCE_GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: concat!(
@@ -802,7 +866,9 @@ fn transform_offsets(group: u32) -> u32 {
             GpuOutput {
                 entry: "",
                 len: |_| 1,
-                words: Some(|inputs| InstanceTotal::single(inputs.group_count(0) as u32, covered(inputs, 0)).words()),
+                words: Some(|inputs| {
+                    InstanceTotal::single(inputs.group_count(0) as u32, covered(inputs, 0)).words()
+                }),
             },
         ],
         requires: Caps::NONE,
@@ -812,12 +878,21 @@ fn transform_offsets(group: u32) -> u32 {
         examples: &[
             || {
                 let (shape, offsets) = S::examples().remove(0);
-                let (translate, rotate) = (words(&[Vec3::new(1.0, -2.0, 3.0)]), words(&[Vec3::new(30.0, -45.0, 120.0)]));
+                let (translate, rotate) = (
+                    words(&[Vec3::new(1.0, -2.0, 3.0)]),
+                    words(&[Vec3::new(30.0, -45.0, 120.0)]),
+                );
                 vec![words(&shape), translate, rotate, words(&[0.5f32]), offsets]
             },
             || {
                 let (shape, _) = S::examples().remove(0);
-                vec![words(&shape), Vec::new(), Vec::new(), Vec::new(), Vec::new()]
+                vec![
+                    words(&shape),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                ]
             },
         ],
         stages: &[],
@@ -852,8 +927,20 @@ fn transform_rows(index: u32) -> InstanceRow {
         accepts: None,
         examples: &[|| {
             let (rows, groups, shape, offsets, total) = instances_example::<S>(0);
-            let (translate, rotate) = (words(&[Vec3::new(-1.0, 0.5, 2.0)]), words(&[Vec3::new(10.0, 200.0, -30.0)]));
-            vec![rows, translate, rotate, words(&[3.0f32]), groups, shape, offsets, total]
+            let (translate, rotate) = (
+                words(&[Vec3::new(-1.0, 0.5, 2.0)]),
+                words(&[Vec3::new(10.0, 200.0, -30.0)]),
+            );
+            vec![
+                rows,
+                translate,
+                rotate,
+                words(&[3.0f32]),
+                groups,
+                shape,
+                offsets,
+                total,
+            ]
         }],
         stages: &[],
     }];
@@ -897,7 +984,10 @@ impl<P: Placeable> Ports<P> {
                 let examples = P::examples();
                 let (shape, offsets) = &examples[0];
                 let block = example_rows(shape.len(), offsets);
-                let elements: u32 = group_ranges(shape.len(), offsets).iter().map(|range| range.len() as u32).sum();
+                let elements: u32 = group_ranges(shape.len(), offsets)
+                    .iter()
+                    .map(|range| range.len() as u32)
+                    .sum();
                 let rows: Vec<InstanceRow> = (0..3u32)
                     .flat_map(|point| {
                         block.iter().map(move |row| InstanceRow {
@@ -910,7 +1000,11 @@ impl<P: Placeable> Ports<P> {
                         })
                     })
                     .collect();
-                let total = InstanceTotal::repeated(3, InstanceTotal::single(block.len() as u32, elements), block.len() as u32);
+                let total = InstanceTotal::repeated(
+                    3,
+                    InstanceTotal::single(block.len() as u32, elements),
+                    block.len() as u32,
+                );
                 vec![words(&rows), words(shape), offsets.clone(), total.words()]
             },
         ],
@@ -922,10 +1016,38 @@ impl<P: Placeable> Ports<P> {
 /// [`TRANSFORM`], given itself or instances of it.
 pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
     let versions = [
-        (&INSTANCE, S::NAME, Ports::<S>::INSTANCE, Ports::<S>::INSTANCE_OUT, instance as fn(&Inputs<'_>, &mut Outputs), Ports::<S>::INSTANCE_GPU),
-        (&INSTANCE, S::INSTANCES.name, Ports::<S>::INSTANCE_INSTANCES, Ports::<S>::INSTANCE_OUT, instance_instances, Ports::<S>::INSTANCE_INSTANCES_GPU),
-        (&TRANSFORM, S::NAME, Ports::<S>::TRANSFORM, Ports::<S>::TRANSFORM_OUT, transform, Ports::<S>::TRANSFORM_GPU),
-        (&TRANSFORM, S::INSTANCES.name, Ports::<S>::TRANSFORM_INSTANCES, Ports::<S>::TRANSFORM_INSTANCES_OUT, transform_instances, Ports::<S>::TRANSFORM_INSTANCES_GPU),
+        (
+            &INSTANCE,
+            S::NAME,
+            Ports::<S>::INSTANCE,
+            Ports::<S>::INSTANCE_OUT,
+            instance as fn(&Inputs<'_>, &mut Outputs),
+            Ports::<S>::INSTANCE_GPU,
+        ),
+        (
+            &INSTANCE,
+            S::INSTANCES.name,
+            Ports::<S>::INSTANCE_INSTANCES,
+            Ports::<S>::INSTANCE_OUT,
+            instance_instances,
+            Ports::<S>::INSTANCE_INSTANCES_GPU,
+        ),
+        (
+            &TRANSFORM,
+            S::NAME,
+            Ports::<S>::TRANSFORM,
+            Ports::<S>::TRANSFORM_OUT,
+            transform,
+            Ports::<S>::TRANSFORM_GPU,
+        ),
+        (
+            &TRANSFORM,
+            S::INSTANCES.name,
+            Ports::<S>::TRANSFORM_INSTANCES,
+            Ports::<S>::TRANSFORM_INSTANCES_OUT,
+            transform_instances,
+            Ports::<S>::TRANSFORM_INSTANCES_GPU,
+        ),
     ];
     for (generic, ty, inputs, outputs, cpu, gpu) in versions {
         let node = version(generic, ty, |id| NodeDef {
@@ -1007,7 +1129,9 @@ mod tests {
     ];
 
     fn bent() -> Vec<CubicNurbsSegmentCache> {
-        let points: Vec<_> = BENT.map(|p| crate::curve::ControlPoint::from(p).homogeneous()).into();
+        let points: Vec<_> = BENT
+            .map(|p| crate::curve::ControlPoint::from(p).homogeneous())
+            .into();
         crate::curve::nurbs::extract_segments(&points, &clamped_uniform_knots(points.len()))
     }
 
@@ -1032,9 +1156,18 @@ mod tests {
             for step in 0..=8 {
                 let u = step as f32 / 8.0;
                 let (before, after) = (segment.frame(u), placed.frame(u));
-                assert!(after.position.distance(place.point(before.position)) < 1e-4, "{u}");
-                assert!(after.tangent.distance(place.rotation * before.tangent) < 1e-4, "{u}");
-                assert!(after.normal.distance(place.rotation * before.normal) < 1e-3, "{u}");
+                assert!(
+                    after.position.distance(place.point(before.position)) < 1e-4,
+                    "{u}"
+                );
+                assert!(
+                    after.tangent.distance(place.rotation * before.tangent) < 1e-4,
+                    "{u}"
+                );
+                assert!(
+                    after.normal.distance(place.rotation * before.normal) < 1e-3,
+                    "{u}"
+                );
             }
         }
     }
@@ -1065,7 +1198,12 @@ mod tests {
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
                 assert!(turned(&along_x, align, axis).distance(axis) < 1e-5);
             }
-            assert!(aligned(&along_x, 1.0, align).point(Vec3::ZERO).distance(Vec3::new(1.0, 2.0, 3.0)) < 1e-5);
+            assert!(
+                aligned(&along_x, 1.0, align)
+                    .point(Vec3::ZERO)
+                    .distance(Vec3::new(1.0, 2.0, 3.0))
+                    < 1e-5
+            );
         }
         // Climbing diagonally: x where it heads seen from above, y up.
         let climbing = frame(Vec3::new(1.0, 0.7, 1.0));
@@ -1076,7 +1214,10 @@ mod tests {
         let up = frame(Vec3::Y);
         assert!(turned(&up, ALIGN_UPRIGHT, Vec3::Y).distance(Vec3::Y) < 1e-5);
         // The frame itself turns z onto the tangent.
-        assert!(turned(&climbing, ALIGN_FRAME, Vec3::Z).distance(Vec3::new(1.0, 0.7, 1.0).normalize()) < 1e-5);
+        assert!(
+            turned(&climbing, ALIGN_FRAME, Vec3::Z).distance(Vec3::new(1.0, 0.7, 1.0).normalize())
+                < 1e-5
+        );
     }
 
     #[test]
@@ -1085,8 +1226,18 @@ mod tests {
             let frame = MovingFrame::from(frame);
             let place = Placement::of(&onto_frame(&EvaluatedFrame::from(frame), 1.0));
             assert!(place.point(Vec3::X).distance(frame.position + frame.normal) < 1e-5);
-            assert!(place.point(Vec3::Y).distance(frame.position + frame.binormal) < 1e-5);
-            assert!(place.point(Vec3::Z).distance(frame.position + frame.tangent) < 1e-5);
+            assert!(
+                place
+                    .point(Vec3::Y)
+                    .distance(frame.position + frame.binormal)
+                    < 1e-5
+            );
+            assert!(
+                place
+                    .point(Vec3::Z)
+                    .distance(frame.position + frame.tangent)
+                    < 1e-5
+            );
         }
         let turned = quat_from_degrees(Vec3::new(0.0, 0.0, 90.0));
         assert!((turned * Vec3::X).distance(Vec3::Y) < 1e-6);
@@ -1103,7 +1254,10 @@ mod tests {
                 let (before, normal) = tube.point(u, v);
                 let (after, placed_normal) = placed.point(u, v);
                 assert!(after.distance(place.point(before)) < 1e-3, "{u} {v}");
-                assert!(placed_normal.distance(place.rotation * normal) < 1e-3, "{u} {v}");
+                assert!(
+                    placed_normal.distance(place.rotation * normal) < 1e-3,
+                    "{u} {v}"
+                );
             }
         }
     }
@@ -1125,7 +1279,9 @@ mod tests {
         let (shape, shape_offsets) = crate::curve::example_curves(&[5, 6]);
         let shape_slot = b.param_grouped("shape", CubicNurbsSegmentCache::INFO, &[]);
         let scale = b.constant(&[0.5f32]);
-        let placed = crate::with_defaults(&mut b, &registry, &INSTANCE, &[frames, shape_slot, scale]).unwrap()[0];
+        let placed =
+            crate::with_defaults(&mut b, &registry, &INSTANCE, &[frames, shape_slot, scale])
+                .unwrap()[0];
         assert_eq!(b.slot(placed).prototype.unwrap().elements, shape_slot);
         let copies = b.generic(&registry, &REALIZE, &[placed]).unwrap()[0];
         b.output("instances", placed);
@@ -1136,24 +1292,61 @@ mod tests {
         let id = engine.add_program(b.finish());
         let mut instance = engine.instantiate(id);
         engine.set_param(&mut instance, "shape", &shape).unwrap();
-        engine.set_param_words(&mut instance, "shape#groups", &shape_offsets).unwrap();
+        engine
+            .set_param_words(&mut instance, "shape#groups", &shape_offsets)
+            .unwrap();
         engine.evaluate([&mut instance]);
 
-        let rows = engine.read::<InstanceRow>(&instance, "instances").unwrap().to_vec();
+        let rows = engine
+            .read::<InstanceRow>(&instance, "instances")
+            .unwrap()
+            .to_vec();
         assert_eq!(rows.len(), 4 * 2);
-        assert_eq!(engine.groups(&instance, "instances"), Some(&[0, 2, 4, 6, 8][..]));
+        assert_eq!(
+            engine.groups(&instance, "instances"),
+            Some(&[0, 2, 4, 6, 8][..])
+        );
         let (elements, _) = engine.prototype_keys(&instance, "instances").unwrap();
-        assert_eq!(engine.read::<CubicNurbsSegmentCache>(&instance, "copies").unwrap().len(), 4 * shape.len());
+        assert_eq!(
+            engine
+                .read::<CubicNurbsSegmentCache>(&instance, "copies")
+                .unwrap()
+                .len(),
+            4 * shape.len()
+        );
         assert!(engine.output_key(&instance, "frames").is_some());
         // The shape is referred to, stored once.
-        assert_eq!(engine.fetch_key::<CubicNurbsSegmentCache>(elements).unwrap(), &shape[..]);
+        assert_eq!(
+            engine
+                .fetch_key::<CubicNurbsSegmentCache>(elements)
+                .unwrap(),
+            &shape[..]
+        );
 
-        let frames = engine.read::<EvaluatedFrame>(&instance, "frames").unwrap().to_vec();
-        let copies = engine.read::<CubicNurbsSegmentCache>(&instance, "copies").unwrap();
+        let frames = engine
+            .read::<EvaluatedFrame>(&instance, "frames")
+            .unwrap()
+            .to_vec();
+        let copies = engine
+            .read::<CubicNurbsSegmentCache>(&instance, "copies")
+            .unwrap();
         let groups = engine.groups(&instance, "copies").unwrap();
         let per = shape.len() as u32;
         let first = shape_offsets[1];
-        assert_eq!(groups, [0, first, per, per + first, 2 * per, 2 * per + first, 3 * per, 3 * per + first, 4 * per]);
+        assert_eq!(
+            groups,
+            [
+                0,
+                first,
+                per,
+                per + first,
+                2 * per,
+                2 * per + first,
+                3 * per,
+                3 * per + first,
+                4 * per
+            ]
+        );
         let place = Placement::onto(&MovingFrame::from(frames[2]), 0.5);
         for (segment, copy) in shape.iter().zip(&copies[2 * shape.len()..]) {
             let expected = Placeable::placed(segment, &place);
@@ -1173,14 +1366,20 @@ mod tests {
         let translate = b.constant(&[Vec3::new(1.0, 0.0, 0.0)]);
         let rotate = b.constant(&[Vec3::new(0.0, 0.0, 90.0)]);
         let scale = b.constant(&[2.0f32]);
-        let once = b.generic(&registry, &TRANSFORM, &[circles, translate, rotate, scale]).unwrap()[0];
-        let twice = b.generic(&registry, &TRANSFORM, &[once, translate, rotate, scale]).unwrap()[0];
+        let once = b
+            .generic(&registry, &TRANSFORM, &[circles, translate, rotate, scale])
+            .unwrap()[0];
+        let twice = b
+            .generic(&registry, &TRANSFORM, &[once, translate, rotate, scale])
+            .unwrap()[0];
         assert_eq!(b.slot(twice).prototype, b.slot(once).prototype);
         b.output("twice", twice);
         // Circles can not be copied anywhere, they have no place of their own.
         assert!(b.generic(&registry, &REALIZE, &[twice]).is_err());
         assert!(!registry.converts(&Circle::INSTANCES));
-        let (conversion, to) = registry.conversion(&TubePatch::INSTANCES, |_| true).unwrap();
+        let (conversion, to) = registry
+            .conversion(&TubePatch::INSTANCES, |_| true)
+            .unwrap();
         assert_eq!((conversion.id, to), (REALIZE.id, TubePatch::INFO));
 
         let mut engine = Engine::default();

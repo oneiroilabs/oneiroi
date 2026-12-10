@@ -42,9 +42,17 @@ pub fn with_defaults(
     let mut inputs = given.to_vec();
     for port in generic.inputs.iter().skip(given.len()) {
         let PortType::Exact(ty) = port.ty else {
-            panic!("`{}` of `{}` takes a trait, so it has no default", port.name, generic.id);
+            panic!(
+                "`{}` of `{}` takes a trait, so it has no default",
+                port.name, generic.id
+            );
         };
-        assert!(!port.default.is_none(), "`{}` of `{}` is required, so it has no default", port.name, generic.id);
+        assert!(
+            !port.default.is_none(),
+            "`{}` of `{}` is required, so it has no default",
+            port.name,
+            generic.id
+        );
         inputs.push(builder.constant_words(ty, port.default.words()));
     }
     builder.generic(registry, generic, &inputs)

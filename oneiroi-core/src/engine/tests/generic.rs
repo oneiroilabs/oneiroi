@@ -1,5 +1,8 @@
 use super::*;
-use crate::{node::{GenericNode, GenericPort, NodeDef, NodeRegistry}, types::Trait};
+use crate::{
+    node::{GenericNode, GenericPort, NodeDef, NodeRegistry},
+    types::Trait,
+};
 
 const NUMBER: Trait = Trait { name: "number" };
 
@@ -13,7 +16,12 @@ static DOUBLE_F32: NodeDef = NodeDef {
     inputs: &[PortDecl::new::<f32>("values")],
     outputs: &[PortDecl::new::<f32>("values")],
     version: 0,
-    cpu: |i, o| o.set(0, &i.get::<f32>(0).iter().map(|v| v * 2.).collect::<Vec<_>>()),
+    cpu: |i, o| {
+        o.set(
+            0,
+            &i.get::<f32>(0).iter().map(|v| v * 2.).collect::<Vec<_>>(),
+        )
+    },
     gpu: &[],
 };
 static DOUBLE_U32: NodeDef = NodeDef {
@@ -21,7 +29,12 @@ static DOUBLE_U32: NodeDef = NodeDef {
     inputs: &[PortDecl::new::<u32>("values")],
     outputs: &[PortDecl::new::<u32>("values")],
     version: 0,
-    cpu: |i, o| o.set(0, &i.get::<u32>(0).iter().map(|v| v * 2).collect::<Vec<_>>()),
+    cpu: |i, o| {
+        o.set(
+            0,
+            &i.get::<u32>(0).iter().map(|v| v * 2).collect::<Vec<_>>(),
+        )
+    },
     gpu: &[],
 };
 

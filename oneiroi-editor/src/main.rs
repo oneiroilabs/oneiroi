@@ -1,27 +1,28 @@
 use std::collections::HashMap;
 
 use iced::widget::{
-    button, canvas, checkbox, stack, column, container, markdown, pick_list, row, scrollable, shader, space,
-    text, text_input, tooltip,
+    button, canvas, checkbox, column, container, markdown, pick_list, row, scrollable, shader,
+    space, stack, text, text_input, tooltip,
 };
 use iced::{Center, Color, Element, Fill, Point, Theme, Vector};
+use iced::{Subscription, Task};
 use iced_nodegraph::{
     ColorQuad, EdgeStyle, Keymap, NodeGraph, NodeStyle, Pattern, PinDirection, PinRef,
-    default_can_connect, default_edge_style,
-    default_node_style, edge, node, node_header, pin,
+    default_can_connect, default_edge_style, default_node_style, edge, node, node_header, pin,
 };
 use oneiroi_core::node::Card;
 use oneiroi_core::shader::LodColors;
 use oneiroi_editor::curve_edit::CurveEdit;
+use oneiroi_editor::document::{
+    CurveDrawing, Document, Fields, PaletteEntry, Side, Target, parse_word,
+};
 use oneiroi_editor::gizmo_view::GizmoOverlay;
-use oneiroi_editor::document::{CurveDrawing, Document, Fields, PaletteEntry, Side, Target, parse_word};
-use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
 use oneiroi_editor::look::{self, PinLook};
-use oneiroi_graph::Note;
 use oneiroi_editor::preview::{Detail, Preview};
 use oneiroi_editor::profile;
-use iced::{Subscription, Task};
+use oneiroi_graph::Note;
 use oneiroi_graph::{Input, NodeId, NodeKind};
+use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
 
 /// How finely the preview draws surfaces, from fine to coarse, and last
 /// as fine as a budget of triangles allows.
@@ -164,11 +165,19 @@ fn output_pin(name: &str) -> String {
 
 /// Sorts the two ends of a link into `(node, output)` and `(node, input)`.
 fn ends(a: &Pin, b: &Pin) -> Option<((NodeId, String), (NodeId, String))> {
-    let output = |pin: &Pin| Some((pin.node_id.into(), pin.pin_id.strip_prefix("out:")?.to_owned()));
-    let input = |pin: &Pin| Some((pin.node_id.into(), pin.pin_id.strip_prefix("in:")?.to_owned()));
-    output(a)
-        .zip(input(b))
-        .or_else(|| output(b).zip(input(a)))
+    let output = |pin: &Pin| {
+        Some((
+            pin.node_id.into(),
+            pin.pin_id.strip_prefix("out:")?.to_owned(),
+        ))
+    };
+    let input = |pin: &Pin| {
+        Some((
+            pin.node_id.into(),
+            pin.pin_id.strip_prefix("in:")?.to_owned(),
+        ))
+    };
+    output(a).zip(input(b)).or_else(|| output(b).zip(input(a)))
 }
 
 /// What the tooltip of a node title says, as markdown.
@@ -222,15 +231,20 @@ impl Editor {
         }
         self.docs.retain(|doc, _| shown.contains(doc));
         for doc in shown {
-            self.docs.entry(doc).or_insert_with_key(|doc| markdown::Content::parse(doc));
+            self.docs
+                .entry(doc)
+                .or_insert_with_key(|doc| markdown::Content::parse(doc));
         }
     }
 
     /// `doc` rendered, in a box to float over the graph.
     fn tip(&self, doc: &str) -> Element<'_, Message> {
         let content: Element<'_, Message> = match self.docs.get(doc) {
-            Some(content) => markdown::view(content.items(), markdown::Settings::with_text_size(12, Theme::Dark))
-                .map(|_| Message::Link),
+            Some(content) => markdown::view(
+                content.items(),
+                markdown::Settings::with_text_size(12, Theme::Dark),
+            )
+            .map(|_| Message::Link),
             None => text(doc.to_string()).size(12).into(),
         };
         container(content)
@@ -326,7 +340,10 @@ impl Editor {
             }
             step if step < 3 + PAN => {
                 let (position, zoom) = self.camera;
-                self.update(Message::Panned(Point::new(position.x + 2.0, position.y + 1.0), zoom))
+                self.update(Message::Panned(
+                    Point::new(position.x + 2.0, position.y + 1.0),
+                    zoom,
+                ))
             }
             step if step == 3 + PAN => {
                 profile::report("pan");
@@ -334,7 +351,11 @@ impl Editor {
             }
             step if step < 4 + PAN + ZOOM => {
                 let (position, zoom) = self.camera;
-                let zoom = if step < 4 + PAN + ZOOM / 2 { zoom * 0.99 } else { zoom / 0.99 };
+                let zoom = if step < 4 + PAN + ZOOM / 2 {
+                    zoom * 0.99
+                } else {
+                    zoom / 0.99
+                };
                 self.update(Message::Panned(position, zoom))
             }
             step if step == 4 + PAN + ZOOM => {
@@ -481,12 +502,18 @@ impl Editor {
             Message::EditNotes(edit) => self.edit_notes = edit,
             Message::NoteLabel(node, side, port, label) => {
                 let note = self.document.note(node.into(), side, &port);
-                let note = Note { label: Some(label), ..note };
+                let note = Note {
+                    label: Some(label),
+                    ..note
+                };
                 self.document.set_note(node.into(), side, &port, note);
             }
             Message::NoteDoc(node, side, port, doc) => {
                 let note = self.document.note(node.into(), side, &port);
-                let note = Note { doc: Some(doc), ..note };
+                let note = Note {
+                    doc: Some(doc),
+                    ..note
+                };
                 self.document.set_note(node.into(), side, &port, note);
             }
             Message::GraphDoc(doc) => {
@@ -495,7 +522,8 @@ impl Editor {
                 self.document.set_about(about);
             }
             Message::PortName(node, port, name) => {
-                self.edits.insert((node.into(), format!("name:{port}")), name);
+                self.edits
+                    .insert((node.into(), format!("name:{port}")), name);
             }
             Message::PortRenamed(node, port) => {
                 let node = NodeId::from(node);
@@ -518,17 +546,21 @@ impl Editor {
                 _ => self.document.remove_output(&port),
             },
             Message::ParamDefault(node, param, text) => {
-                self.edits.insert((node.into(), format!("default:{param}")), text);
+                self.edits
+                    .insert((node.into(), format!("default:{param}")), text);
             }
             Message::ParamDefaultCommitted(node, param) => {
-                if let Some(text) = self.edits.remove(&(node.into(), format!("default:{param}")))
+                if let Some(text) = self
+                    .edits
+                    .remove(&(node.into(), format!("default:{param}")))
                     && !self.document.set_param(&param, &text)
                 {
                     self.note = Some(format!("`{text}` is not a value for `{param}`"));
                 }
             }
             Message::Component(target, element, component, text) => {
-                self.document.set_component(&target, element, component, &text);
+                self.document
+                    .set_component(&target, element, component, &text);
                 self.typing.insert((target, element, component), text);
             }
             Message::AddElement(target) => {
@@ -541,13 +573,17 @@ impl Editor {
             }
             Message::CurveEdited(node, input, points) => {
                 if let Some(drawing) = self.document.curve_drawing(node.into(), &input) {
-                    self.document.set_curve(node.into(), &input, &points, drawing.interpolation);
+                    self.document
+                        .set_curve(node.into(), &input, &points, drawing.interpolation);
                 }
             }
             Message::CurveInterpolation(node, input, choice) => {
                 let index = INTERPOLATIONS.iter().position(|known| *known == choice);
-                if let (Some(index), Some(drawing)) = (index, self.document.curve_drawing(node.into(), &input)) {
-                    self.document.set_curve(node.into(), &input, &drawing.points, index);
+                if let (Some(index), Some(drawing)) =
+                    (index, self.document.curve_drawing(node.into(), &input))
+                {
+                    self.document
+                        .set_curve(node.into(), &input, &drawing.points, index);
                 }
             }
             Message::DrawCurve(node, input) => {
@@ -555,7 +591,11 @@ impl Editor {
             }
             Message::GizmoDragged(node, index, to) => {
                 let node = NodeId::from(node);
-                if let Some(handle) = self.document.gizmo(node).and_then(|gizmo| gizmo.handles.get(index).cloned()) {
+                if let Some(handle) = self
+                    .document
+                    .gizmo(node)
+                    .and_then(|gizmo| gizmo.handles.get(index).cloned())
+                {
                     self.document.drag_gizmo(node, &handle, to);
                 }
             }
@@ -570,7 +610,10 @@ impl Editor {
     }
 
     fn kind(&self, node: NodeId) -> Option<NodeKind> {
-        self.document.graph().node(node).map(|node| node.kind.clone())
+        self.document
+            .graph()
+            .node(node)
+            .map(|node| node.kind.clone())
     }
 
     /// Another graph is on the screen: nothing of the old one applies.
@@ -638,7 +681,8 @@ impl Editor {
                 .width(Fill)
                 .height(Fill)
                 .into();
-                let overlay = overlay.map(move |(handle, to)| Message::GizmoDragged(node.raw(), handle, to));
+                let overlay =
+                    overlay.map(move |(handle, to)| Message::GizmoDragged(node.raw(), handle, to));
                 stack![preview, overlay].into()
             }
             None => preview.into(),
@@ -654,7 +698,10 @@ impl Editor {
         }
         // Coloured by how fine a patch is drawn, or by what it is drawn in.
         let names: Vec<String> = COLORS.iter().map(|(name, _)| name.to_string()).collect();
-        let picked = COLORS.iter().find(|(_, colors)| *colors == self.colors).map(|(name, _)| name.to_string());
+        let picked = COLORS
+            .iter()
+            .find(|(_, colors)| *colors == self.colors)
+            .map(|(name, _)| name.to_string());
         let detail = detail.push(
             pick_list(picked, names, |name: &String| name.clone())
                 .text_size(11)
@@ -765,7 +812,8 @@ impl Editor {
             }
             for port in &view.outputs {
                 let tip = self.tip(&look::port_tip(document, port));
-                let label = container(text(port.label.clone()).size(12)).padding(iced::Padding::ZERO.right(6));
+                let label = container(text(port.label.clone()).size(12))
+                    .padding(iced::Padding::ZERO.right(6));
                 let label = tooltip(label, tip, tooltip::Position::Right);
                 let look = look::pin_look(document, port);
                 pins = pins.push(
@@ -853,14 +901,21 @@ impl Editor {
         else {
             // Without a node, what the graph says about itself where it is
             // used in another.
-            let mut rows = column![row![text("Select a node to edit its inputs.").size(13), space::horizontal(), notes]]
-                .spacing(6);
+            let mut rows = column![row![
+                text("Select a node to edit its inputs.").size(13),
+                space::horizontal(),
+                notes
+            ]]
+            .spacing(6);
             if self.edit_notes {
                 let doc = self.document.about().doc.clone().unwrap_or_default();
                 rows = rows.push(
-                    text_input("What this graph does, where it is used as a node (markdown)", doc)
-                        .size(12)
-                        .on_input(Message::GraphDoc),
+                    text_input(
+                        "What this graph does, where it is used as a node (markdown)",
+                        doc,
+                    )
+                    .size(12)
+                    .on_input(Message::GraphDoc),
                 );
             }
             return container(rows).height(260).into();
@@ -873,7 +928,12 @@ impl Editor {
         );
         let mut rows = column![row![title, space::horizontal(), notes].align_y(Center)].spacing(6);
         if let Some(kind @ (NodeKind::Input | NodeKind::Output)) = self.kind(node) {
-            return container(scrollable(self.ports_of_graph(node, &kind, rows).padding(iced::Padding::ZERO.right(14)))).height(260).into();
+            return container(scrollable(
+                self.ports_of_graph(node, &kind, rows)
+                    .padding(iced::Padding::ZERO.right(14)),
+            ))
+            .height(260)
+            .into();
         }
         for port in &view.inputs {
             let key = (node, port.name.clone());
@@ -888,12 +948,16 @@ impl Editor {
             );
 
             let choice = self.document.input_choice(node, &port.name);
-            let fields = self.document.fields(&Target::Input(node, port.name.clone()));
+            let fields = self
+                .document
+                .fields(&Target::Input(node, port.name.clone()));
             let drawing = self.document.curve_drawing(node, &port.name);
             // A list, a vector or a curve gets a line of its own, under its
             // label.
             let stacked = drawing.is_some()
-                || fields.as_ref().is_some_and(|fields| fields.card != Card::One || fields.components.len() > 1);
+                || fields
+                    .as_ref()
+                    .is_some_and(|fields| fields.card != Card::One || fields.components.len() > 1);
             let field: Element<'_, Message> = if let Some(drawing) = drawing {
                 self.curve_field(node, &port.name, drawing)
             } else if self.document.can_draw_curve(node, &port.name) {
@@ -922,7 +986,9 @@ impl Editor {
                 text(stored).size(12).width(Fill).into()
             };
             let small = |label: &'static str, message| {
-                button(text(label).size(11)).padding([1, 6]).on_press(message)
+                button(text(label).size(11))
+                    .padding([1, 6])
+                    .on_press(message)
             };
             // An exposed input is a parameter of the graph, which is what
             // another graph sees of it as an input.
@@ -946,7 +1012,9 @@ impl Editor {
             rows = match stacked {
                 true => rows.push(
                     column![
-                        row![label, space::horizontal(), middle, reset].spacing(6).align_y(Center),
+                        row![label, space::horizontal(), middle, reset]
+                            .spacing(6)
+                            .align_y(Center),
                         container(field).padding(iced::Padding::ZERO.left(8)),
                     ]
                     .spacing(3),
@@ -973,7 +1041,9 @@ impl Editor {
                 rows = rows.push(self.note_fields(node, Side::Output, port));
             }
         }
-        container(scrollable(rows.padding(iced::Padding::ZERO.right(14)))).height(260).into()
+        container(scrollable(rows.padding(iced::Padding::ZERO.right(14))))
+            .height(260)
+            .into()
     }
 
     /// The parameters or the outputs of the graph, as the input or output
@@ -985,10 +1055,26 @@ impl Editor {
         kind: &NodeKind,
         mut rows: iced::widget::Column<'a, Message>,
     ) -> iced::widget::Column<'a, Message> {
-        let small = |label: &'static str, message| button(text(label).size(11)).padding([1, 6]).on_press(message);
+        let small = |label: &'static str, message| {
+            button(text(label).size(11))
+                .padding([1, 6])
+                .on_press(message)
+        };
         let names: Vec<String> = match kind {
-            NodeKind::Input => self.document.graph().params().iter().map(|param| param.name.clone()).collect(),
-            _ => self.document.graph().outputs().iter().map(|output| output.name.clone()).collect(),
+            NodeKind::Input => self
+                .document
+                .graph()
+                .params()
+                .iter()
+                .map(|param| param.name.clone())
+                .collect(),
+            _ => self
+                .document
+                .graph()
+                .outputs()
+                .iter()
+                .map(|output| output.name.clone())
+                .collect(),
         };
         let hint = match kind {
             NodeKind::Input => "Link the + pin to an input to make a parameter of it.",
@@ -1052,28 +1138,43 @@ impl Editor {
 
     /// The editor of a curve drawn at `input` of `node`, and how it gets from
     /// point to point if it is drawn right at the input.
-    fn curve_field(&self, node: NodeId, input: &str, drawing: CurveDrawing) -> Element<'_, Message> {
+    fn curve_field(
+        &self,
+        node: NodeId,
+        input: &str,
+        drawing: CurveDrawing,
+    ) -> Element<'_, Message> {
         let inline = drawing.inline;
         let picked = INTERPOLATIONS[drawing.interpolation].to_string();
         let name = input.to_string();
-        let editor: Element<'_, Vec<glam::Vec2>> = canvas(CurveEdit { drawing }).width(Fill).height(110).into();
-        let editor = editor.map(move |points| Message::CurveEdited(node.raw(), name.clone(), points));
+        let editor: Element<'_, Vec<glam::Vec2>> =
+            canvas(CurveEdit { drawing }).width(Fill).height(110).into();
+        let editor =
+            editor.map(move |points| Message::CurveEdited(node.raw(), name.clone(), points));
         let mut column = column![editor].spacing(4);
         if inline {
             let name = input.to_string();
-            let choices: Vec<String> = INTERPOLATIONS.iter().map(|choice| choice.to_string()).collect();
+            let choices: Vec<String> = INTERPOLATIONS
+                .iter()
+                .map(|choice| choice.to_string())
+                .collect();
             column = column.push(
                 row![
                     text("interpolation").size(11),
                     pick_list(Some(picked), choices, |choice: &String| choice.clone())
                         .text_size(11)
-                        .on_select(move |choice| Message::CurveInterpolation(node.raw(), name.clone(), choice)),
+                        .on_select(move |choice| Message::CurveInterpolation(
+                            node.raw(),
+                            name.clone(),
+                            choice
+                        )),
                 ]
                 .spacing(6)
                 .align_y(Center),
             );
         }
-        column = column.push(text("drag a point, click to add one, right click to take one out").size(10));
+        column = column
+            .push(text("drag a point, click to add one, right click to take one out").size(10));
         column.into()
     }
 
@@ -1084,7 +1185,11 @@ impl Editor {
         const INDEX: u32 = 22;
         // As wide as the button which takes an element out.
         const REMOVE: u32 = 24;
-        let Fields { components, elements, card } = fields;
+        let Fields {
+            components,
+            elements,
+            card,
+        } = fields;
         let input = |element: usize, component: usize, stored: &str| -> Element<'_, Message> {
             let key = (target.clone(), element, component);
             let typed = self.typing.get(&key);
@@ -1106,7 +1211,9 @@ impl Editor {
                 .into()
         };
         let label = |component: &oneiroi_editor::document::Component| {
-            text(component.label.clone()).size(11).color(look::axis_color(component.axis))
+            text(component.label.clone())
+                .size(11)
+                .color(look::axis_color(component.axis))
         };
 
         if card == Card::One {
@@ -1121,7 +1228,11 @@ impl Editor {
         }
 
         let mut table = column![].spacing(2);
-        if components.iter().any(|component| !component.label.is_empty()) && !elements.is_empty() {
+        if components
+            .iter()
+            .any(|component| !component.label.is_empty())
+            && !elements.is_empty()
+        {
             let mut header = row![space().width(INDEX)].spacing(4);
             for component in &components {
                 header = header.push(container(label(component)).width(Fill).padding([0, 4]));
@@ -1129,7 +1240,9 @@ impl Editor {
             table = table.push(header.push(space().width(REMOVE)));
         }
         for (element, numbers) in elements.iter().enumerate() {
-            let mut line = row![text((element + 1).to_string()).size(11).width(INDEX)].spacing(4).align_y(Center);
+            let mut line = row![text((element + 1).to_string()).size(11).width(INDEX)]
+                .spacing(4)
+                .align_y(Center);
             for (component, stored) in numbers.iter().enumerate() {
                 line = line.push(input(element, component, stored));
             }
@@ -1150,7 +1263,9 @@ impl Editor {
         table = table.push(
             row![
                 space().width(INDEX),
-                button(text("+ add").size(11)).padding([1, 6]).on_press(Message::AddElement(target.clone())),
+                button(text("+ add").size(11))
+                    .padding([1, 6])
+                    .on_press(Message::AddElement(target.clone())),
                 text(count).size(11),
             ]
             .spacing(6)
@@ -1174,9 +1289,12 @@ impl Editor {
             .width(150)
             .on_input(move |label| Message::NoteLabel(node.raw(), side, name.clone(), label));
         let name = port.name.clone();
-        let doc = text_input("How it is used here (markdown)", note.doc.unwrap_or_default())
-            .size(11)
-            .on_input(move |doc| Message::NoteDoc(node.raw(), side, name.clone(), doc));
+        let doc = text_input(
+            "How it is used here (markdown)",
+            note.doc.unwrap_or_default(),
+        )
+        .size(11)
+        .on_input(move |doc| Message::NoteDoc(node.raw(), side, name.clone(), doc));
         row![label, doc].spacing(6).padding([0, 0]).into()
     }
 }

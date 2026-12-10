@@ -33,16 +33,19 @@ pub struct Results {
 
 impl Results {
     pub fn find(&self, scenario: &str, size: Size, backend: Backend) -> Option<&Entry> {
-        self.entries
-            .iter()
-            .find(|entry| entry.scenario == scenario && entry.size == size && entry.backend == backend)
+        self.entries.iter().find(|entry| {
+            entry.scenario == scenario && entry.size == size && entry.backend == backend
+        })
     }
 
     /// Takes over what `other` measured, replacing what it measured anew.
     /// A run of only some scenarios keeps the others in the baseline.
     pub fn merge(mut self, other: &Results) -> Results {
         for entry in &other.entries {
-            if self.find(&entry.scenario, entry.size, entry.backend).is_none() {
+            if self
+                .find(&entry.scenario, entry.size, entry.backend)
+                .is_none()
+            {
                 self.entries.push(entry.clone());
             }
         }
@@ -141,7 +144,8 @@ fn cell(entry: Option<&Entry>, baseline: Option<&Results>) -> String {
         return "–".into();
     };
     let mut text = time(entry.measurement.total.median);
-    if let Some(before) = baseline.and_then(|b| b.find(&entry.scenario, entry.size, entry.backend)) {
+    if let Some(before) = baseline.and_then(|b| b.find(&entry.scenario, entry.size, entry.backend))
+    {
         match change(&entry.measurement.total, &before.measurement.total) {
             Change::Same(_) => {}
             Change::Faster(ratio) => write!(text, " ({:+.0}%)", ratio * 100.0).unwrap(),
@@ -158,13 +162,20 @@ pub fn table(results: &Results, baseline: Option<&Results>) -> String {
     let mut out = String::new();
     let machine = &results.machine;
     let gpu = machine.gpu.as_ref().map_or("no GPU".to_string(), |gpu| {
-        format!("{} on {}, driver {} {}", gpu.name, gpu.backend, gpu.driver, gpu.driver_info)
+        format!(
+            "{} on {}, driver {} {}",
+            gpu.name, gpu.backend, gpu.driver, gpu.driver_info
+        )
     });
     writeln!(out, "# Benchmarks\n").unwrap();
     writeln!(
         out,
         "{}, {} with {} threads, {}. Commit {}.\n",
-        machine.os, machine.cpu, machine.threads, gpu.trim(), results.commit
+        machine.os,
+        machine.cpu,
+        machine.threads,
+        gpu.trim(),
+        results.commit
     )
     .unwrap();
     writeln!(
@@ -183,13 +194,22 @@ pub fn table(results: &Results, baseline: Option<&Results>) -> String {
             .sizes
             .iter()
             .copied()
-            .filter(|size| results.entries.iter().any(|e| e.scenario == scenario.name && e.size == *size))
+            .filter(|size| {
+                results
+                    .entries
+                    .iter()
+                    .any(|e| e.scenario == scenario.name && e.size == *size)
+            })
             .collect();
         if sizes.is_empty() {
             continue;
         }
         writeln!(out, "\n## {}\n\n{}.\n", scenario.name, scenario.about).unwrap();
-        writeln!(out, "| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |").unwrap();
+        writeln!(
+            out,
+            "| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |"
+        )
+        .unwrap();
         writeln!(out, "|---|---:|---:|---:|---:|---|").unwrap();
         for &size in &sizes {
             let find = |backend| results.find(scenario.name, size, backend);
@@ -204,12 +224,14 @@ pub fn table(results: &Results, baseline: Option<&Results>) -> String {
                 }
                 _ => "–".into(),
             };
-            let work = gpu.and_then(|gpu| gpu.measurement.counters).map_or("–".into(), |c| {
-                format!(
-                    "{} on gpu, {} on cpu, {} passes, {} downloads",
-                    c.gpu_nodes, c.cpu_nodes, c.dispatches, c.downloads
-                )
-            });
+            let work = gpu
+                .and_then(|gpu| gpu.measurement.counters)
+                .map_or("–".into(), |c| {
+                    format!(
+                        "{} on gpu, {} on cpu, {} passes, {} downloads",
+                        c.gpu_nodes, c.cpu_nodes, c.dispatches, c.downloads
+                    )
+                });
             writeln!(
                 out,
                 "| {} | {} | {} | {} | {} | {} |",
@@ -223,7 +245,11 @@ pub fn table(results: &Results, baseline: Option<&Results>) -> String {
             .unwrap();
         }
 
-        writeln!(out, "\n| size | backend | set | plan | flush | of which | wait | device | end frame |").unwrap();
+        writeln!(
+            out,
+            "\n| size | backend | set | plan | flush | of which | wait | device | end frame |"
+        )
+        .unwrap();
         writeln!(out, "|---|---|---:|---:|---:|---|---:|---:|---:|").unwrap();
         for &size in &sizes {
             for backend in Backend::ALL {
@@ -245,7 +271,11 @@ pub fn table(results: &Results, baseline: Option<&Results>) -> String {
                     time(m.set.median),
                     time(m.plan.median),
                     time(m.execute.median),
-                    if parts.is_empty() { "–".into() } else { parts.join(", ") },
+                    if parts.is_empty() {
+                        "–".into()
+                    } else {
+                        parts.join(", ")
+                    },
                     time(m.wait.median),
                     m.device.map_or("–".into(), |device| time(device.median)),
                     time(m.end_frame.median),
@@ -284,7 +314,10 @@ mod tests {
         };
         for file in files.flatten() {
             let path = file.path();
-            if path.extension().is_some_and(|extension| extension == "json") {
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
                 let text = std::fs::read_to_string(&path).unwrap();
                 let results: Results = serde_json::from_str(&text)
                     .unwrap_or_else(|error| panic!("{}: {error}", path.display()));

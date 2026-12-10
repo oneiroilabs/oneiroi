@@ -2,7 +2,10 @@
 //! are. Two values with the same key are interchangeable, which is how
 //! instances, graphs and frames share their results.
 
-use std::{collections::HashMap, hash::{Hash, Hasher}};
+use std::{
+    collections::HashMap,
+    hash::{Hash, Hasher},
+};
 
 use xxhash_rust::xxh3::{Xxh3, xxh3_128};
 
@@ -29,7 +32,8 @@ impl nohash_hasher::IsEnabled for ContentKey {}
 pub type KeyMap<V> = HashMap<ContentKey, V, nohash_hasher::BuildNoHashHasher<ContentKey>>;
 
 /// A set of [`ContentKey`]s, which does not hash them again.
-pub type KeySet = std::collections::HashSet<ContentKey, nohash_hasher::BuildNoHashHasher<ContentKey>>;
+pub type KeySet =
+    std::collections::HashSet<ContentKey, nohash_hasher::BuildNoHashHasher<ContentKey>>;
 
 impl ContentKey {
     /// Stands in for a key which is not derived yet.
@@ -76,8 +80,19 @@ impl ContentKey {
     /// The key of the `output`-th result of running the program with the
     /// hash `program` for each element `element` of `inputs`, at most `max`
     /// times.
-    pub fn derive_for_each(program: u64, element: u32, max: u32, output: u32, inputs: &[ContentKey]) -> Self {
-        derived(3, "for each", &[program, element as u64, max as u64, output as u64], inputs)
+    pub fn derive_for_each(
+        program: u64,
+        element: u32,
+        max: u32,
+        output: u32,
+        inputs: &[ContentKey],
+    ) -> Self {
+        derived(
+            3,
+            "for each",
+            &[program, element as u64, max as u64, output as u64],
+            inputs,
+        )
     }
 }
 
@@ -167,11 +182,20 @@ mod tests {
     fn derived_keys_depend_on_every_bit_of_their_inputs() {
         let low = ContentKey(1);
         let high = ContentKey(1 | 1 << 100);
-        assert_ne!(ContentKey::derive("a", 0, &[low]), ContentKey::derive("a", 0, &[high]));
+        assert_ne!(
+            ContentKey::derive("a", 0, &[low]),
+            ContentKey::derive("a", 0, &[high])
+        );
         // However long the inputs are.
         let many = |last| [vec![ContentKey(7); 40], vec![last]].concat();
-        assert_ne!(ContentKey::derive("a", 0, &many(low)), ContentKey::derive("a", 0, &many(high)));
+        assert_ne!(
+            ContentKey::derive("a", 0, &many(low)),
+            ContentKey::derive("a", 0, &many(high))
+        );
         // Names and numbers do not run into each other.
-        assert_ne!(ContentKey::derive("a", 0, &[]), ContentKey::derive("a\0", 0, &[]));
+        assert_ne!(
+            ContentKey::derive("a", 0, &[]),
+            ContentKey::derive("a\0", 0, &[])
+        );
     }
 }

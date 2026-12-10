@@ -52,7 +52,9 @@ fn tube_mesh() -> (Vec<Vec3>, Vec<Vec3>, Vec<u32>) {
     );
     let knots = b.constant(&clamped_uniform_knots(5));
     let spine = b.node(&NURBS, &[points, knots]).unwrap()[0];
-    let outputs = b.call(engine.programs(), tube, &[Some(spine), None, None]).unwrap();
+    let outputs = b
+        .call(engine.programs(), tube, &[Some(spine), None, None])
+        .unwrap();
     // The tube gives its surface first, then the mesh of it.
     for (port, slot) in MESH.outputs.iter().zip(&outputs[1..]) {
         b.output(port.name, *slot);
@@ -98,7 +100,13 @@ fn draw(
         camera.frame(center, radius * 2.5);
     }
     let light = camera.position() - camera.target();
-    preview.prepare(device, queue, (SIZE, SIZE), camera.view_projection(1.0), light);
+    preview.prepare(
+        device,
+        queue,
+        (SIZE, SIZE),
+        camera.view_projection(1.0),
+        light,
+    );
 
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -238,15 +246,30 @@ fn drawing_stays_inside_its_bounds() {
 
     // The right half of the picture only.
     let half = SIZE as f32 / 2.0;
-    let pixels = draw(&device, &queue, &mut preview, Some((half, 0.0, half, SIZE as f32)));
+    let pixels = draw(
+        &device,
+        &queue,
+        &mut preview,
+        Some((half, 0.0, half, SIZE as f32)),
+    );
     assert!(covered(&pixels) > 100);
     for row in pixels.as_chunks::<{ SIZE as usize }>().0 {
         assert_eq!(covered(&row[..SIZE as usize / 2]), 0);
     }
 
     // Bounds which are partly or completely outside are fine too.
-    draw(&device, &queue, &mut preview, Some((100.0, -20.0, 200.0, 200.0)));
-    let outside = draw(&device, &queue, &mut preview, Some((500.0, 500.0, 50.0, 50.0)));
+    draw(
+        &device,
+        &queue,
+        &mut preview,
+        Some((100.0, -20.0, 200.0, 200.0)),
+    );
+    let outside = draw(
+        &device,
+        &queue,
+        &mut preview,
+        Some((500.0, 500.0, 50.0, 50.0)),
+    );
     assert_eq!(covered(&outside), 0);
 }
 

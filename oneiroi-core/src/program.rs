@@ -16,7 +16,11 @@ pub use set::ProgramSet;
 
 use std::hash::Hash;
 
-use crate::{node::{Card, Items, NodeDef}, store::ContentKey, types::TypeInfo};
+use crate::{
+    node::{Card, Items, NodeDef},
+    store::ContentKey,
+    types::TypeInfo,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SlotId(pub(crate) u32);
@@ -174,7 +178,10 @@ impl Program {
             .chain(slots.clone().filter_map(|slot| slot.groups))
             .chain(slots.flat_map(|slot| {
                 let along = slot.prototype.zip(slot.total);
-                along.map(|(p, total)| [p.elements, p.groups, total]).into_iter().flatten()
+                along
+                    .map(|(p, total)| [p.elements, p.groups, total])
+                    .into_iter()
+                    .flatten()
             }))
     }
 
@@ -182,7 +189,10 @@ impl Program {
     /// offsets, if it is a parameter of instances.
     pub fn prototype_of_param(&self, param: usize) -> Option<(usize, usize)> {
         let name = prototype_param(&self.params[param].name);
-        Some((self.param_index(&name)?, self.param_index(&groups_param(&name))?))
+        Some((
+            self.param_index(&name)?,
+            self.param_index(&groups_param(&name))?,
+        ))
     }
 
     /// The hidden parameter which holds the total of `param`, if it is a

@@ -9,21 +9,21 @@ use std::{
 };
 
 use glam::{Vec2, Vec3};
+use oneiroi_core::program::ProgramId;
 use oneiroi_core::{
     engine::{Engine, Instance, Overflow},
     node::{Card, Drawable, Items, NodeRegistry, PortType, Topology},
     store::ContentKey,
     types::{DataType, InstanceRow, Scalar, Trait, TypeInfo},
 };
-use oneiroi_wgpu::{DeferredExecutor, orbit::OrbitCamera};
-use oneiroi_core::program::ProgramId;
 use oneiroi_graph::{
-    About, Context, Graph, Inline, Input, Library, LibraryError, LowerError, LowerErrorKind, NodeId, NodeKind,
-    GraphParam, Note, Value,
+    About, Context, Graph, GraphParam, Inline, Input, Library, LibraryError, LowerError,
+    LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
 use oneiroi_nodes::{
     curve::{
-        CURVE_2D, curve2d::INTERPOLATIONS, curve_through,
+        CURVE_2D, curve_through,
+        curve2d::INTERPOLATIONS,
         nurbs::{CubicNurbsSegmentCache, clamped_uniform_knots},
     },
     meta::{
@@ -32,6 +32,7 @@ use oneiroi_nodes::{
         label_of, markdown,
     },
 };
+use oneiroi_wgpu::{DeferredExecutor, orbit::OrbitCamera};
 
 /// How many 32-bit words of results the preview keeps around.
 const BUDGET_WORDS: u64 = 1 << 26;
@@ -169,8 +170,16 @@ impl PartialEq for Shown {
             (Self::Nothing, Self::Nothing) => true,
             (Self::Drawn(a), Self::Drawn(b)) => a == b,
             (
-                Self::Mesh { positions: a, indices: b, normals: c },
-                Self::Mesh { positions: x, indices: y, normals: z },
+                Self::Mesh {
+                    positions: a,
+                    indices: b,
+                    normals: c,
+                },
+                Self::Mesh {
+                    positions: x,
+                    indices: y,
+                    normals: z,
+                },
             ) => (a, b, c) == (x, y, z),
             _ => false,
         }
@@ -268,7 +277,8 @@ impl Session {
         if self.shown != shown {
             // What is known of shapes which are not shown anymore is of no use.
             if let Shown::Drawn(drawn) = &shown {
-                self.summaries.retain(|summary| drawn.iter().any(|drawn| drawn.shape == Some(summary.key)));
+                self.summaries
+                    .retain(|summary| drawn.iter().any(|drawn| drawn.shape == Some(summary.key)));
             }
             self.shown = shown;
             self.generation += 1;
@@ -306,7 +316,12 @@ impl Session {
 
     /// The mesh which is shown, brought over from the GPU if need be.
     pub fn mesh(&mut self) -> Option<PreviewMesh> {
-        let Shown::Mesh { positions, indices, normals } = self.shown.clone() else {
+        let Shown::Mesh {
+            positions,
+            indices,
+            normals,
+        } = self.shown.clone()
+        else {
             return None;
         };
         self.run();
@@ -326,7 +341,12 @@ impl Session {
     /// around each of its groups, how many elements it has and how many
     /// its longest group has. The shape is brought over once, and its
     /// summary kept while it stays the same.
-    pub fn shape_summary(&mut self, drawable: &Drawable, elements: ContentKey, groups: ContentKey) -> Option<&ShapeSummary> {
+    pub fn shape_summary(
+        &mut self,
+        drawable: &Drawable,
+        elements: ContentKey,
+        groups: ContentKey,
+    ) -> Option<&ShapeSummary> {
         let key = (elements, groups);
         if !self.summaries.iter().any(|summary| summary.key == key) {
             let shape = drawable.ty.prototype?;
@@ -343,16 +363,22 @@ impl Session {
             let at = |index: usize| index * shape.words as usize;
             let spheres = ranges
                 .iter()
-                .map(|range| match (drawable.bounds)(&words[at(range.start)..at(range.end)]) {
-                    Some((center, radius)) => center.extend(radius).to_array(),
-                    None => [0.0, 0.0, 0.0, -1.0],
-                })
+                .map(
+                    |range| match (drawable.bounds)(&words[at(range.start)..at(range.end)]) {
+                        Some((center, radius)) => center.extend(radius).to_array(),
+                        None => [0.0, 0.0, 0.0, -1.0],
+                    },
+                )
                 .collect();
             self.summaries.push(ShapeSummary {
                 key,
                 spheres,
                 elements: len as u32,
-                slots: ranges.iter().map(|range| range.len() as u32).max().unwrap_or(0),
+                slots: ranges
+                    .iter()
+                    .map(|range| range.len() as u32)
+                    .max()
+                    .unwrap_or(0),
             });
         }
         self.summaries.iter().find(|summary| summary.key == key)
@@ -367,7 +393,10 @@ impl Session {
         elements: ContentKey,
         groups: ContentKey,
     ) -> Option<(Vec3, f32)> {
-        let spheres = self.shape_summary(drawable, elements, groups)?.spheres.clone();
+        let spheres = self
+            .shape_summary(drawable, elements, groups)?
+            .spheres
+            .clone();
         let rows = self.engine.fetch_key::<InstanceRow>(rows)?;
         let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
         for row in rows {
@@ -396,22 +425,30 @@ impl Session {
                     .iter()
                     .filter_map(|drawn| match drawn.shape {
                         None => {
-                            let (center, radius) = (drawn.drawable.bounds)(self.engine.fetch_key::<u32>(drawn.key)?)?;
+                            let (center, radius) =
+                                (drawn.drawable.bounds)(self.engine.fetch_key::<u32>(drawn.key)?)?;
                             Some((center, radius))
                         }
-                        Some((elements, groups)) => self.instances_bounds(drawn.key, &drawn.drawable, elements, groups),
+                        Some((elements, groups)) => {
+                            self.instances_bounds(drawn.key, &drawn.drawable, elements, groups)
+                        }
                     })
                     .collect();
-                let (min, max) = spheres.iter().fold((Vec3::MAX, Vec3::MIN), |(min, max), (center, radius)| {
-                    (min.min(center - radius), max.max(center + radius))
-                });
+                let (min, max) =
+                    spheres
+                        .iter()
+                        .fold((Vec3::MAX, Vec3::MIN), |(min, max), (center, radius)| {
+                            (min.min(center - radius), max.max(center + radius))
+                        });
                 (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
             }
             Shown::Mesh { positions, .. } => {
                 let positions = self.engine.fetch_key::<Vec3>(positions)?;
                 let (min, max) = positions
                     .iter()
-                    .fold((Vec3::MAX, Vec3::MIN), |(min, max), p| (min.min(*p), max.max(*p)));
+                    .fold((Vec3::MAX, Vec3::MIN), |(min, max), p| {
+                        (min.min(*p), max.max(*p))
+                    });
                 (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
             }
         }
@@ -471,7 +508,12 @@ const AXES: [&str; 4] = ["x", "y", "z", "w"];
 pub fn components(ty: &TypeInfo) -> Option<Vec<Component>> {
     use oneiroi_core::types::{FieldType, Layout};
 
-    fn of(field: &'static str, ty: FieldType, vectors: usize, out: &mut Vec<Component>) -> Option<()> {
+    fn of(
+        field: &'static str,
+        ty: FieldType,
+        vectors: usize,
+        out: &mut Vec<Component>,
+    ) -> Option<()> {
         let axes = match ty {
             FieldType::F32 | FieldType::U32 => 0,
             FieldType::Vec2 => 2,
@@ -484,7 +526,11 @@ pub fn components(ty: &TypeInfo) -> Option<Vec<Component>> {
             _ => Scalar::F32,
         };
         if axes == 0 {
-            out.push(Component { label: field.into(), axis: None, scalar });
+            out.push(Component {
+                label: field.into(),
+                axis: None,
+                scalar,
+            });
         }
         for axis in &AXES[..axes] {
             // A vector among other vectors needs the name of its field.
@@ -492,7 +538,11 @@ pub fn components(ty: &TypeInfo) -> Option<Vec<Component>> {
                 true => format!("{field} {axis}"),
                 false => axis.to_string(),
             };
-            out.push(Component { label, axis: Some(axis), scalar });
+            out.push(Component {
+                label,
+                axis: Some(axis),
+                scalar,
+            });
         }
         Some(())
     }
@@ -502,7 +552,10 @@ pub fn components(ty: &TypeInfo) -> Option<Vec<Component>> {
         Layout::Value(field) => of("", field, 1, &mut out)?,
         Layout::Struct(fields) => {
             let is_vector = |field: &&oneiroi_core::types::Field| {
-                matches!(field.ty, FieldType::Vec2 | FieldType::Vec3 | FieldType::Vec4)
+                matches!(
+                    field.ty,
+                    FieldType::Vec2 | FieldType::Vec3 | FieldType::Vec4
+                )
             };
             let vectors = fields.iter().filter(is_vector).count();
             for field in fields {
@@ -525,7 +578,11 @@ fn format_word(word: u32, scalar: Scalar) -> String {
 pub fn parse_word(text: &str, scalar: Scalar) -> Option<u32> {
     let text = text.trim();
     match scalar {
-        Scalar::F32 => text.parse::<f32>().ok().filter(|value| value.is_finite()).map(f32::to_bits),
+        Scalar::F32 => text
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .map(f32::to_bits),
         Scalar::U32 => text.parse::<u32>().ok(),
     }
 }
@@ -556,7 +613,10 @@ impl CurveDrawing {
         const STEPS: usize = 16;
         curve_through(&self.points, self.interpolation as u32)
             .iter()
-            .flat_map(|segment| (0..=STEPS).map(move |step| segment.evaluate(step as f32 / STEPS as f32).0.truncate()))
+            .flat_map(|segment| {
+                (0..=STEPS)
+                    .map(move |step| segment.evaluate(step as f32 / STEPS as f32).0.truncate())
+            })
             .collect()
     }
 }
@@ -610,7 +670,9 @@ impl Default for Document {
 impl Document {
     /// What node `id` is called, by its description.
     fn label(&self, id: &str) -> String {
-        self.meta.node(id).map_or_else(|| id.to_string(), |meta| meta.label.to_string())
+        self.meta
+            .node(id)
+            .map_or_else(|| id.to_string(), |meta| meta.label.to_string())
     }
 
     pub fn new(graph: Graph) -> Self {
@@ -703,7 +765,12 @@ impl Document {
         debug_assert!(shown.is_ok());
         Self::place(
             &mut graph,
-            &[(curve, [40., 40.]), (circle, [40., 220.]), (sweep, [300., 110.]), (output, [560., 110.])],
+            &[
+                (curve, [40., 40.]),
+                (circle, [40., 220.]),
+                (sweep, [300., 110.]),
+                (output, [560., 110.]),
+            ],
         );
         // The surface is drawn as it is, it never has to become a mesh. The
         // output node shows it.
@@ -757,7 +824,9 @@ impl Document {
 
     /// The graph which is being edited.
     pub fn graph(&self) -> &Graph {
-        self.library.get(&self.current).expect("the current graph is in the library")
+        self.library
+            .get(&self.current)
+            .expect("the current graph is in the library")
     }
 
     fn graph_mut(&mut self) -> &mut Graph {
@@ -768,7 +837,10 @@ impl Document {
 
     /// The names of all graphs of the document.
     pub fn graphs(&self) -> Vec<String> {
-        self.library.iter().map(|graph| graph.name.clone()).collect()
+        self.library
+            .iter()
+            .map(|graph| graph.name.clone())
+            .collect()
     }
 
     pub fn current(&self) -> &str {
@@ -824,11 +896,14 @@ impl Document {
             })
             .collect();
         nodes.sort_by(|a, b| (&a.category, &a.label).cmp(&(&b.category, &b.label)));
-        let ends = [("Input", NodeKind::Input), ("Output", NodeKind::Output)].map(|(label, kind)| PaletteEntry {
-            label: label.into(),
-            category: "Graph".into(),
-            kind,
-        });
+        let ends =
+            [("Input", NodeKind::Input), ("Output", NodeKind::Output)].map(|(label, kind)| {
+                PaletteEntry {
+                    label: label.into(),
+                    category: "Graph".into(),
+                    kind,
+                }
+            });
         let graphs = self
             .library
             .iter()
@@ -875,7 +950,10 @@ impl Document {
         let graph = self.graph();
         let kind = &graph.node(id)?.kind;
         view.doc = self.node_doc(kind);
-        for (side, ports) in [(Side::Input, &mut view.inputs), (Side::Output, &mut view.outputs)] {
+        for (side, ports) in [
+            (Side::Input, &mut view.inputs),
+            (Side::Output, &mut view.outputs),
+        ] {
             for port in ports {
                 (port.label, port.doc) = self.port_text(graph, id, side, &port.name, 0);
             }
@@ -886,10 +964,15 @@ impl Document {
     /// What a node of `kind` does, as markdown.
     fn node_doc(&self, kind: &NodeKind) -> String {
         match kind {
-            NodeKind::Node(id) => self.meta.node(id).map_or_else(String::new, |meta| markdown(meta.doc)),
-            NodeKind::Graph(name) => {
-                self.library.get(name).and_then(|graph| graph.about.doc.clone()).unwrap_or_default()
-            }
+            NodeKind::Node(id) => self
+                .meta
+                .node(id)
+                .map_or_else(String::new, |meta| markdown(meta.doc)),
+            NodeKind::Graph(name) => self
+                .library
+                .get(name)
+                .and_then(|graph| graph.about.doc.clone())
+                .unwrap_or_default(),
             NodeKind::Input => "The parameters of the graph: what it takes where another graph \
                 uses it. Each is set there, or starts at its default."
                 .into(),
@@ -903,7 +986,14 @@ impl Document {
     /// the note on the node if there is one, else what describes the node.
     /// A graph used as a node says so for its parameters and outputs, or
     /// they are described like the ports they come from.
-    fn port_text(&self, graph: &Graph, id: NodeId, side: Side, port: &str, depth: u32) -> (String, String) {
+    fn port_text(
+        &self,
+        graph: &Graph,
+        id: NodeId,
+        side: Side,
+        port: &str,
+        depth: u32,
+    ) -> (String, String) {
         let Some(node) = graph.node(id) else {
             return (label_of(port), String::new());
         };
@@ -927,7 +1017,10 @@ impl Document {
                     Side::Input => meta.inputs.iter().find(|p| p.name == port),
                     Side::Output => meta.outputs.iter().find(|p| p.name == port),
                 })
-                .map_or_else(|| (label_of(port), String::new()), |meta| (meta.label(), markdown(meta.doc))),
+                .map_or_else(
+                    || (label_of(port), String::new()),
+                    |meta| (meta.label(), markdown(meta.doc)),
+                ),
             // Graphs can not use themselves, the depth only guards against
             // a library which was edited by hand.
             NodeKind::Graph(name) if depth < 32 => match self.library.get(name) {
@@ -935,7 +1028,9 @@ impl Document {
                     let (note, source) = match side {
                         Side::Input => (
                             inner.about.params.get(port),
-                            inner.param_source(port).map(|(node, port)| (node, Side::Input, port)),
+                            inner
+                                .param_source(port)
+                                .map(|(node, port)| (node, Side::Input, port)),
                         ),
                         Side::Output => (
                             inner.about.outputs.get(port),
@@ -952,7 +1047,9 @@ impl Document {
                         })
                     });
                     // A parameter is called what the graph calls it.
-                    let label = note.and_then(|note| note.label.clone()).unwrap_or_else(|| label_of(port));
+                    let label = note
+                        .and_then(|note| note.label.clone())
+                        .unwrap_or_else(|| label_of(port));
                     (label, doc)
                 }
                 None => (label_of(port), String::new()),
@@ -964,7 +1061,9 @@ impl Document {
                 let (note, source) = match node.kind {
                     NodeKind::Input => (
                         graph.about.params.get(port),
-                        graph.param_source(port).map(|(node, port)| (node, Side::Input, port)),
+                        graph
+                            .param_source(port)
+                            .map(|(node, port)| (node, Side::Input, port)),
                     ),
                     _ => (
                         graph.about.outputs.get(port),
@@ -980,7 +1079,11 @@ impl Document {
                         self.port_text(graph, node, side, port, depth + 1).1
                     })
                 });
-                (note.and_then(|note| note.label.clone()).unwrap_or_else(|| label_of(port)), doc)
+                (
+                    note.and_then(|note| note.label.clone())
+                        .unwrap_or_else(|| label_of(port)),
+                    doc,
+                )
             }
             NodeKind::Input | NodeKind::Output => (label_of(port), String::new()),
         };
@@ -993,24 +1096,36 @@ impl Document {
     /// A parameter of the open graph as a port: of its own type, or of the
     /// type of the first port it is linked to.
     fn param_view(&self, param: &GraphParam) -> PortView {
-        let source = self.graph().param_source(&param.name).and_then(|(node, port)| {
-            let view = self.pins(node)?;
-            view.inputs.into_iter().find(|input| input.name == port)
-        });
+        let source = self
+            .graph()
+            .param_source(&param.name)
+            .and_then(|(node, port)| {
+                let view = self.pins(node)?;
+                view.inputs.into_iter().find(|input| input.name == port)
+            });
         let ty = match &param.ty {
-            Some(name) => self.registry.type_named(name).map_or(PinType::Unknown, PinType::Exact),
+            Some(name) => self
+                .registry
+                .type_named(name)
+                .map_or(PinType::Unknown, PinType::Exact),
             None => source.as_ref().map_or(PinType::Unknown, |port| port.ty),
         };
         let default = match (&param.default, &ty) {
             (Some(value), _) => value_words(value),
-            (None, _) => source.as_ref().map(|port| port.default.clone()).unwrap_or_default(),
+            (None, _) => source
+                .as_ref()
+                .map(|port| port.default.clone())
+                .unwrap_or_default(),
         };
         PortView {
             name: param.name.clone(),
             label: String::new(),
             doc: String::new(),
             ty,
-            card: param.card.or(source.as_ref().map(|port| port.card)).unwrap_or(Card::Many),
+            card: param
+                .card
+                .or(source.as_ref().map(|port| port.card))
+                .unwrap_or(Card::Many),
             default,
             // A graph fills in its own defaults, so a parameter is never required.
             required: false,
@@ -1126,7 +1241,11 @@ impl Document {
                 card: port.card,
                 default: port.default.words().into(),
                 required: port.is_required(),
-                choices: port.choices.iter().map(|choice| choice.to_string()).collect(),
+                choices: port
+                    .choices
+                    .iter()
+                    .map(|choice| choice.to_string())
+                    .collect(),
             };
             return Some(NodeView {
                 title: custom.unwrap_or_else(|| self.label(generic.id)),
@@ -1145,7 +1264,11 @@ impl Document {
                 card: port.card,
                 default: port.default.words().into(),
                 required: port.default.is_none(),
-                choices: port.choices.iter().map(|choice| choice.to_string()).collect(),
+                choices: port
+                    .choices
+                    .iter()
+                    .map(|choice| choice.to_string())
+                    .collect(),
             };
             return Some(NodeView {
                 title: custom.unwrap_or_else(|| self.label(def.id)),
@@ -1262,7 +1385,10 @@ impl Document {
             Side::Input => &node.meta.inputs,
             Side::Output => &node.meta.outputs,
         });
-        notes.and_then(|notes| notes.get(port)).cloned().unwrap_or_default()
+        notes
+            .and_then(|notes| notes.get(port))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Gives `port` of `node` another name or documentation, or with an
@@ -1305,11 +1431,15 @@ impl Document {
         let (output, input) = match (from_kind, to_kind) {
             (_, Some(NodeKind::Output)) if input == NEW_PORT => {
                 let graph = self.graph();
-                let name = unique(&output, |name| graph.outputs().iter().any(|o| o.name == name));
+                let name = unique(&output, |name| {
+                    graph.outputs().iter().any(|o| o.name == name)
+                });
                 (output, name)
             }
             (Some(NodeKind::Input), _) if output == NEW_PORT => {
-                let Some(port) = self.view(to).and_then(|view| view.inputs.into_iter().find(|p| p.name == input))
+                let Some(port) = self
+                    .view(to)
+                    .and_then(|view| view.inputs.into_iter().find(|p| p.name == input))
                 else {
                     return false;
                 };
@@ -1323,7 +1453,12 @@ impl Document {
                     Some(Input::Value(value)) => Some(value.clone()),
                     _ => None,
                 };
-                let param = GraphParam { ty, card, default, ..GraphParam::new(name.clone()) };
+                let param = GraphParam {
+                    ty,
+                    card,
+                    default,
+                    ..GraphParam::new(name.clone())
+                };
                 if graph.add_param(param).is_err() {
                     return false;
                 }
@@ -1341,14 +1476,22 @@ impl Document {
     /// Removes the link into `input` of `to` if it comes from `from`.
     pub fn disconnect(&mut self, from: NodeId, output: &str, to: NodeId, input: &str) {
         if self.graph().output_node() == Some(to) {
-            let linked = self.graph().outputs().iter().any(|o| o.name == input && o.node == from && o.output == output);
+            let linked = self
+                .graph()
+                .outputs()
+                .iter()
+                .any(|o| o.name == input && o.node == from && o.output == output);
             if linked {
                 self.reset(to, input);
             }
             return;
         }
-        let linked = self.graph().node(to).and_then(|node| node.inputs.get(input));
-        if matches!(linked, Some(Input::Link { node, output: o, .. }) if *node == from && o == output) {
+        let linked = self
+            .graph()
+            .node(to)
+            .and_then(|node| node.inputs.get(input));
+        if matches!(linked, Some(Input::Link { node, output: o, .. }) if *node == from && o == output)
+        {
             self.reset(to, input);
         }
     }
@@ -1361,7 +1504,8 @@ impl Document {
     /// Gives a parameter of the open graph another name. Returns whether
     /// it could have it.
     pub fn rename_param(&mut self, name: &str, to: &str) -> bool {
-        let renamed = !to.trim().is_empty() && self.graph_mut().rename_param(name, to.trim()).is_ok();
+        let renamed =
+            !to.trim().is_empty() && self.graph_mut().rename_param(name, to.trim()).is_ok();
         if renamed {
             self.refresh();
         }
@@ -1370,10 +1514,17 @@ impl Document {
 
     /// Moves a parameter up (`-1`) or down (`1`) among them.
     pub fn move_param(&mut self, name: &str, by: isize) {
-        let Some(at) = self.graph().params().iter().position(|param| param.name == name) else {
+        let Some(at) = self
+            .graph()
+            .params()
+            .iter()
+            .position(|param| param.name == name)
+        else {
             return;
         };
-        let _ = self.graph_mut().move_param(name, at.saturating_add_signed(by));
+        let _ = self
+            .graph_mut()
+            .move_param(name, at.saturating_add_signed(by));
         self.refresh();
     }
 
@@ -1385,7 +1536,8 @@ impl Document {
     /// Gives an output of the open graph another name. Returns whether it
     /// could have it.
     pub fn rename_output(&mut self, name: &str, to: &str) -> bool {
-        let renamed = !to.trim().is_empty() && self.graph_mut().rename_output(name, to.trim()).is_ok();
+        let renamed =
+            !to.trim().is_empty() && self.graph_mut().rename_output(name, to.trim()).is_ok();
         if renamed {
             self.refresh();
         }
@@ -1394,10 +1546,16 @@ impl Document {
 
     /// Moves an output up (`-1`) or down (`1`) among them.
     pub fn move_output(&mut self, name: &str, by: isize) {
-        let Some(at) = self.graph().outputs().iter().position(|output| output.name == name) else {
+        let Some(at) = self
+            .graph()
+            .outputs()
+            .iter()
+            .position(|output| output.name == name)
+        else {
             return;
         };
-        self.graph_mut().move_output(name, at.saturating_add_signed(by));
+        self.graph_mut()
+            .move_output(name, at.saturating_add_signed(by));
         self.refresh();
     }
 
@@ -1432,7 +1590,10 @@ impl Document {
                 });
             }
             Some(Input::Inline(inline)) => {
-                let label = self.meta.node(&inline.node).map_or(inline.node.as_str(), |meta| meta.label);
+                let label = self
+                    .meta
+                    .node(&inline.node)
+                    .map_or(inline.node.as_str(), |meta| meta.label);
                 return Some((format!("{label}, drawn here"), false));
             }
             _ => {}
@@ -1450,7 +1611,10 @@ impl Document {
         }
         Some(match stored {
             Some(Input::Value(value)) => (format_value(value), true),
-            _ => (format_value(&words_to_value(&port.default, ty.scalar)), true),
+            _ => (
+                format_value(&words_to_value(&port.default, ty.scalar)),
+                true,
+            ),
         })
     }
 
@@ -1476,7 +1640,12 @@ impl Document {
             return false;
         };
         match parse_value(text, ty.scalar) {
-            Some(value) => self.store(&Target::Param(name.into()), ty, view.card, &value_words(&value)),
+            Some(value) => self.store(
+                &Target::Param(name.into()),
+                ty,
+                view.card,
+                &value_words(&value),
+            ),
             None => false,
         }
     }
@@ -1511,7 +1680,9 @@ impl Document {
     /// Makes `target` hold `words`. Returns whether they are elements of its
     /// type, and as many as it takes.
     fn store(&mut self, target: &Target, ty: TypeInfo, card: Card, words: &[u32]) -> bool {
-        if !words.len().is_multiple_of(ty.words as usize) || (card == Card::One && words.len() != ty.words as usize) {
+        if !words.len().is_multiple_of(ty.words as usize)
+            || (card == Card::One && words.len() != ty.words as usize)
+        {
             return false;
         }
         let value = words_to_value(words, ty.scalar);
@@ -1542,22 +1713,40 @@ impl Document {
         let components = components(&ty)?;
         let elements = words
             .chunks_exact(components.len())
-            .map(|element| element.iter().zip(&components).map(|(word, c)| format_word(*word, c.scalar)).collect())
+            .map(|element| {
+                element
+                    .iter()
+                    .zip(&components)
+                    .map(|(word, c)| format_word(*word, c.scalar))
+                    .collect()
+            })
             .collect();
-        Some(Fields { components, elements, card })
+        Some(Fields {
+            components,
+            elements,
+            card,
+        })
     }
 
     /// Sets one number of one element of `target` from text. Returns
     /// whether the text is a number of its kind.
-    pub fn set_component(&mut self, target: &Target, element: usize, component: usize, text: &str) -> bool {
+    pub fn set_component(
+        &mut self,
+        target: &Target,
+        element: usize,
+        component: usize,
+        text: &str,
+    ) -> bool {
         let Some((ty, card, mut words)) = self.typed(target) else {
             return false;
         };
         let Some(components) = components(&ty) else {
             return false;
         };
-        let (Some(c), Some(word)) = (components.get(component), words.get_mut(element * components.len() + component))
-        else {
+        let (Some(c), Some(word)) = (
+            components.get(component),
+            words.get_mut(element * components.len() + component),
+        ) else {
             return false;
         };
         match parse_word(text, c.scalar) {
@@ -1616,19 +1805,33 @@ impl Document {
     pub fn curve_drawing(&self, node: NodeId, input: &str) -> Option<CurveDrawing> {
         let stored = &self.graph().node(node)?.inputs;
         let value = |port: &str, inputs: &dyn Fn(&str) -> Option<Value>| {
-            let declared = CURVE_2D.inputs.iter().find(|declared| declared.name == port).unwrap();
-            inputs(port).map_or_else(|| declared.default.words().to_vec(), |value| value_words(&value))
+            let declared = CURVE_2D
+                .inputs
+                .iter()
+                .find(|declared| declared.name == port)
+                .unwrap();
+            inputs(port).map_or_else(
+                || declared.default.words().to_vec(),
+                |value| value_words(&value),
+            )
         };
         let drawing = |inputs: &dyn Fn(&str) -> Option<Value>, inline| {
             let points = value("points", inputs);
-            let interpolation = value("interpolation", inputs).first().copied().unwrap_or(0) as usize;
+            let interpolation =
+                value("interpolation", inputs).first().copied().unwrap_or(0) as usize;
             CurveDrawing {
-                points: bytemuck::cast_slice::<u32, f32>(&points).as_chunks::<2>().0.iter().map(|&point| Vec2::from_array(point)).collect(),
+                points: bytemuck::cast_slice::<u32, f32>(&points)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&point| Vec2::from_array(point))
+                    .collect(),
                 interpolation: interpolation.min(INTERPOLATIONS.len() - 1),
                 inline,
             }
         };
-        let is_curve_2d = matches!(&self.graph().node(node)?.kind, NodeKind::Node(id) if id == CURVE_2D.id);
+        let is_curve_2d =
+            matches!(&self.graph().node(node)?.kind, NodeKind::Node(id) if id == CURVE_2D.id);
         if is_curve_2d && input == "points" {
             if matches!(stored.get("points"), Some(Input::Link { .. })) {
                 return None;
@@ -1640,9 +1843,10 @@ impl Document {
             return Some(drawing(&values, false));
         }
         match stored.get(input) {
-            Some(Input::Inline(inline)) if inline.node == CURVE_2D.id => {
-                Some(drawing(&|port: &str| inline.inputs.get(port).cloned(), true))
-            }
+            Some(Input::Inline(inline)) if inline.node == CURVE_2D.id => Some(drawing(
+                &|port: &str| inline.inputs.get(port).cloned(),
+                true,
+            )),
             _ => None,
         }
     }
@@ -1650,11 +1854,17 @@ impl Document {
     /// Whether a curve could be drawn right at `input` of `node`: it takes
     /// a single curve, and nothing is linked to it or drawn there yet.
     pub fn can_draw_curve(&self, node: NodeId, input: &str) -> bool {
-        let Some(port) = self.view(node).and_then(|view| view.inputs.into_iter().find(|port| port.name == input)) else {
+        let Some(port) = self
+            .view(node)
+            .and_then(|view| view.inputs.into_iter().find(|port| port.name == input))
+        else {
             return false;
         };
         let curve = matches!(port.ty, PinType::Exact(ty) if ty == CubicNurbsSegmentCache::INFO);
-        let free = self.graph().node(node).is_some_and(|node| !node.inputs.contains_key(input));
+        let free = self
+            .graph()
+            .node(node)
+            .is_some_and(|node| !node.inputs.contains_key(input));
         curve && port.card.items_of(true) == Items::One && free
     }
 
@@ -1668,7 +1878,13 @@ impl Document {
     }
 
     /// Sets the curve drawn at `input` of `node`, see [`Document::curve_drawing`].
-    pub fn set_curve(&mut self, node: NodeId, input: &str, points: &[Vec2], interpolation: usize) -> bool {
+    pub fn set_curve(
+        &mut self,
+        node: NodeId,
+        input: &str,
+        points: &[Vec2],
+        interpolation: usize,
+    ) -> bool {
         let flat = Value::F32(points.iter().flat_map(|point| point.to_array()).collect());
         let interpolation = Value::U32(vec![interpolation.min(INTERPOLATIONS.len() - 1) as u32]);
         let is_curve_2d = matches!(
@@ -1678,10 +1894,13 @@ impl Document {
         let done = match is_curve_2d && input == "points" {
             true => {
                 let graph = self.graph_mut();
-                graph.set(node, "points", flat).is_ok() && graph.set(node, "interpolation", interpolation).is_ok()
+                graph.set(node, "points", flat).is_ok()
+                    && graph.set(node, "interpolation", interpolation).is_ok()
             }
             false => {
-                let inline = Inline::new(CURVE_2D.id).with("points", flat).with("interpolation", interpolation);
+                let inline = Inline::new(CURVE_2D.id)
+                    .with("points", flat)
+                    .with("interpolation", interpolation);
                 self.graph_mut().set_inline(node, input, inline).is_ok()
             }
         };
@@ -1728,14 +1947,21 @@ impl Document {
         };
         let mut changed = false;
         for edit in (meta.drag)(&inputs, handle, to) {
-            let Some(PinType::Exact(ty)) = view.inputs.iter().find(|port| port.name == edit.port).map(|port| port.ty)
+            let Some(PinType::Exact(ty)) = view
+                .inputs
+                .iter()
+                .find(|port| port.name == edit.port)
+                .map(|port| port.ty)
             else {
                 continue;
             };
             if inputs.get(edit.port) == Some(edit.words.as_slice()) {
                 continue;
             }
-            changed |= self.graph_mut().set(node, edit.port, words_to_value(&edit.words, ty.scalar)).is_ok();
+            changed |= self
+                .graph_mut()
+                .set(node, edit.port, words_to_value(&edit.words, ty.scalar))
+                .is_ok();
         }
         if changed {
             self.refresh();
@@ -1786,7 +2012,12 @@ impl Document {
             return false;
         };
         match parse_value(text, ty.scalar) {
-            Some(value) => self.store(&Target::Input(node, input.into()), ty, card, &value_words(&value)),
+            Some(value) => self.store(
+                &Target::Input(node, input.into()),
+                ty,
+                card,
+                &value_words(&value),
+            ),
             None => false,
         }
     }
@@ -1847,7 +2078,10 @@ impl Document {
             None => session.engine.add_program(program),
         };
         // Whatever the graphs lowered to before the edit is of no use now.
-        session.engine.programs_mut().retain(keep.into_iter().chain([id]));
+        session
+            .engine
+            .programs_mut()
+            .retain(keep.into_iter().chain([id]));
 
         let mut instance = session.engine.instantiate(id);
         // What was planned for before the edit is of no use anymore.
@@ -1873,7 +2107,11 @@ impl Document {
                 let drawable = *self.registry.drawable(&program.slot(output.slot).ty)?;
                 let key = session.engine.output_key(&instance, &output.name)?;
                 let shape = session.engine.prototype_keys(&instance, &output.name);
-                Some(Drawn { key, drawable, shape })
+                Some(Drawn {
+                    key,
+                    drawable,
+                    shape,
+                })
             })
             .collect();
         let drawn = (!drawn.is_empty()).then_some(Shown::Drawn(drawn));
@@ -1912,7 +2150,12 @@ impl Document {
             let mut session = self.session.lock().unwrap();
             session.run();
             let on_gpu = session.ran_on_gpu;
-            (session.ran, on_gpu, session.overflows.clone(), session.drawn_with)
+            (
+                session.ran,
+                on_gpu,
+                session.overflows.clone(),
+                session.drawn_with,
+            )
         };
         // Without binding arrays the device can not run the graph at all.
         let cpu_only = {
@@ -1949,14 +2192,22 @@ impl Document {
         }
         match (self.shown(), self.displayed()) {
             (Shown::Drawn(drawn), _) => {
-                let surfaces = drawn.iter().any(|drawn| drawn.drawable.topology == Topology::Surface);
+                let surfaces = drawn
+                    .iter()
+                    .any(|drawn| drawn.drawable.topology == Topology::Surface);
                 let with = match (surfaces, drawn_with) {
                     (true, Some(with)) => format!(" with {with}"),
                     _ => String::new(),
                 };
                 match drawn.as_slice() {
-                    [one] => format!("`{}` drawn as it is{with}, {ran} nodes ran", one.drawable.ty.name),
-                    all => format!("{} values drawn as they are{with}, {ran} nodes ran", all.len()),
+                    [one] => format!(
+                        "`{}` drawn as it is{with}, {ran} nodes ran",
+                        one.drawable.ty.name
+                    ),
+                    all => format!(
+                        "{} values drawn as they are{with}, {ran} nodes ran",
+                        all.len()
+                    ),
                 }
             }
             (Shown::Mesh { .. }, _) => format!("a mesh, {ran} nodes ran"),
@@ -1976,7 +2227,10 @@ impl Document {
     /// Whether a node can run for each element of an input: it is another
     /// graph and something is linked there.
     pub fn can_be_each(&self, node: NodeId, input: &str) -> bool {
-        let graph = matches!(self.graph().node(node).map(|n| &n.kind), Some(NodeKind::Graph(_)));
+        let graph = matches!(
+            self.graph().node(node).map(|n| &n.kind),
+            Some(NodeKind::Graph(_))
+        );
         graph && matches!(self.graph().input_of(node, input), Some(Input::Link { .. }))
     }
 
@@ -2002,21 +2256,28 @@ impl Document {
     /// what it is. Returns whether anything changed.
     pub fn toggle_exposed(&mut self, node: NodeId, input: &str) -> bool {
         let graph = self.graph_mut();
-        let changed = match (graph.exposed_as(node, input).map(str::to_string), graph.input_of(node, input).cloned()) {
+        let changed = match (
+            graph.exposed_as(node, input).map(str::to_string),
+            graph.input_of(node, input).cloned(),
+        ) {
             (Some(name), _) => {
                 let param = graph.param(&name).cloned();
                 match param.as_ref().and_then(|param| param.default.clone()) {
                     Some(value) => graph.set(node, input, value).is_ok(),
                     None => graph.reset(node, input).is_some(),
                 };
-                if graph.param_source(&name).is_none() && param.is_some_and(|param| param.ty.is_none()) {
+                if graph.param_source(&name).is_none()
+                    && param.is_some_and(|param| param.ty.is_none())
+                {
                     graph.remove_param(&name);
                 }
                 true
             }
             // A link, or a node drawn right at the input, is no value.
             (None, Some(Input::Link { .. } | Input::Inline(_))) => false,
-            (None, Some(Input::Value(value))) => graph.expose(node, input, input, Some(value)).is_ok(),
+            (None, Some(Input::Value(value))) => {
+                graph.expose(node, input, input, Some(value)).is_ok()
+            }
             (None, None) => graph.expose(node, input, input, None).is_ok(),
         };
         if changed {
@@ -2052,12 +2313,20 @@ impl Document {
                         1 => output.to_string(),
                         _ => format!("{output} {number}"),
                     })
-                    .find(|name| graph.outputs().iter().all(|declared| declared.name != *name))
+                    .find(|name| {
+                        graph
+                            .outputs()
+                            .iter()
+                            .all(|declared| declared.name != *name)
+                    })
                     .unwrap();
                 let _ = graph.add_output(&name, node, output);
                 // The outputs are what is linked to the output node.
                 if graph.output_node().is_none() {
-                    let right = graph.nodes().map(|(_, node)| node.meta.position[0]).fold(0.0, f32::max);
+                    let right = graph
+                        .nodes()
+                        .map(|(_, node)| node.meta.position[0])
+                        .fold(0.0, f32::max);
                     let top = graph.node(node).map_or(0.0, |node| node.meta.position[1]);
                     let added = graph.add_node(NodeKind::Output);
                     graph.node_mut(added).unwrap().meta.position = [right + 260.0, top];
@@ -2091,7 +2360,11 @@ mod tests {
                 .unwrap()
                 .0
         };
-        [find("curve.nurbs"), find("curve.circle"), find("curve.sweep")]
+        [
+            find("curve.nurbs"),
+            find("curve.circle"),
+            find("curve.sweep"),
+        ]
     }
 
     /// A mesh of the sweep of the example. It is in no palette, but a
@@ -2128,7 +2401,10 @@ mod tests {
         };
         let Drawn { key, drawable, .. } = drawn[0];
         assert_eq!(drawable.ty.name, "tube_patch");
-        assert_eq!(document.status(), "`tube_patch` drawn as it is, 3 nodes ran");
+        assert_eq!(
+            document.status(),
+            "`tube_patch` drawn as it is, 3 nodes ran"
+        );
         assert!(document.mesh().is_none() && document.error().is_none());
 
         // Saying how many nodes ran runs them, if the preview did not.
@@ -2176,10 +2452,22 @@ mod tests {
         assert!(!document.set_input(sweep, "profile", "1"));
         assert_eq!(document.session().lock().unwrap().generation(), after);
 
-        assert_eq!(document.input_text(circle, "radius").unwrap(), ("0.25".into(), true));
-        assert_eq!(document.input_text(mesh, "tolerance").unwrap(), ("0.05".into(), true));
-        assert_eq!(document.input_text(sweep, "spine").unwrap(), ("linked".into(), false));
-        assert_eq!(document.input_text(sweep, "profile").unwrap(), ("linked".into(), false));
+        assert_eq!(
+            document.input_text(circle, "radius").unwrap(),
+            ("0.25".into(), true)
+        );
+        assert_eq!(
+            document.input_text(mesh, "tolerance").unwrap(),
+            ("0.05".into(), true)
+        );
+        assert_eq!(
+            document.input_text(sweep, "spine").unwrap(),
+            ("linked".into(), false)
+        );
+        assert_eq!(
+            document.input_text(sweep, "profile").unwrap(),
+            ("linked".into(), false)
+        );
         document.reset(sweep, "profile");
         assert_eq!(
             document.input_text(sweep, "profile").unwrap(),
@@ -2187,9 +2475,15 @@ mod tests {
         );
         // A curve can not be typed in: the scale is nothing without a link,
         // and the spine can not do without one.
-        assert_eq!(document.input_text(sweep, "scale").unwrap(), ("none".into(), false));
+        assert_eq!(
+            document.input_text(sweep, "scale").unwrap(),
+            ("none".into(), false)
+        );
         document.reset(sweep, "spine");
-        assert_eq!(document.input_text(sweep, "spine").unwrap(), ("needs a link".into(), false));
+        assert_eq!(
+            document.input_text(sweep, "spine").unwrap(),
+            ("needs a link".into(), false)
+        );
     }
 
     #[test]
@@ -2198,7 +2492,11 @@ mod tests {
         let [curve, _, sweep] = nodes(&document);
         let required = |node, name: &str| {
             let view = document.view(node).unwrap();
-            let port = view.inputs.into_iter().find(|port| port.name == name).unwrap();
+            let port = view
+                .inputs
+                .into_iter()
+                .find(|port| port.name == name)
+                .unwrap();
             (port.required, crate::look::optional(&port))
         };
         // Linked or not, the spine and the profile are needed, the scale
@@ -2218,7 +2516,10 @@ mod tests {
         assert!(document.error().is_none(), "{:?}", document.error());
         document.reset(sweep, "spine");
         let error = document.error().unwrap();
-        assert_eq!((error.node, error.port.as_deref()), (Some(sweep), Some("spine")));
+        assert_eq!(
+            (error.node, error.port.as_deref()),
+            (Some(sweep), Some("spine"))
+        );
         assert!(matches!(error.kind, LowerErrorKind::NeedsLink));
         assert!(document.connect(curve, "segments", sweep, "spine"));
         assert!(document.error().is_none(), "{:?}", document.error());
@@ -2305,7 +2606,10 @@ mod tests {
         let view = document.view(sweep).unwrap();
         assert_eq!(view.title, "Sweep");
         let ports = |ports: &[PortView]| -> Vec<_> {
-            ports.iter().map(|p| (p.name.clone(), p.ty.name())).collect()
+            ports
+                .iter()
+                .map(|p| (p.name.clone(), p.ty.name()))
+                .collect()
         };
         assert_eq!(
             ports(&view.inputs),
@@ -2319,7 +2623,11 @@ mod tests {
         assert_eq!(ports(&view.outputs), [("surface".to_string(), "surface")]);
         assert_eq!(document.view(mesh).unwrap().outputs.len(), 4);
 
-        let labels: Vec<_> = document.palette().into_iter().map(|e| e.to_string()).collect();
+        let labels: Vec<_> = document
+            .palette()
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect();
         assert_eq!(
             labels,
             [
@@ -2360,9 +2668,15 @@ mod tests {
         );
 
         let added = document.add_node("curve.sample", [10.0, 20.0]);
-        assert_eq!(document.graph().node(added).unwrap().meta.position, [10.0, 20.0]);
+        assert_eq!(
+            document.graph().node(added).unwrap().meta.position,
+            [10.0, 20.0]
+        );
         document.move_nodes(&[added], [5.0, -5.0]);
-        assert_eq!(document.graph().node(added).unwrap().meta.position, [15.0, 15.0]);
+        assert_eq!(
+            document.graph().node(added).unwrap().meta.position,
+            [15.0, 15.0]
+        );
     }
 
     fn radius(document: &Document) -> f32 {
@@ -2375,14 +2689,23 @@ mod tests {
         let [curve, circle, sweep] = nodes(&document);
         let hue = |node, output: bool| {
             let view = document.view(node).unwrap();
-            let port = if output { &view.outputs[0] } else { &view.inputs[1] };
+            let port = if output {
+                &view.outputs[0]
+            } else {
+                &view.inputs[1]
+            };
             document.hue(&port.ty)
         };
         assert_eq!(hue(curve, true), Hue::Amber);
         assert_eq!(hue(circle, true), Hue::Orange);
         // A trait has its own hue, near the ones of the types which have it.
         assert_eq!(hue(sweep, false), Hue::Orange);
-        assert_eq!(document.type_text(&document.view(sweep).unwrap().inputs[1].ty).0, "any Profile");
+        assert_eq!(
+            document
+                .type_text(&document.view(sweep).unwrap().inputs[1].ty)
+                .0,
+            "any Profile"
+        );
         assert_eq!(document.hue(&PinType::Unknown), Hue::Zinc);
     }
 
@@ -2395,22 +2718,38 @@ mod tests {
         assert_eq!(view.title, "NURBS Curve");
         assert!(view.doc.starts_with("A smooth curve"), "{}", view.doc);
         let points = &view.inputs[0];
-        assert_eq!((points.name.as_str(), points.label.as_str()), ("points", "Control points"));
+        assert_eq!(
+            (points.name.as_str(), points.label.as_str()),
+            ("points", "Control points")
+        );
         assert!(points.doc.contains("weight"), "{}", points.doc);
 
         // A note changes what is shown.
-        document.set_note(sweep, Side::Input, "spine", Note {
-            label: Some("Path".into()),
-            doc: Some("Where the tube *goes*.".into()),
-        });
+        document.set_note(
+            sweep,
+            Side::Input,
+            "spine",
+            Note {
+                label: Some("Path".into()),
+                doc: Some("Where the tube *goes*.".into()),
+            },
+        );
         let spine = document.view(sweep).unwrap().inputs[0].clone();
-        assert_eq!((spine.label.as_str(), spine.doc.as_str()), ("Path", "Where the tube *goes*."));
+        assert_eq!(
+            (spine.label.as_str(), spine.doc.as_str()),
+            ("Path", "Where the tube *goes*.")
+        );
 
         // An empty one takes it away again.
-        document.set_note(sweep, Side::Input, "spine", Note {
-            label: Some(" ".into()),
-            doc: None,
-        });
+        document.set_note(
+            sweep,
+            Side::Input,
+            "spine",
+            Note {
+                label: Some(" ".into()),
+                doc: None,
+            },
+        );
         assert_eq!(document.note(sweep, Side::Input, "spine"), Note::default());
         assert_eq!(document.view(sweep).unwrap().inputs[0].label, "Spine");
     }
@@ -2433,33 +2772,52 @@ mod tests {
 
         // A note inside wins over the node, and one of the graph over both.
         document.open("graph");
-        document.set_note(circle, Side::Input, "radius", Note {
-            label: None,
-            doc: Some("How round.".into()),
-        });
+        document.set_note(
+            circle,
+            Side::Input,
+            "radius",
+            Note {
+                label: None,
+                doc: Some("How round.".into()),
+            },
+        );
         document.open("tube");
         assert_eq!(document.view(used).unwrap().inputs[0].doc, "How round.");
         document.open("graph");
         let mut about = document.about().clone();
         about.doc = Some("A circle of its own.".into());
-        about.set_param_note("radius", Note {
-            label: Some("Size".into()),
-            doc: Some("How large.".into()),
-        });
+        about.set_param_note(
+            "radius",
+            Note {
+                label: Some("Size".into()),
+                doc: Some("How large.".into()),
+            },
+        );
         document.set_about(about);
         document.open("tube");
         let view = document.view(used).unwrap();
         assert_eq!(view.doc, "A circle of its own.");
-        assert_eq!((view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()), ("Size", "How large."));
+        assert_eq!(
+            (view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()),
+            ("Size", "How large.")
+        );
         assert_eq!(view.outputs[0].doc, "The circle.");
 
         // And a note on the node in this graph wins over all of them.
-        document.set_note(used, Side::Input, "radius", Note {
-            label: Some("Thickness".into()),
-            doc: None,
-        });
+        document.set_note(
+            used,
+            Side::Input,
+            "radius",
+            Note {
+                label: Some("Thickness".into()),
+                doc: None,
+            },
+        );
         let view = document.view(used).unwrap();
-        assert_eq!((view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()), ("Thickness", "How large."));
+        assert_eq!(
+            (view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()),
+            ("Thickness", "How large.")
+        );
 
         let mut loaded = Document::from_json(&document.to_json()).unwrap();
         loaded.open("tube");
@@ -2515,7 +2873,12 @@ mod tests {
 
         // A graph can not be put into one which it is used by.
         document.open("graph");
-        assert!(document.palette().iter().all(|entry| entry.kind != NodeKind::Graph("tube".into())));
+        assert!(
+            document
+                .palette()
+                .iter()
+                .all(|entry| entry.kind != NodeKind::Graph("tube".into()))
+        );
 
         // One program per graph and the one of the preview, however many
         // edits there were.
@@ -2541,10 +2904,20 @@ mod tests {
         let name = document.new_graph();
         let inner_curve = document.add_node("curve.nurbs", [0.0, 0.0]);
         let points: Vec<String> = (0..8)
-            .flat_map(|i| [((i % 2) as f32).to_string(), i.to_string(), "0".into(), "1".into()])
+            .flat_map(|i| {
+                [
+                    ((i % 2) as f32).to_string(),
+                    i.to_string(),
+                    "0".into(),
+                    "1".into(),
+                ]
+            })
             .collect();
         assert!(document.set_input(inner_curve, "points", &points.join(",")));
-        let knots: Vec<_> = clamped_uniform_knots(8).iter().map(f32::to_string).collect();
+        let knots: Vec<_> = clamped_uniform_knots(8)
+            .iter()
+            .map(f32::to_string)
+            .collect();
         assert!(document.set_input(inner_curve, "knots", &knots.join(",")));
         let inner_circle = document.add_node("curve.circle", [0.0, 0.0]);
         document.toggle_exposed(inner_circle, "radius");
@@ -2562,7 +2935,10 @@ mod tests {
         assert!(document.can_be_each(tubes, "radius") && !document.can_be_each(sweep, "spine"));
         document.toggle_each(tubes, "radius");
         assert!(document.is_each(tubes, "radius"));
-        assert_eq!(document.input_text(tubes, "radius").unwrap().0, "each element");
+        assert_eq!(
+            document.input_text(tubes, "radius").unwrap().0,
+            "each element"
+        );
 
         document.set_display(Some(tubes));
         let Shown::Drawn(drawn) = document.shown() else {
@@ -2571,9 +2947,19 @@ mod tests {
         let Drawn { key, drawable, .. } = drawn[0];
         assert_eq!(drawable.ty.name, "tube_patch");
         // The numbers, the curve once, and a circle and a sweep for each.
-        assert_eq!(document.status(), "`tube_patch` drawn as it is, 8 nodes ran");
+        assert_eq!(
+            document.status(),
+            "`tube_patch` drawn as it is, 8 nodes ran"
+        );
         let session = document.session();
-        let patches = session.lock().unwrap().engine_mut().fetch_key::<u32>(key).unwrap().len() / 42;
+        let patches = session
+            .lock()
+            .unwrap()
+            .engine_mut()
+            .fetch_key::<u32>(key)
+            .unwrap()
+            .len()
+            / 42;
         // Three tubes, each of the five segments of the curve and two caps.
         assert_eq!(patches, 3 * (5 + 2));
         drop(session);
@@ -2597,7 +2983,11 @@ mod tests {
         document.set_display(Some(used));
 
         // The sweep in there has no profile, which is the real problem.
-        assert!(document.status().contains("something has to be connected"), "{}", document.status());
+        assert!(
+            document.status().contains("something has to be connected"),
+            "{}",
+            document.status()
+        );
         assert!(!document.view(used).unwrap().known);
 
         // Everything else keeps working.
@@ -2612,7 +3002,12 @@ mod tests {
 
         // The surface is an output of the example already.
         document.toggle_output(circle, "circle");
-        let names: Vec<_> = document.graph().outputs().iter().map(|o| o.name.clone()).collect();
+        let names: Vec<_> = document
+            .graph()
+            .outputs()
+            .iter()
+            .map(|o| o.name.clone())
+            .collect();
         assert_eq!(names, ["surface", "circle"]);
         document.toggle_output(sweep, "surface");
         assert!(!document.is_output(sweep, "surface") && document.is_output(circle, "circle"));
@@ -2620,7 +3015,10 @@ mod tests {
         // The value an input had is what the parameter starts with, and
         // what it goes back to.
         assert!(document.toggle_exposed(circle, "radius"));
-        assert_eq!(document.input_text(circle, "radius").unwrap(), ("parameter `radius`".into(), false));
+        assert_eq!(
+            document.input_text(circle, "radius").unwrap(),
+            ("parameter `radius`".into(), false)
+        );
         assert_eq!(document.param_text("radius").as_deref(), Some("0.25"));
         assert!(document.toggle_exposed(circle, "radius"));
         // Nothing takes the parameter anymore, so it is gone.
@@ -2685,7 +3083,10 @@ mod tests {
         let node = document.add(NodeKind::Node("test.pick".into()), [0.0, 0.0]);
 
         let first = vec!["first".to_string(), "second".into(), "third".into()];
-        assert_eq!(document.input_choice(node, "mode"), Some((first.clone(), 0)));
+        assert_eq!(
+            document.input_choice(node, "mode"),
+            Some((first.clone(), 0))
+        );
         assert!(document.choose(node, "mode", "third"));
         assert_eq!(document.input_choice(node, "mode"), Some((first, 2)));
         assert!(!document.choose(node, "mode", "fourth"));
@@ -2710,7 +3111,11 @@ mod tests {
             inputs: &[PortDecl::new::<f32>("values")],
             outputs: &[PortDecl::new::<Circle>("circles")],
             cpu: |inputs, outputs| {
-                let circles: Vec<_> = inputs.get::<f32>(0).iter().map(|r| Circle::new(*r)).collect();
+                let circles: Vec<_> = inputs
+                    .get::<f32>(0)
+                    .iter()
+                    .map(|r| Circle::new(*r))
+                    .collect();
                 outputs.set(0, &circles);
             },
             gpu: &[],
@@ -2720,7 +3125,9 @@ mod tests {
         document.set_display(Some(value));
         assert!(matches!(document.shown(), Shown::Nothing));
 
-        document.registry.register_instance(&AS_CIRCLES, &F32_AS_CIRCLES);
+        document
+            .registry
+            .register_instance(&AS_CIRCLES, &F32_AS_CIRCLES);
         document.registry.add_conversion(&AS_CIRCLES);
         document.set_display(Some(value));
         let Shown::Drawn(drawn) = document.shown() else {
@@ -2753,12 +3160,24 @@ mod tests {
         let [_, circle, sweep] = nodes(&document);
         let output = document.graph().output_node().unwrap();
         let input = document.add(NodeKind::Input, [0.0, 0.0]);
-        assert!(document.view(input).unwrap().outputs.iter().any(|port| port.name == NEW_PORT));
+        assert!(
+            document
+                .view(input)
+                .unwrap()
+                .outputs
+                .iter()
+                .any(|port| port.name == NEW_PORT)
+        );
 
         // The circle becomes a second output, next to the surface: the output
         // node shows both, each drawn as it is.
         assert!(document.connect(circle, "circle", output, NEW_PORT));
-        let names: Vec<_> = document.graph().outputs().iter().map(|o| o.name.clone()).collect();
+        let names: Vec<_> = document
+            .graph()
+            .outputs()
+            .iter()
+            .map(|o| o.name.clone())
+            .collect();
         assert_eq!(names, ["surface", "circle"]);
         let Shown::Drawn(drawn) = document.shown() else {
             panic!("the outputs are not drawn");
@@ -2774,7 +3193,10 @@ mod tests {
         // radius the circle had.
         assert!(document.connect(input, NEW_PORT, circle, "radius"));
         let param = document.graph().param("radius").unwrap();
-        assert_eq!((param.ty.as_deref(), param.card), (Some("f32"), Some(Card::One)));
+        assert_eq!(
+            (param.ty.as_deref(), param.card),
+            (Some("f32"), Some(Card::One))
+        );
         assert_eq!(document.param_text("radius").as_deref(), Some("0.25"));
         assert!(document.is_exposed(circle, "radius"));
         assert!(document.set_param("radius", "0.5"));
@@ -2785,7 +3207,12 @@ mod tests {
         assert_eq!(document.graph().exposed_as(circle, "radius"), Some("size"));
         assert!(document.rename_output("surface 2", "again"));
         document.move_output("again", -1);
-        let names: Vec<_> = document.graph().outputs().iter().map(|o| o.name.clone()).collect();
+        let names: Vec<_> = document
+            .graph()
+            .outputs()
+            .iter()
+            .map(|o| o.name.clone())
+            .collect();
         assert_eq!(names, ["surface", "again", "circle"]);
         document.remove_output("again");
         document.remove_param("size");
@@ -2799,7 +3226,9 @@ mod tests {
     fn a_new_graph_has_an_input_and_an_output() {
         let mut document = Document::example();
         document.new_graph();
-        assert!(document.graph().input_node().is_some() && document.graph().output_node().is_some());
+        assert!(
+            document.graph().input_node().is_some() && document.graph().output_node().is_some()
+        );
         assert_eq!(document.displayed(), document.graph().output_node());
         assert_eq!(document.shown(), Shown::Nothing);
     }
@@ -2816,7 +3245,10 @@ mod tests {
             panic!("the fence is not drawn");
         };
         assert_eq!(drawn.len(), 8);
-        assert_eq!(drawn.iter().filter(|drawn| drawn.shape.is_some()).count(), 8);
+        assert_eq!(
+            drawn.iter().filter(|drawn| drawn.shape.is_some()).count(),
+            8
+        );
         assert!(document.set_param("length", "6"));
         assert!(matches!(document.shown(), Shown::Drawn(_)));
     }
@@ -2825,12 +3257,20 @@ mod tests {
     fn types_are_typed_in_by_their_components() {
         use oneiroi_nodes::curve::{ControlPoint, EvaluatedFrame, nurbs::CubicNurbsSegmentCache};
 
-        let labels = |ty: &TypeInfo| components(ty).map(|all| all.into_iter().map(|c| c.label).collect::<Vec<_>>());
+        let labels = |ty: &TypeInfo| {
+            components(ty).map(|all| all.into_iter().map(|c| c.label).collect::<Vec<_>>())
+        };
         assert_eq!(labels(&f32::INFO), Some(vec![String::new()]));
-        assert_eq!(labels(&Vec3::INFO), Some(vec!["x".into(), "y".into(), "z".into()]));
+        assert_eq!(
+            labels(&Vec3::INFO),
+            Some(vec!["x".into(), "y".into(), "z".into()])
+        );
         assert_eq!(components(&u32::INFO).unwrap()[0].scalar, Scalar::U32);
         // The position is the only vector, so its numbers are its axes.
-        assert_eq!(labels(&ControlPoint::INFO), Some(vec!["x".into(), "y".into(), "z".into(), "weight".into()]));
+        assert_eq!(
+            labels(&ControlPoint::INFO),
+            Some(vec!["x".into(), "y".into(), "z".into(), "weight".into()])
+        );
         // Curves and frames are linked, never typed in.
         assert_eq!(labels(&CubicNurbsSegmentCache::INFO), None);
         assert_eq!(labels(&EvaluatedFrame::INFO), None);
@@ -2859,7 +3299,10 @@ mod tests {
         // Another point copies the last one, and points can be taken out.
         assert!(document.add_element(&points));
         let elements = document.fields(&points).unwrap().elements;
-        assert_eq!((elements.len(), &elements[count]), (count + 1, &elements[count - 1]));
+        assert_eq!(
+            (elements.len(), &elements[count]),
+            (count + 1, &elements[count - 1])
+        );
         assert!(document.remove_element(&points, 1));
         assert!(!document.remove_element(&points, count));
         assert_eq!(document.fields(&points).unwrap().elements.len(), count);
@@ -2872,8 +3315,16 @@ mod tests {
         assert_eq!(document.input_text(mesh, "tolerance").unwrap().0, "0.05");
 
         // A link is no number, and a choice is picked instead.
-        assert!(document.fields(&Target::Input(sweep, "spine".into())).is_none());
-        assert!(document.fields(&Target::Input(sweep, "ends".into())).is_none());
+        assert!(
+            document
+                .fields(&Target::Input(sweep, "spine".into()))
+                .is_none()
+        );
+        assert!(
+            document
+                .fields(&Target::Input(sweep, "ends".into()))
+                .is_none()
+        );
 
         // What a parameter starts at is typed in the same way.
         assert!(document.toggle_exposed(circle, "radius"));
@@ -2894,20 +3345,37 @@ mod tests {
         let before = document.session().lock().unwrap().generation();
         assert!(document.draw_curve(sweep, "scale"));
         let drawing = document.curve_drawing(sweep, "scale").unwrap();
-        assert_eq!((drawing.points.len(), drawing.interpolation, drawing.inline), (2, 0, true));
+        assert_eq!(
+            (drawing.points.len(), drawing.interpolation, drawing.inline),
+            (2, 0, true)
+        );
         assert!(!document.can_draw_curve(sweep, "scale"));
-        assert_eq!(document.input_text(sweep, "scale").unwrap(), ("Curve 2D, drawn here".into(), false));
+        assert_eq!(
+            document.input_text(sweep, "scale").unwrap(),
+            ("Curve 2D, drawn here".into(), false)
+        );
 
         // Down to a point: the surface changes.
-        let points = [Vec2::new(0.0, 1.0), Vec2::new(0.5, 0.8), Vec2::new(1.0, 0.0)];
+        let points = [
+            Vec2::new(0.0, 1.0),
+            Vec2::new(0.5, 0.8),
+            Vec2::new(1.0, 0.0),
+        ];
         assert!(document.set_curve(sweep, "scale", &points, 1));
         assert_ne!(document.session().lock().unwrap().generation(), before);
         assert!(document.error().is_none(), "{:?}", document.error());
         let drawing = document.curve_drawing(sweep, "scale").unwrap();
-        assert_eq!((drawing.points, drawing.interpolation), (points.to_vec(), 1));
+        assert_eq!(
+            (drawing.points, drawing.interpolation),
+            (points.to_vec(), 1)
+        );
         // As straight lines, the curve is drawn through its points.
         let line = document.curve_drawing(sweep, "scale").unwrap().line();
-        assert!(points.iter().all(|point| line.iter().any(|drawn| drawn.distance(*point) < 1e-4)));
+        assert!(
+            points
+                .iter()
+                .all(|point| line.iter().any(|drawn| drawn.distance(*point) < 1e-4))
+        );
 
         // Put back, there is nothing drawn there anymore.
         document.reset(sweep, "scale");
@@ -2920,11 +3388,17 @@ mod tests {
         let curve = document.add_node("curve.curve_2d", [0.0, 0.0]);
         // At its default: flat at 1.
         let drawing = document.curve_drawing(curve, "points").unwrap();
-        assert_eq!((drawing.points, drawing.inline), (vec![Vec2::new(0.0, 1.0), Vec2::ONE], false));
+        assert_eq!(
+            (drawing.points, drawing.inline),
+            (vec![Vec2::new(0.0, 1.0), Vec2::ONE], false)
+        );
         assert!(document.curve_drawing(curve, "interpolation").is_none());
         assert!(document.set_curve(curve, "points", &[Vec2::ZERO, Vec2::new(1.0, 2.0)], 2));
         assert_eq!(document.input_choice(curve, "interpolation").unwrap().1, 2);
-        assert_eq!(document.curve_drawing(curve, "points").unwrap().points[1], Vec2::new(1.0, 2.0));
+        assert_eq!(
+            document.curve_drawing(curve, "points").unwrap().points[1],
+            Vec2::new(1.0, 2.0)
+        );
     }
 
     #[test]
@@ -2932,7 +3406,11 @@ mod tests {
         let (mut document, [curve, circle, sweep, _]) = meshed();
         // The control points of the curve, joined as its control polygon.
         let gizmo = document.gizmo(curve).unwrap();
-        let count = document.fields(&Target::Input(curve, "points".into())).unwrap().elements.len();
+        let count = document
+            .fields(&Target::Input(curve, "points".into()))
+            .unwrap()
+            .elements
+            .len();
         assert_eq!(gizmo.handles.len(), count);
         assert_eq!(gizmo.guides.len(), 1);
 
@@ -2940,8 +3418,14 @@ mod tests {
         let handle = gizmo.handles[2].clone();
         assert!(document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
         assert_ne!(document.session().lock().unwrap().generation(), before);
-        assert_eq!(document.gizmo(curve).unwrap().handles[2].at, [1.0, 2.0, 3.0]);
-        let point = &document.fields(&Target::Input(curve, "points".into())).unwrap().elements[2];
+        assert_eq!(
+            document.gizmo(curve).unwrap().handles[2].at,
+            [1.0, 2.0, 3.0]
+        );
+        let point = &document
+            .fields(&Target::Input(curve, "points".into()))
+            .unwrap()
+            .elements[2];
         assert_eq!(point[..3], ["1", "2", "3"]);
         // Dragged to where it is, nothing changes.
         let handle = document.gizmo(curve).unwrap().handles[2].clone();
@@ -2967,7 +3451,10 @@ mod tests {
             parse_value("1, 2.5  3", Scalar::F32),
             Some(Value::F32(vec![1.0, 2.5, 3.0]))
         );
-        assert_eq!(parse_value("4,5", Scalar::U32), Some(Value::U32(vec![4, 5])));
+        assert_eq!(
+            parse_value("4,5", Scalar::U32),
+            Some(Value::U32(vec![4, 5]))
+        );
         assert_eq!(parse_value("-1", Scalar::U32), None);
         assert_eq!(parse_value("", Scalar::F32), Some(Value::F32(vec![])));
         assert_eq!(format_value(&Value::F32(vec![0.5, 2.0])), "0.5, 2");

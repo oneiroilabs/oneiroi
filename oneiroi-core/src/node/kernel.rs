@@ -1,6 +1,9 @@
 //! The kernels a node brings: one for the CPU, and any for GPUs.
 
-use crate::{node::{Inputs, Outputs}, types::TypeInfo};
+use crate::{
+    node::{Inputs, Outputs},
+    types::TypeInfo,
+};
 
 pub type CpuKernel = fn(&Inputs<'_>, &mut Outputs<'_>);
 

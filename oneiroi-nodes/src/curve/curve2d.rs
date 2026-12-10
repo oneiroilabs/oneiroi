@@ -67,7 +67,10 @@ pub fn curve_through(points: &[Vec2], interpolation: u32) -> Vec<CubicNurbsSegme
     match interpolation {
         interpolation::LINEAR => linear(&points),
         interpolation::NURBS if points.len() >= 4 => {
-            let control: Vec<Vec4> = points.iter().map(|point| point.extend(0.0).extend(1.0)).collect();
+            let control: Vec<Vec4> = points
+                .iter()
+                .map(|point| point.extend(0.0).extend(1.0))
+                .collect();
             extract_segments(&control, &clamped_uniform_knots(control.len()))
         }
         interpolation::NURBS => linear(&points),
@@ -78,7 +81,11 @@ pub fn curve_through(points: &[Vec2], interpolation: u32) -> Vec<CubicNurbsSegme
 /// `points` from the left to the right, and of those with the same `x` the
 /// last. Numbers which are no numbers are left out.
 fn by_x(points: &[Vec2]) -> Vec<Vec2> {
-    let mut sorted: Vec<Vec2> = points.iter().copied().filter(|point| point.is_finite()).collect();
+    let mut sorted: Vec<Vec2> = points
+        .iter()
+        .copied()
+        .filter(|point| point.is_finite())
+        .collect();
     // Stable, so of the same `x` the last stays last.
     sorted.sort_by(|a, b| a.x.total_cmp(&b.x));
     let mut kept: Vec<Vec2> = Vec::with_capacity(sorted.len());
@@ -104,7 +111,10 @@ fn smooth(points: &[Vec2]) -> Vec<CubicNurbsSegmentCache> {
     if points.len() < 3 {
         return linear(points);
     }
-    let slopes: Vec<f32> = points.windows(2).map(|pair| (pair[1].y - pair[0].y) / (pair[1].x - pair[0].x)).collect();
+    let slopes: Vec<f32> = points
+        .windows(2)
+        .map(|pair| (pair[1].y - pair[0].y) / (pair[1].x - pair[0].x))
+        .collect();
     let mut tangents = Vec::with_capacity(points.len());
     tangents.push(slopes[0]);
     for pair in slopes.windows(2) {
@@ -166,7 +176,12 @@ mod tests {
         segment.evaluate(low).0.y
     }
 
-    const KEYS: [Vec2; 4] = [Vec2::new(0.0, 0.0), Vec2::new(0.25, 0.75), Vec2::new(0.55, 0.7), Vec2::new(1.0, 1.0)];
+    const KEYS: [Vec2; 4] = [
+        Vec2::new(0.0, 0.0),
+        Vec2::new(0.25, 0.75),
+        Vec2::new(0.55, 0.7),
+        Vec2::new(1.0, 1.0),
+    ];
 
     #[test]
     fn a_smooth_curve_goes_through_its_points_and_not_beyond() {
@@ -183,7 +198,9 @@ mod tests {
         }
         // `x` only grows, so it is a graph over `x`.
         for segment in &curve {
-            let xs: Vec<f32> = (0..=16).map(|step| segment.evaluate(step as f32 / 16.0).0.x).collect();
+            let xs: Vec<f32> = (0..=16)
+                .map(|step| segment.evaluate(step as f32 / 16.0).0.x)
+                .collect();
             assert!(xs.windows(2).all(|pair| pair[1] >= pair[0]));
         }
     }

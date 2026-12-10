@@ -6,13 +6,14 @@
 
 mod common;
 
+use oneiroi_core::program::SlotId;
 use oneiroi_core::{
     engine::{Engine, Executor, Instance},
     program::{ProgramBuilder, ProgramId},
 };
-use oneiroi_core::program::SlotId;
 use oneiroi_nodes::curve::{
-    ControlPoint, EvaluatedFrame, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH, nurbs::clamped_uniform_knots,
+    ControlPoint, EvaluatedFrame, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH,
+    nurbs::clamped_uniform_knots,
 };
 use oneiroi_wgpu::{GpuExecutor, GpuStats};
 
@@ -53,7 +54,11 @@ fn points(count: usize) -> Vec<ControlPoint> {
     (0..count)
         .map(|i| {
             let t = i as f32;
-            ControlPoint::at(glam::Vec3::new((t * 0.9).sin() * 2.0, t * 0.7, (t * 1.3).cos()))
+            ControlPoint::at(glam::Vec3::new(
+                (t * 0.9).sin() * 2.0,
+                t * 0.7,
+                (t * 1.3).cos(),
+            ))
         })
         .collect()
 }
@@ -62,7 +67,8 @@ fn points(count: usize) -> Vec<ControlPoint> {
 fn sample(b: &mut ProgramBuilder, segments: SlotId, count: SlotId) -> SlotId {
     let spacing = b.constant::<f32>(&[0.0]);
     let t = b.constant::<f32>(&[]);
-    b.node(&SAMPLE_CURVE, &[segments, count, spacing, t]).unwrap()[0]
+    b.node(&SAMPLE_CURVE, &[segments, count, spacing, t])
+        .unwrap()[0]
 }
 
 /// The frames of a curve through `count` points.
@@ -115,7 +121,10 @@ fn both_backends_compute_the_same_frames() {
         // More samples than one workgroup covers.
         gpu.set_param(&mut on_gpu, "samples", &[100u32]).unwrap();
         cpu.set_param(&mut on_cpu, "samples", &[100u32]).unwrap();
-        assert_close(&frames(&mut gpu, &mut on_gpu), &frames(&mut cpu, &mut on_cpu));
+        assert_close(
+            &frames(&mut gpu, &mut on_gpu),
+            &frames(&mut cpu, &mut on_cpu),
+        );
     }
 
     assert!(gpu.executor().errors().is_empty());
@@ -198,7 +207,10 @@ fn nothing_is_made_again_once_it_runs() {
     // Each run was handed to the device at once.
     let stats = gpu.executor().stats();
     assert_eq!(stats.submits - warm.submits, 6, "{stats:?}");
-    assert!(stats.buffers <= 4, "the ring, a page and the readback: {stats:?}");
+    assert!(
+        stats.buffers <= 4,
+        "the ring, a page and the readback: {stats:?}"
+    );
 }
 
 #[test]
@@ -225,7 +237,9 @@ fn edge_cases_match_the_cpu() {
     assert!(frames(&mut gpu, &mut on_gpu).is_empty());
 
     // A straight line has no curvature to derive a frame from.
-    let line: Vec<_> = (0..6).map(|i| ControlPoint::at(glam::Vec3::X * i as f32)).collect();
+    let line: Vec<_> = (0..6)
+        .map(|i| ControlPoint::at(glam::Vec3::X * i as f32))
+        .collect();
     gpu.set_param(&mut on_gpu, "points", &line).unwrap();
     cpu.set_param(&mut on_cpu, "points", &line).unwrap();
     gpu.set_param(&mut on_gpu, "samples", &[5u32]).unwrap();
@@ -237,7 +251,7 @@ fn edge_cases_match_the_cpu() {
 
 mod staying_on_the_gpu {
     use glam::Vec3;
-    use oneiroi_core::node::{Caps, GpuKernel, Inputs, GpuOutput, NodeDef, Outputs, PortDecl};
+    use oneiroi_core::node::{Caps, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl};
     use oneiroi_nodes::curve::nurbs::MovingFrame;
 
     use super::*;
@@ -452,7 +466,11 @@ mod for_each {
         let one = one_curve(engine);
         let mut b = ProgramBuilder::new("each curve");
         let mut both = points(9);
-        both.extend(points(7).iter().map(|point| ControlPoint::at(point.position + glam::Vec3::X * 5.0)));
+        both.extend(
+            points(7)
+                .iter()
+                .map(|point| ControlPoint::at(point.position + glam::Vec3::X * 5.0)),
+        );
         let points = b.param_grouped("points", ControlPoint::INFO, bytemuck::cast_slice(&both));
         let knots = b.constant::<f32>(&[]);
         let samples = b.constant::<u32>(&[16]);
@@ -462,7 +480,9 @@ mod for_each {
             .for_each(engine.programs(), one, &[Some(segments)], 0, 100)
             .unwrap();
         let (spacing, t) = (b.constant::<f32>(&[0.0]), b.constant::<f32>(&[]));
-        let whole = b.node(&SAMPLE_CURVE_BATCH, &[segments, samples, spacing, t]).unwrap()[0];
+        let whole = b
+            .node(&SAMPLE_CURVE_BATCH, &[segments, samples, spacing, t])
+            .unwrap()[0];
         b.output("each", each[0]);
         b.output("whole", whole);
         engine.add_program(b.finish())
@@ -481,8 +501,10 @@ mod for_each {
         let mut cpu = Engine::default();
         let (on_gpu, on_cpu) = (program(&mut gpu), program(&mut cpu));
         let (mut a, mut b) = (gpu.instantiate(on_gpu), cpu.instantiate(on_cpu));
-        gpu.set_param(&mut a, "points#groups", &[0u32, 9, 16]).unwrap();
-        cpu.set_param(&mut b, "points#groups", &[0u32, 9, 16]).unwrap();
+        gpu.set_param(&mut a, "points#groups", &[0u32, 9, 16])
+            .unwrap();
+        cpu.set_param(&mut b, "points#groups", &[0u32, 9, 16])
+            .unwrap();
         gpu.evaluate([&mut a]);
         cpu.evaluate([&mut b]);
 
@@ -498,7 +520,11 @@ mod for_each {
         // both in a single pass, gathered, and the frames of both at once.
         // Only what was asked for came back.
         let stats = gpu.executor().stats();
-        assert_eq!((stats.cpu, stats.gpu, stats.downloads), (0, 4, 2), "{stats:?}");
+        assert_eq!(
+            (stats.cpu, stats.gpu, stats.downloads),
+            (0, 4, 2),
+            "{stats:?}"
+        );
         assert_eq!(stats.dispatches, 5, "{stats:?}");
     }
 }
@@ -517,7 +543,9 @@ mod long_curves {
         let id = engine.add_program(b.finish());
         let mut instance = engine.instantiate(id);
         engine.evaluate([&mut instance]);
-        let segments = engine.fetch::<CubicNurbsSegmentCache>(&instance, "segments").unwrap();
+        let segments = engine
+            .fetch::<CubicNurbsSegmentCache>(&instance, "segments")
+            .unwrap();
         bytemuck::cast_slice(segments).to_vec()
     }
 
@@ -567,12 +595,28 @@ fn a_scaled_sweep_runs_on_the_gpu() {
     let mut registry = oneiroi_core::node::NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
     let mut b = ProgramBuilder::new("spike");
-    let spine = b.constant(&polyline(&[Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 1.0, 0.0)], false));
+    let spine = b.constant(&polyline(
+        &[
+            Vec3::ZERO,
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 1.0, 0.0),
+        ],
+        false,
+    ));
     let radius = b.constant::<f32>(&[0.2]);
     let circle = b.node(&CIRCLE, &[radius]).unwrap()[0];
     let ends = b.constant::<u32>(&[0]);
-    let scale = b.constant(&polyline(&[Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.7, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)], false));
-    let surface = b.generic(&registry, &SWEEP, &[spine, circle, ends, scale]).unwrap()[0];
+    let scale = b.constant(&polyline(
+        &[
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.7, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ],
+        false,
+    ));
+    let surface = b
+        .generic(&registry, &SWEEP, &[spine, circle, ends, scale])
+        .unwrap()[0];
     b.output("surface", surface);
     let id = gpu.add_program(b.finish());
     let mut instance = gpu.instantiate(id);
@@ -580,7 +624,10 @@ fn a_scaled_sweep_runs_on_the_gpu() {
 
     // The circle and the sweep, both on the GPU.
     assert_eq!(gpu.executor().stats().cpu, 0);
-    let patches = gpu.fetch::<TubePatch>(&instance, "surface").unwrap().to_vec();
+    let patches = gpu
+        .fetch::<TubePatch>(&instance, "surface")
+        .unwrap()
+        .to_vec();
     // Two segments, each in up to two pieces, and two caps: the first
     // segment is not cut, so it has a piece which is not there, and the tip
     // has no cap.
@@ -604,7 +651,9 @@ fn a_program_folds_on_the_gpu_as_on_the_cpu() {
         let samples = b.constant::<u32>(&[16]);
         let frames = sample(&mut b, curve, samples);
         let offset = b.param_one_of::<glam::Vec3>("offset", glam::Vec3::ZERO);
-        let moved = b.node(&oneiroi_nodes::curve::TRANSLATE, &[curve, offset]).unwrap()[0];
+        let moved = b
+            .node(&oneiroi_nodes::curve::TRANSLATE, &[curve, offset])
+            .unwrap()[0];
         b.output("frames", frames);
         b.output("moved", moved);
         b.finish()
@@ -624,14 +673,21 @@ fn a_program_folds_on_the_gpu_as_on_the_cpu() {
         gpu.evaluate([&mut b]);
         use oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache as Segment;
         let frames = numbers::<_, EvaluatedFrame>(&mut gpu, &b, "frames");
-        assert_close(&frames, &numbers::<_, EvaluatedFrame>(&mut cpu, &a, "frames"));
+        assert_close(
+            &frames,
+            &numbers::<_, EvaluatedFrame>(&mut cpu, &a, "frames"),
+        );
         let moved = numbers::<_, Segment>(&mut gpu, &b, "moved");
         assert_close(&moved, &numbers::<_, Segment>(&mut cpu, &a, "moved"));
     }
 }
 
 /// The output `name` of `instance` as plain numbers.
-fn numbers<E: Executor, T: oneiroi_core::types::DataType>(engine: &mut Engine<E>, instance: &Instance, name: &str) -> Vec<f32> {
+fn numbers<E: Executor, T: oneiroi_core::types::DataType>(
+    engine: &mut Engine<E>,
+    instance: &Instance,
+    name: &str,
+) -> Vec<f32> {
     bytemuck::cast_slice(engine.fetch::<T>(instance, name).unwrap()).to_vec()
 }
 
@@ -653,17 +709,27 @@ fn values_are_right_while_kernels_compile_in_the_background() {
     // which has to come out the same either way.
     let (gpu_program, cpu_program) = (program(&mut gpu, 30), program(&mut cpu, 30));
     let (mut on_gpu, mut on_cpu) = (gpu.instantiate(gpu_program), cpu.instantiate(cpu_program));
-    assert_close(&frames(&mut gpu, &mut on_gpu), &frames(&mut cpu, &mut on_cpu));
+    assert_close(
+        &frames(&mut gpu, &mut on_gpu),
+        &frames(&mut cpu, &mut on_cpu),
+    );
     let before = gpu.executor().stats();
     assert_eq!(before.gpu + before.cpu, 2);
 
     // Once all are compiled, every node with a kernel runs on the GPU.
     gpu.executor_mut().wait_for_pipelines();
     assert!(!gpu.executor().compiling());
-    assert!(gpu.executor().errors().is_empty(), "{:?}", gpu.executor().errors());
+    assert!(
+        gpu.executor().errors().is_empty(),
+        "{:?}",
+        gpu.executor().errors()
+    );
     gpu.set_param(&mut on_gpu, "samples", &[40u32]).unwrap();
     cpu.set_param(&mut on_cpu, "samples", &[40u32]).unwrap();
-    assert_close(&frames(&mut gpu, &mut on_gpu), &frames(&mut cpu, &mut on_cpu));
+    assert_close(
+        &frames(&mut gpu, &mut on_gpu),
+        &frames(&mut cpu, &mut on_cpu),
+    );
     let after = gpu.executor().stats();
     assert_eq!((after.gpu - before.gpu, after.cpu - before.cpu), (1, 0));
 }

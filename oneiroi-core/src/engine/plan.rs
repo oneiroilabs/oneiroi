@@ -4,10 +4,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use crate::{
     engine::{
-        Engine,
-        Executor,
-        Instance,
-        Step,
+        Engine, Executor, Instance, Step,
         constant::Statics,
         keys::Keys,
         planner::{Planner, Scope},
@@ -116,7 +113,8 @@ impl<E: Executor> Engine<E> {
         let program = self.programs.get(id);
         match &mut instance.keys {
             None => {
-                let keys = Keys::of_instance(statics, &self.programs, program, &instance.param_keys);
+                let keys =
+                    Keys::of_instance(statics, &self.programs, program, &instance.param_keys);
                 instance.keys = Some(Arc::new(keys));
             }
             // Only copied while somebody who follows it still has them.
@@ -184,9 +182,13 @@ impl<E: Executor> Engine<E> {
     /// constant part is pinned: until a parameter changes, planning it is
     /// skipped. `planned` is how much work there was before its outputs.
     fn settle(&mut self, instance: &mut Instance, planned: usize, wanted: Vec<ContentKey>) {
-        let pinned = self.statics[instance.program.0 as usize].as_ref().unwrap().pinned;
-        let settled =
-            pinned && self.work.len() == planned && wanted.iter().all(|key| self.store.contains(*key));
+        let pinned = self.statics[instance.program.0 as usize]
+            .as_ref()
+            .unwrap()
+            .pinned;
+        let settled = pinned
+            && self.work.len() == planned
+            && wanted.iter().all(|key| self.store.contains(*key));
         if settled {
             for key in &wanted {
                 self.store.hold(*key, &instance.alive);

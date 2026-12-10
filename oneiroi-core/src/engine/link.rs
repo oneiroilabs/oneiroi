@@ -1,7 +1,13 @@
 //! Parameters of one instance which follow an output of another, without
 //! the value being copied.
 
-use std::{fmt, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}};
+use std::{
+    fmt,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use crate::{
     engine::{Engine, Executor, Instance, keys::Keys},
@@ -12,11 +18,16 @@ use crate::{
 /// What parameter `param` follows, if one of `links` is for it and gave it
 /// `key`: the program of the instance it follows, the keys and the links
 /// that one was last planned with, and the slot it follows of it.
-pub(super) fn followed(links: &[Link], param: usize, key: ContentKey) -> Option<(ProgramId, Arc<Keys>, Vec<Link>, SlotId)> {
+pub(super) fn followed(
+    links: &[Link],
+    param: usize,
+    key: ContentKey,
+) -> Option<(ProgramId, Arc<Keys>, Vec<Link>, SlotId)> {
     let link = links.iter().find(|link| link.param == param)?;
     let snapshot = link.source.snapshot.lock().unwrap();
     let (program, keys) = (snapshot.program?, snapshot.keys.clone()?);
-    (keys.slots[link.slot.0 as usize] == key).then(|| (program, keys, snapshot.links.clone(), link.slot))
+    (keys.slots[link.slot.0 as usize] == key)
+        .then(|| (program, keys, snapshot.links.clone(), link.slot))
 }
 
 /// Whether `instance` is `other`, or follows it, directly or through others.
@@ -31,7 +42,14 @@ fn follows(instance: &Arc<Published>, other: &Arc<Published>) -> bool {
             continue;
         }
         seen.push(Arc::as_ptr(&at));
-        next.extend(at.snapshot.lock().unwrap().links.iter().map(|link| link.source.clone()));
+        next.extend(
+            at.snapshot
+                .lock()
+                .unwrap()
+                .links
+                .iter()
+                .map(|link| link.source.clone()),
+        );
     }
     false
 }
@@ -48,7 +66,10 @@ pub enum LinkError {
     },
     /// What comes along with the parameter, like the shape instances refer
     /// to, does not come along with the output.
-    Along { param: String, output: String },
+    Along {
+        param: String,
+        output: String,
+    },
     /// The output depends on the parameter, through other links.
     Cycle,
 }
@@ -62,9 +83,15 @@ impl fmt::Display for LinkError {
                 param,
                 expected,
                 found,
-            } => write!(f, "`{param}` expects `{expected}` but the output is `{found}`"),
+            } => write!(
+                f,
+                "`{param}` expects `{expected}` but the output is `{found}`"
+            ),
             Self::Along { param, output } => {
-                write!(f, "what `{param}` needs along with it does not come with `{output}`")
+                write!(
+                    f,
+                    "what `{param}` needs along with it does not come with `{output}`"
+                )
             }
             Self::Cycle => write!(f, "the output depends on the parameter"),
         }
@@ -130,7 +157,8 @@ impl<E: Executor> Engine<E> {
             link.seen = version;
             let key = keys.slots[link.slot.0 as usize];
             if instance.param_keys[link.param] != key {
-                self.store.release(instance.param_keys[link.param], &instance.alive);
+                self.store
+                    .release(instance.param_keys[link.param], &instance.alive);
                 instance.param_keys[link.param] = key;
                 if !instance.changed.contains(&link.param) {
                     instance.changed.push(link.param);
@@ -144,7 +172,11 @@ impl<E: Executor> Engine<E> {
     /// again even once it is gone.
     pub(super) fn publish(&mut self, instance: &Instance) {
         // Nobody follows it.
-        let Some(published) = instance.published.get().filter(|published| Arc::strong_count(published) > 1) else {
+        let Some(published) = instance
+            .published
+            .get()
+            .filter(|published| Arc::strong_count(published) > 1)
+        else {
             return;
         };
         let mut snapshot = published.snapshot.lock().unwrap();
@@ -197,7 +229,10 @@ impl<E: Executor> Engine<E> {
             .output_index(output)
             .ok_or_else(|| LinkError::UnknownOutput(output.into()))?;
         let slot = from.outputs[output_index].slot;
-        let (expected, found) = (program.slot(program.params[index].slot).ty, from.slot(slot).ty);
+        let (expected, found) = (
+            program.slot(program.params[index].slot).ty,
+            from.slot(slot).ty,
+        );
         if expected != found {
             return Err(LinkError::Type {
                 param: param.into(),
@@ -246,11 +281,17 @@ impl<E: Executor> Engine<E> {
                 }),
                 None => {
                     let name = self.programs.get(target.program).params[param].name.clone();
-                    self.set_param_words(target, &name, &[]).expect("no groups are whole words");
+                    self.set_param_words(target, &name, &[])
+                        .expect("no groups are whole words");
                 }
             }
         }
-        following.snapshot.lock().unwrap().links.clone_from(&target.links);
+        following
+            .snapshot
+            .lock()
+            .unwrap()
+            .links
+            .clone_from(&target.links);
         if source.keys.is_some() {
             self.publish(source);
         }
@@ -265,7 +306,9 @@ impl<E: Executor> Engine<E> {
         let Some(index) = program.param_index(param) else {
             return;
         };
-        let prototype = program.prototype_of_param(index).map(|(elements, groups)| [elements, groups]);
+        let prototype = program
+            .prototype_of_param(index)
+            .map(|(elements, groups)| [elements, groups]);
         let params: Vec<usize> = [index]
             .into_iter()
             .chain(program.groups_of_param(index))
@@ -279,13 +322,23 @@ impl<E: Executor> Engine<E> {
         if !target.links.iter().any(|link| params.contains(&link.param)) {
             return;
         }
-        for link in target.links.iter().filter(|link| params.contains(&link.param)) {
+        for link in target
+            .links
+            .iter()
+            .filter(|link| params.contains(&link.param))
+        {
             // The value stays, so it is held like one which was set.
-            self.store.hold(target.param_keys[link.param], &target.alive);
+            self.store
+                .hold(target.param_keys[link.param], &target.alive);
         }
         target.links.retain(|link| !params.contains(&link.param));
         if let Some(published) = target.published.get() {
-            published.snapshot.lock().unwrap().links.clone_from(&target.links);
+            published
+                .snapshot
+                .lock()
+                .unwrap()
+                .links
+                .clone_from(&target.links);
         }
     }
 }

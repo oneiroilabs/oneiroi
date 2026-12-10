@@ -6,15 +6,17 @@ use crate::parallel::per_group;
 use glam::{Vec3, Vec4};
 use oneiroi_core::{
     node::{
-        Caps, Drawable, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl,
-        Topology,
+        Caps, Drawable, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
+        Outputs, PortDecl, Topology,
     },
     types::{DataType, Field, FieldType, Layout, Scalar},
 };
 
 use rayon::prelude::*;
 
-use super::nurbs::{CubicNurbsSegmentCache, MovingFrame, NurbsPiece, clamped_uniform_knots, extract_segments, spans};
+use super::nurbs::{
+    CubicNurbsSegmentCache, MovingFrame, NurbsPiece, clamped_uniform_knots, extract_segments, spans,
+};
 
 /// A [`MovingFrame`] in the layout of the WGSL struct with the same name.
 #[repr(C)]
@@ -223,7 +225,16 @@ pub static NURBS_BATCH: NodeDef = NodeDef {
             },
             // No curve of 3 points, then knots which do not fit and ones
             // which do.
-            || nurbs_batch_example(&[3, 6, 5], &[&clamped_uniform_knots(3), &[0.0; 4], &clamped_uniform_knots(5)]),
+            || {
+                nurbs_batch_example(
+                    &[3, 6, 5],
+                    &[
+                        &clamped_uniform_knots(3),
+                        &[0.0; 4],
+                        &clamped_uniform_knots(5),
+                    ],
+                )
+            },
             || nurbs_batch_example(&[200, 3, 120], &[]),
         ],
         stages: NURBS_STAGES,
@@ -302,7 +313,10 @@ fn nurbs_example(points: &[usize], knots: &[&[f32]]) -> Vec<Vec<u32>> {
 /// each, with a group of `knots` each or none at all.
 fn nurbs_batch_example(points: &[usize], knots: &[&[f32]]) -> Vec<Vec<u32>> {
     let (points, offsets) = example_points(points);
-    let points: Vec<ControlPoint> = points.iter().map(|p| ControlPoint::new(p.truncate() / p.w, p.w)).collect();
+    let points: Vec<ControlPoint> = points
+        .iter()
+        .map(|p| ControlPoint::new(p.truncate() / p.w, p.w))
+        .collect();
     let mut knot_offsets = vec![0];
     let mut all = Vec::new();
     for group in knots {
@@ -359,20 +373,24 @@ impl CurveSpans<'_> {
 fn curve_spans<'a>(inputs: &'a Inputs<'_>) -> impl Iterator<Item = CurveSpans<'a>> + 'a {
     let knots = inputs.get::<f32>(1);
     let knot_groups = inputs.groups(1);
-    inputs.groups(0).into_iter().enumerate().map(move |(group, curve)| {
-        let points = curve.len();
-        if points < 4 {
-            return CurveSpans::None;
-        }
-        if knots.is_empty() {
-            return CurveSpans::Uniform(points);
-        }
-        let knots = &knots[knot_groups[group.min(knot_groups.len() - 1)].clone()];
-        match knots.len() == points + 4 {
-            true => CurveSpans::Knots(points, knots),
-            false => CurveSpans::None,
-        }
-    })
+    inputs
+        .groups(0)
+        .into_iter()
+        .enumerate()
+        .map(move |(group, curve)| {
+            let points = curve.len();
+            if points < 4 {
+                return CurveSpans::None;
+            }
+            if knots.is_empty() {
+                return CurveSpans::Uniform(points);
+            }
+            let knots = &knots[knot_groups[group.min(knot_groups.len() - 1)].clone()];
+            match knots.len() == points + 4 {
+                true => CurveSpans::Knots(points, knots),
+                false => CurveSpans::None,
+            }
+        })
 }
 
 /// How many segments each curve gets, without making them.
@@ -386,7 +404,10 @@ fn nurbs(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let knot_groups = inputs.groups(1);
 
     let (segments, offsets) = per_group(inputs.groups(0), |group, curve| {
-        let points: Vec<_> = points[curve].iter().map(|point| point.homogeneous()).collect();
+        let points: Vec<_> = points[curve]
+            .iter()
+            .map(|point| point.homogeneous())
+            .collect();
         let knots = curve_knots(points.len(), knots, &knot_groups, group);
         extract_segments(&points, &knots)
     });
@@ -458,9 +479,13 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
     id: "curve.sample.batch",
     version: 2,
     inputs: &[
-        PortDecl::new::<CubicNurbsSegmentCache>("segments").required().grouped(),
+        PortDecl::new::<CubicNurbsSegmentCache>("segments")
+            .required()
+            .grouped(),
         PortDecl::new::<u32>("count").with_default(&[32u32]).one(),
-        PortDecl::new::<f32>("spacing").with_default(&[0.0f32]).one(),
+        PortDecl::new::<f32>("spacing")
+            .with_default(&[0.0f32])
+            .one(),
         PortDecl::new::<f32>("t"),
     ],
     outputs: &[PortDecl::new::<EvaluatedFrame>("frames").grouped()],
@@ -476,7 +501,9 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
             GpuOutput {
                 entry: "sample_curve_offsets",
                 len: |inputs| inputs.group_count(0) + 1,
-                words: Some(|inputs| offsets((0..inputs.group_count(0)).map(|_| per_curve(inputs)))),
+                words: Some(|inputs| {
+                    offsets((0..inputs.group_count(0)).map(|_| per_curve(inputs)))
+                }),
             },
         ],
         requires: Caps::NONE,
@@ -508,7 +535,12 @@ pub(crate) fn example_points(points: &[usize]) -> (Vec<Vec4>, Vec<u32>) {
     for (curve, points) in points.iter().enumerate() {
         all.extend((0..*points).map(|i| {
             let t = i as f32 + curve as f32 * 0.3;
-            Vec4::new((t * 0.9).sin() * 2.0, t * 0.7, (t * 1.3).cos(), 1.0 + t * 0.1)
+            Vec4::new(
+                (t * 0.9).sin() * 2.0,
+                t * 0.7,
+                (t * 1.3).cos(),
+                1.0 + t * 0.1,
+            )
         }));
         offsets.push(all.len() as u32);
     }
@@ -523,7 +555,10 @@ pub(crate) fn example_curves(points: &[usize]) -> (Vec<CubicNurbsSegmentCache>, 
     let mut offsets = vec![0];
     for curve in point_offsets.windows(2) {
         let points = &all[curve[0] as usize..curve[1] as usize];
-        segments.extend(extract_segments(points, &clamped_uniform_knots(points.len())));
+        segments.extend(extract_segments(
+            points,
+            &clamped_uniform_knots(points.len()),
+        ));
         offsets.push(segments.len() as u32);
     }
     (segments, offsets)
@@ -576,7 +611,9 @@ fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         let length = last.cumulative_length() - start;
         let at = |distance: f32| -> EvaluatedFrame { frame_at(curve, distance).into() };
         if !ts.is_empty() {
-            ts.iter().map(|t| at(t.clamp(0.0, 1.0) * length + start)).collect()
+            ts.iter()
+                .map(|t| at(t.clamp(0.0, 1.0) * length + start))
+                .collect()
         } else if spacing > 0.0 {
             let count = ((length / spacing) as usize + 1).min(MAX_SPACED);
             (0..count).map(|i| at(i as f32 * spacing + start)).collect()
@@ -741,12 +778,22 @@ fn to_frame(index: u32) -> EvaluatedFrame {
 impl EvaluatedFrame {
     /// The frame at `position` which is not turned, see [`TO_FRAMES`].
     pub fn at(position: Vec3) -> Self {
-        MovingFrame { position, tangent: Vec3::Z, normal: Vec3::X, binormal: Vec3::Y }.into()
+        MovingFrame {
+            position,
+            tangent: Vec3::Z,
+            normal: Vec3::X,
+            binormal: Vec3::Y,
+        }
+        .into()
     }
 }
 
 fn to_frames(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let frames: Vec<_> = inputs.get::<Vec3>(0).iter().map(|point| EvaluatedFrame::at(*point)).collect();
+    let frames: Vec<_> = inputs
+        .get::<Vec3>(0)
+        .iter()
+        .map(|point| EvaluatedFrame::at(*point))
+        .collect();
     outputs.set(0, &frames);
 }
 
@@ -808,8 +855,12 @@ mod tests {
         let ts = b.constant::<f32>(&[0.0, 0.5, 1.0]);
 
         let segments = b.node(&NURBS, &[points, knots]).unwrap()[0];
-        let frames = b.node(&SAMPLE_CURVE, &[segments, count, no_spacing, no_ts]).unwrap()[0];
-        let at = b.node(&SAMPLE_CURVE, &[segments, count, no_spacing, ts]).unwrap()[0];
+        let frames = b
+            .node(&SAMPLE_CURVE, &[segments, count, no_spacing, no_ts])
+            .unwrap()[0];
+        let at = b
+            .node(&SAMPLE_CURVE, &[segments, count, no_spacing, ts])
+            .unwrap()[0];
         b.output("frames", frames);
         b.output("at", at);
         b.finish()
@@ -817,7 +868,10 @@ mod tests {
 
     fn curve() -> CubicNurbs {
         CubicNurbs::new(
-            points().into_iter().map(ControlPoint::homogeneous).collect(),
+            points()
+                .into_iter()
+                .map(ControlPoint::homogeneous)
+                .collect(),
             clamped_uniform_knots(6),
         )
     }
@@ -859,7 +913,9 @@ mod tests {
         let spacing = b.param_one_of::<f32>("spacing", 0.5);
         let no_ts = b.constant::<f32>(&[]);
         let segments = b.node(&NURBS, &[points, knots]).unwrap()[0];
-        let frames = b.node(&SAMPLE_CURVE, &[segments, count, spacing, no_ts]).unwrap()[0];
+        let frames = b
+            .node(&SAMPLE_CURVE, &[segments, count, spacing, no_ts])
+            .unwrap()[0];
         b.output("frames", frames);
 
         let mut engine = Engine::default();
@@ -912,7 +968,10 @@ mod tests {
             engine.read::<EvaluatedFrame>(&instance, "frames"),
             Some(&[][..])
         );
-        assert_eq!(engine.read::<EvaluatedFrame>(&instance, "at"), Some(&[][..]));
+        assert_eq!(
+            engine.read::<EvaluatedFrame>(&instance, "at"),
+            Some(&[][..])
+        );
     }
 
     #[test]
@@ -933,7 +992,10 @@ mod tests {
         // And so does everything which says it can be drawn as it is: the
         // three kinds of surface, the curve and the circle.
         for ty in registry.implementors(crate::surface::SURFACE) {
-            assert!(registry.drawable(&ty).is_some(), "every surface can be drawn");
+            assert!(
+                registry.drawable(&ty).is_some(),
+                "every surface can be drawn"
+            );
         }
         use oneiroi_core::{
             node::Topology,

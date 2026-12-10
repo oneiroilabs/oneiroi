@@ -4,9 +4,7 @@ use std::marker::PhantomData;
 
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
-    node::{
-        Drawable, GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl, Topology,
-    },
+    node::{Drawable, GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl, Topology},
     program::{BuildError, ProgramBuilder, SlotId},
     types::DataType,
 };
@@ -136,7 +134,12 @@ pub fn mesh(
     tolerance: SlotId,
 ) -> Result<Vec<(&'static str, SlotId)>, BuildError> {
     let slots = builder.generic(registry, &MESH, &[surface, tolerance])?;
-    Ok(MESH.outputs.iter().map(|port| port.name).zip(slots).collect())
+    Ok(MESH
+        .outputs
+        .iter()
+        .map(|port| port.name)
+        .zip(slots)
+        .collect())
 }
 
 struct Ports<S>(PhantomData<S>);
@@ -276,10 +279,16 @@ fn tessellate<S: Surface>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
             (surface, rings, sides)
         })
         .collect();
-    let (vertices, corners) = surfaces.iter().fold((0, 0), |(vertices, corners), (surface, rings, sides)| {
-        let patches = surface.len();
-        (vertices + patches * (rings + 1) * (sides + 1), corners + patches * rings * sides * 6)
-    });
+    let (vertices, corners) =
+        surfaces
+            .iter()
+            .fold((0, 0), |(vertices, corners), (surface, rings, sides)| {
+                let patches = surface.len();
+                (
+                    vertices + patches * (rings + 1) * (sides + 1),
+                    corners + patches * rings * sides * 6,
+                )
+            });
 
     // Each patch writes its grid right where it is kept, on every core.
     let mut positions = outputs.alloc_unset::<Vec3>(0, vertices);

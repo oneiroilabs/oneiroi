@@ -58,7 +58,10 @@ impl Drop for Words {
     fn drop(&mut self) {
         // SAFETY: made from this box in `zeroed`, and dropped once.
         unsafe {
-            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(self.ptr.as_ptr(), self.len)));
+            drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+                self.ptr.as_ptr(),
+                self.len,
+            )));
         }
     }
 }
@@ -147,7 +150,11 @@ impl Store {
                 self.pages.push(Page::new(self.page_words));
                 self.add_free_run(0, 0, self.page_words);
             }
-            return Handle { page: 0, offset: 0, len };
+            return Handle {
+                page: 0,
+                offset: 0,
+                len,
+            };
         }
         if let Some(&(run, page, offset)) = self.free_runs.range((len, 0, 0)..).next() {
             self.free_runs.remove(&(run, page, offset));
@@ -164,7 +171,11 @@ impl Store {
         if words > len {
             self.add_free_run(page, len, words - len);
         }
-        Handle { page, offset: 0, len }
+        Handle {
+            page,
+            offset: 0,
+            len,
+        }
     }
 
     /// Gives the room of `handle` back, merged with the free runs next to
@@ -173,7 +184,11 @@ impl Store {
         if handle.len == 0 {
             return;
         }
-        let Handle { page, mut offset, mut len } = handle;
+        let Handle {
+            page,
+            mut offset,
+            mut len,
+        } = handle;
         let runs = &mut self.pages[page as usize].free;
         if let Some((&before, &before_len)) = runs.range(..offset).next_back()
             && before + before_len == offset
@@ -184,7 +199,8 @@ impl Store {
             len += before_len;
         }
         if let Some(after_len) = runs.remove(&(handle.offset + handle.len)) {
-            self.free_runs.remove(&(after_len, page, handle.offset + handle.len));
+            self.free_runs
+                .remove(&(after_len, page, handle.offset + handle.len));
             len += after_len;
         }
         self.add_free_run(page, offset, len);

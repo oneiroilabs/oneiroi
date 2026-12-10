@@ -36,15 +36,28 @@ fn what_is_held_is_out_of_line_until_nobody_holds_it() {
 fn many_values_are_reserved_next_to_each_other_and_freed_on_their_own() {
     let mut store = Store::with_page_words(16);
     let there = store.reserve(key(0), 3);
-    let wanted = [(key(1), 4), (key(0), 3), (key(2), 6), (key(3), 10), (key(1), 4)];
+    let wanted = [
+        (key(1), 4),
+        (key(0), 3),
+        (key(2), 6),
+        (key(3), 10),
+        (key(1), 4),
+    ];
     let mut handles = Vec::new();
     store.reserve_many(&wanted, &mut handles);
 
     assert_eq!(handles[1], there, "what is there keeps its place");
     assert_eq!(handles[4], handles[0], "what is wanted twice is one value");
     assert_eq!(handles[2].page, handles[0].page);
-    assert_eq!(handles[2].offset, handles[0].offset + 4, "one after the other");
-    assert_ne!(handles[3].page, handles[0].page, "what does not fit goes on");
+    assert_eq!(
+        handles[2].offset,
+        handles[0].offset + 4,
+        "one after the other"
+    );
+    assert_ne!(
+        handles[3].page, handles[0].page,
+        "what does not fit goes on"
+    );
     assert_eq!(store.used_words(), 3 + 4 + 6 + 10);
     for (key, handle) in wanted.iter().map(|(key, _)| *key).zip(&handles) {
         assert_eq!(store.get(key), Some(*handle));
@@ -249,7 +262,11 @@ fn many_writes_stay_few_runs() {
     // Nothing which was written is left out.
     assert!(dirty.windows(2).all(|pair| pair[0].1 < pair[1].0));
     for start in writes {
-        assert!(dirty.iter().any(|&(from, to)| from <= start && start + 2 <= to));
+        assert!(
+            dirty
+                .iter()
+                .any(|&(from, to)| from <= start && start + 2 <= to)
+        );
     }
 }
 
@@ -269,7 +286,10 @@ fn freed_runs_coalesce() {
 #[test]
 fn the_smallest_run_which_fits_is_taken() {
     let mut store = Store::with_page_words(16);
-    let handles: Vec<_> = [3, 1, 5, 1, 2].into_iter().map(|len| store.alloc(len)).collect();
+    let handles: Vec<_> = [3, 1, 5, 1, 2]
+        .into_iter()
+        .map(|len| store.alloc(len))
+        .collect();
     store.free(handles[0]);
     store.free(handles[2]);
     // Into the run of 3 rather than the one of 5.

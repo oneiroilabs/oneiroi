@@ -60,9 +60,15 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
             ty.words,
             read_element(ty, "page", "base")
         );
-        let _ = writeln!(out, "fn piece_present(index: u32) -> bool {{\n    return true;\n}}\n");
+        let _ = writeln!(
+            out,
+            "fn piece_present(index: u32) -> bool {{\n    return true;\n}}\n"
+        );
         if lod {
-            let _ = writeln!(out, "fn piece_count() -> u32 {{\n    return args.patches;\n}}\n");
+            let _ = writeln!(
+                out,
+                "fn piece_count() -> u32 {{\n    return args.patches;\n}}\n"
+            );
         }
         let _ = writeln!(out, "{}\n", drawable.wgsl.trim());
         if drawable.topology == Topology::Surface {
@@ -124,7 +130,8 @@ fn element(index: u32) -> Placed {{
         out,
         "{}",
         match drawable.topology {
-            Topology::Surface => "fn surface_row(placed: Placed, u: f32) -> SurfaceRow {
+            Topology::Surface =>
+                "fn surface_row(placed: Placed, u: f32) -> SurfaceRow {
     return shape_surface_row(placed.piece, u);
 }
 
@@ -136,7 +143,8 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
     );
 }
 ",
-            Topology::Line => "fn line_point(placed: Placed, u: f32) -> vec3<f32> {
+            Topology::Line =>
+                "fn line_point(placed: Placed, u: f32) -> vec3<f32> {
     return instance_place(placed.transform, shape_line_point(placed.piece, u));
 }
 ",

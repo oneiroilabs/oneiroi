@@ -41,11 +41,23 @@ fn build_pipeline(
         .chain(outputs)
         .map(|entry| {
             entry
-                .map(|entry| GpuExecutor::compute_pipeline(device, layout, cache, node.id, &shader.wgsl, &entry))
+                .map(|entry| {
+                    GpuExecutor::compute_pipeline(
+                        device,
+                        layout,
+                        cache,
+                        node.id,
+                        &shader.wgsl,
+                        &entry,
+                    )
+                })
                 .transpose()
         })
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|message| ShaderError::Invalid { node: node.id, message })?;
+        .map_err(|message| ShaderError::Invalid {
+            node: node.id,
+            message,
+        })?;
     Ok(Some(Pipeline {
         kernel,
         pipelines,
@@ -119,12 +131,16 @@ fn passes(node: &NodeDef, kernel: &GpuKernel) -> Vec<Pass> {
         .map(|port| port.ty.words as usize)
         .chain(node.hidden_outputs().map(|_| 1))
         .chain(node.total_outputs().map(|_| 1));
-    let outputs = kernel.outputs.iter().zip(words).map(|(output, words)| Pass {
-        words,
-        len: output.len,
-        words_of: output.words,
-        stage: false,
-    });
+    let outputs = kernel
+        .outputs
+        .iter()
+        .zip(words)
+        .map(|(output, words)| Pass {
+            words,
+            len: output.len,
+            words_of: output.words,
+            stage: false,
+        });
     stages.chain(outputs).collect()
 }
 
@@ -334,7 +350,11 @@ impl GpuExecutor {
     /// device, so wall clock times measured meanwhile mean little. Returns
     /// whether the device can measure it.
     pub fn enable_profiling(&mut self) -> bool {
-        if !self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        if !self
+            .device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
             return false;
         }
         if self.profiler.is_none() {
@@ -391,18 +411,16 @@ impl GpuExecutor {
             .min(MAX_PAGES);
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Oneiroi Pages"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: NonZeroU32::new(max_pages),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
-            ],
+                count: NonZeroU32::new(max_pages),
+            }],
         });
         let calls_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Oneiroi Calls"),
@@ -436,10 +454,16 @@ impl GpuExecutor {
         });
         // Without it nothing runs on the device, since what is taken apart
         // there has to be put together there as well.
-        let gather =
-            Self::compute_pipeline(device, &pipeline_layout, None, "Oneiroi Gather", GATHER, "main")
-                .inspect_err(|error| eprintln!("oneiroi: no kernels on this device: {error}"))
-                .ok()?;
+        let gather = Self::compute_pipeline(
+            device,
+            &pipeline_layout,
+            None,
+            "Oneiroi Gather",
+            GATHER,
+            "main",
+        )
+        .inspect_err(|error| eprintln!("oneiroi: no kernels on this device: {error}"))
+        .ok()?;
         Some(Bindless {
             layout,
             calls,
@@ -503,11 +527,21 @@ impl GpuExecutor {
         self.receive_pipelines();
         if !self.pipelines.contains_key(node.id) {
             // The CPU runs it until the other thread has it ready.
-            if self.background.as_ref().is_some_and(|background| background.is_pending(&node.id)) {
+            if self
+                .background
+                .as_ref()
+                .is_some_and(|background| background.is_pending(&node.id))
+            {
                 return None;
             }
             let bindless = self.bindless.as_ref()?;
-            let built = build_pipeline(&self.device, &bindless.pipeline_layout, self.caps, self.cache.as_ref(), node);
+            let built = build_pipeline(
+                &self.device,
+                &bindless.pipeline_layout,
+                self.caps,
+                self.cache.as_ref(),
+                node,
+            );
             self.keep_pipeline(node.id, built);
         }
         self.pipelines[node.id].as_ref()
@@ -546,7 +580,11 @@ impl GpuExecutor {
     /// of the frame waiting for the driver. The pipeline cache, if there
     /// is one, is saved once all of them are done.
     pub fn compile_in_background(&mut self, nodes: impl IntoIterator<Item = &'static NodeDef>) {
-        let Some(layout) = self.bindless.as_ref().map(|bindless| bindless.pipeline_layout.clone()) else {
+        let Some(layout) = self
+            .bindless
+            .as_ref()
+            .map(|bindless| bindless.pipeline_layout.clone())
+        else {
             return;
         };
         self.receive_pipelines();
@@ -556,12 +594,18 @@ impl GpuExecutor {
             .into_iter()
             .filter(|node| node.gpu_kernel(caps).is_some() && !self.pipelines.contains_key(node.id))
             .filter(|node| ids.insert(node.id))
-            .filter(|node| !self.background.as_ref().is_some_and(|background| background.is_pending(&node.id)))
+            .filter(|node| {
+                !self
+                    .background
+                    .as_ref()
+                    .is_some_and(|background| background.is_pending(&node.id))
+            })
             .collect();
         if nodes.is_empty() {
             return;
         }
-        let by_id: HashMap<&'static str, &'static NodeDef> = nodes.iter().map(|node| (node.id, *node)).collect();
+        let by_id: HashMap<&'static str, &'static NodeDef> =
+            nodes.iter().map(|node| (node.id, *node)).collect();
         let (device, cache) = (self.device.clone(), self.cache.clone());
         let saved = self.cache.clone();
         let started = Background::spawn(
@@ -584,7 +628,9 @@ impl GpuExecutor {
 
     /// Whether pipelines are still being compiled on another thread.
     pub fn compiling(&self) -> bool {
-        self.background.as_ref().is_some_and(|background| !background.is_done())
+        self.background
+            .as_ref()
+            .is_some_and(|background| !background.is_done())
     }
 
     /// Waits until every pipeline being compiled on another thread is ready.
@@ -619,14 +665,15 @@ impl GpuExecutor {
         let dirty = store.take_dirty();
         for (index, page) in store.pages().enumerate() {
             if index == self.pages.len() {
-                self.pages.push(self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Oneiroi Page"),
-                    size: page.len() as u64 * 4,
-                    usage: wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_DST
-                        | wgpu::BufferUsages::COPY_SRC,
-                    mapped_at_creation: false,
-                }));
+                self.pages
+                    .push(self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Oneiroi Page"),
+                        size: page.len() as u64 * 4,
+                        usage: wgpu::BufferUsages::STORAGE
+                            | wgpu::BufferUsages::COPY_DST
+                            | wgpu::BufferUsages::COPY_SRC,
+                        mapped_at_creation: false,
+                    }));
                 self.stats.buffers += 1;
                 if let Some(bindless) = &mut self.bindless {
                     bindless.bind_group = None;
@@ -705,9 +752,11 @@ impl GpuExecutor {
     fn read_timestamps(&mut self, measured: u32) {
         let profiler = self.profiler.as_mut().expect("only called while profiling");
         let bytes = measured as u64 * 8;
-        profiler.read.map_async(wgpu::MapMode::Read, ..bytes, |result| {
-            result.expect("the timestamps are only read here")
-        });
+        profiler
+            .read
+            .map_async(wgpu::MapMode::Read, ..bytes, |result| {
+                result.expect("the timestamps are only read here")
+            });
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the device is alive while its executor is");
@@ -769,20 +818,37 @@ impl GpuExecutor {
     }
 
     /// Records one compute pass which runs `pipeline` for every call.
-    fn record(&mut self, label: &str, pipeline: &wgpu::ComputePipeline, calls: &[u32], groups: (u32, u32)) {
+    fn record(
+        &mut self,
+        label: &str,
+        pipeline: &wgpu::ComputePipeline,
+        calls: &[u32],
+        groups: (u32, u32),
+    ) {
         let start = std::time::Instant::now();
         let submitted = self.phases.get("submit");
         self.record_untimed(label, pipeline, calls, groups);
         // A full ring is handed over on the way, which counts as submitting.
         let submitting = self.phases.get("submit") - submitted;
-        self.phases.add("record", start.elapsed().saturating_sub(submitting));
+        self.phases
+            .add("record", start.elapsed().saturating_sub(submitting));
     }
 
-    fn record_untimed(&mut self, label: &str, pipeline: &wgpu::ComputePipeline, calls: &[u32], groups: (u32, u32)) {
+    fn record_untimed(
+        &mut self,
+        label: &str,
+        pipeline: &wgpu::ComputePipeline,
+        calls: &[u32],
+        groups: (u32, u32),
+    ) {
         let offset = self.push_calls(calls);
         let bind_group = self.bind_group();
         let calls = self.bindless.as_ref().unwrap().calls.clone();
-        if self.profiler.as_ref().is_some_and(|profiler| profiler.used == PROFILED_PASSES * 2) {
+        if self
+            .profiler
+            .as_ref()
+            .is_some_and(|profiler| profiler.used == PROFILED_PASSES * 2)
+        {
             self.submit();
         }
         let encoder = self.encoder.get_or_insert_with(|| {
@@ -824,7 +890,9 @@ impl GpuExecutor {
         let (kernel, call_words) = (pipeline.kernel, pipeline.call_words);
         let passes = passes(node, kernel);
         let limits = &self.limits;
-        let max_bytes = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        let max_bytes = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
         let max_groups = limits.max_compute_workgroups_per_dimension as usize;
         let max_rows = (CALL_WINDOW as usize / call_words).min(max_groups);
 
@@ -852,11 +920,19 @@ impl GpuExecutor {
                 continue;
             }
             let first = batch.elements.len();
-            batch.elements.extend(passes.iter().map(|pass| (pass.len)(&view)));
-            let fits = batch.elements[first..].iter().zip(&passes).all(|(elements, pass)| {
-                (*elements * pass.words) as u64 * 4 <= max_bytes
-                    && elements.div_ceil(WORKGROUP_SIZE as usize) <= max_groups
-            }) && batch.inputs[start..].iter().all(|handle| self.reachable(handle));
+            batch
+                .elements
+                .extend(passes.iter().map(|pass| (pass.len)(&view)));
+            let fits = batch.elements[first..]
+                .iter()
+                .zip(&passes)
+                .all(|(elements, pass)| {
+                    (*elements * pass.words) as u64 * 4 <= max_bytes
+                        && elements.div_ceil(WORKGROUP_SIZE as usize) <= max_groups
+                })
+                && batch.inputs[start..]
+                    .iter()
+                    .all(|handle| self.reachable(handle));
             if !fits {
                 batch.drop_last_inputs();
                 self.run_on_cpu(store, item);
@@ -925,7 +1001,10 @@ impl GpuExecutor {
             targets[at] = Some(handle);
         }
         self.upload(store);
-        let reachable = targets.iter().flatten().all(|target| self.reachable(target));
+        let reachable = targets
+            .iter()
+            .flatten()
+            .all(|target| self.reachable(target));
         if !reachable {
             for item in &batch.items {
                 self.run_on_cpu(store, item);
@@ -977,7 +1056,8 @@ impl GpuExecutor {
         self.download_untimed(store, keys);
         // What was recorded is handed over first, which counts as submitting.
         let submitting = self.phases.get("submit") - submitted;
-        self.phases.add("download", start.elapsed().saturating_sub(submitting));
+        self.phases
+            .add("download", start.elapsed().saturating_sub(submitting));
     }
 
     fn download_untimed(&mut self, store: &mut Store, keys: &[ContentKey]) {
@@ -993,7 +1073,11 @@ impl GpuExecutor {
 
         // What is to be read may not even be computed yet.
         self.submit();
-        if self.readback.as_ref().is_none_or(|readback| readback.size() < size) {
+        if self
+            .readback
+            .as_ref()
+            .is_none_or(|readback| readback.size() < size)
+        {
             self.readback = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Oneiroi Readback"),
                 size: size.next_power_of_two(),
@@ -1082,7 +1166,10 @@ impl Executor for GpuExecutor {
         for level in levels {
             let mut nodes: Vec<(&'static NodeDef, Vec<&Work>)> = Vec::new();
             for item in level {
-                match nodes.iter_mut().find(|(node, _)| std::ptr::eq(*node, item.node)) {
+                match nodes
+                    .iter_mut()
+                    .find(|(node, _)| std::ptr::eq(*node, item.node))
+                {
                     Some((_, items)) => items.push(item),
                     None => nodes.push((item.node, vec![item])),
                 }
@@ -1138,7 +1225,12 @@ impl Executor for GpuExecutor {
         for chunk in calls.chunks(max_rows) {
             let most = chunk.iter().map(|call| call[2]).max().unwrap_or(0);
             let flat: Vec<u32> = chunk.iter().flatten().copied().collect();
-            self.record("Oneiroi Gather", &pipeline, &flat, (most.div_ceil(64), chunk.len() as u32));
+            self.record(
+                "Oneiroi Gather",
+                &pipeline,
+                &flat,
+                (most.div_ceil(64), chunk.len() as u32),
+            );
         }
     }
 

@@ -197,7 +197,10 @@ pub(crate) fn restrict(
     let texture = depth.texture();
     let (max_x, max_y) = (texture.width() as f32, texture.height() as f32);
     let (left, top) = (x.clamp(0.0, max_x), y.clamp(0.0, max_y));
-    let (right, bottom) = ((x + width).clamp(0.0, max_x), (y + height).clamp(0.0, max_y));
+    let (right, bottom) = (
+        (x + width).clamp(0.0, max_x),
+        (y + height).clamp(0.0, max_y),
+    );
     if right - left < 1.0 || bottom - top < 1.0 {
         return false;
     }
@@ -251,7 +254,9 @@ impl MeshPreview {
         let (min, max) = mesh
             .positions
             .iter()
-            .fold((Vec3::MAX, Vec3::MIN), |(min, max), p| (min.min(*p), max.max(*p)));
+            .fold((Vec3::MAX, Vec3::MIN), |(min, max), p| {
+                (min.min(*p), max.max(*p))
+            });
         self.bounds = Some(((min + max) * 0.5, (max - min).length() * 0.5));
 
         let indices = &mesh.indices[..mesh.indices.len() / 3 * 3];
@@ -273,8 +278,16 @@ impl MeshPreview {
                 })
             };
             self.buffers = Some(Buffers {
-                vertices: buffer("Mesh Preview Vertices", vertices.len(), wgpu::BufferUsages::VERTEX),
-                indices: buffer("Mesh Preview Indices", indices.len(), wgpu::BufferUsages::INDEX),
+                vertices: buffer(
+                    "Mesh Preview Vertices",
+                    vertices.len(),
+                    wgpu::BufferUsages::VERTEX,
+                ),
+                indices: buffer(
+                    "Mesh Preview Indices",
+                    indices.len(),
+                    wgpu::BufferUsages::INDEX,
+                ),
             });
             self.allocations += 1;
         }

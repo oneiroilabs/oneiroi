@@ -224,5 +224,9 @@ fn groups_can_be_read_and_made() {
     // The values and their offsets, and where the output goes.
     assert_eq!(shader.call_words, 9);
     assert!(shader.wgsl.contains("fn main_0(") && shader.wgsl.contains("fn main_1("));
-    assert!(shader.wgsl.contains("fn in_values_group_of(index: u32) -> u32"));
+    assert!(
+        shader
+            .wgsl
+            .contains("fn in_values_group_of(index: u32) -> u32")
+    );
 }

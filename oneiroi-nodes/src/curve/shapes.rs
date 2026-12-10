@@ -48,7 +48,11 @@ fn quarter_arc(center: Vec3, from: Vec3, to: Vec3) -> [Vec4; 4] {
     // The corner of the square the arc is inscribed in, with the weight
     // which makes it a circle.
     let corner = from + to - center;
-    let quadratic = [from.extend(1.0), (corner * FRAC_1_SQRT_2).extend(FRAC_1_SQRT_2), to.extend(1.0)];
+    let quadratic = [
+        from.extend(1.0),
+        (corner * FRAC_1_SQRT_2).extend(FRAC_1_SQRT_2),
+        to.extend(1.0),
+    ];
     [
         quadratic[0],
         (quadratic[0] + quadratic[1] * 2.0) / 3.0,
@@ -63,14 +67,20 @@ fn quarter_arc(center: Vec3, from: Vec3, to: Vec3) -> [Vec4; 4] {
 pub fn polyline(points: &[Vec3], closed: bool) -> Vec<CubicNurbsSegmentCache> {
     let mut corners: Vec<Vec3> = Vec::with_capacity(points.len() + 1);
     for point in points {
-        if corners.last().is_none_or(|last| last.distance_squared(*point) > 0.0) {
+        if corners
+            .last()
+            .is_none_or(|last| last.distance_squared(*point) > 0.0)
+        {
             corners.push(*point);
         }
     }
     if closed && corners.len() > 2 && corners[0] != *corners.last().unwrap() {
         corners.push(corners[0]);
     }
-    let pieces: Vec<_> = corners.windows(2).map(|edge| straight(edge[0], edge[1])).collect();
+    let pieces: Vec<_> = corners
+        .windows(2)
+        .map(|edge| straight(edge[0], edge[1]))
+        .collect();
     pieces_to_curve(&pieces)
 }
 
@@ -94,7 +104,9 @@ impl Outline for Circle {
             2 => -Vec3::X,
             _ => -Vec3::Y,
         } * radius;
-        let pieces: Vec<_> = (0..4).map(|quarter| quarter_arc(Vec3::ZERO, at(quarter), at(quarter + 1))).collect();
+        let pieces: Vec<_> = (0..4)
+            .map(|quarter| quarter_arc(Vec3::ZERO, at(quarter), at(quarter + 1)))
+            .collect();
         pieces_to_curve(&pieces)
     }
 }
@@ -127,7 +139,11 @@ impl Outline for Rectangle {
             if radius > 0.0 {
                 let (_, turn) = corners[(index + 1) % 4];
                 let center = next - *along * radius + turn * radius;
-                pieces.push(quarter_arc(center.extend(0.0), end.extend(0.0), (next + turn * radius).extend(0.0)));
+                pieces.push(quarter_arc(
+                    center.extend(0.0),
+                    end.extend(0.0),
+                    (next + turn * radius).extend(0.0),
+                ));
             }
         }
         pieces_to_curve(&pieces)
@@ -178,7 +194,9 @@ struct OutlinePorts<T>(std::marker::PhantomData<T>);
 
 impl<T: Outline> OutlinePorts<T> {
     const INPUTS: &'static [PortDecl] = &[PortDecl::new::<T>("shape")];
-    const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<CubicNurbsSegmentCache>("curve").grouped().follows(&[0])];
+    const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<CubicNurbsSegmentCache>("curve")
+        .grouped()
+        .follows(&[0])];
 }
 
 fn to_curve<T: Outline>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
@@ -188,7 +206,9 @@ fn to_curve<T: Outline>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 }
 
 /// Curves one after the other, and where each starts.
-fn curves(curves: impl Iterator<Item = Vec<CubicNurbsSegmentCache>>) -> (Vec<CubicNurbsSegmentCache>, Vec<u32>) {
+fn curves(
+    curves: impl Iterator<Item = Vec<CubicNurbsSegmentCache>>,
+) -> (Vec<CubicNurbsSegmentCache>, Vec<u32>) {
     let mut segments = Vec::new();
     let mut offsets = vec![0];
     for curve in curves {
@@ -266,7 +286,9 @@ mod tests {
     use super::*;
 
     fn length(curve: &[CubicNurbsSegmentCache]) -> f32 {
-        curve.last().map_or(0.0, |segment| segment.cumulative_length())
+        curve
+            .last()
+            .map_or(0.0, |segment| segment.cumulative_length())
     }
 
     /// Points all along `curve`, a few on every segment.
@@ -279,11 +301,19 @@ mod tests {
 
     #[test]
     fn a_polyline_goes_straight_from_point_to_point() {
-        let corners = [Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0), Vec3::new(3.0, 4.0, 0.0), Vec3::new(3.0, 4.0, 0.0)];
+        let corners = [
+            Vec3::ZERO,
+            Vec3::new(3.0, 0.0, 0.0),
+            Vec3::new(3.0, 4.0, 0.0),
+            Vec3::new(3.0, 4.0, 0.0),
+        ];
         let open = polyline(&corners, false);
         assert_eq!(open.len(), 2);
         assert!((length(&open) - 7.0).abs() < 1e-4);
-        for (segment, (from, to)) in open.iter().zip([(corners[0], corners[1]), (corners[1], corners[2])]) {
+        for (segment, (from, to)) in open
+            .iter()
+            .zip([(corners[0], corners[1]), (corners[1], corners[2])])
+        {
             assert!(segment.evaluate(0.0).0.distance(from) < 1e-5);
             assert!(segment.evaluate(1.0).0.distance(to) < 1e-5);
             // As fast everywhere, so halfway is in the middle.
@@ -301,7 +331,11 @@ mod tests {
     fn a_circle_is_exact_as_a_curve() {
         let curve = Circle::new(2.0).curve();
         assert_eq!(curve.len(), 4);
-        assert!((length(&curve) - TAU * 2.0).abs() < 1e-3, "{}", length(&curve));
+        assert!(
+            (length(&curve) - TAU * 2.0).abs() < 1e-3,
+            "{}",
+            length(&curve)
+        );
         for point in points(&curve) {
             assert!((point.length() - 2.0).abs() < 1e-5 && point.z == 0.0);
         }
@@ -322,7 +356,11 @@ mod tests {
         let round = Rectangle::new(4.0, 2.0, 0.5).curve();
         assert_eq!(round.len(), 8);
         let expected = 12.0 - 8.0 * 0.5 + TAU * 0.5;
-        assert!((length(&round) - expected).abs() < 1e-3, "{}", length(&round));
+        assert!(
+            (length(&round) - expected).abs() < 1e-3,
+            "{}",
+            length(&round)
+        );
         for point in points(&round) {
             // Inside the rectangle, and on the arc where it is round.
             assert!(point.x.abs() <= 2.0 + 1e-5 && point.y.abs() <= 1.0 + 1e-5);

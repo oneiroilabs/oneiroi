@@ -43,7 +43,9 @@ impl View {
     fn of(points: &[Vec2], bounds: Rectangle) -> Self {
         let (min, max) = points
             .iter()
-            .fold((Vec2::ZERO, Vec2::ONE), |(min, max), point| (min.min(*point), max.max(*point)));
+            .fold((Vec2::ZERO, Vec2::ONE), |(min, max), point| {
+                (min.min(*point), max.max(*point))
+            });
         Self { min, max, bounds }
     }
 
@@ -60,13 +62,19 @@ impl View {
     fn to_screen(&self, point: Vec2) -> Point {
         let inner = self.inner();
         let at = (point - self.min) / (self.max - self.min).max(Vec2::splat(1e-6));
-        Point::new(inner.x + at.x * inner.width, inner.y + (1.0 - at.y) * inner.height)
+        Point::new(
+            inner.x + at.x * inner.width,
+            inner.y + (1.0 - at.y) * inner.height,
+        )
     }
 
     /// The point drawn at `position`, in the pixels of the canvas.
     fn to_plane(&self, position: Point) -> Vec2 {
         let inner = self.inner();
-        let at = Vec2::new((position.x - inner.x) / inner.width, 1.0 - (position.y - inner.y) / inner.height);
+        let at = Vec2::new(
+            (position.x - inner.x) / inner.width,
+            1.0 - (position.y - inner.y) / inner.height,
+        );
         self.min + at * (self.max - self.min)
     }
 }
@@ -167,11 +175,17 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
         let line = |from: Vec2, to: Vec2| Path::line(view.to_screen(from), view.to_screen(to));
         for quarter in 0..=4 {
             let x = quarter as f32 / 4.0;
-            frame.stroke(&line(Vec2::new(x, view.min.y), Vec2::new(x, view.max.y)), grid);
+            frame.stroke(
+                &line(Vec2::new(x, view.min.y), Vec2::new(x, view.max.y)),
+                grid,
+            );
         }
         // Each labelled inside the graph: 1 under its line, 0 over it.
         for (y, below) in [(0.0, -12.0), (1.0, 1.0)] {
-            frame.stroke(&line(Vec2::new(view.min.x, y), Vec2::new(view.max.x, y)), grid);
+            frame.stroke(
+                &line(Vec2::new(view.min.x, y), Vec2::new(view.max.x, y)),
+                grid,
+            );
             frame.fill_text(Text {
                 content: format!("{y}"),
                 position: view.to_screen(Vec2::new(view.min.x, y)) + iced::Vector::new(3.0, below),
@@ -189,10 +203,17 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
                     builder.line_to(view.to_screen(*point));
                 }
             });
-            frame.stroke(&path, Stroke::default().with_width(2.0).with_color(palette.primary.base.color));
+            frame.stroke(
+                &path,
+                Stroke::default()
+                    .with_width(2.0)
+                    .with_color(palette.primary.base.color),
+            );
         }
 
-        let hovered = cursor.position_in(bounds).and_then(|position| self.picked(&view, position));
+        let hovered = cursor
+            .position_in(bounds)
+            .and_then(|position| self.picked(&view, position));
         for (index, point) in self.drawing.points.iter().enumerate() {
             let active = state.dragged == Some(index) || hovered == Some(index);
             let size = if active { 9.0 } else { 7.0 };
@@ -201,16 +222,27 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
                 true => palette.primary.strong.color,
                 false => palette.background.base.text,
             };
-            frame.fill_rectangle(center - iced::Vector::new(size / 2.0, size / 2.0), Size::new(size, size), color);
+            frame.fill_rectangle(
+                center - iced::Vector::new(size / 2.0, size / 2.0),
+                Size::new(size, size),
+                color,
+            );
         }
         vec![frame.into_geometry()]
     }
 
-    fn mouse_interaction(&self, state: &State, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+    fn mouse_interaction(
+        &self,
+        state: &State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
         let view = View::of(&self.drawing.points, bounds);
         match (state.dragged, cursor.position_in(bounds)) {
             (Some(_), _) => mouse::Interaction::Grabbing,
-            (None, Some(position)) if self.picked(&view, position).is_some() => mouse::Interaction::Grab,
+            (None, Some(position)) if self.picked(&view, position).is_some() => {
+                mouse::Interaction::Grab
+            }
             (None, Some(_)) => mouse::Interaction::Crosshair,
             (None, None) => mouse::Interaction::default(),
         }
@@ -226,7 +258,10 @@ mod tests {
         let bounds = Rectangle::new(Point::ORIGIN, Size::new(220.0, 120.0));
         let view = View::of(&[Vec2::new(0.0, -1.0), Vec2::new(1.0, 2.0)], bounds);
         // Beyond `0..=1` it shows more.
-        assert_eq!((view.min, view.max), (Vec2::new(0.0, -1.0), Vec2::new(1.0, 2.0)));
+        assert_eq!(
+            (view.min, view.max),
+            (Vec2::new(0.0, -1.0), Vec2::new(1.0, 2.0))
+        );
         for point in [Vec2::ZERO, Vec2::new(0.25, 1.5), Vec2::new(1.0, -1.0)] {
             assert!(view.to_plane(view.to_screen(point)).distance(point) < 1e-5);
         }
