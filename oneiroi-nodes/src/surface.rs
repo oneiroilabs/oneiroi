@@ -81,7 +81,9 @@ fn bounds<S: Surface>(words: &[u32]) -> Option<(Vec3, f32)> {
     let (min, max) = patches
         .iter()
         .map(Surface::extent)
-        .fold((Vec3::MAX, Vec3::MIN), |(min, max), (low, high)| (min.min(low), max.max(high)));
+        .fold((Vec3::MAX, Vec3::MIN), |(min, max), (low, high)| {
+            (min.min(low), max.max(high))
+        });
     (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
 }
 

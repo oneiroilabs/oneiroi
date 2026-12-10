@@ -68,7 +68,12 @@ fn bernstein(t: f32) -> Vec4 {
 /// Their derivatives at `t`.
 fn bernstein_derivative(t: f32) -> Vec4 {
     let s = 1.0 - t;
-    Vec4::new(-3.0 * s * s, 3.0 * s * (s - 2.0 * t), 3.0 * t * (2.0 * s - t), 3.0 * t * t)
+    Vec4::new(
+        -3.0 * s * s,
+        3.0 * s * (s - 2.0 * t),
+        3.0 * t * (2.0 * s - t),
+        3.0 * t * t,
+    )
 }
 
 /// What every point at one `u` of a [`NurbsPatch`] shares: the curve across
@@ -98,7 +103,9 @@ impl NurbsPatch {
     /// Where it is, its tangents along `u` and `v`, at `row` and `v`.
     fn derivatives(row: &NurbsRow, v: f32) -> (Vec3, Vec3, Vec3) {
         let (b, db) = (bernstein(v), bernstein_derivative(v));
-        let combine = |points: &[Vec4; 4], w: Vec4| points[0] * w.x + points[1] * w.y + points[2] * w.z + points[3] * w.w;
+        let combine = |points: &[Vec4; 4], w: Vec4| {
+            points[0] * w.x + points[1] * w.y + points[2] * w.z + points[3] * w.w
+        };
         let point = combine(&row.points, b);
         let along = combine(&row.derivatives, b);
         let across = combine(&row.points, db);
@@ -143,7 +150,9 @@ impl NurbsPatch {
 /// measured against the other.
 fn degenerate(along: Vec3, across: Vec3) -> bool {
     let (a, b) = (along.length(), across.length());
-    a.min(b) <= 1e-5 * a.max(b) || across.cross(along).length() <= 1e-6 * a * b || !(a * b).is_finite()
+    a.min(b) <= 1e-5 * a.max(b)
+        || across.cross(along).length() <= 1e-6 * a * b
+        || !(a * b).is_finite()
 }
 
 impl Surface for NurbsPatch {
@@ -152,7 +161,10 @@ impl Surface for NurbsPatch {
     fn row(&self, u: f32) -> NurbsRow {
         let (b, db) = (bernstein(u), bernstein_derivative(u));
         let column = |j: usize, w: Vec4| {
-            self.control_point(0, j) * w.x + self.control_point(1, j) * w.y + self.control_point(2, j) * w.z + self.control_point(3, j) * w.w
+            self.control_point(0, j) * w.x
+                + self.control_point(1, j) * w.y
+                + self.control_point(2, j) * w.z
+                + self.control_point(3, j) * w.w
         };
         NurbsRow {
             points: [0, 1, 2, 3].map(|j| column(j, b)),
@@ -168,7 +180,11 @@ impl Surface for NurbsPatch {
     /// Around its control points, which hold all of it where no weight is
     /// negative.
     fn extent(&self) -> (Vec3, Vec3) {
-        let points = self.points.iter().flatten().map(|point| Vec4::from_array(*point));
+        let points = self
+            .points
+            .iter()
+            .flatten()
+            .map(|point| Vec4::from_array(*point));
         points.fold((Vec3::MAX, Vec3::MIN), |(min, max), point| {
             let point = point.xyz() / point.w;
             (min.min(point), max.max(point))
@@ -187,7 +203,8 @@ fn lerp(range: [f32; 2], t: f32) -> f32 {
 }
 
 impl Shape for NurbsPatch {
-    const INSTANCES: TypeInfo = TypeInfo::instances("instances<nurbs_patch>", &<NurbsPatch as DataType>::INFO);
+    const INSTANCES: TypeInfo =
+        TypeInfo::instances("instances<nurbs_patch>", &<NurbsPatch as DataType>::INFO);
     const INSTANCES_LABEL: &'static str = "NURBS surface instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
@@ -195,7 +212,11 @@ impl Shape for NurbsPatch {
         let mut patches = Vec::new();
         let mut patch_offsets = vec![0];
         for curve in offsets.windows(2) {
-            patches.extend(revolve(&curves[curve[0] as usize..curve[1] as usize], Vec3::Y, 250.0));
+            patches.extend(revolve(
+                &curves[curve[0] as usize..curve[1] as usize],
+                Vec3::Y,
+                250.0,
+            ));
             patch_offsets.push(patches.len() as u32);
         }
         vec![(patches, patch_offsets)]
@@ -263,7 +284,8 @@ fn arc_around(point: Vec3, axis: Vec3, from: f32, to: f32, weight: f32) -> [Vec4
         Some(e1) => (e1, axis.cross(e1)),
         None => (Vec3::ZERO, Vec3::ZERO),
     };
-    let at = |angle: f32, reach: f32| height + (e1 * angle.cos() + e2 * angle.sin()) * radius * reach;
+    let at =
+        |angle: f32, reach: f32| height + (e1 * angle.cos() + e2 * angle.sin()) * radius * reach;
     cubic([
         at(from, 1.0).extend(1.0) * weight,
         (at(from + half, 1.0 / middle) * middle).extend(middle) * weight,
@@ -282,16 +304,26 @@ pub fn revolve(curve: &[CubicNurbsSegmentCache], axis: Vec3, degrees: f32) -> Ve
     let turns = quarter_turns(degrees);
     curve
         .iter()
-        .flat_map(|segment| (0..turns).map(move |turn| revolved(segment, axis, degrees, turns, turn)))
+        .flat_map(|segment| {
+            (0..turns).map(move |turn| revolved(segment, axis, degrees, turns, turn))
+        })
         .collect()
 }
 
 /// Piece `turn` of `turns` of `segment` turned `degrees` around the unit
 /// `axis`. The same as `revolve_patch` on the GPU.
-fn revolved(segment: &CubicNurbsSegmentCache, axis: Vec3, degrees: f32, turns: usize, turn: usize) -> NurbsPatch {
+fn revolved(
+    segment: &CubicNurbsSegmentCache,
+    axis: Vec3,
+    degrees: f32,
+    turns: usize,
+    turn: usize,
+) -> NurbsPatch {
     let step = degrees.to_radians() / turns as f32;
     let (from, to) = (step * turn as f32, step * (turn + 1) as f32);
-    let points = segment.bezier().map(|point| arc_around(point.xyz() / point.w, axis, from, to, point.w));
+    let points = segment
+        .bezier()
+        .map(|point| arc_around(point.xyz() / point.w, axis, from, to, point.w));
     let end = segment.cumulative_length();
     let around = [turn as f32 / turns as f32, (turn + 1) as f32 / turns as f32];
     NurbsPatch::new(points, [end - segment.length(), end], around)
@@ -372,7 +404,12 @@ fn loft_piece(curve: &[CubicNurbsSegmentCache], pieces: usize, piece: usize) -> 
 
 /// Patch `index` of a loft through `curves`, `pieces` across: the same as
 /// `loft_patch` on the GPU.
-fn lofted_patch(curves: &[&[CubicNurbsSegmentCache]], how: u32, pieces: usize, index: usize) -> NurbsPatch {
+fn lofted_patch(
+    curves: &[&[CubicNurbsSegmentCache]],
+    how: u32,
+    pieces: usize,
+    index: usize,
+) -> NurbsPatch {
     let (k, piece) = (index / pieces, index % pieces);
     let last = curves.len() - 1;
     let at = |k: usize| loft_piece(curves[k], pieces, piece);
@@ -383,14 +420,32 @@ fn lofted_patch(curves: &[&[CubicNurbsSegmentCache]], how: u32, pieces: usize, i
             // to the one after, or to and from the neighbour at the ends.
             let before = if k == 0 { a } else { at(k - 1) };
             let after = if k + 1 == last { b } else { at(k + 2) };
-            let (from_a, from_b) = (if k == 0 { 1.0 } else { 0.5 }, if k + 1 == last { 1.0 } else { 0.5 });
+            let (from_a, from_b) = (
+                if k == 0 { 1.0 } else { 0.5 },
+                if k + 1 == last { 1.0 } else { 0.5 },
+            );
             [0, 1, 2, 3].map(|j| {
-                let heading_a = if k == 0 { b[j] - a[j] } else { (b[j] - before[j]) * from_a };
-                let heading_b = if k + 1 == last { b[j] - a[j] } else { (after[j] - a[j]) * from_b };
+                let heading_a = if k == 0 {
+                    b[j] - a[j]
+                } else {
+                    (b[j] - before[j]) * from_a
+                };
+                let heading_b = if k + 1 == last {
+                    b[j] - a[j]
+                } else {
+                    (after[j] - a[j]) * from_b
+                };
                 [a[j], a[j] + heading_a / 3.0, b[j] - heading_b / 3.0, b[j]]
             })
         }
-        _ => [0, 1, 2, 3].map(|j| [a[j], a[j].lerp(b[j], 1.0 / 3.0), a[j].lerp(b[j], 2.0 / 3.0), b[j]]),
+        _ => [0, 1, 2, 3].map(|j| {
+            [
+                a[j],
+                a[j].lerp(b[j], 1.0 / 3.0),
+                a[j].lerp(b[j], 2.0 / 3.0),
+                b[j],
+            ]
+        }),
     };
     let points = [0, 1, 2, 3].map(|i| [0, 1, 2, 3].map(|j| columns[j][i]));
     // Along: from curve to curve. Across: where the piece is along the
@@ -551,7 +606,12 @@ fn revolve_offset(group: u32) -> u32 {
 /// The inputs of [`REVOLVE`] as words: curves of as many `points`.
 fn revolve_example(points: &[usize], axis: Vec3, degrees: f32) -> Vec<Vec<u32>> {
     let (curves, offsets) = crate::curve::example_curves(points);
-    vec![bytemuck::cast_slice(&curves).to_vec(), bytemuck::cast_slice(&[axis]).to_vec(), bytemuck::cast_slice(&[degrees]).to_vec(), offsets]
+    vec![
+        bytemuck::cast_slice(&curves).to_vec(),
+        bytemuck::cast_slice(&[axis]).to_vec(),
+        bytemuck::cast_slice(&[degrees]).to_vec(),
+        offsets,
+    ]
 }
 
 fn revolve_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
@@ -743,14 +803,22 @@ fn loft_example(points: &[usize], how: u32) -> Vec<Vec<u32>> {
     let curves: Vec<_> = offsets
         .windows(2)
         .enumerate()
-        .flat_map(|(k, curve)| curves[curve[0] as usize..curve[1] as usize].iter().map(move |segment| segment.translated(Vec3::Z * 2.0 * k as f32)))
+        .flat_map(|(k, curve)| {
+            curves[curve[0] as usize..curve[1] as usize]
+                .iter()
+                .map(move |segment| segment.translated(Vec3::Z * 2.0 * k as f32))
+        })
         .collect();
     vec![bytemuck::cast_slice(&curves).to_vec(), vec![how], offsets]
 }
 
 fn loft_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let curves = inputs.get::<CubicNurbsSegmentCache>(0);
-    let sections: Vec<&[CubicNurbsSegmentCache]> = inputs.groups(0).into_iter().map(|curve| &curves[curve]).collect();
+    let sections: Vec<&[CubicNurbsSegmentCache]> = inputs
+        .groups(0)
+        .into_iter()
+        .map(|curve| &curves[curve])
+        .collect();
     outputs.set(0, &loft(&sections, inputs.choice(1) as u32));
 }
 
