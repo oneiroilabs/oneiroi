@@ -1036,3 +1036,34 @@ fn every_meshlet_gets_a_colour_of_its_own() {
         }
     }
 }
+
+/// Shaders compiled ahead of time on another thread are the ones a stage
+/// would build itself, and while they compile a frame still goes through.
+#[test]
+fn shaders_compiled_in_the_background_draw_alike() {
+    let Some(mut scene) = instances_scene() else {
+        return;
+    };
+    for (name, mut built) in stages(&scene) {
+        let mut early = DrawStage::new(&scene.device, FORMAT);
+        if !built.uses_mesh_shaders() {
+            early = early.without_mesh_shaders();
+        }
+        early.compile_in_background(&scene.device, scene.registry.drawables());
+        let view = scene.auto(4.0, LodColors::Shaded);
+        // Drawn with fixed steps or not at all yet, depending on how far
+        // the other thread got. Neither waits for it.
+        scene.instances(&mut early, view, 0.0);
+        early.wait_for_pipelines();
+        assert!(!early.compiling(), "{name}");
+        assert!(early.errors().is_empty(), "{name}: {:?}", early.errors());
+
+        let (instances, copies) = (
+            scene.instances(&mut early, view, 0.0),
+            scene.output(&mut early, "copies", view),
+        );
+        assert!(covered(&copies) > 300, "{name}");
+        assert_eq!(instances, scene.instances(&mut built, view, 0.0), "{name}: instances");
+        assert_eq!(copies, scene.output(&mut built, "copies", view), "{name}: copies");
+    }
+}

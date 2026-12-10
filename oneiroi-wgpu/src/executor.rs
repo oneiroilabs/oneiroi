@@ -1,6 +1,9 @@
 //! Runs nodes on the GPU.
 
-use std::{collections::HashMap, num::NonZeroU32};
+use std::{
+    collections::{HashMap, HashSet},
+    num::NonZeroU32,
+};
 
 use oneiroi_core::{
     engine::{CpuExecutor, Executor, Phases, Work},
@@ -8,6 +11,47 @@ use oneiroi_core::{
     shader::{self, CALL_WINDOW, GATHER, GATHER_CALL_WORDS, ShaderError, WORKGROUP_SIZE},
     store::{ContentKey, Handle, KeyMap, Store},
 };
+
+use crate::background::{Background, PipelineCache};
+
+/// The pipelines of the kernel `node` has for a device with `caps`, `None`
+/// if it has none, or why the device refused them.
+fn build_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    caps: Caps,
+    cache: Option<&PipelineCache>,
+    node: &'static NodeDef,
+) -> Result<Option<Pipeline>, ShaderError> {
+    let Some(kernel) = node.gpu_kernel(caps) else {
+        return Ok(None);
+    };
+    let shader = shader::compute(node, kernel)?;
+    let stages = kernel
+        .stages
+        .iter()
+        .enumerate()
+        .map(|(index, stage)| stage.words.is_none().then(|| shader::stage_entry(index)));
+    let outputs = kernel
+        .outputs
+        .iter()
+        .enumerate()
+        .map(|(index, output)| output.words.is_none().then(|| format!("main_{index}")));
+    let pipelines = stages
+        .chain(outputs)
+        .map(|entry| {
+            entry
+                .map(|entry| GpuExecutor::compute_pipeline(device, layout, cache, node.id, &shader.wgsl, &entry))
+                .transpose()
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|message| ShaderError::Invalid { node: node.id, message })?;
+    Ok(Some(Pipeline {
+        kernel,
+        pipelines,
+        call_words: shader.call_words,
+    }))
+}
 
 /// How many nodes ran where since the executor was made.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -190,6 +234,9 @@ pub struct GpuExecutor {
     encoder: Option<wgpu::CommandEncoder>,
     /// By the id of the node. `None` for nodes which run on the CPU.
     pipelines: HashMap<&'static str, Option<Pipeline>>,
+    /// The pipelines still being compiled on another thread.
+    background: Option<Background<&'static str, Result<Option<Pipeline>, ShaderError>>>,
+    cache: Option<PipelineCache>,
     stats: GpuStats,
     errors: Vec<ShaderError>,
     /// Timestamps around every compute pass, while profiling.
@@ -262,6 +309,8 @@ impl GpuExecutor {
             readback: None,
             encoder: None,
             pipelines: HashMap::new(),
+            background: None,
+            cache: None,
             stats: GpuStats {
                 buffers: 1,
                 ..GpuStats::default()
@@ -388,7 +437,7 @@ impl GpuExecutor {
         // Without it nothing runs on the device, since what is taken apart
         // there has to be put together there as well.
         let gather =
-            Self::compute_pipeline(device, &pipeline_layout, "Oneiroi Gather", GATHER, "main")
+            Self::compute_pipeline(device, &pipeline_layout, None, "Oneiroi Gather", GATHER, "main")
                 .inspect_err(|error| eprintln!("oneiroi: no kernels on this device: {error}"))
                 .ok()?;
         Some(Bindless {
@@ -407,6 +456,7 @@ impl GpuExecutor {
     fn compute_pipeline(
         device: &wgpu::Device,
         layout: &wgpu::PipelineLayout,
+        cache: Option<&PipelineCache>,
         label: &str,
         wgsl: &str,
         entry: &str,
@@ -422,7 +472,7 @@ impl GpuExecutor {
             module: &module,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            cache: None,
+            cache: cache.map(PipelineCache::get),
         });
         match pollster::block_on(scope.pop()) {
             Some(error) => Err(error.to_string()),
@@ -450,57 +500,98 @@ impl GpuExecutor {
     }
 
     fn pipeline(&mut self, node: &'static NodeDef) -> Option<&Pipeline> {
+        self.receive_pipelines();
         if !self.pipelines.contains_key(node.id) {
-            let bindless = self.bindless.as_ref();
-            let pipeline = bindless
-                .and_then(|bindless| Some((bindless, node.gpu_kernel(self.caps)?)))
-                .and_then(|(bindless, kernel)| {
-                    let shader = shader::compute(node, kernel).and_then(|shader| {
-                        let stages = kernel.stages.iter().enumerate().map(|(index, stage)| {
-                            stage.words.is_none().then(|| shader::stage_entry(index))
-                        });
-                        let outputs = kernel.outputs.iter().enumerate().map(|(index, output)| {
-                            output.words.is_none().then(|| format!("main_{index}"))
-                        });
-                        let pipelines = stages
-                            .chain(outputs)
-                            .map(|entry| {
-                                entry
-                                    .map(|entry| {
-                                        Self::compute_pipeline(
-                                            &self.device,
-                                            &bindless.pipeline_layout,
-                                            node.id,
-                                            &shader.wgsl,
-                                            &entry,
-                                        )
-                                    })
-                                    .transpose()
-                            })
-                            .collect::<Result<Vec<_>, _>>()
-                            .map_err(|message| ShaderError::Invalid {
-                                node: node.id,
-                                message,
-                            })?;
-                        Ok(Pipeline {
-                            kernel,
-                            pipelines,
-                            call_words: shader.call_words,
-                        })
-                    });
-                    match shader {
-                        Ok(pipeline) => Some(pipeline),
-                        // The node runs on the CPU instead.
-                        Err(error) => {
-                            eprintln!("oneiroi: {error}");
-                            self.errors.push(error);
-                            None
-                        }
-                    }
-                });
-            self.pipelines.insert(node.id, pipeline);
+            // The CPU runs it until the other thread has it ready.
+            if self.background.as_ref().is_some_and(|background| background.is_pending(&node.id)) {
+                return None;
+            }
+            let bindless = self.bindless.as_ref()?;
+            let built = build_pipeline(&self.device, &bindless.pipeline_layout, self.caps, self.cache.as_ref(), node);
+            self.keep_pipeline(node.id, built);
         }
         self.pipelines[node.id].as_ref()
+    }
+
+    fn keep_pipeline(&mut self, id: &'static str, built: Result<Option<Pipeline>, ShaderError>) {
+        let pipeline = built.unwrap_or_else(|error| {
+            // The node runs on the CPU instead.
+            eprintln!("oneiroi: {error}");
+            self.errors.push(error);
+            None
+        });
+        self.pipelines.insert(id, pipeline);
+    }
+
+    fn receive_pipelines(&mut self) {
+        let Some(mut background) = self.background.take() else {
+            return;
+        };
+        background.receive(|id, built| self.keep_pipeline(id, built));
+        if !background.is_done() {
+            self.background = Some(background);
+        }
+    }
+
+    /// Uses `cache` for every pipeline made from now on. See
+    /// [`GpuExecutor::compile_in_background`] for when it is saved.
+    pub fn use_pipeline_cache(&mut self, cache: PipelineCache) {
+        self.cache = Some(cache);
+    }
+
+    /// Starts compiling the kernel of every one of `nodes` that has one for
+    /// this device on another thread, `registry.iter()` for all there are.
+    /// Call it once there is a device, before any graph is loaded: a node
+    /// whose pipeline is not ready yet runs on the CPU meanwhile, instead
+    /// of the frame waiting for the driver. The pipeline cache, if there
+    /// is one, is saved once all of them are done.
+    pub fn compile_in_background(&mut self, nodes: impl IntoIterator<Item = &'static NodeDef>) {
+        let Some(layout) = self.bindless.as_ref().map(|bindless| bindless.pipeline_layout.clone()) else {
+            return;
+        };
+        self.receive_pipelines();
+        let caps = self.caps;
+        let mut ids = HashSet::new();
+        let nodes: Vec<&'static NodeDef> = nodes
+            .into_iter()
+            .filter(|node| node.gpu_kernel(caps).is_some() && !self.pipelines.contains_key(node.id))
+            .filter(|node| ids.insert(node.id))
+            .filter(|node| !self.background.as_ref().is_some_and(|background| background.is_pending(&node.id)))
+            .collect();
+        if nodes.is_empty() {
+            return;
+        }
+        let by_id: HashMap<&'static str, &'static NodeDef> = nodes.iter().map(|node| (node.id, *node)).collect();
+        let (device, cache) = (self.device.clone(), self.cache.clone());
+        let saved = self.cache.clone();
+        let started = Background::spawn(
+            "oneiroi kernels",
+            nodes.iter().map(|node| node.id).collect(),
+            move |id| build_pipeline(&device, &layout, caps, cache.as_ref(), by_id[id]),
+            move || {
+                if let Some(cache) = saved {
+                    cache.save_or_warn();
+                }
+            },
+        );
+        // What an earlier call still compiles is waited for first, so
+        // nothing of it gets lost.
+        if let Some(mut earlier) = self.background.take() {
+            earlier.wait(|id, built| self.keep_pipeline(id, built));
+        }
+        self.background = Some(started);
+    }
+
+    /// Whether pipelines are still being compiled on another thread.
+    pub fn compiling(&self) -> bool {
+        self.background.as_ref().is_some_and(|background| !background.is_done())
+    }
+
+    /// Waits until every pipeline being compiled on another thread is ready.
+    pub fn wait_for_pipelines(&mut self) {
+        if let Some(mut background) = self.background.take() {
+            background.wait(|id, built| self.keep_pipeline(id, built));
+        }
     }
 
     /// The buffer which mirrors a page of the store. Whoever draws a value
