@@ -26,6 +26,12 @@ package.edition = "2024"
 insta.opt-level = 3
 similar.opt-level = 3
 
+# Dependencies built optimized in dev too: unoptimized iced, wgpu and lyon
+# take most of a frame of the editor. Built once, the crates of the
+# workspace still build fast and debug as before.
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
 strip = "symbols"
 lto = "fat"
