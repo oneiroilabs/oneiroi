@@ -1,6 +1,8 @@
+#![expect(dead_code, reason = "the sweep iterator is unfinished")]
+
 use glam::Vec2;
 
-use crate::curve::{Curve, RmfSample, ops::resample::ResampleIter};
+use crate::curve::{Curve, RmfSample};
 
 pub struct CurveSweepIter<
     'a,

@@ -7,11 +7,11 @@ use oneiroi_core::{
     program::{BuildError, ProgramBuilder, ProgramId},
 };
 use oneiroi_graph::{
-    About, Context, EditError, FormatError, Graph, Inline, Input, Library, LibraryError, LowerErrorKind, NodeId,
+    About, Context, EditError, FormatError, Graph, Inline, Library, LibraryError, LowerErrorKind, NodeId,
     Note, Value,
 };
 use oneiroi_nodes::{
-    curve::{ControlPoint, NURBS, SWEEP, nurbs::clamped_uniform_knots, swept},
+    curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots, swept},
     primitive::CIRCLE,
     surface,
 };

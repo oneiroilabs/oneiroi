@@ -38,6 +38,22 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 
+# Lints the crates of the engine opt into with `[lints] workspace = true`.
+# CI fails on any other warning of clippy.
+[workspace.lints.clippy]
+# A list of ranges with a single one is still a list: the groups of
+# something which has none.
+single_range_in_vec_init = "allow"
+# `!(a <= b)` is true for NaN, on purpose.
+neg_cmp_op_on_partial_ord = "allow"
+# Kernels and GPU setup take many plain arguments, and indices are often
+# what is meant.
+too_many_arguments = "allow"
+type_complexity = "allow"
+needless_range_loop = "allow"
+# Errors are cold: a big one costs nothing on the path which works.
+result_large_err = "allow"
+
 [workspace.dependencies]
 oneiroi = { path = "./oneiroi" }
 oneiroi-core = { path = "./oneiroi-core" }

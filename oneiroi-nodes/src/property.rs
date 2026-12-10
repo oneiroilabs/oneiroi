@@ -1,3 +1,5 @@
+#![expect(dead_code, reason = "properties are not used by nodes yet")]
+
 use oneiroi_core::types::DataType;
 use serde::{Deserialize, Serialize};
 

@@ -1,6 +1,6 @@
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{Data, DeriveInput, Expr, Fields, ItemStruct, Lit, Meta, parse_macro_input};
+use syn::{Expr, Fields, ItemStruct, Lit, Meta, parse_macro_input};
 
 #[proc_macro_attribute]
 pub fn graph_node(_attr: TokenStream, item: TokenStream) -> TokenStream {

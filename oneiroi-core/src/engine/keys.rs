@@ -126,7 +126,7 @@ impl Keys {
                 let callee = programs.get(callee).hash;
                 for (output, slot) in op.outputs.iter().enumerate() {
                     slots[slot.0 as usize] =
-                        ContentKey::derive_for_each(callee, element as u32, max, output as u32, inputs);
+                        ContentKey::derive_for_each(callee, element, max, output as u32, inputs);
                 }
             }
         }

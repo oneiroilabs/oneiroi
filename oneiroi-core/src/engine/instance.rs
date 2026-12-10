@@ -129,7 +129,7 @@ impl<E: Executor> Engine<E> {
             .param_index(name)
             .ok_or_else(|| ParamError::Unknown(name.into()))?;
         let ty = program.slot(program.params[index].slot).ty;
-        if words.len() % ty.words as usize != 0 {
+        if !words.len().is_multiple_of(ty.words as usize) {
             return Err(ParamError::Words {
                 param: name.into(),
                 expected: ty.name,

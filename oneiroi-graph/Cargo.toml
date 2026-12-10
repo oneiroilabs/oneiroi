@@ -18,3 +18,6 @@ oneiroi-core.workspace = true
 [dev-dependencies]
 glam.workspace = true
 oneiroi-nodes.workspace = true
+
+[lints]
+workspace = true

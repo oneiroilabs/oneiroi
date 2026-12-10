@@ -310,7 +310,7 @@ impl Primitive for Shot {
         );
         let size = viewport.physical_size();
         let size = (size.width, size.height);
-        let mut view = DrawView {
+        let view = DrawView {
             view_projection: camera.view_projection(bounds.width / bounds.height.max(1.0)),
             light: camera.position() - camera.target(),
             color: Vec3::new(0.8, 0.7, 0.6),

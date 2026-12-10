@@ -25,7 +25,7 @@ pub(crate) fn version(
 
     let id = format!("{}<{ty}>", generic.id);
     let mut versions = VERSIONS.lock().unwrap();
-    *versions
+    versions
         .entry(id.clone())
         .or_insert_with(|| Box::leak(Box::new(make(id.leak()))))
 }

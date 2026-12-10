@@ -147,7 +147,7 @@ impl PipelineCache {
         // The keys only count along with the cache they were saved with.
         let on_disk = match data {
             Some(_) => std::fs::read(path.with_extension("keys"))
-                .map(|bytes| bytes.chunks_exact(8).map(|key| u64::from_le_bytes(key.try_into().unwrap())).collect())
+                .map(|bytes| bytes.as_chunks::<8>().0.iter().map(|key| u64::from_le_bytes(*key)).collect())
                 .unwrap_or_default(),
             None => HashSet::new(),
         };

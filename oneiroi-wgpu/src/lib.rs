@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 use oneiroi_nodes::curve::nurbs::{CubicNurbs, CubicNurbsSegmentCache};
 use wgpu::{
-    BindGroup, BindGroupLayout, Buffer, ComputePipeline, MeshState, RenderPipeline, TextureFormat,
+    BindGroup, BindGroupLayout, Buffer, ComputePipeline, RenderPipeline, TextureFormat,
     util::DeviceExt,
 };
 use winit::{event_loop::OwnedDisplayHandle, window::Window};

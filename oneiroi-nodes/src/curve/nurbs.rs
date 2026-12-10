@@ -509,7 +509,9 @@ pub fn locate(num_segments: usize, t: f32) -> (usize, f32) {
 #[derive(Debug, Clone)]
 pub struct CubicNurbs {
     /// Includes the weight of the point in the w coordinate.
+    #[expect(dead_code, reason = "only read by the unfinished to_gpu_matrices")]
     points: Vec<Vec4>,
+    #[expect(dead_code, reason = "only read by the unfinished to_gpu_matrices")]
     knots: Vec<f32>,
     segments: Vec<CubicNurbsSegmentCache>,
 }
@@ -573,6 +575,7 @@ impl CubicNurbs {
     }
 
     //WIP
+    #[expect(dead_code, reason = "unfinished")]
     fn to_gpu_matrices(&self) -> Vec<CubicNurbsSegmentCache> {
         let knots = &self.knots;
         let points = &self.points;

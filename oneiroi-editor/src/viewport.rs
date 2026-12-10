@@ -11,7 +11,7 @@ use iced::{
 };
 use oneiroi_nodes::curve::nurbs::CubicNurbs;
 use oneiroi_wgpu::{
-    PipelineState, RmfVisualizerUniforms, SdfUniforms, State, TubeUniforms, orbit::OrbitCamera,
+    PipelineState, RmfVisualizerUniforms, SdfUniforms, TubeUniforms, orbit::OrbitCamera,
 };
 
 use crate::Message;
@@ -208,8 +208,8 @@ impl shader::Program<Message> for OneiroiScene {
     fn draw(
         &self,
         state: &Self::State,
-        cursor: iced_core::mouse::Cursor,
-        bounds: iced::Rectangle,
+        _cursor: iced_core::mouse::Cursor,
+        _bounds: iced::Rectangle,
     ) -> Self::Primitive {
         Prim {
             camera: state.0,
@@ -229,6 +229,7 @@ impl shader::Program<Message> for OneiroiScene {
 
 #[derive(Debug)]
 pub struct Prim {
+    #[expect(dead_code, reason = "not read yet")]
     camera: OrbitCamera,
     curve: CubicNurbs,
     vis_uniforms: RmfVisualizerUniforms,
@@ -244,7 +245,7 @@ impl Primitive for Prim {
         pipeline: &mut Self::Pipeline,
         device: &iced::wgpu::Device,
         queue: &iced::wgpu::Queue,
-        bounds: &iced::Rectangle,
+        _bounds: &iced::Rectangle,
         viewport: &shader::Viewport,
     ) {
         let size = (
@@ -289,7 +290,7 @@ pub struct OneiroiPipe(PipelineState);
 impl Pipeline for OneiroiPipe {
     fn new(
         device: &iced::wgpu::Device,
-        queue: &iced::wgpu::Queue,
+        _queue: &iced::wgpu::Queue,
         format: iced::wgpu::TextureFormat,
     ) -> Self
     where

@@ -28,3 +28,6 @@ insta.workspace = true
 [features]
 # Mesh shaders and DXC for DX12, see the feature of `oneiroi-wgpu`.
 dxc = ["oneiroi-wgpu/dxc"]
+
+[lints]
+workspace = true

@@ -494,7 +494,7 @@ fn drawing_stays_inside_its_bounds() {
         stage.render(encoder, target, Some((half, 0.0, half, SIZE as f32)))
     });
     assert!(covered(&pixels) > 100);
-    for row in pixels.chunks_exact(SIZE as usize) {
+    for row in pixels.as_chunks::<{ SIZE as usize }>().0 {
         assert_eq!(covered(&row[..SIZE as usize / 2]), 0);
     }
 }

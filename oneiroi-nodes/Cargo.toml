@@ -26,3 +26,6 @@ default = ["meta"]
 # What people see of the nodes and types: names, documentation and colors,
 # for editors. A host which only runs graphs can leave it out.
 meta = ["dep:oneiroi-meta", "dep:paste"]
+
+[lints]
+workspace = true

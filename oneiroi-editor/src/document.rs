@@ -1507,7 +1507,7 @@ impl Document {
     /// Makes `target` hold `words`. Returns whether they are elements of its
     /// type, and as many as it takes.
     fn store(&mut self, target: &Target, ty: TypeInfo, card: Card, words: &[u32]) -> bool {
-        if words.len() % ty.words as usize != 0 || (card == Card::One && words.len() != ty.words as usize) {
+        if !words.len().is_multiple_of(ty.words as usize) || (card == Card::One && words.len() != ty.words as usize) {
             return false;
         }
         let value = words_to_value(words, ty.scalar);
@@ -1619,7 +1619,7 @@ impl Document {
             let points = value("points", inputs);
             let interpolation = value("interpolation", inputs).first().copied().unwrap_or(0) as usize;
             CurveDrawing {
-                points: bytemuck::cast_slice::<u32, f32>(&points).chunks_exact(2).map(Vec2::from_slice).collect(),
+                points: bytemuck::cast_slice::<u32, f32>(&points).as_chunks::<2>().0.iter().map(|&point| Vec2::from_array(point)).collect(),
                 interpolation: interpolation.min(INTERPOLATIONS.len() - 1),
                 inline,
             }
@@ -1650,7 +1650,7 @@ impl Document {
             return false;
         };
         let curve = matches!(port.ty, PinType::Exact(ty) if ty == CubicNurbsSegmentCache::INFO);
-        let free = self.graph().node(node).is_some_and(|node| node.inputs.get(input).is_none());
+        let free = self.graph().node(node).is_some_and(|node| !node.inputs.contains_key(input));
         curve && port.card.items_of(true) == Items::One && free
     }
 
