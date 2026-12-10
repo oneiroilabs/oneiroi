@@ -4,7 +4,8 @@
 //! change shows up here before it shows up in any timing.
 //!
 //! This needs a graphics adapter which can run kernels. A software one is
-//! enough. Without any it passes without having checked anything.
+//! enough. Without any it passes without having checked anything, unless
+//! `ONEIROI_REQUIRE_GPU=1`, as on CI.
 
 use std::time::Duration;
 
@@ -34,7 +35,11 @@ struct Edit {
 #[test]
 fn every_edit_does_what_it_did() {
     let Some((device, queue, _)) = gpu_device() else {
-        eprintln!("no GPU which can run kernels, nothing was checked");
+        let what = "no GPU which can run kernels, nothing was checked";
+        if std::env::var_os("ONEIROI_REQUIRE_GPU").is_some_and(|value| value != "0") {
+            panic!("{what}, but ONEIROI_REQUIRE_GPU is set");
+        }
+        eprintln!("{what}");
         return;
     };
     let size = Size::new(4, 32);

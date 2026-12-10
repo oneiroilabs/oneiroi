@@ -2,7 +2,10 @@
 //! with the one of the mesh the CPU makes of the same surface.
 //!
 //! These tests need a graphics adapter. A software one is enough. Without
-//! any they pass without having checked anything.
+//! any they pass without having checked anything, unless
+//! `ONEIROI_REQUIRE_GPU=1`, as on CI.
+
+mod common;
 
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
@@ -42,7 +45,7 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
     let Ok(adapter) = adapter else {
-        eprintln!("no graphics adapter, nothing was checked");
+        common::unchecked("no graphics adapter, nothing was checked");
         return None;
     };
     let info = adapter.get_info();
@@ -66,7 +69,10 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         ..Default::default()
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).ok()?;
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&descriptor)) else {
+        common::unchecked("no device of the adapter, nothing was checked");
+        return None;
+    };
     device.set_device_lost_callback(|reason, message| {
         eprintln!("the GPU device was lost ({reason:?}): {message}");
     });
@@ -530,7 +536,7 @@ fn stages(scene: &Scene) -> Vec<(&'static str, DrawStage)> {
     if stage.uses_mesh_shaders() {
         stages.push(("mesh shaders", stage));
     } else {
-        eprintln!("no mesh shaders, only vertex pulling was checked");
+        common::unchecked("no mesh shaders, only vertex pulling was checked");
     }
     stages
 }

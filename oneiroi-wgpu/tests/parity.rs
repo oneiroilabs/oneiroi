@@ -4,6 +4,8 @@
 //! This needs a graphics adapter. A software one is enough. Without any
 //! it passes without having checked anything.
 
+mod common;
+
 use oneiroi_core::{
     engine::{Engine, Executor, Instance},
     node::{Card, NodeDef, NodeRegistry},
@@ -17,7 +19,7 @@ fn gpu() -> Option<Engine<GpuExecutor>> {
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
     let Ok(adapter) = adapter else {
-        eprintln!("no graphics adapter, nothing was checked");
+        common::unchecked("no graphics adapter, nothing was checked");
         return None;
     };
     let descriptor = wgpu::DeviceDescriptor {
@@ -25,9 +27,12 @@ fn gpu() -> Option<Engine<GpuExecutor>> {
         required_limits: adapter.limits(),
         ..Default::default()
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).ok()?;
+    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&descriptor)) else {
+        common::unchecked("no device of the adapter, nothing was checked");
+        return None;
+    };
     if !GpuExecutor::supports(&device) {
-        eprintln!("no binding arrays, nothing was checked");
+        common::unchecked("no binding arrays, nothing was checked");
         return None;
     }
     Some(Engine::new(GpuExecutor::new(device, queue)))
