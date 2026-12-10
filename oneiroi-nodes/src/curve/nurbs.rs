@@ -24,7 +24,7 @@ pub const RMF_STEPS: u32 = 31;
 
 /// GPU-Friendly structure accelerating the evaluation by:
 /// - Caching the monomial basis via Bezier Extraction.
-/// - Caching the normal at both ends in two dimensional space.
+/// - Caching the normal of the rotation minimizing frame at both ends.
 /// - Caching the length of the preceeding and currect segment.
 ///
 /// It is stored as plain floats so it can live in the word pages of the
@@ -38,9 +38,10 @@ pub struct CubicNurbsSegmentCache {
     length: f32,
     cumulative_length: f32,
 
-    rmf_start_normal: [f32; 2],
-    rmf_end_normal: [f32; 2],
-    _padding: [f32; 2],
+    /// The normal of the rotation minimizing frame at the start and at
+    /// the end, as it is: no frame has to be rebuilt to read them.
+    rmf_start_normal: [f32; 3],
+    rmf_end_normal: [f32; 3],
 }
 
 impl DataType for CubicNurbsSegmentCache {
@@ -55,9 +56,8 @@ impl DataType for CubicNurbsSegmentCache {
         Field::new("monomial_basis", FieldType::Mat4),
         Field::new("length", FieldType::F32),
         Field::new("cumulative_length", FieldType::F32),
-        Field::new("rmf_start_normal", FieldType::Vec2),
-        Field::new("rmf_end_normal", FieldType::Vec2),
-        Field::pad(2),
+        Field::new("rmf_start_normal", FieldType::Vec3),
+        Field::new("rmf_end_normal", FieldType::Vec3),
     ]);
 }
 
@@ -83,15 +83,6 @@ fn reference_basis(tangent: Vec3) -> (Vec3, Vec3) {
     (n_ref, b_ref)
 }
 
-fn encode_normal(normal: Vec3, tangent: Vec3) -> [f32; 2] {
-    let (n_ref, b_ref) = reference_basis(tangent);
-    [normal.dot(n_ref), normal.dot(b_ref)]
-}
-
-fn decode_normal(normal: [f32; 2], tangent: Vec3) -> Vec3 {
-    let (n_ref, b_ref) = reference_basis(tangent);
-    n_ref * normal[0] + b_ref * normal[1]
-}
 
 
 impl CubicNurbsSegmentCache {
@@ -137,11 +128,8 @@ impl CubicNurbsSegmentCache {
         }
         placed.length *= scale;
         placed.cumulative_length *= scale;
-        let turn = |normal: [f32; 2], tangent: Vec3| {
-            encode_normal(rotation * decode_normal(normal, tangent), rotation * tangent)
-        };
-        placed.rmf_start_normal = turn(self.rmf_start_normal, self.evaluate(0.0).2);
-        placed.rmf_end_normal = turn(self.rmf_end_normal, self.evaluate(1.0).2);
+        placed.rmf_start_normal = (rotation * Vec3::from_array(self.rmf_start_normal)).to_array();
+        placed.rmf_end_normal = (rotation * Vec3::from_array(self.rmf_end_normal)).to_array();
         placed
     }
 
@@ -173,6 +161,22 @@ impl CubicNurbsSegmentCache {
         });
 
         (pos, velocity, tangent)
+    }
+
+    /// The unit tangents at the start and at the end, the same as
+    /// [`evaluate`](Self::evaluate) gives there. They come right out of the
+    /// coefficients: the point and the derivative at `0` are the last two
+    /// columns, and at `1` the sums of all of them.
+    pub fn end_tangents(&self) -> (Vec3, Vec3) {
+        let m = Mat4::from_cols_array_2d(&self.monomial_basis);
+        let (a, b, c, d) = (m.col(0), m.col(1), m.col(2), m.col(3));
+        // The derivative of the projected point, up to a positive factor.
+        let at = |point: Vec4, derivative: Vec4, u: f32| {
+            (derivative.xyz() * point.w - point.xyz() * derivative.w)
+                .try_normalize()
+                .unwrap_or_else(|| self.evaluate(u).2)
+        };
+        (at(d, c, 0.0), at(a + b + c + d, a * 3.0 + b * 2.0 + c, 1.0))
     }
 
     /// The length of the segment between `0` and `u`.
@@ -228,11 +232,10 @@ impl CubicNurbsSegmentCache {
     pub fn frame_and_velocity(&self, u: f32) -> (MovingFrame, Vec3) {
         let (position, velocity, tangent) = self.evaluate(u);
 
-        let carry = |normal: [f32; 2], from: Vec3| {
-            Quat::from_rotation_arc(from, tangent) * decode_normal(normal, from)
-        };
-        let start = carry(self.rmf_start_normal, self.evaluate(0.0).2);
-        let end = carry(self.rmf_end_normal, self.evaluate(1.0).2);
+        let (start_tangent, end_tangent) = self.end_tangents();
+        let carry = |normal: [f32; 3], from: Vec3| Quat::from_rotation_arc(from, tangent) * Vec3::from_array(normal);
+        let start = carry(self.rmf_start_normal, start_tangent);
+        let end = carry(self.rmf_end_normal, end_tangent);
         let blended = start.lerp(end, u);
 
         let normal = (blended - tangent * blended.dot(tangent))
@@ -382,7 +385,7 @@ pub fn join(pieces: &[NurbsPiece]) -> Vec<CubicNurbsSegmentCache> {
         .map(|piece| {
             let start_tangent = Vec3::from_array(piece.start_tangent);
             normal = turn(tangent, start_tangent, normal);
-            let start_normal = encode_normal(normal, start_tangent);
+            let start_normal = normal.to_array();
             normal = piece.transport() * normal;
             tangent = Vec3::from_array(piece.end_tangent);
             total += piece.length;
@@ -391,8 +394,7 @@ pub fn join(pieces: &[NurbsPiece]) -> Vec<CubicNurbsSegmentCache> {
                 length: piece.length,
                 cumulative_length: total,
                 rmf_start_normal: start_normal,
-                rmf_end_normal: encode_normal(normal, tangent),
-                _padding: [0.0; 2],
+                rmf_end_normal: normal.to_array(),
             }
         })
         .collect()
@@ -1043,6 +1045,45 @@ mod tests {
             .map(|(i, point)| *point * basis(i, 3, x, knots))
             .sum();
         hom.xyz() / hom.w
+    }
+
+    /// The tangents read off the coefficients are the ones `evaluate` gives
+    /// at both ends, for weighted curves too, and where the curve stands
+    /// still at an end because a control point repeats.
+    #[test]
+    fn end_tangents_are_the_evaluated_ones() {
+        let mut weighted = points();
+        weighted[2] *= 3.0;
+        weighted[5] *= 0.25;
+        let mut repeated = points();
+        repeated[1] = repeated[0];
+        for points in [points(), weighted, repeated] {
+            let curve = CubicNurbs::new(points, clamped_uniform_knots(8));
+            for (index, segment) in curve.segments().iter().enumerate() {
+                let (start, end) = segment.end_tangents();
+                for (found, u) in [(start, 0.0), (end, 1.0)] {
+                    let expected = segment.evaluate(u).2;
+                    assert!(found.distance(expected) < 1e-4, "segment {index} at {u}: {found} != {expected}");
+                }
+            }
+        }
+    }
+
+    /// The frame at either end of a segment has the normal it keeps, so
+    /// where two segments meet their frames agree.
+    #[test]
+    fn frames_start_and_end_at_the_kept_normals() {
+        let curve = curve();
+        let segments = curve.segments();
+        for (index, segment) in segments.iter().enumerate() {
+            let start = segment.frame(0.0).normal;
+            let end = segment.frame(1.0).normal;
+            assert!(start.distance(Vec3::from_array(segment.rmf_start_normal)) < 1e-4, "segment {index}");
+            assert!(end.distance(Vec3::from_array(segment.rmf_end_normal)) < 1e-4, "segment {index}");
+            if let Some(next) = segments.get(index + 1) {
+                assert!(end.distance(next.frame(0.0).normal) < 1e-4, "between {index} and the next");
+            }
+        }
     }
 
     #[test]

@@ -942,7 +942,7 @@ pub fn register_placeable<P: Placeable>(registry: &mut NodeRegistry) {
         id,
         inputs: Ports::<P>::REALIZE,
         outputs: Ports::<P>::REALIZE_OUT,
-        version: 1,
+        version: 2,
         cpu: realize::<P>,
         gpu: Ports::<P>::REALIZE_GPU,
     });

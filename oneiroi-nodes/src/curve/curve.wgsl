@@ -60,10 +60,28 @@ fn curve_reference_normal(tangent: vec3<f32>) -> vec3<f32> {
     return curve_normalize_or_zero(cross(reference, tangent));
 }
 
-fn curve_decode_normal(normal: vec2<f32>, tangent: vec3<f32>) -> vec3<f32> {
-    let n = curve_reference_normal(tangent);
-    let b = curve_normalize_or_zero(cross(tangent, n));
-    return n * normal.x + b * normal.y;
+// The unit tangents at the start and at the end, as `end_tangents`: the
+// point and the derivative at 0 are the last two columns, and at 1 the sums
+// of all of them.
+fn curve_end_tangent(point: vec4<f32>, derivative: vec4<f32>) -> vec3<f32> {
+    return derivative.xyz * point.w - point.xyz * derivative.w;
+}
+
+fn curve_end_tangents(segment: CubicNurbsSegmentCache) -> array<vec3<f32>, 2> {
+    let m = segment.monomial_basis;
+    var start = curve_end_tangent(m[3], m[2]);
+    var end = curve_end_tangent(m[0] + m[1] + m[2] + m[3], m[0] * 3.0 + m[1] * 2.0 + m[2]);
+    if (length(start) > 1e-30) {
+        start = normalize(start);
+    } else {
+        start = curve_tangent(segment, 0.0);
+    }
+    if (length(end) > 1e-30) {
+        end = normalize(end);
+    } else {
+        end = curve_tangent(segment, 1.0);
+    }
+    return array<vec3<f32>, 2>(start, end);
 }
 
 // Turns `v` by the shortest rotation which takes `from` to `to`.
@@ -95,18 +113,9 @@ fn curve_frame(segment: CubicNurbsSegmentCache, u: f32) -> CurveFrame {
     let position = curve_point(segment, u).position;
     let tangent = curve_tangent(segment, u);
 
-    let start_tangent = curve_tangent(segment, 0.0);
-    let end_tangent = curve_tangent(segment, 1.0);
-    let start = curve_rotate_arc(
-        start_tangent,
-        tangent,
-        curve_decode_normal(segment.rmf_start_normal, start_tangent),
-    );
-    let end = curve_rotate_arc(
-        end_tangent,
-        tangent,
-        curve_decode_normal(segment.rmf_end_normal, end_tangent),
-    );
+    let ends = curve_end_tangents(segment);
+    let start = curve_rotate_arc(ends[0], tangent, segment.rmf_start_normal);
+    let end = curve_rotate_arc(ends[1], tangent, segment.rmf_end_normal);
     let blended = mix(start, end, u);
 
     var normal = blended - tangent * dot(blended, tangent);

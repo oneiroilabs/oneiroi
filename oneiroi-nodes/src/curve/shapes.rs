@@ -167,7 +167,7 @@ pub fn register_outline<T: Outline>(registry: &mut NodeRegistry) {
         id,
         inputs: OutlinePorts::<T>::INPUTS,
         outputs: OutlinePorts::<T>::OUTPUTS,
-        version: 1,
+        version: 2,
         cpu: to_curve::<T>,
         gpu: &[],
     });
@@ -203,7 +203,7 @@ node! {
     pub static LINE = "curve.line" {
         label: "Line",
         category: "Curve",
-        version: 2,
+        version: 3,
         inputs {
             /// Where the line starts.
             port PortDecl::new::<Vec3>("start").with_default(&[Vec3::ZERO]).one();
@@ -229,7 +229,7 @@ node! {
     pub static POLYLINE = "curve.polyline" {
         label: "Polyline",
         category: "Curve",
-        version: 2,
+        version: 3,
         inputs {
             /// The points, one after the other.
             port PortDecl::new::<Vec3>("points").required();
