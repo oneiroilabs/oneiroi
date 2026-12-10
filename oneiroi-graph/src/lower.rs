@@ -41,14 +41,19 @@ pub enum LowerErrorKind {
     /// A link comes from a node which is gone.
     MissingNode(NodeId),
     /// A link comes from an output its node does not have.
-    UnknownOutput { node: NodeId, output: String },
+    UnknownOutput {
+        node: NodeId,
+        output: String,
+    },
     /// A node depends on itself.
     Cycle,
     /// Nothing is linked to a required port: one without a default, or one
     /// which takes a trait, so only a link can tell which type it has.
     NeedsLink,
     /// A written out value does not fit the type of the port.
-    Value { expected: &'static str },
+    Value {
+        expected: &'static str,
+    },
     /// The port takes a single value, and a list was written out for it.
     NotOne,
     /// The parameter has no type of its own and is linked to no port of
@@ -115,7 +120,10 @@ impl Value {
             (Self::U32(values), Scalar::U32) => values,
             _ => return None,
         };
-        words.len().is_multiple_of(ty.words as usize).then_some(words)
+        words
+            .len()
+            .is_multiple_of(ty.words as usize)
+            .then_some(words)
     }
 }
 
@@ -229,32 +237,51 @@ impl<'a> Lowerer<'a> {
                 port: Some(param.name.clone()),
                 kind,
             };
-            let source = self.graph.param_source(&param.name).and_then(|(node, port)| {
-                let node = self.graph.node(node)?;
-                let target = self.target(&node.kind).ok()?;
-                target.inputs().into_iter().find(|input| input.name == port)
-            });
+            let source = self
+                .graph
+                .param_source(&param.name)
+                .and_then(|(node, port)| {
+                    let node = self.graph.node(node)?;
+                    let target = self.target(&node.kind).ok()?;
+                    target.inputs().into_iter().find(|input| input.name == port)
+                });
             let registry = self.context.registry;
             let (ty, card) = match (&param.ty, source.as_ref()) {
                 (Some(name), _) => {
-                    let ty = registry
-                        .type_named(name)
-                        .ok_or_else(|| at(LowerErrorKind::Value { expected: "a known type" }))?;
-                    let card = param.card.or(source.as_ref().map(|port| port.card)).unwrap_or(Card::Many);
+                    let ty = registry.type_named(name).ok_or_else(|| {
+                        at(LowerErrorKind::Value {
+                            expected: "a known type",
+                        })
+                    })?;
+                    let card = param
+                        .card
+                        .or(source.as_ref().map(|port| port.card))
+                        .unwrap_or(Card::Many);
                     (ty, card)
                 }
-                (None, Some(Port { ty: PortType::Exact(ty), card, .. })) => (*ty, *card),
+                (
+                    None,
+                    Some(Port {
+                        ty: PortType::Exact(ty),
+                        card,
+                        ..
+                    }),
+                ) => (*ty, *card),
                 // Nothing to tell its type by, so it can not be made. Where
                 // something takes it anyway, that is an error there.
                 (None, _) => continue,
             };
-            let from_port = source.as_ref().filter(|port| port.ty == PortType::Exact(ty));
+            let from_port = source
+                .as_ref()
+                .filter(|port| port.ty == PortType::Exact(ty));
             let default: Vec<u32> = match &param.default {
                 Some(value) => value
                     .words(&ty)
                     .ok_or_else(|| at(LowerErrorKind::Value { expected: ty.name }))?
                     .to_vec(),
-                None => from_port.map(|port| port.default.clone()).unwrap_or_default(),
+                None => from_port
+                    .map(|port| port.default.clone())
+                    .unwrap_or_default(),
             };
             let default = match (card, default.is_empty()) {
                 (Card::One, true) => vec![0; ty.words as usize],
@@ -325,7 +352,10 @@ impl<'a> Lowerer<'a> {
             };
             let words = |value: &'a Value, ty: &TypeInfo| {
                 let words = value.words(ty).ok_or_else(|| {
-                    at(Some(&port.name), LowerErrorKind::Value { expected: ty.name })
+                    at(
+                        Some(&port.name),
+                        LowerErrorKind::Value { expected: ty.name },
+                    )
                 })?;
                 match port.card == Card::One && words.len() != ty.words as usize {
                     true => Err(at(Some(&port.name), LowerErrorKind::NotOne)),
@@ -336,7 +366,9 @@ impl<'a> Lowerer<'a> {
             let slot = match node.inputs.get(&port.name) {
                 // A graph fills in its own defaults.
                 None if matches!(target, Target::Graph(..)) => None,
-                None if port.required => return Err(at(Some(&port.name), LowerErrorKind::NeedsLink)),
+                None if port.required => {
+                    return Err(at(Some(&port.name), LowerErrorKind::NeedsLink));
+                }
                 None => {
                     let ty = exact(LowerErrorKind::NeedsLink)?;
                     Some(self.builder.constant_words(ty, &port.default))
@@ -345,9 +377,10 @@ impl<'a> Lowerer<'a> {
                     let ty = exact(LowerErrorKind::NeedsLink)?;
                     Some(self.builder.constant_words(ty, words(value, &ty)?))
                 }
-                Some(Input::Inline(inline)) => {
-                    Some(self.inline(inline, port).map_err(|kind| at(Some(&port.name), kind))?)
-                }
+                Some(Input::Inline(inline)) => Some(
+                    self.inline(inline, port)
+                        .map_err(|kind| at(Some(&port.name), kind))?,
+                ),
                 Some(Input::Link {
                     node,
                     output,
@@ -384,9 +417,10 @@ impl<'a> Lowerer<'a> {
                             };
                             at(Some(&port.name), kind)
                         })?;
-                    Some(self.realized(slot, port).map_err(|error| {
-                        at(Some(&port.name), LowerErrorKind::Build(error))
-                    })?)
+                    Some(
+                        self.realized(slot, port)
+                            .map_err(|error| at(Some(&port.name), LowerErrorKind::Build(error)))?,
+                    )
                 }
             };
             slots.push(slot);
@@ -395,10 +429,7 @@ impl<'a> Lowerer<'a> {
         let given = || slots.iter().map(|slot| slot.unwrap()).collect::<Vec<_>>();
         let outputs = match target {
             Target::Node(node) => self.builder.node(node, &given()),
-            Target::Generic(node) => {
-                self.builder
-                    .generic(self.context.registry, node, &given())
-            }
+            Target::Generic(node) => self.builder.generic(self.context.registry, node, &given()),
             Target::Graph(callee, _) => match each {
                 Some(element) => self.builder.for_each(
                     self.context.programs,
@@ -434,13 +465,19 @@ impl<'a> Lowerer<'a> {
             .registry
             .get(&inline.node)
             .ok_or_else(|| LowerErrorKind::UnknownNode(inline.node.clone()))?;
-        if inline.inputs.keys().any(|name| !node.inputs.iter().any(|input| input.name == name)) {
+        if inline
+            .inputs
+            .keys()
+            .any(|name| !node.inputs.iter().any(|input| input.name == name))
+        {
             return Err(LowerErrorKind::UnknownInput);
         }
         let mut inputs = Vec::with_capacity(node.inputs.len());
         for input in node.inputs {
             let words = match inline.inputs.get(input.name) {
-                Some(value) => value.words(&input.ty).ok_or(LowerErrorKind::Value { expected: input.ty.name })?,
+                Some(value) => value.words(&input.ty).ok_or(LowerErrorKind::Value {
+                    expected: input.ty.name,
+                })?,
                 None if input.default.is_none() => return Err(LowerErrorKind::NeedsLink),
                 None => input.default.words(),
             };
@@ -449,8 +486,13 @@ impl<'a> Lowerer<'a> {
             }
             inputs.push(self.builder.constant_words(input.ty, words));
         }
-        let made = self.builder.node(node, &inputs).map_err(LowerErrorKind::Build)?;
-        let first = *made.first().ok_or_else(|| LowerErrorKind::UnknownNode(inline.node.clone()))?;
+        let made = self
+            .builder
+            .node(node, &inputs)
+            .map_err(LowerErrorKind::Build)?;
+        let first = *made
+            .first()
+            .ok_or_else(|| LowerErrorKind::UnknownNode(inline.node.clone()))?;
         self.realized(first, port).map_err(LowerErrorKind::Build)
     }
 

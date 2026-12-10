@@ -43,7 +43,14 @@ fn read_struct(wgsl: &str, fields: &[Field], page: &str, base: &str, start: u32)
     format!("{wgsl}({})", parts.join(", "))
 }
 
-fn write_struct(out: &mut String, fields: &[Field], value: &str, page: &str, base: &str, start: u32) {
+fn write_struct(
+    out: &mut String,
+    fields: &[Field],
+    value: &str,
+    page: &str,
+    base: &str,
+    start: u32,
+) {
     let mut offset = start;
     for field in fields {
         let value = format!("{value}.{}", field.name);
@@ -95,7 +102,12 @@ pub(super) fn write_element(out: &mut String, ty: &TypeInfo, value: &str, page: 
     }
 }
 
-fn declare_struct(out: &mut String, declared: &mut Vec<&'static str>, wgsl: &'static str, fields: &'static [Field]) {
+fn declare_struct(
+    out: &mut String,
+    declared: &mut Vec<&'static str>,
+    wgsl: &'static str,
+    fields: &'static [Field],
+) {
     if declared.contains(&wgsl) {
         return;
     }

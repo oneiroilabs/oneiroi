@@ -2,7 +2,11 @@
 //! known how many elements there are.
 
 use crate::{
-    engine::{Engine, Executor, keys::Keys, planner::{Planner, Scope}},
+    engine::{
+        Engine, Executor,
+        keys::Keys,
+        planner::{Planner, Scope},
+    },
     program::ProgramId,
     store::{ContentKey, KeySet},
     types::DataType,

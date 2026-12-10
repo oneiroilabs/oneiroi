@@ -1,5 +1,9 @@
 use super::*;
-use crate::{node::{Card, NodeDef}, program::SlotId, types::DataType};
+use crate::{
+    node::{Card, NodeDef},
+    program::SlotId,
+    types::DataType,
+};
 
 /// The sum of every group, and how many elements each had.
 static SUMS: NodeDef = NodeDef {
@@ -13,7 +17,10 @@ static SUMS: NodeDef = NodeDef {
     cpu: |inputs, outputs| {
         let values = inputs.get::<f32>(0);
         let groups = inputs.groups(0);
-        let sums: Vec<f32> = groups.iter().map(|g| values[g.clone()].iter().sum()).collect();
+        let sums: Vec<f32> = groups
+            .iter()
+            .map(|g| values[g.clone()].iter().sum())
+            .collect();
         let lengths: Vec<u32> = groups.iter().map(|g| g.len() as u32).collect();
         outputs.set(0, &sums);
         outputs.set(1, &lengths);
@@ -79,8 +86,14 @@ fn groups_go_from_node_to_node() {
     let id = engine.add_program(b.finish());
     let mut instance = engine.instantiate(id);
     assert_eq!(engine.evaluate([&mut instance]), 3);
-    assert_eq!(engine.read::<f32>(&instance, "sums"), Some(&[6., 14., 10.][..]));
-    assert_eq!(engine.read::<u32>(&instance, "lengths"), Some(&[2, 2, 1][..]));
+    assert_eq!(
+        engine.read::<f32>(&instance, "sums"),
+        Some(&[6., 14., 10.][..])
+    );
+    assert_eq!(
+        engine.read::<u32>(&instance, "lengths"),
+        Some(&[2, 2, 1][..])
+    );
     assert_eq!(engine.groups(&instance, "doubled"), Some(&[0, 2, 4, 5][..]));
     assert_eq!(engine.groups(&instance, "sums"), None);
 }
@@ -138,7 +151,10 @@ fn a_program_runs_for_each_group() {
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     // One run per group, and every run is a group of its own.
-    assert_eq!(engine.read::<f32>(&instance, "sums"), Some(&[3., 7., 5.][..]));
+    assert_eq!(
+        engine.read::<f32>(&instance, "sums"),
+        Some(&[3., 7., 5.][..])
+    );
     assert_eq!(engine.groups(&instance, "sums"), Some(&[0, 1, 2, 3][..]));
 }
 
@@ -162,5 +178,8 @@ fn groups_go_into_and_out_of_programs() {
 
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
-    assert_eq!(engine.read::<f32>(&instance, "sums"), Some(&[2., 4., 6.][..]));
+    assert_eq!(
+        engine.read::<f32>(&instance, "sums"),
+        Some(&[2., 4., 6.][..])
+    );
 }

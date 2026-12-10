@@ -9,7 +9,10 @@ mod link;
 use glam::Vec3;
 
 use super::*;
-use crate::{node::{Inputs, NodeDef, Outputs, PortDecl}, program::{BuildError, ProgramBuilder}};
+use crate::{
+    node::{Inputs, NodeDef, Outputs, PortDecl},
+    program::{BuildError, ProgramBuilder},
+};
 
 fn zip(inputs: &Inputs<'_>, outputs: &mut Outputs, f: fn(f32, f32) -> f32) {
     let (a, b) = (inputs.get::<f32>(0), inputs.value::<f32>(1));

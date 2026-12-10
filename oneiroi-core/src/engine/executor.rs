@@ -3,7 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{node::{Inputs, NodeDef, Outputs}, store::{ContentKey, Handle, Store}};
+use crate::{
+    node::{Inputs, NodeDef, Outputs},
+    store::{ContentKey, Handle, Store},
+};
 
 /// One node to run. Every input is either in the store already or an
 /// output of work that comes earlier in the same batch.

@@ -5,7 +5,10 @@ use std::{f32::consts::TAU, marker::PhantomData};
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 use oneiroi_core::{
-    node::{Caps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl},
+    node::{
+        Caps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
+        Outputs, PortDecl,
+    },
     program::{BuildError, Program, ProgramBuilder, SlotId},
     types::{DataType, Field, FieldType, Layout, Scalar},
 };
@@ -57,7 +60,11 @@ fn cap(segment: &CubicNurbsSegmentCache, kind: u32, u: f32) -> (MovingFrame, f32
         kind::END => 1.0 - u,
         _ => 0.0,
     };
-    let facing = if at_end { frame.tangent } else { -frame.tangent };
+    let facing = if at_end {
+        frame.tangent
+    } else {
+        -frame.tangent
+    };
     (frame, scale, facing)
 }
 
@@ -80,7 +87,12 @@ pub struct Piece {
 
 impl Piece {
     /// All of `segment`, at its own size.
-    pub fn whole(segment: CubicNurbsSegmentCache, along: [f32; 2], kind: u32, miters: [[f32; 4]; 2]) -> Self {
+    pub fn whole(
+        segment: CubicNurbsSegmentCache,
+        along: [f32; 2],
+        kind: u32,
+        miters: [[f32; 4]; 2],
+    ) -> Self {
         Self {
             segment,
             span: [0.0, 1.0],
@@ -95,7 +107,10 @@ impl Piece {
 /// The scale `a + b u + c u² + d u³` at `u`, and how fast it changes.
 fn scale_at(scale: [f32; 4], u: f32) -> (f32, f32) {
     let [a, b, c, d] = scale;
-    (a + u * (b + u * (c + u * d)), b + u * (2.0 * c + u * 3.0 * d))
+    (
+        a + u * (b + u * (c + u * d)),
+        b + u * (2.0 * c + u * 3.0 * d),
+    )
 }
 
 /// The frame of the spine at `u` of a patch which covers `span` of
@@ -132,14 +147,32 @@ pub struct SweepRow {
 
 impl SweepRow {
     /// The ring at `u` of a patch of `kind` which covers `span` of `spine`.
-    fn of(spine: &CubicNurbsSegmentCache, kind: u32, span: [f32; 2], scale: [f32; 4], u: f32) -> Self {
+    fn of(
+        spine: &CubicNurbsSegmentCache,
+        kind: u32,
+        span: [f32; 2],
+        scale: [f32; 4],
+        u: f32,
+    ) -> Self {
         if kind != kind::SIDE {
             let (frame, scale, facing) = cap(spine, kind, u);
-            return Self { frame, speed: 0.0, scale, growth: 0.0, facing };
+            return Self {
+                frame,
+                speed: 0.0,
+                scale,
+                growth: 0.0,
+                facing,
+            };
         }
         let (frame, speed) = spine_at(spine, span, u);
         let (scale, growth) = scale_at(scale, u);
-        Self { frame, speed, scale, growth, facing: Vec3::ZERO }
+        Self {
+            frame,
+            speed,
+            scale,
+            growth,
+            facing: Vec3::ZERO,
+        }
     }
 }
 
@@ -164,7 +197,10 @@ pub struct TubePatch {
 
 impl TubePatch {
     pub fn new(segment: CubicNurbsSegmentCache, radius: f32, along: [f32; 2]) -> Self {
-        Self::of(&Piece::whole(segment, along, kind::SIDE, [[0.0; 4]; 2]), radius)
+        Self::of(
+            &Piece::whole(segment, along, kind::SIDE, [[0.0; 4]; 2]),
+            radius,
+        )
     }
 
     pub fn of(piece: &Piece, radius: f32) -> Self {
@@ -185,9 +221,15 @@ impl TubePatch {
 
     /// The same tube put somewhere else, see [`Placement`].
     pub fn placed(&self, place: &Placement) -> Self {
-        let turn = |miter: [f32; 4]| (place.rotation * Vec4::from(miter).truncate()).extend(0.0).to_array();
+        let turn = |miter: [f32; 4]| {
+            (place.rotation * Vec4::from(miter).truncate())
+                .extend(0.0)
+                .to_array()
+        };
         Self {
-            segment: self.segment.placed(place.rotation, place.scale, place.offset),
+            segment: self
+                .segment
+                .placed(place.rotation, place.scale, place.offset),
             radius: self.radius * place.scale,
             miters: self.miters.map(turn),
             ..*self
@@ -233,11 +275,24 @@ impl Surface for TubePatch {
         let frame = &row.frame;
         let outwards = frame.normal * around.x + frame.binormal * around.y;
         if self.kind != kind::SIDE {
-            return (frame.position + outwards * self.radius * row.scale * self.scale[0], row.facing);
+            return (
+                frame.position + outwards * self.radius * row.scale * self.scale[0],
+                row.facing,
+            );
         }
         let offset = outwards * self.radius * row.scale;
-        let along = lerp(cut(offset, frame.tangent, self.miters[0]), cut(offset, frame.tangent, self.miters[1]), u);
-        let normal = leaning(outwards, outwards * self.radius, frame.tangent, row.speed, row.growth);
+        let along = lerp(
+            cut(offset, frame.tangent, self.miters[0]),
+            cut(offset, frame.tangent, self.miters[1]),
+            u,
+        );
+        let normal = leaning(
+            outwards,
+            outwards * self.radius,
+            frame.tangent,
+            row.speed,
+            row.growth,
+        );
         (frame.position + offset + frame.tangent * along, normal)
     }
 
@@ -248,7 +303,11 @@ impl Surface for TubePatch {
         }
     }
 
-    const WGSL: &'static str = concat!(include_str!("curve.wgsl"), include_str!("cut.wgsl"), include_str!("tube.wgsl"));
+    const WGSL: &'static str = concat!(
+        include_str!("curve.wgsl"),
+        include_str!("cut.wgsl"),
+        include_str!("tube.wgsl")
+    );
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -280,10 +339,16 @@ impl SweptPatch {
     /// lies in the frames of the spine, which turn along with it, so it
     /// only grows with the scale.
     pub fn placed(&self, place: &Placement) -> Self {
-        let turn = |miter: [f32; 4]| (place.rotation * Vec4::from(miter).truncate()).extend(0.0).to_array();
+        let turn = |miter: [f32; 4]| {
+            (place.rotation * Vec4::from(miter).truncate())
+                .extend(0.0)
+                .to_array()
+        };
         Self {
             spine: self.spine.placed(place.rotation, place.scale, place.offset),
-            profile: self.profile.placed(glam::Mat3::IDENTITY, place.scale, Vec3::ZERO),
+            profile: self
+                .profile
+                .placed(glam::Mat3::IDENTITY, place.scale, Vec3::ZERO),
             miters: self.miters.map(turn),
             ..*self
         }
@@ -295,7 +360,11 @@ impl SweptPatch {
         along: [f32; 2],
         around: [f32; 2],
     ) -> Self {
-        Self::of(&Piece::whole(spine, along, kind::SIDE, [[0.0; 4]; 2]), profile, around)
+        Self::of(
+            &Piece::whole(spine, along, kind::SIDE, [[0.0; 4]; 2]),
+            profile,
+            around,
+        )
     }
 
     pub fn of(piece: &Piece, profile: CubicNurbsSegmentCache, around: [f32; 2]) -> Self {
@@ -355,14 +424,21 @@ impl Surface for SweptPatch {
         let frame = &row.frame;
         let across = frame.normal * outline.x + frame.binormal * outline.y;
         if self.kind != kind::SIDE {
-            return (frame.position + across * row.scale * self.scale[0], row.facing);
+            return (
+                frame.position + across * row.scale * self.scale[0],
+                row.facing,
+            );
         }
         let tangent = tangent.xy().normalize_or_zero();
         // To the right of the direction the profile runs in.
         let outwards = Vec2::new(tangent.y, -tangent.x);
         let outwards = frame.normal * outwards.x + frame.binormal * outwards.y;
         let offset = across * row.scale;
-        let along = lerp(cut(offset, frame.tangent, self.miters[0]), cut(offset, frame.tangent, self.miters[1]), u);
+        let along = lerp(
+            cut(offset, frame.tangent, self.miters[0]),
+            cut(offset, frame.tangent, self.miters[1]),
+            u,
+        );
         (
             frame.position + offset + frame.tangent * along,
             leaning(outwards, across, frame.tangent, row.speed, row.growth),
@@ -377,7 +453,11 @@ impl Surface for SweptPatch {
         }
     }
 
-    const WGSL: &'static str = concat!(include_str!("curve.wgsl"), include_str!("cut.wgsl"), include_str!("swept.wgsl"));
+    const WGSL: &'static str = concat!(
+        include_str!("curve.wgsl"),
+        include_str!("cut.wgsl"),
+        include_str!("swept.wgsl")
+    );
 }
 
 /// Where each segment of one curve is cut at its ends: across where it meets
@@ -446,8 +526,17 @@ impl Scaling<'_> {
             return (last.evaluate(1.0).0.y, 0.0);
         }
         let segment = match after {
-            true => self.0.iter().rev().find(|segment| x(segment, 0.0) <= along).unwrap_or(first),
-            false => self.0.iter().find(|segment| along <= x(segment, 1.0)).unwrap_or(last),
+            true => self
+                .0
+                .iter()
+                .rev()
+                .find(|segment| x(segment, 0.0) <= along)
+                .unwrap_or(first),
+            false => self
+                .0
+                .iter()
+                .find(|segment| along <= x(segment, 1.0))
+                .unwrap_or(last),
         };
         // Right at an end of the segment, or else `x` grows along it, so
         // halving finds where it is `along`.
@@ -476,13 +565,22 @@ impl Scaling<'_> {
 
     /// Where along the spine its segments meet, where the scale can turn.
     fn joints(&self) -> impl Iterator<Item = f32> + '_ {
-        self.0.iter().skip(1).map(|segment| segment.evaluate(0.0).0.x)
+        self.0
+            .iter()
+            .skip(1)
+            .map(|segment| segment.evaluate(0.0).0.x)
     }
 
     /// The scale along `span` of `segment`, which lies `along` of a spine
     /// `total` long, as `a + b u + c u² + d u³` in `u` of the piece: right
     /// at both ends, and turning as it does there.
-    fn cubic(&self, segment: &CubicNurbsSegmentCache, span: [f32; 2], along: [f32; 2], total: f32) -> [f32; 4] {
+    fn cubic(
+        &self,
+        segment: &CubicNurbsSegmentCache,
+        span: [f32; 2],
+        along: [f32; 2],
+        total: f32,
+    ) -> [f32; 4] {
         if self.0.is_empty() {
             return [1.0, 0.0, 0.0, 0.0];
         }
@@ -490,7 +588,12 @@ impl Scaling<'_> {
         let rate = |t: f32| segment.evaluate(t).1.length() * (span[1] - span[0]) / total;
         let ((s0, slope0), (s1, slope1)) = (self.at(along[0], true), self.at(along[1], false));
         let (m0, m1) = (slope0 * rate(span[0]), slope1 * rate(span[1]));
-        [s0, m0, 3.0 * (s1 - s0) - 2.0 * m0 - m1, 2.0 * (s0 - s1) + m0 + m1]
+        [
+            s0,
+            m0,
+            3.0 * (s1 - s0) - 2.0 * m0 - m1,
+            2.0 * (s0 - s1) + m0 + m1,
+        ]
     }
 }
 
@@ -514,7 +617,10 @@ pub(crate) fn sweep_curve<P: Profile>(
     let scaling = Scaling(scale);
     let pieces = P::pieces(profile.len());
     let (closed, cuts) = miters(spine);
-    let total = spine.last().map_or(0.0, |last| last.cumulative_length()).max(f32::MIN_POSITIVE);
+    let total = spine
+        .last()
+        .map_or(0.0, |last| last.cumulative_length())
+        .max(f32::MIN_POSITIVE);
     let mut patches = Vec::with_capacity((spine.len() * slots + 2) * pieces);
     // Where a segment is cut, as `u` and as how far along the spine: right
     // at the joints of the scale, which the scale turns at.
@@ -539,7 +645,10 @@ pub(crate) fn sweep_curve<P: Profile>(
                 along,
                 kind: kind::SIDE,
                 // Only where the segment itself ends can it be at a corner.
-                miters: [if index == 0 { cuts[0] } else { [0.0; 4] }, if index == last { cuts[1] } else { [0.0; 4] }],
+                miters: [
+                    if index == 0 { cuts[0] } else { [0.0; 4] },
+                    if index == last { cuts[1] } else { [0.0; 4] },
+                ],
                 scale: scaling.cubic(segment, span, along, total),
             };
             for at in 0..pieces {
@@ -561,9 +670,17 @@ pub(crate) fn sweep_curve<P: Profile>(
             for piece in 0..pieces {
                 patches.push(match end {
                     Some(segment) => {
-                        let along = if kind == kind::END { [1.0; 2] } else { [0.0; 2] };
+                        let along = if kind == kind::END {
+                            [1.0; 2]
+                        } else {
+                            [0.0; 2]
+                        };
                         let size = scaling.at(along[0], kind == kind::START).0;
-                        let kind = if closed || size == 0.0 { kind::NONE } else { kind };
+                        let kind = if closed || size == 0.0 {
+                            kind::NONE
+                        } else {
+                            kind
+                        };
                         let cap = Piece {
                             scale: [size, 0.0, 0.0, 0.0],
                             ..Piece::whole(*segment, along, kind, [[0.0; 4]; 2])
@@ -618,7 +735,9 @@ generic_node! {
 pub static SWEEP_BATCH: GenericNode = GenericNode {
     id: "curve.sweep.batch",
     inputs: &[
-        GenericPort::exact::<CubicNurbsSegmentCache>("spine").required().grouped(),
+        GenericPort::exact::<CubicNurbsSegmentCache>("spine")
+            .required()
+            .grouped(),
         GenericPort::implementing("profile", PROFILE),
         GenericPort::exact::<u32>("ends").choices(&["capped", "open"]),
         GenericPort::exact::<CubicNurbsSegmentCache>("scale").grouped(),
@@ -651,7 +770,9 @@ struct Ports<P>(PhantomData<P>);
 
 impl<P: Profile> Ports<P> {
     const SINGLE: &'static [PortDecl] = &[
-        PortDecl::new::<CubicNurbsSegmentCache>("spine").required().one(),
+        PortDecl::new::<CubicNurbsSegmentCache>("spine")
+            .required()
+            .one(),
         PortDecl::new::<P>("profile").one(),
         PortDecl::new::<u32>("ends").choices(&["capped", "open"]),
         PortDecl::new::<CubicNurbsSegmentCache>("scale").one(),
@@ -664,7 +785,9 @@ impl<P: Profile> Ports<P> {
             // No curve has no caps either.
             len: |inputs| match inputs.len(0) {
                 0 => 0,
-                segments => segments * slots(inputs) * P::pieces(inputs.len(1)) + 2 * caps::<P>(inputs),
+                segments => {
+                    segments * slots(inputs) * P::pieces(inputs.len(1)) + 2 * caps::<P>(inputs)
+                }
             },
             words: None,
         }],
@@ -676,7 +799,9 @@ impl<P: Profile> Ports<P> {
         stages: &[],
     }];
     const INPUTS: &'static [PortDecl] = &[
-        PortDecl::new::<CubicNurbsSegmentCache>("spine").required().grouped(),
+        PortDecl::new::<CubicNurbsSegmentCache>("spine")
+            .required()
+            .grouped(),
         PortDecl::new::<P>("profile"),
         PortDecl::new::<u32>("ends").choices(&["capped", "open"]),
         PortDecl::new::<CubicNurbsSegmentCache>("scale").grouped(),
@@ -689,7 +814,8 @@ impl<P: Profile> Ports<P> {
                 entry: "sweep_patch",
                 len: |inputs| {
                     let pieces = P::pieces(inputs.len(1));
-                    inputs.len(0) * slots(inputs) * pieces + inputs.group_count(0) * 2 * caps::<P>(inputs)
+                    inputs.len(0) * slots(inputs) * pieces
+                        + inputs.group_count(0) * 2 * caps::<P>(inputs)
                 },
                 words: None,
             },
@@ -699,7 +825,8 @@ impl<P: Profile> Ports<P> {
                 // From where the curves of the spine start, which the CPU
                 // has unless the spine came of a kernel which did not say.
                 words: Some(|inputs| {
-                    let (pieces, caps) = (P::pieces(inputs.len(1)) * slots(inputs), caps::<P>(inputs));
+                    let (pieces, caps) =
+                        (P::pieces(inputs.len(1)) * slots(inputs), caps::<P>(inputs));
                     let mut offsets = vec![0];
                     for curve in inputs.groups(0) {
                         let patches = (curve.len() * pieces + 2 * caps) as u32;
@@ -726,7 +853,13 @@ impl<P: Profile> Ports<P> {
 fn slots(inputs: &Inputs<'_>) -> usize {
     match inputs.len(3) {
         0 => 1,
-        _ => inputs.groups(3).iter().map(|group| group.len()).max().unwrap_or(1).max(1),
+        _ => inputs
+            .groups(3)
+            .iter()
+            .map(|group| group.len())
+            .max()
+            .unwrap_or(1)
+            .max(1),
     }
 }
 
@@ -782,7 +915,13 @@ fn sweep<P: Profile>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
             true => &[][..],
             false => &scale[scales[group.min(scales.len() - 1)].clone()],
         };
-        sweep_curve(&spine[curve], P::select(profile, group), capped, scale, slots)
+        sweep_curve(
+            &spine[curve],
+            P::select(profile, group),
+            capped,
+            scale,
+            slots,
+        )
     });
     outputs.set(0, &patches);
     outputs.set_groups(0, &offsets);
@@ -855,7 +994,12 @@ mod tests {
                 &[Some(segments), Some(radius), Some(tolerance)],
             )
             .unwrap();
-        let names = engine.programs().get(tube).outputs.iter().map(|o| o.name.clone());
+        let names = engine
+            .programs()
+            .get(tube)
+            .outputs
+            .iter()
+            .map(|o| o.name.clone());
         for (name, slot) in names.collect::<Vec<_>>().into_iter().zip(outputs) {
             b.output(name, slot);
         }
@@ -869,7 +1013,13 @@ mod tests {
     /// A square with sharp corners as a NURBS curve, counter-clockwise.
     fn square() -> (Vec<ControlPoint>, Vec<f32>) {
         // Small enough to fit through the bends of the spine.
-        let corners = [(0.2, -0.2), (0.2, 0.2), (-0.2, 0.2), (-0.2, -0.2), (0.2, -0.2)];
+        let corners = [
+            (0.2, -0.2),
+            (0.2, 0.2),
+            (-0.2, 0.2),
+            (-0.2, -0.2),
+            (0.2, -0.2),
+        ];
         let mut points = vec![ControlPoint::at(Vec3::new(0.2, -0.2, 0.))];
         for pair in corners.windows(2) {
             let (a, b) = (Vec2::from(pair[0]), Vec2::from(pair[1]));
@@ -949,7 +1099,9 @@ mod tests {
     fn the_mesh_stays_within_the_tolerance() {
         for tolerance in [0.05, 0.01, 0.002] {
             let (mut engine, mut instance) = tube_on(&BENT);
-            engine.set_param(&mut instance, "tolerance", &[tolerance]).unwrap();
+            engine
+                .set_param(&mut instance, "tolerance", &[tolerance])
+                .unwrap();
             engine.evaluate([&mut instance]);
             let patches = engine.read::<TubePatch>(&instance, "surface").unwrap();
             let (rings, sides) = surface::detail(patches, tolerance);
@@ -982,7 +1134,8 @@ mod tests {
             let on_axis = Vec4::new(position.x, 0., 0., 1.).truncate();
             let off = position.distance(on_axis);
             // On the side, or on a cap at either end, inside it.
-            let capped = (position.x.abs() < 1e-4 || (position.x - 4.0).abs() < 1e-4) && off <= 0.25 + 1e-4;
+            let capped =
+                (position.x.abs() < 1e-4 || (position.x - 4.0).abs() < 1e-4) && off <= 0.25 + 1e-4;
             assert!((off - 0.25).abs() < 1e-4 || capped, "{position}");
         }
     }
@@ -991,12 +1144,16 @@ mod tests {
     fn detail_only_meshes_again() {
         let (mut engine, mut instance) = tube_on(&BENT);
         // A new circle, a new surface and a new mesh, but the same curve.
-        engine.set_param(&mut instance, "radius", &[0.5f32]).unwrap();
+        engine
+            .set_param(&mut instance, "radius", &[0.5f32])
+            .unwrap();
         assert_eq!(engine.evaluate([&mut instance]), 3);
 
         // The surface is what it was, only its mesh gets finer.
         let coarse = engine.read::<Vec3>(&instance, "positions").unwrap().len();
-        engine.set_param(&mut instance, "tolerance", &[0.001f32]).unwrap();
+        engine
+            .set_param(&mut instance, "tolerance", &[0.001f32])
+            .unwrap();
         assert_eq!(engine.evaluate([&mut instance]), 1);
         assert!(engine.read::<Vec3>(&instance, "positions").unwrap().len() > coarse);
     }
@@ -1054,7 +1211,13 @@ mod tests {
 
         // A patch for each of the 4 edges along each of the 2 segments,
         // and for each of them in both caps.
-        assert_eq!(engine.read::<SweptPatch>(&instance, "surface").unwrap().len(), 16);
+        assert_eq!(
+            engine
+                .read::<SweptPatch>(&instance, "surface")
+                .unwrap()
+                .len(),
+            16
+        );
         let patches = engine.read::<SweptPatch>(&instance, "surface").unwrap();
         let (rings, sides) = surface::detail(patches, 0.01);
         let positions = engine.read::<Vec3>(&instance, "positions").unwrap();
@@ -1063,7 +1226,10 @@ mod tests {
         assert_eq!(sides, 1);
         let per = (rings + 1) * (sides + 1);
         assert_eq!(positions.len(), 16 * per);
-        assert_eq!(engine.read::<u32>(&instance, "indices").unwrap().len(), 16 * rings * 6);
+        assert_eq!(
+            engine.read::<u32>(&instance, "indices").unwrap().len(),
+            16 * rings * 6
+        );
 
         // A corner is one position with the normals of both edges: the
         // end of the first edge and the start of the second one.
@@ -1080,14 +1246,21 @@ mod tests {
         // Two curves in one list of points, told apart by their groups:
         // a straight one along x, and the bent one far away from it. The
         // batches take them all at once.
-        let mut points: Vec<ControlPoint> = (0..4).map(|i| ControlPoint::at(Vec3::X * i as f32)).collect();
+        let mut points: Vec<ControlPoint> = (0..4)
+            .map(|i| ControlPoint::at(Vec3::X * i as f32))
+            .collect();
         points.extend(BENT.map(|[x, y, z, w]| ControlPoint::new(Vec3::new(x, y + 10.0, z), w)));
 
         let mut b = ProgramBuilder::new("two curves");
         let points = b.param_grouped("points", ControlPoint::INFO, bytemuck::cast_slice(&points));
         let knots = b.constant::<f32>(&[]);
-        let spine = b.node(&crate::curve::NURBS_BATCH, &[points, knots]).unwrap()[0];
-        let circle = b.constant(&[crate::primitive::Circle::new(0.25), crate::primitive::Circle::new(0.5)]);
+        let spine = b
+            .node(&crate::curve::NURBS_BATCH, &[points, knots])
+            .unwrap()[0];
+        let circle = b.constant(&[
+            crate::primitive::Circle::new(0.25),
+            crate::primitive::Circle::new(0.5),
+        ]);
         let surface = swept_batch(&mut b, &registry(), spine, circle).unwrap();
         b.output("spine", spine);
         b.output("surface", surface);
@@ -1095,7 +1268,9 @@ mod tests {
         let mut engine = Engine::default();
         let id = engine.add_program(b.finish());
         let mut instance = engine.instantiate(id);
-        engine.set_param(&mut instance, "points#groups", &[0u32, 4, 9]).unwrap();
+        engine
+            .set_param(&mut instance, "points#groups", &[0u32, 4, 9])
+            .unwrap();
         engine.evaluate([&mut instance]);
 
         // A segment for the first curve and two for the second, each
@@ -1105,7 +1280,18 @@ mod tests {
         let patches = engine.read::<TubePatch>(&instance, "surface").unwrap();
         assert_eq!(patches.len(), 7);
         let kinds: Vec<_> = patches.iter().map(TubePatch::kind).collect();
-        assert_eq!(kinds, [kind::SIDE, kind::START, kind::END, kind::SIDE, kind::SIDE, kind::START, kind::END]);
+        assert_eq!(
+            kinds,
+            [
+                kind::SIDE,
+                kind::START,
+                kind::END,
+                kind::SIDE,
+                kind::SIDE,
+                kind::START,
+                kind::END
+            ]
+        );
 
         // Each curve gets its own circle, and the texture runs along each
         // curve from its start to its end.
@@ -1133,7 +1319,12 @@ mod tests {
     #[test]
     fn corners_meet_without_a_gap() {
         use crate::{curve::polyline, primitive::Circle};
-        let corner = [Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 1.5, 0.5), Vec3::new(0.0, 2.0, 0.0)];
+        let corner = [
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 1.5, 0.5),
+            Vec3::new(0.0, 2.0, 0.0),
+        ];
         let open = polyline(&corner, false);
         let (square_points, square_knots) = square();
         let points: Vec<_> = square_points.iter().map(|p| p.homogeneous()).collect();
@@ -1154,13 +1345,20 @@ mod tests {
 
         // A closed curve is cut where it ends as well, and its caps are not
         // there.
-        let ring = polyline(&[Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y], true);
+        let ring = polyline(
+            &[Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y],
+            true,
+        );
         let tubes = sweep_curve(&ring, &[Circle::new(0.1)], true, &[], 1);
         assert_eq!(tubes.len(), 4 + 2);
         assert_meets(&tubes[3], &tubes[0]);
         assert!(tubes[4..].iter().all(|cap| cap.kind() == kind::NONE));
         let point = tubes[4].point(0.5, 0.3).0;
-        assert_eq!(point, tubes[4].point(0.9, 0.7).0, "a cap which is not there is a point");
+        assert_eq!(
+            point,
+            tubes[4].point(0.9, 0.7).0,
+            "a cap which is not there is a point"
+        );
     }
 
     #[test]
@@ -1181,7 +1379,10 @@ mod tests {
             assert!(start.point(0.5, v).1.distance(-Vec3::X) < 1e-5);
             assert!(end.point(0.5, v).1.distance(Vec3::X) < 1e-5);
         }
-        assert_eq!(sweep_curve(&line, &[Circle::new(0.5)], false, &[], 1).len(), 1);
+        assert_eq!(
+            sweep_curve(&line, &[Circle::new(0.5)], false, &[], 1).len(),
+            1
+        );
     }
 
     /// A line along `x`, `length` long, swept by a circle of `radius`
@@ -1195,15 +1396,26 @@ mod tests {
 
     #[test]
     fn a_scale_down_to_nothing_makes_a_spike() {
-        let patches = scaled_tube(3.0, 0.5, &[Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)]);
+        let patches = scaled_tube(
+            3.0,
+            0.5,
+            &[Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 0.0)],
+        );
         let [side, start, end] = [patches[0], patches[1], patches[2]];
-        assert_eq!((start.kind(), end.kind()), (kind::START, kind::NONE), "nothing to cap at the tip");
+        assert_eq!(
+            (start.kind(), end.kind()),
+            (kind::START, kind::NONE),
+            "nothing to cap at the tip"
+        );
         // The normal of a cone leans towards its tip.
         let slope = (0.5f32 / 3.0).atan();
         for (u, v) in [(0.0, 0.0), (0.3, 0.25), (0.7, 0.6), (0.95, 0.9)] {
             let (point, normal) = side.point(u, v);
             let radius = Vec2::new(point.y, point.z).length();
-            assert!((radius - 0.5 * (1.0 - point.x / 3.0)).abs() < 1e-3, "{point} at {u}");
+            assert!(
+                (radius - 0.5 * (1.0 - point.x / 3.0)).abs() < 1e-3,
+                "{point} at {u}"
+            );
             assert!((normal.x - slope.sin()).abs() < 1e-3, "{normal}");
             assert!((normal.length() - 1.0).abs() < 1e-4);
         }
@@ -1213,7 +1425,11 @@ mod tests {
     #[test]
     fn a_scale_turns_where_its_curve_has_a_corner() {
         // Full size until 80 % of the way, then down to a fifth.
-        let scale = [Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.8, 1.0, 0.0), Vec3::new(1.0, 0.2, 0.0)];
+        let scale = [
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.8, 1.0, 0.0),
+            Vec3::new(1.0, 0.2, 0.0),
+        ];
         let patches = scaled_tube(10.0, 1.0, &scale);
         // The segment is cut there, into two patches.
         let kinds: Vec<_> = patches.iter().map(TubePatch::kind).collect();

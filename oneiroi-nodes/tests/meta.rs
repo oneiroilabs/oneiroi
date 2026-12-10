@@ -16,7 +16,13 @@ fn registries() -> (NodeRegistry, MetaRegistry) {
 }
 
 /// Checks the ports of node `id` against what describes them.
-fn check_ports(errors: &mut Vec<String>, id: &str, side: &str, names: &[&str], described: &[oneiroi_nodes::meta::PortMeta]) {
+fn check_ports(
+    errors: &mut Vec<String>,
+    id: &str,
+    side: &str,
+    names: &[&str],
+    described: &[oneiroi_nodes::meta::PortMeta],
+) {
     for name in names {
         match described.iter().find(|port| port.name == *name) {
             None => errors.push(format!("{id}: {side} `{name}` is not described")),
@@ -28,7 +34,10 @@ fn check_ports(errors: &mut Vec<String>, id: &str, side: &str, names: &[&str], d
     }
     for port in described {
         if !names.contains(&port.name) {
-            errors.push(format!("{id}: {side} `{}` is described but not there", port.name));
+            errors.push(format!(
+                "{id}: {side} `{}` is described but not there",
+                port.name
+            ));
         }
     }
 }
@@ -55,7 +64,12 @@ fn every_node_port_type_and_trait_is_described() {
             check_ports(&mut errors, node.id, "input", &inputs, described.inputs);
             check_ports(&mut errors, node.id, "output", &outputs, described.outputs);
         }
-        types.extend(node.inputs.iter().chain(node.outputs).map(|port| port.ty.name));
+        types.extend(
+            node.inputs
+                .iter()
+                .chain(node.outputs)
+                .map(|port| port.ty.name),
+        );
     }
     for generic in nodes.generics().filter(|generic| !batch(generic.id)) {
         let Some(described) = meta.node(generic.id) else {
@@ -65,7 +79,13 @@ fn every_node_port_type_and_trait_is_described() {
         let inputs: Vec<_> = generic.inputs.iter().map(|port| port.name).collect();
         let outputs: Vec<_> = generic.outputs.iter().map(|port| port.name).collect();
         check_ports(&mut errors, generic.id, "input", &inputs, described.inputs);
-        check_ports(&mut errors, generic.id, "output", &outputs, described.outputs);
+        check_ports(
+            &mut errors,
+            generic.id,
+            "output",
+            &outputs,
+            described.outputs,
+        );
         for port in generic.inputs.iter().chain(generic.outputs) {
             match port.ty {
                 PortType::Exact(ty) => types.insert(ty.name),
@@ -76,8 +96,14 @@ fn every_node_port_type_and_trait_is_described() {
     types.extend(nodes.drawables().map(|drawable| drawable.ty.name));
 
     for described in meta.nodes() {
-        if described.label.is_empty() || described.category.is_empty() || described.doc.trim().is_empty() {
-            errors.push(format!("{}: needs a label, a category and documentation", described.id));
+        if described.label.is_empty()
+            || described.category.is_empty()
+            || described.doc.trim().is_empty()
+        {
+            errors.push(format!(
+                "{}: needs a label, a category and documentation",
+                described.id
+            ));
         }
     }
     for name in &types {
@@ -104,10 +130,15 @@ fn every_node_port_type_and_trait_is_described() {
 #[test]
 fn documentation_reads_as_markdown() {
     let (_, meta) = registries();
-    let sweep = meta.node("curve.sweep<circle>").expect("a version is described by its generic node");
+    let sweep = meta
+        .node("curve.sweep<circle>")
+        .expect("a version is described by its generic node");
     assert_eq!(sweep.label, "Sweep");
     let doc = oneiroi_nodes::meta::markdown(sweep.doc);
-    assert!(doc.starts_with("The surface a profile leaves behind"), "{doc}");
+    assert!(
+        doc.starts_with("The surface a profile leaves behind"),
+        "{doc}"
+    );
     assert!(!doc.lines().any(|line| line.starts_with(' ')), "{doc}");
     assert_eq!(
         oneiroi_nodes::meta::summary(sweep.doc),
@@ -115,8 +146,16 @@ fn documentation_reads_as_markdown() {
     );
 
     let nurbs = meta.node("curve.nurbs").unwrap();
-    let points = nurbs.inputs.iter().find(|port| port.name == "points").unwrap();
+    let points = nurbs
+        .inputs
+        .iter()
+        .find(|port| port.name == "points")
+        .unwrap();
     assert_eq!(points.label(), "Control points");
-    let knots = nurbs.inputs.iter().find(|port| port.name == "knots").unwrap();
+    let knots = nurbs
+        .inputs
+        .iter()
+        .find(|port| port.name == "knots")
+        .unwrap();
     assert_eq!(knots.label(), "Knots");
 }

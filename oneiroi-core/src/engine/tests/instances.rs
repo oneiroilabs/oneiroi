@@ -25,19 +25,31 @@ static INSTANCE: NodeDef = NodeDef {
             .enumerate()
             .flat_map(|(point, offset)| {
                 let groups = groups.clone();
-                groups.into_iter().enumerate().map(move |(group, range)| InstanceRow {
-                    transform: Similarity {
-                        offset: Vec3::new(*offset, 0.0, 0.0),
-                        ..Similarity::IDENTITY
-                    },
-                    group: group as u32,
-                    first: point as u32 * len + range.start as u32,
-                })
+                groups
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(group, range)| InstanceRow {
+                        transform: Similarity {
+                            offset: Vec3::new(*offset, 0.0, 0.0),
+                            ..Similarity::IDENTITY
+                        },
+                        group: group as u32,
+                        first: point as u32 * len + range.start as u32,
+                    })
             })
             .collect();
-        outputs.alloc::<InstanceRow>(0, rows.len()).copy_from_slice(&rows);
+        outputs
+            .alloc::<InstanceRow>(0, rows.len())
+            .copy_from_slice(&rows);
         let points = inputs.get::<f32>(1).len() as u32;
-        outputs.set_total(0, InstanceTotal::repeated(points, InstanceTotal::single(groups.len() as u32, len), groups.len() as u32));
+        outputs.set_total(
+            0,
+            InstanceTotal::repeated(
+                points,
+                InstanceTotal::single(groups.len() as u32, len),
+                groups.len() as u32,
+            ),
+        );
     },
     gpu: &[],
 };
@@ -46,7 +58,10 @@ static INSTANCE: NodeDef = NodeDef {
 static MOVE: NodeDef = NodeDef {
     id: "test.move",
     version: 0,
-    inputs: &[PortDecl::of("instances", NUMBERS), PortDecl::new::<f32>("by").one()],
+    inputs: &[
+        PortDecl::of("instances", NUMBERS),
+        PortDecl::new::<f32>("by").one(),
+    ],
     outputs: &[PortDecl::of("instances", NUMBERS).instances_of(0)],
     cpu: |inputs, outputs| {
         let by = inputs.value::<f32>(1);
@@ -61,7 +76,9 @@ static MOVE: NodeDef = NodeDef {
                 ..*row
             })
             .collect();
-        outputs.alloc::<InstanceRow>(0, rows.len()).copy_from_slice(&rows);
+        outputs
+            .alloc::<InstanceRow>(0, rows.len())
+            .copy_from_slice(&rows);
         outputs.set_total(0, inputs.total(0));
     },
     gpu: &[],
@@ -85,7 +102,11 @@ static REALIZE: NodeDef = NodeDef {
                     .map(move |value| value + row.transform.offset[0])
             })
             .collect();
-        assert_eq!(values.len(), inputs.total(0).elements as usize, "the total is what the copies have");
+        assert_eq!(
+            values.len(),
+            inputs.total(0).elements as usize,
+            "the total is what the copies have"
+        );
         outputs.set(0, &values);
     },
     gpu: &[],
@@ -103,7 +124,11 @@ fn groups_split() -> &'static NodeDef {
 
 #[test]
 fn a_transform_composes() {
-    let turn = Similarity::new(glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), 2.0, glam::Vec3::X);
+    let turn = Similarity::new(
+        glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+        2.0,
+        glam::Vec3::X,
+    );
     let moved = Similarity::new(glam::Quat::IDENTITY, 1.0, glam::Vec3::Y);
     let both = turn.then(&moved);
     let point = glam::Vec3::new(1.0, 2.0, 3.0);
@@ -139,11 +164,17 @@ fn instances_refer_to_their_shape() {
         Some(&[111., 112., 113., 121., 122., 123.][..])
     );
     let rows = engine.read::<InstanceRow>(&instance, "instances").unwrap();
-    assert_eq!(rows.iter().map(|row| row.first).collect::<Vec<_>>(), [0, 2, 3, 5]);
+    assert_eq!(
+        rows.iter().map(|row| row.first).collect::<Vec<_>>(),
+        [0, 2, 3, 5]
+    );
 
     // Nothing was copied: the shape is stored once, under its key.
     let (elements, groups) = engine.prototype_keys(&instance, "instances").unwrap();
-    assert_eq!(engine.store.read::<f32>(elements), Some(&[1f32, 2., 3.][..]));
+    assert_eq!(
+        engine.store.read::<f32>(elements),
+        Some(&[1f32, 2., 3.][..])
+    );
     assert_eq!(engine.store.read::<u32>(groups), Some(&[0u32, 2, 3][..]));
 }
 
@@ -179,7 +210,10 @@ fn instances_go_into_and_out_of_programs() {
         Some(&[1002., 1003., 1004.][..])
     );
     let (elements, _) = engine.prototype_keys(&instance, "instances").unwrap();
-    assert_eq!(engine.store.read::<f32>(elements), Some(&[1f32, 2., 3.][..]));
+    assert_eq!(
+        engine.store.read::<f32>(elements),
+        Some(&[1f32, 2., 3.][..])
+    );
 
     // Each run of a call for each element could have a shape of its
     // own, so they can not give instances.

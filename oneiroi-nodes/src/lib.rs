@@ -17,14 +17,14 @@ mod describe;
 pub mod curve;
 mod generic;
 pub use generic::with_defaults;
+#[cfg(feature = "meta")]
+pub mod gizmo;
 pub mod instance;
 mod parallel;
 pub mod primitive;
 pub mod property;
 pub mod surface;
 pub mod value;
-#[cfg(feature = "meta")]
-pub mod gizmo;
 
 /// Makes every node of this crate known to `registry`.
 pub fn register(registry: &mut NodeRegistry) {

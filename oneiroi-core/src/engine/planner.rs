@@ -2,7 +2,12 @@
 //! program behind what is missing is ever visited.
 
 use crate::{
-    engine::{Step, Work, for_each::Expansion, keys::Keys, link::{Link, followed}},
+    engine::{
+        Step, Work,
+        for_each::Expansion,
+        keys::Keys,
+        link::{Link, followed},
+    },
     program::{OpKind, Program, ProgramSet, SlotId, SlotSource},
     store::{KeySet, Store},
 };
@@ -37,7 +42,10 @@ impl Planner<'_> {
     /// Nothing is planned for values which are stored already, so only the
     /// part of the graph behind a missing value is ever visited.
     pub(super) fn ensure(&mut self, scope: &Scope<'_>, slot: SlotId) {
-        if scope.constant.is_some_and(|dynamic| !dynamic[slot.0 as usize]) {
+        if scope
+            .constant
+            .is_some_and(|dynamic| !dynamic[slot.0 as usize])
+        {
             return;
         }
         let key = scope.keys.slots[slot.0 as usize];
@@ -64,8 +72,12 @@ impl Planner<'_> {
                     // A value which was set is held in the store, so only a
                     // default can be missing.
                     None => {
-                        assert!(self.defaults, "parameters are stored before they are planned");
-                        self.store.insert(key, &scope.program.params[*index as usize].default);
+                        assert!(
+                            self.defaults,
+                            "parameters are stored before they are planned"
+                        );
+                        self.store
+                            .insert(key, &scope.program.params[*index as usize].default);
                     }
                 },
             },

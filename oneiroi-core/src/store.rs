@@ -15,11 +15,19 @@ mod tests;
 pub use crate::key::{ContentKey, KeyMap, KeySet};
 pub use pages::PAGE_WORDS;
 
-use std::{collections::{BTreeSet, VecDeque}, hash::Hasher, sync::Weak};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    hash::Hasher,
+    sync::Weak,
+};
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::{key::KeyHasher, store::pages::Page, types::{DataType, TypeInfo}};
+use crate::{
+    key::KeyHasher,
+    store::pages::Page,
+    types::{DataType, TypeInfo},
+};
 
 /// Where an entry lives: `len` words starting at `offset` in page `page`.
 #[repr(C)]
@@ -126,11 +134,16 @@ impl Store {
     /// Whether the value of `key` can be read from the store right now.
     /// A value a backend keeps to itself has to be downloaded first.
     pub fn is_resident(&self, key: ContentKey) -> bool {
-        self.entries.get(&key).is_some_and(|entry| self.resident(entry))
+        self.entries
+            .get(&key)
+            .is_some_and(|entry| self.resident(entry))
     }
 
     fn resident(&self, entry: &Entry) -> bool {
-        entry.resident || entry.alias_of.is_some_and(|parent| self.is_resident(parent))
+        entry.resident
+            || entry
+                .alias_of
+                .is_some_and(|parent| self.is_resident(parent))
     }
 
     /// Stores the words `start..start + len` of the value of `parent` under
@@ -138,7 +151,13 @@ impl Store {
     /// of a value becomes a value of its own, on every backend at once.
     ///
     /// Returns `None` if `parent` is not here or too short.
-    pub fn alias(&mut self, key: ContentKey, parent: ContentKey, start: u32, len: u32) -> Option<Handle> {
+    pub fn alias(
+        &mut self,
+        key: ContentKey,
+        parent: ContentKey,
+        start: u32,
+        len: u32,
+    ) -> Option<Handle> {
         if let Some(handle) = self.touch(key) {
             return Some(handle);
         }
@@ -176,7 +195,8 @@ impl Store {
             // A place the backend reserved and then left to somebody else:
             // the backend does not have these words, so they are uploaded.
             if !resident && self.fill(key, words) && !words.is_empty() {
-                self.pages[handle.page as usize].mark_dirty(handle.offset, handle.offset + handle.len);
+                self.pages[handle.page as usize]
+                    .mark_dirty(handle.offset, handle.offset + handle.len);
             }
             self.touch(key);
             return handle;
@@ -184,7 +204,9 @@ impl Store {
 
         let handle = self.reserve(key, words.len() as u32);
         let page = &mut self.pages[handle.page as usize];
-        page.words.get_mut(handle.offset as usize, words.len()).copy_from_slice(words);
+        page.words
+            .get_mut(handle.offset as usize, words.len())
+            .copy_from_slice(words);
         if !words.is_empty() {
             page.mark_dirty(handle.offset, handle.offset + handle.len);
         }
@@ -270,7 +292,11 @@ impl Store {
     /// and nothing may be evicted or removed meanwhile. Other values may
     /// be read meanwhile, see [`Store::words_unbound`].
     pub unsafe fn output_words<'a>(&self, handle: Handle) -> &'a mut [u32] {
-        unsafe { self.pages[handle.page as usize].words.range_mut(handle.offset as usize, handle.len as usize) }
+        unsafe {
+            self.pages[handle.page as usize]
+                .words
+                .range_mut(handle.offset as usize, handle.len as usize)
+        }
     }
 
     /// The words of a value, not bound to a borrow of the store.
@@ -280,7 +306,9 @@ impl Store {
     /// The value must not be removed, evicted or written while the slice
     /// lives. Other values may be reserved and written meanwhile.
     pub unsafe fn words_unbound<'a>(&self, handle: Handle) -> &'a [u32] {
-        let words = self.pages[handle.page as usize].words.get(handle.offset as usize, handle.len as usize);
+        let words = self.pages[handle.page as usize]
+            .words
+            .get(handle.offset as usize, handle.len as usize);
         unsafe { std::slice::from_raw_parts(words.as_ptr(), words.len()) }
     }
 
@@ -291,7 +319,8 @@ impl Store {
             entry.resident = true;
             let handle = entry.handle;
             if handle.len > 0 {
-                self.pages[handle.page as usize].mark_dirty(handle.offset, handle.offset + handle.len);
+                self.pages[handle.page as usize]
+                    .mark_dirty(handle.offset, handle.offset + handle.len);
             }
         }
     }
@@ -316,7 +345,11 @@ impl Store {
         for part in entry.parts {
             // Only what is still a part of it: a key can come back as
             // something else.
-            if self.entries.get(&part).is_some_and(|entry| entry.alias_of == Some(key)) {
+            if self
+                .entries
+                .get(&part)
+                .is_some_and(|entry| entry.alias_of == Some(key))
+            {
                 removed += self.remove_entry(part);
             }
         }
@@ -340,7 +373,11 @@ impl Store {
             let mut parts = std::mem::take(&mut entry.parts);
             parts.sort_unstable();
             parts.dedup();
-            parts.retain(|part| self.entries.get(part).is_some_and(|entry| entry.alias_of == Some(parent)));
+            parts.retain(|part| {
+                self.entries
+                    .get(part)
+                    .is_some_and(|entry| entry.alias_of == Some(parent))
+            });
             self.entries.get_mut(&parent).unwrap().parts = parts;
         }
         self.entries.get_mut(&parent).unwrap().parts.push(part);
@@ -386,7 +423,11 @@ impl Store {
             match self.touch(*key) {
                 Some(handle) => handles.push(handle),
                 None => {
-                    handles.push(Handle { page: u32::MAX, offset: 0, len: *len });
+                    handles.push(Handle {
+                        page: u32::MAX,
+                        offset: 0,
+                        len: *len,
+                    });
                     missing += *len as u64;
                 }
             }
@@ -409,7 +450,11 @@ impl Store {
             let mut run = 0u32;
             while end < wanted.len() {
                 let handle = handles[start + end];
-                let len = if handle.page == u32::MAX { handle.len } else { 0 };
+                let len = if handle.page == u32::MAX {
+                    handle.len
+                } else {
+                    0
+                };
                 if run > 0 && run as u64 + len as u64 > self.page_words as u64 {
                     break;
                 }
@@ -424,7 +469,11 @@ impl Store {
                     continue;
                 }
                 let (key, len) = wanted[at];
-                let handle = Handle { page: room.page, offset, len };
+                let handle = Handle {
+                    page: room.page,
+                    offset,
+                    len,
+                };
                 offset += len;
                 // Wanted twice: the first one has it.
                 if let Some(entry) = self.entries.get(&key) {
@@ -472,7 +521,9 @@ impl Store {
     }
 
     pub fn words(&self, handle: Handle) -> &[u32] {
-        self.pages[handle.page as usize].words.get(handle.offset as usize, handle.len as usize)
+        self.pages[handle.page as usize]
+            .words
+            .get(handle.offset as usize, handle.len as usize)
     }
 
     pub fn slice<T: DataType>(&self, handle: Handle) -> &[T] {
@@ -482,7 +533,10 @@ impl Store {
 
     /// The value of `key`, if it is here and not only on the backend.
     pub fn read<T: DataType>(&self, key: ContentKey) -> Option<&[T]> {
-        let entry = self.entries.get(&key).filter(|entry| self.resident(entry))?;
+        let entry = self
+            .entries
+            .get(&key)
+            .filter(|entry| self.resident(entry))?;
         Some(self.slice(entry.handle))
     }
 

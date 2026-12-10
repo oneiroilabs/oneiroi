@@ -21,7 +21,10 @@ pub struct Inputs<'a> {
 /// The words of the inputs of a call. Inline for as many inputs as nodes
 /// have, so that a call allocates nothing for them.
 pub(crate) enum Words<'a> {
-    Inline { len: usize, words: [&'a [u32]; INLINE_INPUTS] },
+    Inline {
+        len: usize,
+        words: [&'a [u32]; INLINE_INPUTS],
+    },
     Heap(Vec<&'a [u32]>),
 }
 
@@ -68,11 +71,19 @@ impl<'a> Inputs<'a> {
     ///
     /// The values of `handles` must stay in the store, unchanged, for as
     /// long as the inputs live: see [`Store::words_unbound`].
-    pub(crate) unsafe fn unbound(store: &Store, ports: &'static [PortDecl], handles: &'a [Handle]) -> Self {
+    pub(crate) unsafe fn unbound(
+        store: &Store,
+        ports: &'static [PortDecl],
+        handles: &'a [Handle],
+    ) -> Self {
         Self {
             ports,
             handles,
-            words: Words::of(handles.iter().map(|handle| unsafe { store.words_unbound(*handle) })),
+            words: Words::of(
+                handles
+                    .iter()
+                    .map(|handle| unsafe { store.words_unbound(*handle) }),
+            ),
         }
     }
 
@@ -87,7 +98,11 @@ impl<'a> Inputs<'a> {
     }
 
     pub fn get<T: DataType>(&self, index: usize) -> &'a [T] {
-        debug_assert!(self.ports[index].ty.stored_as(&T::INFO), "{}", self.ports[index].name);
+        debug_assert!(
+            self.ports[index].ty.stored_as(&T::INFO),
+            "{}",
+            self.ports[index].name
+        );
         self.slice(index)
     }
 
@@ -135,7 +150,10 @@ impl<'a> Inputs<'a> {
     /// How many elements the shape of an input of instances has.
     pub fn prototype_len(&self, index: usize) -> usize {
         let hidden = hidden_prototype(self.ports, index).expect("only instances have a shape");
-        let prototype = self.ports[index].ty.prototype.expect("only instances have a shape");
+        let prototype = self.ports[index]
+            .ty
+            .prototype
+            .expect("only instances have a shape");
         (self.handles[hidden].len / prototype.words) as usize
     }
 
@@ -189,7 +207,11 @@ pub struct Outputs<'a> {
 }
 
 impl<'a> Outputs<'a> {
-    pub(crate) fn new(store: &'a mut Store, ports: &'static [PortDecl], keys: &'a [ContentKey]) -> Self {
+    pub(crate) fn new(
+        store: &'a mut Store,
+        ports: &'static [PortDecl],
+        keys: &'a [ContentKey],
+    ) -> Self {
         Self {
             ports,
             store,
@@ -201,7 +223,13 @@ impl<'a> Outputs<'a> {
     /// Room for `words` words of output `index` (or of what comes along
     /// with the outputs), as it is: not zeroed.
     fn words(&mut self, index: usize, words: usize) -> &'a mut [u32] {
-        assert!(!self.written[index], "`{}` is written once", self.ports.get(index).map_or("a hidden output", |port| port.name));
+        assert!(
+            !self.written[index],
+            "`{}` is written once",
+            self.ports
+                .get(index)
+                .map_or("a hidden output", |port| port.name)
+        );
         let handle = self.store.reserve_output(self.keys[index], words as u32);
         self.written[index] = true;
         // SAFETY: the room is new and only this slice reaches it, since
@@ -212,7 +240,11 @@ impl<'a> Outputs<'a> {
     }
 
     pub fn set<T: DataType>(&mut self, index: usize, values: &[T]) {
-        debug_assert!(self.ports[index].ty.stored_as(&T::INFO), "{}", self.ports[index].name);
+        debug_assert!(
+            self.ports[index].ty.stored_as(&T::INFO),
+            "{}",
+            self.ports[index].name
+        );
         let words: &[u32] = bytemuck::cast_slice(values);
         self.words(index, words.len()).copy_from_slice(words);
     }
@@ -228,7 +260,11 @@ impl<'a> Outputs<'a> {
     /// [`Outputs::alloc`] without the zeroing, for a kernel which writes
     /// every element: what is in it at first is left over from before.
     pub fn alloc_unset<T: DataType>(&mut self, index: usize, len: usize) -> &'a mut [T] {
-        debug_assert!(self.ports[index].ty.stored_as(&T::INFO), "{}", self.ports[index].name);
+        debug_assert!(
+            self.ports[index].ty.stored_as(&T::INFO),
+            "{}",
+            self.ports[index].name
+        );
         bytemuck::cast_slice_mut(self.words(index, len * T::INFO.words as usize))
     }
 

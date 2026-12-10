@@ -63,7 +63,9 @@ fn at<T: Copy>(values: &[T], index: usize) -> T {
     values[index.min(values.len() - 1)]
 }
 
-const OPERATIONS: &[&str] = &["add", "subtract", "multiply", "divide", "minimum", "maximum"];
+const OPERATIONS: &[&str] = &[
+    "add", "subtract", "multiply", "divide", "minimum", "maximum",
+];
 
 node! {
     /// Numbers worked out of two lists of them, element by element: `a` plus,
@@ -134,7 +136,9 @@ fn math(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         4 => f32::min,
         _ => f32::max,
     };
-    let values: Vec<f32> = (0..paired(&[a.len(), b.len()])).map(|index| operation(at(a, index), at(b, index))).collect();
+    let values: Vec<f32> = (0..paired(&[a.len(), b.len()]))
+        .map(|index| operation(at(a, index), at(b, index)))
+        .collect();
     outputs.set(0, &values);
 }
 
@@ -187,7 +191,11 @@ fn combine(index: u32) -> vec3<f32> {
 }
 
 fn combine_xyz(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let (x, y, z) = (inputs.get::<f32>(0), inputs.get::<f32>(1), inputs.get::<f32>(2));
+    let (x, y, z) = (
+        inputs.get::<f32>(0),
+        inputs.get::<f32>(1),
+        inputs.get::<f32>(2),
+    );
     let vectors: Vec<Vec3> = (0..paired(&[x.len(), y.len(), z.len()]))
         .map(|index| Vec3::new(at(x, index), at(y, index), at(z, index)))
         .collect();
@@ -259,7 +267,11 @@ mod tests {
     #[test]
     fn vectors_are_made_of_their_parts() {
         let mut b = ProgramBuilder::new("xyz");
-        let (x, y, z) = (b.constant(&[1.0f32, 2.0]), b.constant(&[5.0f32]), b.constant(&[-1.0f32, -2.0, -3.0]));
+        let (x, y, z) = (
+            b.constant(&[1.0f32, 2.0]),
+            b.constant(&[5.0f32]),
+            b.constant(&[-1.0f32, -2.0, -3.0]),
+        );
         let vectors = b.node(&COMBINE_XYZ, &[x, y, z]).unwrap()[0];
         b.output("vectors", vectors);
         let mut engine = Engine::default();
@@ -268,7 +280,11 @@ mod tests {
         engine.evaluate([&mut instance]);
         assert_eq!(
             engine.read::<Vec3>(&instance, "vectors").unwrap(),
-            [Vec3::new(1.0, 5.0, -1.0), Vec3::new(2.0, 5.0, -2.0), Vec3::new(2.0, 5.0, -3.0)]
+            [
+                Vec3::new(1.0, 5.0, -1.0),
+                Vec3::new(2.0, 5.0, -2.0),
+                Vec3::new(2.0, 5.0, -3.0)
+            ]
         );
     }
 }

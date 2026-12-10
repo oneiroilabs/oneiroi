@@ -20,8 +20,8 @@ use oneiroi_nodes::{
     surface,
 };
 use oneiroi_wgpu::{
-    AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData, MeshPreview,
-    orbit::OrbitCamera,
+    AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
+    MeshPreview, orbit::OrbitCamera,
 };
 
 const SIZE: u32 = 128;
@@ -49,7 +49,9 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
         return None;
     };
     let info = adapter.get_info();
-    let mesh_shaders = adapter.features().contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
+    let mesh_shaders = adapter
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER);
     eprintln!(
         "{} on {:?}, driver {} {}, {}",
         info.name,
@@ -87,7 +89,13 @@ fn registry() -> NodeRegistry {
 
 /// A square with sharp corners as a NURBS curve, counter-clockwise.
 fn square(b: &mut ProgramBuilder) -> SlotId {
-    let corners = [(0.3, -0.3), (0.3, 0.3), (-0.3, 0.3), (-0.3, -0.3), (0.3, -0.3)];
+    let corners = [
+        (0.3, -0.3),
+        (0.3, 0.3),
+        (-0.3, 0.3),
+        (-0.3, -0.3),
+        (0.3, -0.3),
+    ];
     let mut points = vec![ControlPoint::at(Vec3::new(0.3, -0.3, 0.))];
     for pair in corners.windows(2) {
         let (from, to) = (Vec2::from(pair[0]), Vec2::from(pair[1]));
@@ -150,7 +158,12 @@ fn program_scaled(
         false => {
             let ends = b.constant::<u32>(&[0]);
             let scale = b.constant(&oneiroi_nodes::curve::polyline(scale, false));
-            b.generic(registry, &oneiroi_nodes::curve::SWEEP, &[spine, profile, ends, scale]).unwrap()[0]
+            b.generic(
+                registry,
+                &oneiroi_nodes::curve::SWEEP,
+                &[spine, profile, ends, scale],
+            )
+            .unwrap()[0]
         }
     };
     let tolerance = b.constant::<f32>(&[TOLERANCE]);
@@ -334,7 +347,15 @@ impl Scene {
         executor.sync(store);
         let handle = store.get(key).unwrap();
         let page = executor.page(handle.page).unwrap();
-        stage.prepare(&self.device, &self.queue, (SIZE, SIZE), &drawable, page, handle, &view);
+        stage.prepare(
+            &self.device,
+            &self.queue,
+            (SIZE, SIZE),
+            &drawable,
+            page,
+            handle,
+            &view,
+        );
         picture(&self.device, &self.queue, |encoder, target| {
             stage.render(encoder, target, None)
         })
@@ -344,11 +365,17 @@ impl Scene {
     fn detail(&mut self, circle: bool) -> (u32, u32) {
         let (rings, sides) = match circle {
             true => {
-                let patches = self.engine.fetch::<TubePatch>(&self.instance, "surface").unwrap();
+                let patches = self
+                    .engine
+                    .fetch::<TubePatch>(&self.instance, "surface")
+                    .unwrap();
                 surface::detail(patches, TOLERANCE)
             }
             false => {
-                let patches = self.engine.fetch::<SweptPatch>(&self.instance, "surface").unwrap();
+                let patches = self
+                    .engine
+                    .fetch::<SweptPatch>(&self.instance, "surface")
+                    .unwrap();
                 surface::detail(patches, TOLERANCE)
             }
         };
@@ -357,9 +384,21 @@ impl Scene {
 
     /// The mesh the CPU made of the same surface.
     fn meshed(&mut self) -> Vec<[u8; 4]> {
-        let positions = self.engine.fetch::<Vec3>(&self.instance, "positions").unwrap().to_vec();
-        let normals = self.engine.fetch::<Vec3>(&self.instance, "normals").unwrap().to_vec();
-        let indices = self.engine.fetch::<u32>(&self.instance, "indices").unwrap().to_vec();
+        let positions = self
+            .engine
+            .fetch::<Vec3>(&self.instance, "positions")
+            .unwrap()
+            .to_vec();
+        let normals = self
+            .engine
+            .fetch::<Vec3>(&self.instance, "normals")
+            .unwrap()
+            .to_vec();
+        let indices = self
+            .engine
+            .fetch::<u32>(&self.instance, "indices")
+            .unwrap()
+            .to_vec();
 
         let mut preview = MeshPreview::new(&self.device, FORMAT);
         preview.set_mesh(
@@ -372,7 +411,13 @@ impl Scene {
             }),
         );
         let view = self.view(0, 0);
-        preview.prepare(&self.device, &self.queue, (SIZE, SIZE), view.view_projection, view.light);
+        preview.prepare(
+            &self.device,
+            &self.queue,
+            (SIZE, SIZE),
+            view.view_projection,
+            view.light,
+        );
         picture(&self.device, &self.queue, |encoder, target| {
             preview.render(encoder, target, None)
         })
@@ -403,7 +448,11 @@ fn a_surface_drawn_from_its_patches_looks_like_its_mesh() {
 #[test]
 fn a_scaled_surface_drawn_from_its_patches_looks_like_its_mesh() {
     // Wide at the start, narrow in the middle, and from there to a point.
-    let scale = [Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.5, 0.5, 0.0), Vec3::new(1.0, 0.0, 0.0)];
+    let scale = [
+        Vec3::new(0.0, 1.5, 0.0),
+        Vec3::new(0.5, 0.5, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    ];
     for circle in [true, false] {
         let Some(mut scene) = scene_scaled(circle, &BENT, &scale) else {
             return;
@@ -435,7 +484,10 @@ fn detail_is_decided_when_drawing() {
     assert!(different(&coarse, &fine) > 100);
     // Nothing ran for it and nothing was brought back from the device.
     let stats = scene.engine.executor().stats();
-    assert_eq!((stats.gpu, stats.cpu, stats.downloads), (nodes.gpu, nodes.cpu, nodes.downloads));
+    assert_eq!(
+        (stats.gpu, stats.cpu, stats.downloads),
+        (nodes.gpu, nodes.cpu, nodes.downloads)
+    );
 
     // Drawing the same thing again needs no new bind group.
     let made = stage.bind_groups();
@@ -620,10 +672,16 @@ fn there_are_no_cracks_between_patches() {
         // the surface covers the middle of the picture. The near patch is
         // much finer there than the far one next to it.
         let curve = oneiroi_nodes::curve::nurbs::CubicNurbs::new(
-            [[-2., -1., 0., 1.], [-1., 1., 0., 1.], [0., -1., 1., 1.], [1., 1., 0., 1.], [2., -1., 0., 1.]]
-                .into_iter()
-                .map(|point| ControlPoint::from(point).homogeneous())
-                .collect(),
+            [
+                [-2., -1., 0., 1.],
+                [-1., 1., 0., 1.],
+                [0., -1., 1., 1.],
+                [1., 1., 0., 1.],
+                [2., -1., 0., 1.],
+            ]
+            .into_iter()
+            .map(|point| ControlPoint::from(point).homogeneous())
+            .collect(),
             clamped_uniform_knots(5),
         );
         let seam = curve.segments()[0].frame(1.0);
@@ -631,7 +689,11 @@ fn there_are_no_cracks_between_patches() {
 
         let mut fixed = DrawStage::new(&scene.device, FORMAT);
         let reference = scene.drawn(&mut fixed, scene.view(64, 64));
-        assert_eq!(open_in_the_middle(&reference), 0, "the surface covers the middle");
+        assert_eq!(
+            open_in_the_middle(&reference),
+            0,
+            "the surface covers the middle"
+        );
 
         for (name, mut stage) in stages(&scene) {
             for pixels in [3.0, 6.0, 10.0, 17.0, 30.0, 60.0] {
@@ -708,8 +770,13 @@ fn what_is_out_of_view_is_not_drawn() {
 fn counted(scene: &mut Scene, stage: &mut DrawStage, pixels: f32) -> u32 {
     let view = scene.auto(pixels, LodColors::Shaded);
     scene.drawn(stage, view);
-    scene.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    stage.triangles(&scene.device, 0).expect("they were counted")
+    scene
+        .device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+    stage
+        .triangles(&scene.device, 0)
+        .expect("they were counted")
 }
 
 #[test]
@@ -726,7 +793,10 @@ fn triangles_are_counted() {
 
             let fine = counted(&mut scene, &mut stage, 4.0);
             let coarse = counted(&mut scene, &mut stage, 16.0);
-            assert!(fine > 4 * coarse / 2 && coarse > 32, "{name}: {fine} {coarse}");
+            assert!(
+                fine > 4 * coarse / 2 && coarse > 32,
+                "{name}: {fine} {coarse}"
+            );
 
             // What is out of view has none.
             let camera = scene.camera;
@@ -755,14 +825,26 @@ fn several_views_draw_the_same_patches() {
         // Both prepared at once from the same patches, and drawn after.
         let key = scene.engine.output_key(&scene.instance, "surface").unwrap();
         let program = scene.engine.programs().get(scene.instance.program());
-        let drawable = *scene.registry.drawable(&program.slot(program.outputs[0].slot).ty).unwrap();
+        let drawable = *scene
+            .registry
+            .drawable(&program.slot(program.outputs[0].slot).ty)
+            .unwrap();
         let ran = scene.engine.executor().stats();
         let (store, executor) = scene.engine.parts_mut();
         executor.sync(store);
         let handle = store.get(key).unwrap();
         let page = executor.page(handle.page).unwrap();
         for (index, view) in [front_view, side_view].iter().enumerate() {
-            stage.prepare_view(index, &scene.device, &scene.queue, (SIZE, SIZE), &drawable, page, handle, view);
+            stage.prepare_view(
+                index,
+                &scene.device,
+                &scene.queue,
+                (SIZE, SIZE),
+                &drawable,
+                page,
+                handle,
+                view,
+            );
         }
         let both: Vec<_> = (0..2)
             .map(|index| {
@@ -775,7 +857,10 @@ fn several_views_draw_the_same_patches() {
         assert_eq!(different(&both[1], &alone_side), 0, "{name}");
         // Nothing was made again for the second view.
         let stats = scene.engine.executor().stats();
-        assert_eq!((stats.gpu, stats.cpu, stats.downloads), (ran.gpu, ran.cpu, ran.downloads));
+        assert_eq!(
+            (stats.gpu, stats.cpu, stats.downloads),
+            (ran.gpu, ran.cpu, ran.downloads)
+        );
         scene.camera = front;
     }
 }
@@ -828,15 +913,34 @@ fn instances_scene() -> Option<Scene> {
     let circle = b.node(&CIRCLE, &[radius]).unwrap()[0];
     let tube = swept(&mut b, &registry, spine, circle).unwrap();
 
-    let line = b.constant(&[[-3., -3., 0., 1.], [-1., -1., 0., 1.], [1., 1., 0., 1.], [3., 3., 0., 1.]].map(ControlPoint::from));
+    let line = b.constant(
+        &[
+            [-3., -3., 0., 1.],
+            [-1., -1., 0., 1.],
+            [1., 1., 0., 1.],
+            [3., 3., 0., 1.],
+        ]
+        .map(ControlPoint::from),
+    );
     let knots = b.constant(&clamped_uniform_knots(4));
     let line = b.node(&NURBS, &[line, knots]).unwrap()[0];
     let count = b.constant(&[3u32]);
     let spacing = b.constant(&[0.0f32]);
     let t = b.constant::<f32>(&[]);
-    let frames = b.node(&oneiroi_nodes::curve::SAMPLE_CURVE, &[line, count, spacing, t]).unwrap()[0];
+    let frames = b
+        .node(
+            &oneiroi_nodes::curve::SAMPLE_CURVE,
+            &[line, count, spacing, t],
+        )
+        .unwrap()[0];
     let scale = b.constant(&[0.8f32]);
-    let placed = oneiroi_nodes::with_defaults(&mut b, &registry, &instance::INSTANCE, &[frames, tube, scale]).unwrap()[0];
+    let placed = oneiroi_nodes::with_defaults(
+        &mut b,
+        &registry,
+        &instance::INSTANCE,
+        &[frames, tube, scale],
+    )
+    .unwrap()[0];
     let copies = b.generic(&registry, &instance::REALIZE, &[placed]).unwrap()[0];
     b.output("instances", placed);
     b.output("copies", copies);
@@ -863,10 +967,21 @@ use oneiroi_nodes::instance;
 impl Scene {
     /// The instances drawn where they are, from their rows and the shape
     /// they refer to. Those smaller than `min_pixels` are left out.
-    fn instances(&mut self, stage: &mut DrawStage, view: DrawView, min_pixels: f32) -> Vec<[u8; 4]> {
+    fn instances(
+        &mut self,
+        stage: &mut DrawStage,
+        view: DrawView,
+        min_pixels: f32,
+    ) -> Vec<[u8; 4]> {
         let rows = self.engine.output_key(&self.instance, "instances").unwrap();
-        let (elements, groups) = self.engine.prototype_keys(&self.instance, "instances").unwrap();
-        let drawable = *self.registry.drawable(&<TubePatch as instance::Shape>::INSTANCES).unwrap();
+        let (elements, groups) = self
+            .engine
+            .prototype_keys(&self.instance, "instances")
+            .unwrap();
+        let drawable = *self
+            .registry
+            .drawable(&<TubePatch as instance::Shape>::INSTANCES)
+            .unwrap();
 
         // What the editor knows of the shape: a sphere around each group.
         let shape = self.engine.fetch_key::<u32>(elements).unwrap().to_vec();
@@ -875,12 +990,16 @@ impl Scene {
         let len = shape.len() / words;
         let ranges: Vec<_> = match offsets.is_empty() {
             true => vec![0..len],
-            false => offsets.windows(2).map(|pair| pair[0] as usize..pair[1] as usize).collect(),
+            false => offsets
+                .windows(2)
+                .map(|pair| pair[0] as usize..pair[1] as usize)
+                .collect(),
         };
         let spheres: Vec<[f32; 4]> = ranges
             .iter()
             .map(|range| {
-                let (center, radius) = (drawable.bounds)(&shape[range.start * words..range.end * words]).unwrap();
+                let (center, radius) =
+                    (drawable.bounds)(&shape[range.start * words..range.end * words]).unwrap();
                 center.extend(radius).to_array()
             })
             .collect();
@@ -888,7 +1007,11 @@ impl Scene {
 
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
-        let (rows, elements, groups) = (store.get(rows).unwrap(), store.get(elements).unwrap(), store.get(groups).unwrap());
+        let (rows, elements, groups) = (
+            store.get(rows).unwrap(),
+            store.get(elements).unwrap(),
+            store.get(groups).unwrap(),
+        );
         let rows_page = executor.page(rows.page).unwrap();
         let instanced = Instanced {
             rows: (rows_page, rows),
@@ -899,8 +1022,20 @@ impl Scene {
             min_pixels,
         };
         let page = executor.page(elements.page).unwrap();
-        stage.prepare_instances_view(0, &self.device, &self.queue, (SIZE, SIZE), &drawable, page, elements, instanced, &view);
-        picture(&self.device, &self.queue, |encoder, target| stage.render(encoder, target, None))
+        stage.prepare_instances_view(
+            0,
+            &self.device,
+            &self.queue,
+            (SIZE, SIZE),
+            &drawable,
+            page,
+            elements,
+            instanced,
+            &view,
+        );
+        picture(&self.device, &self.queue, |encoder, target| {
+            stage.render(encoder, target, None)
+        })
     }
 }
 
@@ -917,7 +1052,11 @@ fn instances_look_like_their_copies() {
         let copies = scene.output(&mut stage, "copies", view);
         let lit = covered(&copies);
         assert!(lit > 300, "{name}: {lit}");
-        assert!(different(&instances, &copies) * 50 < lit, "{name}: {} of {lit}", different(&instances, &copies));
+        assert!(
+            different(&instances, &copies) * 50 < lit,
+            "{name}: {} of {lit}",
+            different(&instances, &copies)
+        );
     }
 }
 
@@ -930,7 +1069,10 @@ fn instances_out_of_view_are_left_out() {
     };
     for (name, mut stage) in stages(&scene) {
         let all = scene.instances(&mut stage, scene.auto(4.0, LodColors::Shaded), 0.0);
-        scene.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        scene
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
         let triangles = stage.triangles(&scene.device, 0).unwrap();
         assert!(covered(&all) > 300 && triangles > 0, "{name}");
 
@@ -938,18 +1080,27 @@ fn instances_out_of_view_are_left_out() {
         let camera = scene.camera;
         scene.camera.frame(Vec3::new(-3.0, -3.0, 0.0), 1.5);
         let one = scene.instances(&mut stage, scene.auto(4.0, LodColors::Shaded), 0.0);
-        scene.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        scene
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
         assert!(covered(&one) > 0, "{name}");
 
         // None of them.
         scene.camera.frame(Vec3::new(0.0, 60.0, 0.0), 7.0);
         let none = scene.instances(&mut stage, scene.auto(4.0, LodColors::Shaded), 0.0);
-        scene.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        scene
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
         assert_eq!(covered(&none), 0, "{name}");
         // Counting comes after the culling, and finds nothing left.
         let _ = stage.triangles(&scene.device, 0);
         let _ = scene.instances(&mut stage, scene.auto(4.0, LodColors::Shaded), 0.0);
-        scene.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        scene
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
         assert_eq!(stage.triangles(&scene.device, 0), Some(0), "{name}");
 
         // All in view, but each smaller than asked for.
@@ -967,8 +1118,18 @@ fn values_drawn_together_hide_each_other() {
     for (name, mut stage) in stages(&scene) {
         let view = scene.view(8, 8);
         let surface = scene.drawn(&mut stage, view);
-        let spine = scene.output(&mut stage, "spine", DrawView { color: Vec3::new(1.0, 0.0, 0.0), ..view });
-        assert!(different(&spine, &surface) > 100, "{name}: the curve alone is to be seen");
+        let spine = scene.output(
+            &mut stage,
+            "spine",
+            DrawView {
+                color: Vec3::new(1.0, 0.0, 0.0),
+                ..view
+            },
+        );
+        assert!(
+            different(&spine, &surface) > 100,
+            "{name}: the curve alone is to be seen"
+        );
 
         // The curve runs inside the tube, so the tube hides it: both in one
         // pass, with one depth.
@@ -977,10 +1138,14 @@ fn values_drawn_together_hide_each_other() {
             .iter()
             .map(|output| {
                 let output = &program.outputs[program.output_index(output).unwrap()];
-                *scene.registry.drawable(&program.slot(output.slot).ty).unwrap()
+                *scene
+                    .registry
+                    .drawable(&program.slot(output.slot).ty)
+                    .unwrap()
             })
             .collect();
-        let keys = ["surface", "spine"].map(|output| scene.engine.output_key(&scene.instance, output).unwrap());
+        let keys = ["surface", "spine"]
+            .map(|output| scene.engine.output_key(&scene.instance, output).unwrap());
         let (store, executor) = scene.engine.parts_mut();
         executor.sync(store);
         stage.clear();
@@ -989,13 +1154,30 @@ fn values_drawn_together_hide_each_other() {
             let page = executor.page(handle.page).unwrap();
             let view = match index {
                 0 => view,
-                _ => DrawView { color: Vec3::new(1.0, 0.0, 0.0), ..view },
+                _ => DrawView {
+                    color: Vec3::new(1.0, 0.0, 0.0),
+                    ..view
+                },
             };
-            stage.prepare_view(index, &scene.device, &scene.queue, (SIZE, SIZE), drawable, page, handle, &view);
+            stage.prepare_view(
+                index,
+                &scene.device,
+                &scene.queue,
+                (SIZE, SIZE),
+                drawable,
+                page,
+                handle,
+                &view,
+            );
         }
-        let together = picture(&scene.device, &scene.queue, |encoder, target| stage.render_all(encoder, target, None));
+        let together = picture(&scene.device, &scene.queue, |encoder, target| {
+            stage.render_all(encoder, target, None)
+        });
         // Only where the tube is open at its ends can the curve be seen.
-        assert!(different(&together, &surface) < covered(&surface) / 50, "{name}");
+        assert!(
+            different(&together, &surface) < covered(&surface) / 50,
+            "{name}"
+        );
     }
 }
 
@@ -1030,7 +1212,10 @@ fn every_meshlet_gets_a_colour_of_its_own() {
     scene.camera.frame(Vec3::ZERO, 5.0);
     for (name, mut stage) in stages(&scene) {
         let shaded = hues(&scene.drawn(&mut stage, scene.auto(3.0, LodColors::Shaded)));
-        assert!(shaded <= 2, "{name}: shaded, the surface is one colour, not {shaded}");
+        assert!(
+            shaded <= 2,
+            "{name}: shaded, the surface is one colour, not {shaded}"
+        );
         // Fine, a large patch is cut into blocks, a meshlet each; coarse,
         // several small patches share one. Without mesh shaders every
         // patch gets a colour of its own however fine it is.
@@ -1038,7 +1223,10 @@ fn every_meshlet_gets_a_colour_of_its_own() {
         let coarse = hues(&scene.drawn(&mut stage, scene.auto(200.0, LodColors::Meshlets)));
         assert!(fine > 8, "{name}: {fine} colours");
         if name == "mesh shaders" {
-            assert!(fine > coarse, "{name}: {fine} colours fine, {coarse} coarse");
+            assert!(
+                fine > coarse,
+                "{name}: {fine} colours fine, {coarse} coarse"
+            );
         }
     }
 }
@@ -1069,7 +1257,15 @@ fn shaders_compiled_in_the_background_draw_alike() {
             scene.output(&mut early, "copies", view),
         );
         assert!(covered(&copies) > 300, "{name}");
-        assert_eq!(instances, scene.instances(&mut built, view, 0.0), "{name}: instances");
-        assert_eq!(copies, scene.output(&mut built, "copies", view), "{name}: copies");
+        assert_eq!(
+            instances,
+            scene.instances(&mut built, view, 0.0),
+            "{name}: instances"
+        );
+        assert_eq!(
+            copies,
+            scene.output(&mut built, "copies", view),
+            "{name}: copies"
+        );
     }
 }

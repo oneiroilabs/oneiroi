@@ -1,7 +1,10 @@
 use bytemuck::{Pod, Zeroable};
 
 use super::*;
-use crate::{node::{Inputs, Outputs, PortDecl}, types::{DataType, FieldType, Layout, Scalar}};
+use crate::{
+    node::{Inputs, Outputs, PortDecl},
+    types::{DataType, FieldType, Layout, Scalar},
+};
 
 /// A part of a shape: a whole group of them is one.
 #[repr(C)]
@@ -77,7 +80,10 @@ fn a_shape_of_parts_is_one_item() {
 fn only_one_item_goes_where_one_is_wanted() {
     let mut b = ProgramBuilder::new("one");
     let sizes = b.constant(&[1.0f32, 2.0]);
-    assert!(matches!(b.node(&SHAPE, &[sizes]), Err(BuildError::Card { .. })));
+    assert!(matches!(
+        b.node(&SHAPE, &[sizes]),
+        Err(BuildError::Card { .. })
+    ));
     let size = b.constant(&[1.0f32]);
     let shape = b.node(&SHAPE, &[size]).unwrap()[0];
     assert!(b.node(&TAKE_ONE, &[shape]).is_ok());
@@ -85,7 +91,10 @@ fn only_one_item_goes_where_one_is_wanted() {
     // A list of shapes is no shape.
     let shapes = b.node(&SHAPES, &[sizes]).unwrap()[0];
     assert_eq!(b.items(shapes), Items::Many);
-    assert!(matches!(b.node(&TAKE_ONE, &[shapes]), Err(BuildError::Card { .. })));
+    assert!(matches!(
+        b.node(&TAKE_ONE, &[shapes]),
+        Err(BuildError::Card { .. })
+    ));
 }
 
 #[test]

@@ -12,8 +12,8 @@ mod tests;
 
 pub use io::{Inputs, Outputs};
 pub use kernel::{Caps, CpuKernel, GpuKernel, GpuOutput, GpuStage};
-pub(crate) use port::{hidden_input, hidden_output, hidden_prototype, hidden_total};
 pub use port::{Card, Groups, Items, PortDecl};
+pub(crate) use port::{hidden_input, hidden_output, hidden_prototype, hidden_total};
 pub use registry::{Drawable, GenericNode, GenericPort, NodeRegistry, PortType, Topology};
 
 pub struct NodeDef {
@@ -34,7 +34,9 @@ pub struct NodeDef {
 
 impl NodeDef {
     pub fn gpu_kernel(&self, caps: Caps) -> Option<&'static GpuKernel> {
-        self.gpu.iter().find(|kernel| caps.satisfies(kernel.requires))
+        self.gpu
+            .iter()
+            .find(|kernel| caps.satisfies(kernel.requires))
     }
 
     /// The offsets which are handed over behind the declared inputs: one

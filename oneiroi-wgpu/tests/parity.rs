@@ -63,13 +63,22 @@ fn program<E: Executor>(engine: &mut Engine<E>, node: &'static NodeDef) -> Progr
 
 /// Hands the words of an example to the parameters, see
 /// [`GpuKernel::examples`](oneiroi_core::node::GpuKernel::examples).
-fn set<E: Executor>(engine: &mut Engine<E>, instance: &mut Instance, node: &NodeDef, example: &[Vec<u32>]) {
+fn set<E: Executor>(
+    engine: &mut Engine<E>,
+    instance: &mut Instance,
+    node: &NodeDef,
+    example: &[Vec<u32>],
+) {
     let grouped = node.inputs.iter().filter(|port| port.card == Card::Grouped);
     // The shapes of instances come behind all offsets, see `NodeDef::all_inputs`.
-    let shapes = node.inputs.iter().filter(|port| port.ty.prototype.is_some()).flat_map(|port| {
-        let shape = prototype_param(port.name);
-        [shape.clone(), groups_param(&shape), total_param(port.name)]
-    });
+    let shapes = node
+        .inputs
+        .iter()
+        .filter(|port| port.ty.prototype.is_some())
+        .flat_map(|port| {
+            let shape = prototype_param(port.name);
+            [shape.clone(), groups_param(&shape), total_param(port.name)]
+        });
     let names = node
         .inputs
         .iter()
@@ -81,7 +90,12 @@ fn set<E: Executor>(engine: &mut Engine<E>, instance: &mut Instance, node: &Node
         engine.set_param_words(instance, &name, words).unwrap();
         given += 1;
     }
-    assert_eq!(given, example.len(), "`{}` has an example with too many inputs", node.id);
+    assert_eq!(
+        given,
+        example.len(),
+        "`{}` has an example with too many inputs",
+        node.id
+    );
 }
 
 fn close(node: &NodeDef, example: usize, name: &str, scalar: Scalar, gpu: &[u32], cpu: &[u32]) {
@@ -104,8 +118,18 @@ fn close(node: &NodeDef, example: usize, name: &str, scalar: Scalar, gpu: &[u32]
             worst = (off, index);
         }
     }
-    eprintln!("{at}: {} words, worst {:e} at word {}", gpu.len(), worst.0, worst.1);
-    assert!(worst.0 <= 1e-4, "{at}: word {} is {:e} off", worst.1, worst.0);
+    eprintln!(
+        "{at}: {} words, worst {:e} at word {}",
+        gpu.len(),
+        worst.0,
+        worst.1
+    );
+    assert!(
+        worst.0 <= 1e-4,
+        "{at}: word {} is {:e} off",
+        worst.1,
+        worst.0
+    );
 }
 
 #[test]
@@ -121,7 +145,11 @@ fn every_kernel_computes_what_the_cpu_computes() {
         let Some(kernel) = node.gpu.first() else {
             continue;
         };
-        assert!(!kernel.examples.is_empty(), "the kernel of `{}` has no examples", node.id);
+        assert!(
+            !kernel.examples.is_empty(),
+            "the kernel of `{}` has no examples",
+            node.id
+        );
 
         let mut cpu = Engine::default();
         let before = gpu.executor().stats().gpu;
@@ -140,12 +168,22 @@ fn every_kernel_computes_what_the_cpu_computes() {
                 let expected = cpu.fetch::<u32>(&b, port.name).unwrap();
                 close(node, index, port.name, port.ty.scalar, &words, expected);
                 let groups = gpu.fetch_groups(&a, port.name).map(<[u32]>::to_vec);
-                assert_eq!(groups.as_deref(), cpu.fetch_groups(&b, port.name), "`{}`, `{}`: the groups differ", node.id, port.name);
+                assert_eq!(
+                    groups.as_deref(),
+                    cpu.fetch_groups(&b, port.name),
+                    "`{}`, `{}`: the groups differ",
+                    node.id,
+                    port.name
+                );
             }
             checked += 1;
         }
         // Some examples may be left to the CPU, but not all of them.
-        assert!(gpu.executor().stats().gpu > before, "`{}` never ran on the GPU", node.id);
+        assert!(
+            gpu.executor().stats().gpu > before,
+            "`{}` never ran on the GPU",
+            node.id
+        );
     }
     assert!(checked > 0);
 }

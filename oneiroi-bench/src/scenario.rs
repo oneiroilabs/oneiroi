@@ -10,7 +10,10 @@ use oneiroi_core::{
 };
 use oneiroi_nodes::{
     curve::nurbs::CubicNurbsSegmentCache,
-    curve::{ControlPoint, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH, TRANSLATE, swept, swept_batch},
+    curve::{
+        ControlPoint, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH, TRANSLATE, swept,
+        swept_batch,
+    },
     instance::{INSTANCE, REALIZE},
     primitive::CIRCLE,
     surface,
@@ -114,13 +117,28 @@ const CURVES: &[Size] = &[
     Size::new(1024, 128),
 ];
 const CURVES_QUICK: &[Size] = &[Size::new(1, 32), Size::new(256, 32), Size::new(16, 128)];
-const INSTANCES: &[Size] = &[Size::new(1, 32), Size::new(16, 32), Size::new(256, 32), Size::new(1024, 32)];
+const INSTANCES: &[Size] = &[
+    Size::new(1, 32),
+    Size::new(16, 32),
+    Size::new(256, 32),
+    Size::new(1024, 32),
+];
 const INSTANCES_QUICK: &[Size] = &[Size::new(1, 32), Size::new(256, 32)];
-const ELEMENTS: &[Size] = &[Size::new(16, 8), Size::new(256, 8), Size::new(4096, 8), Size::new(16384, 8)];
+const ELEMENTS: &[Size] = &[
+    Size::new(16, 8),
+    Size::new(256, 8),
+    Size::new(4096, 8),
+    Size::new(16384, 8),
+];
 const ELEMENTS_QUICK: &[Size] = &[Size::new(256, 8), Size::new(4096, 8)];
 const MESHES: &[Size] = &[Size::new(1, 32), Size::new(16, 32), Size::new(64, 32)];
 /// For the fence, as many pickets.
-const FENCES: &[Size] = &[Size::new(10, 1), Size::new(100, 1), Size::new(1000, 1), Size::new(10000, 1)];
+const FENCES: &[Size] = &[
+    Size::new(10, 1),
+    Size::new(100, 1),
+    Size::new(1000, 1),
+    Size::new(10000, 1),
+];
 const FENCES_QUICK: &[Size] = &[Size::new(10, 1), Size::new(1000, 1)];
 /// How far apart the pickets of the fence are.
 const PICKETS: f32 = 0.4;
@@ -219,7 +237,9 @@ pub const SCENARIOS: &[Scenario] = &[
                 let count = b.constant::<u32>(&[SAMPLES as u32]);
                 let spacing = b.constant::<f32>(&[0.0]);
                 let t = b.param::<f32>("t", &[]);
-                let frames = b.node(&SAMPLE_CURVE_BATCH, &[segments, count, spacing, t]).unwrap()[0];
+                let frames = b
+                    .node(&SAMPLE_CURVE_BATCH, &[segments, count, spacing, t])
+                    .unwrap()[0];
                 b.output("frames", frames);
                 b.finish()
             },
@@ -248,7 +268,9 @@ pub const SCENARIOS: &[Scenario] = &[
                 let count = b.constant::<u32>(&[SAMPLES as u32]);
                 let spacing = b.constant::<f32>(&[0.0]);
                 let t = b.constant::<f32>(&[]);
-                let frames = b.node(&SAMPLE_CURVE_BATCH, &[moved, count, spacing, t]).unwrap()[0];
+                let frames = b
+                    .node(&SAMPLE_CURVE_BATCH, &[moved, count, spacing, t])
+                    .unwrap()[0];
                 b.output("surface", surface);
                 b.output("frames", frames);
                 b.finish()
@@ -356,9 +378,16 @@ pub const SCENARIOS: &[Scenario] = &[
                     programs,
                     graphs: &std::collections::HashMap::new(),
                 };
-                oneiroi_graph::examples::fence().lower(context).expect("the fence is a whole graph")
+                oneiroi_graph::examples::fence()
+                    .lower(context)
+                    .expect("the fence is a whole graph")
             },
-            setup: |size| vec![("length", words(&[fence_length(size)])), ("spacing", words(&[PICKETS]))],
+            setup: |size| {
+                vec![
+                    ("length", words(&[fence_length(size)])),
+                    ("spacing", words(&[PICKETS])),
+                ]
+            },
             edit: |size, n| vec![("length", words(&[longer(fence_length(size), n)]))],
         },
     },
@@ -398,7 +427,11 @@ pub const SCENARIOS: &[Scenario] = &[
         quick: SCENES_QUICK,
         work: Work::Scene {
             build: scene,
-            edit: |size, n| (0..size.curves as usize).map(|index| (index, offset(index as u32, n))).collect(),
+            edit: |size, n| {
+                (0..size.curves as usize)
+                    .map(|index| (index, offset(index as u32, n)))
+                    .collect()
+            },
         },
     },
     Scenario {
@@ -448,7 +481,9 @@ fn linked(registry: &NodeRegistry, programs: &mut ProgramSet, size: Size) -> Sce
         *graph = 0;
     }
     for index in 0..count {
-        scene.instances.push((1 + index % size.points as usize, Vec::new()));
+        scene
+            .instances
+            .push((1 + index % size.points as usize, Vec::new()));
         scene.links.push((count + index, "spine", index, "curve"));
     }
     scene
@@ -471,17 +506,26 @@ const SCENE_POINTS: u32 = 8;
 /// `size.points` graphs, and `size.curves` instances of them, one after
 /// the other.
 fn scene(registry: &NodeRegistry, _: &mut ProgramSet, size: Size) -> Scene {
-    let graphs = (0..size.points).map(|graph| scene_graph(registry, graph)).collect();
+    let graphs = (0..size.points)
+        .map(|graph| scene_graph(registry, graph))
+        .collect();
     let instances = (0..size.curves)
         .map(|index| {
             let points: Vec<ControlPoint> = (0..SCENE_POINTS)
                 .map(|i| {
                     let t = i as f32;
                     let phase = index as f32 * 0.37;
-                    ControlPoint::at(Vec3::new(t, (t * 0.9 + phase).sin(), (t * 1.3 + phase).cos()))
+                    ControlPoint::at(Vec3::new(
+                        t,
+                        (t * 0.9 + phase).sin(),
+                        (t * 1.3 + phase).cos(),
+                    ))
                 })
                 .collect();
-            let params = vec![("points", words(&points)), ("offset", words(&[place(index)]))];
+            let params = vec![
+                ("points", words(&points)),
+                ("offset", words(&[place(index)])),
+            ];
             ((index % size.points) as usize, params)
         })
         .collect();
@@ -494,13 +538,20 @@ fn scene(registry: &NodeRegistry, _: &mut ProgramSet, size: Size) -> Scene {
 
 /// Where instance `index` of a scene is, on a grid.
 fn place(index: u32) -> Vec3 {
-    Vec3::new((index % 128) as f32 * 10.0, 0.0, (index / 128) as f32 * 10.0)
+    Vec3::new(
+        (index % 128) as f32 * 10.0,
+        0.0,
+        (index / 128) as f32 * 10.0,
+    )
 }
 
 /// The offset of instance `index` of a scene for edit `n`, which no edit
 /// had before.
 fn offset(index: u32, n: u32) -> Params {
-    vec![("offset", words(&[place(index) + Vec3::new(n as f32 * 1e-3, 0.0, 0.0)]))]
+    vec![(
+        "offset",
+        words(&[place(index) + Vec3::new(n as f32 * 1e-3, 0.0, 0.0)]),
+    )]
 }
 
 /// Graph `index` of a scene: a NURBS curve of the points of its instance,
@@ -554,7 +605,12 @@ fn scene_graph(registry: &NodeRegistry, index: u32) -> Program {
 
 /// For [`mostly_constant`], as many constant curves. The largest is the
 /// size of a scene, not of a node.
-const PARTS: &[Size] = &[Size::new(16, 8), Size::new(256, 8), Size::new(4096, 8), Size::new(16384, 8)];
+const PARTS: &[Size] = &[
+    Size::new(16, 8),
+    Size::new(256, 8),
+    Size::new(4096, 8),
+    Size::new(16384, 8),
+];
 const PARTS_QUICK: &[Size] = &[Size::new(256, 8), Size::new(4096, 8)];
 
 /// The program of the scenario `mostly constant`: everything but the last
@@ -573,7 +629,9 @@ fn mostly_constant(size: Size) -> Program {
         let moved = b.node(&TRANSLATE, &[curve, by]).unwrap()[0];
         b.output(format!("part {part}"), moved);
     }
-    let points: Vec<ControlPoint> = (0..8).map(|i| ControlPoint::at(Vec3::new(i as f32, 1.0, -1.0))).collect();
+    let points: Vec<ControlPoint> = (0..8)
+        .map(|i| ControlPoint::at(Vec3::new(i as f32, 1.0, -1.0)))
+        .collect();
     let points = b.constant(&points);
     let curve = b.node(&NURBS, &[points, knots]).unwrap()[0];
     let offset = b.param_one_of::<Vec3>("offset", Vec3::ZERO);
@@ -631,7 +689,9 @@ fn rings_on_curves(b: &mut ProgramBuilder, registry: &NodeRegistry) -> SlotId {
     let count = b.constant::<u32>(&[SAMPLES as u32]);
     let spacing = b.constant::<f32>(&[0.0]);
     let t = b.constant::<f32>(&[]);
-    let frames = b.node(&SAMPLE_CURVE_BATCH, &[spine, count, spacing, t]).unwrap()[0];
+    let frames = b
+        .node(&SAMPLE_CURVE_BATCH, &[spine, count, spacing, t])
+        .unwrap()[0];
 
     let around: Vec<ControlPoint> = (0..=12)
         .map(|i| {
@@ -697,7 +757,13 @@ fn places(n: u32) -> Vec<f32> {
 
 /// A square with sharp corners as a NURBS curve, counter-clockwise.
 fn square(scale: f32) -> Vec<ControlPoint> {
-    let corners = [(0.1, -0.1), (0.1, 0.1), (-0.1, 0.1), (-0.1, -0.1), (0.1, -0.1)];
+    let corners = [
+        (0.1, -0.1),
+        (0.1, 0.1),
+        (-0.1, 0.1),
+        (-0.1, -0.1),
+        (0.1, -0.1),
+    ];
     let mut points = vec![ControlPoint::at(Vec3::new(0.1, -0.1, 0.0) * scale)];
     for pair in corners.windows(2) {
         let (a, b) = (Vec2::from(pair[0]), Vec2::from(pair[1]));

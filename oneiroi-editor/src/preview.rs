@@ -193,7 +193,9 @@ pub struct Shot {
 
 impl std::fmt::Debug for Shot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Shot").field("camera", &self.camera).finish()
+        f.debug_struct("Shot")
+            .field("camera", &self.camera)
+            .finish()
     }
 }
 
@@ -278,14 +280,18 @@ impl Primitive for Shot {
             let gpu = executor.gpu_mut().expect("it was just attached");
             let mut registry = NodeRegistry::new();
             oneiroi_nodes::register(&mut registry);
-            if let Some(cache) = pipeline_cache_dir().and_then(|dir| PipelineCache::open(device, &dir)) {
+            if let Some(cache) =
+                pipeline_cache_dir().and_then(|dir| PipelineCache::open(device, &dir))
+            {
                 gpu.use_pipeline_cache(cache.clone());
                 pipeline.stage.use_pipeline_cache(cache);
             }
             let _span = crate::profile::span("prepare.start compiling");
             crate::profile::mark(format!("device attached: {:?}", device.adapter_info()));
             gpu.compile_in_background(registry.iter());
-            pipeline.stage.compile_in_background(device, registry.drawables());
+            pipeline
+                .stage
+                .compile_in_background(device, registry.drawables());
         }
         compiled(session, &pipeline.stage);
         {
@@ -340,13 +346,23 @@ impl Primitive for Shot {
                 // Every value into a view of its own, all seen the same way.
                 pipeline.stage.clear();
                 let mut counted = Some(0);
-                for (index, Drawn { key, drawable, shape }) in drawn.iter().copied().enumerate() {
+                for (
+                    index,
+                    Drawn {
+                        key,
+                        drawable,
+                        shape,
+                    },
+                ) in drawn.iter().copied().enumerate()
+                {
                     // What is known of the shape of instances, which the GPU
                     // culls them with.
                     let summary = {
                         let _span = crate::profile::span("views.shape_summary");
                         shape
-                            .and_then(|(elements, groups)| session.shape_summary(&drawable, elements, groups))
+                            .and_then(|(elements, groups)| {
+                                session.shape_summary(&drawable, elements, groups)
+                            })
                             .cloned()
                     };
                     let (store, executor) = session.engine_mut().parts_mut();
@@ -367,9 +383,9 @@ impl Primitive for Shot {
                             if let Some(handle) = store.get(key)
                                 && let Some(page) = gpu.page(handle.page)
                             {
-                                pipeline
-                                    .stage
-                                    .prepare_view(index, device, queue, size, &drawable, page, handle, &view);
+                                pipeline.stage.prepare_view(
+                                    index, device, queue, size, &drawable, page, handle, &view,
+                                );
                                 pipeline.drawing = Drawing::Value;
                             }
                         }
@@ -377,7 +393,8 @@ impl Primitive for Shot {
                             let handles = (store.get(key), store.get(elements), store.get(groups));
                             if let (Some(rows), Some(elements), Some(groups), Some(summary)) =
                                 (handles.0, handles.1, handles.2, &summary)
-                                && let (Some(rows_page), Some(page)) = (gpu.page(rows.page), gpu.page(elements.page))
+                                && let (Some(rows_page), Some(page)) =
+                                    (gpu.page(rows.page), gpu.page(elements.page))
                             {
                                 // Offsets which are empty may live in no page,
                                 // nothing reads them then.
@@ -393,7 +410,8 @@ impl Primitive for Shot {
                                     min_pixels: 1.0,
                                 };
                                 pipeline.stage.prepare_instances_view(
-                                    index, device, queue, size, &drawable, page, elements, instanced, &view,
+                                    index, device, queue, size, &drawable, page, elements,
+                                    instanced, &view,
                                 );
                                 pipeline.drawing = Drawing::Value;
                             }
@@ -402,7 +420,9 @@ impl Primitive for Shot {
                     // What was counted arrives a few frames later, for every
                     // surface which is drawn.
                     if drawable.topology == Topology::Surface {
-                        counted = counted.zip(pipeline.stage.triangles(device, index)).map(|(a, b)| a + b);
+                        counted = counted
+                            .zip(pipeline.stage.triangles(device, index))
+                            .map(|(a, b)| a + b);
                     }
                 }
 
@@ -412,7 +432,9 @@ impl Primitive for Shot {
                 });
 
                 // The budget adjusts the detail a little every time.
-                let surfaces = drawn.iter().any(|drawn| drawn.drawable.topology == Topology::Surface);
+                let surfaces = drawn
+                    .iter()
+                    .any(|drawn| drawn.drawable.topology == Topology::Surface);
                 session.triangles = counted.filter(|_| surfaces);
                 if let (Detail::Triangles(_), Some(triangles)) = (self.detail, session.triangles) {
                     pipeline.budget.update(triangles);
@@ -449,7 +471,9 @@ impl Primitive for Shot {
     ) {
         match pipeline.drawing {
             Drawing::Nothing => {}
-            Drawing::Value => pipeline.stage.render_all(encoder, target, Some(pipeline.bounds)),
+            Drawing::Value => pipeline
+                .stage
+                .render_all(encoder, target, Some(pipeline.bounds)),
             Drawing::Mesh => pipeline.mesh.render(encoder, target, Some(pipeline.bounds)),
         }
     }
@@ -476,7 +500,11 @@ fn compiled(session: &mut Session, stage: &DrawStage) {
     if !crate::profile::enabled() || DONE.load(Ordering::Relaxed) == 3 {
         return;
     }
-    let kernels = session.engine_mut().executor().gpu().is_some_and(|gpu| !gpu.compiling());
+    let kernels = session
+        .engine_mut()
+        .executor()
+        .gpu()
+        .is_some_and(|gpu| !gpu.compiling());
     let shaders = !stage.compiling();
     let done = kernels as u8 | (shaders as u8) << 1;
     let before = DONE.fetch_or(done, Ordering::Relaxed);
@@ -484,6 +512,9 @@ fn compiled(session: &mut Session, stage: &DrawStage) {
         crate::profile::mark("kernels compiled");
     }
     if done & 2 != 0 && before & 2 == 0 {
-        crate::profile::mark(format!("shaders compiled, mesh shaders: {}", stage.uses_mesh_shaders()));
+        crate::profile::mark(format!(
+            "shaders compiled, mesh shaders: {}",
+            stage.uses_mesh_shaders()
+        ));
     }
 }

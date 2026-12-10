@@ -38,10 +38,9 @@ impl Machine {
     /// and its backend. The driver is left out, so that its results can be
     /// compared with the ones from before an update.
     pub fn id(&self) -> String {
-        let gpu = self
-            .gpu
-            .as_ref()
-            .map_or("no-gpu".to_string(), |gpu| format!("{} {}", gpu.name, gpu.backend));
+        let gpu = self.gpu.as_ref().map_or("no-gpu".to_string(), |gpu| {
+            format!("{} {}", gpu.name, gpu.backend)
+        });
         slug(&format!("{} {} {}", self.os, self.cpu, gpu))
     }
 }
@@ -80,7 +79,8 @@ pub fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
     descriptor.flags = (descriptor.flags - wgpu::InstanceFlags::DEBUG).with_env();
     let instance = wgpu::Instance::new(descriptor);
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).ok()?;
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .ok()?;
     let wanted = oneiroi_wgpu::FEATURES | wgpu::Features::TIMESTAMP_QUERY;
     let descriptor = wgpu::DeviceDescriptor {
         label: Some("Oneiroi Benchmarks"),

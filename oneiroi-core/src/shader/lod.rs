@@ -2,7 +2,10 @@
 
 use std::fmt::Write;
 
-use crate::{node::{Drawable, Topology}, shader::{ShaderError, draw::draw_pieces, validate_with}};
+use crate::{
+    node::{Drawable, Topology},
+    shader::{ShaderError, draw::draw_pieces, validate_with},
+};
 
 /// How a [`LodShader`] turns patches into triangles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -188,7 +191,11 @@ pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, Sha
     if method == LodMethod::MeshShader {
         let _ = writeln!(out, "enable wgpu_mesh_shader;\n");
     }
-    let _ = writeln!(out, "// Generated to draw `{}` as fine as it appears.\n", ty.name);
+    let _ = writeln!(
+        out,
+        "// Generated to draw `{}` as fine as it appears.\n",
+        ty.name
+    );
     let _ = writeln!(
         out,
         "struct SurfacePoint {{\n    position: vec3<f32>,\n    normal: vec3<f32>,\n}}\n"

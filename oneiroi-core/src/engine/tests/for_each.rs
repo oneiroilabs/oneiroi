@@ -32,7 +32,10 @@ fn a_program_runs_for_each_element() {
 
     // Two nodes for each of the three elements.
     assert_eq!(engine.evaluate([&mut instance]), 6);
-    assert_eq!(engine.read::<f32>(&instance, "out"), Some(&[10., 20., 30.][..]));
+    assert_eq!(
+        engine.read::<f32>(&instance, "out"),
+        Some(&[10., 20., 30.][..])
+    );
     // Every run saw a single element.
     assert_eq!(engine.read::<u32>(&instance, "count"), Some(&[1, 1, 1][..]));
     assert!(engine.overflows().is_empty());
@@ -56,7 +59,9 @@ fn elements_which_stay_the_same_are_not_run_again() {
         Some(&[10., 20., 50., 50.][..])
     );
 
-    engine.set_param(&mut instance, "values", &[] as &[f32]).unwrap();
+    engine
+        .set_param(&mut instance, "values", &[] as &[f32])
+        .unwrap();
     assert_eq!(engine.evaluate([&mut instance]), 0);
     assert_eq!(engine.read::<f32>(&instance, "out"), Some(&[][..]));
 }

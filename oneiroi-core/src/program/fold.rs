@@ -1,7 +1,10 @@
 //! A program cut down to what depends on its parameters, with the values
 //! the rest gave it as constants.
 
-use std::{collections::HashMap, hash::{DefaultHasher, Hash, Hasher}};
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use crate::{
     program::{Op, OutputDecl, ParamDecl, Program, Prototype, SlotDecl, SlotId, SlotSource},
@@ -24,7 +27,11 @@ impl Program {
                 continue;
             }
             let decl = self.slot(slot);
-            let prototype = decl.prototype.map(|p| [p.elements, p.groups]).into_iter().flatten();
+            let prototype = decl
+                .prototype
+                .map(|p| [p.elements, p.groups])
+                .into_iter()
+                .flatten();
             open.extend(decl.groups.into_iter().chain(prototype).chain(decl.total));
         }
         needed
@@ -37,7 +44,11 @@ impl Program {
     /// the same results as before.
     ///
     /// Panics if a slot which is needed has no value.
-    pub(crate) fn folded(&self, keep: &[bool], values: &HashMap<SlotId, (ContentKey, Box<[u32]>)>) -> Program {
+    pub(crate) fn folded(
+        &self,
+        keep: &[bool],
+        values: &HashMap<SlotId, (ContentKey, Box<[u32]>)>,
+    ) -> Program {
         let needed = self.needed(keep);
         let mut slot_of = vec![None; self.slots.len()];
         let mut count = 0;
@@ -72,17 +83,26 @@ impl Program {
                         let (key, words) = values
                             .get(&SlotId(index as u32))
                             .unwrap_or_else(|| panic!("slot {index} is needed and has no value"));
-                        SlotSource::Const { words: words.clone(), key: *key }
+                        SlotSource::Const {
+                            words: words.clone(),
+                            key: *key,
+                        }
                     }
                     SlotSource::Param(index) => SlotSource::Param(*index),
-                    SlotSource::Const { words, key } => SlotSource::Const { words: words.clone(), key: *key },
+                    SlotSource::Const { words, key } => SlotSource::Const {
+                        words: words.clone(),
+                        key: *key,
+                    },
                 };
                 SlotDecl {
                     ty: decl.ty,
                     source,
                     card: decl.card,
                     groups: decl.groups.map(map),
-                    prototype: decl.prototype.map(|p| Prototype { elements: map(p.elements), groups: map(p.groups) }),
+                    prototype: decl.prototype.map(|p| Prototype {
+                        elements: map(p.elements),
+                        groups: map(p.groups),
+                    }),
                     total: decl.total.map(map),
                 }
             })
@@ -118,7 +138,10 @@ impl Program {
             outputs: self
                 .outputs
                 .iter()
-                .map(|output| OutputDecl { name: output.name.clone(), slot: map(output.slot) })
+                .map(|output| OutputDecl {
+                    name: output.name.clone(),
+                    slot: map(output.slot),
+                })
                 .collect(),
         }
     }

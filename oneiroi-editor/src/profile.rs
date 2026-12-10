@@ -54,7 +54,13 @@ pub fn span(name: &'static str) -> Span {
 
 pub fn record(name: &'static str, took: Duration) {
     if let Some(profile) = profile() {
-        profile.spans.lock().unwrap().entry(name).or_default().push(took);
+        profile
+            .spans
+            .lock()
+            .unwrap()
+            .entry(name)
+            .or_default()
+            .push(took);
     }
 }
 
@@ -76,7 +82,10 @@ pub fn report(title: &str) {
     };
     let spans = std::mem::take(&mut *profile.spans.lock().unwrap());
     eprintln!("[profile] ---- {title} ----");
-    eprintln!("[profile] {:<28} {:>6} {:>10} {:>9} {:>9} {:>9}", "span", "count", "total ms", "p50 ms", "p95 ms", "max ms");
+    eprintln!(
+        "[profile] {:<28} {:>6} {:>10} {:>9} {:>9} {:>9}",
+        "span", "count", "total ms", "p50 ms", "p95 ms", "max ms"
+    );
     for (name, mut took) in spans {
         took.sort_unstable();
         let ms = |d: Duration| d.as_secs_f64() * 1e3;

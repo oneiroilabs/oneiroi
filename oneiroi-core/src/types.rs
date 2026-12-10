@@ -395,12 +395,18 @@ const REQUIRED: &str = "";
 
 impl PortDefault {
     /// No elements at all: the input is optional.
-    pub const EMPTY: Self = Self { ty: None, words: &[] };
+    pub const EMPTY: Self = Self {
+        ty: None,
+        words: &[],
+    };
 
     /// No default at all: the input is required, and lowering fails while
     /// nothing is linked to it. It has no elements, like [`Self::EMPTY`],
     /// for whoever only wants its words.
-    pub const NONE: Self = Self { ty: Some(REQUIRED), words: &[] };
+    pub const NONE: Self = Self {
+        ty: Some(REQUIRED),
+        words: &[],
+    };
 
     /// Whether the input is required, see [`Self::NONE`].
     pub const fn is_none(&self) -> bool {
@@ -413,11 +419,22 @@ impl PortDefault {
     /// The elements `values`.
     pub const fn of<T: DataType>(values: &'static [T]) -> Self {
         let info = T::INFO;
-        assert!(align_of::<T>() == 4, "a default must be made of aligned words");
+        assert!(
+            align_of::<T>() == 4,
+            "a default must be made of aligned words"
+        );
         // SAFETY: `T` is `Pod`, made of whole words and aligned like them,
         // which `T::INFO` and the line above make sure of.
-        let words = unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u32>(), values.len() * info.words as usize) };
-        Self { ty: Some(info.name), words }
+        let words = unsafe {
+            std::slice::from_raw_parts(
+                values.as_ptr().cast::<u32>(),
+                values.len() * info.words as usize,
+            )
+        };
+        Self {
+            ty: Some(info.name),
+            words,
+        }
     }
 
     pub const fn words(&self) -> &'static [u32] {

@@ -13,7 +13,9 @@ mod lod;
 #[cfg(test)]
 mod tests;
 
-pub use args::{CULL_COUNT, CULL_DRAW, CULL_TASKS, CULL_WORDS, CullArgs, DrawArgs, InstanceArgs, LodArgs};
+pub use args::{
+    CULL_COUNT, CULL_DRAW, CULL_TASKS, CULL_WORDS, CullArgs, DrawArgs, InstanceArgs, LodArgs,
+};
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use draw::{DrawShader, cull, draw};
 pub(crate) use layout::{declare, read_element};
@@ -48,7 +50,10 @@ impl fmt::Display for ShaderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Outputs { node, found } => {
-                write!(f, "the kernel of `{node}` has {found} outputs, not one for each")
+                write!(
+                    f,
+                    "the kernel of `{node}` has {found} outputs, not one for each"
+                )
             }
             Self::Invalid { node, message } => {
                 write!(f, "the shader of `{node}` is invalid:\n{message}")
@@ -75,11 +80,8 @@ fn validate_with(
     let invalid = |message| ShaderError::Invalid { node, message };
     let module =
         naga::front::wgsl::parse_str(wgsl).map_err(|error| invalid(error.emit_to_string(wgsl)))?;
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        capabilities,
-    )
-    .validate(&module)
-    .map_err(|error| invalid(error.emit_to_string(wgsl)))?;
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), capabilities)
+        .validate(&module)
+        .map_err(|error| invalid(error.emit_to_string(wgsl)))?;
     Ok(())
 }

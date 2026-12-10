@@ -10,7 +10,10 @@ impl Store {
     /// lives, or until it is [released](Store::release).
     pub fn hold(&mut self, key: ContentKey, holder: &Arc<()>) {
         if let Some(entry) = self.entries.get_mut(&key)
-            && !entry.holders.iter().any(|held| held.as_ptr() == Arc::as_ptr(holder))
+            && !entry
+                .holders
+                .iter()
+                .any(|held| held.as_ptr() == Arc::as_ptr(holder))
         {
             entry.holders.push(Arc::downgrade(holder));
         }
@@ -60,7 +63,9 @@ impl Store {
     /// concerned.
     pub fn release(&mut self, key: ContentKey, holder: &Arc<()>) {
         if let Some(entry) = self.entries.get_mut(&key) {
-            entry.holders.retain(|held| held.as_ptr() != Arc::as_ptr(holder));
+            entry
+                .holders
+                .retain(|held| held.as_ptr() != Arc::as_ptr(holder));
             if entry.holders.is_empty() && entry.out_of_line {
                 entry.out_of_line = false;
                 self.used.push_front((entry.last_used, key));
@@ -105,8 +110,11 @@ impl Store {
         // there are entries. Clearing it out then costs as much as it grew.
         if self.used.len() > 2 * self.entries.len() + 64 {
             let entries = &self.entries;
-            self.used
-                .retain(|(frame, key)| entries.get(key).is_some_and(|entry| entry.last_used == *frame));
+            self.used.retain(|(frame, key)| {
+                entries
+                    .get(key)
+                    .is_some_and(|entry| entry.last_used == *frame)
+            });
         }
     }
 
@@ -138,7 +146,8 @@ impl Store {
                 // Out of line until nobody holds it anymore.
                 if !entry.out_of_line {
                     entry.out_of_line = true;
-                    self.held.extend(entry.holders.iter().map(|holder| (holder.clone(), key)));
+                    self.held
+                        .extend(entry.holders.iter().map(|holder| (holder.clone(), key)));
                 }
                 continue;
             }

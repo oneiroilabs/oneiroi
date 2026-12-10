@@ -56,12 +56,18 @@ where
                 finished();
             })
             .expect("a thread can be started");
-        Self { done: Mutex::new(done), pending }
+        Self {
+            done: Mutex::new(done),
+            pending,
+        }
     }
 
     /// Hands what was built since the last call to `each`, without waiting.
     pub fn receive(&mut self, mut each: impl FnMut(K, T)) {
-        let done = self.done.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let done = self
+            .done
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         while let Ok((key, built)) = done.try_recv() {
             self.pending.remove(&key);
             each(key, built);
@@ -70,7 +76,10 @@ where
 
     /// Hands everything which is still being built to `each`, waiting for it.
     pub fn wait(&mut self, mut each: impl FnMut(K, T)) {
-        let done = self.done.get_mut().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let done = self
+            .done
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         while !self.pending.is_empty() {
             let Ok((key, built)) = done.recv() else {
                 // The thread is gone, panicked. What it did not build gets
@@ -147,12 +156,26 @@ impl PipelineCache {
         // The keys only count along with the cache they were saved with.
         let on_disk = match data {
             Some(_) => std::fs::read(path.with_extension("keys"))
-                .map(|bytes| bytes.as_chunks::<8>().0.iter().map(|key| u64::from_le_bytes(*key)).collect())
+                .map(|bytes| {
+                    bytes
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(|key| u64::from_le_bytes(*key))
+                        .collect()
+                })
                 .unwrap_or_default(),
             None => HashSet::new(),
         };
-        let keys = Keys { on_disk, made: HashSet::new() };
-        Some(Self { cache, path: Arc::new(path), keys: Arc::new(Mutex::new(keys)) })
+        let keys = Keys {
+            on_disk,
+            made: HashSet::new(),
+        };
+        Some(Self {
+            cache,
+            path: Arc::new(path),
+            keys: Arc::new(Mutex::new(keys)),
+        })
     }
 
     /// The cache, for a pipeline told apart from others by `what`: its
@@ -182,7 +205,11 @@ impl PipelineCache {
         // The driver keeps what it had loaded, so the file now has both.
         let made = std::mem::take(&mut keys.made);
         keys.on_disk.extend(made);
-        let bytes: Vec<u8> = keys.on_disk.iter().flat_map(|key| key.to_le_bytes()).collect();
+        let bytes: Vec<u8> = keys
+            .on_disk
+            .iter()
+            .flat_map(|key| key.to_le_bytes())
+            .collect();
         // Written after the cache: keys without their pipelines in it would
         // stop it from ever being saved again.
         std::fs::write(self.path.with_extension("keys"), bytes)
@@ -191,7 +218,10 @@ impl PipelineCache {
     /// [`PipelineCache::save`] which only says when it fails.
     pub(crate) fn save_or_warn(&self) {
         if let Err(error) = self.save() {
-            eprintln!("oneiroi: the pipeline cache could not be saved to {}: {error}", self.path.display());
+            eprintln!(
+                "oneiroi: the pipeline cache could not be saved to {}: {error}",
+                self.path.display()
+            );
         }
     }
 }

@@ -2,7 +2,12 @@
 //! which never edits it.
 
 use crate::{
-    engine::{Engine, Executor, constant::Statics, keys::Keys, planner::{Planner, Scope}},
+    engine::{
+        Engine, Executor,
+        constant::Statics,
+        keys::Keys,
+        planner::{Planner, Scope},
+    },
     program::{ProgramId, SlotId, SlotSource},
     store::ContentKey,
 };
@@ -23,7 +28,8 @@ impl<E: Executor> Engine<E> {
             self.statics.resize_with(index + 1, || None);
         }
         let program = self.programs.get(id);
-        let statics = self.statics[index].get_or_insert_with(|| Statics::new(&self.programs, program));
+        let statics =
+            self.statics[index].get_or_insert_with(|| Statics::new(&self.programs, program));
         let mut keep = vec![false; program.ops.len()];
         for op in &statics.dynamic_ops {
             keep[*op as usize] = true;
@@ -63,8 +69,10 @@ impl<E: Executor> Engine<E> {
         for slot in &needed {
             planner.ensure(&scope, *slot);
         }
-        let values: Vec<(SlotId, ContentKey)> =
-            needed.iter().map(|slot| (*slot, keys.slots[slot.0 as usize])).collect();
+        let values: Vec<(SlotId, ContentKey)> = needed
+            .iter()
+            .map(|slot| (*slot, keys.slots[slot.0 as usize]))
+            .collect();
         self.flush();
         let wanted: Vec<ContentKey> = values.iter().map(|(_, key)| *key).collect();
         self.executor.download(&mut self.store, &wanted);

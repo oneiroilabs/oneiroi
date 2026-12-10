@@ -1,10 +1,17 @@
 //! Instances of programs, the values of their parameters, and what can be
 //! read of their outputs.
 
-use std::{fmt, sync::{Arc, OnceLock}};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 use crate::{
-    engine::{Engine, Executor, keys::Keys, link::{Link, Published}},
+    engine::{
+        Engine, Executor,
+        keys::Keys,
+        link::{Link, Published},
+    },
     program::ProgramId,
     store::ContentKey,
     types::DataType,
@@ -185,12 +192,19 @@ impl<E: Executor> Engine<E> {
 
     /// The keys of the shape an output of instances refers to, and of its
     /// offsets.
-    pub fn prototype_keys(&self, instance: &Instance, name: &str) -> Option<(ContentKey, ContentKey)> {
+    pub fn prototype_keys(
+        &self,
+        instance: &Instance,
+        name: &str,
+    ) -> Option<(ContentKey, ContentKey)> {
         let program = self.programs.get(instance.program);
         let slot = program.outputs[program.output_index(name)?].slot;
         let prototype = program.slot(slot).prototype?;
         let keys = &instance.keys.as_ref()?.slots;
-        Some((keys[prototype.elements.0 as usize], keys[prototype.groups.0 as usize]))
+        Some((
+            keys[prototype.elements.0 as usize],
+            keys[prototype.groups.0 as usize],
+        ))
     }
 
     /// Like [`Engine::groups`], but downloads the offsets first if need be.

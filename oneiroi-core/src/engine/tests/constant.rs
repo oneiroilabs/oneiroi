@@ -1,7 +1,10 @@
 //! The constant part of a program, and folding it.
 
 use super::*;
-use crate::{engine::keys::Keys, program::{OpKind, SlotSource}};
+use crate::{
+    engine::keys::Keys,
+    program::{OpKind, SlotSource},
+};
 
 #[test]
 fn only_what_depends_on_a_parameter_derives_its_keys_again() {
@@ -13,20 +16,34 @@ fn only_what_depends_on_a_parameter_derives_its_keys_again() {
         Keys::derive(engine.programs(), program, &instance.param_keys).slots
     };
     engine.evaluate([&mut instance]);
-    assert_eq!(instance.keys.as_ref().unwrap().slots, full(&engine, &instance));
+    assert_eq!(
+        instance.keys.as_ref().unwrap().slots,
+        full(&engine, &instance)
+    );
     // Edit after edit, the keys are what deriving all of them gives.
     for (scale, offset) in [(3.0f32, None), (3.0, Some(1.0f32)), (4.0, Some(2.0))] {
         engine.set_param(&mut instance, "scale", &[scale]).unwrap();
         if let Some(offset) = offset {
-            engine.set_param(&mut instance, "offset", &[offset]).unwrap();
+            engine
+                .set_param(&mut instance, "offset", &[offset])
+                .unwrap();
         }
         engine.evaluate([&mut instance]);
-        assert_eq!(instance.keys.as_ref().unwrap().slots, full(&engine, &instance));
+        assert_eq!(
+            instance.keys.as_ref().unwrap().slots,
+            full(&engine, &instance)
+        );
     }
-    assert_eq!(engine.read::<f32>(&instance, "moved"), Some(&[18.0, 26.0, 34.0][..]));
+    assert_eq!(
+        engine.read::<f32>(&instance, "moved"),
+        Some(&[18.0, 26.0, 34.0][..])
+    );
     // The parameter `offset` is read by the last node only.
     let statics = engine.statics[id.0 as usize].as_ref().unwrap();
-    assert_eq!(statics.param_ops.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(
+        statics.param_ops.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2, 1]
+    );
     assert_eq!(statics.dynamic_ops, [2, 3]);
 }
 
@@ -45,7 +62,10 @@ fn the_edge_of_the_constant_part_stays_for_as_long_as_the_program() {
     let edge = engine.statics[id.0 as usize].as_ref().unwrap().edge.len();
     assert_eq!(edge, 2);
     assert_eq!(engine.store().len(), edge);
-    assert_eq!(engine.read::<f32>(&instance, "constant"), Some(&[2.0, 4.0, 6.0][..]));
+    assert_eq!(
+        engine.read::<f32>(&instance, "constant"),
+        Some(&[2.0, 4.0, 6.0][..])
+    );
 
     // An edit runs what depends on it, and nothing of the rest, even
     // with everything else evicted every frame.
@@ -87,7 +107,10 @@ fn a_folded_program_runs_only_what_depends_on_a_parameter() {
         assert_eq!(engine.evaluate([&mut b]), 0);
         for output in ["moved", "constant"] {
             assert_eq!(engine.output_key(&a, output), engine.output_key(&b, output));
-            assert_eq!(engine.read::<f32>(&a, output), engine.read::<f32>(&b, output));
+            assert_eq!(
+                engine.read::<f32>(&a, output),
+                engine.read::<f32>(&b, output)
+            );
         }
     }
 }
@@ -98,7 +121,9 @@ fn a_call_with_only_constants_folds_into_its_result() {
     let inner = engine.add_program(program());
     let mut b = ProgramBuilder::new("outer");
     let values = b.constant::<f32>(&[1., 2., 3.]);
-    let called = b.call(engine.programs(), inner, &[Some(values), None, None]).unwrap();
+    let called = b
+        .call(engine.programs(), inner, &[Some(values), None, None])
+        .unwrap();
     let by = b.param::<f32>("by", &[2.]);
     let scaled = b.node(&SCALE, &[called[0], by]).unwrap()[0];
     b.output("scaled", scaled);
@@ -111,5 +136,8 @@ fn a_call_with_only_constants_folds_into_its_result() {
     let mut instance = engine.instantiate(folded);
     engine.set_param(&mut instance, "by", &[0.5f32]).unwrap();
     engine.evaluate([&mut instance]);
-    assert_eq!(engine.read::<f32>(&instance, "scaled"), Some(&[6.25, 12.25, 18.25][..]));
+    assert_eq!(
+        engine.read::<f32>(&instance, "scaled"),
+        Some(&[6.25, 12.25, 18.25][..])
+    );
 }

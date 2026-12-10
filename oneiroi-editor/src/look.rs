@@ -141,13 +141,22 @@ pub fn input_tip(document: &Document, port: &PortView) -> String {
 /// carries, how the node uses it, and what what it carries is.
 pub fn port_tip(document: &Document, port: &PortView) -> String {
     let (ty, ty_doc) = document.type_text(&port.ty);
-    let mut tip = format!("**{}** · {}, {}", port.label, ty, count(items(port.card, &port.ty)));
+    let mut tip = format!(
+        "**{}** · {}, {}",
+        port.label,
+        ty,
+        count(items(port.card, &port.ty))
+    );
     if !port.doc.trim().is_empty() {
         tip += "\n\n";
         tip += port.doc.trim();
     }
     if !port.choices.is_empty() {
-        let choices: Vec<_> = port.choices.iter().map(|choice| format!("`{choice}`")).collect();
+        let choices: Vec<_> = port
+            .choices
+            .iter()
+            .map(|choice| format!("`{choice}`"))
+            .collect();
         tip += &format!("\n\nOne of {}.", choices.join(", "));
     }
     if !ty_doc.trim().is_empty() {
@@ -176,11 +185,20 @@ mod tests {
 
         let look = |card, ty| brackets(items(card, &PinType::Exact(ty)));
         // The segments of a curve are one curve, with offsets a list of them.
-        assert_eq!(look(Card::Many, CubicNurbsSegmentCache::INFO), PinBrackets::None);
-        assert_eq!(look(Card::Grouped, CubicNurbsSegmentCache::INFO), PinBrackets::Square);
+        assert_eq!(
+            look(Card::Many, CubicNurbsSegmentCache::INFO),
+            PinBrackets::None
+        );
+        assert_eq!(
+            look(Card::Grouped, CubicNurbsSegmentCache::INFO),
+            PinBrackets::Square
+        );
         // Frames are each one, so in groups they are a list of lists.
         assert_eq!(look(Card::Many, EvaluatedFrame::INFO), PinBrackets::Square);
-        assert_eq!(look(Card::Grouped, EvaluatedFrame::INFO), PinBrackets::Curly);
+        assert_eq!(
+            look(Card::Grouped, EvaluatedFrame::INFO),
+            PinBrackets::Curly
+        );
         assert_eq!(look(Card::One, f32::INFO), PinBrackets::None);
     }
 
@@ -197,12 +215,21 @@ mod tests {
         let spine = pin_look(&document, &view.inputs[0]);
         let profile = pin_look(&document, &view.inputs[1]);
         // A curve is one, however many segments it has.
-        assert_eq!((spine.brackets, spine.fill), (PinBrackets::None, PinFill::Solid));
-        assert_eq!((profile.brackets, profile.fill), (PinBrackets::None, PinFill::Ring));
+        assert_eq!(
+            (spine.brackets, spine.fill),
+            (PinBrackets::None, PinFill::Solid)
+        );
+        assert_eq!(
+            (profile.brackets, profile.fill),
+            (PinBrackets::None, PinFill::Ring)
+        );
         assert_eq!(spine.color, color(Hue::Amber));
 
         let tip = port_tip(&document, &view.inputs[1]);
-        assert!(tip.starts_with("**Profile** · any Profile, one\n\nThe cross-section"), "{tip}");
+        assert!(
+            tip.starts_with("**Profile** · any Profile, one\n\nThe cross-section"),
+            "{tip}"
+        );
         assert!(tip.contains("*any Profile:* A flat outline"), "{tip}");
     }
 }

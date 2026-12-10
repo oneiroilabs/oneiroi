@@ -26,14 +26,20 @@ impl Keys {
 
     /// Derives the keys anew in the room these had, for one call after
     /// another of the same program.
-    pub(super) fn rederive(&mut self, programs: &ProgramSet, program: &Program, params: &[ContentKey]) {
+    pub(super) fn rederive(
+        &mut self,
+        programs: &ProgramSet,
+        program: &Program,
+        params: &[ContentKey],
+    ) {
         self.slots.clear();
-        self.slots.extend(program.slots.iter().map(|slot| match &slot.source {
-            SlotSource::Param(index) => params[*index as usize],
-            SlotSource::Const { key, .. } => *key,
-            // Filled in below, operations only read earlier slots.
-            SlotSource::Op { .. } => ContentKey::UNSET,
-        }));
+        self.slots
+            .extend(program.slots.iter().map(|slot| match &slot.source {
+                SlotSource::Param(index) => params[*index as usize],
+                SlotSource::Const { key, .. } => *key,
+                // Filled in below, operations only read earlier slots.
+                SlotSource::Op { .. } => ContentKey::UNSET,
+            }));
         self.calls.clear();
         for index in 0..program.ops.len() {
             self.derive_op(programs, program, index);
@@ -42,7 +48,12 @@ impl Keys {
 
     /// The keys of one instance of the program of `statics`: those of its
     /// constant part as they are, and the rest derived from `params`.
-    pub(super) fn of_instance(statics: &Statics, programs: &ProgramSet, program: &Program, params: &[ContentKey]) -> Self {
+    pub(super) fn of_instance(
+        statics: &Statics,
+        programs: &ProgramSet,
+        program: &Program,
+        params: &[ContentKey],
+    ) -> Self {
         let mut keys = Self {
             slots: statics.keys.clone(),
             calls: statics.calls.clone(),
@@ -104,7 +115,8 @@ impl Keys {
         match op.kind {
             OpKind::Node(node) => {
                 for (output, slot) in op.outputs.iter().enumerate() {
-                    slots[slot.0 as usize] = ContentKey::derive_node(node.id, node.version, output as u32, inputs);
+                    slots[slot.0 as usize] =
+                        ContentKey::derive_node(node.id, node.version, output as u32, inputs);
                 }
             }
             OpKind::Call(callee) => {
@@ -115,12 +127,19 @@ impl Keys {
                     slots[slot.0 as usize] = keys.slots[inner.0 as usize];
                 }
                 let keys = Arc::new(keys);
-                match self.calls.binary_search_by_key(&(index as u32), |(op, _)| *op) {
+                match self
+                    .calls
+                    .binary_search_by_key(&(index as u32), |(op, _)| *op)
+                {
                     Ok(at) => self.calls[at].1 = keys,
                     Err(at) => self.calls.insert(at, (index as u32, keys)),
                 }
             }
-            OpKind::ForEach { callee, element, max } => {
+            OpKind::ForEach {
+                callee,
+                element,
+                max,
+            } => {
                 // What comes out depends on what goes in and on what is done
                 // for each element, not on how many there are.
                 let callee = programs.get(callee).hash;

@@ -1,8 +1,6 @@
 //! The uniforms of the draw shaders, as the backends which bind them
 //! lay them out.
 
-
-
 /// The uniform of a [`DrawShader`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]

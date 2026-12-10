@@ -20,7 +20,9 @@ pub mod orbit;
 pub use background::PipelineCache;
 pub use budget::DetailBudget;
 pub use draw::{AutoDetail, DrawStage, DrawView, Instanced};
-pub use executor::{DeferredExecutor, FEATURES, GpuExecutor, GpuStats, MAX_PAGES, compute_disabled};
+pub use executor::{
+    DeferredExecutor, FEATURES, GpuExecutor, GpuStats, MAX_PAGES, compute_disabled,
+};
 pub use mesh::{MeshData, MeshPreview};
 
 pub const DEBUG: bool = true;

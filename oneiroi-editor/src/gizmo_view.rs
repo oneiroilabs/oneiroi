@@ -81,13 +81,19 @@ impl Lens {
             return None;
         }
         let ndc = clip.truncate() / clip.w;
-        Some(Vec2::new((ndc.x * 0.5 + 0.5) * self.size.x, (0.5 - ndc.y * 0.5) * self.size.y))
+        Some(Vec2::new(
+            (ndc.x * 0.5 + 0.5) * self.size.x,
+            (0.5 - ndc.y * 0.5) * self.size.y,
+        ))
     }
 
     /// The ray from the camera through `position` on the canvas, as where it
     /// starts and where it heads.
     pub fn ray(&self, position: Vec2) -> (Vec3, Vec3) {
-        let ndc = Vec2::new(position.x / self.size.x * 2.0 - 1.0, 1.0 - position.y / self.size.y * 2.0);
+        let ndc = Vec2::new(
+            position.x / self.size.x * 2.0 - 1.0,
+            1.0 - position.y / self.size.y * 2.0,
+        );
         let inverse = self.view_projection.inverse();
         // The depth is reversed: 1 is the near plane, and less is further.
         let near = inverse.project_point3(ndc.extend(1.0));
@@ -125,8 +131,12 @@ impl Lens {
 fn space(constraint: Constraint, forward: Vec3) -> Space {
     match constraint {
         Constraint::Free => Space::Plane { normal: forward },
-        Constraint::Plane(normal) => Space::Plane { normal: Vec3::from_array(normal).normalize_or(Vec3::Z) },
-        Constraint::Axis(direction) => Space::Axis { direction: Vec3::from_array(direction).normalize_or(Vec3::X) },
+        Constraint::Plane(normal) => Space::Plane {
+            normal: Vec3::from_array(normal).normalize_or(Vec3::Z),
+        },
+        Constraint::Axis(direction) => Space::Axis {
+            direction: Vec3::from_array(direction).normalize_or(Vec3::X),
+        },
     }
 }
 
@@ -152,7 +162,13 @@ impl GizmoOverlay {
             .handles
             .iter()
             .enumerate()
-            .filter_map(|(index, handle)| Some((index, lens.project(Vec3::from_array(handle.at))?.distance(position))))
+            .filter_map(|(index, handle)| {
+                Some((
+                    index,
+                    lens.project(Vec3::from_array(handle.at))?
+                        .distance(position),
+                ))
+            })
             .filter(|(_, distance)| *distance <= PICK)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index)
@@ -182,7 +198,12 @@ impl canvas::Program<(usize, Point3)> for GizmoOverlay {
                 let from = Vec3::from_array(self.gizmo.handles[handle].at);
                 let space = space(self.gizmo.handles[handle].constraint, lens.forward);
                 let grab = lens.on(space, from, position).unwrap_or(from);
-                state.drag = Some(Drag { handle, from, grab, space });
+                state.drag = Some(Drag {
+                    handle,
+                    from,
+                    grab,
+                    space,
+                });
                 Some(canvas::Action::request_redraw().and_capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
@@ -236,11 +257,21 @@ impl canvas::Program<(usize, Point3)> for GizmoOverlay {
         for shown in &self.gizmo.guides {
             match shown {
                 Guide::Polyline(points) => {
-                    let points: Vec<Vec3> = points.iter().map(|point| Vec3::from_array(*point)).collect();
+                    let points: Vec<Vec3> = points
+                        .iter()
+                        .map(|point| Vec3::from_array(*point))
+                        .collect();
                     polyline(&mut frame, &points);
                 }
-                Guide::Circle { center, radius, normal } => {
-                    let (center, normal) = (Vec3::from_array(*center), Vec3::from_array(*normal).normalize_or(Vec3::Z));
+                Guide::Circle {
+                    center,
+                    radius,
+                    normal,
+                } => {
+                    let (center, normal) = (
+                        Vec3::from_array(*center),
+                        Vec3::from_array(*normal).normalize_or(Vec3::Z),
+                    );
                     let (u, v) = normal.any_orthonormal_pair();
                     let points: Vec<Vec3> = (0..=64)
                         .map(|step| {
@@ -275,13 +306,19 @@ impl canvas::Program<(usize, Point3)> for GizmoOverlay {
         vec![frame.into_geometry()]
     }
 
-    fn mouse_interaction(&self, state: &State, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+    fn mouse_interaction(
+        &self,
+        state: &State,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> mouse::Interaction {
         if state.drag.is_some() {
             return mouse::Interaction::Grabbing;
         }
-        let over = self.lens(bounds).zip(cursor.position_in(bounds)).and_then(|(lens, position)| {
-            self.picked(&lens, Vec2::new(position.x, position.y))
-        });
+        let over = self
+            .lens(bounds)
+            .zip(cursor.position_in(bounds))
+            .and_then(|(lens, position)| self.picked(&lens, Vec2::new(position.x, position.y)));
         match over {
             Some(_) => mouse::Interaction::Grab,
             None => mouse::Interaction::default(),
@@ -302,12 +339,19 @@ mod tests {
     #[test]
     fn a_ray_goes_through_what_is_seen_there() {
         let lens = lens();
-        for point in [Vec3::ZERO, Vec3::new(0.5, -0.3, 0.2), Vec3::new(-1.0, 1.0, 0.5)] {
+        for point in [
+            Vec3::ZERO,
+            Vec3::new(0.5, -0.3, 0.2),
+            Vec3::new(-1.0, 1.0, 0.5),
+        ] {
             let seen = lens.project(point).unwrap();
             let (origin, direction) = lens.ray(seen);
             // The point is on the ray: as far from it as rounding goes.
             let along = (point - origin).dot(direction);
-            assert!((origin + direction * along).distance(point) < 1e-3, "{point}");
+            assert!(
+                (origin + direction * along).distance(point) < 1e-3,
+                "{point}"
+            );
         }
     }
 

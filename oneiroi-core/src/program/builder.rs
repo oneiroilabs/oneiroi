@@ -1,7 +1,10 @@
 //! Building a program by hand, node by node, the way lowering a graph does,
 //! with every link checked as it is made.
 
-use std::{fmt, hash::{DefaultHasher, Hash, Hasher}};
+use std::{
+    fmt,
+    hash::{DefaultHasher, Hash, Hasher},
+};
 
 use crate::{
     node::{Card, GenericNode, Groups, Items, NodeDef, NodeRegistry, PortType},
@@ -58,7 +61,10 @@ impl fmt::Display for BuildError {
                 port,
                 expected,
                 found,
-            } => write!(f, "`{target}.{port}` expects `{expected}` but got `{found}`"),
+            } => write!(
+                f,
+                "`{target}.{port}` expects `{expected}` but got `{found}`"
+            ),
             Self::Trait {
                 target,
                 port,
@@ -75,10 +81,16 @@ impl fmt::Display for BuildError {
                 write!(f, "`{target}` is called for each element of nothing")
             }
             Self::Card { target, port } => {
-                write!(f, "`{target}.{port}` takes a single value but is given a list")
+                write!(
+                    f,
+                    "`{target}.{port}` takes a single value but is given a list"
+                )
             }
             Self::Instances { target } => {
-                write!(f, "`{target}` gives or takes instances and can not run for each element")
+                write!(
+                    f,
+                    "`{target}` gives or takes instances and can not run for each element"
+                )
             }
         }
     }
@@ -183,7 +195,11 @@ impl ProgramBuilder {
 
     /// A parameter of a single element.
     pub fn param_one_of<T: DataType>(&mut self, name: impl Into<String>, default: T) -> SlotId {
-        self.param_one(name, T::INFO, bytemuck::cast_slice(std::slice::from_ref(&default)))
+        self.param_one(
+            name,
+            T::INFO,
+            bytemuck::cast_slice(std::slice::from_ref(&default)),
+        )
     }
 
     /// [`ProgramBuilder::param_words`] for a parameter of a single element.
@@ -293,7 +309,10 @@ impl ProgramBuilder {
             let prototype = port.prototype.map(|input| self.shape_of(inputs[input]));
             let total = port.ty.prototype.and_then(|_| totals.next().copied());
             // A single thing in is a single thing out.
-            let single = port.follows != 0 && port.followed().all(|input| self.items(inputs[input]) == Items::One);
+            let single = port.follows != 0
+                && port
+                    .followed()
+                    .all(|input| self.items(inputs[input]) == Items::One);
             let decl = self.slot_mut(*slot);
             decl.card = match (port.card, groups) {
                 _ if single => Card::One,
@@ -313,7 +332,11 @@ impl ProgramBuilder {
         if let Some(prototype) = self.slot(slot).prototype {
             return prototype;
         }
-        let ty = self.slot(slot).ty.prototype.expect("only instances have a shape");
+        let ty = self
+            .slot(slot)
+            .ty
+            .prototype
+            .expect("only instances have a shape");
         let elements = self.constant_words(*ty, &[]);
         let groups = self.no_groups();
         Prototype { elements, groups }
@@ -337,7 +360,10 @@ impl ProgramBuilder {
             Some(groups) => groups,
             None => self.no_groups(),
         };
-        Prototype { elements: slot, groups }
+        Prototype {
+            elements: slot,
+            groups,
+        }
     }
 
     /// Adds the version of `generic` which fits the data types of `inputs`.
@@ -476,7 +502,10 @@ impl ProgramBuilder {
             )
             .chain(program.outputs.iter().flat_map(|output| {
                 let prototype = program.slot(output.slot).ty.prototype;
-                prototype.map(|ty| [*ty, u32::INFO, u32::INFO]).into_iter().flatten()
+                prototype
+                    .map(|ty| [*ty, u32::INFO, u32::INFO])
+                    .into_iter()
+                    .flatten()
             }))
             .collect();
         Ok((inputs, types))
@@ -536,7 +565,9 @@ impl ProgramBuilder {
         // What every run gives is put one after the other, which instances
         // can not be: each run could refer to a shape of its own.
         let instances = |slot: SlotId| program.slot(slot).ty.prototype.is_some();
-        if program.outputs.iter().any(|output| instances(output.slot)) || self.slot(source).ty.prototype.is_some() {
+        if program.outputs.iter().any(|output| instances(output.slot))
+            || self.slot(source).ty.prototype.is_some()
+        {
             return Err(BuildError::Instances {
                 target: program.name.clone(),
             });
@@ -599,7 +630,12 @@ impl ProgramBuilder {
         }
     }
 
-    fn push_op(&mut self, kind: OpKind, inputs: Vec<SlotId>, outputs: Vec<TypeInfo>) -> Vec<SlotId> {
+    fn push_op(
+        &mut self,
+        kind: OpKind,
+        inputs: Vec<SlotId>,
+        outputs: Vec<TypeInfo>,
+    ) -> Vec<SlotId> {
         let op = self.ops.len() as u32;
         let outputs: Vec<_> = outputs
             .into_iter()

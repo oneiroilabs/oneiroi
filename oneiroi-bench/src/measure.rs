@@ -141,7 +141,9 @@ pub struct Phase {
 /// The parts of the work of an executor, in the order they are shown. What
 /// is left of `flush` is `rest`: on the GPU finding out sizes, making what
 /// the CPU makes and making room in the store, on the CPU scheduling.
-pub const PHASES: [&str; 8] = ["kernels", "store", "upload", "record", "submit", "download", "cpu", "rest"];
+pub const PHASES: [&str; 8] = [
+    "kernels", "store", "upload", "record", "submit", "download", "cpu", "rest",
+];
 
 /// The time of one edit, split up.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -235,11 +237,19 @@ fn micros(duration: Duration) -> f64 {
 
 /// Sets up `scenario` at `size` and evaluates it once, ready for edits:
 /// an instance of each of its graphs.
-pub fn prepare<E: Measured>(engine: &mut Engine<E>, scenario: &Scenario, size: Size) -> Vec<Instance> {
+pub fn prepare<E: Measured>(
+    engine: &mut Engine<E>,
+    scenario: &Scenario,
+    size: Size,
+) -> Vec<Instance> {
     let mut registry = oneiroi_core::node::NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
     let scene = scenario.work.scene(&registry, engine.programs_mut(), size);
-    let ids: Vec<_> = scene.graphs.into_iter().map(|graph| engine.add_program(graph)).collect();
+    let ids: Vec<_> = scene
+        .graphs
+        .into_iter()
+        .map(|graph| engine.add_program(graph))
+        .collect();
     let mut instances: Vec<Instance> = scene
         .instances
         .iter()
@@ -260,7 +270,9 @@ pub fn prepare<E: Measured>(engine: &mut Engine<E>, scenario: &Scenario, size: S
                 (&mut after[0], &before[source])
             }
         };
-        engine.link(target, param, source, output).unwrap_or_else(|error| panic!("{error}"));
+        engine
+            .link(target, param, source, output)
+            .unwrap_or_else(|error| panic!("{error}"));
     }
     engine.evaluate(instances.iter_mut());
     engine.executor_mut().wait();
@@ -281,7 +293,11 @@ struct Run {
 
 /// Sets what an edit changes, and evaluates every instance, as a host
 /// does every frame with all it shows.
-fn edit<E: Measured>(engine: &mut Engine<E>, instances: &mut [Instance], edits: &[(usize, Params)]) -> Run {
+fn edit<E: Measured>(
+    engine: &mut Engine<E>,
+    instances: &mut [Instance],
+    edits: &[(usize, Params)],
+) -> Run {
     // Whatever was timed before belongs to no edit.
     engine.executor_mut().phases();
     let start = Instant::now();
@@ -353,7 +369,9 @@ pub fn measure<E: Measured>(
         let before = engine.executor().stats();
         runs.push(edit(&mut engine, &mut instances, &params));
         if counters.is_none() {
-            counters = before.zip(engine.executor().stats()).map(|(a, b)| Counters::between(a, b));
+            counters = before
+                .zip(engine.executor().stats())
+                .map(|(a, b)| Counters::between(a, b));
         }
     }
 
@@ -370,7 +388,9 @@ pub fn measure<E: Measured>(
         }
     }
 
-    let stats = |part: &dyn Fn(&Run) -> Duration| Stats::of(runs.iter().map(|run| micros(part(run))).collect());
+    let stats = |part: &dyn Fn(&Run) -> Duration| {
+        Stats::of(runs.iter().map(|run| micros(part(run))).collect())
+    };
     let phases = PHASES
         .iter()
         .enumerate()
@@ -395,12 +415,24 @@ pub fn measure<E: Measured>(
 }
 
 /// [`measure`] on the CPU, on `threads` threads or on every core.
-pub fn measure_cpu(scenario: &Scenario, size: Size, settings: Settings, threads: Option<usize>) -> Measurement {
+pub fn measure_cpu(
+    scenario: &Scenario,
+    size: Size,
+    settings: Settings,
+    threads: Option<usize>,
+) -> Measurement {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads.unwrap_or(0))
         .build()
         .expect("a thread pool can be made");
-    pool.install(|| measure(Engine::new(CpuExecutor::default()), scenario, size, settings))
+    pool.install(|| {
+        measure(
+            Engine::new(CpuExecutor::default()),
+            scenario,
+            size,
+            settings,
+        )
+    })
 }
 
 /// [`measure`] on `device`.

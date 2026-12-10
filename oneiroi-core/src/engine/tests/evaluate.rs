@@ -31,10 +31,7 @@ fn equal_parameters_share_results() {
     assert_eq!(engine.evaluate([&mut a, &mut b, &mut c]), 4 + 2);
     assert_eq!(engine.output_key(&a, "out"), engine.output_key(&b, "out"));
     assert_ne!(engine.output_key(&a, "out"), engine.output_key(&c, "out"));
-    assert_eq!(
-        engine.read::<f32>(&c, "out"),
-        Some(&[13.5, 25.5, 37.5][..])
-    );
+    assert_eq!(engine.read::<f32>(&c, "out"), Some(&[13.5, 25.5, 37.5][..]));
 }
 
 #[test]
@@ -62,7 +59,9 @@ fn set_parameters_survive_eviction() {
     let mut engine = Engine::default();
     let id = engine.add_program(program());
     let mut instance = engine.instantiate(id);
-    engine.set_param(&mut instance, "offset", &[1.5f32]).unwrap();
+    engine
+        .set_param(&mut instance, "offset", &[1.5f32])
+        .unwrap();
     engine.evaluate([&mut instance]);
 
     engine.end_frame(u64::MAX);
@@ -123,13 +122,19 @@ fn an_instance_which_did_not_change_is_not_planned_and_keeps_its_outputs() {
         engine.flush();
         engine.end_frame(0);
     }
-    assert_eq!(engine.read::<f32>(&instance, "moved"), Some(&[40.5, 60.5, 80.5][..]));
+    assert_eq!(
+        engine.read::<f32>(&instance, "moved"),
+        Some(&[40.5, 60.5, 80.5][..])
+    );
 
     // An edit lets go of what it held, which then goes like anything.
     engine.set_param(&mut instance, "scale", &[1.0f32]).unwrap();
     assert_eq!(engine.evaluate([&mut instance]), 2);
     assert!(instance.held.is_empty());
-    assert_eq!(engine.read::<f32>(&instance, "moved"), Some(&[4.5, 6.5, 8.5][..]));
+    assert_eq!(
+        engine.read::<f32>(&instance, "moved"),
+        Some(&[4.5, 6.5, 8.5][..])
+    );
     engine.evaluate([&mut instance]);
     assert_eq!(instance.held.len(), 1);
 

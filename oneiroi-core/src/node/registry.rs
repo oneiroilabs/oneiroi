@@ -3,7 +3,10 @@
 
 use std::collections::HashMap;
 
-use crate::{node::{Card, NodeDef, PortDecl}, types::{DataType, PortDefault, Trait, TypeInfo}};
+use crate::{
+    node::{Card, NodeDef, PortDecl},
+    types::{DataType, PortDefault, Trait, TypeInfo},
+};
 
 /// What a port of a [`GenericNode`] accepts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,7 +56,10 @@ impl GenericPort {
     pub const fn with_default<T: DataType>(mut self, values: &'static [T]) -> Self {
         self.default = PortDefault::of(values);
         if let PortType::Exact(ty) = &self.ty {
-            assert!(self.default.fits(ty), "a default must be of the type of its port");
+            assert!(
+                self.default.fits(ty),
+                "a default must be of the type of its port"
+            );
         }
         self
     }
@@ -212,7 +218,11 @@ impl NodeRegistry {
             "two generic nodes share the id `{}`",
             generic.id
         );
-        if !entry.instances.iter().any(|known| std::ptr::eq(*known, node)) {
+        if !entry
+            .instances
+            .iter()
+            .any(|known| std::ptr::eq(*known, node))
+        {
             entry.instances.push(node);
         }
     }
@@ -233,7 +243,11 @@ impl NodeRegistry {
             "`{}` takes one value and makes one, or it is no conversion",
             conversion.id
         );
-        if !self.conversions.iter().any(|known| std::ptr::eq(*known, conversion)) {
+        if !self
+            .conversions
+            .iter()
+            .any(|known| std::ptr::eq(*known, conversion))
+        {
             self.conversions.push(conversion);
         }
     }
@@ -280,7 +294,9 @@ impl NodeRegistry {
 
     /// How values of `ty` can be drawn, if they can.
     pub fn drawable(&self, ty: &TypeInfo) -> Option<&Drawable> {
-        self.drawables.get(ty.name).filter(|drawable| drawable.ty == *ty)
+        self.drawables
+            .get(ty.name)
+            .filter(|drawable| drawable.ty == *ty)
     }
 
     pub fn get(&self, id: &str) -> Option<&'static NodeDef> {
@@ -320,8 +336,15 @@ impl NodeRegistry {
             .flat_map(|generic| generic.instances.iter().map(|node| node.id))
             .collect();
         let generics = self.generics.keys().copied();
-        let plain = self.nodes.keys().copied().filter(|id| !versions.contains(id));
-        let mut ids: Vec<_> = generics.chain(plain).filter(|id| !self.is_hidden(id)).collect();
+        let plain = self
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| !versions.contains(id));
+        let mut ids: Vec<_> = generics
+            .chain(plain)
+            .filter(|id| !self.is_hidden(id))
+            .collect();
         ids.sort_unstable();
         ids
     }

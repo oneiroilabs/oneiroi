@@ -58,7 +58,9 @@ impl Statics {
             mask.iter_mut().for_each(|word| *word = 0);
             for input in &op.inputs {
                 let from = &depends[input.0 as usize * words..][..words];
-                mask.iter_mut().zip(from).for_each(|(word, from)| *word |= from);
+                mask.iter_mut()
+                    .zip(from)
+                    .for_each(|(word, from)| *word |= from);
             }
             for output in &op.outputs {
                 depends[output.0 as usize * words..][..words].copy_from_slice(&mask);
@@ -72,7 +74,10 @@ impl Statics {
                 }
             }
         }
-        let dynamic: Vec<bool> = depends.chunks(words).map(|slot| slot.iter().any(|word| *word != 0)).collect();
+        let dynamic: Vec<bool> = depends
+            .chunks(words)
+            .map(|slot| slot.iter().any(|word| *word != 0))
+            .collect();
 
         // The keys of the constant part, which need no parameter.
         let mut keys = Keys {
@@ -97,12 +102,25 @@ impl Statics {
         // constant outputs with the values they come along with.
         let mut edge = Vec::new();
         for op in &dynamic_ops {
-            edge.extend(program.ops[*op as usize].inputs.iter().filter(|slot| !dynamic[slot.0 as usize]));
+            edge.extend(
+                program.ops[*op as usize]
+                    .inputs
+                    .iter()
+                    .filter(|slot| !dynamic[slot.0 as usize]),
+            );
         }
         for output in &program.outputs {
             let slot = program.slot(output.slot);
-            let along = slot.prototype.map(|p| [p.elements, p.groups]).into_iter().flatten();
-            let along = [output.slot].into_iter().chain(slot.groups).chain(along).chain(slot.total);
+            let along = slot
+                .prototype
+                .map(|p| [p.elements, p.groups])
+                .into_iter()
+                .flatten();
+            let along = [output.slot]
+                .into_iter()
+                .chain(slot.groups)
+                .chain(along)
+                .chain(slot.total);
             edge.extend(along.filter(|slot| !dynamic[slot.0 as usize]));
         }
         edge.sort_unstable_by_key(|slot| slot.0);
@@ -133,7 +151,11 @@ impl<E: Executor> Engine<E> {
             let Some(Some(statics)) = self.statics.get_mut(id.0 as usize) else {
                 continue;
             };
-            let keys: Vec<ContentKey> = statics.edge.iter().map(|slot| statics.keys[slot.0 as usize]).collect();
+            let keys: Vec<ContentKey> = statics
+                .edge
+                .iter()
+                .map(|slot| statics.keys[slot.0 as usize])
+                .collect();
             // Only once all of it is there: what was not planned yet is
             // pinned the next time.
             if keys.iter().all(|key| self.store.contains(*key)) {
