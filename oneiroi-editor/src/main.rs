@@ -206,14 +206,18 @@ impl Editor {
     /// Parses the documentation of everything on the screen which is not
     /// parsed yet, and forgets what is not on it anymore.
     fn parse_docs(&mut self) {
-        let mut shown = Vec::new();
+        let mut shown = std::collections::HashSet::new();
         for (id, _) in self.document.graph().nodes() {
             let Some(view) = self.document.view(id) else {
                 continue;
             };
-            shown.push(node_tip(&view.title, &view.doc));
-            for port in view.inputs.iter().chain(&view.outputs) {
-                shown.push(look::port_tip(&self.document, port));
+            shown.insert(node_tip(&view.title, &view.doc));
+            // The same tips as the graph shows, or they are never found.
+            for port in &view.inputs {
+                shown.insert(look::input_tip(&self.document, port));
+            }
+            for port in &view.outputs {
+                shown.insert(look::port_tip(&self.document, port));
             }
         }
         self.docs.retain(|doc, _| shown.contains(doc));
@@ -252,12 +256,30 @@ impl Editor {
         if let Message::Script = message {
             return self.script();
         }
+        // Panning, moving and selecting nodes and what the preview looks
+        // like change nothing the tooltips say: they come in at the rate of
+        // the mouse, and parsing every tooltip again for each would cost
+        // more than the rest of the frame.
+        let docs_change = !matches!(
+            message,
+            Message::Panned(..)
+                | Message::Moved(..)
+                | Message::Selected(..)
+                | Message::Edited(..)
+                | Message::Frame
+                | Message::Detail(..)
+                | Message::Colors(..)
+                | Message::GizmoDragged(..)
+                | Message::Link
+        );
         {
             let _span = profile::span("update.on");
             self.on(message);
         }
-        let _span = profile::span("update.parse_docs");
-        self.parse_docs();
+        if docs_change {
+            let _span = profile::span("update.parse_docs");
+            self.parse_docs();
+        }
         Task::none()
     }
 
