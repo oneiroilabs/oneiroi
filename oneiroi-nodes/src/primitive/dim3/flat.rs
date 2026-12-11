@@ -1,0 +1,394 @@
+//! Flat primitives: disks and planes, lying in the `x`-`z` plane of their
+//! frame and facing up its `y`.
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Vec2, Vec3};
+use oneiroi_core::{
+    node::{Caps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
+    types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
+};
+
+use super::{Frame, corners, turn};
+use crate::{
+    instance::{Placeable, Placement, Shape, register_placeable},
+    surface::{Surface, register_surface},
+};
+
+/// A disk around the origin of its frame, facing up its `y`. One element,
+/// `u` from the rim to the middle, `v` once around, the same as the top
+/// cap of a cylinder.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct Disk {
+    frame: Frame,
+    radius: f32,
+}
+
+impl Disk {
+    /// A disk around the origin. A radius below `0` is its size.
+    pub fn new(radius: f32) -> Self {
+        Self {
+            frame: Frame::IDENTITY,
+            radius: radius.abs(),
+        }
+    }
+
+    pub fn at(frame: Frame, radius: f32) -> Self {
+        Self { frame, radius }
+    }
+
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    pub fn radius(&self) -> f32 {
+        self.radius
+    }
+}
+
+impl DataType for Disk {
+    type ConfigurationOptions = ();
+
+    const NAME: &'static str = "disk";
+    const WGSL: &'static str = "Disk";
+    const PARTS: bool = true;
+    const SCALAR: Scalar = Scalar::F32;
+    const LAYOUT: Layout = Layout::Struct(&[
+        Field::new("rotation", FieldType::Vec4),
+        Field::new("origin", FieldType::Vec3),
+        Field::new("radius", FieldType::F32),
+    ]);
+}
+
+describe_type! {
+    /// A flat round disk, exact: every point of it is computed where it is
+    /// needed.
+    Disk { label: "Disk", hue: Teal }
+}
+
+impl Surface for Disk {
+    /// How far out the ring is.
+    type Row = f32;
+
+    fn row(&self, u: f32) -> f32 {
+        self.radius * (1.0 - u)
+    }
+
+    fn at(&self, &radius: &f32, _u: f32, v: f32) -> (Vec3, Vec3) {
+        let (sin, cos) = turn(v);
+        let local = Vec3::new(sin, 0.0, cos) * radius;
+        (self.frame.point(local), self.frame.direction(Vec3::Y))
+    }
+
+    fn extent(&self) -> (Vec3, Vec3) {
+        corners(self.frame.disc_extent(Vec3::ZERO, self.radius))
+    }
+
+    fn uv(&self, u: f32, v: f32) -> Vec2 {
+        Vec2::new(v, u * self.radius.abs())
+    }
+
+    const WGSL: &'static str = concat!(
+        include_str!("frame.wgsl"),
+        "
+// A disk, the same as `Disk` on the CPU: how far out a ring is.
+alias SurfaceRow = f32;
+
+fn surface_row(piece: Disk, u: f32) -> f32 {
+    return piece.radius * (1.0 - u);
+}
+
+fn surface_at(piece: Disk, row: f32, uv: vec2<f32>) -> SurfacePoint {
+    let around = primitive_turn(uv.y);
+    let local = vec3<f32>(around.x, 0.0, around.y) * row;
+    return SurfacePoint(
+        primitive_rotate(piece.rotation, local) + piece.origin,
+        primitive_rotate(piece.rotation, vec3<f32>(0.0, 1.0, 0.0)),
+    );
+}
+"
+    );
+}
+
+/// A rectangle around the origin of its frame, facing up its `y`: `width`
+/// along `x` and `depth` along `z`. One element, `u` from `z` towards `-z`
+/// and `v` from `-x` towards `x`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct Plane {
+    frame: Frame,
+    size: Vec2,
+}
+
+impl Plane {
+    /// A plane around the origin. Sizes below `0` are their size.
+    pub fn new(width: f32, depth: f32) -> Self {
+        Self {
+            frame: Frame::IDENTITY,
+            size: Vec2::new(width, depth).abs(),
+        }
+    }
+
+    pub fn at(frame: Frame, size: Vec2) -> Self {
+        Self { frame, size }
+    }
+
+    pub fn frame(&self) -> &Frame {
+        &self.frame
+    }
+
+    /// Its width along `x` and its depth along `z`.
+    pub fn size(&self) -> Vec2 {
+        self.size
+    }
+}
+
+impl DataType for Plane {
+    type ConfigurationOptions = ();
+
+    const NAME: &'static str = "plane";
+    const WGSL: &'static str = "Plane";
+    const PARTS: bool = true;
+    const SCALAR: Scalar = Scalar::F32;
+    const LAYOUT: Layout = Layout::Struct(&[
+        Field::new("rotation", FieldType::Vec4),
+        Field::new("origin", FieldType::Vec3),
+        Field::new("size", FieldType::Vec2),
+    ]);
+}
+
+describe_type! {
+    /// A flat rectangle, like a floor or a wall.
+    Plane { label: "Plane", hue: Teal }
+}
+
+impl Surface for Plane {
+    /// How far along `z` the row is.
+    type Row = f32;
+
+    fn row(&self, u: f32) -> f32 {
+        self.size.y * (0.5 - u)
+    }
+
+    fn at(&self, &z: &f32, _u: f32, v: f32) -> (Vec3, Vec3) {
+        let local = Vec3::new(self.size.x * (v - 0.5), 0.0, z);
+        (self.frame.point(local), self.frame.direction(Vec3::Y))
+    }
+
+    fn extent(&self) -> (Vec3, Vec3) {
+        let half = self.size * 0.5;
+        [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
+            .map(|(x, z)| self.frame.point(Vec3::new(half.x * x, 0.0, half.y * z)))
+            .into_iter()
+            .fold((Vec3::MAX, Vec3::MIN), |(min, max), corner| {
+                (min.min(corner), max.max(corner))
+            })
+    }
+
+    fn uv(&self, u: f32, v: f32) -> Vec2 {
+        Vec2::new(v, u) * self.size.abs()
+    }
+
+    const WGSL: &'static str = concat!(
+        include_str!("frame.wgsl"),
+        "
+// A plane, the same as `Plane` on the CPU: how far along `z` a row is.
+alias SurfaceRow = f32;
+
+fn surface_row(piece: Plane, u: f32) -> f32 {
+    return piece.size.y * (0.5 - u);
+}
+
+fn surface_at(piece: Plane, row: f32, uv: vec2<f32>) -> SurfacePoint {
+    let local = vec3<f32>(piece.size.x * (uv.y - 0.5), 0.0, row);
+    return SurfacePoint(
+        primitive_rotate(piece.rotation, local) + piece.origin,
+        primitive_rotate(piece.rotation, vec3<f32>(0.0, 1.0, 0.0)),
+    );
+}
+"
+    );
+}
+
+impl Shape for Disk {
+    const INSTANCES: TypeInfo = TypeInfo::instances("instances<disk>", &<Disk as DataType>::INFO);
+    const INSTANCES_LABEL: &'static str = "Disk instances";
+
+    fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
+        vec![(vec![Disk::new(0.5), Disk::new(2.0)], vec![0, 1, 2])]
+    }
+}
+
+impl Placeable for Disk {
+    fn placed(&self, place: &Placement) -> Self {
+        Self {
+            frame: self.frame.placed(place),
+            radius: self.radius * place.scale,
+        }
+    }
+
+    const REALIZE_WGSL: &'static str = crate::instance::realize_wgsl!(
+        primitive "
+alias Shape = Disk;
+
+fn placed(value: Shape, place: Placement) -> Shape {
+    return Disk(
+        frame_rotation_placed(value.rotation, place),
+        frame_origin_placed(value.origin, place),
+        value.radius * place.scale,
+    );
+}
+"
+    );
+}
+
+impl Shape for Plane {
+    const INSTANCES: TypeInfo = TypeInfo::instances("instances<plane>", &<Plane as DataType>::INFO);
+    const INSTANCES_LABEL: &'static str = "Plane instances";
+
+    fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
+        vec![(
+            vec![Plane::new(1.0, 2.0), Plane::new(3.0, 0.5)],
+            vec![0, 1, 2],
+        )]
+    }
+}
+
+impl Placeable for Plane {
+    fn placed(&self, place: &Placement) -> Self {
+        Self {
+            frame: self.frame.placed(place),
+            size: self.size * place.scale,
+        }
+    }
+
+    const REALIZE_WGSL: &'static str = crate::instance::realize_wgsl!(
+        primitive "
+alias Shape = Plane;
+
+fn placed(value: Shape, place: Placement) -> Shape {
+    return Plane(
+        frame_rotation_placed(value.rotation, place),
+        frame_origin_placed(value.origin, place),
+        value.size * place.scale,
+    );
+}
+"
+    );
+}
+
+node! {
+    /// A flat round disk around the origin, facing up `y`: a lid, a plate,
+    /// the top of a pedestal.
+    pub static DISK = "surface.disk" {
+        label: "Disk",
+        category: "Surface",
+        version: 1,
+        inputs {
+            /// How far it reaches from the middle.
+            port PortDecl::new::<f32>("radius").with_default(&[0.5f32]).one();
+        }
+        outputs {
+            /// The disk.
+            port PortDecl::new::<Disk>("surface").one();
+        }
+        cpu: disk_node,
+        gpu: &[GpuKernel {
+            wgsl: "
+fn disk(index: u32) -> Disk {
+    return Disk(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), abs(in_radius(0u)));
+}
+",
+            outputs: &[GpuOutput {
+                entry: "disk",
+                len: |inputs| inputs.len(0).min(1),
+                words: None,
+            }],
+            requires: Caps::NONE,
+            reads: &[],
+            accepts: None,
+            examples: &[
+                || vec![words(&[2.0f32])],
+                || vec![words(&[-0.25f32])],
+                || vec![Vec::new()],
+            ],
+            stages: &[],
+        }],
+    }
+}
+
+node! {
+    /// A flat rectangle around the origin, facing up `y`: a floor, or a
+    /// wall once it is turned.
+    pub static PLANE = "surface.plane" {
+        label: "Plane",
+        category: "Surface",
+        version: 1,
+        inputs {
+            /// How wide it is along `x`.
+            port PortDecl::new::<f32>("width").with_default(&[1.0f32]).one();
+            /// How deep it is along `z`.
+            port PortDecl::new::<f32>("depth").with_default(&[1.0f32]).one();
+        }
+        outputs {
+            /// The plane.
+            port PortDecl::new::<Plane>("surface").one();
+        }
+        cpu: plane_node,
+        gpu: &[GpuKernel {
+            wgsl: "
+fn plane(index: u32) -> Plane {
+    return Plane(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), abs(vec2<f32>(in_width(0u), in_depth(0u))));
+}
+",
+            outputs: &[GpuOutput {
+                entry: "plane",
+                len: |inputs| inputs.len(0).min(inputs.len(1)).min(1),
+                words: None,
+            }],
+            requires: Caps::NONE,
+            reads: &[],
+            accepts: None,
+            examples: &[
+                || vec![words(&[2.0f32]), words(&[3.0f32])],
+                || vec![words(&[-1.0f32]), words(&[0.5f32])],
+                || vec![words(&[1.0f32]), Vec::new()],
+            ],
+            stages: &[],
+        }],
+    }
+}
+
+fn words<T: bytemuck::Pod>(values: &[T]) -> Vec<u32> {
+    bytemuck::cast_slice(values).to_vec()
+}
+
+fn disk_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+    let disks: Vec<_> = inputs
+        .get::<f32>(0)
+        .iter()
+        .take(1)
+        .map(|radius| Disk::new(*radius))
+        .collect();
+    outputs.set(0, &disks);
+}
+
+fn plane_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+    let planes: Vec<_> = inputs
+        .get::<f32>(0)
+        .iter()
+        .zip(inputs.get::<f32>(1))
+        .take(1)
+        .map(|(width, depth)| Plane::new(*width, *depth))
+        .collect();
+    outputs.set(0, &planes);
+}
+
+pub(super) fn register(registry: &mut NodeRegistry) {
+    register_surface::<Disk>(registry);
+    register_placeable::<Disk>(registry);
+    registry.register(&DISK);
+    register_surface::<Plane>(registry);
+    register_placeable::<Plane>(registry);
+    registry.register(&PLANE);
+}

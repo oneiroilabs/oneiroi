@@ -33,6 +33,7 @@ pub fn register(registry: &mut NodeRegistry) {
     value::register(registry);
     instance::register(registry);
     nurbs_surface::register(registry);
+    primitive::dim3::register(registry);
 }
 
 /// A data type with what people see of it, see [`describe_type!`].
@@ -71,6 +72,13 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &nurbs_surface::ARC_META,
         &nurbs_surface::REVOLVE_META,
         &nurbs_surface::LOFT_META,
+        &primitive::dim3::SPHERE_META,
+        &primitive::dim3::TORUS_META,
+        &primitive::dim3::CYLINDER_META,
+        &primitive::dim3::CONE_META,
+        &primitive::dim3::DISK_META,
+        &primitive::dim3::PLANE_META,
+        &primitive::dim3::TO_NURBS_META,
     ] {
         meta.add_node(*node);
     }
@@ -87,6 +95,12 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         TubePatch::META,
         SweptPatch::META,
         nurbs_surface::NurbsPatch::META,
+        primitive::dim3::Sphere::META,
+        primitive::dim3::Torus::META,
+        primitive::dim3::Cylinder::META,
+        primitive::dim3::Cone::META,
+        primitive::dim3::Disk::META,
+        primitive::dim3::Plane::META,
     ] {
         meta.add_type(ty);
     }
@@ -94,6 +108,7 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
     meta.add_trait(curve::OUTLINE_META);
     meta.add_trait(surface::SURFACE_META);
     meta.add_trait(instance::PLACEABLE_META);
+    meta.add_trait(primitive::dim3::PRIMITIVE_META);
     instance::describe(meta);
     gizmo::describe(meta);
 }

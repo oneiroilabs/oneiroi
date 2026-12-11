@@ -95,14 +95,18 @@ const LOD_COMMON: &str = include_str!("wgsl/lod_common.wgsl");
 fn lod_typed(name: &str) -> String {
     format!(
         "// How many steps the edge from `a` to `b` gets: its length on screen in
-// steps of the size which was asked for.
-fn lod_edge(piece: {name}, a: vec2<f32>, b: vec2<f32>) -> f32 {{
+// steps of the size which was asked for. `beyond` keeps the sides of what
+// the camera sees which all points looked at so far are beyond, see
+// `lod_look`.
+fn lod_edge(piece: {name}, a: vec2<f32>, b: vec2<f32>, beyond: ptr<function, u32>) -> f32 {{
     let first = surface_point(piece, a).position;
+    *beyond &= lod_beyond(first);
     var last = first;
     var length = 0.0;
     var on_screen = 0.0;
     for (var step = 1u; step <= 4u; step++) {{
         let next = surface_point(piece, mix(a, b, f32(step) / 4.0)).position;
+        *beyond &= lod_beyond(next);
         length += distance(last, next);
         on_screen += distance(lod_pixels(last), lod_pixels(next));
         last = next;
@@ -118,17 +122,41 @@ fn lod_edge(piece: {name}, a: vec2<f32>, b: vec2<f32>) -> f32 {{
     return clamp(on_screen / max(args.pixels, 1.0), min(least, most), most);
 }}
 
-fn lod_of(piece: {name}) -> Lod {{
-    return Lod(
-        vec2<f32>(
-            lod_edge(piece, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0)),
-            lod_edge(piece, vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0)),
-        ),
-        vec2<f32>(
-            lod_edge(piece, vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 1.0)),
-            lod_edge(piece, vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0)),
-        ),
+// How fine a patch has to be, and whether nothing of it can be on screen.
+struct LodLook {{
+    lod: Lod,
+    hidden: bool,
+}}
+
+// Looks at the four edges of a patch and at the lines through its middle
+// both ways. The edges say how many steps each of them gets, so that a
+// patch next to it agrees. The middle lines tell how large the inside is
+// where that is more than the edges: a sphere of a single patch has its
+// poles for edges, which are points, and its equator in the middle.
+//
+// The patch is hidden when all of those points are beyond the same side
+// of what the camera sees, with room to spare for what bulges out
+// between them.
+fn lod_look(piece: {name}) -> LodLook {{
+    var beyond = 31u;
+    let along = vec2<f32>(
+        lod_edge(piece, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), &beyond),
+        lod_edge(piece, vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0), &beyond),
     );
+    let across = vec2<f32>(
+        lod_edge(piece, vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 1.0), &beyond),
+        lod_edge(piece, vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), &beyond),
+    );
+    let middle = vec2<f32>(
+        lod_edge(piece, vec2<f32>(0.0, 0.5), vec2<f32>(1.0, 0.5), &beyond),
+        lod_edge(piece, vec2<f32>(0.5, 0.0), vec2<f32>(0.5, 1.0), &beyond),
+    );
+    let inside = max(vec2<f32>(max(along.x, along.y), max(across.x, across.y)), middle);
+    return LodLook(Lod(along, across, inside), beyond != 0u);
+}}
+
+fn lod_of(piece: {name}) -> Lod {{
+    return lod_look(piece).lod;
 }}
 
 @compute @workgroup_size(64)
@@ -137,35 +165,13 @@ fn cs_count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     if (index >= piece_count() || !piece_present(index)) {{
         return;
     }}
-    let piece = element(index);
-    if (lod_hidden(piece)) {{
+    let look = lod_look(element(index));
+    if (look.hidden) {{
         return;
     }}
-    let inside = lod_inside(lod_of(piece));
+    let inside = lod_inside(look.lod);
     let cells = (1u << lod_level(inside.x)) * (1u << lod_level(inside.y));
     atomicAdd(&counter, cells * 2u);
-}}
-
-// Whether nothing of the patch can be on screen: a few points of it are
-// all beyond the same side of what the camera sees, with room to spare
-// for what bulges out between them.
-fn lod_hidden(piece: {name}) -> bool {{
-    var beyond = 63u;
-    for (var i = 0u; i < 3u; i++) {{
-        for (var j = 0u; j < 3u; j++) {{
-            let uv = vec2<f32>(f32(i), f32(j)) * 0.5;
-            let clip = args.view_projection * vec4<f32>(surface_point(piece, uv).position, 1.0);
-            let reach = clip.w * 1.5;
-            var sides = 0u;
-            sides |= u32(clip.x < -reach);
-            sides |= u32(clip.x > reach) << 1u;
-            sides |= u32(clip.y < -reach) << 2u;
-            sides |= u32(clip.y > reach) << 3u;
-            sides |= u32(clip.w < 0.0) << 4u;
-            beyond &= sides;
-        }}
-    }}
-    return beyond != 0u;
 }}
 ",
     )

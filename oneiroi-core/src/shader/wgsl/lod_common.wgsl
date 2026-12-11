@@ -37,6 +37,23 @@ struct Lod {
     along: vec2<f32>,
     // The edges which run across it, at u = 0 and at u = 1.
     across: vec2<f32>,
+    // The inside, along and across: at least as fine as its finest edge
+    // each way, finer where its middle is larger than its edges.
+    inside: vec2<f32>,
+}
+
+// The sides of what the camera sees `position` is beyond, a bit each, with
+// half again as much room as it sees.
+fn lod_beyond(position: vec3<f32>) -> u32 {
+    let clip = args.view_projection * vec4<f32>(position, 1.0);
+    let reach = clip.w * 1.5;
+    var sides = 0u;
+    sides |= u32(clip.x < -reach);
+    sides |= u32(clip.x > reach) << 1u;
+    sides |= u32(clip.y < -reach) << 2u;
+    sides |= u32(clip.y > reach) << 3u;
+    sides |= u32(clip.w < 0.0) << 4u;
+    return sides;
 }
 
 fn lod_pixels(position: vec3<f32>) -> vec2<f32> {
@@ -67,9 +84,8 @@ fn lod_morph(index: u32, grid_level: u32, factor: f32) -> f32 {
     return place;
 }
 
-// The inside of a patch is as fine as its finest edge in each direction.
 fn lod_inside(lod: Lod) -> vec2<f32> {
-    return vec2<f32>(max(lod.along.x, lod.along.y), max(lod.across.x, lod.across.y));
+    return lod.inside;
 }
 
 // The uv of vertex `index` of a grid with 2^levels steps. The patch may
