@@ -15,7 +15,10 @@ use oneiroi_meta::{
 
 use crate::{
     curve::{CURVE_2D, ControlPoint, LINE, NURBS, POLYLINE, TRANSLATE},
-    primitive::{CIRCLE, RECTANGLE},
+    primitive::{
+        CIRCLE, RECTANGLE,
+        dim3::{CONE, CYLINDER, DISK, PLANE, SPHERE, TORUS},
+    },
     value::{COMBINE_XYZ, VEC3},
 };
 
@@ -309,6 +312,246 @@ fn combine_xyz_dragged(inputs: &GizmoInputs, handle: &Handle, to: Point) -> Vec<
         .collect()
 }
 
+/// The first number of input `port`, or none if it is linked.
+fn number(inputs: &GizmoInputs, port: &str) -> Option<f32> {
+    numbers(inputs, port).and_then(|values| values.first().copied())
+}
+
+/// A handle for the number of input `port`, at `at`, which moves along
+/// `axis`.
+fn along(port: &'static str, at: Vec3, axis: Vec3) -> Handle {
+    Handle {
+        at: point(at),
+        port,
+        element: 0,
+        constraint: Constraint::Axis(point(axis)),
+    }
+}
+
+/// A circle around `y` at `height`.
+fn ring(height: f32, radius: f32) -> Guide {
+    Guide::Circle {
+        center: [0.0, height, 0.0],
+        radius: radius.abs(),
+        normal: [0.0, 1.0, 0.0],
+    }
+}
+
+/// An edit which sets input `port` to `value`.
+fn set(port: &'static str, value: f32) -> Edit {
+    Edit {
+        port,
+        words: words(&[value]),
+    }
+}
+
+/// The direction of the diagonal handle of a sphere.
+const DIAGONAL: Vec3 = Vec3::new(0.577_350_3, 0.577_350_3, 0.577_350_3);
+
+/// The radii of a sphere: its radius times its scale, and both.
+fn sphere_radii(inputs: &GizmoInputs) -> Option<(f32, Vec3)> {
+    let radius = number(inputs, "radius")?;
+    let scale = inputs.get("scale").map(read::<Vec3>)?.first().copied()?;
+    Some((radius, scale))
+}
+
+/// Where the ellipsoid of `radii` is along `direction`.
+fn on_ellipsoid(radii: Vec3, direction: Vec3) -> Vec3 {
+    let reach = (direction / radii).length();
+    match reach > 0.0 && reach.is_finite() {
+        true => direction / reach,
+        false => Vec3::ZERO,
+    }
+}
+
+/// A handle on each axis for the scale along it, and one on the diagonal
+/// for the radius; the ellipses around `y` and in the plane of `x` and
+/// `y`.
+fn sphere(inputs: &GizmoInputs) -> Gizmo {
+    let Some((radius, scale)) = sphere_radii(inputs) else {
+        return Gizmo::default();
+    };
+    let radii = (scale * radius).abs();
+    let mut handles: Vec<Handle> = [Vec3::X, Vec3::Y, Vec3::Z]
+        .into_iter()
+        .map(|axis| along("scale", axis * radii, axis))
+        .collect();
+    let diagonal = on_ellipsoid(radii, DIAGONAL);
+    handles.push(along("radius", diagonal, diagonal.normalize_or(DIAGONAL)));
+    let ellipse = |a: Vec3, b: Vec3| {
+        Guide::Polyline(
+            (0..=48)
+                .map(|step| {
+                    let (sin, cos) = (step as f32 / 48.0 * std::f32::consts::TAU).sin_cos();
+                    point((a * cos + b * sin) * radii)
+                })
+                .collect(),
+        )
+    };
+    Gizmo {
+        handles,
+        guides: vec![ellipse(Vec3::X, Vec3::Z), ellipse(Vec3::X, Vec3::Y)],
+    }
+}
+
+/// The diagonal handle scales the radius by how far it is dragged out; an
+/// axis handle sets the scale along its axis to reach where it is dragged.
+fn sphere_dragged(inputs: &GizmoInputs, handle: &Handle, to: Point) -> Vec<Edit> {
+    let Some((radius, mut scale)) = sphere_radii(inputs) else {
+        return Vec::new();
+    };
+    let (from, to) = (Vec3::from_array(handle.at), Vec3::from_array(to));
+    if handle.port == "radius" {
+        let length = from.length();
+        return match length > 0.0 {
+            true => vec![set(
+                "radius",
+                radius.abs() * to.dot(from).abs() / (length * length),
+            )],
+            false => vec![set("radius", to.length())],
+        };
+    }
+    if radius == 0.0 {
+        return Vec::new();
+    }
+    let axis = from.abs().max_position();
+    scale[axis] = to[axis].abs() / radius.abs();
+    vec![Edit {
+        port: "scale",
+        words: words(&[scale]),
+    }]
+}
+
+/// The radius of the ring along `x` and the one of the tube above it, and
+/// both circles.
+fn torus(inputs: &GizmoInputs) -> Gizmo {
+    let (Some(major), Some(minor)) = (number(inputs, "major"), number(inputs, "minor")) else {
+        return Gizmo::default();
+    };
+    let (major, minor) = (major.abs(), minor.abs());
+    Gizmo {
+        handles: vec![
+            along("major", Vec3::X * major, Vec3::X),
+            along("minor", Vec3::new(major, minor, 0.0), Vec3::Y),
+        ],
+        guides: vec![
+            ring(0.0, major),
+            Guide::Circle {
+                center: [major, 0.0, 0.0],
+                radius: minor,
+                normal: [0.0, 0.0, 1.0],
+            },
+        ],
+    }
+}
+
+fn torus_dragged(_: &GizmoInputs, handle: &Handle, to: Point) -> Vec<Edit> {
+    match handle.port {
+        "major" => vec![set("major", to[0].abs())],
+        _ => vec![set("minor", to[1].abs())],
+    }
+}
+
+/// The radius along `x` at the bottom and the height up `y`, the circles
+/// at both ends and the line of the side between them.
+fn cylinder(inputs: &GizmoInputs) -> Gizmo {
+    let (Some(radius), Some(height)) = (number(inputs, "radius"), number(inputs, "height")) else {
+        return Gizmo::default();
+    };
+    let (radius, height) = (radius.abs(), height.abs());
+    Gizmo {
+        handles: vec![
+            along("radius", Vec3::X * radius, Vec3::X),
+            along("height", Vec3::Y * height, Vec3::Y),
+        ],
+        guides: vec![
+            ring(0.0, radius),
+            ring(height, radius),
+            Guide::Polyline(vec![[radius, 0.0, 0.0], [radius, height, 0.0]]),
+        ],
+    }
+}
+
+/// What a handle of a cylinder or a cone is dragged to: the radii along
+/// `x`, the height up `y`.
+fn round_dragged(_: &GizmoInputs, handle: &Handle, to: Point) -> Vec<Edit> {
+    match handle.port {
+        "height" => vec![set("height", to[1].abs())],
+        port => vec![set(port, to[0].abs())],
+    }
+}
+
+/// The radius at the bottom, the one at the top and the height, the
+/// circles at both ends and the line of the side between them.
+fn cone(inputs: &GizmoInputs) -> Gizmo {
+    let sizes = (
+        number(inputs, "bottom"),
+        number(inputs, "top"),
+        number(inputs, "height"),
+    );
+    let (Some(bottom), Some(top), Some(height)) = sizes else {
+        return Gizmo::default();
+    };
+    let (bottom, top, height) = (bottom.abs(), top.abs(), height.abs());
+    Gizmo {
+        handles: vec![
+            along("bottom", Vec3::X * bottom, Vec3::X),
+            along("top", Vec3::new(top, height, 0.0), Vec3::X),
+            along("height", Vec3::Y * height, Vec3::Y),
+        ],
+        guides: vec![
+            ring(0.0, bottom),
+            ring(height, top),
+            Guide::Polyline(vec![[bottom, 0.0, 0.0], [top, height, 0.0]]),
+        ],
+    }
+}
+
+/// The radius along `x`, and the rim.
+fn disk(inputs: &GizmoInputs) -> Gizmo {
+    let Some(radius) = number(inputs, "radius") else {
+        return Gizmo::default();
+    };
+    Gizmo {
+        handles: vec![along("radius", Vec3::X * radius.abs(), Vec3::X)],
+        guides: vec![ring(0.0, radius)],
+    }
+}
+
+fn disk_dragged(_: &GizmoInputs, _: &Handle, to: Point) -> Vec<Edit> {
+    vec![set("radius", to[0].abs())]
+}
+
+/// A corner, which sets the width and the depth, and the rectangle.
+fn plane(inputs: &GizmoInputs) -> Gizmo {
+    let (Some(width), Some(depth)) = (number(inputs, "width"), number(inputs, "depth")) else {
+        return Gizmo::default();
+    };
+    let (x, z) = (width.abs() * 0.5, depth.abs() * 0.5);
+    Gizmo {
+        handles: vec![Handle {
+            at: [x, 0.0, z],
+            port: "width",
+            element: 0,
+            constraint: Constraint::Plane([0.0, 1.0, 0.0]),
+        }],
+        guides: vec![Guide::Polyline(vec![
+            [x, 0.0, z],
+            [-x, 0.0, z],
+            [-x, 0.0, -z],
+            [x, 0.0, -z],
+            [x, 0.0, z],
+        ])],
+    }
+}
+
+fn plane_dragged(_: &GizmoInputs, _: &Handle, to: Point) -> Vec<Edit> {
+    vec![
+        set("width", to[0].abs() * 2.0),
+        set("depth", to[2].abs() * 2.0),
+    ]
+}
+
 /// Makes the gizmos of the nodes of this crate known to `meta`.
 pub fn describe(meta: &mut MetaRegistry) {
     for gizmo in [
@@ -356,6 +599,36 @@ pub fn describe(meta: &mut MetaRegistry) {
             node: COMBINE_XYZ.id,
             show: combine_xyz,
             drag: combine_xyz_dragged,
+        },
+        GizmoMeta {
+            node: SPHERE.id,
+            show: sphere,
+            drag: sphere_dragged,
+        },
+        GizmoMeta {
+            node: TORUS.id,
+            show: torus,
+            drag: torus_dragged,
+        },
+        GizmoMeta {
+            node: CYLINDER.id,
+            show: cylinder,
+            drag: round_dragged,
+        },
+        GizmoMeta {
+            node: CONE.id,
+            show: cone,
+            drag: round_dragged,
+        },
+        GizmoMeta {
+            node: DISK.id,
+            show: disk,
+            drag: disk_dragged,
+        },
+        GizmoMeta {
+            node: PLANE.id,
+            show: plane,
+            drag: plane_dragged,
         },
     ] {
         meta.add_gizmo(gizmo);
@@ -445,6 +718,81 @@ mod tests {
                 .collect::<Vec<_>>(),
             [2.0, 0.5]
         );
+    }
+
+    #[test]
+    fn a_sphere_is_stretched_by_its_axes_and_grown_by_its_diagonal() {
+        let sphere = gizmo_of("surface.sphere");
+        let inputs = GizmoInputs::new()
+            .with("radius", words(&[2.0f32]))
+            .with("scale", words(&[Vec3::new(1.0, 0.5, 1.0)]));
+        let gizmo = (sphere.show)(&inputs);
+        let at: Vec<_> = gizmo.handles.iter().map(|handle| handle.at).collect();
+        assert_eq!(
+            &at[..3],
+            [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 2.0]]
+        );
+        // The diagonal handle is on the ellipsoid.
+        let diagonal = Vec3::from_array(at[3]);
+        let on = (diagonal / Vec3::new(2.0, 1.0, 2.0)).length();
+        assert!((on - 1.0).abs() < 1e-5, "{diagonal}");
+
+        // Dragging the handle on `y` to 3 stretches `y` to 3 of the radius 2.
+        let edits = (sphere.drag)(&inputs, &gizmo.handles[1], [0.0, 3.0, 0.0]);
+        assert_eq!(edits[0].port, "scale");
+        assert_eq!(read::<Vec3>(&edits[0].words), [Vec3::new(1.0, 1.5, 1.0)]);
+        // Dragging the diagonal out twice as far doubles the radius.
+        let edits = (sphere.drag)(&inputs, &gizmo.handles[3], (diagonal * 2.0).to_array());
+        assert_eq!(edits[0].port, "radius");
+        assert!((read::<f32>(&edits[0].words)[0] - 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_cone_is_shaped_by_its_radii_and_height() {
+        let cone = gizmo_of("surface.cone");
+        let inputs = GizmoInputs::new()
+            .with("bottom", words(&[1.0f32]))
+            .with("top", words(&[0.25f32]))
+            .with("height", words(&[2.0f32]));
+        let gizmo = (cone.show)(&inputs);
+        let ports: Vec<_> = gizmo.handles.iter().map(|handle| handle.port).collect();
+        assert_eq!(ports, ["bottom", "top", "height"]);
+        assert_eq!(gizmo.handles[1].at, [0.25, 2.0, 0.0]);
+        for (handle, to, port, value) in [
+            (1, [-0.5, 2.0, 0.0], "top", 0.5),
+            (2, [0.0, 3.0, 0.0], "height", 3.0),
+        ] {
+            let edits = (cone.drag)(&inputs, &gizmo.handles[handle], to);
+            assert_eq!(
+                (edits[0].port, read::<f32>(&edits[0].words)[0]),
+                (port, value)
+            );
+        }
+        // Linked, the sizes are not the node's to show.
+        assert_eq!(
+            (cone.show)(&GizmoInputs::new().with("bottom", words(&[1.0f32]))),
+            Gizmo::default()
+        );
+    }
+
+    #[test]
+    fn a_plane_is_sized_by_its_corner() {
+        let plane = gizmo_of("surface.plane");
+        let inputs = GizmoInputs::new()
+            .with("width", words(&[2.0f32]))
+            .with("depth", words(&[4.0f32]));
+        let gizmo = (plane.show)(&inputs);
+        assert_eq!(gizmo.handles[0].at, [1.0, 0.0, 2.0]);
+        assert_eq!(
+            gizmo.handles[0].constraint,
+            Constraint::Plane([0.0, 1.0, 0.0])
+        );
+        let edits = (plane.drag)(&inputs, &gizmo.handles[0], [-3.0, 0.0, 0.5]);
+        let sizes: Vec<_> = edits
+            .iter()
+            .map(|edit| (edit.port, read::<f32>(&edit.words)[0]))
+            .collect();
+        assert_eq!(sizes, [("width", 6.0), ("depth", 1.0)]);
     }
 
     #[test]

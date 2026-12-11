@@ -128,6 +128,16 @@ impl NurbsPatch {
         across.cross(along).normalize_or_zero()
     }
 
+    /// The same patch with `f` done to every homogeneous control point.
+    pub(crate) fn mapped(&self, f: impl Fn(Vec4) -> Vec4) -> Self {
+        Self {
+            points: self
+                .points
+                .map(|row| row.map(|point| f(Vec4::from_array(point)).to_array())),
+            ..*self
+        }
+    }
+
     /// The same patch with its control points turned, scaled and moved.
     pub fn placed(&self, place: &Placement) -> Self {
         Self {
