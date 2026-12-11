@@ -59,6 +59,13 @@ pub trait Surface: DataType + Send + Sync {
         extent
     }
 
+    /// Whether a patch may be drawn as several pieces, as many as it needs
+    /// where it is drawn, see [`Drawable::split`]. Only for a type whose
+    /// patches share no edge with a patch of another element, unless both
+    /// are cut alike along it: then [`Surface::WGSL`] has
+    /// `fn surface_split_from(piece: Self) -> Self`.
+    const SPLIT: bool = false;
+
     /// The texture coordinate at the same place.
     fn uv(&self, u: f32, v: f32) -> Vec2 {
         Vec2::new(v, u)
@@ -180,6 +187,7 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
         topology: Topology::Surface,
         wgsl: <S as Surface>::WGSL,
         bounds: bounds::<S>,
+        split: S::SPLIT,
     });
 }
 

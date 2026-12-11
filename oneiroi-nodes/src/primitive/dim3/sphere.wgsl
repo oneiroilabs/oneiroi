@@ -24,3 +24,8 @@ fn surface_at(piece: Sphere, row: vec2<f32>, uv: vec2<f32>) -> SurfacePoint {
         primitive_rotate(piece.rotation, normal),
     );
 }
+
+// The whole of it decides into how many pieces it is cut.
+fn surface_split_from(piece: Sphere) -> Sphere {
+    return piece;
+}

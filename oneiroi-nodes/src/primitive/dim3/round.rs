@@ -224,10 +224,21 @@ impl Surface for Cylinder {
         round_uv(self.radius, self.radius, self.height, self.face, u, v)
     }
 
+    /// Its faces meet each other only, and are cut alike around, by how
+    /// large the side looks: see [`Surface::SPLIT`].
+    const SPLIT: bool = true;
+
     const WGSL: &'static str = concat!(
         include_str!("frame.wgsl"),
         include_str!("round.wgsl"),
         "
+// Every face is cut like the side, so where they meet they are cut alike.
+fn surface_split_from(piece: Cylinder) -> Cylinder {
+    var side = piece;
+    side.face = 0u;
+    return side;
+}
+
 fn surface_row(piece: Cylinder, u: f32) -> RoundRow {
     return round_row(piece.radius, piece.radius, piece.height, piece.face, u);
 }
@@ -343,10 +354,20 @@ impl Surface for Cone {
         round_uv(self.bottom, self.top, self.height, self.face, u, v)
     }
 
+    /// Like a cylinder's, see [`Surface::SPLIT`].
+    const SPLIT: bool = true;
+
     const WGSL: &'static str = concat!(
         include_str!("frame.wgsl"),
         include_str!("round.wgsl"),
         "
+// Every face is cut like the side, so where they meet they are cut alike.
+fn surface_split_from(piece: Cone) -> Cone {
+    var side = piece;
+    side.face = 0u;
+    return side;
+}
+
 fn surface_row(piece: Cone, u: f32) -> RoundRow {
     return round_row(piece.bottom, piece.top, piece.height, piece.face, u);
 }
