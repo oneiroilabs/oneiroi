@@ -159,22 +159,32 @@ pub trait Placeable: Shape {
 /// The kernel of [`REALIZE`]: the curve functions, placing, `body` which
 /// defines `Shape` and `placed` for the type, and the entries. A shape
 /// which has no curves in it leaves out the curve functions with
-/// `realize_wgsl!(without_curves "...")`.
+/// `realize_wgsl!(without_curves "...")`. The files are found from the
+/// root of the crate, so it works from any module.
 macro_rules! realize_wgsl {
     ($body:literal) => {
         concat!(
-            include_str!("curve/curve.wgsl"),
-            include_str!("placement.wgsl"),
-            include_str!("curve/place.wgsl"),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/curve/curve.wgsl")),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/curve/place.wgsl")),
             $crate::instance::realize_wgsl!(@entries $body)
         )
     };
     (without_curves $body:literal) => {
-        concat!(include_str!("placement.wgsl"), $crate::instance::realize_wgsl!(@entries $body))
+        concat!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")), $crate::instance::realize_wgsl!(@entries $body))
+    };
+    // A primitive, which has `frame_rotation_placed` and
+    // `frame_origin_placed` to place its frame with.
+    (primitive $body:literal) => {
+        concat!(
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/primitive/dim3/placed.wgsl")),
+            $crate::instance::realize_wgsl!(@entries $body)
+        )
     };
     (@entries $body:literal) => {
         concat!(
-            include_str!("similarity.wgsl"),
+            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/similarity.wgsl")),
             $body,
             "
 fn placement_of(t: Similarity) -> Placement {
@@ -1111,6 +1121,15 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
     of::<SweptPatch>(meta);
     of::<Circle>(meta);
     of::<crate::nurbs_surface::NurbsPatch>(meta);
+    {
+        use crate::primitive::dim3::*;
+        of::<Sphere>(meta);
+        of::<Torus>(meta);
+        of::<Cylinder>(meta);
+        of::<Cone>(meta);
+        of::<Disk>(meta);
+        of::<Plane>(meta);
+    }
 }
 
 #[cfg(test)]

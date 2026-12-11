@@ -328,3 +328,69 @@ pub fn draw(drawable: &Drawable) -> Result<DrawShader, ShaderError> {
     validate(ty.name, &wgsl)?;
     Ok(DrawShader { wgsl })
 }
+
+/// A compute shader which evaluates points of a surface at a grid of
+/// parameters, for checking that the GPU computes what the CPU does.
+///
+/// Bound in group 0: binding 0 the page of the patches (read-only
+/// `array<u32>`), binding 1 a uniform of three `u32`s (where the patches
+/// start in the page, how many there are, and the steps of the grid both
+/// ways), binding 2 where the points go (`array<f32>`, six per point:
+/// position and normal). The points of a patch are `(steps + 1)²`, `u`
+/// in the outer and `v` in the inner loop. Entry point `cs_probe`, one
+/// invocation per point in workgroups of 64.
+pub fn probe_surface(drawable: &Drawable) -> Result<String, ShaderError> {
+    let ty = &drawable.ty;
+    if drawable.topology != Topology::Surface || ty.prototype.is_some() {
+        return Err(ShaderError::Invalid {
+            node: ty.name,
+            message: "only the patches of a surface can be probed".into(),
+        });
+    }
+    let mut wgsl = String::new();
+    let out = &mut wgsl;
+    let _ = writeln!(
+        out,
+        "// Generated to probe `{}`.
+
+struct SurfacePoint {{
+    position: vec3<f32>,
+    normal: vec3<f32>,
+}}
+
+struct ProbeArgs {{
+    offset: u32,
+    patches: u32,
+    steps: u32,
+}}
+
+@group(0) @binding(0) var<storage, read> page: array<u32>;
+@group(0) @binding(1) var<uniform> args: ProbeArgs;
+@group(0) @binding(2) var<storage, read_write> probed: array<f32>;
+",
+        ty.name
+    );
+    draw_pieces(out, drawable, false);
+    let _ = writeln!(
+        out,
+        "@compute @workgroup_size(64)
+fn cs_probe(@builtin(global_invocation_id) id: vec3<u32>) {{
+    let side = args.steps + 1u;
+    if (id.x >= args.patches * side * side) {{
+        return;
+    }}
+    let at = id.x % (side * side);
+    let uv = vec2<f32>(f32(at / side), f32(at % side)) / f32(args.steps);
+    let point = surface_point(element(id.x / (side * side)), uv);
+    let base = id.x * 6u;
+    probed[base] = point.position.x;
+    probed[base + 1u] = point.position.y;
+    probed[base + 2u] = point.position.z;
+    probed[base + 3u] = point.normal.x;
+    probed[base + 4u] = point.normal.y;
+    probed[base + 5u] = point.normal.z;
+}}"
+    );
+    validate(ty.name, &wgsl)?;
+    Ok(wgsl)
+}

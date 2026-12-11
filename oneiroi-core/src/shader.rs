@@ -17,7 +17,7 @@ pub use args::{
     CULL_COUNT, CULL_DRAW, CULL_TASKS, CULL_WORDS, CullArgs, DrawArgs, InstanceArgs, LodArgs,
 };
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
-pub use draw::{DrawShader, cull, draw};
+pub use draw::{DrawShader, cull, draw, probe_surface};
 pub(crate) use layout::{declare, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod};
 

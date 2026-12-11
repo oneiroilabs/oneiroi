@@ -1269,3 +1269,64 @@ fn shaders_compiled_in_the_background_draw_alike() {
         );
     }
 }
+
+/// The node alone with its defaults, as a surface and as its mesh.
+fn primitive_scene(node: &'static oneiroi_core::node::NodeDef) -> Option<Scene> {
+    let (device, queue) = device()?;
+    let registry = registry();
+    let mut b = ProgramBuilder::new(node.id);
+    let inputs: Vec<_> = node
+        .inputs
+        .iter()
+        .map(|port| b.constant_words(port.ty, port.default.words()))
+        .collect();
+    let surface = b.node(node, &inputs).unwrap()[0];
+    let tolerance = b.constant::<f32>(&[TOLERANCE]);
+    let mesh = surface::mesh(&mut b, &registry, surface, tolerance).unwrap();
+    b.output("surface", surface);
+    for (name, slot) in mesh {
+        b.output(name, slot);
+    }
+    let mut engine = Engine::new(GpuExecutor::new(device.clone(), queue.clone()));
+    let id = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+
+    let mut camera = OrbitCamera::default();
+    camera.yaw_pitch_delta(0.5, -0.4);
+    camera.frame(Vec3::new(0.0, 0.3, 0.0), 3.0);
+    Some(Scene {
+        device,
+        queue,
+        engine,
+        registry,
+        instance,
+        camera,
+    })
+}
+
+#[test]
+fn primitives_drawn_as_fine_as_they_appear_look_like_their_mesh() {
+    use oneiroi_nodes::primitive::dim3::{CONE, CYLINDER, DISK, PLANE, SPHERE, TORUS};
+    for node in [&SPHERE, &TORUS, &CYLINDER, &CONE, &DISK, &PLANE] {
+        let Some(mut scene) = primitive_scene(node) else {
+            return;
+        };
+        let meshed = scene.meshed();
+        let lit = covered(&meshed);
+        assert!(lit > 500, "{}: {lit}", node.id);
+        for (way, mut stage) in stages(&scene) {
+            let drawn = scene.drawn(&mut stage, scene.auto(4.0, LodColors::Shaded));
+            assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+            // A single patch has to get as fine inside as it is on screen:
+            // a sphere whose edges are its poles is not a sliver.
+            let off = different(&drawn, &meshed);
+            eprintln!("{} {way}: {off} of {lit} pixels differ", node.id);
+            assert!(
+                off * 30 < lit,
+                "{} {way}: {off} of {lit} pixels differ",
+                node.id
+            );
+        }
+    }
+}
