@@ -139,6 +139,14 @@ pub struct Drawable {
     /// Center and radius of a sphere around all of `words`, which are
     /// elements of the type. `None` if there is nothing to be around.
     pub bounds: fn(words: &[u32]) -> Option<(glam::Vec3, f32)>,
+    /// Whether a patch of a surface may be drawn as several, as many as
+    /// it looks like it needs where it is drawn: one far away, more up
+    /// close. Its WGSL then has
+    /// `fn surface_split_from(piece: Type) -> Type`, the patch whose size
+    /// on screen says into how many it is cut: patches which share an edge
+    /// have to return the same one, so that they are cut alike along it.
+    /// See [`shader::draw_lod`](crate::shader::draw_lod).
+    pub split: bool,
 }
 
 struct Generic {

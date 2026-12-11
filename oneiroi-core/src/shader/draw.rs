@@ -124,6 +124,7 @@ fn element(index: u32) -> Placed {{
         .wgsl
         .replace("fn surface_row(", "fn shape_surface_row(")
         .replace("fn surface_at(", "fn shape_surface_at(")
+        .replace("fn surface_split_from(", "fn shape_surface_split_from(")
         .replace("fn line_point(", "fn shape_line_point(");
     let _ = writeln!(out, "{}\n", wgsl.trim());
     let _ = writeln!(
@@ -150,6 +151,15 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
 ",
         }
     );
+    if drawable.split {
+        let _ = writeln!(
+            out,
+            "fn surface_split_from(placed: Placed) -> Placed {{
+    return Placed(shape_surface_split_from(placed.piece), placed.transform);
+}}
+"
+        );
+    }
     if drawable.topology == Topology::Surface {
         let _ = writeln!(out, "{}", surface_point("Placed"));
     }

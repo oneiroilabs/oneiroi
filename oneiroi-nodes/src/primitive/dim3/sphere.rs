@@ -124,6 +124,10 @@ impl Surface for Sphere {
         Vec2::new(v, u)
     }
 
+    /// Its only patch is the whole sphere, which shares no edge with any
+    /// other: cut into as many pieces as it needs up close.
+    const SPLIT: bool = true;
+
     const WGSL: &'static str = concat!(include_str!("frame.wgsl"), include_str!("sphere.wgsl"));
 }
 
