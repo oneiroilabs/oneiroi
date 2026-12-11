@@ -18,6 +18,8 @@ struct Payload {
     along_to: array<f32, 16>,
     across_from: array<f32, 16>,
     across_to: array<f32, 16>,
+    inside_along: array<f32, 16>,
+    inside_across: array<f32, 16>,
     // What each mesh shader makes. The lowest 4 bits are the place of a
     // patch. Above them is how many patches from there on it makes whole,
     // or 0 if it makes one block of that patch, which is at the bits from
@@ -67,15 +69,17 @@ fn ts_main(
         var shown = 0u;
         let index = first + lane;
         if (index < piece_count() && piece_present(index)) {
-            let piece = element(index);
-            if (!lod_hidden(piece)) {
-                let lod = lod_of(piece);
+            let look = lod_look(element(index));
+            if (!look.hidden) {
+                let lod = look.lod;
                 let inside = lod_inside(lod);
                 payload.levels[lane] = lod_level(inside.x) | (lod_level(inside.y) << 16u);
                 payload.along_from[lane] = lod.along.x;
                 payload.along_to[lane] = lod.along.y;
                 payload.across_from[lane] = lod.across.x;
                 payload.across_to[lane] = lod.across.y;
+                payload.inside_along[lane] = inside.x;
+                payload.inside_across[lane] = inside.y;
                 shown = 1u;
             }
         }
@@ -172,6 +176,7 @@ fn mesh_lod(place: u32) -> Lod {
     return Lod(
         vec2<f32>(payload.along_from[place], payload.along_to[place]),
         vec2<f32>(payload.across_from[place], payload.across_to[place]),
+        vec2<f32>(payload.inside_along[place], payload.inside_across[place]),
     );
 }
 
