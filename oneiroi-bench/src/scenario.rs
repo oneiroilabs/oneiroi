@@ -139,6 +139,11 @@ const FENCES: &[Size] = &[
     Size::new(1000, 1),
     Size::new(10000, 1),
 ];
+/// For the palace, as many bays in each of its wings.
+const PALACES: &[Size] = &[Size::new(5, 1), Size::new(20, 1), Size::new(80, 1)];
+const PALACES_QUICK: &[Size] = &[Size::new(5, 1)];
+/// How high the palace is before the first edit.
+const PALACE_HEIGHT: f32 = 10.4;
 const FENCES_QUICK: &[Size] = &[Size::new(10, 1), Size::new(1000, 1)];
 /// How far apart the pickets of the fence are.
 const PICKETS: f32 = 0.4;
@@ -389,6 +394,37 @@ pub const SCENARIOS: &[Scenario] = &[
                 ]
             },
             edit: |size, n| vec![("length", words(&[longer(fence_length(size), n)]))],
+        },
+    },
+    Scenario {
+        name: "palace",
+        about: "The palace of the editor, eight graphs which use each other, with as many bays in each wing, gets a little taller",
+        sizes: PALACES,
+        quick: PALACES_QUICK,
+        work: Work::One {
+            build: |registry, programs, _| {
+                let library = oneiroi_graph::examples::palace();
+                let graphs = library
+                    .lower_into(registry, programs)
+                    .expect("the palace is a whole library");
+                let context = oneiroi_graph::Context {
+                    registry,
+                    programs,
+                    graphs: &graphs,
+                };
+                library
+                    .get("palace")
+                    .expect("the library has the palace")
+                    .lower(context)
+                    .expect("the palace is a whole graph")
+            },
+            setup: |size| {
+                vec![
+                    ("bays", words(&[size.curves as f32])),
+                    ("height", words(&[PALACE_HEIGHT])),
+                ]
+            },
+            edit: |_, n| vec![("height", words(&[longer(PALACE_HEIGHT, n)]))],
         },
     },
     Scenario {
