@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use glam::{Mat3, Vec3, Vec4};
 use oneiroi_core::node::{GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl};
 
-use super::{Cone, Cylinder, Disk, Frame, Plane, Sphere, Torus, round::face};
+use super::{Cone, Cylinder, Disk, Frame, Plane, Sphere, Torus, round::Face};
 use crate::{
     curve::{nurbs::CubicNurbsSegmentCache, polyline},
     generic::version,
@@ -76,11 +76,11 @@ impl ToNurbs for Torus {
 }
 
 /// The profile of face `face` of something round, see [`super::round`].
-fn round_profile(bottom: f32, top: f32, height: f32, face: u32) -> Vec<CubicNurbsSegmentCache> {
+fn round_profile(bottom: f32, top: f32, height: f32, face: Face) -> Vec<CubicNurbsSegmentCache> {
     match face {
-        face::SIDE => line(&[[bottom, 0.0], [top, height]]),
-        face::BOTTOM => line(&[[0.0, 0.0], [bottom, 0.0]]),
-        _ => line(&[[top, height], [0.0, height]]),
+        Face::Side => line(&[[bottom, 0.0], [top, height]]),
+        Face::Bottom => line(&[[0.0, 0.0], [bottom, 0.0]]),
+        Face::Top => line(&[[top, height], [0.0, height]]),
     }
 }
 
