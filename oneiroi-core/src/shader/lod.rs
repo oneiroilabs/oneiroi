@@ -36,7 +36,9 @@ pub enum LodMethod {
 ///    [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) of the state.
 /// 3. `cs_look`, indirect from there: how fine each piece is drawn,
 ///    whether it is seen at all, and which bucket of the same levels it
-///    goes into.
+///    goes into. A piece is not seen when it is out of view, or when all
+///    of it faces away from the camera: surfaces have one side, the one
+///    their normals point to.
 /// 4. `cs_buckets`, a single invocation: where each bucket starts, a draw
 ///    for each and the task shaders for all.
 /// 5. `cs_scatter`, indirect like `cs_look`: every piece seen into the
@@ -64,7 +66,8 @@ pub enum LodMethod {
 /// Clear [`LOD_CLEARED`](super::LOD_CLEARED) of the state before the
 /// prepass. The triangles of all pieces seen are added up at
 /// [`LOD_TRIANGLES`](super::LOD_TRIANGLES): how a budget of them can be
-/// held.
+/// held. Those of the pieces in view which face away are added up at
+/// [`LOD_TURNED_AWAY`](super::LOD_TURNED_AWAY).
 #[derive(Debug, Clone)]
 pub struct LodShader {
     pub wgsl: String,
@@ -102,6 +105,10 @@ pub enum LodColors {
     /// a large patch or several small patches. Drawn without mesh shaders,
     /// there are no meshlets, and every patch gets a colour instead.
     Meshlets,
+    /// Blue where a surface faces the camera, red where it faces away.
+    /// Pieces which face away are drawn as well, so a surface which faces
+    /// the wrong way shows red where the other colours leave a hole.
+    Facing,
 }
 
 impl LodColors {
@@ -111,6 +118,7 @@ impl LodColors {
             Self::Shaded => 0,
             Self::Detail => 1,
             Self::Meshlets => 2,
+            Self::Facing => 3,
         }
     }
 }
@@ -155,6 +163,7 @@ const LOD_DRAW_ARGS: u32 = {LOD_DRAW_ARGS}u;
 const LOD_EXTRA: u32 = {LOD_EXTRA}u;
 const LOD_TRIANGLES: u32 = {LOD_TRIANGLES}u;
 const LOD_TOTAL: u32 = {LOD_TOTAL}u;
+const LOD_TURNED_AWAY: u32 = {LOD_TURNED_AWAY}u;
 const LOD_COUNTS: u32 = {LOD_COUNTS}u;
 const LOD_CURSORS: u32 = {LOD_CURSORS}u;
 const LOD_BASES: u32 = {LOD_BASES}u;

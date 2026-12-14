@@ -77,6 +77,10 @@ pub struct LodArgs {
     /// Points from what is drawn towards the light.
     pub light: [f32; 4],
     pub color: [f32; 4],
+    /// Where the camera is, `w = 1`, or for a camera without perspective
+    /// the way back towards it, `w = 0`: see [`eye_of`]. Pieces which
+    /// face away from it are not drawn.
+    pub eye: [f32; 4],
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
     /// How long a step along an edge should be on screen, in pixels.
@@ -103,6 +107,30 @@ pub struct LodArgs {
     /// power of two. `1` cuts none.
     pub max_split: u32,
     pub _padding: [u32; 2],
+}
+
+/// [`LodArgs::eye`] of a camera which sees through `view_projection`,
+/// with reversed depth like everything drawn here: where the camera is,
+/// `w = 1`, or for a camera without perspective the way back towards it,
+/// `w = 0`. All zeros, which turns nothing away, where `view_projection`
+/// sees nothing.
+///
+/// Both are what the camera maps to the middle of the screen with no
+/// distance at all: the eye itself, or the way it looks from, at depth 1,
+/// which is nearest.
+pub fn eye_of(view_projection: glam::Mat4) -> [f32; 4] {
+    let eye = view_projection.inverse() * glam::Vec4::Z;
+    if !eye.is_finite() {
+        return [0.0; 4];
+    }
+    let way = eye.truncate();
+    if eye.w.abs() > 1e-6 * way.length() {
+        return (way / eye.w).extend(1.0).to_array();
+    }
+    match way.try_normalize() {
+        Some(way) => way.extend(0.0).to_array(),
+        None => [0.0; 4],
+    }
 }
 
 /// How many words a record of the LOD prepass has: the patch, which piece
@@ -133,6 +161,10 @@ pub const LOD_EXTRA: u64 = LOD_DRAW_ARGS + 4 * LOD_BUCKETS;
 pub const LOD_TRIANGLES: u64 = LOD_EXTRA + 1;
 
 pub const LOD_TOTAL: u64 = LOD_EXTRA + 2;
+
+/// how many triangles the pieces which face away from the camera would
+/// have had,
+pub const LOD_TURNED_AWAY: u64 = LOD_EXTRA + 3;
 
 /// how many patches each bucket gets, how many are sorted into it so far,
 /// and where its patches start in the sorted list.

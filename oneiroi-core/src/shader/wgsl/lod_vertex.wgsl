@@ -28,7 +28,7 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     return VertexOutput(
         args.view_projection * vec4<f32>(point.position, 1.0),
         point.normal,
-        lod_detail(lod),
+        lod_vertex_detail(lod, point),
         record,
     );
 }

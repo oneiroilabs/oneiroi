@@ -6,6 +6,8 @@ struct LodArgs {
     view_projection: mat4x4<f32>,
     light: vec4<f32>,
     color: vec4<f32>,
+    // Where the camera is, w = 1, or the way back towards it, w = 0.
+    eye: vec4<f32>,
     viewport: vec2<f32>,
     pixels: f32,
     offset: u32,
@@ -44,6 +46,37 @@ fn lod_beyond(position: vec3<f32>) -> u32 {
     sides |= u32(clip.y > reach) << 3u;
     sides |= u32(clip.w < 0.0) << 4u;
     return sides;
+}
+
+// The way the camera looks at `position`, not of any length in particular.
+fn lod_looking(position: vec3<f32>) -> vec3<f32> {
+    return position * args.eye.w - args.eye.xyz;
+}
+
+// What `debug` asks for: in their own colour, by detail, by meshlet, or
+// by which way they face.
+const LOD_SHADED: u32 = 0u;
+const LOD_DETAIL: u32 = 1u;
+const LOD_MESHLETS: u32 = 2u;
+const LOD_FACING: u32 = 3u;
+
+// How much a point with `normal` faces the camera, from -1 for straight
+// away to 1 for straight at it, 0 where it can not tell.
+fn lod_facing(position: vec3<f32>, normal: vec3<f32>) -> f32 {
+    let looking = lod_looking(position);
+    if (dot(normal, normal) < 1e-12 || dot(looking, looking) < 1e-12) {
+        return 0.0;
+    }
+    return -dot(normalize(normal), normalize(looking));
+}
+
+// What a vertex hands on as its `detail`: how fine its patch is drawn, or
+// coloured by facing, how much it faces the camera.
+fn lod_vertex_detail(lod: Lod, point: SurfacePoint) -> f32 {
+    if (args.debug == LOD_FACING) {
+        return lod_facing(point.position, point.normal);
+    }
+    return lod_detail(lod);
 }
 
 fn lod_pixels(position: vec3<f32>) -> vec2<f32> {

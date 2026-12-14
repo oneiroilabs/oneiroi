@@ -230,3 +230,25 @@ fn groups_can_be_read_and_made() {
             .contains("fn in_values_group_of(index: u32) -> u32")
     );
 }
+
+#[test]
+fn the_eye_is_found_from_where_the_camera_looks() {
+    use glam::{Mat4, Vec3, Vec4};
+    let eye = Vec3::new(3.0, -2.0, 5.0);
+    let view = Mat4::look_at_lh(eye, Vec3::new(0.5, 1.0, -1.0), Vec3::Y);
+
+    // With perspective, where the camera is.
+    let perspective = Mat4::perspective_infinite_reverse_lh(0.8, 1.5, 0.1) * view;
+    let found = Vec4::from_array(eye_of(perspective));
+    assert!((found - eye.extend(1.0)).length() < 1e-3, "{found}");
+
+    // Without, the way back towards it, which every point is looked at
+    // from alike.
+    let orthographic = Mat4::orthographic_lh(-4.0, 4.0, -3.0, 3.0, 50.0, 0.1) * view;
+    let found = Vec4::from_array(eye_of(orthographic));
+    let back = (eye - Vec3::new(0.5, 1.0, -1.0)).normalize().extend(0.0);
+    assert!((found - back).length() < 1e-4, "{found} {back}");
+
+    // A camera which sees nothing turns nothing away.
+    assert_eq!(eye_of(Mat4::ZERO), [0.0; 4]);
+}
