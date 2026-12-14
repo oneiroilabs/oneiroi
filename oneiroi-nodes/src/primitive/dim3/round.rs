@@ -4,7 +4,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
-    node::{Caps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
+    node::{GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
@@ -14,39 +14,72 @@ use crate::{
     surface::{Surface, register_surface},
 };
 
-/// Which face of a cylinder or a cone an element is.
-pub mod face {
+/// Which face of a cylinder or a cone an element is. Elements keep it as
+/// a `u32`, the way they are stored and read on the GPU, which compares
+/// against the same numbers.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Face {
     /// Around it, `u` from the bottom up.
-    pub const SIDE: u32 = 0;
+    Side = 0,
     /// The cap at the bottom, facing down, `u` from the middle out.
-    pub const BOTTOM: u32 = 1;
+    Bottom = 1,
     /// The cap at the top, facing up, `u` from the rim in.
-    pub const TOP: u32 = 2;
+    Top = 2,
 }
 
-/// Which caps the Cylinder and Cone nodes make.
-pub mod caps {
-    pub const BOTH: u32 = 0;
-    pub const BOTTOM: u32 = 1;
-    pub const TOP: u32 = 2;
-    pub const NONE: u32 = 3;
+impl Face {
+    /// The face a stored word says. Like the shader, anything which is not
+    /// the side or the bottom is the top.
+    pub fn from_word(word: u32) -> Self {
+        match word {
+            0 => Self::Side,
+            1 => Self::Bottom,
+            _ => Self::Top,
+        }
+    }
+}
+
+/// Which caps the Cylinder and Cone nodes make, the `caps` input as a
+/// choice.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caps {
+    Both = 0,
+    Bottom = 1,
+    Top = 2,
+    None = 3,
+}
+
+impl Caps {
     pub(super) const CHOICES: &[&str] = &["both", "bottom", "top", "none"];
 
-    /// How many faces a cylinder or a cone with `caps` has.
-    pub fn faces(caps: u32) -> usize {
-        match caps {
-            BOTH => 3,
-            NONE => 1,
-            _ => 2,
+    /// The caps an input says. Like the shader, a choice which is not
+    /// there is taken as both.
+    pub fn from_word(word: u32) -> Self {
+        match word {
+            1 => Self::Bottom,
+            2 => Self::Top,
+            3 => Self::None,
+            _ => Self::Both,
         }
     }
 
-    /// Face `index` of one with `caps`, see [`super::face`].
-    pub fn face(caps: u32, index: usize) -> u32 {
+    /// How many faces a cylinder or a cone with these caps has.
+    pub fn faces(self) -> usize {
+        match self {
+            Self::Both => 3,
+            Self::None => 1,
+            Self::Bottom | Self::Top => 2,
+        }
+    }
+
+    /// Face `index` of one with these caps.
+    pub fn face(self, index: usize) -> Face {
         match index {
-            0 => super::face::SIDE,
-            1 if caps != TOP => super::face::BOTTOM,
-            _ => super::face::TOP,
+            0 => Face::Side,
+            1 if self != Self::Top => Face::Bottom,
+            _ => Face::Top,
         }
     }
 }
@@ -63,17 +96,17 @@ pub struct RoundRow {
 /// wide at the bottom, `top` at the top, and `height` high. Where faces
 /// meet, both make exactly the same ring, so their points are the same to
 /// the bit.
-fn round_row(bottom: f32, top: f32, height: f32, face: u32, u: f32) -> RoundRow {
+fn round_row(bottom: f32, top: f32, height: f32, face: Face, u: f32) -> RoundRow {
     match face {
-        face::SIDE => RoundRow {
+        Face::Side => RoundRow {
             radius: bottom * (1.0 - u) + top * u,
             height: height * u,
         },
-        face::BOTTOM => RoundRow {
+        Face::Bottom => RoundRow {
             radius: bottom * u,
             height: 0.0,
         },
-        _ => RoundRow {
+        Face::Top => RoundRow {
             radius: top * (1.0 - u),
             height,
         },
@@ -83,38 +116,45 @@ fn round_row(bottom: f32, top: f32, height: f32, face: u32, u: f32) -> RoundRow 
 /// The point at `v` around a ring of face `face` and its normal, around
 /// the origin. The normal is the one of the unscaled shape: sizes count
 /// without their sign.
-fn round_at(bottom: f32, top: f32, height: f32, face: u32, row: &RoundRow, v: f32) -> (Vec3, Vec3) {
+fn round_at(
+    bottom: f32,
+    top: f32,
+    height: f32,
+    face: Face,
+    row: &RoundRow,
+    v: f32,
+) -> (Vec3, Vec3) {
     let (sin, cos) = turn(v);
     let outwards = Vec3::new(sin, 0.0, cos);
     let local = outwards * row.radius + Vec3::Y * row.height;
     let normal = match face {
-        face::SIDE => {
+        Face::Side => {
             (outwards * height.abs() + Vec3::Y * (bottom.abs() - top.abs())).normalize_or_zero()
         }
-        face::BOTTOM => Vec3::NEG_Y,
-        _ => Vec3::Y,
+        Face::Bottom => Vec3::NEG_Y,
+        Face::Top => Vec3::Y,
     };
     (local, normal)
 }
 
 /// The box around face `face`, exact: around the circles it ends at.
-fn round_extent(frame: &Frame, bottom: f32, top: f32, height: f32, face: u32) -> (Vec3, Vec3) {
+fn round_extent(frame: &Frame, bottom: f32, top: f32, height: f32, face: Face) -> (Vec3, Vec3) {
     let low = corners(frame.disc_extent(Vec3::ZERO, bottom));
     let high = corners(frame.disc_extent(Vec3::Y * height, top));
     match face {
-        face::SIDE => union(low, high),
-        face::BOTTOM => low,
-        _ => high,
+        Face::Side => union(low, high),
+        Face::Bottom => low,
+        Face::Top => high,
     }
 }
 
 /// Texture coordinates of face `face`: `v` around, and `u` in meters
 /// along the side, or out from the middle of a cap.
-fn round_uv(bottom: f32, top: f32, height: f32, face: u32, u: f32, v: f32) -> Vec2 {
+fn round_uv(bottom: f32, top: f32, height: f32, face: Face, u: f32, v: f32) -> Vec2 {
     let along = match face {
-        face::SIDE => Vec2::new(height, bottom - top).length(),
-        face::BOTTOM => bottom.abs(),
-        _ => top.abs(),
+        Face::Side => Vec2::new(height, bottom - top).length(),
+        Face::Bottom => bottom.abs(),
+        Face::Top => top.abs(),
     };
     Vec2::new(v, u * along)
 }
@@ -127,35 +167,35 @@ pub struct Cylinder {
     frame: Frame,
     radius: f32,
     height: f32,
-    /// See [`face`].
+    /// A [`Face`], as the word it is stored as.
     face: u32,
 }
 
 impl Cylinder {
     /// Face `face` of a cylinder on the origin. Sizes below `0` are their
     /// size.
-    pub fn new(radius: f32, height: f32, face: u32) -> Self {
+    pub fn new(radius: f32, height: f32, face: Face) -> Self {
         Self {
             frame: Frame::IDENTITY,
             radius: radius.abs(),
             height: height.abs(),
-            face,
+            face: face as u32,
         }
     }
 
-    pub fn at(frame: Frame, radius: f32, height: f32, face: u32) -> Self {
+    pub fn at(frame: Frame, radius: f32, height: f32, face: Face) -> Self {
         Self {
             frame,
             radius,
             height,
-            face,
+            face: face as u32,
         }
     }
 
-    /// The faces of a cylinder which has `caps`, see [`caps`].
-    pub fn faces(radius: f32, height: f32, caps: u32) -> Vec<Self> {
-        (0..caps::faces(caps))
-            .map(|index| Self::new(radius, height, caps::face(caps, index)))
+    /// The faces of a cylinder which has `caps`.
+    pub fn faces(radius: f32, height: f32, caps: Caps) -> Vec<Self> {
+        (0..caps.faces())
+            .map(|index| Self::new(radius, height, caps.face(index)))
             .collect()
     }
 
@@ -171,8 +211,8 @@ impl Cylinder {
         self.height
     }
 
-    pub fn face(&self) -> u32 {
-        self.face
+    pub fn face(&self) -> Face {
+        Face::from_word(self.face)
     }
 }
 
@@ -202,11 +242,11 @@ impl Surface for Cylinder {
     type Row = RoundRow;
 
     fn row(&self, u: f32) -> RoundRow {
-        round_row(self.radius, self.radius, self.height, self.face, u)
+        round_row(self.radius, self.radius, self.height, self.face(), u)
     }
 
     fn at(&self, row: &RoundRow, _u: f32, v: f32) -> (Vec3, Vec3) {
-        let (local, normal) = round_at(self.radius, self.radius, self.height, self.face, row, v);
+        let (local, normal) = round_at(self.radius, self.radius, self.height, self.face(), row, v);
         (self.frame.point(local), self.frame.direction(normal))
     }
 
@@ -216,12 +256,12 @@ impl Surface for Cylinder {
             self.radius,
             self.radius,
             self.height,
-            self.face,
+            self.face(),
         )
     }
 
     fn uv(&self, u: f32, v: f32) -> Vec2 {
-        round_uv(self.radius, self.radius, self.height, self.face, u, v)
+        round_uv(self.radius, self.radius, self.height, self.face(), u, v)
     }
 
     const WGSL: &'static str = concat!(
@@ -253,36 +293,36 @@ pub struct Cone {
     bottom: f32,
     top: f32,
     height: f32,
-    /// See [`face`].
+    /// A [`Face`], as the word it is stored as.
     face: u32,
 }
 
 impl Cone {
     /// Face `face` of a cone on the origin. Sizes below `0` are their size.
-    pub fn new(bottom: f32, top: f32, height: f32, face: u32) -> Self {
+    pub fn new(bottom: f32, top: f32, height: f32, face: Face) -> Self {
         Self {
             frame: Frame::IDENTITY,
             bottom: bottom.abs(),
             top: top.abs(),
             height: height.abs(),
-            face,
+            face: face as u32,
         }
     }
 
-    pub fn at(frame: Frame, bottom: f32, top: f32, height: f32, face: u32) -> Self {
+    pub fn at(frame: Frame, bottom: f32, top: f32, height: f32, face: Face) -> Self {
         Self {
             frame,
             bottom,
             top,
             height,
-            face,
+            face: face as u32,
         }
     }
 
-    /// The faces of a cone which has `caps`, see [`caps`].
-    pub fn faces(bottom: f32, top: f32, height: f32, caps: u32) -> Vec<Self> {
-        (0..caps::faces(caps))
-            .map(|index| Self::new(bottom, top, height, caps::face(caps, index)))
+    /// The faces of a cone which has `caps`.
+    pub fn faces(bottom: f32, top: f32, height: f32, caps: Caps) -> Vec<Self> {
+        (0..caps.faces())
+            .map(|index| Self::new(bottom, top, height, caps.face(index)))
             .collect()
     }
 
@@ -295,8 +335,8 @@ impl Cone {
         (self.bottom, self.top, self.height)
     }
 
-    pub fn face(&self) -> u32 {
-        self.face
+    pub fn face(&self) -> Face {
+        Face::from_word(self.face)
     }
 }
 
@@ -327,20 +367,20 @@ impl Surface for Cone {
     type Row = RoundRow;
 
     fn row(&self, u: f32) -> RoundRow {
-        round_row(self.bottom, self.top, self.height, self.face, u)
+        round_row(self.bottom, self.top, self.height, self.face(), u)
     }
 
     fn at(&self, row: &RoundRow, _u: f32, v: f32) -> (Vec3, Vec3) {
-        let (local, normal) = round_at(self.bottom, self.top, self.height, self.face, row, v);
+        let (local, normal) = round_at(self.bottom, self.top, self.height, self.face(), row, v);
         (self.frame.point(local), self.frame.direction(normal))
     }
 
     fn extent(&self) -> (Vec3, Vec3) {
-        round_extent(&self.frame, self.bottom, self.top, self.height, self.face)
+        round_extent(&self.frame, self.bottom, self.top, self.height, self.face())
     }
 
     fn uv(&self, u: f32, v: f32) -> Vec2 {
-        round_uv(self.bottom, self.top, self.height, self.face, u, v)
+        round_uv(self.bottom, self.top, self.height, self.face(), u, v)
     }
 
     const WGSL: &'static str = concat!(
@@ -368,8 +408,8 @@ impl Shape for Cylinder {
     const INSTANCES_LABEL: &'static str = "Cylinder instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
-        let mut faces = Cylinder::faces(0.5, 2.0, caps::BOTH);
-        faces.extend(Cylinder::faces(1.0, 0.5, caps::NONE));
+        let mut faces = Cylinder::faces(0.5, 2.0, Caps::Both);
+        faces.extend(Cylinder::faces(1.0, 0.5, Caps::None));
         vec![(faces, vec![0, 3, 4])]
     }
 }
@@ -406,8 +446,8 @@ impl Shape for Cone {
     const INSTANCES_LABEL: &'static str = "Cone instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
-        let mut faces = Cone::faces(1.0, 0.25, 2.0, caps::BOTH);
-        faces.extend(Cone::faces(0.5, 0.0, 1.0, caps::BOTTOM));
+        let mut faces = Cone::faces(1.0, 0.25, 2.0, Caps::Both);
+        faces.extend(Cone::faces(0.5, 0.0, 1.0, Caps::Bottom));
         vec![(faces, vec![0, 3, 5])]
     }
 }
@@ -442,7 +482,7 @@ fn placed(value: Shape, place: Placement) -> Shape {
 }
 
 /// Which face element `index` of something round with `caps` is: the same
-/// as [`caps::face`].
+/// as [`Caps::face`].
 macro_rules! face_wgsl {
     () => {
         "
@@ -464,7 +504,7 @@ fn round_face(caps: u32, index: u32) -> u32 {
 fn round_len(sizes: usize, caps: u32) -> usize {
     match sizes {
         0 => 0,
-        _ => caps::faces(caps),
+        _ => Caps::from_word(caps).faces(),
     }
 }
 
@@ -481,7 +521,7 @@ node! {
             /// How high it goes.
             port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one();
             /// Which ends are closed: both, the bottom, the top, or none.
-            port PortDecl::new::<u32>("caps").choices(caps::CHOICES);
+            port PortDecl::new::<u32>("caps").choices(Caps::CHOICES);
         }
         outputs {
             /// The cylinder: its side, then the caps it has.
@@ -500,15 +540,15 @@ fn cylinder(index: u32) -> Cylinder {
                 len: |inputs| round_len(inputs.len(0).min(inputs.len(1)), inputs.value(2)),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: oneiroi_core::node::Caps::NONE,
             // Which caps there are says how many faces.
             reads: &[2],
             accepts: None,
             examples: &[
-                || vec![words(&[0.5f32]), words(&[2.0f32]), vec![caps::BOTH]],
-                || vec![words(&[-1.0f32]), words(&[-0.5f32]), vec![caps::TOP]],
-                || vec![words(&[1.0f32]), words(&[1.0f32]), vec![caps::NONE]],
-                || vec![Vec::new(), words(&[1.0f32]), vec![caps::BOTTOM]],
+                || vec![words(&[0.5f32]), words(&[2.0f32]), vec![Caps::Both as u32]],
+                || vec![words(&[-1.0f32]), words(&[-0.5f32]), vec![Caps::Top as u32]],
+                || vec![words(&[1.0f32]), words(&[1.0f32]), vec![Caps::None as u32]],
+                || vec![Vec::new(), words(&[1.0f32]), vec![Caps::Bottom as u32]],
             ],
             stages: &[],
         }],
@@ -532,8 +572,8 @@ node! {
             port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one();
             /// Which ends are closed: both, the bottom, the top, or none.
             port PortDecl::new::<u32>("caps")
-                .with_default(&[caps::BOTTOM])
-                .choices(caps::CHOICES);
+                .with_default(&[Caps::Bottom as u32])
+                .choices(Caps::CHOICES);
         }
         outputs {
             /// The cone: its side, then the caps it has.
@@ -555,14 +595,14 @@ fn cone(index: u32) -> Cone {
                 },
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: oneiroi_core::node::Caps::NONE,
             reads: &[3],
             accepts: None,
             examples: &[
-                || vec![words(&[0.5f32]), words(&[0.0f32]), words(&[2.0f32]), vec![caps::BOTH]],
-                || vec![words(&[-1.0f32]), words(&[0.5f32]), words(&[-1.0f32]), vec![caps::TOP]],
-                || vec![words(&[1.0f32]), words(&[1.0f32]), words(&[1.0f32]), vec![caps::BOTTOM]],
-                || vec![words(&[1.0f32]), Vec::new(), words(&[1.0f32]), vec![caps::NONE]],
+                || vec![words(&[0.5f32]), words(&[0.0f32]), words(&[2.0f32]), vec![Caps::Both as u32]],
+                || vec![words(&[-1.0f32]), words(&[0.5f32]), words(&[-1.0f32]), vec![Caps::Top as u32]],
+                || vec![words(&[1.0f32]), words(&[1.0f32]), words(&[1.0f32]), vec![Caps::Bottom as u32]],
+                || vec![words(&[1.0f32]), Vec::new(), words(&[1.0f32]), vec![Caps::None as u32]],
             ],
             stages: &[],
         }],
@@ -576,7 +616,9 @@ fn words<T: bytemuck::Pod>(values: &[T]) -> Vec<u32> {
 fn cylinder_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (radius, height) = (inputs.get::<f32>(0), inputs.get::<f32>(1));
     let faces = match (radius.first(), height.first()) {
-        (Some(radius), Some(height)) => Cylinder::faces(*radius, *height, inputs.value(2)),
+        (Some(radius), Some(height)) => {
+            Cylinder::faces(*radius, *height, Caps::from_word(inputs.value(2)))
+        }
         _ => Vec::new(),
     };
     outputs.set(0, &faces);
@@ -590,7 +632,7 @@ fn cone_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     );
     let faces = match sizes {
         (Some(bottom), Some(top), Some(height)) => {
-            Cone::faces(*bottom, *top, *height, inputs.value(3))
+            Cone::faces(*bottom, *top, *height, Caps::from_word(inputs.value(3)))
         }
         _ => Vec::new(),
     };
