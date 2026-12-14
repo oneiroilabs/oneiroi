@@ -38,19 +38,77 @@ fn sub_point(sub: Sub, uv: vec2<f32>) -> SurfacePoint {
     return surface_point(sub.piece, sub_uv(sub, uv));
 }
 
+// Which way the points looked at so far face, see `lod_look`.
+struct LodFacing {
+    // The least any of them faces away: the cosine between its normal and
+    // the way the camera looks at it.
+    away: f32,
+    // The cosines of the largest turn between neighbouring points, of the
+    // normal and of the way the camera looks.
+    bend: f32,
+    sweep: f32,
+    // A point without a normal, or where the camera is, says nothing.
+    unsure: bool,
+    // The normal and the way the camera looks of the point before, on the
+    // same line, if it has both.
+    normal: vec3<f32>,
+    way: vec3<f32>,
+    after: bool,
+}
+
+fn lod_facing_start() -> LodFacing {
+    return LodFacing(1.0, 1.0, 1.0, false, vec3<f32>(0.0), vec3<f32>(0.0), false);
+}
+
+// Takes in `point`, the next on a line which starts anew with `first`.
+fn lod_face(facing: ptr<function, LodFacing>, point: SurfacePoint, first: bool) {
+    let looking = lod_looking(point.position);
+    if (dot(point.normal, point.normal) < 1e-12 || dot(looking, looking) < 1e-12) {
+        (*facing).unsure = true;
+        (*facing).after = false;
+        return;
+    }
+    let normal = normalize(point.normal);
+    let way = normalize(looking);
+    (*facing).away = min((*facing).away, dot(normal, way));
+    if (!first && (*facing).after) {
+        (*facing).bend = min((*facing).bend, dot(normal, (*facing).normal));
+        (*facing).sweep = min((*facing).sweep, dot(way, (*facing).way));
+    }
+    (*facing).normal = normal;
+    (*facing).way = way;
+    (*facing).after = true;
+}
+
+// Whether all of what `facing` took in faces away from the camera, with
+// room for what lies between the points: from a point to anywhere up to
+// two steps further, the normal and the way the camera looks turn by at
+// most twice what they turn between neighbours.
+fn lod_turned_away(facing: LodFacing) -> bool {
+    let turn = 2.0 * (acos(clamp(facing.bend, -1.0, 1.0)) + acos(clamp(facing.sweep, -1.0, 1.0)));
+    if (facing.unsure || turn >= 1.5707964) {
+        return false;
+    }
+    return facing.away > sin(turn) + 1e-3;
+}
+
 // How many steps the edge from `a` to `b` gets, and how many it would like
 // to get: its length on screen in steps of the size which was asked for.
 // `beyond` keeps the sides of what the camera sees which all points looked
-// at so far are beyond, see `lod_look`.
-fn lod_edge(sub: Sub, a: vec2<f32>, b: vec2<f32>, beyond: ptr<function, u32>) -> vec2<f32> {
-    let first = sub_point(sub, a).position;
+// at so far are beyond, `facing` which way they face, see `lod_look`.
+fn lod_edge(sub: Sub, a: vec2<f32>, b: vec2<f32>, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec2<f32> {
+    let start = sub_point(sub, a);
+    let first = start.position;
     *beyond &= lod_beyond(first);
+    lod_face(facing, start, true);
     var last = first;
     var length = 0.0;
     var on_screen = 0.0;
     for (var step = 1u; step <= 4u; step++) {
-        let next = sub_point(sub, mix(a, b, f32(step) / 4.0)).position;
+        let point = sub_point(sub, mix(a, b, f32(step) / 4.0));
+        let next = point.position;
         *beyond &= lod_beyond(next);
+        lod_face(facing, point, false);
         length += distance(last, next);
         on_screen += distance(lod_pixels(last), lod_pixels(next));
         last = next;
@@ -74,6 +132,9 @@ struct LodLook {
     lod: Lod,
     hidden: bool,
     wanted: vec2<f32>,
+    // Whether all of it faces away from the camera. It is drawn anyway
+    // when the colours show which way surfaces face.
+    turned_away: bool,
 }
 
 // Looks at the four edges of a piece and at the lines through its middle
@@ -84,15 +145,18 @@ struct LodLook {
 //
 // The piece is hidden when all of those points are beyond the same side
 // of what the camera sees, with room to spare for what bulges out
-// between them.
+// between them. It is turned away when all of them face away from the
+// camera, with room to spare for how far it bends between them: surfaces
+// have one side, the one their normals point to.
 fn lod_look(sub: Sub) -> LodLook {
     var beyond = 31u;
-    let along_from = lod_edge(sub, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), &beyond);
-    let along_to = lod_edge(sub, vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0), &beyond);
-    let across_from = lod_edge(sub, vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 1.0), &beyond);
-    let across_to = lod_edge(sub, vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), &beyond);
-    let middle_along = lod_edge(sub, vec2<f32>(0.0, 0.5), vec2<f32>(1.0, 0.5), &beyond);
-    let middle_across = lod_edge(sub, vec2<f32>(0.5, 0.0), vec2<f32>(0.5, 1.0), &beyond);
+    var facing = lod_facing_start();
+    let along_from = lod_edge(sub, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), &beyond, &facing);
+    let along_to = lod_edge(sub, vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0), &beyond, &facing);
+    let across_from = lod_edge(sub, vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 1.0), &beyond, &facing);
+    let across_to = lod_edge(sub, vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), &beyond, &facing);
+    let middle_along = lod_edge(sub, vec2<f32>(0.0, 0.5), vec2<f32>(1.0, 0.5), &beyond, &facing);
+    let middle_across = lod_edge(sub, vec2<f32>(0.5, 0.0), vec2<f32>(0.5, 1.0), &beyond, &facing);
     let along = vec2<f32>(along_from.x, along_to.x);
     let across = vec2<f32>(across_from.x, across_to.x);
     let inside = max(
@@ -103,7 +167,7 @@ fn lod_look(sub: Sub) -> LodLook {
         vec2<f32>(max(along_from.y, along_to.y), max(across_from.y, across_to.y)),
         vec2<f32>(middle_along.y, middle_across.y),
     );
-    return LodLook(Lod(along, across, inside), beyond != 0u, wanted);
+    return LodLook(Lod(along, across, inside), beyond != 0u, wanted, lod_turned_away(facing));
 }
 
 // Record `record` of the prepass: the piece it is, and how fine it is

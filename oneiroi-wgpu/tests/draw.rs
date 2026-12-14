@@ -768,15 +768,30 @@ fn what_is_out_of_view_is_not_drawn() {
 /// Prepares view `index` of `stage` with what the scene shows and counts
 /// its triangles once they arrived.
 fn counted(scene: &mut Scene, stage: &mut DrawStage, pixels: f32) -> u32 {
-    let view = scene.auto(pixels, LodColors::Shaded);
+    counted_with(scene, stage, pixels, LodColors::Shaded).0
+}
+
+/// [`counted`] in `colors`, and the triangles which were turned away.
+fn counted_with(
+    scene: &mut Scene,
+    stage: &mut DrawStage,
+    pixels: f32,
+    colors: LodColors,
+) -> (u32, u32) {
+    let view = scene.auto(pixels, colors);
     scene.drawn(stage, view);
     scene
         .device
         .poll(wgpu::PollType::wait_indefinitely())
         .unwrap();
-    stage
-        .triangles(&scene.device, 0)
-        .expect("they were counted")
+    (
+        stage
+            .triangles(&scene.device, 0)
+            .expect("they were counted"),
+        stage
+            .turned_away(&scene.device, 0)
+            .expect("they were counted"),
+    )
 }
 
 #[test]
@@ -788,21 +803,69 @@ fn triangles_are_counted() {
         for (name, mut stage) in stages(&scene) {
             // As coarse as it gets: one step along each of the 2 segments
             // and across each of the 2 caps, and around either a circle of
-            // 4 steps or 4 straight edges.
-            assert_eq!(counted(&mut scene, &mut stage, 4096.0), 32, "{name}");
+            // 4 steps or 4 straight edges. Some of those face away, they
+            // are counted but not drawn.
+            let (drawn, away) = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Shaded);
+            assert_eq!(drawn + away, 32, "{name}");
+            assert!(away > 0 && drawn > 0, "{name}: {drawn} {away}");
+            // Coloured by facing, they are drawn as well.
+            let facing = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Facing);
+            assert_eq!(facing, (32, away), "{name}");
 
             let fine = counted(&mut scene, &mut stage, 4.0);
             let coarse = counted(&mut scene, &mut stage, 16.0);
             assert!(
-                fine > 4 * coarse / 2 && coarse > 32,
+                fine > 4 * coarse / 2 && coarse > drawn,
                 "{name}: {fine} {coarse}"
             );
 
-            // What is out of view has none.
+            // What is out of view has none, of either.
             let camera = scene.camera;
             scene.camera.frame(Vec3::new(0.0, 60.0, 0.0), 7.0);
-            assert_eq!(counted(&mut scene, &mut stage, 4.0), 0, "{name}");
+            let away = counted_with(&mut scene, &mut stage, 4.0, LodColors::Shaded);
+            assert_eq!(away, (0, 0), "{name}");
             scene.camera = camera;
+        }
+    }
+}
+
+/// Whether a pixel is the red of something which faces away, coloured by
+/// facing.
+fn faces_away(pixel: &[u8; 4]) -> bool {
+    *pixel != BACKGROUND && u32::from(pixel[0]) > 2 * u32::from(pixel[1].max(pixel[2]))
+}
+
+/// Pieces which face away are left out, and nothing which could be seen
+/// goes with them: drawn with them, coloured by facing, no pixel is
+/// covered which is not without them, and hardly any is red. The pieces
+/// left are cut and drawn alike either way, so not a single pixel may be
+/// lost.
+#[test]
+fn what_faces_away_is_not_drawn() {
+    for circle in [true, false] {
+        let Some(mut scene) = scene(circle) else {
+            return;
+        };
+        for (name, mut stage) in stages(&scene) {
+            for (yaw, pitch) in [(0.0, 0.0), (1.4, 0.6), (3.0, -0.9), (-2.0, 0.3)] {
+                let camera = scene.camera;
+                scene.camera.yaw_pitch_delta(yaw, pitch);
+                let (_, away) = counted_with(&mut scene, &mut stage, 4.0, LodColors::Shaded);
+                let culled = scene.drawn(&mut stage, scene.auto(4.0, LodColors::Shaded));
+                let all = scene.drawn(&mut stage, scene.auto(4.0, LodColors::Facing));
+                scene.camera = camera;
+
+                let lit = covered(&all);
+                assert!(lit > 500 && away > 0, "{name} {yaw}: {lit} {away}");
+                let lost = all
+                    .iter()
+                    .zip(&culled)
+                    .filter(|(all, culled)| **all != BACKGROUND && **culled == BACKGROUND)
+                    .count();
+                assert_eq!(lost, 0, "{name} {yaw}: of {lit}");
+                let red = all.iter().filter(|pixel| faces_away(pixel)).count();
+                assert!(red * 50 < lit, "{name} {yaw}: {red} of {lit} face away");
+            }
         }
     }
 }

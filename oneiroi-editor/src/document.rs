@@ -216,6 +216,9 @@ pub struct Session {
     pub drawn_with: Option<&'static str>,
     /// How many triangles the preview drew the last time they were counted.
     pub triangles: Option<u32>,
+    /// How many triangles the pieces in view which face away would have
+    /// had, counted with `triangles`. They are not drawn.
+    pub turned_away: Option<u32>,
     /// How many more frames the preview wants, to find the detail of its
     /// budget of triangles.
     pub settling: u32,
@@ -253,6 +256,7 @@ impl Session {
             ran_on_gpu: 0,
             drawn_with: None,
             triangles: None,
+            turned_away: None,
             settling: 0,
             overflows: Vec::new(),
             summaries: Vec::new(),
@@ -2146,7 +2150,7 @@ impl Document {
     pub fn status(&self) -> String {
         // What is planned runs here if the preview did not get to it yet,
         // so what is said is what happened.
-        let (ran, on_gpu, overflows, drawn_with) = {
+        let (ran, on_gpu, overflows, drawn_with, counted) = {
             let mut session = self.session.lock().unwrap();
             session.run();
             let on_gpu = session.ran_on_gpu;
@@ -2155,6 +2159,7 @@ impl Document {
                 on_gpu,
                 session.overflows.clone(),
                 session.drawn_with,
+                session.triangles.zip(session.turned_away),
             )
         };
         // Without binding arrays the device can not run the graph at all.
@@ -2195,8 +2200,11 @@ impl Document {
                 let surfaces = drawn
                     .iter()
                     .any(|drawn| drawn.drawable.topology == Topology::Surface);
-                let with = match (surfaces, drawn_with) {
-                    (true, Some(with)) => format!(" with {with}"),
+                let with = match (surfaces, drawn_with, counted) {
+                    (true, Some(with), Some((triangles, turned_away))) => format!(
+                        " with {with} in {triangles} triangles, {turned_away} more turned away"
+                    ),
+                    (true, Some(with), None) => format!(" with {with}"),
                     _ => String::new(),
                 };
                 match drawn.as_slice() {

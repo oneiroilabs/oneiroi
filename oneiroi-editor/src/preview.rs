@@ -356,6 +356,7 @@ impl Primitive for Shot {
                 // Every value into a view of its own, all seen the same way.
                 pipeline.stage.clear();
                 let mut counted = Some(0);
+                let mut turned_away = Some(0);
                 for (
                     index,
                     Drawn {
@@ -433,6 +434,9 @@ impl Primitive for Shot {
                         counted = counted
                             .zip(pipeline.stage.triangles(device, index))
                             .map(|(a, b)| a + b);
+                        turned_away = turned_away
+                            .zip(pipeline.stage.turned_away(device, index))
+                            .map(|(a, b)| a + b);
                     }
                 }
 
@@ -446,6 +450,7 @@ impl Primitive for Shot {
                     .iter()
                     .any(|drawn| drawn.drawable.topology == Topology::Surface);
                 session.triangles = counted.filter(|_| surfaces);
+                session.turned_away = turned_away.filter(|_| surfaces);
                 if let (Detail::Triangles(_), Some(triangles)) = (self.detail, session.triangles) {
                     pipeline.budget.update(triangles);
                     if !pipeline.budget.settled(triangles) {

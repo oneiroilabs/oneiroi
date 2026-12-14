@@ -35,10 +35,11 @@ const DETAIL: [(&str, Detail); 5] = [
 ];
 
 /// How the preview can colour surfaces, by what the editor calls it.
-const COLORS: [(&str, LodColors); 3] = [
+const COLORS: [(&str, LodColors); 4] = [
     ("shaded", LodColors::Shaded),
     ("detail", LodColors::Detail),
     ("meshlets", LodColors::Meshlets),
+    ("facing", LodColors::Facing),
 ];
 
 /// Where a graph is saved to and loaded from, next to where the editor runs.

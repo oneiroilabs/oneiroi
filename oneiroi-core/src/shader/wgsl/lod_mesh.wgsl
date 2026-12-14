@@ -271,7 +271,7 @@ fn ms_main(
         mesh_output.vertices[vertex] = VertexOutput(
             args.view_projection * vec4<f32>(point.position, 1.0),
             point.normal,
-            lod_detail(lod),
+            lod_vertex_detail(lod, point),
             // A meshlet: this mesh shader of the task shader which starts at
             // the patch `first`. A task shader starts at most 1024.
             payload.first * 1024u + group.x,

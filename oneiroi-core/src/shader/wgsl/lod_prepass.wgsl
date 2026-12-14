@@ -93,7 +93,8 @@ fn cs_split_done() {
 }
 
 // One invocation per record: how fine its piece is drawn, and whether it
-// is seen at all. A piece which is gets counted in its bucket.
+// is seen at all. A piece which is gets counted in its bucket, unless it
+// faces away from the camera.
 @compute @workgroup_size(64)
 fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let index = (group.x + group.y * FOLD) * 64u + local.x;
@@ -110,9 +111,17 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
     if (!look.hidden) {
         let inside = lod_inside(look.lod);
         let levels = min(vec2<u32>(lod_level(inside.x), lod_level(inside.y)), vec2<u32>(args.max_level));
-        bucket = levels.x * (LOD_MAX_LEVEL + 1u) + levels.y;
-        atomicAdd(&lod_state[LOD_COUNTS + bucket], 1u);
-        atomicAdd(&lod_state[LOD_TRIANGLES], (1u << levels.x) * (1u << levels.y) * 2u);
+        let triangles = (1u << levels.x) * (1u << levels.y) * 2u;
+        if (look.turned_away) {
+            atomicAdd(&lod_state[LOD_TURNED_AWAY], triangles);
+        }
+        // Coloured by which way they face, the pieces which face away are
+        // drawn too, so that what is turned away can be seen.
+        if (!look.turned_away || args.debug == LOD_FACING) {
+            bucket = levels.x * (LOD_MAX_LEVEL + 1u) + levels.y;
+            atomicAdd(&lod_state[LOD_COUNTS + bucket], 1u);
+            atomicAdd(&lod_state[LOD_TRIANGLES], triangles);
+        }
     }
     let lod = look.lod;
     lod_records[base + 2u] = bitcast<u32>(lod.along.x);

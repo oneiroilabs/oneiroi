@@ -14,8 +14,8 @@ use oneiroi_core::{
     shader::{
         self, CULL_COUNT, CULL_DRAW, CULL_WORDS, CullArgs, DrawArgs, FOLD, InstanceArgs,
         LOD_BUCKET_STRIDE, LOD_BUCKETS, LOD_CLEARED, LOD_DRAW_ARGS, LOD_LOOK_ARGS,
-        LOD_RECORD_WORDS, LOD_STATE_WORDS, LOD_TASK_ARGS, LOD_TRIANGLES, LodArgs, LodBucket,
-        LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, ShaderError,
+        LOD_RECORD_WORDS, LOD_STATE_WORDS, LOD_TASK_ARGS, LOD_TRIANGLES, LOD_TURNED_AWAY, LodArgs,
+        LodBucket, LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, ShaderError, eye_of,
     },
     store::Handle,
 };
@@ -684,15 +684,26 @@ struct Counter {
     ready: Arc<AtomicBool>,
     /// Whether `readback` is on its way, so it can not be used now.
     pending: bool,
-    last: Option<u32>,
+    last: Option<Counted>,
 }
+
+/// What the prepass counted, see [`DrawStage::triangles`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Counted {
+    triangles: u32,
+    turned_away: u32,
+}
+
+/// The words of the state from [`LOD_TRIANGLES`] to [`LOD_TURNED_AWAY`],
+/// which [`Counter`] reads back.
+const COUNTED_WORDS: u64 = LOD_TURNED_AWAY - LOD_TRIANGLES + 1;
 
 impl Counter {
     fn new(device: &wgpu::Device) -> Self {
         Self {
             readback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Oneiroi Triangles Readback"),
-                size: 4,
+                size: COUNTED_WORDS * 4,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -703,12 +714,17 @@ impl Counter {
     }
 
     /// Takes over what arrived since the last time.
-    fn poll(&mut self, device: &wgpu::Device) -> Option<u32> {
+    fn poll(&mut self, device: &wgpu::Device) -> Option<Counted> {
         if self.pending {
             let _ = device.poll(wgpu::PollType::Poll);
             if self.ready.swap(false, Ordering::AcqRel) {
                 if let Ok(bytes) = self.readback.get_mapped_range(..) {
-                    self.last = Some(bytemuck::pod_read_unaligned(&bytes[..4]));
+                    let words: [u32; COUNTED_WORDS as usize] =
+                        bytemuck::pod_read_unaligned(&bytes[..COUNTED_WORDS as usize * 4]);
+                    self.last = Some(Counted {
+                        triangles: words[0],
+                        turned_away: words[(LOD_TURNED_AWAY - LOD_TRIANGLES) as usize],
+                    });
                 }
                 self.readback.unmap();
                 self.pending = false;
@@ -1180,6 +1196,7 @@ impl DrawStage {
                     view_projection,
                     light,
                     color,
+                    eye: eye_of(view.view_projection),
                     viewport: [auto.viewport.0.max(1.0), auto.viewport.1.max(1.0)],
                     pixels: auto.pixels,
                     offset: handle.offset,
@@ -1429,7 +1446,7 @@ impl DrawStage {
                     LOD_TRIANGLES * 4,
                     &counter.readback,
                     0,
-                    4,
+                    COUNTED_WORDS * 4,
                 );
             }
             queue.submit([encoder.finish()]);
@@ -1457,7 +1474,17 @@ impl DrawStage {
     /// They are counted when a view is prepared with [`AutoDetail::count`],
     /// and arrive some frames later without anybody waiting for them.
     pub fn triangles(&mut self, device: &wgpu::Device, index: usize) -> Option<u32> {
-        self.views.get_mut(index)?.counter.poll(device)
+        let counted = self.views.get_mut(index)?.counter.poll(device)?;
+        Some(counted.triangles)
+    }
+
+    /// How many triangles the pieces in view of a view would have had
+    /// which face away from it, counted with [`DrawStage::triangles`].
+    /// They are not drawn, and not among those, unless the colours are
+    /// [`LodColors::Facing`].
+    pub fn turned_away(&mut self, device: &wgpu::Device, index: usize) -> Option<u32> {
+        let counted = self.views.get_mut(index)?.counter.poll(device)?;
+        Some(counted.turned_away)
     }
 
     /// [`DrawStage::render_view`] for the first view.
