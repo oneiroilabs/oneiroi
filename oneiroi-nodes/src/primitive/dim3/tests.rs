@@ -101,7 +101,7 @@ fn torus_face(torus: Torus) -> Face {
 }
 
 /// Face `face` of something round on `frame`.
-fn round_face(frame: Frame, bottom: f32, top: f32, height: f32, face: u32) -> Face {
+fn round_face(frame: Frame, bottom: f32, top: f32, height: f32, face: round::Face) -> Face {
     let size = bottom.max(top).max(height);
     let slack = 1e-4 * size;
     let radial = move |point: Vec3| {
@@ -109,7 +109,7 @@ fn round_face(frame: Frame, bottom: f32, top: f32, height: f32, face: u32) -> Fa
         (Vec2::new(local.x, local.z).length(), local.y)
     };
     match face {
-        round::face::SIDE => Face {
+        round::Face::Side => Face {
             implicit: Box::new(move |point| {
                 let (out, up) = radial(point);
                 // How far out the side is at that height, along the slant.
@@ -122,12 +122,12 @@ fn round_face(frame: Frame, bottom: f32, top: f32, height: f32, face: u32) -> Fa
             }),
             size,
         },
-        round::face::BOTTOM => Face {
+        round::Face::Bottom => Face {
             implicit: Box::new(move |point| -radial(point).1),
             covers: Box::new(move |point| radial(point).0 < bottom + slack),
             size,
         },
-        _ => Face {
+        round::Face::Top => Face {
             implicit: Box::new(move |point| radial(point).1 - height),
             covers: Box::new(move |point| radial(point).0 < top + slack),
             size,
@@ -181,9 +181,9 @@ fn tori() -> Vec<Torus> {
 }
 
 fn cylinders() -> Vec<Cylinder> {
-    let mut cylinders = Cylinder::faces(0.5, 2.0, caps::BOTH);
+    let mut cylinders = Cylinder::faces(0.5, 2.0, Caps::Both);
     cylinders.extend(
-        Cylinder::faces(1.5, 0.25, caps::BOTH)
+        Cylinder::faces(1.5, 0.25, Caps::Both)
             .iter()
             .map(|face| Cylinder::at(awkward(), 1.5, 0.25, face.face())),
     );
@@ -191,9 +191,9 @@ fn cylinders() -> Vec<Cylinder> {
 }
 
 fn cones() -> Vec<Cone> {
-    let mut cones = Cone::faces(1.0, 0.0, 2.0, caps::BOTH);
+    let mut cones = Cone::faces(1.0, 0.0, 2.0, Caps::Both);
     cones.extend(
-        Cone::faces(0.5, 1.5, 1.0, caps::BOTH)
+        Cone::faces(0.5, 1.5, 1.0, Caps::Both)
             .iter()
             .map(|face| Cone::at(awkward(), 0.5, 1.5, 1.0, face.face())),
     );
@@ -228,7 +228,7 @@ fn points_are_on_the_shape_and_normals_point_out_along_the_gradient() {
     for cylinder in cylinders() {
         let face = cylinder_face(cylinder);
         for (u, v, point, normal) in grid(&cylinder, 16) {
-            let what = format!("cylinder face {} at {u} {v}", cylinder.face());
+            let what = format!("cylinder face {:?} at {u} {v}", cylinder.face());
             face.check(&what, point, normal);
         }
     }
@@ -238,11 +238,11 @@ fn points_are_on_the_shape_and_normals_point_out_along_the_gradient() {
             // The apex of a pointed cone is on the side at every angle, and
             // its normal is the one of the side along that angle, which no
             // single gradient can say.
-            if cone.face() == round::face::SIDE && cone.sizes().1 == 0.0 && u == 1.0 {
+            if cone.face() == round::Face::Side && cone.sizes().1 == 0.0 && u == 1.0 {
                 continue;
             }
             face.check(
-                &format!("cone face {} at {u} {v}", cone.face()),
+                &format!("cone face {:?} at {u} {v}", cone.face()),
                 point,
                 normal,
             );
@@ -291,14 +291,14 @@ fn triangles_turn_the_same_way_as_the_normals() {
         winds_outwards("torus", &torus);
     }
     for cylinder in cylinders() {
-        winds_outwards(&format!("cylinder face {}", cylinder.face()), &cylinder);
+        winds_outwards(&format!("cylinder face {:?}", cylinder.face()), &cylinder);
     }
     for cone in cones() {
         // A cap of nothing at the top of a pointed cone has no triangles.
-        if cone.face() == round::face::TOP && cone.sizes().1 == 0.0 {
+        if cone.face() == round::Face::Top && cone.sizes().1 == 0.0 {
             continue;
         }
-        winds_outwards(&format!("cone face {}", cone.face()), &cone);
+        winds_outwards(&format!("cone face {:?}", cone.face()), &cone);
     }
     for disk in disks() {
         winds_outwards("disk", &disk);
@@ -409,10 +409,10 @@ fn boxes_hold_every_point_and_no_more() {
         tight("torus", &torus);
     }
     for cylinder in cylinders() {
-        tight(&format!("cylinder face {}", cylinder.face()), &cylinder);
+        tight(&format!("cylinder face {:?}", cylinder.face()), &cylinder);
     }
     for cone in cones() {
-        tight(&format!("cone face {}", cone.face()), &cone);
+        tight(&format!("cone face {:?}", cone.face()), &cone);
     }
     for disk in disks() {
         tight("disk", &disk);
@@ -500,13 +500,13 @@ fn the_nurbs_surface_of_a_primitive_is_the_same_surface() {
         same_as_nurbs("torus", &torus, &torus_face(torus), 16);
     }
     for cylinder in cylinders() {
-        let what = format!("cylinder face {}", cylinder.face());
+        let what = format!("cylinder face {:?}", cylinder.face());
         same_as_nurbs(&what, &cylinder, &cylinder_face(cylinder), 4);
     }
     for cone in cones() {
-        let what = format!("cone face {}", cone.face());
+        let what = format!("cone face {:?}", cone.face());
         // A cap of nothing at the top of a pointed cone has no normal.
-        if cone.face() == round::face::TOP && cone.sizes().1 == 0.0 {
+        if cone.face() == round::Face::Top && cone.sizes().1 == 0.0 {
             continue;
         }
         let face = cone_face(cone);
@@ -516,7 +516,7 @@ fn the_nurbs_surface_of_a_primitive_is_the_same_surface() {
             for (u, v, point, normal) in grid(patch, 8) {
                 // At the apex every NURBS patch has the normal of a point
                 // just below it; no single gradient says what it is.
-                if cone.face() == round::face::SIDE && cone.sizes().1 == 0.0 && u == 1.0 {
+                if cone.face() == round::Face::Side && cone.sizes().1 == 0.0 && u == 1.0 {
                     continue;
                 }
                 face.check(&format!("{what} at {u} {v}"), point, normal);
@@ -533,15 +533,30 @@ fn the_nurbs_surface_of_a_primitive_is_the_same_surface() {
 
 #[test]
 fn caps_say_which_faces_there_are() {
-    use round::face::*;
-    let faces = |caps| -> Vec<u32> {
+    use round::Face::{Bottom, Side, Top};
+    let faces = |caps| -> Vec<round::Face> {
         Cylinder::faces(1.0, 1.0, caps)
             .iter()
             .map(Cylinder::face)
             .collect()
     };
-    assert_eq!(faces(caps::BOTH), [SIDE, BOTTOM, TOP]);
-    assert_eq!(faces(caps::BOTTOM), [SIDE, BOTTOM]);
-    assert_eq!(faces(caps::TOP), [SIDE, TOP]);
-    assert_eq!(faces(caps::NONE), [SIDE]);
+    assert_eq!(faces(Caps::Both), [Side, Bottom, Top]);
+    assert_eq!(faces(Caps::Bottom), [Side, Bottom]);
+    assert_eq!(faces(Caps::Top), [Side, Top]);
+    assert_eq!(faces(Caps::None), [Side]);
+
+    // The input is the index of the choice, which is the number of the
+    // caps, and a word read back is the caps it was made from.
+    for (caps, name) in [
+        (Caps::Both, "both"),
+        (Caps::Bottom, "bottom"),
+        (Caps::Top, "top"),
+        (Caps::None, "none"),
+    ] {
+        assert_eq!(Caps::CHOICES[caps as usize], name);
+        assert_eq!(Caps::from_word(caps as u32), caps);
+    }
+    for face in [Side, Bottom, Top] {
+        assert_eq!(round::Face::from_word(face as u32), face);
+    }
 }

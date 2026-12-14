@@ -31,7 +31,7 @@ use glam::{Mat3, Quat, Vec3};
 use oneiroi_core::node::NodeRegistry;
 
 pub use flat::{DISK, Disk, PLANE, Plane};
-pub use round::{CONE, CYLINDER, Cone, Cylinder, caps};
+pub use round::{CONE, CYLINDER, Caps, Cone, Cylinder, Face};
 pub use sphere::{SPHERE, Sphere};
 pub use to_nurbs::{TO_NURBS, ToNurbs};
 pub use torus::{TORUS, Torus};
