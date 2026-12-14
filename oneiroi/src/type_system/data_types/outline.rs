@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::type_system::{
     data_types::{DataType, DataTypeKind},
-    variants::{TypeRef, OwnedDataType},
+    variants::{OwnedDataType, TypeRef},
 };
 
 //TODO maybe make this always hold Vec3s

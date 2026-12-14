@@ -1,7 +1,7 @@
 use godot::{
     classes::{
-        window::{Flags, WindowInitialPosition},
         IPopup, Popup,
+        window::{Flags, WindowInitialPosition},
     },
     prelude::*,
 };

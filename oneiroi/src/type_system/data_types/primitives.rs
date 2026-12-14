@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::type_system::{
     data_types::{ArributeMetadata, DataType, DataTypeKind},
-    variants::{TypeRef, OwnedDataType},
+    variants::{OwnedDataType, TypeRef},
 };
 
 pub type Vec3 = MathVec3;

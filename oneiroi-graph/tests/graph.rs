@@ -1122,7 +1122,7 @@ fn the_fence_stands() {
     assert_eq!((rows(&engine, &instance, "caps"), tips.len()), (2, 4 + 8));
     assert_eq!(
         tips.iter()
-            .filter(|kind| **kind == oneiroi_nodes::curve::kind::NONE)
+            .filter(|kind| **kind == oneiroi_nodes::curve::PatchKind::None)
             .count(),
         4
     );
@@ -1298,7 +1298,7 @@ fn the_palace_stands() {
         .unwrap();
     let sides = frame
         .iter()
-        .filter(|patch| patch.kind() == oneiroi_nodes::curve::kind::SIDE)
+        .filter(|patch| patch.kind() == oneiroi_nodes::curve::PatchKind::Side)
         .count();
     assert_eq!((frame.len(), sides), (4 * 4 + 8, 4 * 4));
     // A column of six, and a roof on each wing which is lofted from four

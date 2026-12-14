@@ -5,7 +5,7 @@ use crate::{
     ImVec,
     type_system::{
         data_types::{DataType, DataTypeKind, Transform, Vec3},
-        variants::{TypeRef, OwnedDataType},
+        variants::{OwnedDataType, TypeRef},
     },
 };
 

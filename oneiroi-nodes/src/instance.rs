@@ -102,33 +102,52 @@ pub fn quat_from_degrees(degrees: Vec3) -> Quat {
 
 /// Where a shape put onto `frame` goes, see [`Placement::onto`].
 pub fn onto_frame(frame: &EvaluatedFrame, scale: f32) -> Similarity {
-    aligned(frame, scale, ALIGN_FRAME)
+    aligned(frame, scale, Align::Frame)
 }
 
-/// How [`INSTANCE`] turns a shape it puts onto a point: as the frame there
-/// is turned.
-pub const ALIGN_FRAME: u32 = 0;
-/// Upright: its `x` along where the curve heads, seen from above, and its
-/// `y` up, like a fence along a path.
-pub const ALIGN_UPRIGHT: u32 = 1;
-/// Not at all: only moved.
-pub const ALIGN_POSITION: u32 = 2;
-const ALIGNS: &[&str] = &["frame", "upright", "position"];
+/// How [`INSTANCE`] turns a shape it puts onto a point, the `align` input
+/// as a choice.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    /// As the frame there is turned.
+    Frame = 0,
+    /// Upright: its `x` along where the curve heads, seen from above, and
+    /// its `y` up, like a fence along a path.
+    Upright = 1,
+    /// Not at all: only moved.
+    Position = 2,
+}
+
+impl Align {
+    pub const CHOICES: &[&str] = &["frame", "upright", "position"];
+
+    /// The alignment of choice `index`, see
+    /// [`Inputs::choice`](oneiroi_core::node::Inputs::choice). Like the
+    /// shader, anything beyond the last is the last.
+    pub fn from_choice(index: usize) -> Self {
+        match index {
+            0 => Self::Frame,
+            1 => Self::Upright,
+            _ => Self::Position,
+        }
+    }
+}
 
 /// Where a shape put onto `frame` goes, turned as `align` says. The same as
 /// `instance_frame` on the GPU.
-pub fn aligned(frame: &EvaluatedFrame, scale: f32, align: u32) -> Similarity {
+pub fn aligned(frame: &EvaluatedFrame, scale: f32, align: Align) -> Similarity {
     let frame = MovingFrame::from(*frame);
     let rotation = match align {
-        ALIGN_FRAME => quat_from_basis(frame.normal, frame.binormal, frame.tangent),
-        ALIGN_UPRIGHT => {
+        Align::Frame => quat_from_basis(frame.normal, frame.binormal, frame.tangent),
+        Align::Upright => {
             // Where it heads, flat; straight up or down it heads nowhere.
             let heading = Vec3::new(frame.tangent.x, 0.0, frame.tangent.z)
                 .try_normalize()
                 .unwrap_or(Vec3::X);
             quat_from_basis(heading, Vec3::Y, heading.cross(Vec3::Y))
         }
-        _ => Quat::IDENTITY,
+        Align::Position => Quat::IDENTITY,
     };
     Similarity::new(rotation, scale, frame.position)
 }
@@ -386,7 +405,7 @@ generic_node! {
             /// How the copies are turned: as the frame is (`frame`), upright with
             /// their `x` where the curve heads and their `y` up, like the posts of
             /// a fence along a path (`upright`), or not at all (`position`).
-            port GenericPort::exact::<u32>("align").choices(ALIGNS);
+            port GenericPort::exact::<u32>("align").choices(Align::CHOICES);
         }
         outputs {
             /// The copies, a group of them per point.
@@ -522,7 +541,7 @@ fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let covered = covered(inputs, 1);
     let starts = group_firsts(&groups);
     let scale = inputs.get::<f32>(2).first().copied().unwrap_or(1.0);
-    let align = inputs.choice(3) as u32;
+    let align = Align::from_choice(inputs.choice(3));
     let rows: Vec<InstanceRow> = points
         .par_iter()
         .enumerate()
@@ -594,7 +613,7 @@ fn instance_instances(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<EvaluatedFrame>(0);
     let given = inputs.get::<InstanceRow>(1);
     let scale = inputs.get::<f32>(2).first().copied().unwrap_or(1.0);
-    let align = inputs.choice(3) as u32;
+    let align = Align::from_choice(inputs.choice(3));
     let total = inputs.total(1).elements;
     let rows: Vec<InstanceRow> = points
         .par_iter()
@@ -692,13 +711,13 @@ impl<S: Shape> Ports<S> {
         PortDecl::new::<EvaluatedFrame>("points").required(),
         PortDecl::new::<S>("shape").grouped(),
         PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-        PortDecl::new::<u32>("align").choices(ALIGNS),
+        PortDecl::new::<u32>("align").choices(Align::CHOICES),
     ];
     const INSTANCE_INSTANCES: &'static [PortDecl] = &[
         PortDecl::new::<EvaluatedFrame>("points").required(),
         PortDecl::of("shape", S::INSTANCES).grouped(),
         PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-        PortDecl::new::<u32>("align").choices(ALIGNS),
+        PortDecl::new::<u32>("align").choices(Align::CHOICES),
     ];
     const INSTANCE_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES)
         .grouped()
@@ -773,19 +792,19 @@ fn instance_offsets(point: u32) -> u32 {
         examples: &[
             || {
                 let (shape, offsets) = S::examples().remove(0);
-                vec![words(&example_frames(3)), words(&shape), words(&[1.5f32]), vec![ALIGN_FRAME], offsets]
+                vec![words(&example_frames(3)), words(&shape), words(&[1.5f32]), vec![Align::Frame as u32], offsets]
             },
             || {
                 let (shape, _) = S::examples().remove(0);
-                vec![words(&example_frames(2)), words(&shape), Vec::new(), vec![ALIGN_UPRIGHT], Vec::new()]
+                vec![words(&example_frames(2)), words(&shape), Vec::new(), vec![Align::Upright as u32], Vec::new()]
             },
             || {
                 let (shape, offsets) = S::examples().remove(0);
-                vec![Vec::new(), words(&shape), Vec::new(), vec![ALIGN_POSITION], offsets]
+                vec![Vec::new(), words(&shape), Vec::new(), vec![Align::Position as u32], offsets]
             },
             || {
                 let (shape, offsets) = S::examples().remove(0);
-                vec![words(&example_frames(4)), words(&shape), words(&[0.5f32]), vec![ALIGN_UPRIGHT], offsets]
+                vec![words(&example_frames(4)), words(&shape), words(&[0.5f32]), vec![Align::Upright as u32], offsets]
             },
         ],
         stages: &[],
@@ -832,15 +851,15 @@ fn instance_offsets(point: u32) -> u32 {
         examples: &[
             || {
                 let (rows, groups, shape, offsets, total) = instances_example::<S>(0);
-                vec![words(&example_frames(3)), rows, words(&[2.0f32]), vec![ALIGN_FRAME], groups, shape, offsets, total]
+                vec![words(&example_frames(3)), rows, words(&[2.0f32]), vec![Align::Frame as u32], groups, shape, offsets, total]
             },
             || {
                 let (rows, groups, shape, offsets, total) = instances_example::<S>(1);
-                vec![words(&example_frames(1)), rows, Vec::new(), vec![ALIGN_UPRIGHT], groups, shape, offsets, total]
+                vec![words(&example_frames(1)), rows, Vec::new(), vec![Align::Upright as u32], groups, shape, offsets, total]
             },
             || {
                 let (rows, groups, shape, offsets, total) = instances_example::<S>(0);
-                vec![words(&example_frames(2)), rows, Vec::new(), vec![ALIGN_POSITION], groups, shape, offsets, total]
+                vec![words(&example_frames(2)), rows, Vec::new(), vec![Align::Position as u32], groups, shape, offsets, total]
             },
         ],
         stages: &[],
@@ -1206,14 +1225,14 @@ mod tests {
                 binormal: tangent.cross(normal),
             })
         };
-        let turned = |frame: &EvaluatedFrame, align: u32, axis: Vec3| {
+        let turned = |frame: &EvaluatedFrame, align: Align, axis: Vec3| {
             let similarity = aligned(frame, 1.0, align);
             similarity.point(axis) - similarity.point(Vec3::ZERO)
         };
 
         // Along x upright is not turned at all, like only moved.
         let along_x = frame(Vec3::X);
-        for align in [ALIGN_UPRIGHT, ALIGN_POSITION] {
+        for align in [Align::Upright, Align::Position] {
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
                 assert!(turned(&along_x, align, axis).distance(axis) < 1e-5);
             }
@@ -1227,14 +1246,14 @@ mod tests {
         // Climbing diagonally: x where it heads seen from above, y up.
         let climbing = frame(Vec3::new(1.0, 0.7, 1.0));
         let heading = Vec3::new(1.0, 0.0, 1.0).normalize();
-        assert!(turned(&climbing, ALIGN_UPRIGHT, Vec3::X).distance(heading) < 1e-5);
-        assert!(turned(&climbing, ALIGN_UPRIGHT, Vec3::Y).distance(Vec3::Y) < 1e-5);
+        assert!(turned(&climbing, Align::Upright, Vec3::X).distance(heading) < 1e-5);
+        assert!(turned(&climbing, Align::Upright, Vec3::Y).distance(Vec3::Y) < 1e-5);
         // Straight up there is no heading, and it stays as it is.
         let up = frame(Vec3::Y);
-        assert!(turned(&up, ALIGN_UPRIGHT, Vec3::Y).distance(Vec3::Y) < 1e-5);
+        assert!(turned(&up, Align::Upright, Vec3::Y).distance(Vec3::Y) < 1e-5);
         // The frame itself turns z onto the tangent.
         assert!(
-            turned(&climbing, ALIGN_FRAME, Vec3::Z).distance(Vec3::new(1.0, 0.7, 1.0).normalize())
+            turned(&climbing, Align::Frame, Vec3::Z).distance(Vec3::new(1.0, 0.7, 1.0).normalize())
                 < 1e-5
         );
     }
@@ -1411,5 +1430,22 @@ mod tests {
         let expected = Similarity::new(quat_from_degrees(Vec3::new(0.0, 0.0, 90.0)), 2.0, Vec3::X);
         let expected = expected.then(&expected);
         assert!(point.distance(expected.point(Vec3::X)) < 1e-5);
+    }
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+
+    #[test]
+    fn an_alignment_is_the_choice_of_its_number() {
+        for (align, name) in [
+            (Align::Frame, "frame"),
+            (Align::Upright, "upright"),
+            (Align::Position, "position"),
+        ] {
+            assert_eq!(Align::CHOICES[align as usize], name);
+            assert_eq!(Align::from_choice(align as usize), align);
+        }
     }
 }

@@ -10,7 +10,7 @@ mod profile;
 pub mod shapes;
 mod sweep;
 
-pub use curve2d::{CURVE_2D, curve_through};
+pub use curve2d::{CURVE_2D, Interpolation, curve_through};
 pub(crate) use nodes::example_curves;
 pub use nodes::{
     ControlPoint, EvaluatedFrame, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH, TO_FRAMES,
@@ -24,8 +24,8 @@ pub use profile::{PROFILE, Profile};
 pub use shapes::{LINE, OUTLINE, Outline, POLYLINE, TO_CURVE, polyline, register_outline};
 pub(crate) use sweep::sweep_curve;
 pub use sweep::{
-    Piece, SWEEP, SWEEP_BATCH, SweptPatch, TubePatch, kind, register_profile, swept, swept_batch,
-    tube,
+    PatchKind, Piece, SWEEP, SWEEP_BATCH, SweptPatch, TubePatch, register_profile, swept,
+    swept_batch, tube,
 };
 #[cfg(feature = "meta")]
 pub use {

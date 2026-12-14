@@ -154,7 +154,7 @@ fn ring(radius: f32, z: f32, segments: usize) -> Vec<CubicNurbsSegmentCache> {
 #[test]
 fn a_ruled_loft_between_rings_is_a_cone() {
     let (bottom, top) = (ring(1.0, 0.0, 4), ring(0.5, 1.0, 4));
-    let patches = loft(&[&bottom, &top], lofted::RULED);
+    let patches = loft(&[&bottom, &top], LoftMode::Ruled);
     assert_eq!(patches.len(), 4);
     for (point, normal) in samples(&patches) {
         let radius = Vec2::new(point.x, point.y).length();
@@ -170,7 +170,7 @@ fn curves_of_different_segments_are_cut_alike() {
     // As many segments as do not divide each other: both are cut into 6,
     // and the surface still starts and ends on them.
     let (bottom, top) = (ring(1.0, 0.0, 2), ring(0.5, 1.0, 3));
-    let patches = loft(&[&bottom, &top], lofted::RULED);
+    let patches = loft(&[&bottom, &top], LoftMode::Ruled);
     assert_eq!(patches.len(), 6);
     for (point, _) in samples(&patches) {
         let radius = Vec2::new(point.x, point.y).length();
@@ -197,7 +197,7 @@ fn a_smooth_loft_goes_through_every_curve() {
         ring(1.0, 3.0, 4),
     ];
     let curves: Vec<&[CubicNurbsSegmentCache]> = rings.iter().map(Vec::as_slice).collect();
-    let patches = loft(&curves, lofted::SMOOTH);
+    let patches = loft(&curves, LoftMode::Smooth);
     assert_eq!(patches.len(), 3 * 4);
     for (k, ring) in rings.iter().enumerate() {
         let (span, u) = if k < 3 { (k, 0.0) } else { (2, 1.0) };
@@ -222,9 +222,9 @@ fn a_smooth_loft_goes_through_every_curve() {
 #[test]
 fn too_many_pieces_make_no_loft() {
     let (a, b) = (ring(1.0, 0.0, 1021), ring(1.0, 1.0, 1019));
-    assert!(loft(&[&a, &b], lofted::RULED).is_empty());
+    assert!(loft(&[&a, &b], LoftMode::Ruled).is_empty());
     assert!(
-        loft(&[&a], lofted::RULED).is_empty(),
+        loft(&[&a], LoftMode::Ruled).is_empty(),
         "one curve is no loft"
     );
 }
@@ -263,5 +263,13 @@ fn the_extent_holds_every_point() {
                 "{point}"
             );
         }
+    }
+}
+
+#[test]
+fn a_loft_mode_is_the_choice_of_its_number() {
+    for (mode, name) in [(LoftMode::Ruled, "ruled"), (LoftMode::Smooth, "smooth")] {
+        assert_eq!(LoftMode::CHOICES[mode as usize], name);
+        assert_eq!(LoftMode::from_choice(mode as usize), mode);
     }
 }
