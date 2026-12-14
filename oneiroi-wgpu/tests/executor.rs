@@ -633,7 +633,8 @@ fn a_scaled_sweep_runs_on_the_gpu() {
     // has no cap.
     assert_eq!(patches.len(), 2 * 2 + 2);
     let kinds: Vec<_> = patches.iter().map(TubePatch::kind).collect();
-    assert_eq!(kinds, [0, 3, 0, 0, 1, 3]);
+    use oneiroi_nodes::curve::PatchKind::{None, Side, Start};
+    assert_eq!(kinds, [Side, None, Side, Side, Start, None]);
 }
 
 /// A curve of constant points, sampled, and moved by the only parameter: its

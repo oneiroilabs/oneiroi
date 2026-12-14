@@ -357,13 +357,28 @@ fn gcd(a: usize, b: usize) -> usize {
 /// ask for far too many.
 pub const MAX_LOFT_PIECES: usize = 1024;
 
-/// How [`loft`] gets from one curve to the next.
-pub mod lofted {
+/// How [`loft`] gets from one curve to the next, the `shape` input as a
+/// choice.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoftMode {
     /// Straight, a ruled surface: every curve meets the next at an edge.
-    pub const RULED: u32 = 0;
+    Ruled = 0,
     /// Smoothly through every curve, heading from the one before to the
     /// one after.
-    pub const SMOOTH: u32 = 1;
+    Smooth = 1,
+}
+
+impl LoftMode {
+    pub const CHOICES: &[&str] = &["ruled", "smooth"];
+
+    /// The mode of choice `index`, see [`Inputs::choice`](oneiroi_core::node::Inputs::choice).
+    pub fn from_choice(index: usize) -> Self {
+        match index {
+            1 => Self::Smooth,
+            _ => Self::Ruled,
+        }
+    }
 }
 
 /// The surface through `curves`, from the first to the last, `u` from
@@ -371,7 +386,7 @@ pub mod lofted {
 /// segments are cut into as many pieces, as many as the least common
 /// multiple of them, which changes nothing about their shape. Empty if
 /// that is more than [`MAX_LOFT_PIECES`].
-pub fn loft(curves: &[&[CubicNurbsSegmentCache]], how: u32) -> Vec<NurbsPatch> {
+pub fn loft(curves: &[&[CubicNurbsSegmentCache]], how: LoftMode) -> Vec<NurbsPatch> {
     let pieces = loft_pieces(curves.iter().map(|curve| curve.len()));
     (0..pieces * curves.len().saturating_sub(1))
         .map(|index| lofted_patch(curves, how, pieces, index))
@@ -416,7 +431,7 @@ fn loft_piece(curve: &[CubicNurbsSegmentCache], pieces: usize, piece: usize) -> 
 /// `loft_patch` on the GPU.
 fn lofted_patch(
     curves: &[&[CubicNurbsSegmentCache]],
-    how: u32,
+    how: LoftMode,
     pieces: usize,
     index: usize,
 ) -> NurbsPatch {
@@ -425,7 +440,7 @@ fn lofted_patch(
     let at = |k: usize| loft_piece(curves[k], pieces, piece);
     let (a, b) = (at(k), at(k + 1));
     let columns: [[Vec4; 4]; 4] = match how {
-        lofted::SMOOTH => {
+        LoftMode::Smooth => {
             // How every control point heads at a curve: from the one before
             // to the one after, or to and from the neighbour at the ends.
             let before = if k == 0 { a } else { at(k - 1) };
@@ -655,7 +670,7 @@ node! {
             port PortDecl::new::<CubicNurbsSegmentCache>("curves").required().grouped();
             /// Straight from one curve to the next (`ruled`), or smoothly
             /// through all of them (`smooth`).
-            port PortDecl::new::<u32>("shape").choices(&["ruled", "smooth"]);
+            port PortDecl::new::<u32>("shape").choices(LoftMode::CHOICES);
         }
         outputs {
             /// The surface.
@@ -796,10 +811,10 @@ fn loft_patch(index: u32) -> NurbsPatch {
             reads: &[2],
             accepts: None,
             examples: &[
-                || loft_example(&[5, 6, 5], lofted::RULED),
-                || loft_example(&[5, 6, 5, 7], lofted::SMOOTH),
-                || loft_example(&[6, 6], lofted::SMOOTH),
-                || loft_example(&[6], lofted::RULED),
+                || loft_example(&[5, 6, 5], LoftMode::Ruled),
+                || loft_example(&[5, 6, 5, 7], LoftMode::Smooth),
+                || loft_example(&[6, 6], LoftMode::Smooth),
+                || loft_example(&[6], LoftMode::Ruled),
             ],
             stages: &[],
         }],
@@ -808,7 +823,7 @@ fn loft_patch(index: u32) -> NurbsPatch {
 
 /// The inputs of [`LOFT`] as words: curves of as many `points`, moved
 /// apart along `z`.
-fn loft_example(points: &[usize], how: u32) -> Vec<Vec<u32>> {
+fn loft_example(points: &[usize], how: LoftMode) -> Vec<Vec<u32>> {
     let (curves, offsets) = crate::curve::example_curves(points);
     let curves: Vec<_> = offsets
         .windows(2)
@@ -819,7 +834,11 @@ fn loft_example(points: &[usize], how: u32) -> Vec<Vec<u32>> {
                 .map(move |segment| segment.translated(Vec3::Z * 2.0 * k as f32))
         })
         .collect();
-    vec![bytemuck::cast_slice(&curves).to_vec(), vec![how], offsets]
+    vec![
+        bytemuck::cast_slice(&curves).to_vec(),
+        vec![how as u32],
+        offsets,
+    ]
 }
 
 fn loft_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
@@ -829,7 +848,7 @@ fn loft_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         .into_iter()
         .map(|curve| &curves[curve])
         .collect();
-    outputs.set(0, &loft(&sections, inputs.choice(1) as u32));
+    outputs.set(0, &loft(&sections, LoftMode::from_choice(inputs.choice(1))));
 }
 
 pub fn register(registry: &mut NodeRegistry) {

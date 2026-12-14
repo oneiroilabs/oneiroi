@@ -22,7 +22,7 @@ use oneiroi_graph::{
 };
 use oneiroi_nodes::{
     curve::{
-        CURVE_2D, curve_through,
+        CURVE_2D, Interpolation, curve_through,
         curve2d::INTERPOLATIONS,
         nurbs::{CubicNurbsSegmentCache, clamped_uniform_knots},
     },
@@ -611,7 +611,7 @@ impl CurveDrawing {
     /// lines between them.
     pub fn line(&self) -> Vec<Vec2> {
         const STEPS: usize = 16;
-        curve_through(&self.points, self.interpolation as u32)
+        curve_through(&self.points, Interpolation::from_choice(self.interpolation))
             .iter()
             .flat_map(|segment| {
                 (0..=STEPS)

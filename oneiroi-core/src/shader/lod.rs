@@ -20,45 +20,71 @@ pub enum LodMethod {
     VertexPulling,
 }
 
-/// A shader which draws the patches of a surface as fine as they appear
+/// The shaders which draw the patches of a surface as fine as they appear
 /// on screen: every edge of a patch gets as many steps as it is long in
 /// pixels, and the steps slide into place when that number changes
 /// instead of popping. Two patches which share an edge agree on its
-/// steps, so there is no gap between them.
+/// steps, so there is no gap between them. A patch which needs more steps
+/// than one can have is cut into pieces where its type allows it, see
+/// [`Drawable::split`]: as many as it needs from where it is seen.
 ///
-/// Everything is bound in group 0: binding 0 is the page the patches live
-/// in (read-only `array<u32>`), binding 1 a uniform [`LodArgs`].
+/// First a prepass, [`LodShader::prepass`], looks at every patch once:
+///
+/// 1. `cs_split`, one invocation per patch in workgroups of 64: into how
+///    many pieces it is cut, a record for each.
+/// 2. `cs_split_done`, a single invocation: workgroups for the records, at
+///    [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) of the state.
+/// 3. `cs_look`, indirect from there: how fine each piece is drawn,
+///    whether it is seen at all, and which bucket of the same levels it
+///    goes into.
+/// 4. `cs_buckets`, a single invocation: where each bucket starts, a draw
+///    for each and the task shaders for all.
+/// 5. `cs_scatter`, indirect like `cs_look`: every piece seen into the
+///    sorted list.
+///
+/// Then [`LodShader::wgsl`] draws the sorted pieces, reading how fine each
+/// is from its record instead of finding out again:
 ///
 /// - [`LodMethod::MeshShader`]: entry points `ts_main`, `ms_main` and
-///   `fs_main`. Draw one task workgroup per patch.
+///   `fs_main`. Draw the task shaders at
+///   [`LOD_TASK_ARGS`](super::LOD_TASK_ARGS) of the state.
 /// - [`LodMethod::VertexPulling`]: entry points `vs_main` and `fs_main`.
-///   Draw every patch as one instance with [`LodShader::vertices`].
+///   Draw every bucket at [`LOD_DRAW_ARGS`](super::LOD_DRAW_ARGS) of the
+///   state, with its [`LodBucket`](super::LodBucket) at the dynamic offset
+///   of group 1, binding 0.
 ///
-/// Both have a compute entry point `cs_count` as well, which adds up how
-/// many triangles the patches in view get, into an `atomic<u32>` at
-/// binding 2. Dispatch `ceil(patches / 64)` workgroups. It is how a budget
-/// of triangles can be held, see [`LodShader::COUNT_GROUP`].
+/// Group 0 is the same for all of them: binding 0 is the page the patches
+/// live in (read-only `array<u32>`), binding 1 a uniform [`LodArgs`]
+/// (super::LodArgs), bindings 3 to 6 those of instances (see
+/// [`draw`](super::draw)), binding 7 the records
+/// ([`LOD_RECORD_WORDS`](super::LOD_RECORD_WORDS) each), binding 8 the
+/// sorted list (a `u32` per record) and binding 9 the state
+/// ([`LOD_STATE_WORDS`](super::LOD_STATE_WORDS)), which is the indirect
+/// buffer as well. The prepass writes them, the draw only reads them.
+/// Clear [`LOD_CLEARED`](super::LOD_CLEARED) of the state before the
+/// prepass. The triangles of all pieces seen are added up at
+/// [`LOD_TRIANGLES`](super::LOD_TRIANGLES): how a budget of them can be
+/// held.
 #[derive(Debug, Clone)]
 pub struct LodShader {
     pub wgsl: String,
+    pub prepass: String,
 }
 
 impl LodShader {
-    /// How many patches one workgroup of `cs_count` looks at.
+    /// How many patches one workgroup of `cs_split` takes care of.
     pub const COUNT_GROUP: u32 = 64;
 
-    /// How many patches one task workgroup of [`LodMethod::MeshShader`]
-    /// takes care of. Dispatch `ceil(patches / TASK_GROUP)` of them.
+    /// How many pieces one task workgroup of [`LodMethod::MeshShader`]
+    /// takes care of.
     pub const TASK_GROUP: u32 = 16;
 
     /// The finest [`LodMethod::MeshShader`] draws: what one task workgroup
     /// asks of mesh shaders has to fit into its payload.
     pub const MESH_MAX_LEVEL: u32 = 6;
 
-    /// How many vertices [`LodMethod::VertexPulling`] draws per patch.
-    pub const fn vertices(max_level: u32) -> u32 {
-        6 << (2 * max_level)
-    }
+    /// Into how many pieces a patch can be cut at most along each side.
+    pub const MAX_SPLIT: u32 = 8;
 }
 
 /// The finest a patch can get: `2^MAX_LOD_LEVEL` steps along each side.
@@ -91,98 +117,68 @@ impl LodColors {
 
 const LOD_COMMON: &str = include_str!("wgsl/lod_common.wgsl");
 
-/// The functions which need to know the type of a patch.
-fn lod_typed(name: &str) -> String {
-    format!(
-        "// How many steps the edge from `a` to `b` gets: its length on screen in
-// steps of the size which was asked for. `beyond` keeps the sides of what
-// the camera sees which all points looked at so far are beyond, see
-// `lod_look`.
-fn lod_edge(piece: {name}, a: vec2<f32>, b: vec2<f32>, beyond: ptr<function, u32>) -> f32 {{
-    let first = surface_point(piece, a).position;
-    *beyond &= lod_beyond(first);
-    var last = first;
-    var length = 0.0;
-    var on_screen = 0.0;
-    for (var step = 1u; step <= 4u; step++) {{
-        let next = surface_point(piece, mix(a, b, f32(step) / 4.0)).position;
-        *beyond &= lod_beyond(next);
-        length += distance(last, next);
-        on_screen += distance(lod_pixels(last), lod_pixels(next));
-        last = next;
-    }}
+const LOD_FRAGMENT: &str = include_str!("wgsl/lod_fragment.wgsl");
 
-    // An edge which ends where it starts goes around something. With
-    // fewer than four steps there would be nothing left of that.
-    var least = 1.0;
-    if (distance(first, last) < 1e-3 * length) {{
-        least = 4.0;
-    }}
-    let most = f32(1u << args.max_level);
-    return clamp(on_screen / max(args.pixels, 1.0), min(least, most), most);
-}}
+const LOD_SUB: &str = include_str!("wgsl/lod_sub.wgsl");
 
-// How fine a patch has to be, and whether nothing of it can be on screen.
-struct LodLook {{
-    lod: Lod,
-    hidden: bool,
-}}
-
-// Looks at the four edges of a patch and at the lines through its middle
-// both ways. The edges say how many steps each of them gets, so that a
-// patch next to it agrees. The middle lines tell how large the inside is
-// where that is more than the edges: a sphere of a single patch has its
-// poles for edges, which are points, and its equator in the middle.
-//
-// The patch is hidden when all of those points are beyond the same side
-// of what the camera sees, with room to spare for what bulges out
-// between them.
-fn lod_look(piece: {name}) -> LodLook {{
-    var beyond = 31u;
-    let along = vec2<f32>(
-        lod_edge(piece, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 0.0), &beyond),
-        lod_edge(piece, vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 1.0), &beyond),
-    );
-    let across = vec2<f32>(
-        lod_edge(piece, vec2<f32>(0.0, 0.0), vec2<f32>(0.0, 1.0), &beyond),
-        lod_edge(piece, vec2<f32>(1.0, 0.0), vec2<f32>(1.0, 1.0), &beyond),
-    );
-    let middle = vec2<f32>(
-        lod_edge(piece, vec2<f32>(0.0, 0.5), vec2<f32>(1.0, 0.5), &beyond),
-        lod_edge(piece, vec2<f32>(0.5, 0.0), vec2<f32>(0.5, 1.0), &beyond),
-    );
-    let inside = max(vec2<f32>(max(along.x, along.y), max(across.x, across.y)), middle);
-    return LodLook(Lod(along, across, inside), beyond != 0u);
-}}
-
-fn lod_of(piece: {name}) -> Lod {{
-    return lod_look(piece).lod;
-}}
-
-@compute @workgroup_size(64)
-fn cs_count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {{
-    let index = (group.x + group.y * FOLD) * 64u + local.x;
-    if (index >= piece_count() || !piece_present(index)) {{
-        return;
-    }}
-    let look = lod_look(element(index));
-    if (look.hidden) {{
-        return;
-    }}
-    let inside = lod_inside(look.lod);
-    let cells = (1u << lod_level(inside.x)) * (1u << lod_level(inside.y));
-    atomicAdd(&counter, cells * 2u);
-}}
-",
-    )
-}
+const LOD_PREPASS: &str = include_str!("wgsl/lod_prepass.wgsl");
 
 const LOD_VERTEX: &str = include_str!("wgsl/lod_vertex.wgsl");
 
 const LOD_MESH: &str = include_str!("wgsl/lod_mesh.wgsl");
 
-/// Writes the shader which draws a surface as fine as it appears, and
-/// checks that it compiles. Only surfaces can be drawn like that.
+/// What the draw shaders read of the prepass.
+const LOD_DRAW_BINDINGS: &str = "
+@group(0) @binding(7) var<storage, read> lod_records: array<u32>;
+@group(0) @binding(8) var<storage, read> lod_order: array<u32>;
+@group(0) @binding(9) var<storage, read> lod_state: array<u32>;
+";
+
+/// How the prepass decides into how many pieces a patch is cut: by how
+/// many steps the patch its type says decides that would like to have.
+const LOD_SPLIT: &str =
+    "let key = Sub(surface_split_from(element(index)), vec2<f32>(0.0), vec2<f32>(1.0));
+    let wanted = lod_look(key).wanted;
+    cuts = vec2<u32>(lod_cuts(wanted.x), lod_cuts(wanted.y));";
+
+/// The constants both the prepass and the draw know.
+fn constants(out: &mut String) {
+    use super::args::*;
+    let _ = writeln!(
+        out,
+        "const LOD_RECORD_WORDS: u32 = {LOD_RECORD_WORDS}u;
+const LOD_MAX_LEVEL: u32 = {MAX_LOD_LEVEL}u;
+const LOD_BUCKETS: u32 = {LOD_BUCKETS}u;
+const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
+const LOD_TASK_ARGS: u32 = {LOD_TASK_ARGS}u;
+const LOD_DRAW_ARGS: u32 = {LOD_DRAW_ARGS}u;
+const LOD_EXTRA: u32 = {LOD_EXTRA}u;
+const LOD_TRIANGLES: u32 = {LOD_TRIANGLES}u;
+const LOD_TOTAL: u32 = {LOD_TOTAL}u;
+const LOD_COUNTS: u32 = {LOD_COUNTS}u;
+const LOD_CURSORS: u32 = {LOD_CURSORS}u;
+const LOD_BASES: u32 = {LOD_BASES}u;
+const LOD_TASK_GROUP: u32 = {}u;
+",
+        LodShader::TASK_GROUP
+    );
+}
+
+/// What both the prepass and the draw start with: the patches and the
+/// pieces of them.
+fn pieces(out: &mut String, drawable: &Drawable) {
+    let _ = writeln!(
+        out,
+        "struct SurfacePoint {{\n    position: vec3<f32>,\n    normal: vec3<f32>,\n}}\n"
+    );
+    constants(out);
+    let _ = writeln!(out, "{LOD_COMMON}");
+    let piece = draw_pieces(out, drawable, true);
+    let _ = writeln!(out, "{}", LOD_SUB.replace("PIECE", piece));
+}
+
+/// Writes the shaders which draw a surface as fine as it appears, and
+/// checks that they compile. Only surfaces can be drawn like that.
 pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, ShaderError> {
     let ty = &drawable.ty;
     if drawable.topology != Topology::Surface {
@@ -202,13 +198,9 @@ pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, Sha
         "// Generated to draw `{}` as fine as it appears.\n",
         ty.name
     );
-    let _ = writeln!(
-        out,
-        "struct SurfacePoint {{\n    position: vec3<f32>,\n    normal: vec3<f32>,\n}}\n"
-    );
-    let _ = writeln!(out, "{LOD_COMMON}");
-    let piece = draw_pieces(out, drawable, true);
-    let _ = writeln!(out, "{}", lod_typed(piece));
+    pieces(out, drawable);
+    let _ = writeln!(out, "{LOD_DRAW_BINDINGS}");
+    let _ = writeln!(out, "{LOD_FRAGMENT}");
     let _ = write!(
         out,
         "{}",
@@ -217,11 +209,25 @@ pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, Sha
             LodMethod::VertexPulling => LOD_VERTEX,
         }
     );
-
     let capabilities = match method {
         LodMethod::MeshShader => naga::valid::Capabilities::MESH_SHADER,
         LodMethod::VertexPulling => naga::valid::Capabilities::empty(),
     };
     validate_with(ty.name, &wgsl, capabilities)?;
-    Ok(LodShader { wgsl })
+
+    let mut prepass = String::new();
+    let out = &mut prepass;
+    let _ = writeln!(
+        out,
+        "// Generated to find how fine `{}` is drawn.\n",
+        ty.name
+    );
+    pieces(out, drawable);
+    let split = match drawable.split {
+        true => LOD_SPLIT,
+        false => "// Patches of this type are never cut.",
+    };
+    let _ = write!(out, "{}", LOD_PREPASS.replace("LOD_SPLIT", split));
+    validate_with(ty.name, &prepass, naga::valid::Capabilities::empty())?;
+    Ok(LodShader { wgsl, prepass })
 }

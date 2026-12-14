@@ -64,14 +64,14 @@ fn ts_main(
 ) -> @builtin(mesh_task_size) vec3<u32> {
     let lane = local.x;
     let first = (group.x + group.y * FOLD) * PATCHES;
-    // Every patch on its own: whether it is there and how fine it gets.
+    // Every piece on its own: how fine it gets, which the prepass found.
+    // It only sorted in what is seen.
     if (lane < PATCHES) {
         var shown = 0u;
         let index = first + lane;
-        if (index < piece_count() && piece_present(index)) {
-            let look = lod_look(element(index));
-            if (!look.hidden) {
-                let lod = look.lod;
+        if (index < lod_state[LOD_TOTAL]) {
+            {
+                let lod = lod_record_lod(lod_order[index]);
                 let inside = lod_inside(lod);
                 payload.levels[lane] = lod_level(inside.x) | (lod_level(inside.y) << 16u);
                 payload.along_from[lane] = lod.along.x;
@@ -172,6 +172,11 @@ fn mesh_ring_u(lod: Lod, levels: vec2<u32>, ring: u32) -> f32 {
     return lod_uv(lod, levels, vec2<u32>(ring, middle)).x;
 }
 
+// The piece at `index` of the sorted list.
+fn mesh_sub(index: u32) -> Sub {
+    return lod_record_sub(lod_order[index]);
+}
+
 fn mesh_lod(place: u32) -> Lod {
     return Lod(
         vec2<f32>(payload.along_from[place], payload.along_to[place]),
@@ -229,7 +234,7 @@ fn ms_main(
         }
         let place = start + k;
         let u = mesh_ring_u(mesh_lod(place), levels_of(payload.levels[place]), block.x + ring - base);
-        mesh_rows[ring] = surface_row(element(payload.first + place), u);
+        mesh_rows[ring] = sub_row(mesh_sub(payload.first + place), u);
         mesh_row_u[ring] = u;
     }
     workgroupBarrier();
@@ -256,13 +261,13 @@ fn ms_main(
         let at = vec2<u32>(local_vertex / (size.y + 1u), local_vertex % (size.y + 1u));
         let lod = mesh_lod(place);
         let uv = lod_uv(lod, levels_of(payload.levels[place]), block + at);
-        let piece = element(payload.first + place);
+        let piece = mesh_sub(payload.first + place);
         let ring = ring_base + at.x;
         var row = mesh_rows[ring];
         if (mesh_row_u[ring] != uv.x) {
-            row = surface_row(piece, uv.x);
+            row = sub_row(piece, uv.x);
         }
-        let point = surface_at(piece, row, uv);
+        let point = sub_at(piece, row, uv);
         mesh_output.vertices[vertex] = VertexOutput(
             args.view_projection * vec4<f32>(point.position, 1.0),
             point.normal,

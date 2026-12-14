@@ -1,6 +1,8 @@
 //! The uniforms of the draw shaders, as the backends which bind them
 //! lay them out.
 
+use super::MAX_LOD_LEVEL;
+
 /// The uniform of a [`DrawShader`].
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -86,7 +88,76 @@ pub struct LodArgs {
     pub max_level: u32,
     /// How surfaces are coloured, see [`LodColors`].
     pub debug: u32,
-    /// How many patches there are.
+    /// How many patches there are, unless they are instances: then the
+    /// culling says how many.
     pub patches: u32,
-    pub _padding: u32,
+    /// How many patches there can be at most: as many as there are, or
+    /// every place of every instance. Each has a [record](LOD_RECORD_WORDS)
+    /// of its own, and the pieces it is cut into get records behind those.
+    pub capacity: u32,
+    /// How many records there are behind those, for the pieces of patches
+    /// which are cut: a patch cut into `n` takes `n - 1` of them. Where
+    /// they run out, a patch stays whole.
+    pub extra: u32,
+    /// Into how many pieces a patch can be cut at most along each side, a
+    /// power of two. `1` cuts none.
+    pub max_split: u32,
+    pub _padding: [u32; 2],
 }
+
+/// How many words a record of the LOD prepass has: the patch, which piece
+/// of it, how fine it is drawn (its [`Lod`](super::draw_lod)) and the bucket
+/// it is drawn in.
+pub const LOD_RECORD_WORDS: u64 = 9;
+
+/// How many buckets the patches are sorted into by how fine they are
+/// drawn, both ways: every level from 0 to [`MAX_LOD_LEVEL`] along times
+/// every one across. Without mesh shaders each is a draw of its own.
+pub const LOD_BUCKETS: u64 = (MAX_LOD_LEVEL as u64 + 1) * (MAX_LOD_LEVEL as u64 + 1);
+
+/// Where the LOD prepass keeps what it finds, in words of its state
+/// buffer, which is the indirect buffer of what comes after it as well:
+/// the workgroups which look at every record and sort it,
+pub const LOD_LOOK_ARGS: u64 = 0;
+
+/// the task shaders which draw the sorted patches,
+pub const LOD_TASK_ARGS: u64 = 4;
+
+/// a draw for every bucket, four words each,
+pub const LOD_DRAW_ARGS: u64 = 8;
+
+/// how many of the extra records are taken, how many triangles all
+/// patches get together, and how many patches are drawn,
+pub const LOD_EXTRA: u64 = LOD_DRAW_ARGS + 4 * LOD_BUCKETS;
+
+pub const LOD_TRIANGLES: u64 = LOD_EXTRA + 1;
+
+pub const LOD_TOTAL: u64 = LOD_EXTRA + 2;
+
+/// how many patches each bucket gets, how many are sorted into it so far,
+/// and where its patches start in the sorted list.
+pub const LOD_COUNTS: u64 = LOD_EXTRA + 4;
+
+pub const LOD_CURSORS: u64 = LOD_COUNTS + LOD_BUCKETS;
+
+pub const LOD_BASES: u64 = LOD_CURSORS + LOD_BUCKETS;
+
+/// How long the state buffer is, in words.
+pub const LOD_STATE_WORDS: u64 = LOD_BASES + LOD_BUCKETS;
+
+/// The words of the state buffer which start at 0 every frame: those
+/// from [`LOD_EXTRA`] on, up to the bases.
+pub const LOD_CLEARED: std::ops::Range<u64> = LOD_EXTRA..LOD_BASES;
+
+/// The uniform of a draw of one bucket, at a dynamic offset of the
+/// bucket times [`LOD_BUCKET_STRIDE`] bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct LodBucket {
+    pub bucket: u32,
+    pub _padding: [u32; 3],
+}
+
+/// How far apart the uniforms of the buckets are, in bytes: what every
+/// device allows a dynamic offset to be a multiple of.
+pub const LOD_BUCKET_STRIDE: u64 = 256;

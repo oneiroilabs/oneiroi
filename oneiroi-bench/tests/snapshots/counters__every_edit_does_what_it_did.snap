@@ -98,6 +98,14 @@ expression: edits
     submits: 7
     downloads: 4
     buffers: 0
+- scenario: palace
+  counters:
+    gpu_nodes: 55
+    cpu_nodes: 10
+    dispatches: 19
+    submits: 11
+    downloads: 13
+    buffers: 0
 - scenario: mostly constant
   counters:
     gpu_nodes: 1

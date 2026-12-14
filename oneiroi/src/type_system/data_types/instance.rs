@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::type_system::{
     data_types::Transform,
-    variants::{TypeRef, OwnedDataType},
     reference::Reference,
+    variants::{OwnedDataType, TypeRef},
 };
 
 use super::{DataType, DataTypeKind};

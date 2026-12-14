@@ -181,6 +181,7 @@ pub const CIRCLE_LINE: Drawable = Drawable {
             .reduce(f32::max)?;
         Some((glam::Vec3::ZERO, radius))
     },
+    split: false,
 };
 
 node! {

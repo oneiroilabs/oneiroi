@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     type_system::data_types::{Color, DataType, DataTypeKind},
-    type_system::variants::{TypeRef, OwnedDataType},
+    type_system::variants::{OwnedDataType, TypeRef},
 };
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default)]

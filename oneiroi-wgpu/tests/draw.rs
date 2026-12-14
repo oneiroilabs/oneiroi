@@ -1330,3 +1330,44 @@ fn primitives_drawn_as_fine_as_they_appear_look_like_their_mesh() {
         }
     }
 }
+
+#[test]
+fn primitives_close_up_are_cut_into_as_many_pieces_as_they_need() {
+    use oneiroi_nodes::primitive::dim3::{CYLINDER, SPHERE};
+    // The sphere from just outside, filling the picture, and the top of
+    // the cylinder where it meets the side.
+    let cases = [(&SPHERE, 1, Vec3::ZERO, 1.3), (&CYLINDER, 3, Vec3::Y, 0.6)];
+    for (node, patches, target, distance) in cases {
+        let Some(mut scene) = primitive_scene(node) else {
+            return;
+        };
+        scene.camera.frame(target, distance);
+        let meshed = scene.meshed();
+        assert_eq!(
+            open_in_the_middle(&meshed),
+            0,
+            "{}: covers the middle",
+            node.id
+        );
+        for (way, mut stage) in stages(&scene) {
+            // More triangles than all its patches can have whole, at the
+            // finest the view asks for: they were cut.
+            let level = scene.auto(1.0, LodColors::Shaded).auto.unwrap().max_level;
+            let whole = (patches * 2) << (2 * level);
+            let cut = counted(&mut scene, &mut stage, 1.0);
+            assert!(
+                cut > whole,
+                "{} {way}: {cut} of at most {whole} whole",
+                node.id
+            );
+
+            // Without a gap between the pieces, nor between the cap and
+            // the side which are cut alike.
+            for pixels in [1.0, 2.0, 5.0, 12.0] {
+                let drawn = scene.drawn(&mut stage, scene.auto(pixels, LodColors::Detail));
+                assert_eq!(holes(&drawn, &meshed), 0, "{} {way} {pixels}", node.id);
+            }
+            assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+        }
+    }
+}

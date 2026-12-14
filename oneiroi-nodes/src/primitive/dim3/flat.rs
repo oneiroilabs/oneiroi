@@ -88,9 +88,17 @@ impl Surface for Disk {
         Vec2::new(v, u * self.radius.abs())
     }
 
+    /// Its only patch is the whole disk: cut into as many pieces as its rim
+    /// needs up close.
+    const SPLIT: bool = true;
+
     const WGSL: &'static str = concat!(
         include_str!("frame.wgsl"),
         "
+fn surface_split_from(piece: Disk) -> Disk {
+    return piece;
+}
+
 // A disk, the same as `Disk` on the CPU: how far out a ring is.
 alias SurfaceRow = f32;
 

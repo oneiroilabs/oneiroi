@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::type_system::variants::{TypeRef, OwnedDataType};
+use crate::type_system::variants::{OwnedDataType, TypeRef};
 
 use super::{ArributeMetadata, DataType, DataTypeKind, mesh::FaceHandle};
 

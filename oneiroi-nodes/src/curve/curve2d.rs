@@ -11,17 +11,33 @@ use super::{
 };
 
 /// How a [`CURVE_2D`] gets from point to point, by the index of its choice.
-pub mod interpolation {
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interpolation {
     /// Through every point, without overshooting between two of them.
-    pub const SMOOTH: u32 = 0;
+    Smooth = 0,
     /// Straight from point to point.
-    pub const LINEAR: u32 = 1;
+    Linear = 1,
     /// Pulled by the points as the control points of a NURBS curve: through
     /// the first and the last, and smoother than through all of them.
-    pub const NURBS: u32 = 2;
+    Nurbs = 2,
 }
 
-/// The names of the choices of [`CURVE_2D`], in the order of [`interpolation`].
+impl Interpolation {
+    /// The interpolation of choice `index`, see
+    /// [`Inputs::choice`](oneiroi_core::node::Inputs::choice) and
+    /// [`INTERPOLATIONS`].
+    pub fn from_choice(index: usize) -> Self {
+        match index {
+            1 => Self::Linear,
+            2 => Self::Nurbs,
+            _ => Self::Smooth,
+        }
+    }
+}
+
+/// The names of the choices of [`CURVE_2D`], in the order of
+/// [`Interpolation`].
 pub const INTERPOLATIONS: &[&str] = &["smooth", "linear", "nurbs"];
 
 node! {
@@ -56,25 +72,25 @@ node! {
 }
 
 fn curve_2d(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let interpolation = inputs.choice(1) as u32;
+    let interpolation = Interpolation::from_choice(inputs.choice(1));
     outputs.set(0, &curve_through(inputs.get::<Vec2>(0), interpolation));
 }
 
 /// The segments of the curve of [`CURVE_2D`] through `points`, which the
 /// editor draws as well.
-pub fn curve_through(points: &[Vec2], interpolation: u32) -> Vec<CubicNurbsSegmentCache> {
+pub fn curve_through(points: &[Vec2], interpolation: Interpolation) -> Vec<CubicNurbsSegmentCache> {
     let points = by_x(points);
     match interpolation {
-        interpolation::LINEAR => linear(&points),
-        interpolation::NURBS if points.len() >= 4 => {
+        Interpolation::Linear => linear(&points),
+        Interpolation::Nurbs if points.len() >= 4 => {
             let control: Vec<Vec4> = points
                 .iter()
                 .map(|point| point.extend(0.0).extend(1.0))
                 .collect();
             extract_segments(&control, &clamped_uniform_knots(control.len()))
         }
-        interpolation::NURBS => linear(&points),
-        _ => smooth(&points),
+        Interpolation::Nurbs => linear(&points),
+        Interpolation::Smooth => smooth(&points),
     }
 }
 
@@ -185,7 +201,7 @@ mod tests {
 
     #[test]
     fn a_smooth_curve_goes_through_its_points_and_not_beyond() {
-        let curve = curve_through(&KEYS, interpolation::SMOOTH);
+        let curve = curve_through(&KEYS, Interpolation::Smooth);
         assert_eq!(curve.len(), 3);
         for key in KEYS {
             assert!((y_at(&curve, key.x) - key.y).abs() < 1e-4, "{key}");
@@ -208,22 +224,42 @@ mod tests {
     #[test]
     fn points_are_taken_from_the_left_to_the_right() {
         let shuffled = [KEYS[2], KEYS[0], KEYS[3], KEYS[1], Vec2::new(0.25, 0.5)];
-        let curve = curve_through(&shuffled, interpolation::LINEAR);
+        let curve = curve_through(&shuffled, Interpolation::Linear);
         assert_eq!(curve.len(), 3);
         assert!((y_at(&curve, 0.25) - 0.5).abs() < 1e-5);
         assert!((y_at(&curve, 0.4) - 0.6).abs() < 1e-5);
-        assert!(curve_through(&[Vec2::ONE], interpolation::SMOOTH).is_empty());
+        assert!(curve_through(&[Vec2::ONE], Interpolation::Smooth).is_empty());
     }
 
     #[test]
     fn nurbs_is_pulled_by_its_points() {
-        let curve = curve_through(&KEYS, interpolation::NURBS);
+        let curve = curve_through(&KEYS, Interpolation::Nurbs);
         assert_eq!(curve.len(), 1);
         // Through the first and the last point only.
         assert!(curve[0].evaluate(0.0).0.distance(Vec3::ZERO) < 1e-5);
         assert!(curve[0].evaluate(1.0).0.distance(Vec3::ONE.with_z(0.0)) < 1e-5);
         assert!((y_at(&curve, 0.25) - 0.75).abs() > 0.05);
         // With fewer points it goes straight.
-        assert_eq!(curve_through(&KEYS[..3], interpolation::NURBS).len(), 2);
+        assert_eq!(curve_through(&KEYS[..3], Interpolation::Nurbs).len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+
+    #[test]
+    fn an_interpolation_is_the_choice_of_its_number() {
+        for (interpolation, name) in [
+            (Interpolation::Smooth, "smooth"),
+            (Interpolation::Linear, "linear"),
+            (Interpolation::Nurbs, "nurbs"),
+        ] {
+            assert_eq!(INTERPOLATIONS[interpolation as usize], name);
+            assert_eq!(
+                Interpolation::from_choice(interpolation as usize),
+                interpolation
+            );
+        }
     }
 }

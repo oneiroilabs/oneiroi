@@ -26,16 +26,32 @@ use crate::{
 };
 
 /// What a patch of a sweep is: a piece of the side, or a piece of the flat
-/// cap at an end of the curve.
-pub mod kind {
+/// cap at an end of the curve. Patches keep it as a `u32`, the way they are
+/// stored and read on the GPU, which compares against the same numbers.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatchKind {
     /// A piece of the side, along a segment of the curve.
-    pub const SIDE: u32 = 0;
+    Side = 0,
     /// A cap at the start of the curve, from its middle out to the side.
-    pub const START: u32 = 1;
+    Start = 1,
     /// A cap at the end of the curve, from the side in to its middle.
-    pub const END: u32 = 2;
+    End = 2,
     /// A cap which is not there, of a closed curve: all of it is a point.
-    pub const NONE: u32 = 3;
+    None = 3,
+}
+
+impl PatchKind {
+    /// The kind a stored word says. Like the shader, a cap which is
+    /// neither at the start nor at the end is not there.
+    pub fn from_word(word: u32) -> Self {
+        match word {
+            0 => Self::Side,
+            1 => Self::Start,
+            2 => Self::End,
+            _ => Self::None,
+        }
+    }
 }
 
 /// How far a point `offset` across the curve, where it heads `tangent`,
@@ -52,13 +68,13 @@ fn cut(offset: Vec3, tangent: Vec3, miter: [f32; 4]) -> f32 {
 
 /// Where a cap is, and how far out its point at `u` is: a cap at the start
 /// grows from its middle, one at the end shrinks to it, so both face out.
-fn cap(segment: &CubicNurbsSegmentCache, kind: u32, u: f32) -> (MovingFrame, f32, Vec3) {
-    let at_end = kind == kind::END;
+fn cap(segment: &CubicNurbsSegmentCache, kind: PatchKind, u: f32) -> (MovingFrame, f32, Vec3) {
+    let at_end = kind == PatchKind::End;
     let frame = segment.frame(if at_end { 1.0 } else { 0.0 });
     let scale = match kind {
-        kind::START => u,
-        kind::END => 1.0 - u,
-        _ => 0.0,
+        PatchKind::Start => u,
+        PatchKind::End => 1.0 - u,
+        PatchKind::Side | PatchKind::None => 0.0,
     };
     let facing = if at_end {
         frame.tangent
@@ -77,8 +93,7 @@ pub struct Piece {
     pub span: [f32; 2],
     /// Where along the whole curve it starts and ends.
     pub along: [f32; 2],
-    /// See [`kind`].
-    pub kind: u32,
+    pub kind: PatchKind,
     /// See [`TubePatch`].
     pub miters: [[f32; 4]; 2],
     /// The scale of the profile along it, `a + b u + c u² + d u³`.
@@ -90,7 +105,7 @@ impl Piece {
     pub fn whole(
         segment: CubicNurbsSegmentCache,
         along: [f32; 2],
-        kind: u32,
+        kind: PatchKind,
         miters: [[f32; 4]; 2],
     ) -> Self {
         Self {
@@ -149,12 +164,12 @@ impl SweepRow {
     /// The ring at `u` of a patch of `kind` which covers `span` of `spine`.
     fn of(
         spine: &CubicNurbsSegmentCache,
-        kind: u32,
+        kind: PatchKind,
         span: [f32; 2],
         scale: [f32; 4],
         u: f32,
     ) -> Self {
-        if kind != kind::SIDE {
+        if kind != PatchKind::Side {
             let (frame, scale, facing) = cap(spine, kind, u);
             return Self {
                 frame,
@@ -184,7 +199,7 @@ pub struct TubePatch {
     radius: f32,
     /// Where along the whole curve the segment starts and ends.
     along: [f32; 2],
-    /// See [`kind`].
+    /// A [`PatchKind`], as the word it is stored as.
     kind: u32,
     /// The planes the tube is cut at, at the start of the segment and at
     /// its end, as their normals: where it meets the tube of the segment
@@ -198,7 +213,7 @@ pub struct TubePatch {
 impl TubePatch {
     pub fn new(segment: CubicNurbsSegmentCache, radius: f32, along: [f32; 2]) -> Self {
         Self::of(
-            &Piece::whole(segment, along, kind::SIDE, [[0.0; 4]; 2]),
+            &Piece::whole(segment, along, PatchKind::Side, [[0.0; 4]; 2]),
             radius,
         )
     }
@@ -208,15 +223,15 @@ impl TubePatch {
             segment: piece.segment,
             radius,
             along: piece.along,
-            kind: piece.kind,
+            kind: piece.kind as u32,
             miters: piece.miters,
             span: piece.span,
             scale: piece.scale,
         }
     }
 
-    pub fn kind(&self) -> u32 {
-        self.kind
+    pub fn kind(&self) -> PatchKind {
+        PatchKind::from_word(self.kind)
     }
 
     /// The same tube put somewhere else, see [`Placement`].
@@ -267,14 +282,14 @@ impl Surface for TubePatch {
     type Row = SweepRow;
 
     fn row(&self, u: f32) -> SweepRow {
-        SweepRow::of(&self.segment, self.kind, self.span, self.scale, u)
+        SweepRow::of(&self.segment, self.kind(), self.span, self.scale, u)
     }
 
     fn at(&self, row: &SweepRow, u: f32, v: f32) -> (Vec3, Vec3) {
         let around = Vec2::from_angle(v * TAU);
         let frame = &row.frame;
         let outwards = frame.normal * around.x + frame.binormal * around.y;
-        if self.kind != kind::SIDE {
+        if self.kind() != PatchKind::Side {
             return (
                 frame.position + outwards * self.radius * row.scale * self.scale[0],
                 row.facing,
@@ -297,9 +312,9 @@ impl Surface for TubePatch {
     }
 
     fn uv(&self, u: f32, v: f32) -> Vec2 {
-        match self.kind {
-            kind::SIDE => Vec2::new(v, self.along[0] + (self.along[1] - self.along[0]) * u),
-            _ => Vec2::new(v, self.along[0]),
+        match self.kind() {
+            PatchKind::Side => Vec2::new(v, self.along[0] + (self.along[1] - self.along[0]) * u),
+            PatchKind::Start | PatchKind::End | PatchKind::None => Vec2::new(v, self.along[0]),
         }
     }
 
@@ -327,7 +342,7 @@ pub struct SweptPatch {
     around: [f32; 2],
     /// See [`TubePatch`].
     miters: [[f32; 4]; 2],
-    /// See [`kind`].
+    /// A [`PatchKind`], as the word it is stored as.
     kind: u32,
     /// See [`Piece`].
     span: [f32; 2],
@@ -361,7 +376,7 @@ impl SweptPatch {
         around: [f32; 2],
     ) -> Self {
         Self::of(
-            &Piece::whole(spine, along, kind::SIDE, [[0.0; 4]; 2]),
+            &Piece::whole(spine, along, PatchKind::Side, [[0.0; 4]; 2]),
             profile,
             around,
         )
@@ -374,14 +389,14 @@ impl SweptPatch {
             along: piece.along,
             around,
             miters: piece.miters,
-            kind: piece.kind,
+            kind: piece.kind as u32,
             span: piece.span,
             scale: piece.scale,
         }
     }
 
-    pub fn kind(&self) -> u32 {
-        self.kind
+    pub fn kind(&self) -> PatchKind {
+        PatchKind::from_word(self.kind)
     }
 }
 
@@ -416,14 +431,14 @@ impl Surface for SweptPatch {
     type Row = SweepRow;
 
     fn row(&self, u: f32) -> SweepRow {
-        SweepRow::of(&self.spine, self.kind, self.span, self.scale, u)
+        SweepRow::of(&self.spine, self.kind(), self.span, self.scale, u)
     }
 
     fn at(&self, row: &SweepRow, u: f32, v: f32) -> (Vec3, Vec3) {
         let (outline, _, tangent) = self.profile.evaluate(v);
         let frame = &row.frame;
         let across = frame.normal * outline.x + frame.binormal * outline.y;
-        if self.kind != kind::SIDE {
+        if self.kind() != PatchKind::Side {
             return (
                 frame.position + across * row.scale * self.scale[0],
                 row.facing,
@@ -447,9 +462,11 @@ impl Surface for SweptPatch {
 
     fn uv(&self, u: f32, v: f32) -> Vec2 {
         let around = self.around[0] + (self.around[1] - self.around[0]) * v;
-        match self.kind {
-            kind::SIDE => Vec2::new(around, self.along[0] + (self.along[1] - self.along[0]) * u),
-            _ => Vec2::new(around, self.along[0]),
+        match self.kind() {
+            PatchKind::Side => {
+                Vec2::new(around, self.along[0] + (self.along[1] - self.along[0]) * u)
+            }
+            PatchKind::Start | PatchKind::End | PatchKind::None => Vec2::new(around, self.along[0]),
         }
     }
 
@@ -643,7 +660,7 @@ pub(crate) fn sweep_curve<P: Profile>(
                 segment: *segment,
                 span,
                 along,
-                kind: kind::SIDE,
+                kind: PatchKind::Side,
                 // Only where the segment itself ends can it be at a corner.
                 miters: [
                     if index == 0 { cuts[0] } else { [0.0; 4] },
@@ -657,7 +674,7 @@ pub(crate) fn sweep_curve<P: Profile>(
         }
         let empty = Piece {
             scale: [0.0; 4],
-            ..Piece::whole(*segment, [along[1]; 2], kind::NONE, [[0.0; 4]; 2])
+            ..Piece::whole(*segment, [along[1]; 2], PatchKind::None, [[0.0; 4]; 2])
         };
         for _ in cuts_at.len() - 1..slots {
             for at in 0..pieces {
@@ -666,18 +683,21 @@ pub(crate) fn sweep_curve<P: Profile>(
         }
     }
     if capped {
-        for (end, kind) in [(spine.first(), kind::START), (spine.last(), kind::END)] {
+        for (end, kind) in [
+            (spine.first(), PatchKind::Start),
+            (spine.last(), PatchKind::End),
+        ] {
             for piece in 0..pieces {
                 patches.push(match end {
                     Some(segment) => {
-                        let along = if kind == kind::END {
+                        let along = if kind == PatchKind::End {
                             [1.0; 2]
                         } else {
                             [0.0; 2]
                         };
-                        let size = scaling.at(along[0], kind == kind::START).0;
+                        let size = scaling.at(along[0], kind == PatchKind::Start).0;
                         let kind = if closed || size == 0.0 {
-                            kind::NONE
+                            PatchKind::None
                         } else {
                             kind
                         };
@@ -1283,13 +1303,13 @@ mod tests {
         assert_eq!(
             kinds,
             [
-                kind::SIDE,
-                kind::START,
-                kind::END,
-                kind::SIDE,
-                kind::SIDE,
-                kind::START,
-                kind::END
+                PatchKind::Side,
+                PatchKind::Start,
+                PatchKind::End,
+                PatchKind::Side,
+                PatchKind::Side,
+                PatchKind::Start,
+                PatchKind::End
             ]
         );
 
@@ -1352,7 +1372,7 @@ mod tests {
         let tubes = sweep_curve(&ring, &[Circle::new(0.1)], true, &[], 1);
         assert_eq!(tubes.len(), 4 + 2);
         assert_meets(&tubes[3], &tubes[0]);
-        assert!(tubes[4..].iter().all(|cap| cap.kind() == kind::NONE));
+        assert!(tubes[4..].iter().all(|cap| cap.kind() == PatchKind::None));
         let point = tubes[4].point(0.5, 0.3).0;
         assert_eq!(
             point,
@@ -1367,7 +1387,10 @@ mod tests {
         let line = polyline(&[Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0)], false);
         let patches = sweep_curve(&line, &[Circle::new(0.5)], true, &[], 1);
         let [side, start, end] = [patches[0], patches[1], patches[2]];
-        assert_eq!((start.kind(), end.kind()), (kind::START, kind::END));
+        assert_eq!(
+            (start.kind(), end.kind()),
+            (PatchKind::Start, PatchKind::End)
+        );
         for step in 0..=12 {
             let v = step as f32 / 12.0;
             // From the middle of each end out to where the side is.
@@ -1404,7 +1427,7 @@ mod tests {
         let [side, start, end] = [patches[0], patches[1], patches[2]];
         assert_eq!(
             (start.kind(), end.kind()),
-            (kind::START, kind::NONE),
+            (PatchKind::Start, PatchKind::None),
             "nothing to cap at the tip"
         );
         // The normal of a cone leans towards its tip.
@@ -1433,7 +1456,15 @@ mod tests {
         let patches = scaled_tube(10.0, 1.0, &scale);
         // The segment is cut there, into two patches.
         let kinds: Vec<_> = patches.iter().map(TubePatch::kind).collect();
-        assert_eq!(kinds, [kind::SIDE, kind::SIDE, kind::START, kind::END]);
+        assert_eq!(
+            kinds,
+            [
+                PatchKind::Side,
+                PatchKind::Side,
+                PatchKind::Start,
+                PatchKind::End
+            ]
+        );
         let radius = |patch: &TubePatch, u: f32| {
             let point = patch.point(u, 0.0).0;
             (point.x, Vec2::new(point.y, point.z).length())
@@ -1495,5 +1526,20 @@ mod tests {
                 "tube_patch"
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::PatchKind;
+
+    #[test]
+    fn a_stored_kind_reads_back_as_itself() {
+        use PatchKind::{End, None, Side, Start};
+        for kind in [Side, Start, End, None] {
+            assert_eq!(PatchKind::from_word(kind as u32), kind);
+        }
+        // Like the shader, a word of no kind is a cap which is not there.
+        assert_eq!(PatchKind::from_word(7), None);
     }
 }

@@ -7,10 +7,10 @@ use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use smallvec::SmallVec;
 
-use crate::type_system::trait_types::{MeshMut0D, MeshMut1D, MeshMut2D};
 use crate::type_system::data_types::{ArributeMetadata, DataType, DataTypeKind};
-use crate::type_system::variants::{OwnedDataType, TypeRef};
 use crate::type_system::reference::Reference;
+use crate::type_system::trait_types::{MeshMut0D, MeshMut1D, MeshMut2D};
+use crate::type_system::variants::{OwnedDataType, TypeRef};
 use crate::{ImHashMap, ImHashSet, ImVec};
 
 #[cfg(test)]
