@@ -2,15 +2,16 @@
 
 use std::marker::PhantomData;
 
-use glam::{Mat3, Vec3, Vec4};
-use oneiroi_core::node::{GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl};
+use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
+use oneiroi_core::node::{
+    Caps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl,
+};
 
-use super::{Cone, Cylinder, Disk, Frame, Plane, Sphere, Torus, round::Face};
+use super::{Cone, Cylinder, Disk, Frame, Plane, Sphere, Torus, rotate, round::Face};
 use crate::{
-    curve::{nurbs::CubicNurbsSegmentCache, polyline},
     generic::version,
-    instance::Placement,
-    nurbs_surface::{NurbsPatch, arc, revolve},
+    instance::{Placeable, Placement},
+    nurbs_surface::{NurbsPatch, arc_around},
     surface::Surface,
 };
 
@@ -22,111 +23,253 @@ describe_trait! {
 }
 
 /// A primitive which can be turned into a NURBS surface, exactly: NURBS
-/// are exact for all of them.
-pub trait ToNurbs: Surface {
-    /// The patches of the same surface.
-    fn to_nurbs(&self) -> Vec<NurbsPatch>;
+/// are exact for all of them. Every one of a type becomes as many patches,
+/// [`ToNurbs::PATCHES`], whatever its size, so where each one's patches
+/// are is known without looking at it, on the GPU as well. A face which
+/// has shrunk to nothing, like the top of a pointed cone, still has its
+/// patches: they are a single point.
+pub trait ToNurbs: Surface + Placeable {
+    /// How many patches every one of the type becomes.
+    const PATCHES: u32;
+
+    /// The kernel of [`TO_NURBS`] for the type: `const TO_NURBS_PATCHES`,
+    /// the same as [`ToNurbs::PATCHES`], and `fn to_nurbs_patch(index: u32)
+    /// -> NurbsPatch`, patch `index % PATCHES` of primitive `index /
+    /// PATCHES`, the same as [`ToNurbs::patch`].
+    const KERNEL: &'static str;
+
+    /// Patch `index` of the same surface, below [`ToNurbs::PATCHES`].
+    fn patch(&self, index: u32) -> NurbsPatch;
+
+    /// All patches of the same surface.
+    fn to_nurbs(&self) -> Vec<NurbsPatch> {
+        (0..Self::PATCHES).map(|index| self.patch(index)).collect()
+    }
 }
 
-/// `patches` of a shape around the origin put where `frame` is.
-fn framed(patches: Vec<NurbsPatch>, frame: &Frame) -> Vec<NurbsPatch> {
-    let place = Placement {
-        rotation: Mat3::from_quat(frame.rotation()),
-        scale: 1.0,
-        offset: frame.origin,
+/// The WGSL every kernel of [`TO_NURBS`] starts with, then `$body`.
+macro_rules! kernel {
+    ($body:literal) => {
+        concat!(
+            include_str!("frame.wgsl"),
+            include_str!("../../nurbs_arc.wgsl"),
+            include_str!("to_nurbs.wgsl"),
+            $body
+        )
     };
-    patches.iter().map(|patch| patch.placed(&place)).collect()
 }
 
-/// The surface `profile` sweeps out turned all the way around `y`.
-fn around(profile: &[CubicNurbsSegmentCache]) -> Vec<NurbsPatch> {
-    revolve(profile, Vec3::Y, 360.0)
+/// A quarter of a turn, in radians.
+const QUARTER: f32 = std::f32::consts::FRAC_PI_2;
+
+/// A piece of the profile which is turned around `y`: the control points
+/// of a rational cubic in the plane of `x` and `y`, and where along the
+/// whole profile it is. The same as `ToNurbsProfile` on the GPU.
+struct Profile {
+    points: [Vec4; 4],
+    along: [f32; 2],
 }
 
-/// Straight from point to point, each `[x, y]` in the plane of `x` and `y`.
-fn line(points: &[[f32; 2]]) -> Vec<CubicNurbsSegmentCache> {
-    let points: Vec<_> = points.iter().map(|&[x, y]| Vec3::new(x, y, 0.0)).collect();
-    polyline(&points, false)
+/// Straight from `a` to `b`, starting `from` along the profile.
+fn line(a: Vec2, b: Vec2, from: f32) -> Profile {
+    let points = [0.0, 1.0, 2.0, 3.0].map(|i: f32| {
+        let t = i / 3.0;
+        (a * (1.0 - t) + b * t).extend(0.0).extend(1.0)
+    });
+    Profile {
+        points,
+        along: [from, from + a.distance(b)],
+    }
+}
+
+/// Quarter `index` of a circle of `radius` around `x = shift`, starting at
+/// the angle `start`.
+fn quarter(radius: f32, start: f32, shift: f32, index: u32) -> Profile {
+    let points = arc_around(Vec3::X * radius, Vec3::Z, start, start + QUARTER, 1.0)
+        .map(|point| point + Vec4::X * shift * point.w);
+    let length = radius * QUARTER;
+    Profile {
+        points,
+        along: [index as f32 * length, (index + 1) as f32 * length],
+    }
+}
+
+/// `profile` turned around `y` by quarter `turn`, scaled by `scale` and put
+/// where `frame` is.
+fn revolved(profile: &Profile, turn: u32, scale: Vec3, frame: &Frame) -> NurbsPatch {
+    let (from, to) = (QUARTER * turn as f32, QUARTER * (turn + 1) as f32);
+    let points = profile.points.map(|point| {
+        arc_around(point.xyz() / point.w, Vec3::Y, from, to, point.w)
+            .map(|q| (rotate(frame.rotation, q.xyz() * scale) + frame.origin * q.w).extend(q.w))
+    });
+    let around = [turn as f32 / 4.0, (turn + 1) as f32 / 4.0];
+    NurbsPatch::new(points, profile.along, around)
 }
 
 impl ToNurbs for Sphere {
     /// Half a circle turned around: eight patches, a quarter of a turn and
     /// half of the way from pole to pole each. Scaled to an ellipsoid,
     /// which keeps it exact.
-    fn to_nurbs(&self) -> Vec<NurbsPatch> {
-        let radii = self.radii().extend(1.0);
-        let patches = around(&arc(1.0, -90.0, 90.0))
-            .iter()
-            .map(|patch| patch.mapped(|point| point * radii))
-            .collect();
-        framed(patches, self.frame())
+    const PATCHES: u32 = 8;
+
+    const KERNEL: &'static str = kernel!(
+        "
+const TO_NURBS_PATCHES: u32 = 8u;
+
+fn to_nurbs_patch(index: u32) -> NurbsPatch {
+    let sphere = in_surface(index / 8u);
+    let k = index % 8u;
+    let piece = k / 4u;
+    let profile = to_nurbs_quarter(1.0, TO_NURBS_QUARTER * (f32(piece) - 1.0), 0.0, piece);
+    return to_nurbs_revolved(profile, k % 4u, sphere.radii, sphere.rotation, sphere.origin);
+}
+"
+    );
+
+    fn patch(&self, index: u32) -> NurbsPatch {
+        let piece = index / 4;
+        let profile = quarter(1.0, QUARTER * (piece as f32 - 1.0), 0.0, piece);
+        revolved(&profile, index % 4, self.radii(), self.frame())
     }
 }
 
 impl ToNurbs for Torus {
     /// A circle around the ring turned around: sixteen patches.
-    fn to_nurbs(&self) -> Vec<NurbsPatch> {
+    const PATCHES: u32 = 16;
+
+    const KERNEL: &'static str = kernel!(
+        "
+const TO_NURBS_PATCHES: u32 = 16u;
+
+fn to_nurbs_patch(index: u32) -> NurbsPatch {
+    let torus = in_surface(index / 16u);
+    let k = index % 16u;
+    let piece = k / 4u;
+    let profile = to_nurbs_quarter(abs(torus.minor), TO_NURBS_QUARTER * f32(piece), torus.major, piece);
+    return to_nurbs_revolved(profile, k % 4u, vec3<f32>(1.0), torus.rotation, torus.origin);
+}
+"
+    );
+
+    fn patch(&self, index: u32) -> NurbsPatch {
         let (major, minor) = self.radii();
-        let circle: Vec<_> = arc(minor.abs(), 0.0, 360.0)
-            .iter()
-            .map(|segment| segment.translated(Vec3::X * major))
-            .collect();
-        framed(around(&circle), self.frame())
+        let piece = index / 4;
+        let profile = quarter(minor.abs(), QUARTER * piece as f32, major, piece);
+        revolved(&profile, index % 4, Vec3::ONE, self.frame())
     }
 }
 
 /// The profile of face `face` of something round, see [`super::round`].
-fn round_profile(bottom: f32, top: f32, height: f32, face: Face) -> Vec<CubicNurbsSegmentCache> {
+/// The same as `to_nurbs_round` on the GPU.
+fn round_profile(bottom: f32, top: f32, height: f32, face: Face) -> Profile {
     match face {
-        Face::Side => line(&[[bottom, 0.0], [top, height]]),
-        Face::Bottom => line(&[[0.0, 0.0], [bottom, 0.0]]),
-        Face::Top => line(&[[top, height], [0.0, height]]),
+        Face::Side => line(Vec2::new(bottom, 0.0), Vec2::new(top, height), 0.0),
+        Face::Bottom => line(Vec2::ZERO, Vec2::new(bottom, 0.0), 0.0),
+        Face::Top => line(Vec2::new(top, height), Vec2::new(0.0, height), 0.0),
     }
 }
 
 impl ToNurbs for Cylinder {
     /// A line turned around: four patches per face.
-    fn to_nurbs(&self) -> Vec<NurbsPatch> {
+    const PATCHES: u32 = 4;
+
+    const KERNEL: &'static str = kernel!(
+        "
+const TO_NURBS_PATCHES: u32 = 4u;
+
+fn to_nurbs_patch(index: u32) -> NurbsPatch {
+    let cylinder = in_surface(index / 4u);
+    let profile = to_nurbs_round(cylinder.radius, cylinder.radius, cylinder.height, cylinder.face);
+    return to_nurbs_revolved(profile, index % 4u, vec3<f32>(1.0), cylinder.rotation, cylinder.origin);
+}
+"
+    );
+
+    fn patch(&self, index: u32) -> NurbsPatch {
         let profile = round_profile(self.radius(), self.radius(), self.height(), self.face());
-        framed(around(&profile), self.frame())
+        revolved(&profile, index, Vec3::ONE, self.frame())
     }
 }
 
 impl ToNurbs for Cone {
     /// A line turned around: four patches per face.
-    fn to_nurbs(&self) -> Vec<NurbsPatch> {
+    const PATCHES: u32 = 4;
+
+    const KERNEL: &'static str = kernel!(
+        "
+const TO_NURBS_PATCHES: u32 = 4u;
+
+fn to_nurbs_patch(index: u32) -> NurbsPatch {
+    let cone = in_surface(index / 4u);
+    let profile = to_nurbs_round(cone.bottom, cone.top, cone.height, cone.face);
+    return to_nurbs_revolved(profile, index % 4u, vec3<f32>(1.0), cone.rotation, cone.origin);
+}
+"
+    );
+
+    fn patch(&self, index: u32) -> NurbsPatch {
         let (bottom, top, height) = self.sizes();
-        framed(
-            around(&round_profile(bottom, top, height, self.face())),
-            self.frame(),
-        )
+        let profile = round_profile(bottom, top, height, self.face());
+        revolved(&profile, index, Vec3::ONE, self.frame())
     }
 }
 
 impl ToNurbs for Disk {
     /// A line from the rim to the middle turned around: four patches.
-    fn to_nurbs(&self) -> Vec<NurbsPatch> {
-        framed(
-            around(&line(&[[self.radius(), 0.0], [0.0, 0.0]])),
-            self.frame(),
-        )
+    const PATCHES: u32 = 4;
+
+    const KERNEL: &'static str = kernel!(
+        "
+const TO_NURBS_PATCHES: u32 = 4u;
+
+fn to_nurbs_patch(index: u32) -> NurbsPatch {
+    let disk = in_surface(index / 4u);
+    let profile = to_nurbs_line(vec2<f32>(disk.radius, 0.0), vec2<f32>(0.0), 0.0);
+    return to_nurbs_revolved(profile, index % 4u, vec3<f32>(1.0), disk.rotation, disk.origin);
+}
+"
+    );
+
+    fn patch(&self, index: u32) -> NurbsPatch {
+        let profile = line(Vec2::new(self.radius(), 0.0), Vec2::ZERO, 0.0);
+        revolved(&profile, index, Vec3::ONE, self.frame())
     }
 }
 
 impl ToNurbs for Plane {
     /// A single flat patch.
-    fn to_nurbs(&self) -> Vec<NurbsPatch> {
+    const PATCHES: u32 = 1;
+
+    const KERNEL: &'static str = kernel!(
+        "
+const TO_NURBS_PATCHES: u32 = 1u;
+
+fn to_nurbs_patch(index: u32) -> NurbsPatch {
+    let plane = in_surface(index);
+    var rows: array<mat4x4<f32>, 4>;
+    for (var i = 0u; i < 4u; i++) {
+        for (var j = 0u; j < 4u; j++) {
+            let u = f32(i) / 3.0;
+            let v = f32(j) / 3.0;
+            let local = vec3<f32>(plane.size.x * (v - 0.5), 0.0, plane.size.y * (0.5 - u));
+            rows[i][j] = vec4<f32>(primitive_rotate(plane.rotation, local) + plane.origin, 1.0);
+        }
+    }
+    return NurbsPatch(rows[0], rows[1], rows[2], rows[3], vec2<f32>(0.0, plane.size.y), vec2<f32>(0.0, plane.size.x));
+}
+"
+    );
+
+    fn patch(&self, _: u32) -> NurbsPatch {
         let size = self.size();
         let points = [0, 1, 2, 3].map(|i| {
             [0, 1, 2, 3].map(|j| {
                 let (u, v) = (i as f32 / 3.0, j as f32 / 3.0);
-                Vec4::new(size.x * (v - 0.5), 0.0, size.y * (0.5 - u), 1.0)
+                let local = Vec3::new(size.x * (v - 0.5), 0.0, size.y * (0.5 - u));
+                self.frame().point(local).extend(1.0)
             })
         });
-        framed(
-            vec![NurbsPatch::new(points, [0.0, size.y], [0.0, size.x])],
-            self.frame(),
-        )
+        NurbsPatch::new(points, [0.0, size.y], [0.0, size.x])
     }
 }
 
@@ -155,15 +298,74 @@ struct Ports<T>(PhantomData<T>);
 impl<T: ToNurbs> Ports<T> {
     const INPUTS: &'static [PortDecl] = &[PortDecl::new::<T>("surface").grouped()];
     const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<NurbsPatch>("nurbs").grouped()];
+    const GPU: &'static [GpuKernel] = &[GpuKernel {
+        wgsl: T::KERNEL,
+        outputs: &[
+            GpuOutput {
+                entry: "to_nurbs_patch",
+                len: Self::len,
+                words: None,
+            },
+            GpuOutput {
+                entry: "to_nurbs_offset",
+                len: Self::groups,
+                words: Some(Self::offsets),
+            },
+        ],
+        requires: Caps::NONE,
+        // Where the primitives of every group start says where their
+        // patches do.
+        reads: &[1],
+        accepts: None,
+        examples: &[Self::example],
+        stages: &[],
+    }];
+
+    fn len(inputs: &Inputs<'_>) -> usize {
+        inputs.len(0) * T::PATCHES as usize
+    }
+
+    fn groups(inputs: &Inputs<'_>) -> usize {
+        inputs.group_count(0) + 1
+    }
+
+    fn offsets(inputs: &Inputs<'_>) -> Vec<u32> {
+        let mut offsets = vec![0];
+        for group in inputs.groups(0) {
+            offsets.push(offsets.last().unwrap() + group.len() as u32 * T::PATCHES);
+        }
+        offsets
+    }
+
+    /// The examples of the type, and the same turned and moved somewhere
+    /// awkward, so that nothing holds only around the origin.
+    fn example() -> Vec<Vec<u32>> {
+        let place = Placement {
+            rotation: glam::Mat3::from_euler(glam::EulerRot::XYZ, 0.4, -1.1, 2.3),
+            scale: 1.5,
+            offset: Vec3::new(3.0, -2.0, 0.5),
+        };
+        let mut values = Vec::new();
+        let mut offsets = vec![0];
+        for (examples, groups) in T::examples() {
+            for group in groups.windows(2) {
+                values.extend_from_slice(&examples[group[0] as usize..group[1] as usize]);
+                offsets.push(values.len() as u32);
+            }
+            values.extend(examples.iter().map(|value| value.placed(&place)));
+            offsets.push(values.len() as u32);
+        }
+        vec![bytemuck::cast_slice(&values).to_vec(), offsets]
+    }
 }
 
 fn to_nurbs<T: ToNurbs>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let primitives = inputs.get::<T>(0);
-    let mut patches = Vec::new();
+    let mut patches = Vec::with_capacity(primitives.len() * T::PATCHES as usize);
     let mut offsets = vec![0];
     for surface in inputs.groups(0) {
         for primitive in &primitives[surface] {
-            patches.extend(primitive.to_nurbs());
+            patches.extend((0..T::PATCHES).map(|index| primitive.patch(index)));
         }
         offsets.push(patches.len() as u32);
     }
@@ -178,9 +380,9 @@ fn register_primitive<T: ToNurbs>(registry: &mut NodeRegistry) {
         id,
         inputs: Ports::<T>::INPUTS,
         outputs: Ports::<T>::OUTPUTS,
-        version: 1,
+        version: 2,
         cpu: to_nurbs::<T>,
-        gpu: &[],
+        gpu: Ports::<T>::GPU,
     });
     registry.register_instance(&TO_NURBS, node);
 }

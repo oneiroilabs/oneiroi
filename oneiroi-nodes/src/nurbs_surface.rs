@@ -128,16 +128,6 @@ impl NurbsPatch {
         across.cross(along).normalize_or_zero()
     }
 
-    /// The same patch with `f` done to every homogeneous control point.
-    pub(crate) fn mapped(&self, f: impl Fn(Vec4) -> Vec4) -> Self {
-        Self {
-            points: self
-                .points
-                .map(|row| row.map(|point| f(Vec4::from_array(point)).to_array())),
-            ..*self
-        }
-    }
-
     /// The same patch with its control points turned, scaled and moved.
     pub fn placed(&self, place: &Placement) -> Self {
         Self {
@@ -284,7 +274,7 @@ fn quarter_turns(degrees: f32) -> usize {
 /// The exact arc around `axis` through `point`, from `from` to `to` turns
 /// (in radians, right-handed about `axis`): homogeneous control points of
 /// a cubic, times `weight`. A point on the axis stays where it is.
-fn arc_around(point: Vec3, axis: Vec3, from: f32, to: f32, weight: f32) -> [Vec4; 4] {
+pub(crate) fn arc_around(point: Vec3, axis: Vec3, from: f32, to: f32, weight: f32) -> [Vec4; 4] {
     let height = axis * point.dot(axis);
     let radial = point - height;
     let radius = radial.length();
@@ -558,7 +548,7 @@ node! {
         }
         cpu: revolve_node,
         gpu: &[GpuKernel {
-            wgsl: concat!(include_str!("nurbs_kernels.wgsl"), "
+            wgsl: concat!(include_str!("nurbs_kernels.wgsl"), include_str!("nurbs_arc.wgsl"), "
 fn revolve_turns() -> u32 {
     return nurbs_quarter_turns(in_angle(0u));
 }
@@ -678,7 +668,7 @@ node! {
         }
         cpu: loft_node,
         gpu: &[GpuKernel {
-            wgsl: concat!(include_str!("nurbs_kernels.wgsl"), "
+            wgsl: concat!(include_str!("nurbs_kernels.wgsl"), include_str!("nurbs_arc.wgsl"), "
 const MAX_LOFT_PIECES: u32 = 1024u;
 
 fn loft_split_first(p: array<vec4<f32>, 4>, t: f32) -> array<vec4<f32>, 4> {

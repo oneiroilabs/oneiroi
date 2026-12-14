@@ -988,8 +988,8 @@ mod tests {
         }
         // 32 before NURBS surfaces, which add Revolve, Loft, and Instance on
         // Points, Transform both ways and Realize for their patches. Each of
-        // the 6 primitives has its node and the same 5.
-        assert_eq!(checked, 32 + 2 + 5 + 6 * (1 + 5));
+        // the 6 primitives has its node, the same 5 and To NURBS Surface.
+        assert_eq!(checked, 32 + 2 + 5 + 6 * (1 + 5 + 1));
 
         // And so does everything which says it can be drawn as it is: the
         // three kinds of surface, the curve and the circle.
