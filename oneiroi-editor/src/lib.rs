@@ -6,7 +6,6 @@ pub mod gizmo_view;
 pub mod look;
 pub mod preview;
 pub mod profile;
-pub mod viewport;
 
 pub mod node_test;
 
