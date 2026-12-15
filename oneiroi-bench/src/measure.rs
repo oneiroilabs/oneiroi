@@ -112,6 +112,9 @@ pub struct Counters {
     /// Nodes run on the CPU.
     pub cpu_nodes: usize,
     pub dispatches: usize,
+    /// Compute passes the dispatches were recorded in.
+    #[serde(default)]
+    pub passes: usize,
     pub submits: usize,
     pub downloads: usize,
     /// Buffers made, which should be none once the store has its pages.
@@ -124,6 +127,7 @@ impl Counters {
             gpu_nodes: after.gpu - before.gpu,
             cpu_nodes: after.cpu - before.cpu,
             dispatches: after.dispatches - before.dispatches,
+            passes: after.passes - before.passes,
             submits: after.submits - before.submits,
             downloads: after.downloads - before.downloads,
             buffers: after.buffers - before.buffers,

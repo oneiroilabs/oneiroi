@@ -228,8 +228,8 @@ pub fn table(results: &Results, baseline: Option<&Results>) -> String {
                 .and_then(|gpu| gpu.measurement.counters)
                 .map_or("–".into(), |c| {
                     format!(
-                        "{} on gpu, {} on cpu, {} passes, {} downloads",
-                        c.gpu_nodes, c.cpu_nodes, c.dispatches, c.downloads
+                        "{} on gpu, {} on cpu, {} dispatches in {} passes, {} downloads",
+                        c.gpu_nodes, c.cpu_nodes, c.dispatches, c.passes, c.downloads
                     )
                 });
             writeln!(
