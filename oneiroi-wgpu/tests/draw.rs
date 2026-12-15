@@ -585,7 +585,10 @@ fn stages(scene: &Scene) -> Vec<(&'static str, DrawStage)> {
     if stage.uses_mesh_shaders() {
         stages.push(("mesh shaders", stage));
     } else {
-        common::unchecked_mesh_shaders("no mesh shaders, only vertex pulling was checked");
+        common::unchecked_without(
+            common::Feature::MeshShaders,
+            "no mesh shaders, only vertex pulling was checked",
+        );
     }
     stages
 }
