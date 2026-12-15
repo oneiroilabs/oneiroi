@@ -29,6 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Each test alone, per commit and validation
         run: |
+          set +e +o pipefail
           for commit in cd7e250 53a94d4 1f2db638c5ac9b0757919ec055676f4e5bb8b1c3; do
             git checkout -q $commit
             cargo test -q -p oneiroi-wgpu --test draw --no-run 2>/dev/null
