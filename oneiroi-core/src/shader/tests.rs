@@ -252,3 +252,23 @@ fn the_eye_is_found_from_where_the_camera_looks() {
     // A camera which sees nothing turns nothing away.
     assert_eq!(eye_of(Mat4::ZERO), [0.0; 4]);
 }
+
+/// The draw of every bucket starts where `cs_buckets` says, after all
+/// buckets before it, and finds its own bucket and each of its vertices
+/// there in turn.
+#[test]
+fn every_bucket_finds_itself_in_the_bucket_vertices() {
+    let vertices = lod_bucket_vertices();
+    let mut first = 0usize;
+    for bucket in 0..LOD_BUCKETS as u32 {
+        let count = lod_bucket_vertex_count(bucket) as usize;
+        let (x, y) = (bucket / (MAX_LOD_LEVEL + 1), bucket % (MAX_LOD_LEVEL + 1));
+        assert_eq!(count, 6 << (x + y), "{bucket}");
+        for (vertex, &word) in vertices[first..first + count].iter().enumerate() {
+            assert_eq!(word >> LOD_BUCKET_SHIFT, bucket);
+            assert_eq!(word & ((1 << LOD_BUCKET_SHIFT) - 1), vertex as u32);
+        }
+        first += count;
+    }
+    assert_eq!(first, vertices.len());
+}

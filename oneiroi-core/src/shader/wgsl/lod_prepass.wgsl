@@ -138,6 +138,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
 @compute @workgroup_size(1)
 fn cs_buckets() {
     var start = 0u;
+    var first = 0u;
     for (var bucket = 0u; bucket < LOD_BUCKETS; bucket++) {
         let count = atomicLoad(&lod_state[LOD_COUNTS + bucket]);
         atomicStore(&lod_state[LOD_BASES + bucket], start);
@@ -145,10 +146,12 @@ fn cs_buckets() {
         let draw = LOD_DRAW_ARGS + bucket * 4u;
         atomicStore(&lod_state[draw], cells.x * cells.y * 6u);
         atomicStore(&lod_state[draw + 1u], count);
-        // The vertex index tells the draw which bucket it is of.
-        atomicStore(&lod_state[draw + 2u], bucket << LOD_BUCKET_SHIFT);
+        // Where the bucket starts in the vertex buffer which tells the
+        // draw which bucket it is of: all buckets before it, in turn.
+        atomicStore(&lod_state[draw + 2u], first);
         atomicStore(&lod_state[draw + 3u], 0u);
         start += count;
+        first += cells.x * cells.y * 6u;
     }
     atomicStore(&lod_state[LOD_TOTAL], start);
     lod_dispatch(LOD_TASK_ARGS, start, LOD_TASK_GROUP);

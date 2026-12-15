@@ -17,7 +17,7 @@ pub use args::{
     CULL_COUNT, CULL_DRAW, CULL_TASKS, CULL_WORDS, CullArgs, DrawArgs, InstanceArgs, LOD_BASES,
     LOD_BUCKET_SHIFT, LOD_BUCKETS, LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_EXTRA,
     LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_STATE_WORDS, LOD_TASK_ARGS, LOD_TOTAL, LOD_TRIANGLES,
-    LOD_TURNED_AWAY, LodArgs, eye_of,
+    LOD_TURNED_AWAY, LodArgs, eye_of, lod_bucket_vertex_count, lod_bucket_vertices,
 };
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use draw::{DrawShader, cull, draw, probe_surface};

@@ -15,7 +15,7 @@ use oneiroi_core::{
         self, CULL_COUNT, CULL_DRAW, CULL_WORDS, CullArgs, DrawArgs, FOLD, InstanceArgs,
         LOD_BUCKETS, LOD_CLEARED, LOD_DRAW_ARGS, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_STATE_WORDS,
         LOD_TASK_ARGS, LOD_TRIANGLES, LOD_TURNED_AWAY, LodArgs, LodColors, LodMethod, LodShader,
-        MAX_LOD_LEVEL, ShaderError, eye_of,
+        MAX_LOD_LEVEL, ShaderError, eye_of, lod_bucket_vertices,
     },
     store::Handle,
 };
@@ -428,7 +428,10 @@ fn build(
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some("vs_main"),
-                buffers: &[],
+                buffers: match kind {
+                    Kind::Lod(LodMethod::VertexPulling) => &BUCKET_VERTEX_LAYOUT,
+                    _ => &[],
+                },
                 compilation_options: Default::default(),
             },
             fragment,
@@ -630,11 +633,16 @@ enum Draw {
     Indirect {
         buffer: wgpu::Buffer,
     },
-    /// What the LOD prepass sorted: with task shaders, or a multi draw
-    /// of every bucket.
-    Lod {
+    /// What the LOD prepass sorted, drawn with task shaders.
+    Tasks {
         state: wgpu::Buffer,
-        method: LodMethod,
+    },
+    /// What the LOD prepass sorted, a multi draw of every bucket, which
+    /// learn which bucket they are of from `vertices`, see
+    /// [`lod_bucket_vertices`].
+    Buckets {
+        state: wgpu::Buffer,
+        vertices: wgpu::Buffer,
     },
 }
 
@@ -875,6 +883,8 @@ pub struct DrawStage {
     /// The shaders still being compiled on another thread.
     background: Option<Background<Job, Built>>,
     cache: Option<PipelineCache>,
+    /// The vertex buffer of every multi draw of buckets, made once.
+    bucket_vertices: Option<wgpu::Buffer>,
 }
 
 impl DrawStage {
@@ -896,6 +906,7 @@ impl DrawStage {
             cull: None,
             background: None,
             cache: None,
+            bucket_vertices: None,
         }
     }
 
@@ -1286,9 +1297,16 @@ impl DrawStage {
                 queue.write_buffer(&slot.lod_uniform, 0, bytemuck::bytes_of(&args));
                 let buffers = slot.lod.get_or_insert_with(|| LodBuffers::new(device));
                 buffers.fit(device, capacity + extra);
-                let draw = Draw::Lod {
-                    state: buffers.state.clone(),
-                    method,
+                let state = buffers.state.clone();
+                let draw = match method {
+                    LodMethod::MeshShader => Draw::Tasks { state },
+                    LodMethod::VertexPulling => Draw::Buckets {
+                        state,
+                        vertices: self
+                            .bucket_vertices
+                            .get_or_insert_with(|| bucket_vertices(device))
+                            .clone(),
+                    },
                 };
                 (&slot.lod_uniform, draw, 0, auto.count)
             }
@@ -1743,6 +1761,37 @@ impl DrawStage {
     }
 }
 
+/// Which bucket a vertex of a multi draw of buckets is of, and which of its
+/// vertices, see [`lod_bucket_vertices`].
+const BUCKET_VERTEX_LAYOUT: [Option<wgpu::VertexBufferLayout<'static>>; 1] =
+    [Some(wgpu::VertexBufferLayout {
+        array_stride: 4,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &[wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32,
+            offset: 0,
+            shader_location: 0,
+        }],
+    })];
+
+/// The buffer of [`lod_bucket_vertices`].
+fn bucket_vertices(device: &wgpu::Device) -> wgpu::Buffer {
+    let vertices = lod_bucket_vertices();
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Oneiroi Lod Bucket Vertices"),
+        size: (vertices.len() * 4) as u64,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: true,
+    });
+    buffer
+        .slice(..)
+        .get_mapped_range_mut()
+        .expect("it is mapped at creation")
+        .copy_from_slice(bytemuck::cast_slice(&vertices));
+    buffer.unmap();
+    buffer
+}
+
 /// Draws what was prepared for a view into a pass which is begun already.
 fn draw(pass: &mut wgpu::RenderPass<'_>, pipeline: &Pipeline, prepared: &Prepared) {
     pass.set_pipeline(&pipeline.pipeline);
@@ -1753,15 +1802,12 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, pipeline: &Pipeline, prepared: &Prepare
             instances,
         } => pass.draw(0..*vertices, 0..*instances),
         Draw::Indirect { buffer } => pass.draw_indirect(buffer, CULL_DRAW * 4),
-        Draw::Lod {
-            state,
-            method: LodMethod::MeshShader,
-        } => pass.draw_mesh_tasks_indirect(state, LOD_TASK_ARGS * 4),
+        Draw::Tasks { state } => pass.draw_mesh_tasks_indirect(state, LOD_TASK_ARGS * 4),
         // Every bucket a draw of its own, most of them without anything in
         // it, handed over at once.
-        Draw::Lod {
-            state,
-            method: LodMethod::VertexPulling,
-        } => pass.multi_draw_indirect(state, LOD_DRAW_ARGS * 4, LOD_BUCKETS as u32),
+        Draw::Buckets { state, vertices } => {
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.multi_draw_indirect(state, LOD_DRAW_ARGS * 4, LOD_BUCKETS as u32);
+        }
     }
 }
