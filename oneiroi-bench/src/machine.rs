@@ -76,7 +76,7 @@ fn cpu_name() -> String {
 pub fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::from_env().unwrap_or(descriptor.backends);
-    descriptor.flags = (descriptor.flags - wgpu::InstanceFlags::DEBUG).with_env();
+    descriptor.flags = oneiroi_wgpu::instance_flags();
     let instance = wgpu::Instance::new(descriptor);
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))

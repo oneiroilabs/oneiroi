@@ -12,3 +12,16 @@ pub use executor::{
     DeferredExecutor, FEATURES, GpuExecutor, GpuStats, MAX_PAGES, compute_disabled,
 };
 pub use mesh::{MeshData, MeshPreview};
+
+/// The instance flags oneiroi has to draw right under: those of the
+/// strictest host, without `DEBUG`. A host may leave out
+/// `VALIDATION_INDIRECT_CALL` (iced does), and on DX12 `vertex_index` and
+/// `instance_index` then miss the `first_vertex` and `first_instance` of an
+/// indirect draw. Tests and benchmarks make their devices with these, the
+/// environment can still change them (`WGPU_VALIDATION_INDIRECT_CALL=1`).
+pub fn instance_flags() -> wgpu::InstanceFlags {
+    (wgpu::InstanceFlags::default()
+        - wgpu::InstanceFlags::DEBUG
+        - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
+        .with_env()
+}
