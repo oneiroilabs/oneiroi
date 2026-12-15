@@ -157,6 +157,8 @@ impl CullPipelines {
 struct Culling {
     uniform: wgpu::Buffer,
     spheres: wgpu::Buffer,
+    /// What `spheres` holds, so they are only uploaded when they change.
+    uploaded: Vec<[f32; 4]>,
     visible: wgpu::Buffer,
     indirect: wgpu::Buffer,
 }
@@ -171,6 +173,7 @@ impl Culling {
                 mapped_at_creation: false,
             }),
             spheres: Self::storage(device, "Oneiroi Spheres", 16),
+            uploaded: Vec::new(),
             visible: Self::storage(device, "Oneiroi Visible", 4),
             indirect: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Oneiroi Indirect"),
@@ -199,6 +202,7 @@ impl Culling {
         let spheres = 16 * spheres.max(1) as u64;
         if self.spheres.size() < spheres {
             self.spheres = Self::storage(device, "Oneiroi Spheres", spheres.next_power_of_two());
+            self.uploaded.clear();
         }
     }
 }
@@ -674,17 +678,46 @@ struct Prepared {
     key: (&'static str, Kind),
     bind_group: wgpu::BindGroup,
     draw: Draw,
+    /// Compute work recorded right before the draw, into the same encoder.
+    work: Work,
 }
 
-/// Brings the number of triangles over from the device, without waiting
-/// for it: what is read is what an earlier frame made.
-struct Counter {
+/// What a view computes before it is drawn: the culling of instances
+/// and the LOD prepass. It is recorded into the encoder of the draw, for
+/// all views together, so a frame hands over nothing of its own.
+struct Work {
+    /// The bind group of the culling and how many instances it goes over.
+    cull: Option<(wgpu::BindGroup, u32)>,
+    /// The LOD prepass, and how its first step is dispatched.
+    prepass: Option<Split>,
+    /// Whether the counts of the prepass are copied for the CPU this frame.
+    count: bool,
+}
+
+/// How the first step of the LOD prepass is dispatched: over the instances
+/// the culling found, or over every patch.
+#[derive(Clone, Copy)]
+enum Split {
+    Culled,
+    Direct(u32, u32),
+}
+
+/// Brings what the prepass of every view counted over from the device,
+/// without waiting for it: what is read is what an earlier frame made. One
+/// buffer for all views, mapped at most once at a time.
+struct Counts {
+    /// [`COUNTED_WORDS`] for every view, by its index.
     readback: wgpu::Buffer,
-    /// Set once `readback` can be read.
+    /// Set by the device once `readback` can be read.
     ready: Arc<AtomicBool>,
-    /// Whether `readback` is on its way, so it can not be used now.
+    /// Set when a draw copied into `readback`, so the next frame maps it.
+    copied: AtomicBool,
+    /// Whether `readback` is mapped or on its way, so it can not be used.
     pending: bool,
-    last: Option<Counted>,
+    /// The views which copy into `readback`, by their index.
+    marked: Vec<bool>,
+    /// What was last read, by the index of the view.
+    last: Vec<Option<Counted>>,
 }
 
 /// What the prepass counted, see [`DrawStage::triangles`].
@@ -695,42 +728,94 @@ struct Counted {
 }
 
 /// The words of the state from [`LOD_TRIANGLES`] to [`LOD_TURNED_AWAY`],
-/// which [`Counter`] reads back.
+/// which [`Counts`] reads back.
 const COUNTED_WORDS: u64 = LOD_TURNED_AWAY - LOD_TRIANGLES + 1;
 
-impl Counter {
-    fn new(device: &wgpu::Device) -> Self {
+impl Counts {
+    fn new(device: &wgpu::Device, views: usize) -> Self {
         Self {
-            readback: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Oneiroi Triangles Readback"),
-                size: COUNTED_WORDS * 4,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            readback: Self::readback(device, views),
             ready: Arc::new(AtomicBool::new(false)),
+            copied: AtomicBool::new(false),
             pending: false,
-            last: None,
+            marked: Vec::new(),
+            last: Vec::new(),
         }
     }
 
-    /// Takes over what arrived since the last time.
-    fn poll(&mut self, device: &wgpu::Device) -> Option<Counted> {
-        if self.pending {
-            let _ = device.poll(wgpu::PollType::Poll);
-            if self.ready.swap(false, Ordering::AcqRel) {
-                if let Ok(bytes) = self.readback.get_mapped_range(..) {
-                    let words: [u32; COUNTED_WORDS as usize] =
-                        bytemuck::pod_read_unaligned(&bytes[..COUNTED_WORDS as usize * 4]);
-                    self.last = Some(Counted {
-                        triangles: words[0],
-                        turned_away: words[(LOD_TURNED_AWAY - LOD_TRIANGLES) as usize],
-                    });
-                }
-                self.readback.unmap();
-                self.pending = false;
-            }
+    fn readback(device: &wgpu::Device, views: usize) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Oneiroi Counts Readback"),
+            size: COUNTED_WORDS * 4 * views.max(1) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// How many views fit into `readback`.
+    fn views(&self) -> usize {
+        (self.readback.size() / (COUNTED_WORDS * 4)) as usize
+    }
+
+    /// Whether a draw may copy into `readback` now.
+    fn free(&self) -> bool {
+        !self.pending && !self.copied.load(Ordering::Acquire)
+    }
+
+    /// Maps what the last frame copied and takes over what arrived. The
+    /// device calls back when a frame is handed over, so this never polls.
+    fn receive(&mut self) {
+        if self.copied.swap(false, Ordering::AcqRel) {
+            let ready = self.ready.clone();
+            self.readback
+                .map_async(wgpu::MapMode::Read, .., move |result| {
+                    ready.store(result.is_ok(), Ordering::Release);
+                });
+            self.pending = true;
         }
-        self.last
+        if self.pending && self.ready.swap(false, Ordering::AcqRel) {
+            if let Ok(bytes) = self.readback.get_mapped_range(..) {
+                let words: &[u32] = bytemuck::cast_slice(&bytes[..]);
+                let counted = words.chunks_exact(COUNTED_WORDS as usize);
+                self.last.resize(self.marked.len(), None);
+                for ((last, marked), counted) in self.last.iter_mut().zip(&self.marked).zip(counted)
+                {
+                    if *marked {
+                        *last = Some(Counted {
+                            triangles: counted[0],
+                            turned_away: counted[(LOD_TURNED_AWAY - LOD_TRIANGLES) as usize],
+                        });
+                    }
+                }
+            }
+            self.readback.unmap();
+            self.pending = false;
+            self.marked.fill(false);
+        }
+    }
+
+    /// Makes room for `views`, once nothing is on its way.
+    fn fit(&mut self, device: &wgpu::Device, views: usize) {
+        if self.free() && self.views() < views {
+            self.readback = Self::readback(device, views.next_power_of_two());
+        }
+    }
+
+    /// Whether view `index` copies what it counts this frame, and marks it
+    /// if so.
+    fn mark(&mut self, index: usize) -> bool {
+        if !self.free() || index >= self.views() {
+            return false;
+        }
+        if self.marked.len() <= index {
+            self.marked.resize(index + 1, false);
+        }
+        self.marked[index] = true;
+        true
+    }
+
+    fn last(&self, index: usize) -> Option<Counted> {
+        self.last.get(index).copied().flatten()
     }
 }
 
@@ -738,9 +823,13 @@ impl Counter {
 struct View {
     uniform: wgpu::Buffer,
     lod_uniform: wgpu::Buffer,
+    /// Shared with every view of the same size: each pass clears it first.
     depth: wgpu::TextureView,
     prepared: Option<Prepared>,
-    counter: Counter,
+    /// The bind group of the culling of the last frame, and the buffers
+    /// it was made for: the page of the rows, the spheres and where the
+    /// visible ones go.
+    cull_bound: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
     /// The bind group of the last frame, and what it was made for. Pages
     /// and uniforms stay, so it can almost always be used again.
     bound: Option<(BindKey, wgpu::BindGroup)>,
@@ -768,7 +857,7 @@ struct BindKey {
 }
 
 impl View {
-    fn new(device: &wgpu::Device) -> Self {
+    fn new(device: &wgpu::Device, depth: wgpu::TextureView) -> Self {
         let uniform = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -781,9 +870,9 @@ impl View {
             uniform: uniform("Oneiroi Draw Args", size_of::<DrawArgs>() as u64),
             lod_uniform: uniform("Oneiroi Lod Args", size_of::<LodArgs>() as u64),
             instance_uniform: uniform("Oneiroi Instance Args", size_of::<InstanceArgs>() as u64),
-            depth: depth_texture(device, (1, 1)),
+            depth,
             prepared: None,
-            counter: Counter::new(device),
+            cull_bound: None,
             bound: None,
             culling: None,
             lod: None,
@@ -813,6 +902,10 @@ pub struct DrawStage {
     /// Whether the device can run task and mesh shaders.
     mesh_shaders: bool,
     views: Vec<View>,
+    /// The depth buffers of the views, by their size.
+    depths: Vec<((u32, u32), wgpu::TextureView)>,
+    /// What the prepass of every view counted.
+    counts: Counts,
     bind_groups: usize,
     cull: Option<CullPipelines>,
     /// The shaders still being compiled on another thread.
@@ -833,6 +926,8 @@ impl DrawStage {
                 && !std::env::var("ONEIROI_MESH_SHADERS")
                     .is_ok_and(|value| value.eq_ignore_ascii_case("off")),
             views: Vec::new(),
+            depths: Vec::new(),
+            counts: Counts::new(device, 1),
             bind_groups: 0,
             cull: None,
             background: None,
@@ -1085,14 +1180,17 @@ impl DrawStage {
         view: &DrawView,
     ) {
         self.receive_pipelines();
+        self.counts.receive();
+        self.counts.fit(device, index + 1);
+        let size = (target_size.0.max(1), target_size.1.max(1));
         while self.views.len() <= index {
-            self.views.push(View::new(device));
+            let depth = self.depth(device, size);
+            self.views.push(View::new(device, depth));
         }
-        let slot = &mut self.views[index];
-        slot.prepared = None;
-        let texture = slot.depth.texture();
-        if (texture.width(), texture.height()) != (target_size.0.max(1), target_size.1.max(1)) {
-            slot.depth = depth_texture(device, target_size);
+        self.views[index].prepared = None;
+        let texture = self.views[index].depth.texture();
+        if (texture.width(), texture.height()) != size {
+            self.views[index].depth = self.depth(device, size);
         }
 
         // A surface picks its own detail if it is asked to, with mesh
@@ -1261,7 +1359,9 @@ impl DrawStage {
         };
 
         // Instances are culled first, and then drawn as many as are left.
-        if let (Some(instanced), Some(culling), Some(cull)) = (instanced, &slot.culling, &self.cull)
+        let mut cull = None;
+        if let (Some(instanced), Some(culling), Some(pipelines)) =
+            (instanced, &mut slot.culling, &self.cull)
         {
             let viewport = view
                 .auto
@@ -1279,52 +1379,52 @@ impl DrawStage {
                 _padding: 0,
             };
             queue.write_buffer(&culling.uniform, 0, bytemuck::bytes_of(&args));
-            if !instanced.spheres.is_empty() {
+            // The shape of instances seldom changes while they are drawn.
+            if !instanced.spheres.is_empty() && culling.uploaded != instanced.spheres {
                 queue.write_buffer(&culling.spheres, 0, bytemuck::cast_slice(instanced.spheres));
+                culling.uploaded.clear();
+                culling.uploaded.extend_from_slice(instanced.spheres);
             }
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Oneiroi Cull"),
-                layout: &cull.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: instanced.rows.0.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: culling.uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: culling.spheres.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: culling.visible.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: culling.indirect.as_entire_binding(),
-                    },
-                ],
-            });
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Oneiroi Cull"),
-            });
-            encoder.clear_buffer(&culling.visible, 0, Some(4));
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Oneiroi Cull"),
-                    timestamp_writes: None,
-                });
-                pass.set_bind_group(0, &bind_group, &[]);
-                pass.set_pipeline(&cull.cull);
-                let (x, y) = folded(instances, 64);
-                pass.dispatch_workgroups(x, y, 1);
-                pass.set_pipeline(&cull.finish);
-                pass.dispatch_workgroups(1, 1, 1);
-            }
-            queue.submit([encoder.finish()]);
+            let key = [
+                instanced.rows.0.clone(),
+                culling.spheres.clone(),
+                culling.visible.clone(),
+            ];
+            let bind_group = match &slot.cull_bound {
+                Some((bound, bind_group)) if *bound == key => bind_group.clone(),
+                _ => {
+                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Oneiroi Cull"),
+                        layout: &pipelines.layout,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: instanced.rows.0.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: culling.uniform.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: culling.spheres.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: culling.visible.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: culling.indirect.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    self.bind_groups += 1;
+                    slot.cull_bound = Some((key, bind_group.clone()));
+                    bind_group
+                }
+            };
+            cull = Some((bind_group, instances));
             if let Draw::Vertices { .. } = draw {
                 draw = Draw::Indirect {
                     buffer: culling.indirect.clone(),
@@ -1400,37 +1500,126 @@ impl DrawStage {
         };
 
         // Which pieces every patch is cut into, how fine each is drawn and
-        // which are seen, sorted into buckets.
-        if let (Some((pipelines, buffers)), Some((prepass_group, buckets))) = (lod, &slot.lod_bound)
-        {
-            let prepass = &pipelines.prepass;
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Oneiroi Lod Prepass"),
+        // which are seen, sorted into buckets: recorded with the draw.
+        let mut prepass = None;
+        if let (Some(_), Some((_, buckets))) = (lod, &slot.lod_bound) {
+            prepass = Some(match (&cull, &slot.culling) {
+                (Some(_), Some(_)) => Split::Culled,
+                _ => {
+                    let (x, y) = folded(capacity, LodShader::COUNT_GROUP);
+                    Split::Direct(x, y)
+                }
             });
+            if let Draw::Lod { buckets: bound, .. } = &mut draw {
+                *bound = buckets.clone();
+            }
+        }
+        let count = prepass.is_some() && count && self.counts.mark(index);
+        self.views[index].prepared = Some(Prepared {
+            key,
+            bind_group,
+            draw,
+            work: Work {
+                cull,
+                prepass,
+                count,
+            },
+        });
+    }
+
+    /// A depth buffer of `size`, the same for every view of that size.
+    fn depth(&mut self, device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+        if let Some((_, depth)) = self.depths.iter().find(|(of, _)| *of == size) {
+            return depth.clone();
+        }
+        // Sizes no view has anymore are let go.
+        let views = &self.views;
+        self.depths.retain(|(of, _)| {
+            views.iter().any(|view| {
+                let texture = view.depth.texture();
+                (texture.width(), texture.height()) == *of
+            })
+        });
+        let depth = depth_texture(device, size);
+        self.depths.push((size, depth.clone()));
+        depth
+    }
+
+    /// Records what views compute before they are drawn: the culling of
+    /// all of them in one pass, then the steps of their LOD prepass, each
+    /// step of all of them in one pass, and copies what they counted.
+    fn record_work<'a>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        views: impl Iterator<Item = (usize, &'a View)> + Clone,
+    ) {
+        let work = views.filter_map(|(index, view)| {
+            let prepared = view.prepared.as_ref()?;
+            let pipeline = self.pipelines.get(&prepared.key)?.as_ref()?;
+            Some((index, view, prepared, pipeline))
+        });
+        let culled = work.clone().filter_map(|(_, view, prepared, _)| {
+            let (bind_group, instances) = prepared.work.cull.as_ref()?;
+            Some((view.culling.as_ref()?, bind_group, *instances))
+        });
+        if let Some(pipelines) = &self.cull
+            && culled.clone().next().is_some()
+        {
+            for (culling, _, _) in culled.clone() {
+                encoder.clear_buffer(&culling.visible, 0, Some(4));
+            }
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Oneiroi Cull"),
+                timestamp_writes: None,
+            });
+            for (_, bind_group, instances) in culled {
+                pass.set_bind_group(0, bind_group, &[]);
+                pass.set_pipeline(&pipelines.cull);
+                let (x, y) = folded(instances, 64);
+                pass.dispatch_workgroups(x, y, 1);
+                pass.set_pipeline(&pipelines.finish);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+        }
+
+        let prepasses = work.filter_map(|(index, view, prepared, pipeline)| {
+            let split = prepared.work.prepass?;
+            let buffers = view.lod.as_ref()?;
+            let (bind_group, _) = view.lod_bound.as_ref()?;
+            let prepass = &pipeline.lod.as_ref()?.prepass;
+            let culled = view.culling.as_ref().map(|culling| &culling.indirect);
+            Some((index, prepared, prepass, buffers, bind_group, split, culled))
+        });
+        if prepasses.clone().next().is_none() {
+            return;
+        }
+        for (_, _, _, buffers, ..) in prepasses.clone() {
             encoder.clear_buffer(
                 &buffers.state,
                 LOD_CLEARED.start * 4,
                 Some((LOD_CLEARED.end - LOD_CLEARED.start) * 4),
             );
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Oneiroi Lod Split"),
-                    timestamp_writes: None,
-                });
-                pass.set_bind_group(0, prepass_group, &[]);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Oneiroi Lod Split"),
+                timestamp_writes: None,
+            });
+            for (_, _, prepass, _, bind_group, split, culled) in prepasses.clone() {
+                pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.split);
-                match (&instanced, &slot.culling) {
-                    (Some(_), Some(culling)) => {
-                        pass.dispatch_workgroups_indirect(&culling.indirect, CULL_COUNT * 4)
+                match (split, culled) {
+                    (Split::Culled, Some(indirect)) => {
+                        pass.dispatch_workgroups_indirect(indirect, CULL_COUNT * 4)
                     }
-                    _ => {
-                        let (x, y) = folded(capacity, LodShader::COUNT_GROUP);
-                        pass.dispatch_workgroups(x, y, 1);
-                    }
+                    (Split::Direct(x, y), _) => pass.dispatch_workgroups(x, y, 1),
+                    (Split::Culled, None) => continue,
                 }
                 pass.set_pipeline(&prepass.split_done);
                 pass.dispatch_workgroups(1, 1, 1);
             }
+        }
+        for (_, _, _, buffers, ..) in prepasses.clone() {
             encoder.copy_buffer_to_buffer(
                 &buffers.state,
                 LOD_LOOK_ARGS * 4,
@@ -1438,12 +1627,14 @@ impl DrawStage {
                 0,
                 12,
             );
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Oneiroi Lod Look"),
-                    timestamp_writes: None,
-                });
-                pass.set_bind_group(0, prepass_group, &[]);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Oneiroi Lod Look"),
+                timestamp_writes: None,
+            });
+            for (_, _, prepass, buffers, bind_group, ..) in prepasses.clone() {
+                pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.look);
                 pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
                 pass.set_pipeline(&prepass.buckets);
@@ -1451,53 +1642,51 @@ impl DrawStage {
                 pass.set_pipeline(&prepass.scatter);
                 pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
             }
-            let counter = &mut slot.counter;
-            let counting = count && !counter.pending;
-            if counting {
+        }
+        let mut copied = false;
+        for (index, prepared, _, buffers, ..) in prepasses {
+            if prepared.work.count && index < self.counts.views() {
                 encoder.copy_buffer_to_buffer(
                     &buffers.state,
                     LOD_TRIANGLES * 4,
-                    &counter.readback,
-                    0,
+                    &self.counts.readback,
+                    index as u64 * COUNTED_WORDS * 4,
                     COUNTED_WORDS * 4,
                 );
-            }
-            queue.submit([encoder.finish()]);
-            if counting {
-                let ready = counter.ready.clone();
-                counter
-                    .readback
-                    .map_async(wgpu::MapMode::Read, .., move |result| {
-                        ready.store(result.is_ok(), Ordering::Release);
-                    });
-                counter.pending = true;
-            }
-            if let Draw::Lod { buckets: bound, .. } = &mut draw {
-                *bound = buckets.clone();
+                copied = true;
             }
         }
-        slot.prepared = Some(Prepared {
-            key,
-            bind_group,
-            draw,
-        });
+        if copied {
+            self.counts.copied.store(true, Ordering::Release);
+        }
+    }
+
+    /// Maps what the last frame counted and takes over what arrived since.
+    /// Preparing a view does this as well.
+    pub fn receive_counts(&mut self) {
+        self.counts.receive();
+    }
+
+    /// Whether what was counted is still on its way to the CPU: once this
+    /// is false after [`DrawStage::receive_counts`], [`DrawStage::triangles`]
+    /// tells what the last frame counted.
+    pub fn counting(&self) -> bool {
+        !self.counts.free()
     }
 
     /// How many triangles a view got the last time they were counted.
     /// They are counted when a view is prepared with [`AutoDetail::count`],
     /// and arrive some frames later without anybody waiting for them.
-    pub fn triangles(&mut self, device: &wgpu::Device, index: usize) -> Option<u32> {
-        let counted = self.views.get_mut(index)?.counter.poll(device)?;
-        Some(counted.triangles)
+    pub fn triangles(&self, index: usize) -> Option<u32> {
+        Some(self.counts.last(index)?.triangles)
     }
 
     /// How many triangles the pieces in view of a view would have had
     /// which face away from it, counted with [`DrawStage::triangles`].
     /// They are not drawn, and not among those, unless the colours are
     /// [`LodColors::Facing`].
-    pub fn turned_away(&mut self, device: &wgpu::Device, index: usize) -> Option<u32> {
-        let counted = self.views.get_mut(index)?.counter.poll(device)?;
-        Some(counted.turned_away)
+    pub fn turned_away(&self, index: usize) -> Option<u32> {
+        Some(self.counts.last(index)?.turned_away)
     }
 
     /// [`DrawStage::render_view`] for the first view.
@@ -1528,6 +1717,7 @@ impl DrawStage {
         let Some(Some(pipeline)) = self.pipelines.get(&prepared.key) else {
             return;
         };
+        self.record_work(encoder, std::iter::once((index, view)));
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw Pass"),
@@ -1571,6 +1761,7 @@ impl DrawStage {
         let Some(first) = self.views.first() else {
             return;
         };
+        self.record_work(encoder, self.views.iter().enumerate());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw All Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

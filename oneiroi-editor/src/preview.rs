@@ -355,6 +355,16 @@ impl Primitive for Shot {
             Shown::Drawn(drawn) => {
                 // Every value into a view of its own, all seen the same way.
                 pipeline.stage.clear();
+                // What the CPU wrote and the kernels recorded is handed over
+                // once, before any view reads it.
+                {
+                    let (store, executor) = session.engine_mut().parts_mut();
+                    let Some(gpu) = executor.gpu_mut() else {
+                        return;
+                    };
+                    let _span = crate::profile::span("views.sync");
+                    gpu.sync(store);
+                }
                 let mut counted = Some(0);
                 let mut turned_away = Some(0);
                 for (
@@ -377,13 +387,9 @@ impl Primitive for Shot {
                             .cloned()
                     };
                     let (store, executor) = session.engine_mut().parts_mut();
-                    let Some(gpu) = executor.gpu_mut() else {
+                    let Some(gpu) = executor.gpu() else {
                         return;
                     };
-                    {
-                        let _span = crate::profile::span("views.sync");
-                        gpu.sync(store);
-                    }
                     let _span = crate::profile::span("views.prepare_view");
                     let mut view = view;
                     if drawable.topology == Topology::Line {
@@ -432,10 +438,10 @@ impl Primitive for Shot {
                     // surface which is drawn.
                     if drawable.topology == Topology::Surface {
                         counted = counted
-                            .zip(pipeline.stage.triangles(device, index))
+                            .zip(pipeline.stage.triangles(index))
                             .map(|(a, b)| a + b);
                         turned_away = turned_away
-                            .zip(pipeline.stage.turned_away(device, index))
+                            .zip(pipeline.stage.turned_away(index))
                             .map(|(a, b)| a + b);
                     }
                 }

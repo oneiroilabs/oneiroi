@@ -780,18 +780,24 @@ fn counted_with(
 ) -> (u32, u32) {
     let view = scene.auto(pixels, colors);
     scene.drawn(stage, view);
-    scene
-        .device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .unwrap();
+    arrived(scene, stage);
     (
-        stage
-            .triangles(&scene.device, 0)
-            .expect("they were counted"),
-        stage
-            .turned_away(&scene.device, 0)
-            .expect("they were counted"),
+        stage.triangles(0).expect("they were counted"),
+        stage.turned_away(0).expect("they were counted"),
     )
+}
+
+/// Waits until what the last frame counted is there to read.
+fn arrived(scene: &Scene, stage: &mut DrawStage) {
+    assert!(stage.counting(), "the last frame counted");
+    while stage.counting() {
+        stage.receive_counts();
+        scene
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        stage.receive_counts();
+    }
 }
 
 #[test]
@@ -925,6 +931,59 @@ fn several_views_draw_the_same_patches() {
             (ran.gpu, ran.cpu, ran.downloads)
         );
         scene.camera = front;
+    }
+}
+
+/// Views drawn together count into one buffer, each at its own place:
+/// every one gets what it counts when it is drawn alone.
+#[test]
+fn several_views_count_their_own_triangles() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let front = scene.camera;
+        let front_view = scene.auto(6.0, LodColors::Shaded);
+        let alone_front = counted(&mut scene, &mut stage, 6.0);
+        scene.camera.frame(Vec3::ZERO, 40.0);
+        let far_view = scene.auto(6.0, LodColors::Shaded);
+        let alone_far = counted(&mut scene, &mut stage, 6.0);
+        scene.camera = front;
+        assert!(alone_front > alone_far, "{name}: {alone_front} {alone_far}");
+
+        let key = scene.engine.output_key(&scene.instance, "surface").unwrap();
+        let program = scene.engine.programs().get(scene.instance.program());
+        let drawable = *scene
+            .registry
+            .drawable(&program.slot(program.outputs[0].slot).ty)
+            .unwrap();
+        let (store, executor) = scene.engine.parts_mut();
+        executor.sync(store);
+        let handle = store.get(key).unwrap();
+        let page = executor.page(handle.page).unwrap();
+        // The far one first, so the front one is no leftover of view 0.
+        for (index, view) in [far_view, front_view, far_view].iter().enumerate() {
+            stage.prepare_view(
+                index,
+                &scene.device,
+                &scene.queue,
+                (SIZE, SIZE),
+                &drawable,
+                page,
+                handle,
+                view,
+            );
+        }
+        picture(&scene.device, &scene.queue, |encoder, target| {
+            stage.render_all(encoder, target, None)
+        });
+        arrived(&scene, &mut stage);
+        let counted: Vec<_> = (0..3).map(|index| stage.triangles(index)).collect();
+        assert_eq!(
+            counted,
+            [Some(alone_far), Some(alone_front), Some(alone_far)],
+            "{name}"
+        );
     }
 }
 
@@ -1132,39 +1191,24 @@ fn instances_out_of_view_are_left_out() {
     };
     for (name, mut stage) in stages(&scene) {
         let all = scene.instances(&mut stage, scene.auto(4.0, LodColors::Shaded), 0.0);
-        scene
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        let triangles = stage.triangles(&scene.device, 0).unwrap();
+        arrived(&scene, &mut stage);
+        let triangles = stage.triangles(0).unwrap();
         assert!(covered(&all) > 300 && triangles > 0, "{name}");
 
         // Only the instance at one end is in view.
         let camera = scene.camera;
         scene.camera.frame(Vec3::new(-3.0, -3.0, 0.0), 1.5);
         let one = scene.instances(&mut stage, scene.auto(4.0, LodColors::Shaded), 0.0);
-        scene
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
+        arrived(&scene, &mut stage);
         assert!(covered(&one) > 0, "{name}");
 
-        // None of them.
+        // None of them. Counting comes after the culling, and finds
+        // nothing left.
         scene.camera.frame(Vec3::new(0.0, 60.0, 0.0), 7.0);
         let none = scene.instances(&mut stage, scene.auto(4.0, LodColors::Shaded), 0.0);
-        scene
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
+        arrived(&scene, &mut stage);
         assert_eq!(covered(&none), 0, "{name}");
-        // Counting comes after the culling, and finds nothing left.
-        let _ = stage.triangles(&scene.device, 0);
-        let _ = scene.instances(&mut stage, scene.auto(4.0, LodColors::Shaded), 0.0);
-        scene
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        assert_eq!(stage.triangles(&scene.device, 0), Some(0), "{name}");
+        assert_eq!(stage.triangles(0), Some(0), "{name}");
 
         // All in view, but each smaller than asked for.
         scene.camera = camera;
