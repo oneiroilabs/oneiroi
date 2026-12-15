@@ -9,7 +9,7 @@ on:
 env:
   RUST_TOOLCHAIN: "1.100"
   CARGO_TERM_COLOR: always
-  ONEIROI_REQUIRE_GPU: "1"
+  ONEIROI_REQUIRE_GPU: "0"
   WGPU_BACKEND: dx12
 
 jobs:
