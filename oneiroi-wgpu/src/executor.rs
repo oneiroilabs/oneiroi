@@ -526,12 +526,12 @@ impl GpuExecutor {
     fn pipeline(&mut self, node: &'static NodeDef) -> Option<&Pipeline> {
         self.receive_pipelines();
         if !self.pipelines.contains_key(node.id) {
-            // The CPU runs it until the other thread has it ready.
-            if self
-                .background
-                .as_ref()
-                .is_some_and(|background| background.is_pending(&node.id))
+            // The CPU runs it until the other thread has it ready, which
+            // compiles it next.
+            if let Some(background) = &self.background
+                && background.is_pending(&node.id)
             {
+                background.hurry(&node.id);
                 return None;
             }
             let bindless = self.bindless.as_ref()?;
