@@ -72,8 +72,13 @@ pub struct GpuStats {
     pub gpu: usize,
     /// How many nodes ran on the CPU.
     pub cpu: usize,
-    /// How many compute passes the nodes on the GPU took together.
+    /// How many dispatches the nodes on the GPU took together, one for
+    /// every stage and output of all calls of one node.
     pub dispatches: usize,
+    /// How many compute passes the dispatches were recorded in: one for
+    /// each level of the work, and one more for every stage a kernel of
+    /// the level runs before its outputs.
+    pub passes: usize,
     /// How many values were brought back from the GPU.
     pub downloads: usize,
     /// How many buffers the executor made. Once every page of the store
@@ -142,6 +147,36 @@ fn passes(node: &NodeDef, kernel: &GpuKernel) -> Vec<Pass> {
             stage: false,
         });
     stages.chain(outputs).collect()
+}
+
+/// The dispatches of one level of the work, recorded once all of it is
+/// known, so that everything which can run together shares a compute pass.
+#[derive(Default)]
+struct Level {
+    /// In the order they were asked for.
+    dispatches: Vec<Dispatch>,
+    /// The calls of every dispatch, one after the other.
+    calls: Vec<u32>,
+}
+
+struct Dispatch {
+    /// Which pass of the level it runs in. A stage of a kernel has to be
+    /// done before its next stage or its outputs read it, so stage `n`
+    /// runs in pass `n`, and the outputs after the last stage. Kernels
+    /// without stages run all in the first.
+    step: u32,
+    label: &'static str,
+    pipeline: wgpu::ComputePipeline,
+    /// Where its calls are in [`Level::calls`].
+    calls: std::ops::Range<u32>,
+    groups: (u32, u32),
+}
+
+impl Level {
+    fn clear(&mut self) {
+        self.dispatches.clear();
+        self.calls.clear();
+    }
 }
 
 /// Calls of one node to run on the GPU together, with what is known before
@@ -246,8 +281,16 @@ pub struct GpuExecutor {
     /// time, and it is needed for every input of every call.
     limits: wgpu::Limits,
     readback: Option<wgpu::Buffer>,
+    /// The compute pass being recorded into, ended at every point where
+    /// what comes after reads what came before.
+    pass: Option<wgpu::ComputePass<'static>>,
+    /// The pages bound in `pass`.
+    pass_pages: Option<wgpu::BindGroup>,
     /// Work which was recorded and not handed over yet.
     encoder: Option<wgpu::CommandEncoder>,
+    /// What the level being planned dispatches, kept between runs for
+    /// its memory.
+    level: Level,
     /// By the id of the node. `None` for nodes which run on the CPU.
     pipelines: HashMap<&'static str, Option<Pipeline>>,
     /// The pipelines still being compiled on another thread.
@@ -323,7 +366,10 @@ impl GpuExecutor {
             ring,
             ring_cursor: 0,
             readback: None,
+            pass: None,
+            pass_pages: None,
             encoder: None,
+            level: Level::default(),
             pipelines: HashMap::new(),
             background: None,
             cache: None,
@@ -726,6 +772,7 @@ impl GpuExecutor {
     }
 
     fn submit_untimed(&mut self) {
+        self.end_pass();
         if let Some(mut encoder) = self.encoder.take() {
             let measured = self.profiler.as_ref().map_or(0, |profiler| profiler.used);
             if let Some(profiler) = self.profiler.as_ref().filter(|_| measured > 0) {
@@ -817,23 +864,45 @@ impl GpuExecutor {
         bind_group
     }
 
-    /// Records one compute pass which runs `pipeline` for every call.
-    fn record(
-        &mut self,
-        label: &str,
-        pipeline: &wgpu::ComputePipeline,
-        calls: &[u32],
-        groups: (u32, u32),
-    ) {
+    /// Ends the compute pass being recorded, so that what is recorded
+    /// after it sees everything recorded before.
+    fn end_pass(&mut self) {
+        self.pass = None;
+        self.pass_pages = None;
+    }
+
+    /// Records everything the level dispatches, pass by pass.
+    fn record_level(&mut self) {
+        if self.level.dispatches.is_empty() {
+            return;
+        }
         let start = std::time::Instant::now();
         let submitted = self.phases.get("submit");
-        self.record_untimed(label, pipeline, calls, groups);
+        let mut level = std::mem::take(&mut self.level);
+        // Stable, so that each pass keeps the order the dispatches were
+        // asked for in.
+        level.dispatches.sort_by_key(|dispatch| dispatch.step);
+        let mut step = level.dispatches[0].step;
+        for dispatch in &level.dispatches {
+            if dispatch.step != step {
+                self.end_pass();
+                step = dispatch.step;
+            }
+            let calls = &level.calls[dispatch.calls.start as usize..dispatch.calls.end as usize];
+            self.record_untimed(dispatch.label, &dispatch.pipeline, calls, dispatch.groups);
+        }
+        // The next level reads what this one made.
+        self.end_pass();
+        level.clear();
+        self.level = level;
         // A full ring is handed over on the way, which counts as submitting.
         let submitting = self.phases.get("submit") - submitted;
         self.phases
             .add("record", start.elapsed().saturating_sub(submitting));
     }
 
+    /// Records a dispatch which runs `pipeline` for every call into the
+    /// compute pass being recorded, which it begins if there is none.
     fn record_untimed(
         &mut self,
         label: &str,
@@ -841,9 +910,26 @@ impl GpuExecutor {
         calls: &[u32],
         groups: (u32, u32),
     ) {
+        // Hands over what was recorded when the ring is full, which ends
+        // the pass.
         let offset = self.push_calls(calls);
-        let bind_group = self.bind_group();
+        let pages = self.bind_group();
         let calls = self.bindless.as_ref().unwrap().calls.clone();
+        if self.pass.is_none() {
+            self.begin_pass(label);
+        }
+        let pass = self.pass.as_mut().expect("begun right above");
+        if self.pass_pages.as_ref() != Some(&pages) {
+            pass.set_bind_group(0, &pages, &[]);
+            self.pass_pages = Some(pages);
+        }
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, &calls, &[offset]);
+        pass.dispatch_workgroups(groups.0, groups.1, 1);
+        self.stats.dispatches += 1;
+    }
+
+    fn begin_pass(&mut self, label: &str) {
         if self
             .profiler
             .as_ref()
@@ -866,16 +952,14 @@ impl GpuExecutor {
                 end_of_pass_write_index: Some(first + 1),
             }
         });
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(label),
-            timestamp_writes,
-        });
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.set_bind_group(1, &calls, &[offset]);
-        pass.dispatch_workgroups(groups.0, groups.1, 1);
-        drop(pass);
-        self.stats.dispatches += 1;
+        let pass = encoder
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(label),
+                timestamp_writes,
+            })
+            .forget_lifetime();
+        self.pass = Some(pass);
+        self.stats.passes += 1;
     }
 
     /// Runs every call of one node which is in `items`. The ones the device
@@ -953,7 +1037,8 @@ impl GpuExecutor {
         self.dispatch(store, node, &batch);
     }
 
-    /// A compute pass per stage and per output for all of `batch`.
+    /// Plans a dispatch per stage and per output for all of `batch`, which
+    /// are recorded with the rest of the level.
     fn dispatch(&mut self, store: &mut Store, node: &'static NodeDef, batch: &Batch<'_>) {
         if batch.len() == 0 {
             return;
@@ -1012,40 +1097,48 @@ impl GpuExecutor {
             return;
         }
 
-        let call_words = self.pipelines[node.id].as_ref().unwrap().call_words;
-        let mut calls = Vec::with_capacity(batch.len() * call_words);
+        let stages = passes.iter().filter(|pass| pass.stage).count();
+        let pipelines = &self.pipelines[node.id].as_ref().unwrap().pipelines;
+        let level = &mut self.level;
         for (index, pass) in passes.iter().enumerate() {
             if pass.words_of.is_some() {
                 continue;
             }
-            calls.clear();
+            let start = level.calls.len();
             let mut most = 0;
             for call in 0..batch.len() {
                 let targets = &targets[call * count..][..count];
                 for input in batch.inputs(call) {
-                    calls.extend([input.page, input.offset, input.len]);
+                    level.calls.extend([input.page, input.offset, input.len]);
                 }
                 for (stage, handle) in passes.iter().zip(targets).filter(|(pass, _)| pass.stage) {
                     let handle = handle.expect("every stage has a place");
                     debug_assert!(stage.stage);
-                    calls.extend([handle.page, handle.offset, handle.len]);
+                    level.calls.extend([handle.page, handle.offset, handle.len]);
                 }
                 let target = targets[index].unwrap();
                 let elements = batch.elements(call)[index];
                 most = most.max(elements);
-                calls.extend([target.page, target.offset, elements as u32]);
+                level
+                    .calls
+                    .extend([target.page, target.offset, elements as u32]);
             }
             if most == 0 {
+                level.calls.truncate(start);
                 continue;
             }
-            let groups = (
-                most.div_ceil(WORKGROUP_SIZE as usize) as u32,
-                batch.len() as u32,
-            );
-            let pipeline = self.pipelines[node.id].as_ref().unwrap().pipelines[index]
-                .clone()
-                .expect("passes made on the GPU have a pipeline");
-            self.record(node.id, &pipeline, &calls, groups);
+            level.dispatches.push(Dispatch {
+                step: index.min(stages) as u32,
+                label: node.id,
+                pipeline: pipelines[index]
+                    .clone()
+                    .expect("passes made on the GPU have a pipeline"),
+                calls: start as u32..level.calls.len() as u32,
+                groups: (
+                    most.div_ceil(WORKGROUP_SIZE as usize) as u32,
+                    batch.len() as u32,
+                ),
+            });
         }
         self.stats.gpu += batch.len();
     }
@@ -1142,6 +1235,9 @@ impl GpuExecutor {
 
 impl Executor for GpuExecutor {
     fn execute(&mut self, store: &mut Store, work: &[Work]) {
+        if work.is_empty() {
+            return;
+        }
         // Work which reads nothing of this batch is level 0, work which
         // reads from level 0 is level 1 and so on. Whatever shares a level
         // can run in any order, and therefore together.
@@ -1177,6 +1273,7 @@ impl Executor for GpuExecutor {
             for (node, items) in nodes {
                 self.run_node(store, node, &items);
             }
+            self.record_level();
         }
         self.submit();
     }
@@ -1222,16 +1319,22 @@ impl Executor for GpuExecutor {
         }
         let pipeline = self.bindless.as_ref().unwrap().gather.clone();
         let max_rows = (CALL_WINDOW as usize / GATHER_CALL_WORDS).min(max_groups as usize);
+        let mut level = std::mem::take(&mut self.level);
         for chunk in calls.chunks(max_rows) {
             let most = chunk.iter().map(|call| call[2]).max().unwrap_or(0);
-            let flat: Vec<u32> = chunk.iter().flatten().copied().collect();
-            self.record(
-                "Oneiroi Gather",
-                &pipeline,
-                &flat,
-                (most.div_ceil(64), chunk.len() as u32),
-            );
+            let start = level.calls.len() as u32;
+            level.calls.extend(chunk.iter().flatten());
+            level.dispatches.push(Dispatch {
+                step: 0,
+                label: "Oneiroi Gather",
+                pipeline: pipeline.clone(),
+                calls: start..level.calls.len() as u32,
+                groups: (most.div_ceil(64), chunk.len() as u32),
+            });
         }
+        self.level = level;
+        // The pieces do not overlap, so they share a pass.
+        self.record_level();
     }
 
     fn download(&mut self, store: &mut Store, keys: &[ContentKey]) {
