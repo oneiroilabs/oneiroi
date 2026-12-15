@@ -140,8 +140,7 @@ pub const LOD_RECORD_WORDS: u64 = 9;
 
 /// How many buckets the patches are sorted into by how fine they are
 /// drawn, both ways: every level from 0 to [`MAX_LOD_LEVEL`] along times
-/// every one across. Without mesh shaders each is a draw of its own, all
-/// of them handed over at once.
+/// every one across. Without mesh shaders each is a draw of its own.
 pub const LOD_BUCKETS: u64 = (MAX_LOD_LEVEL as u64 + 1) * (MAX_LOD_LEVEL as u64 + 1);
 
 /// Where the LOD prepass keeps what it finds, in words of its state
@@ -182,14 +181,15 @@ pub const LOD_STATE_WORDS: u64 = LOD_BASES + LOD_BUCKETS;
 /// from [`LOD_EXTRA`] on, up to the bases.
 pub const LOD_CLEARED: std::ops::Range<u64> = LOD_EXTRA..LOD_BASES;
 
-/// Without mesh shaders, the draw of a bucket starts at the bucket shifted
-/// up by this many bits, so the vertex index tells which bucket it is of:
-/// every bucket of one view is drawn by the same multi draw, with nothing
-/// bound in between. The finest bucket has `6 << (2 * MAX_LOD_LEVEL)`
-/// vertices, which have to fit below.
-pub const LOD_BUCKET_SHIFT: u32 = 2 * MAX_LOD_LEVEL + 3;
+/// The uniform of a draw of one bucket, at a dynamic offset of the
+/// bucket times [`LOD_BUCKET_STRIDE`] bytes.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct LodBucket {
+    pub bucket: u32,
+    pub _padding: [u32; 3],
+}
 
-const _: () = {
-    assert!(6 << (2 * MAX_LOD_LEVEL) <= 1u64 << LOD_BUCKET_SHIFT);
-    assert!(LOD_BUCKETS << LOD_BUCKET_SHIFT <= u32::MAX as u64);
-};
+/// How far apart the uniforms of the buckets are, in bytes: what every
+/// device allows a dynamic offset to be a multiple of.
+pub const LOD_BUCKET_STRIDE: u64 = 256;
