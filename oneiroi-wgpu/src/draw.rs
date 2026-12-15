@@ -949,6 +949,13 @@ impl DrawStage {
             .is_some_and(|background| background.is_pending(&job))
     }
 
+    /// Compiles `job` next, if it was not started yet.
+    fn hurry(&self, job: Job) {
+        if let Some(background) = &self.background {
+            background.hurry(&job);
+        }
+    }
+
     fn receive_pipelines(&mut self) {
         let Some(mut background) = self.background.take() else {
             return;
@@ -1102,9 +1109,14 @@ impl DrawStage {
                 break kind;
             }
             if self.is_pending(Job::Draw(key.0, kind)) {
+                // What is on screen is compiled before everything else: the
+                // shader of fixed steps, then the one which picks its own
+                // detail.
+                self.hurry(Job::Draw(key.0, kind));
+                self.hurry(Job::Draw(key.0, Kind::Fixed));
                 // While the shader which picks its own detail compiles, the
-                // one of fixed steps draws, which is compiled first. Until
-                // that one is there as well, nothing is drawn.
+                // one of fixed steps draws. Until that one is there as well,
+                // nothing is drawn.
                 if kind != Kind::Fixed && self.pipelines.contains_key(&(key.0, Kind::Fixed)) {
                     break Kind::Fixed;
                 }
@@ -1131,6 +1143,7 @@ impl DrawStage {
         };
         if instanced.is_some() && self.cull.is_none() {
             if self.is_pending(Job::Cull) {
+                self.hurry(Job::Cull);
                 return;
             }
             self.cull = Some(CullPipelines::new(device, self.cache.as_ref()));

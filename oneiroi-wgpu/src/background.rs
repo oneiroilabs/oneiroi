@@ -8,7 +8,7 @@
 //! draws the value.
 
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     hash::Hash,
     io,
     path::{Path, PathBuf},
@@ -23,9 +23,11 @@ use std::{
 pub(crate) struct Background<K, T> {
     /// In a mutex only so that whoever holds it can be shared between
     /// threads. It is only ever reached through `&mut self`, which never
-    /// locks.
+    /// waits for the lock.
     done: Mutex<Receiver<(K, T)>>,
     pending: HashSet<K>,
+    /// What the thread has not started on yet, in the order it takes them.
+    queue: Arc<Mutex<VecDeque<K>>>,
 }
 
 impl<K, T> Background<K, T>
@@ -33,8 +35,8 @@ where
     K: Eq + Hash + Clone + Send + 'static,
     T: Send + 'static,
 {
-    /// Builds what every one of `keys` stands for, in that order, then
-    /// calls `finished`.
+    /// Builds what every one of `keys` stands for, in that order unless
+    /// [`Background::hurry`] moves one ahead, then calls `finished`.
     pub fn spawn(
         name: &str,
         keys: Vec<K>,
@@ -43,10 +45,21 @@ where
     ) -> Self {
         let (send, done) = mpsc::channel();
         let pending = keys.iter().cloned().collect();
+        let queue = Arc::new(Mutex::new(VecDeque::from(keys)));
+        let taken = queue.clone();
         std::thread::Builder::new()
             .name(name.into())
             .spawn(move || {
-                for key in keys {
+                loop {
+                    // Not locked while building, so a key can be hurried
+                    // meanwhile.
+                    let next = taken
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .pop_front();
+                    let Some(key) = next else {
+                        break;
+                    };
                     let built = build(&key);
                     // Nobody is waiting anymore when the receiver is gone.
                     if send.send((key, built)).is_err() {
@@ -59,6 +72,24 @@ where
         Self {
             done: Mutex::new(done),
             pending,
+            queue,
+        }
+    }
+
+    /// Builds `key` next, once what is being built right now is done, if
+    /// it was not started yet. For what is needed on screen, which would
+    /// otherwise wait for everything ahead of it in the order of
+    /// [`Background::spawn`].
+    pub fn hurry(&self, key: &K) {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(index) = queue.iter().position(|queued| queued == key)
+            && index > 0
+            && let Some(key) = queue.remove(index)
+        {
+            queue.push_front(key);
         }
     }
 
@@ -223,5 +254,49 @@ impl PipelineCache {
                 self.path.display()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// What is hurried is built right after what was being built, ahead of
+    /// everything else, and the rest keeps its order.
+    #[test]
+    fn a_hurried_key_is_built_next() {
+        let (started, wait_started) = mpsc::channel();
+        let (go, wait_go) = mpsc::channel::<()>();
+        let wait_go = Mutex::new(wait_go);
+        let mut background = Background::spawn(
+            "test",
+            (0..6).collect(),
+            move |key: &u32| {
+                if *key == 0 {
+                    // Holds the thread on the first key until the test
+                    // has hurried the others.
+                    started.send(()).unwrap();
+                    wait_go.lock().unwrap().recv().unwrap();
+                }
+                *key
+            },
+            || {},
+        );
+        wait_started.recv().unwrap();
+        // Already being built: changes nothing.
+        background.hurry(&0);
+        background.hurry(&4);
+        background.hurry(&5);
+        // Not one of the keys: changes nothing.
+        background.hurry(&9);
+        go.send(()).unwrap();
+        let mut order = Vec::new();
+        background.wait(|key, built| {
+            assert_eq!(key, built);
+            order.push(key);
+        });
+        assert_eq!(order, [0, 5, 4, 1, 2, 3]);
+        assert!(background.is_done());
     }
 }
