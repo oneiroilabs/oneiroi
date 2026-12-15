@@ -182,14 +182,37 @@ pub const LOD_STATE_WORDS: u64 = LOD_BASES + LOD_BUCKETS;
 /// from [`LOD_EXTRA`] on, up to the bases.
 pub const LOD_CLEARED: std::ops::Range<u64> = LOD_EXTRA..LOD_BASES;
 
-/// Without mesh shaders, the draw of a bucket starts at the bucket shifted
-/// up by this many bits, so the vertex index tells which bucket it is of:
-/// every bucket of one view is drawn by the same multi draw, with nothing
-/// bound in between. The finest bucket has `6 << (2 * MAX_LOD_LEVEL)`
-/// vertices, which have to fit below.
+/// Without mesh shaders every bucket of a view is a draw of the same multi
+/// draw, with nothing bound in between. Which bucket a vertex is of comes
+/// from [`lod_bucket_vertices`], a vertex buffer the draw of a bucket
+/// starts at the first vertex of that bucket in: the input assembler
+/// applies the first vertex itself on every backend, where the vertex
+/// index only has it on some (DX12 patches it in through root constants
+/// for each indirect draw). Each entry is the bucket shifted up by this
+/// many bits and the vertex within the bucket. The finest bucket has
+/// `6 << (2 * MAX_LOD_LEVEL)` vertices, which have to fit below.
 pub const LOD_BUCKET_SHIFT: u32 = 2 * MAX_LOD_LEVEL + 3;
 
 const _: () = {
     assert!(6 << (2 * MAX_LOD_LEVEL) <= 1u64 << LOD_BUCKET_SHIFT);
     assert!(LOD_BUCKETS << LOD_BUCKET_SHIFT <= u32::MAX as u64);
 };
+
+/// How many vertices a draw of `bucket` has: six for every cell of the
+/// grid of its levels, see `lod_bucket_levels` in the shaders.
+pub const fn lod_bucket_vertex_count(bucket: u32) -> u32 {
+    let levels = (bucket / (MAX_LOD_LEVEL + 1), bucket % (MAX_LOD_LEVEL + 1));
+    6 << (levels.0 + levels.1)
+}
+
+/// The vertex buffer of the multi draw of buckets, see
+/// [`LOD_BUCKET_SHIFT`]: for every bucket in turn, the bucket and the
+/// index of each of its vertices. The same for every view and type.
+pub fn lod_bucket_vertices() -> Vec<u32> {
+    (0..LOD_BUCKETS as u32)
+        .flat_map(|bucket| {
+            (0..lod_bucket_vertex_count(bucket))
+                .map(move |vertex| bucket << LOD_BUCKET_SHIFT | vertex)
+        })
+        .collect()
+}

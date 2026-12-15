@@ -53,8 +53,10 @@ pub enum LodMethod {
 /// - [`LodMethod::VertexPulling`]: entry points `vs_main` and `fs_main`.
 ///   Draw all buckets at [`LOD_DRAW_ARGS`](super::LOD_DRAW_ARGS) of the
 ///   state with one multi draw of [`LOD_BUCKETS`](super::LOD_BUCKETS): each
-///   starts at its bucket shifted by
-///   [`LOD_BUCKET_SHIFT`](super::LOD_BUCKET_SHIFT).
+///   starts at its first vertex in
+///   [`lod_bucket_vertices`](super::lod_bucket_vertices), the vertex
+///   buffer at location 0 (a `u32` per vertex, see
+///   [`LOD_BUCKET_SHIFT`](super::LOD_BUCKET_SHIFT)).
 ///
 /// Group 0 is the same for all of them: binding 0 is the page the patches
 /// live in (read-only `array<u32>`), binding 1 a uniform [`LodArgs`]
