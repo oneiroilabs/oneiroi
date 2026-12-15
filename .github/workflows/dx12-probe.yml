@@ -1,5 +1,5 @@
-# Temporary: runs the draw tests on DX12 WARP with and without indirect
-# call validation, at PR 21's multi draw and at the commit before it.
+# Temporary: runs each draw test on its own on DX12 WARP, with and without
+# indirect call validation, before PR 21, at PR 21 and at PR 23.
 name: DX12 probe
 
 on:
@@ -8,38 +8,41 @@ on:
 
 env:
   RUST_TOOLCHAIN: "1.100"
-  CARGO_TERM_COLOR: always
-  ONEIROI_REQUIRE_GPU: "0"
+  CARGO_TERM_COLOR: never
   WGPU_BACKEND: dx12
 
 jobs:
   draw:
     runs-on: windows-2025
-    timeout-minutes: 120
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 3
+          fetch-depth: 0
+      - run: git fetch origin 1f2db638c5ac9b0757919ec055676f4e5bb8b1c3
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
-      - name: Build draw tests at the multi draw
+      - name: Each test alone, per commit and validation
         run: |
-          git checkout 53a94d4
-          cargo test -p oneiroi-wgpu --test draw --no-run
-      - name: Multi draw, indirect validation on (as the tests make the device)
-        continue-on-error: true
-        run: cargo test -p oneiroi-wgpu --test draw -- --test-threads=1
-      - name: Multi draw, indirect validation off (as iced makes the device)
-        continue-on-error: true
-        env:
-          WGPU_VALIDATION_INDIRECT_CALL: "0"
-        run: cargo test -p oneiroi-wgpu --test draw -- --test-threads=1
-      - name: Before the multi draw, indirect validation off
-        continue-on-error: true
-        env:
-          WGPU_VALIDATION_INDIRECT_CALL: "0"
-        run: |
-          git checkout cd7e250
-          cargo test -p oneiroi-wgpu --test draw -- --test-threads=1
+          for commit in cd7e250 53a94d4 1f2db638c5ac9b0757919ec055676f4e5bb8b1c3; do
+            git checkout -q $commit
+            cargo test -q -p oneiroi-wgpu --test draw --no-run 2>/dev/null
+            tests=$(cargo test -q -p oneiroi-wgpu --test draw -- --list 2>/dev/null | sed -n 's/: test$//p')
+            for validation in 1 0; do
+              for t in $tests; do
+                out=$(WGPU_VALIDATION_INDIRECT_CALL=$validation timeout 600 cargo test -q -p oneiroi-wgpu --test draw -- --exact $t 2>&1)
+                code=$?
+                case $code in
+                  0) result=ok ;;
+                  101) result="FAILED $(echo "$out" | grep -m1 -A1 'panicked at' | tail -1)" ;;
+                  *) result="CRASH $(echo "$out" | grep -o 'exit code: [^)]*' | head -1)" ;;
+                esac
+                echo "RESULT ${commit:0:7} validation=$validation $t: $result"
+              done
+            done
+          done
