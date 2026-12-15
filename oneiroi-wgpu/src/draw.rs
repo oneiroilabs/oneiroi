@@ -740,7 +740,7 @@ impl Counts {
         if self.pending && self.ready.swap(false, Ordering::AcqRel) {
             if let Ok(bytes) = self.readback.get_mapped_range(..) {
                 let words: &[u32] = bytemuck::cast_slice(&bytes[..]);
-                let counted = words.chunks_exact(COUNTED_WORDS as usize);
+                let (counted, _) = words.as_chunks::<{ COUNTED_WORDS as usize }>();
                 self.last.resize(self.marked.len(), None);
                 for ((last, marked), counted) in self.last.iter_mut().zip(&self.marked).zip(counted)
                 {
