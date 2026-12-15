@@ -1,14 +1,10 @@
-struct LodBucket {
-    bucket: u32,
-}
-
-// Which bucket this draw is of: every bucket is drawn on its own, as many
-// instances as it has patches, each a grid of the levels of the bucket.
-@group(1) @binding(0) var<uniform> lod_bucket: LodBucket;
-
+// Every bucket is a draw of its own, all of a view in one multi draw: as
+// many instances as it has patches, each a grid of the levels of the
+// bucket. Its vertices start at the bucket, shifted up.
 @vertex
-fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
-    let bucket = lod_bucket.bucket;
+fn vs_main(@builtin(vertex_index) first_and_vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    let bucket = first_and_vertex >> LOD_BUCKET_SHIFT;
+    let vertex = first_and_vertex & ((1u << LOD_BUCKET_SHIFT) - 1u);
     let levels = lod_bucket_levels(bucket);
     // Six vertices per cell, the cells across the patch one after the
     // other.

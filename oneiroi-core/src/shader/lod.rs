@@ -51,9 +51,10 @@ pub enum LodMethod {
 ///   `fs_main`. Draw the task shaders at
 ///   [`LOD_TASK_ARGS`](super::LOD_TASK_ARGS) of the state.
 /// - [`LodMethod::VertexPulling`]: entry points `vs_main` and `fs_main`.
-///   Draw every bucket at [`LOD_DRAW_ARGS`](super::LOD_DRAW_ARGS) of the
-///   state, with its [`LodBucket`](super::LodBucket) at the dynamic offset
-///   of group 1, binding 0.
+///   Draw all buckets at [`LOD_DRAW_ARGS`](super::LOD_DRAW_ARGS) of the
+///   state with one multi draw of [`LOD_BUCKETS`](super::LOD_BUCKETS): each
+///   starts at its bucket shifted by
+///   [`LOD_BUCKET_SHIFT`](super::LOD_BUCKET_SHIFT).
 ///
 /// Group 0 is the same for all of them: binding 0 is the page the patches
 /// live in (read-only `array<u32>`), binding 1 a uniform [`LodArgs`]
@@ -157,6 +158,7 @@ fn constants(out: &mut String) {
         "const LOD_RECORD_WORDS: u32 = {LOD_RECORD_WORDS}u;
 const LOD_MAX_LEVEL: u32 = {MAX_LOD_LEVEL}u;
 const LOD_BUCKETS: u32 = {LOD_BUCKETS}u;
+const LOD_BUCKET_SHIFT: u32 = {LOD_BUCKET_SHIFT}u;
 const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
 const LOD_TASK_ARGS: u32 = {LOD_TASK_ARGS}u;
 const LOD_DRAW_ARGS: u32 = {LOD_DRAW_ARGS}u;
