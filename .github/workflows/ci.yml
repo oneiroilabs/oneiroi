@@ -78,8 +78,9 @@ jobs:
   # The draw and GPU tests on DX12, with WARP, the software adapter of
   # Windows. Only DX12 hands `vertex_index` and `instance_index` to shaders
   # through root constants, which a host's instance flags can leave at 0
-  # in indirect draws. WARP has no mesh shaders, so only vertex pulling is
-  # checked. Not required yet: the tests skipped below crash WARP itself
+  # in indirect draws. WARP has no mesh shaders and no binding arrays, like
+  # an Iris Xe: only vertex pulling and nodes on the CPU are checked.
+  # Not required yet: the tests skipped below crash WARP itself
   # (heap corruption or access violation), also before the multi draw.
   test-dx12:
     runs-on: windows-2025
@@ -87,6 +88,7 @@ jobs:
     env:
       ONEIROI_REQUIRE_GPU: "1"
       ONEIROI_REQUIRE_MESH_SHADERS: "0"
+      ONEIROI_REQUIRE_BINDING_ARRAYS: "0"
       WGPU_BACKEND: dx12
     steps:
       - uses: actions/checkout@v6
@@ -101,6 +103,7 @@ jobs:
           cargo test -p oneiroi-wgpu --no-fail-fast --
           --skip detail_follows_the_size_on_screen
           --skip every_meshlet_gets_a_colour_of_its_own
+          --skip nothing_is_drawn_outside_the_bounds_of_the_surface
           --skip instances_look_like_their_copies
           --skip instances_out_of_view_are_left_out
           --skip several_views_count_their_own_triangles

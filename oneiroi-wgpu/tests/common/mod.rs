@@ -10,17 +10,37 @@ pub fn unchecked(what: &str) {
     eprintln!("{what}");
 }
 
-/// [`unchecked`] for what only mesh shaders can do. They are required
-/// with the GPU, unless `ONEIROI_REQUIRE_MESH_SHADERS=0`, as for an adapter
-/// which has none (WARP on CI).
-#[allow(dead_code, reason = "only the tests which draw use it")]
-pub fn unchecked_mesh_shaders(what: &str) {
-    let required = match std::env::var_os("ONEIROI_REQUIRE_MESH_SHADERS") {
+/// What a feature of the adapter is required for, and the variable which
+/// can let an adapter without it pass: WARP on CI has neither.
+#[allow(dead_code, reason = "each test uses some of them")]
+#[derive(Clone, Copy)]
+pub enum Feature {
+    /// Drawing with mesh shaders, `ONEIROI_REQUIRE_MESH_SHADERS`.
+    MeshShaders,
+    /// Running nodes on the GPU, `ONEIROI_REQUIRE_BINDING_ARRAYS`.
+    BindingArrays,
+}
+
+impl Feature {
+    fn variable(self) -> &'static str {
+        match self {
+            Feature::MeshShaders => "ONEIROI_REQUIRE_MESH_SHADERS",
+            Feature::BindingArrays => "ONEIROI_REQUIRE_BINDING_ARRAYS",
+        }
+    }
+}
+
+/// [`unchecked`] for what only `feature` can do. It is required with the
+/// GPU, unless its variable is `0`.
+#[allow(dead_code, reason = "not every test checks a feature")]
+pub fn unchecked_without(feature: Feature, what: &str) {
+    let variable = feature.variable();
+    let required = match std::env::var_os(variable) {
         Some(value) => value != "0",
         None => required("ONEIROI_REQUIRE_GPU"),
     };
     if required {
-        panic!("{what}, but mesh shaders are required");
+        panic!("{what}, but {variable} is set");
     }
     eprintln!("{what}");
 }

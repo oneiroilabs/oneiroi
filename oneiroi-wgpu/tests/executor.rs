@@ -43,7 +43,10 @@ fn gpu() -> Option<Engine<GpuExecutor>> {
         return None;
     };
     if !GpuExecutor::supports(&device) {
-        common::unchecked("no binding arrays, nothing was checked");
+        common::unchecked_without(
+            common::Feature::BindingArrays,
+            "no binding arrays, nothing was checked",
+        );
         return None;
     }
     Some(Engine::new(GpuExecutor::new(device, queue)))
