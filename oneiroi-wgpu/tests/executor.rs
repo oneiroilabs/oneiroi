@@ -26,7 +26,7 @@ fn counts(stats: GpuStats) -> (usize, usize, usize, usize) {
 }
 
 fn gpu() -> Option<Engine<GpuExecutor>> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let instance = common::instance();
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
     let Ok(adapter) = adapter else {

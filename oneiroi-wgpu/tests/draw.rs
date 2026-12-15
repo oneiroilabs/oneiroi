@@ -38,10 +38,7 @@ const TOLERANCE: f32 = 0.005;
 /// debug build. On DX12, DXC refuses some unoptimized mesh shaders.
 /// `WGPU_DEBUG=1` compiles them without.
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::from_env().unwrap_or(descriptor.backends);
-    descriptor.flags = (descriptor.flags - wgpu::InstanceFlags::DEBUG).with_env();
-    let instance = wgpu::Instance::new(descriptor);
+    let instance = common::instance();
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
     let Ok(adapter) = adapter else {
@@ -588,7 +585,7 @@ fn stages(scene: &Scene) -> Vec<(&'static str, DrawStage)> {
     if stage.uses_mesh_shaders() {
         stages.push(("mesh shaders", stage));
     } else {
-        common::unchecked("no mesh shaders, only vertex pulling was checked");
+        common::unchecked_mesh_shaders("no mesh shaders, only vertex pulling was checked");
     }
     stages
 }
@@ -1475,6 +1472,62 @@ fn primitives_close_up_are_cut_into_as_many_pieces_as_they_need() {
                 assert_eq!(holes(&drawn, &meshed), 0, "{} {way} {pixels}", node.id);
             }
             assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+        }
+    }
+}
+
+/// Lit pixels outside the screen rectangle of the CPU mesh's bounds,
+/// grown by `margin` pixels.
+fn outside_bounds(scene: &mut Scene, drawn: &[[u8; 4]], margin: f32) -> usize {
+    let positions = scene
+        .engine
+        .fetch::<Vec3>(&scene.instance, "positions")
+        .unwrap()
+        .to_vec();
+    let (min, max) = positions.iter().fold(
+        (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+        |(a, b), p| (a.min(*p), b.max(*p)),
+    );
+    let (min, max) = (min - TOLERANCE, max + TOLERANCE);
+    let view_projection = scene.view(0, 0).view_projection;
+    let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+    for i in 0..8 {
+        let corner = Vec3::select(
+            glam::BVec3::new(i & 1 != 0, i & 2 != 0, i & 4 != 0),
+            max,
+            min,
+        );
+        let clip = view_projection * corner.extend(1.0);
+        assert!(clip.w > 0.0);
+        let ndc = clip.truncate().truncate() / clip.w;
+        let pixel = Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * SIZE as f32;
+        (lo, hi) = (lo.min(pixel), hi.max(pixel));
+    }
+    let (lo, hi) = (lo - margin, hi + margin);
+    let size = SIZE as usize;
+    (0..size * size)
+        .filter(|&i| {
+            let (x, y) = ((i % size) as f32 + 0.5, (i / size) as f32 + 0.5);
+            drawn[i] != BACKGROUND && (x < lo.x || x > hi.x || y < lo.y || y > hi.y)
+        })
+        .count()
+}
+
+/// Every patch stays inside the bounds of the surface, at every detail:
+/// a vertex which is not where it belongs shows up as a spike outside.
+#[test]
+fn nothing_is_drawn_outside_the_bounds_of_the_surface() {
+    for circle in [true, false] {
+        let Some(mut scene) = scene(circle) else {
+            return;
+        };
+        for (name, mut stage) in stages(&scene) {
+            for pixels in [2.0, 4.0, 12.0, 40.0] {
+                let drawn = scene.drawn(&mut stage, scene.auto(pixels, LodColors::Shaded));
+                assert!(covered(&drawn) > 300, "{name} at {pixels}");
+                let outside = outside_bounds(&mut scene, &drawn, 1.0);
+                assert_eq!(outside, 0, "{name} at {pixels}: lit outside the bounds");
+            }
         }
     }
 }
