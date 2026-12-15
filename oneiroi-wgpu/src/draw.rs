@@ -13,9 +13,9 @@ use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{
         self, CULL_COUNT, CULL_DRAW, CULL_WORDS, CullArgs, DrawArgs, FOLD, InstanceArgs,
-        LOD_BUCKET_STRIDE, LOD_BUCKETS, LOD_CLEARED, LOD_DRAW_ARGS, LOD_LOOK_ARGS,
-        LOD_RECORD_WORDS, LOD_STATE_WORDS, LOD_TASK_ARGS, LOD_TRIANGLES, LOD_TURNED_AWAY, LodArgs,
-        LodBucket, LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, ShaderError, eye_of,
+        LOD_BUCKETS, LOD_CLEARED, LOD_DRAW_ARGS, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_STATE_WORDS,
+        LOD_TASK_ARGS, LOD_TRIANGLES, LOD_TURNED_AWAY, LodArgs, LodColors, LodMethod, LodShader,
+        MAX_LOD_LEVEL, ShaderError, eye_of,
     },
     store::Handle,
 };
@@ -354,25 +354,9 @@ fn build(
         label: Some(drawable.ty.name),
         entries: &entries,
     });
-    // Without mesh shaders, which bucket is drawn.
-    let buckets = (kind == Kind::Lod(LodMethod::VertexPulling)).then(|| {
-        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Oneiroi Lod Bucket"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: wgpu::BufferSize::new(size_of::<LodBucket>() as u64),
-                },
-                count: None,
-            }],
-        })
-    });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(drawable.ty.name),
-        bind_group_layouts: &[Some(&layout), buckets.as_ref()],
+        bind_group_layouts: &[Some(&layout)],
         immediate_size: 0,
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -457,7 +441,6 @@ fn build(
     };
     let lod = prepass.map(|prepass| LodPipelines {
         prepass: Prepass::new(device, cache, drawable, prepass),
-        buckets,
     });
     Pipeline {
         pipeline,
@@ -548,13 +531,11 @@ impl Prepass {
 /// What a surface which picks its own detail has besides its draw.
 struct LodPipelines {
     prepass: Prepass,
-    /// Without mesh shaders: group 1, which bucket is drawn.
-    buckets: Option<wgpu::BindGroupLayout>,
 }
 
 /// What a view needs for the LOD prepass: the records, the sorted list,
-/// the state, where the workgroups which go over the records are copied to
-/// and the uniforms of the buckets.
+/// the state, and where the workgroups which go over the records are
+/// copied to.
 struct LodBuffers {
     records: wgpu::Buffer,
     order: wgpu::Buffer,
@@ -562,11 +543,10 @@ struct LodBuffers {
     /// The indirect buffer of the prepass itself: one buffer can not be
     /// written by a dispatch and say how large it is at the same time.
     dispatch: wgpu::Buffer,
-    buckets: wgpu::Buffer,
 }
 
 impl LodBuffers {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    fn new(device: &wgpu::Device) -> Self {
         let buffer = |label, size, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -575,21 +555,6 @@ impl LodBuffers {
                 mapped_at_creation: false,
             })
         };
-        let buckets = buffer(
-            "Oneiroi Lod Buckets",
-            LOD_BUCKETS * LOD_BUCKET_STRIDE,
-            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        );
-        let mut words = vec![0u8; (LOD_BUCKETS * LOD_BUCKET_STRIDE) as usize];
-        for bucket in 0..LOD_BUCKETS {
-            let at = (bucket * LOD_BUCKET_STRIDE) as usize;
-            let uniform = LodBucket {
-                bucket: bucket as u32,
-                _padding: [0; 3],
-            };
-            words[at..at + size_of::<LodBucket>()].copy_from_slice(bytemuck::bytes_of(&uniform));
-        }
-        queue.write_buffer(&buckets, 0, &words);
         Self {
             records: Self::storage(device, "Oneiroi Lod Records", 4 * LOD_RECORD_WORDS),
             order: Self::storage(device, "Oneiroi Lod Order", 4),
@@ -606,7 +571,6 @@ impl LodBuffers {
                 16,
                 wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
             ),
-            buckets,
         }
     }
 
@@ -666,11 +630,11 @@ enum Draw {
     Indirect {
         buffer: wgpu::Buffer,
     },
-    /// What the LOD prepass sorted: with task shaders, or a draw for
-    /// every bucket, each with `buckets` at its offset.
+    /// What the LOD prepass sorted: with task shaders, or a multi draw
+    /// of every bucket.
     Lod {
         state: wgpu::Buffer,
-        buckets: Option<wgpu::BindGroup>,
+        method: LodMethod,
     },
 }
 
@@ -836,9 +800,9 @@ struct View {
     instance_uniform: wgpu::Buffer,
     culling: Option<Culling>,
     lod: Option<LodBuffers>,
-    /// The bind groups of the prepass and of the buckets of the last
-    /// frame, made with the one of the draw in `bound`.
-    lod_bound: Option<(wgpu::BindGroup, Option<wgpu::BindGroup>)>,
+    /// The bind group of the prepass of the last frame, made with the one
+    /// of the draw in `bound`.
+    lod_bound: Option<wgpu::BindGroup>,
 }
 
 /// What a bind group of a view is made of: the pipeline it is for, the
@@ -1320,13 +1284,11 @@ impl DrawStage {
                     _padding: [0; 2],
                 };
                 queue.write_buffer(&slot.lod_uniform, 0, bytemuck::bytes_of(&args));
-                let buffers = slot
-                    .lod
-                    .get_or_insert_with(|| LodBuffers::new(device, queue));
+                let buffers = slot.lod.get_or_insert_with(|| LodBuffers::new(device));
                 buffers.fit(device, capacity + extra);
                 let draw = Draw::Lod {
                     state: buffers.state.clone(),
-                    buckets: None,
+                    method,
                 };
                 (&slot.lod_uniform, draw, 0, auto.count)
             }
@@ -1464,26 +1426,11 @@ impl DrawStage {
                 slot.lod_bound = lod.map(|(pipelines, buffers)| {
                     let mut entries = entries.clone();
                     entries.extend(buffers.entries());
-                    let prepass = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Oneiroi Lod Prepass"),
                         layout: &pipelines.prepass.layout,
                         entries: &entries,
-                    });
-                    let buckets = pipelines.buckets.as_ref().map(|layout| {
-                        device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("Oneiroi Lod Bucket"),
-                            layout,
-                            entries: &[wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: &buffers.buckets,
-                                    offset: 0,
-                                    size: wgpu::BufferSize::new(size_of::<LodBucket>() as u64),
-                                }),
-                            }],
-                        })
-                    });
-                    (prepass, buckets)
+                    })
                 });
                 if let Some((_, buffers)) = lod {
                     entries.extend(buffers.entries());
@@ -1502,7 +1449,7 @@ impl DrawStage {
         // Which pieces every patch is cut into, how fine each is drawn and
         // which are seen, sorted into buckets: recorded with the draw.
         let mut prepass = None;
-        if let (Some(_), Some((_, buckets))) = (lod, &slot.lod_bound) {
+        if let (Some(_), Some(_)) = (lod, &slot.lod_bound) {
             prepass = Some(match (&cull, &slot.culling) {
                 (Some(_), Some(_)) => Split::Culled,
                 _ => {
@@ -1510,9 +1457,6 @@ impl DrawStage {
                     Split::Direct(x, y)
                 }
             });
-            if let Draw::Lod { buckets: bound, .. } = &mut draw {
-                *bound = buckets.clone();
-            }
         }
         let count = prepass.is_some() && count && self.counts.mark(index);
         self.views[index].prepared = Some(Prepared {
@@ -1585,7 +1529,7 @@ impl DrawStage {
         let prepasses = work.filter_map(|(index, view, prepared, pipeline)| {
             let split = prepared.work.prepass?;
             let buffers = view.lod.as_ref()?;
-            let (bind_group, _) = view.lod_bound.as_ref()?;
+            let bind_group = view.lod_bound.as_ref()?;
             let prepass = &pipeline.lod.as_ref()?.prepass;
             let culled = view.culling.as_ref().map(|culling| &culling.indirect);
             Some((index, prepared, prepass, buffers, bind_group, split, culled))
@@ -1811,18 +1755,13 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, pipeline: &Pipeline, prepared: &Prepare
         Draw::Indirect { buffer } => pass.draw_indirect(buffer, CULL_DRAW * 4),
         Draw::Lod {
             state,
-            buckets: None,
+            method: LodMethod::MeshShader,
         } => pass.draw_mesh_tasks_indirect(state, LOD_TASK_ARGS * 4),
+        // Every bucket a draw of its own, most of them without anything in
+        // it, handed over at once.
         Draw::Lod {
             state,
-            buckets: Some(buckets),
-        } => {
-            // Every bucket on its own, most of them without anything in it.
-            for bucket in 0..LOD_BUCKETS {
-                let offset = (bucket * LOD_BUCKET_STRIDE) as u32;
-                pass.set_bind_group(1, buckets, &[offset]);
-                pass.draw_indirect(state, (LOD_DRAW_ARGS + 4 * bucket) * 4);
-            }
-        }
+            method: LodMethod::VertexPulling,
+        } => pass.multi_draw_indirect(state, LOD_DRAW_ARGS * 4, LOD_BUCKETS as u32),
     }
 }

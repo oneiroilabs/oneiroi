@@ -145,7 +145,8 @@ fn cs_buckets() {
         let draw = LOD_DRAW_ARGS + bucket * 4u;
         atomicStore(&lod_state[draw], cells.x * cells.y * 6u);
         atomicStore(&lod_state[draw + 1u], count);
-        atomicStore(&lod_state[draw + 2u], 0u);
+        // The vertex index tells the draw which bucket it is of.
+        atomicStore(&lod_state[draw + 2u], bucket << LOD_BUCKET_SHIFT);
         atomicStore(&lod_state[draw + 3u], 0u);
         start += count;
     }
