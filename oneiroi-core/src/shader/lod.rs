@@ -33,16 +33,21 @@ pub enum LodMethod {
 /// 1. `cs_split`, one invocation per patch in workgroups of 64: into how
 ///    many pieces it is cut, a record for each.
 /// 2. `cs_split_done`, a single invocation: workgroups for the records, at
-///    [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) of the state.
-/// 3. `cs_look`, indirect from there: how fine each piece is drawn,
+///    [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) of the state for `cs_look`
+///    and at [`LOD_SCATTER_ARGS`](super::LOD_SCATTER_ARGS) for
+///    `cs_scatter`.
+/// 3. `cs_look`, indirect from there, two records in a workgroup of 64
+///    whose invocations each evaluate one of the points it looks at: how
+///    fine each piece is drawn,
 ///    whether it is seen at all, and which bucket of the same levels it
 ///    goes into. A piece is not seen when it is out of view, or when all
 ///    of it faces away from the camera: surfaces have one side, the one
 ///    their normals point to.
-/// 4. `cs_buckets`, a single invocation: where each bucket starts, a draw
-///    for each and the task shaders for all.
-/// 5. `cs_scatter`, indirect like `cs_look`: every piece seen into the
-///    sorted list.
+/// 4. `cs_buckets`, a single workgroup with an invocation for every bucket:
+///    where each bucket starts, a draw for each and the task shaders for
+///    all.
+/// 5. `cs_scatter`, indirect, an invocation per record in workgroups of
+///    64: every piece seen into the sorted list.
 ///
 /// Then [`LodShader::wgsl`] draws the sorted pieces, reading how fine each
 /// is from its record instead of finding out again:
@@ -162,6 +167,7 @@ const LOD_MAX_LEVEL: u32 = {MAX_LOD_LEVEL}u;
 const LOD_BUCKETS: u32 = {LOD_BUCKETS}u;
 const LOD_BUCKET_SHIFT: u32 = {LOD_BUCKET_SHIFT}u;
 const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
+const LOD_SCATTER_ARGS: u32 = {LOD_SCATTER_ARGS}u;
 const LOD_TASK_ARGS: u32 = {LOD_TASK_ARGS}u;
 const LOD_DRAW_ARGS: u32 = {LOD_DRAW_ARGS}u;
 const LOD_EXTRA: u32 = {LOD_EXTRA}u;

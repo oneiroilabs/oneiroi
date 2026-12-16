@@ -144,16 +144,23 @@ pub const LOD_RECORD_WORDS: u64 = 9;
 /// of them handed over at once.
 pub const LOD_BUCKETS: u64 = (MAX_LOD_LEVEL as u64 + 1) * (MAX_LOD_LEVEL as u64 + 1);
 
+// `cs_buckets` takes every bucket in an invocation of its own, all of them
+// in one workgroup of 64.
+const _: () = assert!(LOD_BUCKETS <= 64);
+
 /// Where the LOD prepass keeps what it finds, in words of its state
 /// buffer, which is the indirect buffer of what comes after it as well:
-/// the workgroups which look at every record and sort it,
+/// the workgroups which look at every record,
 pub const LOD_LOOK_ARGS: u64 = 0;
 
+/// the workgroups which sort every record into its bucket,
+pub const LOD_SCATTER_ARGS: u64 = 4;
+
 /// the task shaders which draw the sorted patches,
-pub const LOD_TASK_ARGS: u64 = 4;
+pub const LOD_TASK_ARGS: u64 = 8;
 
 /// a draw for every bucket, four words each,
-pub const LOD_DRAW_ARGS: u64 = 8;
+pub const LOD_DRAW_ARGS: u64 = 12;
 
 /// how many of the extra records are taken, how many triangles all
 /// patches get together, and how many patches are drawn,

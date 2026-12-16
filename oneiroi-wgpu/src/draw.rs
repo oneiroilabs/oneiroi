@@ -13,9 +13,9 @@ use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{
         self, CULL_COUNT, CULL_DRAW, CULL_WORDS, CullArgs, DrawArgs, FOLD, InstanceArgs,
-        LOD_BUCKETS, LOD_CLEARED, LOD_DRAW_ARGS, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_STATE_WORDS,
-        LOD_TASK_ARGS, LOD_TRIANGLES, LOD_TURNED_AWAY, LodArgs, LodColors, LodMethod, LodShader,
-        MAX_LOD_LEVEL, ShaderError, eye_of, lod_bucket_vertices,
+        LOD_BUCKETS, LOD_CLEARED, LOD_DRAW_ARGS, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SCATTER_ARGS,
+        LOD_STATE_WORDS, LOD_TASK_ARGS, LOD_TRIANGLES, LOD_TURNED_AWAY, LodArgs, LodColors,
+        LodMethod, LodShader, MAX_LOD_LEVEL, ShaderError, eye_of, lod_bucket_vertices,
     },
     store::Handle,
 };
@@ -571,7 +571,7 @@ impl LodBuffers {
             ),
             dispatch: buffer(
                 "Oneiroi Lod Dispatch",
-                16,
+                4 * (LOD_SCATTER_ARGS + 4 - LOD_LOOK_ARGS),
                 wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
             ),
         }
@@ -1612,12 +1612,13 @@ impl DrawStage {
             }
         }
         for (_, _, _, buffers, ..) in prepasses.clone() {
+            // The workgroups of `cs_look` and of `cs_scatter`.
             encoder.copy_buffer_to_buffer(
                 &buffers.state,
                 LOD_LOOK_ARGS * 4,
                 &buffers.dispatch,
                 0,
-                12,
+                (LOD_SCATTER_ARGS + 4 - LOD_LOOK_ARGS) * 4,
             );
         }
         {
@@ -1632,7 +1633,10 @@ impl DrawStage {
                 pass.set_pipeline(&prepass.buckets);
                 pass.dispatch_workgroups(1, 1, 1);
                 pass.set_pipeline(&prepass.scatter);
-                pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
+                pass.dispatch_workgroups_indirect(
+                    &buffers.dispatch,
+                    (LOD_SCATTER_ARGS - LOD_LOOK_ARGS) * 4,
+                );
             }
         }
         let mut copied = false;
