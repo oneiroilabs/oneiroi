@@ -709,6 +709,7 @@ fn translate(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         .alloc_unset::<CubicNurbsSegmentCache>(0, segments.len())
         .par_iter_mut()
         .zip(segments)
+        .with_min_len(crate::parallel::min_len(segments.len(), segments.len()))
         .for_each(|(moved, segment)| *moved = segment.translated(offset));
 }
 

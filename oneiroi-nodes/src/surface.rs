@@ -204,8 +204,14 @@ pub fn detail<S: Surface>(patches: &[S], tolerance: f32) -> (usize, usize) {
     let at = |step: usize| step as f32 / PROBES as f32;
     // The largest sag along and across of every patch, the patches on
     // every core. The largest is the same in any order.
+    // Every patch is probed at about as many points as it has steps.
+    let probes = (PROBES + 1) * PROBES * 6;
     let (along, across) = patches
         .par_iter()
+        .with_min_len(crate::parallel::min_len(
+            patches.len(),
+            patches.len() * probes,
+        ))
         .map(|patch| {
             let (mut along, mut across) = (0.0f32, 0.0f32);
             for line in 0..=PROBES {
@@ -323,6 +329,7 @@ fn tessellate<S: Surface>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
             .zip(u.par_chunks_mut(per_patch))
             .zip(i.par_chunks_mut(per_patch_corners))
             .zip(&patches[surface])
+            .with_min_len(crate::parallel::min_len(count, count * per_patch))
             .enumerate()
             .for_each(|(index, ((((p, n), u), i), patch))| {
                 grid(patch, rings, sides, first + index * per_patch, p, n, u, i)

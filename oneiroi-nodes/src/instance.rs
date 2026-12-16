@@ -544,6 +544,10 @@ fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let align = Align::from_choice(inputs.choice(3));
     let rows: Vec<InstanceRow> = points
         .par_iter()
+        .with_min_len(crate::parallel::min_len(
+            points.len(),
+            points.len() * starts.len(),
+        ))
         .enumerate()
         .flat_map_iter(|(point, frame)| {
             let transform = aligned(frame, scale, align);
@@ -617,6 +621,10 @@ fn instance_instances(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let total = inputs.total(1).elements;
     let rows: Vec<InstanceRow> = points
         .par_iter()
+        .with_min_len(crate::parallel::min_len(
+            points.len(),
+            points.len() * given.len(),
+        ))
         .enumerate()
         .flat_map_iter(|(point, frame)| {
             let frame = aligned(frame, scale, align);
@@ -692,9 +700,11 @@ fn realize<P: Placeable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     }
     // Every copy is written where it is kept, on its own core.
     let placed = outputs.alloc_unset::<P>(0, offsets[rows.len()] as usize);
+    let min_len = crate::parallel::min_len(rows.len(), offsets[rows.len()] as usize);
     crate::parallel::split_at_offsets(placed, &offsets)
         .into_par_iter()
         .zip(rows)
+        .with_min_len(min_len)
         .for_each(|(copy, row)| {
             let place = Placement::of(&row.transform);
             for (copy, value) in copy.iter_mut().zip(&shape[range(row)]) {
