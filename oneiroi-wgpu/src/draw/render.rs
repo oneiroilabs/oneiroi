@@ -1,0 +1,141 @@
+//! Drawing the views.
+
+use oneiroi_core::shader::{CULL_DRAW, LOD_BUCKETS, LOD_DRAW_ARGS, LOD_TASK_ARGS};
+
+use super::{
+    DrawStage,
+    pipelines::Pipeline,
+    view::{Draw, Prepared},
+};
+use crate::mesh::restrict;
+
+/// Draws what was prepared for a view into a pass which is begun already.
+fn draw(pass: &mut wgpu::RenderPass<'_>, pipeline: &Pipeline, prepared: &Prepared) {
+    pass.set_pipeline(&pipeline.pipeline);
+    pass.set_bind_group(0, &prepared.bind_group, &[]);
+    match &prepared.draw {
+        Draw::Vertices {
+            vertices,
+            instances,
+        } => pass.draw(0..*vertices, 0..*instances),
+        Draw::Indirect { buffer } => pass.draw_indirect(buffer, CULL_DRAW * 4),
+        Draw::Tasks { state } => pass.draw_mesh_tasks_indirect(state, LOD_TASK_ARGS * 4),
+        // Every bucket a draw of its own, most of them without anything in
+        // it, handed over at once.
+        Draw::Buckets { state, vertices } => {
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.multi_draw_indirect(state, LOD_DRAW_ARGS * 4, LOD_BUCKETS as u32);
+        }
+    }
+}
+
+impl DrawStage {
+    /// [`DrawStage::render_view`] for the first view.
+    pub fn render(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        bounds: Option<(f32, f32, f32, f32)>,
+    ) {
+        self.render_view(0, encoder, target, bounds);
+    }
+
+    /// Draws what was prepared for a view into `bounds` (x, y, width,
+    /// height in pixels) of `target`, or all of it.
+    pub fn render_view(
+        &self,
+        index: usize,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        bounds: Option<(f32, f32, f32, f32)>,
+    ) {
+        let Some(view) = self.views.get(index) else {
+            return;
+        };
+        let Some(prepared) = &view.prepared else {
+            return;
+        };
+        let Some(Some(pipeline)) = self.pipelines.get(&prepared.key) else {
+            return;
+        };
+        self.submit_work(std::iter::once((index, view)));
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Oneiroi Draw Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &view.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if !restrict(&mut pass, &view.depth, bounds) {
+            return;
+        }
+
+        draw(&mut pass, pipeline, prepared);
+    }
+
+    /// Draws what was prepared for every view into `bounds` of `target`,
+    /// in one pass with the depth of the first view: values seen from the
+    /// same camera, which hide each other where they should.
+    pub fn render_all(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        bounds: Option<(f32, f32, f32, f32)>,
+    ) {
+        let Some(first) = self.views.first() else {
+            return;
+        };
+        self.submit_work(self.views.iter().enumerate());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Oneiroi Draw All Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &first.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if !restrict(&mut pass, &first.depth, bounds) {
+            return;
+        }
+        for view in &self.views {
+            let Some(prepared) = &view.prepared else {
+                continue;
+            };
+            if let Some(Some(pipeline)) = self.pipelines.get(&prepared.key) {
+                draw(&mut pass, pipeline, prepared);
+            }
+        }
+    }
+}

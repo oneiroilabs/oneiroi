@@ -1,0 +1,158 @@
+//! Draws values of the store as they are, without a mesh in between.
+
+mod counts;
+mod cull;
+mod instanced;
+mod lod;
+mod pipelines;
+mod prepare;
+mod render;
+mod view;
+mod work;
+
+pub use instanced::Instanced;
+
+use std::{collections::HashMap, sync::Mutex};
+
+use glam::{Mat4, Vec3};
+use oneiroi_core::shader::{LodColors, ShaderError};
+
+use crate::background::{Background, PipelineCache};
+
+use self::{
+    counts::Counts,
+    cull::CullPipelines,
+    lod::PrepassGroup,
+    pipelines::{Built, Job, Kind, Pipeline},
+    view::View,
+};
+
+/// From where and how finely something is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DrawView {
+    pub view_projection: Mat4,
+    /// Points from what is drawn towards the light.
+    pub light: Vec3,
+    pub color: Vec3,
+    /// Steps along every element.
+    pub rings: u32,
+    /// Steps across every patch of a surface.
+    pub sides: u32,
+    /// Lets a surface choose its own steps by how large it appears. `rings`
+    /// and `sides` are then only for what can not do that, like a line.
+    pub auto: Option<AutoDetail>,
+}
+
+/// As much detail as there is to see: every patch of a surface gets steps
+/// of about `pixels` on screen, and more of them as it comes closer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AutoDetail {
+    /// How long a step should be on screen, in pixels.
+    pub pixels: f32,
+    /// A piece of a patch never gets more than `2^max_level` steps along a
+    /// side. Where a patch needs more and its type allows it, it is cut
+    /// into pieces, see [`Drawable::split`].
+    pub max_level: u32,
+    /// The size in pixels of the area which is drawn into.
+    pub viewport: (f32, f32),
+    /// How the surfaces are coloured: by how fine they are drawn, or by
+    /// what they are drawn in.
+    pub colors: LodColors,
+    /// Counts the triangles this makes, see [`DrawStage::triangles`].
+    pub count: bool,
+}
+
+/// Draws the elements of a [`Drawable`] type straight out of the page they
+/// are stored in. Every vertex is computed in the shader from the element
+/// and the index it is drawn with, so nothing but the elements themselves
+/// is ever stored or uploaded.
+///
+/// It can draw into several views, like a camera and the light of a
+/// shadow. Every view reads the same elements, so what is drawn is made
+/// once however many views look at it.
+///
+/// Like [`MeshPreview`](crate::MeshPreview) it draws on top of whatever
+/// the target holds, brings its own depth buffer and expects reversed
+/// depth.
+pub struct DrawStage {
+    format: wgpu::TextureFormat,
+    /// By the name of the data type and the kind of shader. `None` when
+    /// the shader is broken.
+    pipelines: HashMap<(&'static str, Kind), Option<Pipeline>>,
+    errors: Vec<ShaderError>,
+    /// Whether the device can run task and mesh shaders.
+    mesh_shaders: bool,
+    views: Vec<View>,
+    /// The depth buffers of the views, by their size.
+    depths: Vec<((u32, u32), wgpu::TextureView)>,
+    /// What the prepass of every view counted.
+    counts: Counts,
+    bind_groups: usize,
+    cull: Option<CullPipelines>,
+    /// The shaders still being compiled on another thread.
+    background: Option<Background<Job, Built>>,
+    cache: Option<PipelineCache>,
+    /// The vertex buffer of every multi draw of buckets, made once.
+    bucket_vertices: Option<wgpu::Buffer>,
+    /// The device and queue views are prepared with, which the work of
+    /// the views is handed over to.
+    gpu: Option<(wgpu::Device, wgpu::Queue)>,
+    /// The views which went through the LOD prepass together last time.
+    prepass_groups: Mutex<Vec<PrepassGroup>>,
+}
+
+impl DrawStage {
+    pub fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
+        Self {
+            format: surface_format.add_srgb_suffix(),
+            pipelines: HashMap::new(),
+            errors: Vec::new(),
+            // `ONEIROI_MESH_SHADERS=off` draws with vertex shaders anyway.
+            mesh_shaders: device
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER)
+                && !std::env::var("ONEIROI_MESH_SHADERS")
+                    .is_ok_and(|value| value.eq_ignore_ascii_case("off")),
+            views: Vec::new(),
+            depths: Vec::new(),
+            counts: Counts::new(device, 1),
+            bind_groups: 0,
+            cull: None,
+            background: None,
+            cache: None,
+            bucket_vertices: None,
+            gpu: None,
+            prepass_groups: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// How many bind groups were made. While the same value is drawn from
+    /// the same view, this does not grow.
+    pub fn bind_groups(&self) -> usize {
+        self.bind_groups
+    }
+
+    /// The types whose shader did not compile. They are not drawn.
+    pub fn errors(&self) -> &[ShaderError] {
+        &self.errors
+    }
+
+    /// Whether surfaces which choose their own detail are drawn with task
+    /// and mesh shaders. That is the case when the device has them.
+    pub fn uses_mesh_shaders(&self) -> bool {
+        self.mesh_shaders
+    }
+
+    /// Draws with vertex shaders only, also where there are mesh shaders.
+    pub fn without_mesh_shaders(mut self) -> Self {
+        self.mesh_shaders = false;
+        self
+    }
+
+    /// Draws nothing into any view until something is prepared again.
+    pub fn clear(&mut self) {
+        for view in &mut self.views {
+            view.prepared = None;
+        }
+    }
+}
