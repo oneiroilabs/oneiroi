@@ -38,6 +38,7 @@ const TOLERANCE: f32 = 0.005;
 /// debug build. On DX12, DXC refuses some unoptimized mesh shaders.
 /// `WGPU_DEBUG=1` compiles them without.
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let _ = env_logger::builder().is_test(false).try_init();
     let instance = common::instance();
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
