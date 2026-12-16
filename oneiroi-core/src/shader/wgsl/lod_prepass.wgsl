@@ -86,27 +86,56 @@ fn cs_split(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     }
 }
 
-// Once all patches are cut: workgroups for every record there is.
+// Once all patches are cut: workgroups for every record there is, to look
+// at them and to sort them.
 @compute @workgroup_size(1)
 fn cs_split_done() {
-    lod_dispatch(LOD_LOOK_ARGS, lod_records_used(), 64u);
+    let records = lod_records_used();
+    lod_dispatch(LOD_LOOK_ARGS, records, LOOK_RECORDS);
+    lod_dispatch(LOD_SCATTER_ARGS, records, 64u);
 }
 
-// One invocation per record: how fine its piece is drawn, and whether it
-// is seen at all. A piece which is gets counted in its bucket, unless it
-// faces away from the camera.
+// `cs_look` takes `LOOK_RECORDS` records in a workgroup of 64, each with
+// `LOOK_LANES` invocations: one for each point `lod_look` looks at, which
+// are what takes long, and are evaluated side by side.
+const LOOK_LANES: u32 = 32u;
+const LOOK_RECORDS: u32 = 64u / LOOK_LANES;
+
+var<workgroup> look_points: array<SurfacePoint, 64>;
+
+// Per record: how fine its piece is drawn, and whether it is seen at all.
+// A piece which is gets counted in its bucket, unless it faces away from
+// the camera. What `lod_look` finds, with its points evaluated by an
+// invocation each and taken together by the first of the record.
 @compute @workgroup_size(64)
 fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
-    let index = (group.x + group.y * FOLD) * 64u + local.x;
-    if (index >= lod_records_used()) {
-        return;
-    }
+    let lane = local.x % LOOK_LANES;
+    let first = local.x - lane;
+    let index = (group.x + group.y * FOLD) * LOOK_RECORDS + local.x / LOOK_LANES;
     let record = lod_record_of(index);
     let base = record * LOD_RECORD_WORDS;
-    if (lod_records[base] == LOD_EMPTY) {
+    let present = index < lod_records_used() && lod_records[base] != LOD_EMPTY;
+    if (present && lane < LOD_LINES * LOD_LINE_POINTS) {
+        look_points[local.x] = sub_point(
+            lod_record_sub(record),
+            lod_line_point(lane / LOD_LINE_POINTS, lane % LOD_LINE_POINTS),
+        );
+    }
+    workgroupBarrier();
+    if (!present || lane != 0u) {
         return;
     }
-    let look = lod_look(lod_record_sub(record));
+    var beyond = 31u;
+    var facing = lod_facing_start();
+    var lines: array<vec2<f32>, LOD_LINES>;
+    for (var line = 0u; line < LOD_LINES; line++) {
+        var points: array<SurfacePoint, LOD_LINE_POINTS>;
+        for (var step = 0u; step < LOD_LINE_POINTS; step++) {
+            points[step] = look_points[first + line * LOD_LINE_POINTS + step];
+        }
+        lines[line] = lod_edge_of(points, &beyond, &facing);
+    }
+    let look = lod_look_of(lines, beyond, facing);
     var bucket = LOD_NO_BUCKET;
     if (!look.hidden) {
         let inside = lod_inside(look.lod);
@@ -134,27 +163,45 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
 }
 
 // Where each bucket starts in the sorted list, a draw for each, and the
-// task shaders for all of them.
-@compute @workgroup_size(1)
-fn cs_buckets() {
-    var start = 0u;
-    var first = 0u;
-    for (var bucket = 0u; bucket < LOD_BUCKETS; bucket++) {
-        let count = atomicLoad(&lod_state[LOD_COUNTS + bucket]);
-        atomicStore(&lod_state[LOD_BASES + bucket], start);
+// task shaders for all of them: an invocation for every bucket, which
+// adds up those before it.
+var<workgroup> bucket_sums: array<vec2<u32>, 64>;
+
+@compute @workgroup_size(64)
+fn cs_buckets(@builtin(local_invocation_index) bucket: u32) {
+    var own = vec2<u32>(0u);
+    if (bucket < LOD_BUCKETS) {
         let cells = vec2<u32>(1u) << lod_bucket_levels(bucket);
-        let draw = LOD_DRAW_ARGS + bucket * 4u;
-        atomicStore(&lod_state[draw], cells.x * cells.y * 6u);
-        atomicStore(&lod_state[draw + 1u], count);
-        // Where the bucket starts in the vertex buffer which tells the
-        // draw which bucket it is of: all buckets before it, in turn.
-        atomicStore(&lod_state[draw + 2u], first);
-        atomicStore(&lod_state[draw + 3u], 0u);
-        start += count;
-        first += cells.x * cells.y * 6u;
+        // How many records it gets, and how many vertices it takes up in
+        // the vertex buffer which tells the draw which bucket it is of.
+        own = vec2<u32>(atomicLoad(&lod_state[LOD_COUNTS + bucket]), cells.x * cells.y * 6u);
     }
-    atomicStore(&lod_state[LOD_TOTAL], start);
-    lod_dispatch(LOD_TASK_ARGS, start, LOD_TASK_GROUP);
+    // What all buckets up to this one add up to, in steps which double.
+    bucket_sums[bucket] = own;
+    workgroupBarrier();
+    for (var reach = 1u; reach < 64u; reach <<= 1u) {
+        var sum = bucket_sums[bucket];
+        if (bucket >= reach) {
+            sum += bucket_sums[bucket - reach];
+        }
+        workgroupBarrier();
+        bucket_sums[bucket] = sum;
+        workgroupBarrier();
+    }
+    if (bucket < LOD_BUCKETS) {
+        let before = bucket_sums[bucket] - own;
+        atomicStore(&lod_state[LOD_BASES + bucket], before.x);
+        let draw = LOD_DRAW_ARGS + bucket * 4u;
+        atomicStore(&lod_state[draw], own.y);
+        atomicStore(&lod_state[draw + 1u], own.x);
+        atomicStore(&lod_state[draw + 2u], before.y);
+        atomicStore(&lod_state[draw + 3u], 0u);
+    }
+    if (bucket == 0u) {
+        let total = bucket_sums[63u].x;
+        atomicStore(&lod_state[LOD_TOTAL], total);
+        lod_dispatch(LOD_TASK_ARGS, total, LOD_TASK_GROUP);
+    }
 }
 
 // One invocation per record: sorted into its bucket.
