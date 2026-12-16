@@ -6,11 +6,14 @@ use std::f32::consts::FRAC_1_SQRT_2;
 
 use glam::{Vec2, Vec3, Vec4};
 use oneiroi_core::{
-    node::{GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl},
+    node::{
+        Caps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry, Outputs,
+        PortDecl,
+    },
     types::DataType,
 };
 
-use super::nurbs::{CubicNurbsSegmentCache, extract_segments};
+use super::nurbs::{CubicNurbsSegmentCache, extract_segments, polyline_edges, polyline_segments};
 use crate::{
     generic::version,
     primitive::{Circle, Rectangle},
@@ -219,11 +222,12 @@ fn curves(
 }
 
 node! {
-    /// A straight line from a start to an end.
+    /// A straight line from a start to an end. Where both are the same it is
+    /// a single segment of no length.
     pub static LINE = "curve.line" {
         label: "Line",
         category: "Curve",
-        version: 3,
+        version: 4,
         inputs {
             /// Where the line starts.
             port PortDecl::new::<Vec3>("start").with_default(&[Vec3::ZERO]).one();
@@ -235,38 +239,159 @@ node! {
             port PortDecl::new::<CubicNurbsSegmentCache>("curve").one();
         }
         cpu: line,
-        gpu: &[],
+        gpu: &[GpuKernel {
+            wgsl: concat!(include_str!("curve.wgsl"), include_str!("line.wgsl")),
+            outputs: &[GpuOutput {
+                entry: "line",
+                // Always one segment, so nothing has to be read back to
+                // make room for it.
+                len: |_| 1,
+                words: None,
+            }],
+            requires: Caps::NONE,
+            reads: &[],
+            accepts: None,
+            examples: &[
+                || line_example(Vec3::ZERO, Vec3::X),
+                || line_example(Vec3::new(1.0, -2.0, 0.5), Vec3::new(-3.0, 4.0, 2.5)),
+                || line_example(Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, -2.0)),
+                || line_example(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 3.0, 0.0)),
+                || line_example(Vec3::new(1e4, 2e4, -3e4), Vec3::new(1e4 + 0.5, 2e4, -3e4)),
+                || line_example(Vec3::splat(2.0), Vec3::splat(2.0)),
+            ],
+            stages: &[],
+        }],
     }
 }
 
 fn line(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (start, end) = (inputs.value::<Vec3>(0), inputs.value::<Vec3>(1));
-    outputs.set(0, &polyline(&[start, end], false));
+    outputs.set(0, &[CubicNurbsSegmentCache::straight(start, end)]);
+}
+
+fn line_example(start: Vec3, end: Vec3) -> Vec<Vec<u32>> {
+    vec![
+        bytemuck::cast_slice(&[start]).to_vec(),
+        bytemuck::cast_slice(&[end]).to_vec(),
+    ]
+}
+
+/// Whether a polyline leads back to its first point, as a choice.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closure {
+    Open = 0,
+    /// With an edge from the last point back to the first.
+    Closed = 1,
+}
+
+impl Closure {
+    pub const CHOICES: &[&str] = &["open", "closed"];
+
+    /// The closure of choice `index`, see
+    /// [`Inputs::choice`](oneiroi_core::node::Inputs::choice). Like the
+    /// shader, anything beyond the last is the last.
+    pub fn from_choice(index: usize) -> Self {
+        match index {
+            0 => Self::Open,
+            _ => Self::Closed,
+        }
+    }
+
+    fn of(inputs: &Inputs<'_>) -> Self {
+        Self::from_choice(inputs.choice(1))
+    }
+
+    fn closed(self) -> bool {
+        match self {
+            Self::Open => false,
+            Self::Closed => true,
+        }
+    }
+}
+
+/// No more edges than these on the GPU: every segment walks the edges
+/// before it, which grows with the length of the polyline.
+const MAX_GPU_EDGES: usize = 4096;
+
+fn polyline_len(inputs: &Inputs<'_>) -> usize {
+    polyline_edges(inputs.len(0), Closure::of(inputs).closed())
 }
 
 node! {
-    /// Straight edges through points, with sharp corners where they meet.
+    /// Straight edges through points, with sharp corners where they meet. A
+    /// point which repeats the one before it makes an edge of no length.
     pub static POLYLINE = "curve.polyline" {
         label: "Polyline",
         category: "Curve",
-        version: 3,
+        version: 4,
         inputs {
             /// The points, one after the other.
             port PortDecl::new::<Vec3>("points").required();
             /// Whether an edge leads from the last point back to the first.
-            port PortDecl::new::<u32>("closed").choices(&["open", "closed"]);
+            port PortDecl::new::<u32>("closed").choices(Closure::CHOICES);
         }
         outputs {
             /// The polyline.
             port PortDecl::new::<CubicNurbsSegmentCache>("curve").one();
         }
         cpu: polyline_node,
-        gpu: &[],
+        gpu: &[GpuKernel {
+            wgsl: concat!(include_str!("curve.wgsl"), include_str!("polyline.wgsl")),
+            outputs: &[GpuOutput {
+                entry: "polyline_segment",
+                // From how many points there are, so none is read back.
+                len: polyline_len,
+                words: None,
+            }],
+            requires: Caps::NONE,
+            // Whether it is closed, which is a parameter where it is not
+            // linked to anything.
+            reads: &[1],
+            accepts: Some(|inputs| polyline_len(inputs) <= MAX_GPU_EDGES),
+            examples: &[
+                || polyline_example(&[Vec3::ZERO, Vec3::X, Vec3::new(1.0, 2.0, 0.0)], Closure::Open),
+                || polyline_example(&[Vec3::ZERO, Vec3::X, Vec3::new(1.0, 2.0, 0.0)], Closure::Closed),
+                // Corners in every direction, and back the way it came.
+                || {
+                    let points: Vec<Vec3> = (0..40)
+                        .map(|i| {
+                            let t = i as f32;
+                            Vec3::new((t * 0.9).sin() * 2.0, t * 0.3, (t * 1.3).cos())
+                        })
+                        .chain([Vec3::new(0.0, 0.0, 5.0), Vec3::new(0.0, 0.0, -5.0)])
+                        .collect();
+                    polyline_example(&points, Closure::Closed)
+                },
+                // Points which repeat, at the start, in the middle and at
+                // the end where it closes.
+                || {
+                    let p = [Vec3::ZERO, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)];
+                    polyline_example(&[p[0], p[0], p[1], p[1], p[2], p[0]], Closure::Closed)
+                },
+                || polyline_example(&[Vec3::ONE; 3], Closure::Closed),
+                || polyline_example(&[Vec3::ONE, Vec3::X], Closure::Closed),
+                || polyline_example(&[Vec3::ONE], Closure::Open),
+                || polyline_example(&[], Closure::Open),
+            ],
+            stages: &[GpuStage {
+                name: "directions",
+                ty: <[f32; 4]>::INFO,
+                entry: "polyline_direction",
+                len: polyline_len,
+                words: None,
+            }],
+        }],
     }
 }
 
 fn polyline_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    outputs.set(0, &polyline(inputs.get::<Vec3>(0), inputs.choice(1) == 1));
+    let closed = Closure::of(inputs).closed();
+    outputs.set(0, &polyline_segments(inputs.get::<Vec3>(0), closed));
+}
+
+fn polyline_example(points: &[Vec3], closure: Closure) -> Vec<Vec<u32>> {
+    vec![bytemuck::cast_slice(points).to_vec(), vec![closure as u32]]
 }
 
 pub fn register(registry: &mut NodeRegistry) {
@@ -325,6 +450,96 @@ mod tests {
         assert!((length(&closed) - 12.0).abs() < 1e-4);
         assert!(closed[2].evaluate(1.0).0.distance(Vec3::ZERO) < 1e-5);
         assert!(polyline(&corners[..1], true).is_empty());
+    }
+
+    #[test]
+    fn a_line_is_the_polyline_through_its_ends() {
+        for (start, end) in [
+            (Vec3::ZERO, Vec3::X),
+            (Vec3::new(1.0, -2.0, 0.5), Vec3::new(-3.0, 4.0, 2.5)),
+            (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, -2.0)),
+        ] {
+            let line = CubicNurbsSegmentCache::straight(start, end);
+            let [through] = polyline(&[start, end], false)[..] else {
+                panic!("two points make one segment");
+            };
+            assert!((line.length() - through.length()).abs() < 1e-5);
+            assert!((line.length() - start.distance(end)).abs() < 1e-6);
+            assert_eq!(line.length(), line.cumulative_length());
+            for step in 0..=8 {
+                let u = step as f32 / 8.0;
+                let (a, b) = (line.evaluate(u), through.evaluate(u));
+                assert!(a.0.distance(b.0) < 1e-5 && a.0.distance(start.lerp(end, u)) < 1e-6);
+                assert!(a.2.distance(b.2) < 1e-5);
+                let (frame, expected) = (line.frame(u), through.frame(u));
+                assert!(frame.normal.distance(expected.normal) < 1e-4, "{u}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_closure_is_the_choice_of_its_number() {
+        for (closure, name) in [(Closure::Open, "open"), (Closure::Closed, "closed")] {
+            assert_eq!(Closure::CHOICES[closure as usize], name);
+            assert_eq!(Closure::from_choice(closure as usize), closure);
+        }
+    }
+
+    /// The polyline node is the curve the corners make, the way it was
+    /// made before it had a kernel: Bézier pieces, joined.
+    #[test]
+    fn polyline_segments_are_the_pieces_through_the_points() {
+        let points: Vec<Vec3> = (0..12)
+            .map(|i| {
+                let t = i as f32;
+                Vec3::new((t * 0.9).sin() * 2.0, t * 0.3, (t * 1.3).cos())
+            })
+            .collect();
+        for closed in [false, true] {
+            let segments = polyline_segments(&points, closed);
+            let expected = polyline(&points, closed);
+            assert_eq!(segments.len(), expected.len());
+            for (segment, expected) in segments.iter().zip(&expected) {
+                assert!((segment.cumulative_length() - expected.cumulative_length()).abs() < 1e-4);
+                for step in 0..=4 {
+                    let u = step as f32 / 4.0;
+                    let (a, b) = (segment.frame(u), expected.frame(u));
+                    assert!(a.position.distance(b.position) < 1e-5);
+                    assert!(a.tangent.distance(b.tangent) < 1e-5);
+                    assert!(a.normal.distance(b.normal) < 1e-3, "{u}: {a:?} {b:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_repeated_point_is_an_edge_of_no_length_in_the_frame_before() {
+        let p = [Vec3::ZERO, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)];
+        let segments = polyline_segments(&[p[0], p[0], p[1], p[1], p[2]], false);
+        assert_eq!(segments.len(), 4);
+        let lengths: Vec<f32> = segments.iter().map(|s| s.length()).collect();
+        assert_eq!(lengths, [0.0, 1.0, 0.0, 1.0]);
+        // The first stands still in the frame of the first edge which heads
+        // anywhere, the other in the frame of the edge before it.
+        assert_eq!(segments[0].frame(0.5).normal, segments[1].frame(0.0).normal);
+        assert_eq!(segments[2].frame(0.5).normal, segments[1].frame(1.0).normal);
+        assert_eq!(segments[3].cumulative_length(), 2.0);
+        // Closed it runs back from the last point to the first.
+        assert_eq!(polyline_segments(&p, true).len(), 3);
+        assert_eq!(polyline_segments(&p[..2], true).len(), 1);
+        assert!(polyline_segments(&p[..1], true).is_empty());
+    }
+
+    #[test]
+    fn a_line_of_no_length_stands_still() {
+        let point = Vec3::new(1.0, 2.0, 3.0);
+        let line = CubicNurbsSegmentCache::straight(point, point);
+        assert_eq!(line.length(), 0.0);
+        for u in [0.0, 0.5, 1.0] {
+            let (position, _, tangent) = line.evaluate(u);
+            assert_eq!(position, point);
+            assert_eq!(tangent, Vec3::ZERO);
+        }
     }
 
     #[test]

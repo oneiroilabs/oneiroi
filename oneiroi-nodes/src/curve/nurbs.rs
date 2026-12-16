@@ -91,6 +91,29 @@ impl CubicNurbsSegmentCache {
         }
     }
 
+    /// The straight segment from `start` to `end`, which runs as fast
+    /// everywhere. Its frame does not turn, so both normals are the one
+    /// the direction is stored relative to. Where `start` is `end` it
+    /// stands still there, with a length of `0` and no direction. The GPU
+    /// makes it the same way, see `curve.line`.
+    pub fn straight(start: Vec3, end: Vec3) -> Self {
+        let along = end - start;
+        let normal = reference_basis(along.normalize_or_zero()).0.to_array();
+        let length = along.length();
+        Self {
+            monomial_basis: [
+                [0.0; 4],
+                [0.0; 4],
+                along.extend(0.0).to_array(),
+                start.extend(1.0).to_array(),
+            ],
+            length,
+            cumulative_length: length,
+            rmf_start_normal: normal,
+            rmf_end_normal: normal,
+        }
+    }
+
     pub fn length(&self) -> f32 {
         self.length
     }
@@ -406,6 +429,54 @@ pub fn join(pieces: &[NurbsPiece]) -> Vec<CubicNurbsSegmentCache> {
                 rmf_start_normal: start_normal,
                 rmf_end_normal: normal.to_array(),
             }
+        })
+        .collect()
+}
+
+/// How many edges a polyline through `points` points has: one between
+/// each two, and one back to the first if it is `closed` and has more
+/// than two. It depends on the count alone, so the GPU makes room for
+/// them without reading any point.
+pub fn polyline_edges(points: usize, closed: bool) -> usize {
+    match points {
+        0 | 1 => 0,
+        2 => 1,
+        points if closed => points,
+        points => points - 1,
+    }
+}
+
+/// The straight edges of a polyline through `points`, one segment each,
+/// see [`polyline_edges`]. A point which repeats the one before it makes
+/// an edge of no length, which stands still and keeps the frame of the
+/// edge before it. The GPU makes them the same way, see `curve.polyline`.
+pub fn polyline_segments(points: &[Vec3], closed: bool) -> Vec<CubicNurbsSegmentCache> {
+    let count = polyline_edges(points.len(), closed);
+    let edge = |index: usize| (points[index], points[(index + 1) % points.len()]);
+    // The frame starts at the first edge which heads somewhere.
+    let mut tangent = (0..count)
+        .map(|index| {
+            let (start, end) = edge(index);
+            (end - start).normalize_or_zero()
+        })
+        .find(|direction| *direction != Vec3::ZERO)
+        .unwrap_or(Vec3::ZERO);
+    let mut normal = reference_basis(tangent).0;
+    let mut total = 0.0;
+    (0..count)
+        .map(|index| {
+            let (start, end) = edge(index);
+            let mut segment = CubicNurbsSegmentCache::straight(start, end);
+            let direction = (end - start).normalize_or_zero();
+            if direction != Vec3::ZERO {
+                normal = turn(tangent, direction, normal);
+                tangent = direction;
+            }
+            total += segment.length;
+            segment.cumulative_length = total;
+            segment.rmf_start_normal = normal.to_array();
+            segment.rmf_end_normal = normal.to_array();
+            segment
         })
         .collect()
 }

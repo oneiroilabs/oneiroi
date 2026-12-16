@@ -11,8 +11,8 @@ use oneiroi_core::{
 use oneiroi_nodes::{
     curve::nurbs::CubicNurbsSegmentCache,
     curve::{
-        ControlPoint, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH, TRANSLATE, swept,
-        swept_batch,
+        ControlPoint, NURBS, NURBS_BATCH, POLYLINE, SAMPLE_CURVE, SAMPLE_CURVE_BATCH, TRANSLATE,
+        swept, swept_batch,
     },
     instance::{INSTANCE, REALIZE},
     primitive::CIRCLE,
@@ -131,6 +131,14 @@ const ELEMENTS: &[Size] = &[
     Size::new(16384, 8),
 ];
 const ELEMENTS_QUICK: &[Size] = &[Size::new(256, 8), Size::new(4096, 8)];
+/// A single polyline through this many points.
+const POLYLINES: &[Size] = &[
+    Size::new(1, 32),
+    Size::new(1, 256),
+    Size::new(1, 1024),
+    Size::new(1, 4096),
+];
+const POLYLINES_QUICK: &[Size] = &[Size::new(1, 32), Size::new(1, 1024)];
 const MESHES: &[Size] = &[Size::new(1, 32), Size::new(16, 32), Size::new(64, 32)];
 /// For the fence, as many pickets.
 const FENCES: &[Size] = &[
@@ -167,6 +175,44 @@ pub const SCENARIOS: &[Scenario] = &[
             },
             setup: points,
             edit: moved_points,
+        },
+    },
+    Scenario {
+        name: "polyline",
+        about: "Polyline through the points, which move",
+        sizes: POLYLINES,
+        quick: POLYLINES_QUICK,
+        work: Work::One {
+            build: |_, _, _| {
+                let mut b = ProgramBuilder::new("polyline");
+                let points = b.param_words("points", Vec3::INFO, &[]);
+                let closed = b.constant::<u32>(&[0]);
+                let segments = b.node(&POLYLINE, &[points, closed]).unwrap()[0];
+                b.output("segments", segments);
+                b.finish()
+            },
+            setup: |size| vec![("points", words(&polyline_points(size, 0.0)))],
+            edit: |size, n| vec![("points", words(&polyline_points(size, n as f32 * 1e-3)))],
+        },
+    },
+    Scenario {
+        name: "polyline as nurbs",
+        about: "The same polyline as NURBS Curve with a sharp corner at every point, \
+                its knots known up front: what Polyline would cost lowered to NURBS, \
+                without making the control points",
+        sizes: POLYLINES,
+        quick: POLYLINES_QUICK,
+        work: Work::One {
+            build: |_, _, size| {
+                let mut b = ProgramBuilder::new("polyline as nurbs");
+                let points = b.param_words("points", ControlPoint::INFO, &[]);
+                let knots = b.constant(&cornered_knots(size.points as usize - 1));
+                let segments = b.node(&NURBS, &[points, knots]).unwrap()[0];
+                b.output("segments", segments);
+                b.finish()
+            },
+            setup: |size| vec![("points", words(&cornered_points(size, 0.0)))],
+            edit: |size, n| vec![("points", words(&cornered_points(size, n as f32 * 1e-3)))],
         },
     },
     Scenario {
@@ -688,6 +734,43 @@ fn fence_length(size: Size) -> f32 {
 fn longer(length: f32, n: u32) -> f32 {
     let step = f32::from_bits(length.to_bits() + 1) - length;
     length + n as f32 * step.max(1e-4)
+}
+
+/// The points of the polyline, the first moved by `shift`. It turns at
+/// every point, in every direction.
+fn polyline_points(size: Size, shift: f32) -> Vec<Vec3> {
+    let mut points: Vec<Vec3> = (0..size.points)
+        .map(|i| {
+            let t = i as f32;
+            Vec3::new((t * 0.9).sin() * 2.0, t * 0.7, (t * 1.3).cos())
+        })
+        .collect();
+    points[0].x += shift;
+    points
+}
+
+/// The control points of the polyline as a cubic NURBS curve: a third and
+/// two thirds along every edge, between its corners.
+fn cornered_points(size: Size, shift: f32) -> Vec<ControlPoint> {
+    let corners = polyline_points(size, shift);
+    let mut points = vec![ControlPoint::at(corners[0])];
+    for edge in corners.windows(2) {
+        for step in 1..=3 {
+            points.push(ControlPoint::at(edge[0].lerp(edge[1], step as f32 / 3.0)));
+        }
+    }
+    points
+}
+
+/// Knots for `edges` Bézier pieces one after the other, each knot between
+/// them three times: a sharp corner at each.
+fn cornered_knots(edges: usize) -> Vec<f32> {
+    let mut knots = vec![0.0; 4];
+    for edge in 1..edges {
+        knots.extend([edge as f32; 3]);
+    }
+    knots.extend([edges as f32; 4]);
+    knots
 }
 
 fn words<T: Pod>(values: &[T]) -> Vec<u32> {
