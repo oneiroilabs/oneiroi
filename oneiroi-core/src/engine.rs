@@ -10,6 +10,7 @@ mod executor;
 mod fold;
 mod for_each;
 mod instance;
+mod join;
 mod keys;
 mod link;
 mod plan;
@@ -17,13 +18,13 @@ mod planner;
 #[cfg(test)]
 mod tests;
 
-pub use executor::{CpuExecutor, Executor, Phases, Work};
+pub use executor::{CpuExecutor, Executor, Phases, Piece, Work};
 pub use for_each::Overflow;
 pub use instance::{Instance, ParamError};
 pub use link::LinkError;
 
 use crate::{
-    engine::{constant::Statics, for_each::Expansion},
+    engine::{constant::Statics, for_each::Expansion, join::Join},
     program::{Program, ProgramId, ProgramSet},
     store::{KeySet, Store},
 };
@@ -33,6 +34,7 @@ use crate::{
 enum Step {
     Work(Work),
     ForEach(Expansion),
+    Join(Join),
 }
 
 /// Owns the programs, the store and the backend that fills it.

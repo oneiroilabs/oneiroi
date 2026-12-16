@@ -9,6 +9,10 @@ use crate::{
     store::ContentKey,
 };
 
+/// Counts up whenever what a join makes changes, like
+/// [`NodeDef::version`](crate::node::NodeDef::version).
+const JOIN_VERSION: u32 = 0;
+
 /// The keys of every slot of one program for one set of parameter values.
 #[derive(Default, Clone)]
 pub(super) struct Keys {
@@ -146,6 +150,12 @@ impl Keys {
                 for (output, slot) in op.outputs.iter().enumerate() {
                     slots[slot.0 as usize] =
                         ContentKey::derive_for_each(callee, element, max, output as u32, inputs);
+                }
+            }
+            OpKind::Join { .. } => {
+                for (output, slot) in op.outputs.iter().enumerate() {
+                    slots[slot.0 as usize] =
+                        ContentKey::derive_join(JOIN_VERSION, output as u32, inputs);
                 }
             }
         }

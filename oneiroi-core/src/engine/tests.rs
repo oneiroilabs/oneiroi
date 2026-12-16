@@ -4,6 +4,7 @@ mod for_each;
 mod generic;
 mod groups;
 mod instances;
+mod join;
 mod link;
 
 use glam::Vec3;

@@ -45,12 +45,14 @@ pub fn stage_entry(index: usize) -> String {
 }
 
 /// A shader which copies runs of words from wherever they are to wherever
-/// they go, bound like a [`ComputeShader`]. A call is 5 words: page and
-/// offset it copies from, how many words, and page and offset it copies to.
+/// they go, bound like a [`ComputeShader`]. A call is 7 words: page and
+/// offset it copies from, how many words, page and offset it copies to,
+/// and what is added to each word after it is clamped to the last one:
+/// `min(word, clamp) + add`, see [`Piece`](crate::engine::Piece).
 pub const GATHER: &str = include_str!("wgsl/gather.wgsl");
 
 /// How many words a call of [`GATHER`] takes.
-pub const GATHER_CALL_WORDS: usize = 5;
+pub const GATHER_CALL_WORDS: usize = 7;
 
 /// Writes the compute shader which runs `kernel` for `node`, and checks
 /// that it compiles.

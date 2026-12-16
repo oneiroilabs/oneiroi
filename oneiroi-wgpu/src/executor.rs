@@ -6,7 +6,7 @@ use std::{
 };
 
 use oneiroi_core::{
-    engine::{CpuExecutor, Executor, Phases, Work},
+    engine::{CpuExecutor, Executor, Phases, Piece, Work},
     node::{Caps, GpuKernel, Inputs, NodeDef},
     shader::{self, CALL_WINDOW, GATHER, GATHER_CALL_WORDS, ShaderError, WORKGROUP_SIZE},
     store::{ContentKey, Handle, KeyMap, Store},
@@ -1278,41 +1278,54 @@ impl Executor for GpuExecutor {
         self.submit();
     }
 
-    /// Copies the parts together on the device. Nothing is brought over.
-    fn gather(&mut self, store: &mut Store, parts: &[ContentKey], output: ContentKey) {
-        let handles: Vec<_> = parts.iter().filter_map(|part| store.get(*part)).collect();
-        let len: u32 = handles.iter().map(|handle| handle.len).sum();
+    /// Copies the pieces together on the device. Nothing is brought over.
+    fn gather_pieces(&mut self, store: &mut Store, pieces: &[Piece], output: ContentKey) {
+        let handles: Vec<_> = pieces
+            .iter()
+            .filter_map(|piece| Some((piece, store.get(piece.key)?)))
+            .collect();
+        let len: u32 = handles.iter().map(|(piece, _)| piece.len).sum();
         if len == 0 {
             store.insert(output, &[]);
             return;
         }
         let target = store.reserve(output, len);
-        // Parts the CPU made are only in the store so far.
+        // Values the CPU made are only in the store so far.
         self.upload(store);
 
         let reachable = self.bindless.is_some()
             && self.reachable(&target)
-            && handles.iter().all(|handle| self.reachable(handle));
+            && handles.iter().all(|(_, handle)| self.reachable(handle));
         if !reachable {
-            self.download(store, parts);
+            let keys: Vec<_> = pieces.iter().map(|piece| piece.key).collect();
+            self.download(store, &keys);
             let mut words = Vec::with_capacity(len as usize);
-            for handle in &handles {
-                words.extend_from_slice(store.words(*handle));
+            for (piece, handle) in &handles {
+                let from = &store.words(*handle)[piece.start as usize..][..piece.len as usize];
+                words.extend(from.iter().map(|word| piece.rebase(*word)));
             }
             store.insert(output, &words);
             return;
         }
 
-        // A part longer than one dispatch can reach is copied in pieces.
+        // A piece longer than one dispatch can reach is copied in parts.
         let max_groups = self.limits.max_compute_workgroups_per_dimension;
         let longest = max_groups * 64;
         let mut calls = Vec::new();
         let mut offset = target.offset;
-        for handle in handles.iter().filter(|handle| handle.len > 0) {
+        for (piece, handle) in handles.iter().filter(|(piece, _)| piece.len > 0) {
             let mut start = 0;
-            while start < handle.len {
-                let len = (handle.len - start).min(longest);
-                calls.push([handle.page, handle.offset + start, len, target.page, offset]);
+            while start < piece.len {
+                let len = (piece.len - start).min(longest);
+                calls.push([
+                    handle.page,
+                    handle.offset + piece.start + start,
+                    len,
+                    target.page,
+                    offset,
+                    piece.add,
+                    piece.clamp,
+                ]);
                 offset += len;
                 start += len;
             }
@@ -1390,10 +1403,10 @@ impl Executor for DeferredExecutor {
         }
     }
 
-    fn gather(&mut self, store: &mut Store, parts: &[ContentKey], output: ContentKey) {
+    fn gather_pieces(&mut self, store: &mut Store, pieces: &[Piece], output: ContentKey) {
         match &mut self.gpu {
-            Some(gpu) => gpu.gather(store, parts, output),
-            None => self.cpu.gather(store, parts, output),
+            Some(gpu) => gpu.gather_pieces(store, pieces, output),
+            None => self.cpu.gather_pieces(store, pieces, output),
         }
     }
 }
