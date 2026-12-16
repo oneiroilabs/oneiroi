@@ -53,7 +53,10 @@ fn executor() -> Option<GpuExecutor> {
         );
         return None;
     }
-    Some(GpuExecutor::new(device, queue))
+    let mut executor = GpuExecutor::new(device, queue);
+    // What is checked here is what the device does, however small.
+    executor.set_small_on_cpu(0);
+    Some(executor)
 }
 
 /// A curve which bends in every direction.
@@ -158,6 +161,46 @@ fn nodes_run_once_on_the_gpu() {
     gpu.set_param(&mut instance, "samples", &[3u32]).unwrap();
     assert_eq!(frames(&mut gpu, &mut instance).len(), 3 * FLOATS);
     assert_eq!(counts(gpu.executor().stats()), (3, 0, 4, 2));
+}
+
+#[test]
+fn small_work_the_cpu_can_read_runs_there() {
+    let Some(mut gpu) = executor() else {
+        return;
+    };
+    gpu.set_small_on_cpu(oneiroi_wgpu::SMALL_ON_CPU);
+    let mut gpu = Engine::new(gpu);
+    let mut cpu = Engine::default();
+    let (gpu_program, cpu_program) = (program(&mut gpu, 9), program(&mut cpu, 9));
+    let (mut a, mut b) = (gpu.instantiate(gpu_program), cpu.instantiate(cpu_program));
+
+    // The curve and a few frames are smaller than what the device is
+    // worth: the CPU makes them, and nothing goes to the device or comes
+    // back from it.
+    gpu.evaluate([&mut a]);
+    let stats = gpu.executor().stats();
+    assert_eq!(
+        (stats.gpu, stats.cpu, stats.submits, stats.downloads),
+        (0, 2, 0, 0)
+    );
+    cpu.evaluate([&mut b]);
+    assert_close(
+        bytemuck::cast_slice(gpu.fetch::<EvaluatedFrame>(&a, "frames").unwrap()),
+        bytemuck::cast_slice(cpu.read::<EvaluatedFrame>(&b, "frames").unwrap()),
+    );
+
+    // Many frames are made on the device, from the curve the CPU made,
+    // which goes up instead of anything coming back.
+    let samples = (oneiroi_wgpu::SMALL_ON_CPU / FLOATS + 1) as u32;
+    gpu.set_param(&mut a, "samples", &[samples]).unwrap();
+    cpu.set_param(&mut b, "samples", &[samples]).unwrap();
+    gpu.evaluate([&mut a]);
+    let stats = gpu.executor().stats();
+    assert_eq!(
+        (stats.gpu, stats.cpu, stats.submits, stats.downloads),
+        (1, 2, 1, 0)
+    );
+    assert_close(&frames(&mut gpu, &mut a), &frames(&mut cpu, &mut b));
 }
 
 #[test]
@@ -802,6 +845,33 @@ mod join {
         let expected: &[f32] =
             bytemuck::cast_slice(cpu.read::<EvaluatedFrame>(&b, "frames").unwrap());
         assert_close(&frames, expected);
+    }
+
+    #[test]
+    fn small_curves_the_cpu_has_are_joined_there() {
+        let Some(mut gpu) = executor() else {
+            return;
+        };
+        gpu.set_small_on_cpu(oneiroi_wgpu::SMALL_ON_CPU);
+        let mut gpu = Engine::new(gpu);
+        let mut cpu = Engine::default();
+        let (on_gpu, on_cpu) = (program(&mut gpu), program(&mut cpu));
+        let (mut a, mut b) = (gpu.instantiate(on_gpu), cpu.instantiate(on_cpu));
+        gpu.evaluate([&mut a]);
+        cpu.evaluate([&mut b]);
+
+        // Both curves, their join and the frames: nothing on the device.
+        let stats = gpu.executor().stats();
+        assert_eq!(
+            (stats.cpu, stats.submits, stats.downloads),
+            (3, 0, 0),
+            "{stats:?}"
+        );
+        assert_eq!(gpu.groups(&a, "joined"), cpu.groups(&b, "joined"));
+        assert_eq!(
+            gpu.fetch::<f32>(&a, "joined").unwrap(),
+            cpu.read::<f32>(&b, "joined").unwrap()
+        );
     }
 
     #[test]

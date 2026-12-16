@@ -709,6 +709,7 @@ fn translate(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         .alloc_unset::<CubicNurbsSegmentCache>(0, segments.len())
         .par_iter_mut()
         .zip(segments)
+        .with_min_len(crate::parallel::min_len(segments.len(), segments.len()))
         .for_each(|(moved, segment)| *moved = segment.translated(offset));
 }
 
@@ -989,8 +990,8 @@ mod tests {
         // 32 before NURBS surfaces, which add Revolve, Loft, and Instance on
         // Points, Transform both ways and Realize for their patches. Each of
         // the 6 primitives has its node, the same 5 and To NURBS Surface.
-        // Line and Polyline came later.
-        assert_eq!(checked, 32 + 2 + 5 + 6 * (1 + 5 + 1) + 2);
+        // Polyline came later.
+        assert_eq!(checked, 32 + 2 + 5 + 6 * (1 + 5 + 1) + 1);
 
         // And so does everything which says it can be drawn as it is: the
         // three kinds of surface, the curve and the circle.
@@ -1027,7 +1028,7 @@ mod tests {
         let mut registry = NodeRegistry::new();
         crate::register(&mut registry);
         crate::register(&mut registry);
-        // 9 nodes of curves and the batches of 2 of them, frames of points,
+        // 8 nodes of curves and the batches of 2 of them, frames of points,
         // a curve of each of the 2 outlines, a mesh for each of the 2
         // surfaces, a sweep and its batch for each of the 2 profiles and 4
         // values. For each of the 4 shapes Instance on Points and
@@ -1038,7 +1039,7 @@ mod tests {
         // same 5 as well and To NURBS Surface.
         assert_eq!(
             registry.iter().count(),
-            23 + 4 * 4 + 3 + 3 + 1 + 4 + 1 + 6 * (1 + 1 + 5 + 1)
+            22 + 4 * 4 + 3 + 3 + 1 + 4 + 1 + 6 * (1 + 1 + 5 + 1)
         );
         assert!(registry.get("curve.nurbs").is_some());
     }

@@ -14,7 +14,7 @@ use oneiroi_meta::{
 };
 
 use crate::{
-    curve::{CURVE_2D, ControlPoint, LINE, NURBS, POLYLINE, TRANSLATE},
+    curve::{CURVE_2D, ControlPoint, NURBS, POLYLINE, TRANSLATE},
     primitive::{
         CIRCLE, RECTANGLE,
         dim3::{CONE, CYLINDER, DISK, PLANE, SPHERE, TORUS},
@@ -145,34 +145,6 @@ fn vectors(inputs: &GizmoInputs) -> Gizmo {
 }
 
 /// The start and the end of a line, and the line between them.
-fn line(inputs: &GizmoInputs) -> Gizmo {
-    let mut gizmo = Gizmo::default();
-    let ends: Vec<Option<Vec3>> = ["start", "end"]
-        .iter()
-        .map(|port| {
-            inputs
-                .get(port)
-                .and_then(|words| read::<Vec3>(words).first().copied())
-        })
-        .collect();
-    for (port, end) in ["start", "end"].into_iter().zip(&ends) {
-        if let Some(end) = end {
-            gizmo.handles.push(Handle {
-                at: point(*end),
-                port,
-                element: 0,
-                constraint: Constraint::Free,
-            });
-        }
-    }
-    if let [Some(start), Some(end)] = ends[..] {
-        gizmo
-            .guides
-            .push(Guide::Polyline(vec![point(start), point(end)]));
-    }
-    gizmo
-}
-
 /// The radius, as a handle on `x` which only moves along it, and the circle.
 fn circle(inputs: &GizmoInputs) -> Gizmo {
     let Some(radius) = numbers(inputs, "radius").and_then(|radius| radius.first().copied()) else {
@@ -576,11 +548,6 @@ pub fn describe(meta: &mut MetaRegistry) {
             drag: moved::<Vec2>,
         },
         GizmoMeta {
-            node: LINE.id,
-            show: line,
-            drag: moved::<Vec3>,
-        },
-        GizmoMeta {
             node: CIRCLE.id,
             show: circle,
             drag: circle_dragged,
@@ -828,28 +795,6 @@ mod tests {
             (combine.show)(&GizmoInputs::new().with("x", words(&[0.0f32])))
                 .handles
                 .is_empty()
-        );
-    }
-
-    #[test]
-    fn a_line_is_dragged_by_its_ends() {
-        let line = gizmo_of("curve.line");
-        let inputs = GizmoInputs::new()
-            .with("start", words(&[Vec3::ZERO]))
-            .with("end", words(&[Vec3::X]));
-        let gizmo = (line.show)(&inputs);
-        assert_eq!(
-            gizmo
-                .handles
-                .iter()
-                .map(|handle| handle.port)
-                .collect::<Vec<_>>(),
-            ["start", "end"]
-        );
-        let edits = (line.drag)(&inputs, &gizmo.handles[1], [0.0, 2.0, 0.0]);
-        assert_eq!(
-            (edits[0].port, read::<Vec3>(&edits[0].words)),
-            ("end", vec![Vec3::new(0.0, 2.0, 0.0)])
         );
     }
 }

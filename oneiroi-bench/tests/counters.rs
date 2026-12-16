@@ -3,6 +3,10 @@
 //! depend on how fast the machine is, so they are kept as a snapshot. A
 //! change shows up here before it shows up in any timing.
 //!
+//! Once as it runs by default, where small work runs on the CPU, and once
+//! with everything a kernel takes on the device, which is what the kernels
+//! do at sizes where the device takes over.
+//!
 //! This needs a graphics adapter which can run kernels. A software one is
 //! enough. Without any it passes without having checked anything, unless
 //! `ONEIROI_REQUIRE_GPU=1`, as on CI.
@@ -14,6 +18,7 @@ use oneiroi_bench::{
     measure::{Counters, Settings, measure_gpu},
     scenario::{SCENARIOS, Size},
 };
+use oneiroi_wgpu::SMALL_ON_CPU;
 use serde::Serialize;
 
 /// A single edit after one to warm up.
@@ -32,25 +37,38 @@ struct Edit {
     counters: Counters,
 }
 
-#[test]
-fn every_edit_does_what_it_did() {
+fn edits(small_on_cpu: usize) -> Option<Vec<Edit>> {
     let Some((device, queue, _)) = gpu_device() else {
         let what = "no GPU which can run kernels, nothing was checked";
         if std::env::var_os("ONEIROI_REQUIRE_GPU").is_some_and(|value| value != "0") {
             panic!("{what}, but ONEIROI_REQUIRE_GPU is set");
         }
         eprintln!("{what}");
-        return;
+        return None;
     };
     let size = Size::new(4, 32);
-    let edits: Vec<Edit> = SCENARIOS
+    let edits = SCENARIOS
         .iter()
         .map(|scenario| Edit {
             scenario: scenario.name,
-            counters: measure_gpu(&device, &queue, scenario, size, ONCE)
+            counters: measure_gpu(&device, &queue, scenario, size, ONCE, small_on_cpu)
                 .counters
                 .expect("the GPU executor counts"),
         })
         .collect();
-    insta::assert_yaml_snapshot!(edits);
+    Some(edits)
+}
+
+#[test]
+fn every_edit_does_what_it_did() {
+    if let Some(edits) = edits(SMALL_ON_CPU) {
+        insta::assert_yaml_snapshot!(edits);
+    }
+}
+
+#[test]
+fn every_edit_on_the_device_does_what_it_did() {
+    if let Some(edits) = edits(0) {
+        insta::assert_yaml_snapshot!(edits);
+    }
 }

@@ -95,7 +95,7 @@ impl CubicNurbsSegmentCache {
     /// everywhere. Its frame does not turn, so both normals are the one
     /// the direction is stored relative to. Where `start` is `end` it
     /// stands still there, with a length of `0` and no direction. The GPU
-    /// makes it the same way, see `curve.line`.
+    /// makes it the same way for every edge, see `curve.polyline`.
     pub fn straight(start: Vec3, end: Vec3) -> Self {
         let along = end - start;
         let normal = reference_basis(along.normalize_or_zero()).0.to_array();

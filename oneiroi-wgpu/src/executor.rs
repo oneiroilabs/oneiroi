@@ -99,6 +99,10 @@ pub const FEATURES: wgpu::Features = wgpu::Features::BUFFER_BINDING_ARRAY
 /// A store with more pages runs what touches the others on the CPU.
 pub const MAX_PAGES: u32 = 1024;
 
+/// Up to how many words a call whose inputs the CPU has makes on the CPU
+/// by default, see [`GpuExecutor::set_small_on_cpu`].
+pub const SMALL_ON_CPU: usize = 4096;
+
 /// How many words of calls the ring holds before work is handed over.
 const RING_WORDS: u32 = 1 << 18;
 
@@ -301,6 +305,8 @@ pub struct GpuExecutor {
     /// Timestamps around every compute pass, while profiling.
     profiler: Option<Profiler>,
     phases: Phases,
+    /// See [`GpuExecutor::set_small_on_cpu`].
+    small_on_cpu: usize,
 }
 
 /// Measures how long the device works on compute passes, with a timestamp
@@ -380,7 +386,23 @@ impl GpuExecutor {
             errors: Vec::new(),
             profiler: None,
             phases: Phases::default(),
+            small_on_cpu: SMALL_ON_CPU,
         }
+    }
+
+    /// Runs a call on the CPU when the CPU has all of its inputs and it
+    /// makes at most `words` words, and joins parts the CPU has there too.
+    /// The CPU is done with such small work before the device would have
+    /// started it, and what it makes goes up with the next upload: nothing
+    /// is brought back for it. 0 sends all the device can take to it.
+    pub fn set_small_on_cpu(&mut self, words: usize) {
+        self.small_on_cpu = words;
+    }
+
+    /// Whether the CPU may take work which reads `inputs`: it has them
+    /// all, so nothing is brought back for it.
+    fn cpu_has(&self, store: &Store, mut inputs: impl Iterator<Item = ContentKey>) -> bool {
+        self.small_on_cpu > 0 && inputs.all(|key| store.is_resident(key))
     }
 
     /// How long the executor spent since the last call on uploading,
@@ -435,7 +457,7 @@ impl GpuExecutor {
     /// How long the device worked on compute passes since the last call,
     /// if profiling is on.
     pub fn take_gpu_time(&mut self) -> Option<std::time::Duration> {
-        self.submit();
+        self.hand_over();
         let profiler = self.profiler.as_mut()?;
         let nanoseconds = std::mem::take(&mut profiler.nanoseconds);
         Some(std::time::Duration::from_nanos(nanoseconds as u64))
@@ -444,7 +466,7 @@ impl GpuExecutor {
     /// Hands over what was recorded and waits until the device is done
     /// with all of it.
     pub fn wait(&mut self) {
-        self.submit();
+        self.hand_over();
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("the device is alive while its executor is");
@@ -697,7 +719,7 @@ impl GpuExecutor {
     /// themselves, anything else which reads the buffers has to ask for it.
     pub fn sync(&mut self, store: &mut Store) {
         self.upload(store);
-        self.submit();
+        self.hand_over();
     }
 
     /// Brings the buffers up to date with the pages of the store.
@@ -765,13 +787,15 @@ impl GpuExecutor {
     }
 
     /// Hands over all work which was recorded.
-    fn submit(&mut self) {
+    fn hand_over(&mut self) {
         let start = std::time::Instant::now();
         self.submit_untimed();
         self.phases.since("submit", start);
     }
 
     fn submit_untimed(&mut self) {
+        // Joins wait for whatever comes next, see `gather_pieces`.
+        self.record_level();
         self.end_pass();
         if let Some(mut encoder) = self.encoder.take() {
             let measured = self.profiler.as_ref().map_or(0, |profiler| profiler.used);
@@ -831,7 +855,7 @@ impl GpuExecutor {
         let mut offset = self.ring_cursor.div_ceil(align) * align;
         if offset + CALL_WINDOW > RING_WORDS {
             // Full: what was recorded goes first, then the ring is free.
-            self.submit();
+            self.hand_over();
             offset = 0;
         }
         self.queue
@@ -935,7 +959,7 @@ impl GpuExecutor {
             .as_ref()
             .is_some_and(|profiler| profiler.used == PROFILED_PASSES * 2)
         {
-            self.submit();
+            self.hand_over();
         }
         let encoder = self.encoder.get_or_insert_with(|| {
             self.device
@@ -987,6 +1011,30 @@ impl GpuExecutor {
                 .flat_map(|item| kernel.reads.iter().map(|index| item.inputs[*index]))
                 .collect();
             self.download(store, &reads);
+        }
+
+        // All calls together, which on the device would be one dispatch
+        // a pass.
+        let inputs = items.iter().flat_map(|item| item.inputs.iter().copied());
+        if self.cpu_has(store, inputs) {
+            let mut words = 0;
+            let mut handles = Vec::new();
+            for item in items {
+                handles.clear();
+                handles.extend(item.inputs.iter().filter_map(|key| store.get(*key)));
+                let view = Inputs::new(store, node, &handles);
+                words += passes
+                    .iter()
+                    .filter(|pass| !pass.stage)
+                    .map(|pass| (pass.len)(&view) * pass.words)
+                    .sum::<usize>();
+            }
+            if words <= self.small_on_cpu {
+                for item in items {
+                    self.run_on_cpu(store, item);
+                }
+                return;
+            }
         }
 
         let mut batch = Batch::new(passes.len());
@@ -1165,7 +1213,7 @@ impl GpuExecutor {
         }
 
         // What is to be read may not even be computed yet.
-        self.submit();
+        self.hand_over();
         if self
             .readback
             .as_ref()
@@ -1238,6 +1286,9 @@ impl Executor for GpuExecutor {
         if work.is_empty() {
             return;
         }
+        // The joins before this batch, which it may read, in a pass of
+        // their own.
+        self.record_level();
         // Work which reads nothing of this batch is level 0, work which
         // reads from level 0 is level 1 and so on. Whatever shares a level
         // can run in any order, and therefore together.
@@ -1275,7 +1326,12 @@ impl Executor for GpuExecutor {
             }
             self.record_level();
         }
-        self.submit();
+        // Handed over once the engine is done, see `Executor::submit`: work
+        // after a join goes to the device together with what came before.
+    }
+
+    fn submit(&mut self) {
+        self.hand_over();
     }
 
     /// Copies the pieces together on the device. Nothing is brought over.
@@ -1289,12 +1345,14 @@ impl Executor for GpuExecutor {
             store.insert(output, &[]);
             return;
         }
-        let target = store.reserve(output, len);
+        let small = len as usize <= self.small_on_cpu
+            && self.cpu_has(store, pieces.iter().map(|piece| piece.key));
+        let target = (!small).then(|| store.reserve(output, len));
         // Values the CPU made are only in the store so far.
         self.upload(store);
 
         let reachable = self.bindless.is_some()
-            && self.reachable(&target)
+            && target.is_some_and(|target| self.reachable(&target))
             && handles.iter().all(|(_, handle)| self.reachable(handle));
         if !reachable {
             let keys: Vec<_> = pieces.iter().map(|piece| piece.key).collect();
@@ -1312,6 +1370,7 @@ impl Executor for GpuExecutor {
         let max_groups = self.limits.max_compute_workgroups_per_dimension;
         let longest = max_groups * 64;
         let mut calls = Vec::new();
+        let target = target.expect("reachable only with a place");
         let mut offset = target.offset;
         for (piece, handle) in handles.iter().filter(|(piece, _)| piece.len > 0) {
             let mut start = 0;
@@ -1346,8 +1405,8 @@ impl Executor for GpuExecutor {
             });
         }
         self.level = level;
-        // The pieces do not overlap, so they share a pass.
-        self.record_level();
+        // Recorded with the other joins until whatever reads them comes,
+        // in one pass: they do not overlap and only read what is made.
     }
 
     fn download(&mut self, store: &mut Store, keys: &[ContentKey]) {
@@ -1400,6 +1459,12 @@ impl Executor for DeferredExecutor {
     fn download(&mut self, store: &mut Store, keys: &[ContentKey]) {
         if let Some(gpu) = &mut self.gpu {
             gpu.download(store, keys);
+        }
+    }
+
+    fn submit(&mut self) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.submit();
         }
     }
 

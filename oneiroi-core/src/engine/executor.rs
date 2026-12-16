@@ -22,6 +22,12 @@ pub struct Work {
 pub trait Executor {
     fn execute(&mut self, store: &mut Store, work: &[Work]);
 
+    /// Hands everything which was recorded to wherever it runs. The engine
+    /// calls it once everything it was asked for is planned to run, so a
+    /// backend may hold work back until then, across batches and joins. A
+    /// backend which runs everything right away has nothing to do.
+    fn submit(&mut self) {}
+
     /// Brings the values of `keys` which only the backend has so far into
     /// the store, so they can be read. A backend which keeps nothing to
     /// itself has nothing to do.

@@ -221,61 +221,6 @@ fn curves(
     (segments, offsets)
 }
 
-node! {
-    /// A straight line from a start to an end. Where both are the same it is
-    /// a single segment of no length.
-    pub static LINE = "curve.line" {
-        label: "Line",
-        category: "Curve",
-        version: 4,
-        inputs {
-            /// Where the line starts.
-            port PortDecl::new::<Vec3>("start").with_default(&[Vec3::ZERO]).one();
-            /// Where the line ends.
-            port PortDecl::new::<Vec3>("end").with_default(&[Vec3::X]).one();
-        }
-        outputs {
-            /// The line.
-            port PortDecl::new::<CubicNurbsSegmentCache>("curve").one();
-        }
-        cpu: line,
-        gpu: &[GpuKernel {
-            wgsl: concat!(include_str!("curve.wgsl"), include_str!("line.wgsl")),
-            outputs: &[GpuOutput {
-                entry: "line",
-                // Always one segment, so nothing has to be read back to
-                // make room for it.
-                len: |_| 1,
-                words: None,
-            }],
-            requires: Caps::NONE,
-            reads: &[],
-            accepts: None,
-            examples: &[
-                || line_example(Vec3::ZERO, Vec3::X),
-                || line_example(Vec3::new(1.0, -2.0, 0.5), Vec3::new(-3.0, 4.0, 2.5)),
-                || line_example(Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, -2.0)),
-                || line_example(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 3.0, 0.0)),
-                || line_example(Vec3::new(1e4, 2e4, -3e4), Vec3::new(1e4 + 0.5, 2e4, -3e4)),
-                || line_example(Vec3::splat(2.0), Vec3::splat(2.0)),
-            ],
-            stages: &[],
-        }],
-    }
-}
-
-fn line(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let (start, end) = (inputs.value::<Vec3>(0), inputs.value::<Vec3>(1));
-    outputs.set(0, &[CubicNurbsSegmentCache::straight(start, end)]);
-}
-
-fn line_example(start: Vec3, end: Vec3) -> Vec<Vec<u32>> {
-    vec![
-        bytemuck::cast_slice(&[start]).to_vec(),
-        bytemuck::cast_slice(&[end]).to_vec(),
-    ]
-}
-
 /// Whether a polyline leads back to its first point, as a choice.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -395,7 +340,6 @@ fn polyline_example(points: &[Vec3], closure: Closure) -> Vec<Vec<u32>> {
 }
 
 pub fn register(registry: &mut NodeRegistry) {
-    registry.register(&LINE);
     registry.register(&POLYLINE);
     registry.register(&super::CURVE_2D);
     registry.register(&crate::primitive::RECTANGLE);
@@ -453,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn a_line_is_the_polyline_through_its_ends() {
+    fn a_straight_segment_is_the_bezier_piece_between_its_ends() {
         for (start, end) in [
             (Vec3::ZERO, Vec3::X),
             (Vec3::new(1.0, -2.0, 0.5), Vec3::new(-3.0, 4.0, 2.5)),

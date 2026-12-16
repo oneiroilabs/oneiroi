@@ -210,6 +210,7 @@ impl<E: Executor> Engine<E> {
         self.scheduled.clear();
         self.overflows.clear();
         let ran = self.run(steps);
+        self.executor.submit();
         self.pin_edges();
         ran
     }
