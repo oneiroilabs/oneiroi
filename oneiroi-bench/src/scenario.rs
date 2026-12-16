@@ -149,6 +149,62 @@ const FENCES_QUICK: &[Size] = &[Size::new(10, 1), Size::new(1000, 1)];
 const PICKETS: f32 = 0.4;
 const MESHES_QUICK: &[Size] = &[Size::new(1, 32), Size::new(16, 32)];
 
+/// For the joins, as many shapes of as many types.
+const JOINS: &[Size] = &[
+    Size::new(64, 1),
+    Size::new(64, 2),
+    Size::new(64, 6),
+    Size::new(1024, 1),
+    Size::new(1024, 2),
+    Size::new(1024, 6),
+];
+const JOINS_QUICK: &[Size] = &[Size::new(64, 1), Size::new(64, 6)];
+
+/// The shapes a join takes, by node and the input which tells them apart.
+const SHAPES: [(&str, &str); 6] = [
+    ("surface.sphere", "radius"),
+    ("surface.torus", "major"),
+    ("surface.cylinder", "radius"),
+    ("surface.cone", "height"),
+    ("surface.disk", "radius"),
+    ("surface.plane", "width"),
+];
+
+/// `size.curves` shapes, of `size.points` types one after the other,
+/// joined and moved by `translate`. The size of the first is `first`, of
+/// the others fixed and each its own.
+fn joined_shapes(registry: &NodeRegistry, programs: &mut ProgramSet, size: Size) -> Program {
+    use oneiroi_graph::{Graph, JOINED, NodeKind};
+    let mut graph = Graph::new("joined shapes");
+    let join = graph.add_node(NodeKind::Join);
+    let types = size.points.clamp(1, SHAPES.len() as u32) as usize;
+    for index in 0..size.curves as usize {
+        let (node, input) = SHAPES[index % types];
+        let shape = graph.add(node);
+        match index {
+            0 => graph
+                .expose(shape, input, "first", Some(1.0f32.into()))
+                .unwrap(),
+            _ => graph.set(shape, input, 1.0 + index as f32 * 1e-3).unwrap(),
+        }
+        graph.connect(shape, "surface", join, "+").unwrap();
+    }
+    let transform = graph.add("instance.transform");
+    graph.connect(join, JOINED, transform, "shape").unwrap();
+    graph
+        .expose(transform, "translate", "translate", None)
+        .unwrap();
+    graph.add_output("moved", transform, "instances").unwrap();
+    let context = oneiroi_graph::Context {
+        registry,
+        programs,
+        graphs: &std::collections::HashMap::new(),
+    };
+    graph
+        .lower(context)
+        .expect("the joined shapes are a whole graph")
+}
+
 /// How many frames Sample Curve makes of each curve.
 const SAMPLES: usize = 64;
 
@@ -425,6 +481,38 @@ pub const SCENARIOS: &[Scenario] = &[
                 ]
             },
             edit: |_, n| vec![("height", words(&[longer(PALACE_HEIGHT, n)]))],
+        },
+    },
+    Scenario {
+        name: "join",
+        about: "As many shapes as the first number, of as many types as the second, joined and moved together, are moved",
+        sizes: JOINS,
+        quick: JOINS_QUICK,
+        work: Work::One {
+            build: |registry, programs, size| joined_shapes(registry, programs, size),
+            setup: |_| {
+                vec![
+                    ("translate", words(&[Vec3::ZERO])),
+                    ("first", words(&[1.0f32])),
+                ]
+            },
+            edit: |_, n| vec![("translate", words(&[Vec3::new(n as f32 * 1e-3, 0.0, 0.0)]))],
+        },
+    },
+    Scenario {
+        name: "join, one part",
+        about: "As many shapes as the first number, of as many types as the second, joined and moved together, and the first one grows",
+        sizes: JOINS,
+        quick: JOINS_QUICK,
+        work: Work::One {
+            build: |registry, programs, size| joined_shapes(registry, programs, size),
+            setup: |_| {
+                vec![
+                    ("translate", words(&[Vec3::ZERO])),
+                    ("first", words(&[1.0f32])),
+                ]
+            },
+            edit: |_, n| vec![("first", words(&[longer(1.0, n)]))],
         },
     },
     Scenario {

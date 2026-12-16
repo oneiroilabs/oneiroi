@@ -119,6 +119,24 @@ expression: edits
     submits: 11
     downloads: 13
     buffers: 0
+- scenario: join
+  counters:
+    gpu_nodes: 4
+    cpu_nodes: 0
+    dispatches: 4
+    passes: 1
+    submits: 1
+    downloads: 0
+    buffers: 0
+- scenario: "join, one part"
+  counters:
+    gpu_nodes: 2
+    cpu_nodes: 0
+    dispatches: 2
+    passes: 2
+    submits: 1
+    downloads: 0
+    buffers: 0
 - scenario: mostly constant
   counters:
     gpu_nodes: 1
