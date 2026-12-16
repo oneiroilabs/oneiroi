@@ -14,7 +14,7 @@ use oneiroi_core::node::Card;
 use oneiroi_core::shader::LodColors;
 use oneiroi_editor::curve_edit::CurveEdit;
 use oneiroi_editor::document::{
-    CurveDrawing, Document, Fields, PaletteEntry, Side, Target, parse_word,
+    CurveDrawing, Document, Fields, NEW_PORT, NodeView, PaletteEntry, Side, Target, parse_word,
 };
 use oneiroi_editor::gizmo_view::GizmoOverlay;
 use oneiroi_editor::look::{self, PinLook};
@@ -618,10 +618,12 @@ impl Editor {
             }
             Message::PortMoved(node, port, by) => match self.kind(node.into()) {
                 Some(NodeKind::Input) => self.document.move_param(&port, by),
+                Some(NodeKind::Join) => self.document.move_part(node.into(), &port, by),
                 _ => self.document.move_output(&port, by),
             },
             Message::PortRemoved(node, port) => match self.kind(node.into()) {
                 Some(NodeKind::Input) => self.document.remove_param(&port),
+                Some(NodeKind::Join) => self.document.reset(node.into(), &port),
                 _ => self.document.remove_output(&port),
             },
             Message::ParamDefault(node, param, text) => {
@@ -1007,6 +1009,14 @@ impl Editor {
             tooltip::Position::Bottom,
         );
         let mut rows = column![row![title, space::horizontal(), notes].align_y(Center)].spacing(6);
+        if let Some(NodeKind::Join) = self.kind(node) {
+            return container(scrollable(
+                self.parts_of_join(node, &view, rows)
+                    .padding(iced::Padding::ZERO.right(14)),
+            ))
+            .height(260)
+            .into();
+        }
         if let Some(kind @ (NodeKind::Input | NodeKind::Output)) = self.kind(node) {
             return container(scrollable(
                 self.ports_of_graph(node, &kind, rows)
@@ -1124,6 +1134,44 @@ impl Editor {
         container(scrollable(rows.padding(iced::Padding::ZERO.right(14))))
             .height(260)
             .into()
+    }
+
+    /// The parts of a join in their order: to move and to take away.
+    fn parts_of_join<'a>(
+        &'a self,
+        node: NodeId,
+        view: &NodeView,
+        mut rows: iced::widget::Column<'a, Message>,
+    ) -> iced::widget::Column<'a, Message> {
+        let small = |label: &'static str, message| {
+            button(text(label).size(11))
+                .padding([1, 6])
+                .on_press(message)
+        };
+        let parts: Vec<_> = view
+            .inputs
+            .iter()
+            .filter(|port| port.name != NEW_PORT)
+            .collect();
+        if parts.is_empty() {
+            rows =
+                rows.push(text("Link outputs to the + pin to join them, in that order.").size(12));
+        }
+        let raw = node.raw();
+        for part in parts {
+            rows = rows.push(
+                row![
+                    text(part.label.clone()).size(12),
+                    space::horizontal(),
+                    small("up", Message::PortMoved(raw, part.name.clone(), -1)),
+                    small("down", Message::PortMoved(raw, part.name.clone(), 1)),
+                    small("remove", Message::PortRemoved(raw, part.name.clone())),
+                ]
+                .spacing(6)
+                .align_y(Center),
+            );
+        }
+        rows
     }
 
     /// The parameters or the outputs of the graph, as the input or output
