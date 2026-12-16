@@ -1,0 +1,70 @@
+//! An executor for a device which only turns up later.
+
+use oneiroi_core::{
+    engine::{CpuExecutor, Executor, Piece, Work},
+    store::{ContentKey, Store},
+};
+
+use super::GpuExecutor;
+
+/// An [`Executor`] for when the graphics device only turns up later, as it
+/// does inside a user interface which owns it.
+///
+/// Until a device is [attached](DeferredExecutor::attach) everything runs
+/// on the CPU. Nothing is lost by that: what the CPU computed is uploaded
+/// once the device is there.
+#[derive(Default)]
+pub struct DeferredExecutor {
+    gpu: Option<GpuExecutor>,
+    cpu: CpuExecutor,
+}
+
+impl DeferredExecutor {
+    pub fn attach(&mut self, device: wgpu::Device, queue: wgpu::Queue) {
+        self.gpu = Some(GpuExecutor::new(device, queue));
+    }
+
+    pub fn gpu(&self) -> Option<&GpuExecutor> {
+        self.gpu.as_ref()
+    }
+
+    pub fn gpu_mut(&mut self) -> Option<&mut GpuExecutor> {
+        self.gpu.as_mut()
+    }
+
+    /// See [`GpuExecutor::take_phases`] and [`CpuExecutor::take_phases`].
+    pub fn take_phases(&mut self) -> Vec<(&'static str, std::time::Duration)> {
+        match &mut self.gpu {
+            Some(gpu) => gpu.take_phases(),
+            None => self.cpu.take_phases(),
+        }
+    }
+}
+
+impl Executor for DeferredExecutor {
+    fn execute(&mut self, store: &mut Store, work: &[Work]) {
+        match &mut self.gpu {
+            Some(gpu) => gpu.execute(store, work),
+            None => self.cpu.execute(store, work),
+        }
+    }
+
+    fn download(&mut self, store: &mut Store, keys: &[ContentKey]) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.download(store, keys);
+        }
+    }
+
+    fn submit(&mut self) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.submit();
+        }
+    }
+
+    fn gather_pieces(&mut self, store: &mut Store, pieces: &[Piece], output: ContentKey) {
+        match &mut self.gpu {
+            Some(gpu) => gpu.gather_pieces(store, pieces, output),
+            None => self.cpu.gather_pieces(store, pieces, output),
+        }
+    }
+}
