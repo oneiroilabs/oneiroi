@@ -155,7 +155,22 @@ struct Script {
     /// When the current phase began.
     phase: Option<std::time::Instant>,
     orbit: Option<(f32, f32)>,
+    /// The node, handle and where the handle started, of the gizmo the run
+    /// drags to edit the graph.
+    edit: Option<(u32, usize, [f32; 3])>,
+    /// When the preview started to turn by itself, in a run of
+    /// `ONEIROI_PROFILE_ONLY=orbit`.
+    spin: Option<std::time::Instant>,
+    /// Whether the one phase is done.
+    ended: bool,
 }
+
+/// How long the one phase of `ONEIROI_PROFILE_ONLY` runs.
+const ONLY_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// When the preview which turns by itself is done, for the subscription to
+/// look at without a message every frame.
+static SPIN_UNTIL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// Saves a screenshot of the window as `profile-<name>.png` where the
 /// editor runs.
@@ -299,10 +314,14 @@ impl Editor {
             Message::Moved(..) => "update Moved",
             Message::Open(..) => "update Open",
             Message::Script => "update Script",
+            Message::GizmoDragged(..) => "update GizmoDragged",
             _ => "update other",
         };
         let _span = profile::span(name);
         if let Message::Script = message {
+            if let Ok(only) = std::env::var("ONEIROI_PROFILE_ONLY") {
+                return self.script_only(&only);
+            }
             return self.script();
         }
         // Panning, moving and selecting nodes and what the preview looks
@@ -333,9 +352,126 @@ impl Editor {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        match profile::scripted() {
-            true => iced::window::frames().map(|_| Message::Script),
-            false => Subscription::none(),
+        match (profile::scripted(), self.script.spin) {
+            // Only when the turn is done: until then nothing changes but
+            // the camera, as when the user orbits with the mouse.
+            (true, Some(_)) => iced::window::frames().filter_map(|_| {
+                let until = (*SPIN_UNTIL.lock().unwrap())?;
+                (std::time::Instant::now() >= until).then_some(Message::Script)
+            }),
+            (true, None) => iced::window::frames().map(|_| Message::Script),
+            (false, _) => Subscription::none(),
+        }
+    }
+
+    /// One frame of a run of just one phase, `ONEIROI_PROFILE_ONLY`: pan,
+    /// zoom, drag, edit or orbit. Opens the graph like [`Self::script`],
+    /// waits three seconds for a profiler to attach, runs the phase for
+    /// [`ONLY_FOR`] and quits. Marks `phase start` and `phase end`.
+    fn script_only(&mut self, only: &str) -> Task<Message> {
+        use std::time::{Duration, Instant};
+        let graph = std::env::var("ONEIROI_PROFILE_GRAPH").unwrap_or_else(|_| "fence".into());
+        let since = *self.script.since.get_or_insert_with(Instant::now);
+        let elapsed = since.elapsed();
+        self.script.step += 1;
+        match self.script.step {
+            _ if elapsed < Duration::from_secs(2) => {
+                self.script.step = 0;
+                Task::none()
+            }
+            1 => {
+                profile::mark(format!("script: open {graph}"));
+                let open = self.update(Message::Open(graph.clone()));
+                if self.document.current() != graph {
+                    profile::mark(format!("script: there is no graph {graph}"));
+                    return iced::exit();
+                }
+                open
+            }
+            2 => {
+                let drawn = self.document.session().lock().unwrap().drawn_with.is_some();
+                if !drawn && elapsed < Duration::from_secs(22) {
+                    self.script.step = 1;
+                } else {
+                    profile::mark(format!("script: {graph} drawn = {drawn}"));
+                    self.script.phase = Some(Instant::now());
+                }
+                Task::none()
+            }
+            3 => {
+                // Waiting for the profiler.
+                if self.script.phase.unwrap().elapsed() < Duration::from_secs(3) {
+                    self.script.step = 2;
+                    return Task::none();
+                }
+                if only == "edit" {
+                    let found = self.document.graph().nodes().find_map(|(id, _)| {
+                        let gizmo = self.document.gizmo(id)?;
+                        Some((id, gizmo.handles.first()?.at))
+                    });
+                    match found {
+                        Some((node, at)) => {
+                            profile::mark(format!("script: edit gizmo of node {}", node.raw()));
+                            self.script.edit = Some((node.raw(), 0, at));
+                            let _ = self.update(Message::Selected(vec![node.raw()]));
+                        }
+                        None => profile::mark("script: no gizmo to edit"),
+                    }
+                }
+                profile::report("before");
+                profile::mark(format!("phase start: {only}"));
+                std::hint::black_box(profile::sampled_phase_start());
+                let now = Instant::now();
+                self.script.phase = Some(now);
+                if only == "orbit" {
+                    self.script.spin = Some(now);
+                    *SPIN_UNTIL.lock().unwrap() = Some(now + ONLY_FOR);
+                }
+                Task::none()
+            }
+            _ => {
+                let phase = self.script.phase.unwrap();
+                if phase.elapsed() >= ONLY_FOR + Duration::from_millis(1500) {
+                    return iced::exit();
+                }
+                if phase.elapsed() >= ONLY_FOR {
+                    if !self.script.ended {
+                        std::hint::black_box(profile::sampled_phase_end());
+                        profile::mark(format!("phase end: {only}"));
+                        profile::report(only);
+                        self.script.ended = true;
+                        self.script.spin = None;
+                    }
+                    return Task::none();
+                }
+                let (position, zoom) = self.camera;
+                let t = phase.elapsed().as_secs_f32();
+                match only {
+                    "pan" => self.update(Message::Panned(
+                        Point::new(position.x + 2.0 * (t * 2.0).cos(), position.y + 1.0),
+                        zoom,
+                    )),
+                    "zoom" => self.update(Message::Panned(position, 1.0 + 0.5 * (t * 2.0).sin())),
+                    "drag" => {
+                        let first = self.document.graph().nodes().next().map(|(id, _)| id.raw());
+                        match first {
+                            Some(node) => self.update(Message::Moved(
+                                Vector::new(2.0 * (t * 3.0).cos(), 0.5),
+                                vec![node],
+                            )),
+                            None => Task::none(),
+                        }
+                    }
+                    "edit" => match self.script.edit {
+                        Some((node, handle, at)) => {
+                            let to = [at[0] + 0.1 * (t * 3.0).sin(), at[1], at[2]];
+                            self.update(Message::GizmoDragged(node, handle, to))
+                        }
+                        None => Task::none(),
+                    },
+                    _ => Task::none(),
+                }
+            }
         }
     }
 
@@ -348,6 +484,7 @@ impl Editor {
         const PAN: u32 = 240;
         const ZOOM: u32 = 120;
         const DRAG: u32 = 120;
+        const EDIT: u32 = 120;
         const ORBIT: u32 = 360;
         /// Frames to wait before a screenshot, for the detail to settle.
         const HOLD: u32 = 60;
@@ -363,7 +500,8 @@ impl Editor {
         let panned = held + 1 + PAN;
         let zoomed = panned + 1 + ZOOM;
         let dragged = zoomed + 1 + DRAG;
-        let close = dragged + 1 + HOLD;
+        let edited = dragged + 1 + EDIT;
+        let close = edited + 1 + HOLD;
         let orbited = close + 1 + ORBIT;
         let mut report = |title: &str| {
             profile::report(title);
@@ -434,6 +572,36 @@ impl Editor {
             }
             step if step == dragged => {
                 report("drag a node");
+                // The first handle of a gizmo there is, selected as if the
+                // user clicked its node.
+                let found = self.document.graph().nodes().find_map(|(id, _)| {
+                    let gizmo = self.document.gizmo(id)?;
+                    let handle = gizmo.handles.first()?;
+                    Some((id, handle.at))
+                });
+                match found {
+                    Some((node, at)) => {
+                        profile::mark(format!("script: edit gizmo of node {}", node.raw()));
+                        self.script.edit = Some((node.raw(), 0, at));
+                        self.update(Message::Selected(vec![node.raw()]))
+                    }
+                    None => {
+                        profile::mark("script: no gizmo to edit");
+                        Task::none()
+                    }
+                }
+            }
+            step if step < edited => {
+                let Some((node, handle, at)) = self.script.edit else {
+                    return Task::none();
+                };
+                // Back and forth along x by up to a tenth of a unit.
+                let t = (step - dragged) as f32 / EDIT as f32 * std::f32::consts::TAU;
+                let to = [at[0] + 0.1 * t.sin(), at[1], at[2]];
+                self.update(Message::GizmoDragged(node, handle, to))
+            }
+            step if step == edited => {
+                report("edit with a gizmo");
                 // Close up, at a third of the distance.
                 self.script.orbit = Some((0.0, 0.65));
                 Task::none()
@@ -745,6 +913,7 @@ impl Editor {
             detail: DETAIL[self.detail].1,
             colors: self.colors,
             orbit: self.script.orbit,
+            spin: self.script.spin,
         })
         .width(Fill)
         .height(Fill);

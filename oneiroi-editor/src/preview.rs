@@ -59,6 +59,10 @@ pub struct Preview {
     /// closer (a share of the distance), on top of where the camera is:
     /// how the run of `ONEIROI_PROFILE=script` orbits.
     pub orbit: Option<(f32, f32)>,
+    /// Turns around what it looks at by itself since then, half a turn a
+    /// second, drawing every frame: how `ONEIROI_PROFILE_ONLY=orbit` orbits
+    /// without a message every frame.
+    pub spin: Option<std::time::Instant>,
 }
 
 pub struct CameraState {
@@ -103,6 +107,9 @@ impl<Message> shader::Program<Message> for Preview {
         let budget = matches!(self.detail, Detail::Triangles(_));
         if let Event::Window(iced::window::Event::RedrawRequested(_)) = event {
             // Draw again while the detail of a budget is not found yet.
+            if self.spin.is_some() {
+                return Some(Action::request_redraw());
+            }
             let mut session = self.session.lock().unwrap();
             if budget && session.settling > 0 {
                 session.settling -= 1;
@@ -178,6 +185,9 @@ impl<Message> shader::Program<Message> for Preview {
             let distance = (camera.position() - camera.target()).length();
             camera.yaw_pitch_delta(yaw, 0.0);
             camera.radius_delta(distance * closer);
+        }
+        if let Some(since) = self.spin {
+            camera.yaw_pitch_delta(since.elapsed().as_secs_f32() * std::f32::consts::PI, 0.0);
         }
         // Gizmos are drawn over the preview with the same camera.
         self.session.lock().unwrap().camera = Some(camera);

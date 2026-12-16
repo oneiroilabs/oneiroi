@@ -101,3 +101,26 @@ pub fn report(title: &str) {
         );
     }
 }
+
+/// Spins for 30 ms in a function of its own, for a sampling profiler to
+/// find where a phase of a scripted run starts.
+#[inline(never)]
+pub fn sampled_phase_start() -> u64 {
+    let start = Instant::now();
+    let mut sum = 0x5157_u64;
+    while start.elapsed() < Duration::from_millis(30) {
+        sum = std::hint::black_box(sum.wrapping_mul(3).wrapping_add(1));
+    }
+    sum
+}
+
+/// Spins for 30 ms, where a phase of a scripted run ends.
+#[inline(never)]
+pub fn sampled_phase_end() -> u64 {
+    let start = Instant::now();
+    let mut sum = 0xe4d_u64;
+    while start.elapsed() < Duration::from_millis(30) {
+        sum = std::hint::black_box(sum.wrapping_mul(5).wrapping_add(7));
+    }
+    sum
+}
