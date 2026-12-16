@@ -225,6 +225,8 @@ impl<'a> Lowerer<'a> {
             // `Lowerer::node`.
             NodeKind::Input => Err(LowerErrorKind::UnknownNode("input".into())),
             NodeKind::Output => Err(LowerErrorKind::UnknownNode("output".into())),
+            // Its ports are its parts, see `Lowerer::join`.
+            NodeKind::Join => Err(LowerErrorKind::UnknownNode("join".into())),
         }
     }
 
@@ -316,6 +318,7 @@ impl<'a> Lowerer<'a> {
                 self.done.insert(id, Vec::new());
                 return Ok(());
             }
+            Some(NodeKind::Join) => return self.join(id),
             _ => {}
         }
         let at = |port: Option<&str>, kind| LowerError {
@@ -454,6 +457,65 @@ impl<'a> Lowerer<'a> {
         self.visiting.remove(&id);
         self.done
             .insert(id, target.outputs().into_iter().zip(outputs).collect());
+        Ok(())
+    }
+
+    /// Lowers a [join](NodeKind::Join): its parts in their order, each of
+    /// which has to be linked.
+    fn join(&mut self, id: NodeId) -> Result<(), LowerError> {
+        let at = |port: Option<&str>, kind| LowerError {
+            node: Some(id),
+            port: port.map(Into::into),
+            kind,
+        };
+        if !self.visiting.insert(id) {
+            return Err(at(None, LowerErrorKind::Cycle));
+        }
+        let parts: Vec<(String, Input)> = self
+            .graph
+            .join_parts(id)
+            .into_iter()
+            .map(|(name, input)| (name.to_owned(), input.clone()))
+            .collect();
+        let mut slots = Vec::with_capacity(parts.len());
+        for (name, input) in &parts {
+            let Input::Link { node, output, each } = input else {
+                return Err(at(Some(name), LowerErrorKind::NeedsLink));
+            };
+            if *each {
+                return Err(at(Some(name), LowerErrorKind::EachOnNode));
+            }
+            if self.graph.node(*node).is_none() {
+                return Err(at(Some(name), LowerErrorKind::MissingNode(*node)));
+            }
+            self.node(*node)?;
+            let slot = self.done[node]
+                .iter()
+                .find(|(name, _)| name == output)
+                .map(|(_, slot)| *slot)
+                .ok_or_else(|| {
+                    at(
+                        Some(name),
+                        LowerErrorKind::UnknownOutput {
+                            node: *node,
+                            output: output.clone(),
+                        },
+                    )
+                })?;
+            slots.push(slot);
+        }
+
+        let joined = self.builder.join(&slots).map_err(|error| {
+            let port = match &error {
+                BuildError::JoinTypes { part, .. } => {
+                    parts.get(*part).map(|(name, _)| name.as_str())
+                }
+                _ => None,
+            };
+            at(port, LowerErrorKind::Build(error))
+        })?;
+        self.visiting.remove(&id);
+        self.done.insert(id, vec![(crate::JOINED.into(), joined)]);
         Ok(())
     }
 

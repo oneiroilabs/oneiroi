@@ -7,8 +7,8 @@ use oneiroi_core::{
     program::{BuildError, ProgramBuilder, ProgramId},
 };
 use oneiroi_graph::{
-    About, Context, EditError, FormatError, Graph, Inline, Library, LibraryError, LowerErrorKind,
-    NodeId, Note, Value,
+    About, Context, EditError, FormatError, Graph, Inline, Input, JOINED, Library, LibraryError,
+    LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
 use oneiroi_nodes::{
     curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots, swept},
@@ -1353,4 +1353,141 @@ fn the_palace_stands() {
     assert_eq!(rows(&engine, &instance, "frames"), 3 * 7 * 2);
     let (low, high) = palace_extent(&engine, &instance, "walls");
     assert!(close(high.x - low.x, 3.0 * 7.0 * 3.4), "{low} {high}");
+}
+
+/// A curve through `POINTS` lifted by `y`.
+fn lifted_curve(graph: &mut Graph, y: f32) -> NodeId {
+    let points: Vec<f32> = POINTS
+        .iter()
+        .flat_map(|[x, py, z, w]| [*x, py + y, *z, *w])
+        .collect();
+    let curve = graph.add("curve.nurbs");
+    graph.set(curve, "points", Value::F32(points)).unwrap();
+    curve
+}
+
+/// Three curves of their own, joined and lofted.
+fn lofted_rings() -> (Graph, NodeId, [NodeId; 3]) {
+    let mut graph = Graph::new("loft");
+    let curves = [0.0, 1.0, 2.0].map(|y| lifted_curve(&mut graph, y));
+    let join = graph.add_node(NodeKind::Join);
+    for curve in curves {
+        graph.connect(curve, "segments", join, "+").unwrap();
+    }
+    let loft = graph.add("surface.loft");
+    graph.connect(join, JOINED, loft, "curves").unwrap();
+    graph.add_output("surface", loft, "surface").unwrap();
+    (graph, join, curves)
+}
+
+#[test]
+fn a_join_lowers_to_the_join_of_its_parts_in_order() {
+    let mut engine = Engine::default();
+    let (graph, _, _) = lofted_rings();
+    let lowered = lower(&graph, &mut engine);
+
+    let mut b = ProgramBuilder::new("by hand");
+    let registry = registry();
+    let curves: Vec<_> = [0.0f32, 1.0, 2.0]
+        .iter()
+        .map(|y| {
+            let points: Vec<ControlPoint> = POINTS
+                .iter()
+                .map(|[x, py, z, w]| ControlPoint::from([*x, py + y, *z, *w]))
+                .collect();
+            let points = b.constant(&points);
+            let knots = b.constant::<f32>(&[]);
+            b.node(&NURBS, &[points, knots]).unwrap()[0]
+        })
+        .collect();
+    let joined = b.join(&curves).unwrap();
+    let shape = b.constant::<u32>(&[0]);
+    let loft = registry.get("surface.loft").unwrap();
+    let surface = b.node(loft, &[joined, shape]).unwrap()[0];
+    b.output("surface", surface);
+    let by_hand = engine.add_program(b.finish());
+
+    let mut a = engine.instantiate(lowered);
+    let mut b = engine.instantiate(by_hand);
+    // Three curves and the loft through them, which is all of the same
+    // work as written by hand.
+    assert_eq!(engine.evaluate([&mut a]), 4);
+    assert_eq!(engine.evaluate([&mut b]), 0);
+    assert_eq!(
+        engine.output_key(&a, "surface"),
+        engine.output_key(&b, "surface")
+    );
+    assert!(!engine.read::<u32>(&a, "surface").unwrap().is_empty());
+}
+
+#[test]
+fn the_parts_of_a_join_stay_in_order_without_holes() {
+    let (mut graph, join, [low, middle, high]) = lofted_rings();
+    let order = |graph: &Graph| -> Vec<(String, NodeId)> {
+        graph
+            .join_parts(join)
+            .into_iter()
+            .map(|(name, input)| match input {
+                Input::Link { node, .. } => (name.to_owned(), *node),
+                _ => panic!("parts are links"),
+            })
+            .collect()
+    };
+    let named = |nodes: &[NodeId]| -> Vec<(String, NodeId)> {
+        nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| ((index + 1).to_string(), *node))
+            .collect()
+    };
+    assert_eq!(order(&graph), named(&[low, middle, high]));
+
+    // Taking one out closes the gap.
+    graph.reset(join, "2");
+    assert_eq!(order(&graph), named(&[low, high]));
+    // A part goes in between two others by a place between theirs.
+    graph.connect(middle, "segments", join, "1.5").unwrap();
+    assert_eq!(order(&graph), named(&[low, middle, high]));
+    // Moved to the front, the others make room.
+    assert!(graph.move_part(join, 3, 1));
+    assert_eq!(order(&graph), named(&[high, low, middle]));
+    assert!(!graph.move_part(join, 4, 1));
+    // So does a part whose node is gone.
+    graph.remove_node(low);
+    assert_eq!(order(&graph), named(&[high, middle]));
+    // Ten parts and more are still in order.
+    let curve = lifted_curve(&mut graph, 3.0);
+    for _ in 0..10 {
+        graph.connect(curve, "segments", join, "+").unwrap();
+    }
+    let parts = order(&graph);
+    assert_eq!(parts.len(), 12);
+    assert_eq!(parts[..2], named(&[high, middle]));
+    assert_eq!(parts[11], ("12".to_owned(), curve));
+
+    // A file keeps them as they are.
+    let back = Graph::from_json(&graph.to_json()).unwrap();
+    assert_eq!(back, graph);
+}
+
+#[test]
+fn a_join_says_which_part_does_not_fit() {
+    let (mut graph, join, _) = lofted_rings();
+    let circle = graph.add("curve.circle");
+    graph.connect(circle, "circle", join, "+").unwrap();
+    let (node, port, kind) = error(&graph);
+    assert_eq!((node, port.as_deref()), (Some(join), Some("4")));
+    assert!(matches!(
+        kind,
+        LowerErrorKind::Build(BuildError::JoinTypes { part: 3, .. })
+    ));
+
+    // Nothing to join at all.
+    let mut graph = Graph::new("empty");
+    let join = graph.add_node(NodeKind::Join);
+    graph.add_output("joined", join, JOINED).unwrap();
+    assert_eq!(
+        error(&graph).2,
+        LowerErrorKind::Build(BuildError::JoinNothing)
+    );
 }
