@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [fxc, dxc, debug, pageheap]
+        what: [pageheap]
     runs-on: windows-2025
     timeout-minutes: 90
     defaults:
@@ -61,5 +61,5 @@ jobs:
           $dbg = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64"
           & "$dbg\gflags.exe" /p /enable draw.exe /full
           $env:_NT_SYMBOL_PATH = "srv*C:\symbols*https://msdl.microsoft.com/download/symbols"
-          & "$dbg\cdb.exe" -g -lines -c "sxe -c `"kn 60; .ecxr; kn 60; r; u @rip-40 @rip+20; q`" av; sxe -c `"kn 60; q`" c0000374; g; q" .\draw.exe --exact triangles_are_counted --test-threads=1 2>&1 | Select-String -NotMatch "ModLoad" | Select-Object -First 400
+          & "$dbg\cdb.exe" -g -lines -c "kn 80; ~*kn 30; q" .\draw.exe --exact triangles_are_counted --test-threads=1 2>&1 | Select-String -NotMatch "ModLoad" | Select-Object -First 600
           exit 0
