@@ -650,13 +650,13 @@ struct Prepared {
     key: (&'static str, Kind),
     bind_group: wgpu::BindGroup,
     draw: Draw,
-    /// Compute work recorded right before the draw, into the same encoder.
+    /// Compute work handed over right before the draw.
     work: Work,
 }
 
 /// What a view computes before it is drawn: the culling of instances
-/// and the LOD prepass. It is recorded into the encoder of the draw, for
-/// all views together, so a frame hands over nothing of its own.
+/// and the LOD prepass. It is handed over for all views together, once a
+/// frame, right before the draw, see [`DrawStage::submit_work`].
 struct Work {
     /// The bind group of the culling and how many instances it goes over.
     cull: Option<(wgpu::BindGroup, u32)>,
@@ -885,6 +885,9 @@ pub struct DrawStage {
     cache: Option<PipelineCache>,
     /// The vertex buffer of every multi draw of buckets, made once.
     bucket_vertices: Option<wgpu::Buffer>,
+    /// The device and queue views are prepared with, which the work of
+    /// the views is handed over to.
+    gpu: Option<(wgpu::Device, wgpu::Queue)>,
 }
 
 impl DrawStage {
@@ -907,6 +910,7 @@ impl DrawStage {
             background: None,
             cache: None,
             bucket_vertices: None,
+            gpu: None,
         }
     }
 
@@ -1155,6 +1159,9 @@ impl DrawStage {
         view: &DrawView,
     ) {
         self.receive_pipelines();
+        if self.gpu.is_none() {
+            self.gpu = Some((device.clone(), queue.clone()));
+        }
         self.counts.receive();
         self.counts.fit(device, index + 1);
         let size = (target_size.0.max(1), target_size.1.max(1));
@@ -1507,14 +1514,35 @@ impl DrawStage {
         depth
     }
 
-    /// Records what views compute before they are drawn: the culling of
-    /// all of them in one pass, then the steps of their LOD prepass, each
-    /// step of all of them in one pass, and copies what they counted.
+    /// Hands over what views compute before they are drawn, in a command
+    /// buffer of its own, before the draw is recorded: the culling of all
+    /// of them in one pass, then the steps of their LOD prepass, each step
+    /// of all of them in one pass, and the copies of what they counted.
+    ///
+    /// Not into the encoder of the draw: on an RX 7800 XT (Vulkan, AMD
+    /// driver) task and mesh shaders in the same command buffer as the
+    /// prepass sometimes saw it unfinished, and whole values went missing
+    /// for a frame. Barriers which name the task and mesh stages did not
+    /// help, a submission of its own does.
+    fn submit_work<'a>(&self, views: impl Iterator<Item = (usize, &'a View)> + Clone) {
+        let Some((device, queue)) = &self.gpu else {
+            return;
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Oneiroi Views Work"),
+        });
+        if self.record_work(&mut encoder, views) {
+            queue.submit([encoder.finish()]);
+        }
+    }
+
+    /// Records the work of [`DrawStage::submit_work`], and whether there
+    /// was any.
     fn record_work<'a>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         views: impl Iterator<Item = (usize, &'a View)> + Clone,
-    ) {
+    ) -> bool {
         let work = views.filter_map(|(index, view)| {
             let prepared = view.prepared.as_ref()?;
             let pipeline = self.pipelines.get(&prepared.key)?.as_ref()?;
@@ -1524,9 +1552,11 @@ impl DrawStage {
             let (bind_group, instances) = prepared.work.cull.as_ref()?;
             Some((view.culling.as_ref()?, bind_group, *instances))
         });
+        let mut recorded = false;
         if let Some(pipelines) = &self.cull
             && culled.clone().next().is_some()
         {
+            recorded = true;
             for (culling, _, _) in culled.clone() {
                 encoder.clear_buffer(&culling.visible, 0, Some(4));
             }
@@ -1553,7 +1583,7 @@ impl DrawStage {
             Some((index, prepared, prepass, buffers, bind_group, split, culled))
         });
         if prepasses.clone().next().is_none() {
-            return;
+            return recorded;
         }
         for (_, _, _, buffers, ..) in prepasses.clone() {
             encoder.clear_buffer(
@@ -1621,6 +1651,7 @@ impl DrawStage {
         if copied {
             self.counts.copied.store(true, Ordering::Release);
         }
+        true
     }
 
     /// Maps what the last frame counted and takes over what arrived since.
@@ -1679,7 +1710,7 @@ impl DrawStage {
         let Some(Some(pipeline)) = self.pipelines.get(&prepared.key) else {
             return;
         };
-        self.record_work(encoder, std::iter::once((index, view)));
+        self.submit_work(std::iter::once((index, view)));
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw Pass"),
@@ -1723,7 +1754,7 @@ impl DrawStage {
         let Some(first) = self.views.first() else {
             return;
         };
-        self.record_work(encoder, self.views.iter().enumerate());
+        self.submit_work(self.views.iter().enumerate());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw All Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
