@@ -60,7 +60,6 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &curve::SWEEP_META,
         &primitive::CIRCLE_META,
         &primitive::RECTANGLE_META,
-        &curve::LINE_META,
         &curve::POLYLINE_META,
         &curve::TO_CURVE_META,
         &curve::TO_FRAMES_META,

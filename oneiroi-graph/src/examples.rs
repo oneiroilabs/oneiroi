@@ -54,6 +54,39 @@ fn math(graph: &mut Graph, position: [f32; 2], a: Arg, b: Arg, operation: u32) -
     )
 }
 
+/// A point typed in.
+fn point(x: f32, y: f32, z: f32) -> Arg {
+    f32s(&[x, y, z])
+}
+
+/// The straight Polyline from `start` to `end`. Points typed in go right
+/// into it; where either is linked, both are joined into its points.
+fn line(graph: &mut Graph, position: [f32; 2], start: Arg, end: Arg) -> NodeId {
+    let points = match (start, end) {
+        (Arg::F32(start), Arg::F32(end)) => Arg::F32(start.into_iter().chain(end).collect()),
+        (start, end) => {
+            let join = graph.add_node(NodeKind::Join);
+            graph.node_mut(join).unwrap().meta.position = [position[0] - 125.0, position[1]];
+            for (index, end) in [start, end].into_iter().enumerate() {
+                let (from, output) = match end {
+                    Arg::Link(from, output) => (from, output),
+                    other => {
+                        let at = [position[0] - 250.0, position[1] + 60.0 * index as f32];
+                        (
+                            add(graph, "value.vec3", at, vec![("values", other)]),
+                            "values",
+                        )
+                    }
+                };
+                let done = graph.connect(from, output, join, "+");
+                debug_assert!(done.is_ok(), "{done:?}");
+            }
+            link(join, crate::JOINED)
+        }
+    };
+    add(graph, "curve.polyline", position, vec![("points", points)])
+}
+
 fn vectors(graph: &mut Graph, position: [f32; 2], x: Arg, y: Arg) -> NodeId {
     add(
         graph,
@@ -121,11 +154,11 @@ pub fn fence() -> Graph {
     );
     let rails_at = vectors(g, [250., 0.], f32s(&[0.0]), link(rails_y, "values"));
     let rail_to = vectors(g, [250., 120.], length.clone_link(), f32s(&[0.0]));
-    let rail = add(
+    let rail = line(
         g,
-        "curve.line",
         [500., 120.],
-        vec![("end", link(rail_to, "vectors"))],
+        point(0.0, 0.0, 0.0),
+        link(rail_to, "vectors"),
     );
     let flat_bar = add(
         g,
@@ -172,14 +205,11 @@ pub fn fence() -> Graph {
     );
     let ground_from = vectors(g, [0., 300.], spacing.clone_link(), f32s(&[0.0]));
     let ground_to = vectors(g, [0., 420.], link(last, "values"), f32s(&[0.0]));
-    let ground = add(
+    let ground = line(
         g,
-        "curve.line",
         [250., 300.],
-        vec![
-            ("start", link(ground_from, "vectors")),
-            ("end", link(ground_to, "vectors")),
-        ],
+        link(ground_from, "vectors"),
+        link(ground_to, "vectors"),
     );
     let points = add(
         g,
@@ -219,14 +249,11 @@ pub fn fence() -> Graph {
         link(last, "values"),
         link(middle, "values"),
     );
-    let middles = add(
+    let middles = line(
         g,
-        "curve.line",
         [500., 720.],
-        vec![
-            ("start", link(middle_from, "vectors")),
-            ("end", link(middle_to, "vectors")),
-        ],
+        link(middle_from, "vectors"),
+        link(middle_to, "vectors"),
     );
     let middles = add(
         g,
@@ -300,14 +327,11 @@ pub fn fence() -> Graph {
     let rod_from = vectors(g, [0., 1200.], f32s(&[0.0]), link(rod_from, "values"));
     let rod_to = vectors(g, [0., 1320.], f32s(&[0.0]), link(rod_to, "values"));
     let tip = vectors(g, [0., 1440.], f32s(&[0.0]), link(tip, "values"));
-    let rod = add(
+    let rod = line(
         g,
-        "curve.line",
         [250., 1200.],
-        vec![
-            ("start", link(rod_from, "vectors")),
-            ("end", link(rod_to, "vectors")),
-        ],
+        link(rod_from, "vectors"),
+        link(rod_to, "vectors"),
     );
     let rod = add(
         g,
@@ -318,14 +342,11 @@ pub fn fence() -> Graph {
             ("profile", link(square_bar, "rectangle")),
         ],
     );
-    let spear = add(
+    let spear = line(
         g,
-        "curve.line",
         [250., 1320.],
-        vec![
-            ("start", link(rod_to, "vectors")),
-            ("end", link(tip, "vectors")),
-        ],
+        link(rod_to, "vectors"),
+        link(tip, "vectors"),
     );
     let spear = add(
         g,
@@ -385,14 +406,11 @@ pub fn fence() -> Graph {
         link(band_last, "values"),
         link(band_y, "values"),
     );
-    let band = add(
+    let band = line(
         g,
-        "curve.line",
         [500., 1500.],
-        vec![
-            ("start", link(band_from, "vectors")),
-            ("end", link(band_to, "vectors")),
-        ],
+        link(band_from, "vectors"),
+        link(band_to, "vectors"),
     );
     let band = add(
         g,
@@ -448,20 +466,17 @@ pub fn fence() -> Graph {
     let cap_top = math(g, [-250., 2340.], height.clone_link(), f32s(&[0.28]), ADD);
     let post_top = vectors(g, [0., 2220.], f32s(&[0.0]), link(post_top, "values"));
     let cap_top = vectors(g, [0., 2340.], f32s(&[0.0]), link(cap_top, "values"));
-    let post = add(
+    let post = line(
         g,
-        "curve.line",
         [250., 2220.],
-        vec![("end", link(post_top, "vectors"))],
+        point(0.0, 0.0, 0.0),
+        link(post_top, "vectors"),
     );
-    let cap = add(
+    let cap = line(
         g,
-        "curve.line",
         [250., 2340.],
-        vec![
-            ("start", link(post_top, "vectors")),
-            ("end", link(cap_top, "vectors")),
-        ],
+        link(post_top, "vectors"),
+        link(cap_top, "vectors"),
     );
     let post_bar = add(
         g,

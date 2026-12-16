@@ -2756,7 +2756,6 @@ mod tests {
                 "Curve / Arc",
                 "Curve / Circle",
                 "Curve / Curve 2D",
-                "Curve / Line",
                 "Curve / NURBS Curve",
                 "Curve / Points to Frames",
                 "Curve / Polyline",

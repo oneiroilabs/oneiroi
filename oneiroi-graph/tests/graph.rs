@@ -879,8 +879,15 @@ fn circles_and_rectangles_are_curves_where_curves_are_needed() {
         .connect(rectangle, "rectangle", sweep, "profile")
         .unwrap();
     graph.add_output("surface", sweep, "surface").unwrap();
-    // A line on its own, which needs nothing in between.
-    let line = graph.add("curve.line");
+    // A polyline on its own, which needs nothing in between.
+    let line = graph.add("curve.polyline");
+    graph
+        .set(
+            line,
+            "points",
+            Value::F32(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        )
+        .unwrap();
     graph.add_output("line", line, "curve").unwrap();
 
     let mut engine = Engine::default();
@@ -916,6 +923,48 @@ fn circles_and_rectangles_are_curves_where_curves_are_needed() {
         .unwrap();
     assert_eq!(line.len(), 1);
     assert!((line[0].length() - 1.0).abs() < 1e-5);
+}
+
+/// The length of the curve output `name` of `graph`.
+fn curve_length(graph: &Graph, name: &str) -> f32 {
+    let mut engine = Engine::default();
+    let id = lower(graph, &mut engine);
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    let curve = engine
+        .read::<oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache>(&instance, name)
+        .unwrap();
+    curve.last().unwrap().cumulative_length()
+}
+
+#[test]
+fn a_line_of_before_is_the_polyline_between_its_ends() {
+    // Lines as a file of before has them: one of values, one with its end
+    // linked and its start left at the default.
+    let mut graph = Graph::new("lines");
+    let typed = graph.add("curve.line");
+    graph
+        .set(typed, "start", Value::F32(vec![0.0, 1.0, 0.0]))
+        .unwrap();
+    graph
+        .set(typed, "end", Value::F32(vec![3.0, 5.0, 0.0]))
+        .unwrap();
+    let end = graph.add("value.combine_xyz");
+    graph.set(end, "y", 2.0f32).unwrap();
+    let linked = graph.add("curve.line");
+    graph.connect(end, "vectors", linked, "end").unwrap();
+    graph.add_output("typed", typed, "curve").unwrap();
+    graph.add_output("linked", linked, "curve").unwrap();
+
+    let graph = Graph::from_json(&graph.to_json()).unwrap();
+    let kinds = |kind: &NodeKind| graph.nodes().filter(|(_, node)| node.kind == *kind).count();
+    assert_eq!(kinds(&NodeKind::Node("curve.line".into())), 0);
+    assert_eq!(kinds(&NodeKind::Node("curve.polyline".into())), 2);
+    // Only the linked one needs a join, with a node for its start.
+    assert_eq!(kinds(&NodeKind::Join), 1);
+    assert_eq!(kinds(&NodeKind::Node("value.vec3".into())), 1);
+    assert_eq!(curve_length(&graph, "typed"), 5.0);
+    assert_eq!(curve_length(&graph, "linked"), 2.0);
 }
 
 #[test]

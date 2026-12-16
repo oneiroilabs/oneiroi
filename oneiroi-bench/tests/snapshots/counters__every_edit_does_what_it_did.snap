@@ -123,18 +123,18 @@ expression: edits
   counters:
     gpu_nodes: 22
     cpu_nodes: 3
-    dispatches: 10
-    passes: 5
-    submits: 5
+    dispatches: 14
+    passes: 12
+    submits: 6
     downloads: 3
     buffers: 0
 - scenario: palace
   counters:
     gpu_nodes: 62
     cpu_nodes: 3
-    dispatches: 22
-    passes: 6
-    submits: 3
+    dispatches: 27
+    passes: 18
+    submits: 4
     downloads: 1
     buffers: 0
 - scenario: join

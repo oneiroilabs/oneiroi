@@ -887,7 +887,83 @@ impl Graph {
         }
         let mut graph: Self = serde_json::from_value(file).map_err(FormatError::Syntax)?;
         graph.version = FORMAT_VERSION;
+        graph.replace_lines();
         Ok(graph)
+    }
+
+    /// The ends of a Line and what it took where nothing was given.
+    const LINE_ENDS: [(&str, [f32; 3]); 2] = [("start", [0.0; 3]), ("end", [1.0, 0.0, 0.0])];
+
+    /// Every Line, which is not a node anymore, becomes the Polyline from
+    /// its start to its end: right there if both are values, through a
+    /// join of both otherwise. Its id stays, and so does every link from it.
+    fn replace_lines(&mut self) {
+        let lines: Vec<NodeId> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.kind == NodeKind::Node("curve.line".into()))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in lines {
+            let node = self.nodes.get_mut(&id).expect("listed right above");
+            node.kind = NodeKind::Node("curve.polyline".into());
+            let mut inputs = std::mem::take(&mut node.inputs);
+            let [x, y] = node.meta.position;
+            let ends = Self::LINE_ENDS.map(|(port, default)| {
+                inputs
+                    .remove(port)
+                    .unwrap_or_else(|| Input::Value(Value::F32(default.to_vec())))
+            });
+            if let [
+                Input::Value(Value::F32(start)),
+                Input::Value(Value::F32(end)),
+            ] = &ends
+            {
+                let points = start.iter().chain(end).copied().collect();
+                node.inputs
+                    .insert("points".into(), Input::Value(Value::F32(points)));
+                continue;
+            }
+            let join = self.add_node(NodeKind::Join);
+            self.nodes.get_mut(&join).unwrap().meta.position = [x - 150.0, y];
+            for (index, end) in ends.into_iter().enumerate() {
+                let part = match end {
+                    Input::Link { node, output, each } => {
+                        // A parameter took its type from the end of the line,
+                        // a join has none of its own to give it.
+                        if self.is_kind(node, &NodeKind::Input)
+                            && let Some(param) = self.param_mut(&output)
+                            && param.ty.is_none()
+                        {
+                            param.ty = Some("vec3".into());
+                            param.card = Some(Card::One);
+                            param.default.get_or_insert_with(|| {
+                                Value::F32(Self::LINE_ENDS[index].1.to_vec())
+                            });
+                        }
+                        Input::Link { node, output, each }
+                    }
+                    // A part is always linked: a value or a node at the
+                    // input becomes a node of its own in front of the join.
+                    other => {
+                        let vectors = self.add("value.vec3");
+                        let at = [x - 300.0, y + 60.0 * index as f32];
+                        let node = self.nodes.get_mut(&vectors).unwrap();
+                        node.meta.position = at;
+                        node.inputs.insert("values".into(), other);
+                        Input::Link {
+                            node: vectors,
+                            output: "values".into(),
+                            each: false,
+                        }
+                    }
+                };
+                self.input(join, "+", part)
+                    .expect("the join was just added");
+            }
+            self.connect(join, JOINED, id, "points")
+                .expect("the line did not depend on the new join");
+        }
     }
 }
 

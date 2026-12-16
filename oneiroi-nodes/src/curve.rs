@@ -21,7 +21,7 @@ pub(crate) use profile::{
     sweep_example_along, sweep_single_example,
 };
 pub use profile::{PROFILE, Profile};
-pub use shapes::{LINE, OUTLINE, Outline, POLYLINE, TO_CURVE, polyline, register_outline};
+pub use shapes::{OUTLINE, Outline, POLYLINE, TO_CURVE, polyline, register_outline};
 pub(crate) use sweep::sweep_curve;
 pub use sweep::{
     PatchKind, Piece, SWEEP, SWEEP_BATCH, SweptPatch, TubePatch, register_profile, swept,
@@ -32,7 +32,7 @@ pub use {
     curve2d::CURVE_2D_META,
     nodes::{NURBS_META, SAMPLE_CURVE_META, TO_FRAMES_META, TRANSLATE_META},
     profile::PROFILE_META,
-    shapes::{LINE_META, OUTLINE_META, POLYLINE_META, TO_CURVE_META},
+    shapes::{OUTLINE_META, POLYLINE_META, TO_CURVE_META},
     sweep::SWEEP_META,
 };
 

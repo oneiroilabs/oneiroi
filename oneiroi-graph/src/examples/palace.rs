@@ -10,7 +10,7 @@
 
 use crate::{Graph, Library, NodeId, NodeKind, Value};
 
-use super::{ADD, Arg, MULTIPLY, SUBTRACT, add, f32s, link, math, vectors};
+use super::{ADD, Arg, MULTIPLY, SUBTRACT, add, f32s, line, link, math, point, vectors};
 
 /// `instance.on_points` puts a shape at each point as it is, without
 /// turning it.
@@ -105,19 +105,6 @@ fn beam(graph: &mut Graph, position: [f32; 2], spine: NodeId, width: Arg, height
             ("profile", link(section, "rectangle")),
         ],
     )
-}
-
-fn line(graph: &mut Graph, position: [f32; 2], start: Arg, end: Arg) -> NodeId {
-    add(
-        graph,
-        "curve.line",
-        position,
-        vec![("start", start), ("end", end)],
-    )
-}
-
-fn point(x: f32, y: f32, z: f32) -> Arg {
-    f32s(&[x, y, z])
 }
 
 fn xyz(graph: &mut Graph, position: [f32; 2], x: Arg, y: Arg, z: Arg) -> NodeId {
