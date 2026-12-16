@@ -177,17 +177,6 @@ fn nurbs_piece(index: u32) -> NurbsPiece {
     );
 }
 
-// `normal` turned with the tangent, as `turn`.
-fn nurbs_turn(from_: vec3<f32>, to: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    let turned = curve_rotate_arc(from_, to, normal);
-    let along = turned - to * dot(turned, to);
-    let len = length(along);
-    if (len > 1e-30) {
-        return along / len;
-    }
-    return curve_reference_normal(to);
-}
-
 // A segment joined with the pieces of its curve before it, as `join`.
 fn nurbs_segment(index: u32) -> CubicNurbsSegmentCache {
     let first = stage_starts(nurbs_curve_of(index));
@@ -197,7 +186,7 @@ fn nurbs_segment(index: u32) -> CubicNurbsSegmentCache {
     var start_normal = vec3<f32>(0.0);
     for (var at = first; at <= index; at++) {
         let piece = stage_pieces(at);
-        normal = nurbs_turn(tangent, piece.start_tangent, normal);
+        normal = curve_turn(tangent, piece.start_tangent, normal);
         start_normal = normal;
         normal = mat3x3<f32>(piece.transport_x, piece.transport_y, piece.transport_z) * normal;
         tangent = piece.end_tangent;

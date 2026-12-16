@@ -109,6 +109,17 @@ fn curve_rotate_arc(from_: vec3<f32>, to: vec3<f32>, v: vec3<f32>) -> vec3<f32> 
         + cross(axis, v) * (q.w * 2.0);
 }
 
+// `normal` turned with the tangent, as `turn`.
+fn curve_turn(from_: vec3<f32>, to: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let turned = curve_rotate_arc(from_, to, normal);
+    let along = turned - to * dot(turned, to);
+    let len = length(along);
+    if (len > 1e-30) {
+        return along / len;
+    }
+    return curve_reference_normal(to);
+}
+
 fn curve_frame(segment: CubicNurbsSegmentCache, u: f32) -> CurveFrame {
     let position = curve_point(segment, u).position;
     let tangent = curve_tangent(segment, u);

@@ -11,6 +11,24 @@ expression: edits
     submits: 1
     downloads: 0
     buffers: 0
+- scenario: polyline
+  counters:
+    gpu_nodes: 1
+    cpu_nodes: 0
+    dispatches: 2
+    passes: 2
+    submits: 1
+    downloads: 0
+    buffers: 0
+- scenario: polyline as nurbs
+  counters:
+    gpu_nodes: 1
+    cpu_nodes: 0
+    dispatches: 2
+    passes: 2
+    submits: 1
+    downloads: 0
+    buffers: 0
 - scenario: translate
   counters:
     gpu_nodes: 1
@@ -103,21 +121,21 @@ expression: edits
     buffers: 0
 - scenario: fence
   counters:
-    gpu_nodes: 18
-    cpu_nodes: 7
-    dispatches: 8
+    gpu_nodes: 22
+    cpu_nodes: 3
+    dispatches: 10
     passes: 5
-    submits: 7
-    downloads: 4
+    submits: 5
+    downloads: 3
     buffers: 0
 - scenario: palace
   counters:
-    gpu_nodes: 55
-    cpu_nodes: 10
-    dispatches: 19
+    gpu_nodes: 62
+    cpu_nodes: 3
+    dispatches: 22
     passes: 6
-    submits: 11
-    downloads: 13
+    submits: 3
+    downloads: 1
     buffers: 0
 - scenario: join
   counters:
