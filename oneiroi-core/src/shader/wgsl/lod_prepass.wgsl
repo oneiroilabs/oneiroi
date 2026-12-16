@@ -1,10 +1,35 @@
 // The prepass: which pieces every patch is cut into, how fine each of them
 // is drawn and whether it is seen at all, sorted into buckets of the same
 // detail, so that what draws them only reads what was found here.
+//
+// It goes over all views of a type which read the same page at once:
+// every step is one dispatch, with a workgroup along z for each view, and
+// as many along x and y as the largest of them needs. Each view has its
+// own arguments and buffers, an element of the binding arrays, and
+// `lod_enter` makes those of its view the ones `args`, `lod_state` and the
+// others stand for. Where there are no binding arrays, it goes over one
+// view at a time, which has the bindings of the draw.
+
+struct LodWords {
+    words: array<u32>,
+}
+
+struct LodAtomicWords {
+    words: array<atomic<u32>>,
+}
 
 @group(0) @binding(7) var<storage, read_write> lod_records: array<u32>;
 @group(0) @binding(8) var<storage, read_write> lod_order: array<u32>;
 @group(0) @binding(9) var<storage, read_write> lod_state: array<atomic<u32>>;
+// How many workgroups each step takes, see `lod_dispatch_views`.
+@group(0) @binding(10) var<storage, read_write> lod_views: array<atomic<u32>>;
+
+var<private> lod_view: u32;
+
+fn lod_enter(view: u32) {
+    lod_view = view;
+    LOD_ENTER
+}
 
 // The record of invocation `index` of `cs_look` and `cs_scatter`: every
 // patch has one of its own, and the extra pieces of those which are cut
@@ -48,10 +73,27 @@ fn lod_dispatch(at: u32, count: u32, per: u32) {
     atomicStore(&lod_state[at + 2u], 1u);
 }
 
+// The same for a step of all views, at `at` of `lod_views`: as many as the
+// view which needs most, and one along z for every view up to this one.
+fn lod_dispatch_views(at: u32, count: u32, per: u32) {
+    let groups = (count + per - 1u) / per;
+    atomicMax(&lod_views[at], min(groups, FOLD));
+    atomicMax(&lod_views[at + 1u], (groups + FOLD - 1u) / FOLD);
+    atomicMax(&lod_views[at + 2u], lod_view + 1u);
+}
+
+// Per view, before anything else: workgroups for every patch.
+@compute @workgroup_size(1)
+fn cs_split_args(@builtin(workgroup_id) group: vec3<u32>) {
+    lod_enter(group.z);
+    lod_dispatch_views(LOD_SPLIT_ARGS, piece_count(), 64u);
+}
+
 // One invocation per patch: how many pieces it is cut into, a record for
 // each of them.
 @compute @workgroup_size(64)
 fn cs_split(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    lod_enter(group.z);
     let index = (group.x + group.y * FOLD) * 64u + local.x;
     if (index >= piece_count()) {
         return;
@@ -89,10 +131,11 @@ fn cs_split(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
 // Once all patches are cut: workgroups for every record there is, to look
 // at them and to sort them.
 @compute @workgroup_size(1)
-fn cs_split_done() {
+fn cs_split_done(@builtin(workgroup_id) group: vec3<u32>) {
+    lod_enter(group.z);
     let records = lod_records_used();
-    lod_dispatch(LOD_LOOK_ARGS, records, LOOK_RECORDS);
-    lod_dispatch(LOD_SCATTER_ARGS, records, 64u);
+    lod_dispatch_views(LOD_LOOK_ARGS, records, LOOK_RECORDS);
+    lod_dispatch_views(LOD_SCATTER_ARGS, records, 64u);
 }
 
 // `cs_look` takes `LOOK_RECORDS` records in a workgroup of 64, each with
@@ -109,6 +152,7 @@ var<workgroup> look_points: array<SurfacePoint, 64>;
 // invocation each and taken together by the first of the record.
 @compute @workgroup_size(64)
 fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    lod_enter(group.z);
     let lane = local.x % LOOK_LANES;
     let first = local.x - lane;
     let index = (group.x + group.y * FOLD) * LOOK_RECORDS + local.x / LOOK_LANES;
@@ -168,7 +212,8 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
 var<workgroup> bucket_sums: array<vec2<u32>, 64>;
 
 @compute @workgroup_size(64)
-fn cs_buckets(@builtin(local_invocation_index) bucket: u32) {
+fn cs_buckets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) bucket: u32) {
+    lod_enter(group.z);
     var own = vec2<u32>(0u);
     if (bucket < LOD_BUCKETS) {
         let cells = vec2<u32>(1u) << lod_bucket_levels(bucket);
@@ -207,6 +252,7 @@ fn cs_buckets(@builtin(local_invocation_index) bucket: u32) {
 // One invocation per record: sorted into its bucket.
 @compute @workgroup_size(64)
 fn cs_scatter(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    lod_enter(group.z);
     let index = (group.x + group.y * FOLD) * 64u + local.x;
     if (index >= lod_records_used()) {
         return;

@@ -2,8 +2,9 @@
 
 use std::{
     collections::HashMap,
+    num::NonZeroU32,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -12,10 +13,11 @@ use glam::{Mat4, Vec3};
 use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{
-        self, CULL_COUNT, CULL_DRAW, CULL_WORDS, CullArgs, DrawArgs, FOLD, InstanceArgs,
-        LOD_BUCKETS, LOD_CLEARED, LOD_DRAW_ARGS, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SCATTER_ARGS,
-        LOD_STATE_WORDS, LOD_TASK_ARGS, LOD_TRIANGLES, LOD_TURNED_AWAY, LodArgs, LodColors,
-        LodMethod, LodShader, MAX_LOD_LEVEL, ShaderError, eye_of, lod_bucket_vertices,
+        self, CULL_DRAW, CULL_WORDS, CullArgs, DrawArgs, FOLD, InstanceArgs, LOD_BUCKETS,
+        LOD_CLEARED, LOD_DRAW_ARGS, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SCATTER_ARGS,
+        LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_TASK_ARGS, LOD_TRIANGLES, LOD_TURNED_AWAY,
+        LOD_VIEWS_WORDS, LodArgs, LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, ShaderError,
+        eye_of, lod_bucket_vertices,
     },
     store::Handle,
 };
@@ -258,9 +260,13 @@ fn compile(
 ) -> Result<Pipeline, ShaderError> {
     let (wgsl, prepass) = match kind {
         Kind::Fixed => shader::draw(drawable).map(|shader| (shader.wgsl, None)),
-        Kind::Lod(method) => {
-            shader::draw_lod(drawable, method).map(|shader| (shader.wgsl, Some(shader.prepass)))
-        }
+        Kind::Lod(method) => shader::draw_lod(drawable, method).map(|shader| {
+            let prepass = match prepass_views(device) {
+                Some(_) => shader.prepass,
+                None => shader.prepass_alone,
+            };
+            (shader.wgsl, Some(prepass))
+        }),
     }?;
     try_build(
         device,
@@ -465,6 +471,11 @@ fn lod_entries(
 /// The pipelines of the LOD prepass of a type, see [`LodShader`].
 struct Prepass {
     layout: wgpu::BindGroupLayout,
+    /// How many views one dispatch goes over at most: the elements of
+    /// each binding array, or `None` where there are none and it goes over
+    /// one view at a time.
+    views: Option<u32>,
+    split_args: wgpu::ComputePipeline,
     split: wgpu::ComputePipeline,
     split_done: wgpu::ComputePipeline,
     look: wgpu::ComputePipeline,
@@ -479,24 +490,29 @@ impl Prepass {
         drawable: &Drawable,
         wgsl: &str,
     ) -> Self {
-        let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
+        let views = prepass_views(device);
+        let array = views.and_then(NonZeroU32::new);
+        let entry = |binding, read_only, count| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
-                ty,
+                // Without binding arrays the arguments are uniforms, as in
+                // the draw.
+                ty: match (binding, array) {
+                    (1 | 5, None) => wgpu::BufferBindingType::Uniform,
+                    _ => wgpu::BufferBindingType::Storage { read_only },
+                },
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
-            count: None,
+            count,
         };
-        let mut entries = vec![
-            buffer(0, wgpu::BufferBindingType::Storage { read_only: true }),
-            buffer(1, wgpu::BufferBindingType::Uniform),
-        ];
+        let mut entries = vec![entry(0, true, None), entry(1, true, array)];
         if drawable.ty.prototype.is_some() {
-            entries.extend(instanced_entries(buffer));
+            entries.extend([3, 4, 5, 6].map(|binding| entry(binding, true, array)));
         }
-        entries.extend(lod_entries(buffer, false));
+        entries.extend([7, 8, 9].map(|binding| entry(binding, false, array)));
+        entries.push(entry(10, false, None));
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(drawable.ty.name),
             entries: &entries,
@@ -521,6 +537,8 @@ impl Prepass {
             })
         };
         Self {
+            views,
+            split_args: pipeline("cs_split_args"),
             split: pipeline("cs_split"),
             split_done: pipeline("cs_split_done"),
             look: pipeline("cs_look"),
@@ -529,6 +547,14 @@ impl Prepass {
             layout,
         }
     }
+}
+
+/// How many views one dispatch of the LOD prepass goes over at most, each
+/// with an element of each of the 8 binding arrays. `None` where the
+/// device has no binding arrays: then it goes over one at a time.
+fn prepass_views(device: &wgpu::Device) -> Option<u32> {
+    let views = device.limits().max_binding_array_elements_per_shader_stage / 8;
+    (device.features().contains(crate::FEATURES) && views > 0).then_some(views.min(32))
 }
 
 /// What a surface which picks its own detail has besides its draw.
@@ -543,9 +569,6 @@ struct LodBuffers {
     records: wgpu::Buffer,
     order: wgpu::Buffer,
     state: wgpu::Buffer,
-    /// The indirect buffer of the prepass itself: one buffer can not be
-    /// written by a dispatch and say how large it is at the same time.
-    dispatch: wgpu::Buffer,
 }
 
 impl LodBuffers {
@@ -568,11 +591,6 @@ impl LodBuffers {
                     | wgpu::BufferUsages::INDIRECT
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
-            ),
-            dispatch: buffer(
-                "Oneiroi Lod Dispatch",
-                4 * (LOD_SCATTER_ARGS + 4 - LOD_LOOK_ARGS),
-                wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
             ),
         }
     }
@@ -597,6 +615,10 @@ impl LodBuffers {
             );
             self.order = Self::storage(device, "Oneiroi Lod Order", 4 * records);
         }
+    }
+
+    fn buffers(&self) -> [&wgpu::Buffer; 3] {
+        [&self.records, &self.order, &self.state]
     }
 
     fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 3] {
@@ -660,18 +682,122 @@ struct Prepared {
 struct Work {
     /// The bind group of the culling and how many instances it goes over.
     cull: Option<(wgpu::BindGroup, u32)>,
-    /// The LOD prepass, and how its first step is dispatched.
-    prepass: Option<Split>,
+    /// What the LOD prepass of the view binds.
+    prepass: Option<ViewPrepass>,
     /// Whether the counts of the prepass are copied for the CPU this frame.
     count: bool,
 }
 
-/// How the first step of the LOD prepass is dispatched: over the instances
-/// the culling found, or over every patch.
-#[derive(Clone, Copy)]
-enum Split {
-    Culled,
-    Direct(u32, u32),
+/// What the LOD prepass of a view binds, see [`LodShader`]: the page,
+/// which all views of a dispatch share, and an element of each binding
+/// array. Those are its [`LodArgs`], for instances the page of the rows,
+/// the one of the offsets of the groups, the [`InstanceArgs`] and where
+/// the visible ones are, and then the records, the sorted list and the
+/// state.
+struct ViewPrepass {
+    page: wgpu::Buffer,
+    buffers: Vec<wgpu::Buffer>,
+}
+
+/// The views of a type which go through the LOD prepass together, each
+/// step of all of them a single dispatch, and what they share. Kept from
+/// one frame to the next while the same views go through it.
+struct PrepassGroup {
+    key: (&'static str, Kind),
+    page: wgpu::Buffer,
+    /// What each of the views binds, see [`ViewPrepass`].
+    views: Vec<Vec<wgpu::Buffer>>,
+    bind_group: wgpu::BindGroup,
+    /// How many workgroups each step takes, [`LOD_VIEWS_WORDS`].
+    args: wgpu::Buffer,
+    /// The same, copied before each step which is dispatched from it: one
+    /// buffer can not be written by a dispatch and say how large it is at
+    /// the same time.
+    dispatch: wgpu::Buffer,
+}
+
+impl PrepassGroup {
+    fn new(
+        device: &wgpu::Device,
+        prepass: &Prepass,
+        key: (&'static str, Kind),
+        page: &wgpu::Buffer,
+        views: &[&ViewPrepass],
+    ) -> Self {
+        let buffer = |label, usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: 4 * LOD_VIEWS_WORDS,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let args = buffer(
+            "Oneiroi Lod Views",
+            wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+        );
+        let dispatch = buffer(
+            "Oneiroi Lod Dispatch",
+            wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+        );
+        // The bindings of the arrays, in the order of `ViewPrepass::buffers`.
+        let bindings: &[u32] = match views[0].buffers.len() {
+            4 => &[1, 7, 8, 9],
+            _ => &[1, 3, 4, 5, 6, 7, 8, 9],
+        };
+        let arrays: Vec<Vec<wgpu::BufferBinding>> = (0..bindings.len())
+            .map(|at| {
+                views
+                    .iter()
+                    .map(|view| view.buffers[at].as_entire_buffer_binding())
+                    .collect()
+            })
+            .collect();
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: page.as_entire_binding(),
+        }];
+        entries.extend(bindings.iter().zip(&arrays).map(|(&binding, array)| {
+            wgpu::BindGroupEntry {
+                binding,
+                resource: match prepass.views {
+                    Some(_) => wgpu::BindingResource::BufferArray(array),
+                    None => wgpu::BindingResource::Buffer(array[0].clone()),
+                },
+            }
+        }));
+        entries.push(wgpu::BindGroupEntry {
+            binding: 10,
+            resource: args.as_entire_binding(),
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Oneiroi Lod Prepass"),
+            layout: &prepass.layout,
+            entries: &entries,
+        });
+        Self {
+            key,
+            page: page.clone(),
+            views: views.iter().map(|view| view.buffers.clone()).collect(),
+            bind_group,
+            args,
+            dispatch,
+        }
+    }
+
+    fn is_for(
+        &self,
+        key: (&'static str, Kind),
+        page: &wgpu::Buffer,
+        views: &[&ViewPrepass],
+    ) -> bool {
+        self.key == key
+            && self.page == *page
+            && self.views.len() == views.len()
+            && self.views.iter().zip(views).all(|(a, b)| *a == b.buffers)
+    }
 }
 
 /// Brings what the prepass of every view counted over from the device,
@@ -808,9 +934,6 @@ struct View {
     instance_uniform: wgpu::Buffer,
     culling: Option<Culling>,
     lod: Option<LodBuffers>,
-    /// The bind group of the prepass of the last frame, made with the one
-    /// of the draw in `bound`.
-    lod_bound: Option<wgpu::BindGroup>,
 }
 
 /// What a bind group of a view is made of: the pipeline it is for, the
@@ -830,11 +953,15 @@ struct BindKey {
 
 impl View {
     fn new(device: &wgpu::Device, depth: wgpu::TextureView) -> Self {
+        // The LOD prepass reads the uniforms as storage buffers, out of a
+        // binding array of all views, see [`LodShader`].
         let uniform = |label, size| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
         };
@@ -848,7 +975,6 @@ impl View {
             bound: None,
             culling: None,
             lod: None,
-            lod_bound: None,
         }
     }
 }
@@ -888,6 +1014,8 @@ pub struct DrawStage {
     /// The device and queue views are prepared with, which the work of
     /// the views is handed over to.
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
+    /// The views which went through the LOD prepass together last time.
+    prepass_groups: Mutex<Vec<PrepassGroup>>,
 }
 
 impl DrawStage {
@@ -911,6 +1039,7 @@ impl DrawStage {
             cache: None,
             bucket_vertices: None,
             gpu: None,
+            prepass_groups: Mutex::new(Vec::new()),
         }
     }
 
@@ -1448,15 +1577,6 @@ impl DrawStage {
                         visible,
                     ));
                 }
-                slot.lod_bound = lod.map(|(pipelines, buffers)| {
-                    let mut entries = entries.clone();
-                    entries.extend(buffers.entries());
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Oneiroi Lod Prepass"),
-                        layout: &pipelines.prepass.layout,
-                        entries: &entries,
-                    })
-                });
                 if let Some((_, buffers)) = lod {
                     entries.extend(buffers.entries());
                 }
@@ -1473,16 +1593,22 @@ impl DrawStage {
 
         // Which pieces every patch is cut into, how fine each is drawn and
         // which are seen, sorted into buckets: recorded with the draw.
-        let mut prepass = None;
-        if let (Some(_), Some(_)) = (lod, &slot.lod_bound) {
-            prepass = Some(match (&cull, &slot.culling) {
-                (Some(_), Some(_)) => Split::Culled,
-                _ => {
-                    let (x, y) = folded(capacity, LodShader::COUNT_GROUP);
-                    Split::Direct(x, y)
-                }
-            });
-        }
+        let prepass = lod.map(|(_, buffers)| {
+            let mut bound = vec![slot.lod_uniform.clone()];
+            if let Some((rows, groups, visible)) = &extra {
+                bound.extend([
+                    rows.clone(),
+                    groups.clone(),
+                    slot.instance_uniform.clone(),
+                    visible.clone(),
+                ]);
+            }
+            bound.extend(buffers.buffers().map(Clone::clone));
+            ViewPrepass {
+                page: page.clone(),
+                buffers: bound,
+            }
+        });
         let count = prepass.is_some() && count && self.counts.mark(index);
         self.views[index].prepared = Some(Prepared {
             key,
@@ -1575,72 +1701,118 @@ impl DrawStage {
         }
 
         let prepasses = work.filter_map(|(index, view, prepared, pipeline)| {
-            let split = prepared.work.prepass?;
+            let bound = prepared.work.prepass.as_ref()?;
             let buffers = view.lod.as_ref()?;
-            let bind_group = view.lod_bound.as_ref()?;
             let prepass = &pipeline.lod.as_ref()?.prepass;
-            let culled = view.culling.as_ref().map(|culling| &culling.indirect);
-            Some((index, prepared, prepass, buffers, bind_group, split, culled))
+            Some((index, prepared, prepass, buffers, bound))
         });
         if prepasses.clone().next().is_none() {
             return recorded;
         }
-        for (_, _, _, buffers, ..) in prepasses.clone() {
+        // The views of a type which read the same page go through each
+        // step together, as many as the binding arrays hold at a time.
+        let mut together: Vec<((&'static str, Kind), &Prepass, Vec<&ViewPrepass>)> = Vec::new();
+        for (_, prepared, prepass, _, bound) in prepasses.clone() {
+            match together.iter_mut().find(|(key, prepass, views)| {
+                *key == prepared.key
+                    && views[0].page == bound.page
+                    && (views.len() as u32) < prepass.views.unwrap_or(1)
+            }) {
+                Some((_, _, views)) => views.push(bound),
+                None => together.push((prepared.key, prepass, vec![bound])),
+            }
+        }
+        let groups = {
+            let Some((device, _)) = &self.gpu else {
+                return recorded;
+            };
+            let mut cached = self
+                .prepass_groups
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut kept = Vec::with_capacity(together.len());
+            for (key, prepass, views) in &together {
+                let page = &views[0].page;
+                let group = match cached
+                    .iter()
+                    .position(|group| group.is_for(*key, page, views))
+                {
+                    Some(at) => cached.swap_remove(at),
+                    None => PrepassGroup::new(device, prepass, *key, page, views),
+                };
+                kept.push((
+                    *prepass,
+                    views.len() as u32,
+                    group.bind_group.clone(),
+                    group.args.clone(),
+                    group.dispatch.clone(),
+                ));
+                cached.push(group);
+            }
+            // What no view went through this time is let go.
+            let first = cached.len() - kept.len();
+            cached.drain(..first);
+            kept
+        };
+
+        for (_, _, _, buffers, _) in prepasses.clone() {
             encoder.clear_buffer(
                 &buffers.state,
                 LOD_CLEARED.start * 4,
                 Some((LOD_CLEARED.end - LOD_CLEARED.start) * 4),
             );
         }
+        for (_, _, _, args, _) in &groups {
+            encoder.clear_buffer(args, 0, None);
+        }
+        let copy_args = |encoder: &mut wgpu::CommandEncoder| {
+            for (_, _, _, args, dispatch) in &groups {
+                encoder.copy_buffer_to_buffer(args, 0, dispatch, 0, LOD_VIEWS_WORDS * 4);
+            }
+        };
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Oneiroi Lod Split Args"),
+                timestamp_writes: None,
+            });
+            for (prepass, views, bind_group, _, _) in &groups {
+                pass.set_bind_group(0, bind_group, &[]);
+                pass.set_pipeline(&prepass.split_args);
+                pass.dispatch_workgroups(1, 1, *views);
+            }
+        }
+        copy_args(encoder);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Split"),
                 timestamp_writes: None,
             });
-            for (_, _, prepass, _, bind_group, split, culled) in prepasses.clone() {
+            for (prepass, views, bind_group, _, dispatch) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.split);
-                match (split, culled) {
-                    (Split::Culled, Some(indirect)) => {
-                        pass.dispatch_workgroups_indirect(indirect, CULL_COUNT * 4)
-                    }
-                    (Split::Direct(x, y), _) => pass.dispatch_workgroups(x, y, 1),
-                    (Split::Culled, None) => continue,
-                }
+                pass.dispatch_workgroups_indirect(dispatch, LOD_SPLIT_ARGS * 4);
                 pass.set_pipeline(&prepass.split_done);
-                pass.dispatch_workgroups(1, 1, 1);
+                pass.dispatch_workgroups(1, 1, *views);
             }
         }
-        for (_, _, _, buffers, ..) in prepasses.clone() {
-            // The workgroups of `cs_look` and of `cs_scatter`.
-            encoder.copy_buffer_to_buffer(
-                &buffers.state,
-                LOD_LOOK_ARGS * 4,
-                &buffers.dispatch,
-                0,
-                (LOD_SCATTER_ARGS + 4 - LOD_LOOK_ARGS) * 4,
-            );
-        }
+        copy_args(encoder);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Look"),
                 timestamp_writes: None,
             });
-            for (_, _, prepass, buffers, bind_group, ..) in prepasses.clone() {
+            for (prepass, views, bind_group, _, dispatch) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.look);
-                pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
+                pass.dispatch_workgroups_indirect(dispatch, LOD_LOOK_ARGS * 4);
                 pass.set_pipeline(&prepass.buckets);
-                pass.dispatch_workgroups(1, 1, 1);
+                pass.dispatch_workgroups(1, 1, *views);
                 pass.set_pipeline(&prepass.scatter);
-                pass.dispatch_workgroups_indirect(
-                    &buffers.dispatch,
-                    (LOD_SCATTER_ARGS - LOD_LOOK_ARGS) * 4,
-                );
+                pass.dispatch_workgroups_indirect(dispatch, LOD_SCATTER_ARGS * 4);
             }
         }
         let mut copied = false;
-        for (index, prepared, _, buffers, ..) in prepasses {
+        for (index, prepared, _, buffers, _) in prepasses {
             if prepared.work.count && index < self.counts.views() {
                 encoder.copy_buffer_to_buffer(
                     &buffers.state,

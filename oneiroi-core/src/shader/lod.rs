@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use crate::{
     node::{Drawable, Topology},
-    shader::{ShaderError, draw::draw_pieces, validate_with},
+    shader::{ShaderError, bindless, draw::draw_pieces, validate_with},
 };
 
 /// How a [`LodShader`] turns patches into triangles.
@@ -28,25 +28,34 @@ pub enum LodMethod {
 /// than one can have is cut into pieces where its type allows it, see
 /// [`Drawable::split`]: as many as it needs from where it is seen.
 ///
-/// First a prepass, [`LodShader::prepass`], looks at every patch once:
+/// First a prepass, [`LodShader::prepass`], looks at every patch once. It
+/// goes over several views at once, each step a single dispatch for all of
+/// them, so that small views do not wait for each other one by one: a
+/// workgroup along z for each view, see the bindings below. How many
+/// workgroups a step takes along x and y is in a buffer all of them share,
+/// at binding 10 ([`LOD_VIEWS_WORDS`](super::LOD_VIEWS_WORDS), cleared
+/// before the prepass, then copied to where it is dispatched from before
+/// each step which is dispatched indirect):
 ///
-/// 1. `cs_split`, one invocation per patch in workgroups of 64: into how
-///    many pieces it is cut, a record for each.
-/// 2. `cs_split_done`, a single invocation: workgroups for the records, at
-///    [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) of the state for `cs_look`
+/// 1. `cs_split_args`, a single invocation per view: workgroups for every
+///    patch, at [`LOD_SPLIT_ARGS`](super::LOD_SPLIT_ARGS).
+/// 2. `cs_split`, indirect from there, one invocation per patch in
+///    workgroups of 64: into how many pieces it is cut, a record for each.
+/// 3. `cs_split_done`, a single invocation per view: workgroups for the
+///    records, at [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) for `cs_look`
 ///    and at [`LOD_SCATTER_ARGS`](super::LOD_SCATTER_ARGS) for
 ///    `cs_scatter`.
-/// 3. `cs_look`, indirect from there, two records in a workgroup of 64
+/// 4. `cs_look`, indirect from there, two records in a workgroup of 64
 ///    whose invocations each evaluate one of the points it looks at: how
 ///    fine each piece is drawn,
 ///    whether it is seen at all, and which bucket of the same levels it
 ///    goes into. A piece is not seen when it is out of view, or when all
 ///    of it faces away from the camera: surfaces have one side, the one
 ///    their normals point to.
-/// 4. `cs_buckets`, a single workgroup with an invocation for every bucket:
-///    where each bucket starts, a draw for each and the task shaders for
-///    all.
-/// 5. `cs_scatter`, indirect, an invocation per record in workgroups of
+/// 5. `cs_buckets`, a workgroup per view with an invocation for every
+///    bucket: where each bucket starts, a draw for each and the task
+///    shaders for all.
+/// 6. `cs_scatter`, indirect, an invocation per record in workgroups of
 ///    64: every piece seen into the sorted list.
 ///
 /// Then [`LodShader::wgsl`] draws the sorted pieces, reading how fine each
@@ -63,14 +72,20 @@ pub enum LodMethod {
 ///   buffer at location 0 (a `u32` per vertex, see
 ///   [`LOD_BUCKET_SHIFT`](super::LOD_BUCKET_SHIFT)).
 ///
-/// Group 0 is the same for all of them: binding 0 is the page the patches
-/// live in (read-only `array<u32>`), binding 1 a uniform [`LodArgs`]
+/// Group 0 of the draw: binding 0 is the page the patches live in
+/// (read-only `array<u32>`), binding 1 a uniform [`LodArgs`]
 /// (super::LodArgs), bindings 3 to 6 those of instances (see
 /// [`draw`](super::draw)), binding 7 the records
 /// ([`LOD_RECORD_WORDS`](super::LOD_RECORD_WORDS) each), binding 8 the
 /// sorted list (a `u32` per record) and binding 9 the state
 /// ([`LOD_STATE_WORDS`](super::LOD_STATE_WORDS)), which is the indirect
 /// buffer as well. The prepass writes them, the draw only reads them.
+///
+/// The prepass has the same bindings, but all except the page are binding
+/// arrays of storage buffers with an element for each view, the one of the
+/// workgroups at z of that index: the [`LodArgs`](super::LodArgs) and the
+/// arguments of instances too, as storage buffers. All views read the same
+/// page. Binding 10 is the buffer they share.
 /// Clear [`LOD_CLEARED`](super::LOD_CLEARED) of the state before the
 /// prepass. The triangles of all pieces seen are added up at
 /// [`LOD_TRIANGLES`](super::LOD_TRIANGLES): how a budget of them can be
@@ -80,6 +95,10 @@ pub enum LodMethod {
 pub struct LodShader {
     pub wgsl: String,
     pub prepass: String,
+    /// The prepass for a device without binding arrays: one view at a
+    /// time, with the bindings of the draw and binding 10 besides, and a
+    /// single workgroup along z.
+    pub prepass_alone: String,
 }
 
 impl LodShader {
@@ -150,6 +169,61 @@ const LOD_DRAW_BINDINGS: &str = "
 @group(0) @binding(9) var<storage, read> lod_state: array<u32>;
 ";
 
+/// Makes what the prepass shares with the draw read the arguments and
+/// buffers of the view `lod_enter` chose, out of the binding arrays of all
+/// views, see [`LodShader`].
+fn every_view(prepass: &str, instanced: bool) -> String {
+    let mut out = prepass.to_owned();
+    let mut replace = |from: &str, to: &str| {
+        assert!(out.contains(from), "the prepass has no `{from}`");
+        out = out.replace(from, to);
+    };
+    let mut buffers = vec![
+        ("lod_records[", "view_records[lod_view].words["),
+        ("lod_order[", "view_order[lod_view].words["),
+        ("lod_state[", "view_state[lod_view].words["),
+    ];
+    if instanced {
+        buffers.extend([
+            ("instance_rows[", "view_rows[lod_view].words["),
+            ("instance_groups[", "view_groups[lod_view].words["),
+            ("instance_visible[", "view_visible[lod_view].words["),
+        ]);
+    }
+    for (from, to) in buffers {
+        replace(from, to);
+    }
+    replace(
+        "@group(0) @binding(7) var<storage, read_write> lod_records: array<u32>;
+@group(0) @binding(8) var<storage, read_write> lod_order: array<u32>;
+@group(0) @binding(9) var<storage, read_write> lod_state: array<atomic<u32>>;",
+        "@group(0) @binding(7) var<storage, read_write> view_records: binding_array<LodWords>;
+@group(0) @binding(8) var<storage, read_write> view_order: binding_array<LodWords>;
+@group(0) @binding(9) var<storage, read_write> view_state: binding_array<LodAtomicWords>;",
+    );
+    replace(
+        "@group(0) @binding(1) var<uniform> args: LodArgs;",
+        "@group(0) @binding(1) var<storage, read> view_args: binding_array<LodArgs>;
+var<private> args: LodArgs;",
+    );
+    if instanced {
+        replace(
+            "@group(0) @binding(3) var<storage, read> instance_rows: array<u32>;
+@group(0) @binding(4) var<storage, read> instance_groups: array<u32>;
+@group(0) @binding(5) var<uniform> instance_args: InstanceArgs;",
+            "@group(0) @binding(3) var<storage, read> view_rows: binding_array<LodWords>;
+@group(0) @binding(4) var<storage, read> view_groups: binding_array<LodWords>;
+@group(0) @binding(5) var<storage, read> view_instance_args: binding_array<InstanceArgs>;
+var<private> instance_args: InstanceArgs;",
+        );
+        replace(
+            "@group(0) @binding(6) var<storage, read> instance_visible: array<u32>;",
+            "@group(0) @binding(6) var<storage, read> view_visible: binding_array<LodWords>;",
+        );
+    }
+    out
+}
+
 /// How the prepass decides into how many pieces a patch is cut: by how
 /// many steps the patch its type says decides that would like to have.
 const LOD_SPLIT: &str =
@@ -166,6 +240,7 @@ fn constants(out: &mut String) {
 const LOD_MAX_LEVEL: u32 = {MAX_LOD_LEVEL}u;
 const LOD_BUCKETS: u32 = {LOD_BUCKETS}u;
 const LOD_BUCKET_SHIFT: u32 = {LOD_BUCKET_SHIFT}u;
+const LOD_SPLIT_ARGS: u32 = {LOD_SPLIT_ARGS}u;
 const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
 const LOD_SCATTER_ARGS: u32 = {LOD_SCATTER_ARGS}u;
 const LOD_TASK_ARGS: u32 = {LOD_TASK_ARGS}u;
@@ -246,7 +321,26 @@ pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, Sha
         true => LOD_SPLIT,
         false => "// Patches of this type are never cut.",
     };
-    let _ = write!(out, "{}", LOD_PREPASS.replace("LOD_SPLIT", split));
-    validate_with(ty.name, &prepass, naga::valid::Capabilities::empty())?;
-    Ok(LodShader { wgsl, prepass })
+    let instanced = ty.prototype.is_some();
+    let _ = write!(
+        out,
+        "{}",
+        LOD_PREPASS.replace("LOD_SPLIT\n", &format!("{split}\n"))
+    );
+    let prepass_alone = prepass.replace("LOD_ENTER", "");
+    validate_with(ty.name, &prepass_alone, naga::valid::Capabilities::empty())?;
+    let enter = match instanced {
+        true => "args = view_args[view];\n    instance_args = view_instance_args[view];",
+        false => "args = view_args[view];",
+    };
+    let prepass = format!(
+        "enable wgpu_binding_array;\n\n{}",
+        every_view(&prepass.replace("LOD_ENTER", enter), instanced)
+    );
+    validate_with(ty.name, &prepass, bindless())?;
+    Ok(LodShader {
+        wgsl,
+        prepass,
+        prepass_alone,
+    })
 }
