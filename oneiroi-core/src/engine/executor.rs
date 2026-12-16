@@ -30,24 +30,72 @@ pub trait Executor {
     /// Stores the values of `parts`, one after the other, as the value of
     /// `output`. Every part is in the store already.
     ///
+    /// A backend which keeps values to itself does it without bringing
+    /// them over, see [`Executor::gather_pieces`].
+    fn gather(&mut self, store: &mut Store, parts: &[ContentKey], output: ContentKey) {
+        let pieces: Vec<Piece> = parts
+            .iter()
+            .filter_map(|part| Some(Piece::whole(*part, store.get(*part)?.len)))
+            .collect();
+        self.gather_pieces(store, &pieces, output);
+    }
+
+    /// Stores `pieces`, one after the other, as the value of `output`.
+    /// Every value they are taken of is in the store already.
+    ///
     /// This does it on the CPU. A backend which keeps values to itself can
     /// do it without bringing them over.
-    fn gather(&mut self, store: &mut Store, parts: &[ContentKey], output: ContentKey) {
-        self.download(store, parts);
-        let parts: Vec<Handle> = parts.iter().filter_map(|part| store.get(*part)).collect();
-        let len = parts.iter().map(|part| part.len).sum();
-        // Each part is copied once, right where the whole is kept.
+    fn gather_pieces(&mut self, store: &mut Store, pieces: &[Piece], output: ContentKey) {
+        let keys: Vec<ContentKey> = pieces.iter().map(|piece| piece.key).collect();
+        self.download(store, &keys);
+        let len = pieces.iter().map(|piece| piece.len).sum();
+        // Each piece is copied once, right where the whole is kept.
         let whole = store.reserve_output(output, len);
-        // SAFETY: the room of the whole is new, so no part is in it, and
-        // nothing is evicted or written while the parts are copied.
+        // SAFETY: the room of the whole is new, so no piece is in it, and
+        // nothing is evicted or written while the pieces are copied.
         let whole = unsafe { store.output_words(whole) };
         let mut at = 0;
-        for part in parts {
-            let part = unsafe { store.words_unbound(part) };
-            whole[at..at + part.len()].copy_from_slice(part);
-            at += part.len();
+        for piece in pieces {
+            let Some(handle) = store.get(piece.key) else {
+                continue;
+            };
+            let words = unsafe { store.words_unbound(handle) };
+            let words = &words[piece.start as usize..][..piece.len as usize];
+            for (to, word) in whole[at..at + words.len()].iter_mut().zip(words) {
+                *to = piece.rebase(*word);
+            }
+            at += words.len();
         }
         store.commit(output);
+    }
+}
+
+/// A run of the words of a value, for [`Executor::gather_pieces`]: `len`
+/// words from `start` on, each as `min(word, clamp) + add`. That moves
+/// offsets to where the elements they point at are now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Piece {
+    pub key: ContentKey,
+    pub start: u32,
+    pub len: u32,
+    pub add: u32,
+    pub clamp: u32,
+}
+
+impl Piece {
+    /// All `len` words of `key`, as they are.
+    pub fn whole(key: ContentKey, len: u32) -> Self {
+        Self {
+            key,
+            start: 0,
+            len,
+            add: 0,
+            clamp: u32::MAX,
+        }
+    }
+
+    pub fn rebase(&self, word: u32) -> u32 {
+        word.min(self.clamp) + self.add
     }
 }
 

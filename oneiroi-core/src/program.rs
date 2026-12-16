@@ -114,6 +114,17 @@ pub enum OpKind {
         element: u32,
         max: u32,
     },
+    /// Puts values of one type one after the other, as one value: every
+    /// element of the first input, then every element of the second and
+    /// so on. Nothing after it can tell that it was several.
+    ///
+    /// Its inputs are the parts, and then, if it is `grouped`, the offsets
+    /// of every part. Its output is the parts together, and then, if it is
+    /// `grouped`, its offsets: each part brings its groups along, and a
+    /// part without groups is one group.
+    Join {
+        grouped: bool,
+    },
 }
 
 #[derive(Debug)]
