@@ -1377,13 +1377,19 @@ impl Document {
                 }
             })
             .collect();
+        // Parts of several types are a value of all of them, which nothing
+        // tells about but what comes of it.
+        let ty = match parts.first().map(|part| part.ty) {
+            Some(first) if parts.iter().all(|part| part.ty == first) => first,
+            _ => PinType::Unknown,
+        };
         let joined = PortView {
             name: JOINED.into(),
             label: String::new(),
             doc: String::new(),
-            ty: parts.first().map_or(PinType::Unknown, |part| part.ty),
-            card: match parts.first().map(|part| part.ty) {
-                Some(PinType::Exact(ty)) if ty.parts => Card::Grouped,
+            ty,
+            card: match ty {
+                PinType::Exact(ty) if ty.parts => Card::Grouped,
                 _ if parts.iter().any(|part| part.card == Card::Grouped) => Card::Grouped,
                 _ => Card::Many,
             },
@@ -3617,7 +3623,7 @@ mod tests {
     }
 
     #[test]
-    fn a_join_grows_a_pin_for_every_part() {
+    fn a_join_grows_a_pin_for_every_part_of_any_type() {
         let mut document = Document::example();
         let [curve, circle, _] = nodes(&document);
         let join = document.add(NodeKind::Join, [0.0, 0.0]);
@@ -3640,12 +3646,16 @@ mod tests {
             view.inputs[0].label
         );
 
-        // Anything can be linked, lowering says what does not go together,
-        // at the part which does not.
+        // Anything can be joined: curves and a circle are drawn as both, and
+        // the output carries both.
         assert!(document.connect(circle, "circle", join, NEW_PORT));
         document.set_display(Some(join));
-        let error = document.error().unwrap();
-        assert_eq!((error.node, error.port.as_deref()), (Some(join), Some("3")));
+        assert!(document.error().is_none(), "{:?}", document.error());
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("curves and circles can be drawn");
+        };
+        assert_eq!(drawn.len(), 2);
+        assert_eq!(document.view(join).unwrap().outputs[0].ty, PinType::Unknown);
 
         // Moved to the front and taken out again, the others close up.
         document.move_part(join, "3", -2);
@@ -3655,6 +3665,9 @@ mod tests {
         ));
         document.reset(join, "1");
         assert_eq!(names(&document), ["1", "2", NEW_PORT]);
-        assert!(document.error().is_none());
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("curves can be drawn");
+        };
+        assert_eq!(drawn.len(), 1);
     }
 }
