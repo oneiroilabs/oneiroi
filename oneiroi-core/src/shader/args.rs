@@ -148,19 +148,28 @@ pub const LOD_BUCKETS: u64 = (MAX_LOD_LEVEL as u64 + 1) * (MAX_LOD_LEVEL as u64 
 // in one workgroup of 64.
 const _: () = assert!(LOD_BUCKETS <= 64);
 
-/// Where the LOD prepass keeps what it finds, in words of its state
-/// buffer, which is the indirect buffer of what comes after it as well:
-/// the workgroups which look at every record,
-pub const LOD_LOOK_ARGS: u64 = 0;
+/// How many workgroups each step of the LOD prepass takes, in words of the
+/// buffer all views which go through it together share: enough for the
+/// largest of them, and a workgroup along z for each view. The workgroups
+/// which cut every patch,
+pub const LOD_SPLIT_ARGS: u64 = 0;
 
-/// the workgroups which sort every record into its bucket,
-pub const LOD_SCATTER_ARGS: u64 = 4;
+/// those which look at every record,
+pub const LOD_LOOK_ARGS: u64 = 4;
 
-/// the task shaders which draw the sorted patches,
-pub const LOD_TASK_ARGS: u64 = 8;
+/// and those which sort every record into its bucket.
+pub const LOD_SCATTER_ARGS: u64 = 8;
+
+/// How many words that buffer has.
+pub const LOD_VIEWS_WORDS: u64 = 12;
+
+/// Where the LOD prepass keeps what it finds, in words of the state buffer
+/// of a view, which is the indirect buffer of its draw as well: the task
+/// shaders which draw the sorted patches,
+pub const LOD_TASK_ARGS: u64 = 0;
 
 /// a draw for every bucket, four words each,
-pub const LOD_DRAW_ARGS: u64 = 12;
+pub const LOD_DRAW_ARGS: u64 = 4;
 
 /// how many of the extra records are taken, how many triangles all
 /// patches get together, and how many patches are drawn,
