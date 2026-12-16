@@ -38,7 +38,10 @@ fn gpu() -> Option<Engine<GpuExecutor>> {
         );
         return None;
     }
-    Some(Engine::new(GpuExecutor::new(device, queue)))
+    let mut executor = GpuExecutor::new(device, queue);
+    // Else the small examples would be compared with the CPU on the CPU.
+    executor.set_small_on_cpu(0);
+    Some(Engine::new(executor))
 }
 
 /// The node alone, with a parameter for every input. Every output is an

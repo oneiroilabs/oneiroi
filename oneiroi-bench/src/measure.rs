@@ -439,14 +439,17 @@ pub fn measure_cpu(
     })
 }
 
-/// [`measure`] on `device`.
+/// [`measure`] on `device`, with `small_on_cpu` as in
+/// [`GpuExecutor::set_small_on_cpu`].
 pub fn measure_gpu(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     scenario: &Scenario,
     size: Size,
     settings: Settings,
+    small_on_cpu: usize,
 ) -> Measurement {
-    let executor = GpuExecutor::new(device.clone(), queue.clone());
+    let mut executor = GpuExecutor::new(device.clone(), queue.clone());
+    executor.set_small_on_cpu(small_on_cpu);
     measure(Engine::new(executor), scenario, size, settings)
 }
