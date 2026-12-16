@@ -1,0 +1,229 @@
+use super::{groups::SPLIT, *};
+use crate::{
+    node::Card,
+    program::SlotId,
+    types::{DataType, TypeInfo},
+};
+
+/// A type whose elements are only parts of one thing, like the segments
+/// of a curve.
+static SEGMENT: TypeInfo = TypeInfo {
+    name: "test.segment",
+    parts: true,
+    ..f32::INFO
+};
+
+/// The sum of every group, and how many elements each had.
+static SUMS: NodeDef = NodeDef {
+    id: "test.join_sums",
+    version: 0,
+    inputs: &[PortDecl::new::<f32>("values").grouped()],
+    outputs: &[PortDecl::new::<f32>("sums")],
+    cpu: |inputs, outputs| {
+        let values = inputs.get::<f32>(0);
+        let sums: Vec<f32> = inputs
+            .groups(0)
+            .into_iter()
+            .map(|group| values[group].iter().sum())
+            .collect();
+        outputs.set(0, &sums);
+    },
+    gpu: &[],
+};
+
+fn segments(b: &mut ProgramBuilder, values: &[f32]) -> SlotId {
+    b.constant_words(SEGMENT, bytemuck::cast_slice(values))
+}
+
+fn evaluated(b: ProgramBuilder) -> (Engine, Instance) {
+    let mut engine = Engine::default();
+    let id = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    (engine, instance)
+}
+
+#[test]
+fn a_join_of_lists_is_one_list() {
+    let mut b = ProgramBuilder::new("join");
+    let parts = [
+        b.constant::<f32>(&[1., 2.]),
+        b.constant::<f32>(&[]),
+        b.constant::<f32>(&[3., 4., 5.]),
+    ];
+    let joined = b.join(&parts).unwrap();
+    // Nothing after it can tell that it was several.
+    assert_eq!(
+        (b.slot(joined).card, b.slot(joined).groups),
+        (Card::Many, None)
+    );
+    b.output("joined", joined);
+
+    let (engine, instance) = evaluated(b);
+    assert_eq!(
+        engine.read::<f32>(&instance, "joined"),
+        Some(&[1., 2., 3., 4., 5.][..])
+    );
+    assert_eq!(engine.groups(&instance, "joined"), None);
+}
+
+#[test]
+fn a_join_of_shapes_is_a_list_of_them() {
+    let mut b = ProgramBuilder::new("join");
+    let one = segments(&mut b, &[1., 2.]);
+    let two = b.param_grouped("two", SEGMENT, bytemuck::cast_slice(&[3f32, 4., 5., 6.]));
+    let three = segments(&mut b, &[7.]);
+    let joined = b.join(&[one, two, three]).unwrap();
+    assert_eq!(b.slot(joined).card, Card::Grouped);
+    b.output("joined", joined);
+
+    let mut engine = Engine::default();
+    let id = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(id);
+    // The second part is three shapes, and its offsets reach past its end:
+    // the last shape is empty, and starts where the part ends.
+    engine
+        .set_param(&mut instance, "two#groups", &[0u32, 1, 9, 9])
+        .unwrap();
+    engine.evaluate([&mut instance]);
+    assert_eq!(
+        engine.read::<f32>(&instance, "joined"),
+        Some(&[1., 2., 3., 4., 5., 6., 7.][..])
+    );
+    assert_eq!(
+        engine.groups(&instance, "joined"),
+        Some(&[0, 2, 3, 6, 6, 7][..])
+    );
+}
+
+#[test]
+fn a_grouped_part_brings_its_groups() {
+    let mut b = ProgramBuilder::new("join");
+    let values = b.constant::<f32>(&[1., 2., 3., 4., 5.]);
+    let two = b.constant::<u32>(&[2]);
+    let split = b.node(&SPLIT, &[values, two]).unwrap()[0];
+    let rest = b.constant::<f32>(&[10., 20.]);
+    let joined = b.join(&[split, rest]).unwrap();
+    // What comes after reads the groups as if one node had made them.
+    let sums = b.node(&SUMS, &[joined]).unwrap()[0];
+    b.output("joined", joined);
+    b.output("sums", sums);
+
+    let (engine, instance) = evaluated(b);
+    assert_eq!(
+        engine.groups(&instance, "joined"),
+        Some(&[0, 2, 4, 5, 7][..])
+    );
+    assert_eq!(
+        engine.read::<f32>(&instance, "sums"),
+        Some(&[3., 7., 5., 30.][..])
+    );
+}
+
+#[test]
+fn joins_of_joins_and_of_one_part_twice() {
+    let mut b = ProgramBuilder::new("join");
+    let a = segments(&mut b, &[1.]);
+    let c = segments(&mut b, &[2., 3.]);
+    let inner = b.join(&[a, c]).unwrap();
+    let outer = b.join(&[inner, a, inner]).unwrap();
+    b.output("outer", outer);
+
+    let (engine, instance) = evaluated(b);
+    assert_eq!(
+        engine.read::<f32>(&instance, "outer"),
+        Some(&[1., 2., 3., 1., 1., 2., 3.][..])
+    );
+    assert_eq!(
+        engine.groups(&instance, "outer"),
+        Some(&[0, 1, 3, 4, 5, 7][..])
+    );
+}
+
+#[test]
+fn the_order_of_the_parts_is_part_of_the_key() {
+    let mut b = ProgramBuilder::new("join");
+    let a = b.constant::<f32>(&[1.]);
+    let c = b.constant::<f32>(&[2.]);
+    let forth = b.join(&[a, c]).unwrap();
+    let back = b.join(&[c, a]).unwrap();
+    b.output("forth", forth);
+    b.output("back", back);
+
+    let (engine, instance) = evaluated(b);
+    assert_ne!(
+        engine.output_key(&instance, "forth"),
+        engine.output_key(&instance, "back")
+    );
+    assert_eq!(engine.read::<f32>(&instance, "forth"), Some(&[1., 2.][..]));
+    assert_eq!(engine.read::<f32>(&instance, "back"), Some(&[2., 1.][..]));
+}
+
+#[test]
+fn a_changed_part_is_the_only_one_made_again() {
+    let mut b = ProgramBuilder::new("join");
+    let values = b.constant::<f32>(&[1., 2.]);
+    let (x, y) = (b.param::<f32>("x", &[10.]), b.param::<f32>("y", &[100.]));
+    let first = b.node(&SCALE, &[values, x]).unwrap()[0];
+    let second = b.node(&SCALE, &[values, y]).unwrap()[0];
+    let joined = b.join(&[first, second]).unwrap();
+    b.output("joined", joined);
+
+    let mut engine = Engine::default();
+    let id = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(id);
+    assert_eq!(engine.evaluate([&mut instance]), 2);
+    let before = engine.output_key(&instance, "joined");
+
+    engine.set_param(&mut instance, "x", &[3f32]).unwrap();
+    // Only the part which changed runs again, and the join is new.
+    assert_eq!(engine.evaluate([&mut instance]), 1);
+    assert_ne!(engine.output_key(&instance, "joined"), before);
+    assert_eq!(
+        engine.read::<f32>(&instance, "joined"),
+        Some(&[3., 6., 100., 200.][..])
+    );
+
+    // Back where it was, everything is still there.
+    engine.set_param(&mut instance, "x", &[10f32]).unwrap();
+    assert_eq!(engine.evaluate([&mut instance]), 0);
+    assert_eq!(engine.output_key(&instance, "joined"), before);
+}
+
+#[test]
+fn work_around_a_join_runs_in_order() {
+    // Nodes before the join, a node which reads it and one which does
+    // not, planned around it.
+    let mut b = ProgramBuilder::new("join");
+    let values = b.constant::<f32>(&[1., 2.]);
+    let two = b.constant::<f32>(&[2.]);
+    let doubled = b.node(&SCALE, &[values, two]).unwrap()[0];
+    let joined = b.join(&[values, doubled]).unwrap();
+    let shifted = b.node(&OFFSET, &[joined, two]).unwrap()[0];
+    let apart = b.node(&OFFSET, &[doubled, two]).unwrap()[0];
+    b.output("shifted", shifted);
+    b.output("apart", apart);
+
+    let (engine, instance) = evaluated(b);
+    assert_eq!(
+        engine.read::<f32>(&instance, "shifted"),
+        Some(&[3., 4., 4., 6.][..])
+    );
+    assert_eq!(engine.read::<f32>(&instance, "apart"), Some(&[4., 6.][..]));
+}
+
+#[test]
+fn a_join_takes_one_type_of_something() {
+    let mut b = ProgramBuilder::new("join");
+    let values = b.constant::<f32>(&[1.]);
+    let counts = b.constant::<u32>(&[1]);
+    assert_eq!(b.join(&[]), Err(BuildError::JoinNothing));
+    assert_eq!(
+        b.join(&[values, values, counts]),
+        Err(BuildError::JoinTypes {
+            part: 2,
+            expected: "f32",
+            found: "u32"
+        })
+    );
+}

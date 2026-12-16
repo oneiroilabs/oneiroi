@@ -46,6 +46,16 @@ pub enum BuildError {
     Card { target: String, port: String },
     /// A program which gives or takes instances is called for each element.
     Instances { target: String },
+    /// A join is given nothing to join.
+    JoinNothing,
+    /// A join is given parts of different types. `part` counts from 0.
+    JoinTypes {
+        part: usize,
+        expected: &'static str,
+        found: &'static str,
+    },
+    /// A join is given instances, whose shapes it can not join yet.
+    JoinInstances,
 }
 
 impl fmt::Display for BuildError {
@@ -92,6 +102,17 @@ impl fmt::Display for BuildError {
                     "`{target}` gives or takes instances and can not run for each element"
                 )
             }
+            Self::JoinNothing => write!(f, "a join needs at least one part"),
+            Self::JoinTypes {
+                part,
+                expected,
+                found,
+            } => write!(
+                f,
+                "part {} of a join is a `{found}`, but the parts before it are `{expected}`",
+                part + 1
+            ),
+            Self::JoinInstances => write!(f, "a join can not join instances yet"),
         }
     }
 }
@@ -608,6 +629,59 @@ impl ProgramBuilder {
         };
         let slots = self.push_op(kind, inputs, types);
         Ok(self.call_outputs(program, &slots, true))
+    }
+
+    /// Puts `parts` one after the other as one value, see [`OpKind::Join`].
+    /// All parts have to be of one type.
+    ///
+    /// The value is grouped where its items need groups: for a type made of
+    /// parts, like the segments of a curve, each part which is not grouped
+    /// is one thing, and for any type a grouped part brings its groups. It
+    /// is a plain list otherwise, so that the result is what a single node
+    /// would have made, and nothing after it can tell.
+    pub fn join(&mut self, parts: &[SlotId]) -> Result<SlotId, BuildError> {
+        let first = *parts.first().ok_or(BuildError::JoinNothing)?;
+        let ty = self.slot_type(first);
+        if ty.prototype.is_some() {
+            return Err(BuildError::JoinInstances);
+        }
+        if let Some((part, found)) = parts
+            .iter()
+            .map(|part| self.slot_type(*part))
+            .enumerate()
+            .find(|(_, found)| *found != ty)
+        {
+            return Err(BuildError::JoinTypes {
+                part,
+                expected: ty.name,
+                found: found.name,
+            });
+        }
+
+        let grouped = ty.parts || parts.iter().any(|part| self.slot(*part).groups.is_some());
+        let mut inputs = parts.to_vec();
+        if grouped {
+            for part in parts {
+                let groups = match self.slot(*part).groups {
+                    Some(groups) => groups,
+                    None => self.no_groups(),
+                };
+                inputs.push(groups);
+            }
+        }
+        ("join", grouped, &inputs).hash(&mut self.hasher);
+        let types = match grouped {
+            true => vec![ty, u32::INFO],
+            false => vec![ty],
+        };
+        let slots = self.push_op(OpKind::Join { grouped }, inputs, types);
+        let decl = self.slot_mut(slots[0]);
+        decl.card = match grouped {
+            true => Card::Grouped,
+            false => Card::Many,
+        };
+        decl.groups = slots.get(1).copied();
+        Ok(slots[0])
     }
 
     fn check(

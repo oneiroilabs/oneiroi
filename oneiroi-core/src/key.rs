@@ -77,6 +77,12 @@ impl ContentKey {
         derived(1, node, &[output as u64], inputs)
     }
 
+    /// The key of the `output`-th result of joining `inputs`, in their
+    /// order, see [`OpKind::Join`](crate::program::OpKind::Join).
+    pub fn derive_join(version: u32, output: u32, inputs: &[ContentKey]) -> Self {
+        derived(4, "join", &[version as u64, output as u64], inputs)
+    }
+
     /// The key of the `output`-th result of running the program with the
     /// hash `program` for each element `element` of `inputs`, at most `max`
     /// times.

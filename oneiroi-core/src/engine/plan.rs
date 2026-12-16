@@ -4,12 +4,13 @@ use std::sync::{Arc, atomic::Ordering};
 
 use crate::{
     engine::{
-        Engine, Executor, Instance, Step,
+        Engine, Executor, Instance, Step, Work,
         constant::Statics,
+        join::Join,
         keys::Keys,
         planner::{Planner, Scope},
     },
-    key::ContentKey,
+    key::{ContentKey, KeySet},
     program::ProgramId,
 };
 
@@ -216,20 +217,46 @@ impl<E: Executor> Engine<E> {
     pub(super) fn run(&mut self, steps: Vec<Step>) -> usize {
         let mut ran = 0;
         let mut batch = Vec::new();
+        // Joins wait until something reads what they make, so that the
+        // work around them still goes to the backend in one batch.
+        let mut joins: Vec<Join> = Vec::new();
+        let mut joined = KeySet::default();
         for step in steps {
             match step {
-                Step::Work(work) => batch.push(work),
+                Step::Work(work) => {
+                    if work.inputs.iter().any(|key| joined.contains(key)) {
+                        ran += self.run_batch(&mut batch, &mut joins);
+                        joined.clear();
+                    }
+                    batch.push(work);
+                }
+                Step::Join(join) => {
+                    joined.insert(join.output);
+                    joined.extend(join.offsets);
+                    joins.push(join);
+                }
                 Step::ForEach(expansion) => {
                     // Whatever the elements come from has to be there.
-                    ran += batch.len();
-                    self.executor.execute(&mut self.store, &batch);
-                    batch.clear();
+                    ran += self.run_batch(&mut batch, &mut joins);
+                    joined.clear();
                     ran += self.expand(expansion);
                 }
             }
         }
-        ran += batch.len();
-        self.executor.execute(&mut self.store, &batch);
+        ran + self.run_batch(&mut batch, &mut joins)
+    }
+
+    /// Runs `batch` and then `joins`, which may join what it makes. Returns
+    /// how many nodes ran.
+    fn run_batch(&mut self, batch: &mut Vec<Work>, joins: &mut Vec<Join>) -> usize {
+        let ran = batch.len();
+        self.executor.execute(&mut self.store, batch);
+        batch.clear();
+        // A join only reads parts which were planned before it, and so
+        // either ran in the batch or are joined right before it.
+        for join in joins.drain(..) {
+            self.join(join);
+        }
         ran
     }
 

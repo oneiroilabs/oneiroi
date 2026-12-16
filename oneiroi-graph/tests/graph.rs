@@ -7,8 +7,8 @@ use oneiroi_core::{
     program::{BuildError, ProgramBuilder, ProgramId},
 };
 use oneiroi_graph::{
-    About, Context, EditError, FormatError, Graph, Inline, Library, LibraryError, LowerErrorKind,
-    NodeId, Note, Value,
+    About, Context, EditError, FormatError, Graph, Inline, Input, JOINED, Library, LibraryError,
+    LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
 use oneiroi_nodes::{
     curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots, swept},
@@ -1353,4 +1353,305 @@ fn the_palace_stands() {
     assert_eq!(rows(&engine, &instance, "frames"), 3 * 7 * 2);
     let (low, high) = palace_extent(&engine, &instance, "walls");
     assert!(close(high.x - low.x, 3.0 * 7.0 * 3.4), "{low} {high}");
+}
+
+/// A curve through `POINTS` lifted by `y`.
+fn lifted_curve(graph: &mut Graph, y: f32) -> NodeId {
+    let points: Vec<f32> = POINTS
+        .iter()
+        .flat_map(|[x, py, z, w]| [*x, py + y, *z, *w])
+        .collect();
+    let curve = graph.add("curve.nurbs");
+    graph.set(curve, "points", Value::F32(points)).unwrap();
+    curve
+}
+
+/// Three curves of their own, joined and lofted.
+fn lofted_rings() -> (Graph, NodeId, [NodeId; 3]) {
+    let mut graph = Graph::new("loft");
+    let curves = [0.0, 1.0, 2.0].map(|y| lifted_curve(&mut graph, y));
+    let join = graph.add_node(NodeKind::Join);
+    for curve in curves {
+        graph.connect(curve, "segments", join, "+").unwrap();
+    }
+    let loft = graph.add("surface.loft");
+    graph.connect(join, JOINED, loft, "curves").unwrap();
+    graph.add_output("surface", loft, "surface").unwrap();
+    (graph, join, curves)
+}
+
+#[test]
+fn a_join_lowers_to_the_join_of_its_parts_in_order() {
+    let mut engine = Engine::default();
+    let (graph, _, _) = lofted_rings();
+    let lowered = lower(&graph, &mut engine);
+
+    let mut b = ProgramBuilder::new("by hand");
+    let registry = registry();
+    let curves: Vec<_> = [0.0f32, 1.0, 2.0]
+        .iter()
+        .map(|y| {
+            let points: Vec<ControlPoint> = POINTS
+                .iter()
+                .map(|[x, py, z, w]| ControlPoint::from([*x, py + y, *z, *w]))
+                .collect();
+            let points = b.constant(&points);
+            let knots = b.constant::<f32>(&[]);
+            b.node(&NURBS, &[points, knots]).unwrap()[0]
+        })
+        .collect();
+    let joined = b.join(&curves).unwrap();
+    let shape = b.constant::<u32>(&[0]);
+    let loft = registry.get("surface.loft").unwrap();
+    let surface = b.node(loft, &[joined, shape]).unwrap()[0];
+    b.output("surface", surface);
+    let by_hand = engine.add_program(b.finish());
+
+    let mut a = engine.instantiate(lowered);
+    let mut b = engine.instantiate(by_hand);
+    // Three curves and the loft through them, which is all of the same
+    // work as written by hand.
+    assert_eq!(engine.evaluate([&mut a]), 4);
+    assert_eq!(engine.evaluate([&mut b]), 0);
+    assert_eq!(
+        engine.output_key(&a, "surface"),
+        engine.output_key(&b, "surface")
+    );
+    assert!(!engine.read::<u32>(&a, "surface").unwrap().is_empty());
+}
+
+#[test]
+fn the_parts_of_a_join_stay_in_order_without_holes() {
+    let (mut graph, join, [low, middle, high]) = lofted_rings();
+    let order = |graph: &Graph| -> Vec<(String, NodeId)> {
+        graph
+            .join_parts(join)
+            .into_iter()
+            .map(|(name, input)| match input {
+                Input::Link { node, .. } => (name.to_owned(), *node),
+                _ => panic!("parts are links"),
+            })
+            .collect()
+    };
+    let named = |nodes: &[NodeId]| -> Vec<(String, NodeId)> {
+        nodes
+            .iter()
+            .enumerate()
+            .map(|(index, node)| ((index + 1).to_string(), *node))
+            .collect()
+    };
+    assert_eq!(order(&graph), named(&[low, middle, high]));
+
+    // Taking one out closes the gap.
+    graph.reset(join, "2");
+    assert_eq!(order(&graph), named(&[low, high]));
+    // A part goes in between two others by a place between theirs.
+    graph.connect(middle, "segments", join, "1.5").unwrap();
+    assert_eq!(order(&graph), named(&[low, middle, high]));
+    // Moved to the front, the others make room.
+    assert!(graph.move_part(join, 3, 1));
+    assert_eq!(order(&graph), named(&[high, low, middle]));
+    assert!(!graph.move_part(join, 4, 1));
+    // So does a part whose node is gone.
+    graph.remove_node(low);
+    assert_eq!(order(&graph), named(&[high, middle]));
+    // Ten parts and more are still in order.
+    let curve = lifted_curve(&mut graph, 3.0);
+    for _ in 0..10 {
+        graph.connect(curve, "segments", join, "+").unwrap();
+    }
+    let parts = order(&graph);
+    assert_eq!(parts.len(), 12);
+    assert_eq!(parts[..2], named(&[high, middle]));
+    assert_eq!(parts[11], ("12".to_owned(), curve));
+
+    // A file keeps them as they are.
+    let back = Graph::from_json(&graph.to_json()).unwrap();
+    assert_eq!(back, graph);
+}
+
+/// The types of the outputs of `program`, by name, in their order.
+fn output_types(program: &oneiroi_core::program::Program) -> Vec<(String, &'static str)> {
+    program
+        .outputs
+        .iter()
+        .map(|output| (output.name.clone(), program.slot(output.slot).ty.name))
+        .collect()
+}
+
+fn context<'a>(
+    registry: &'a NodeRegistry,
+    engine: &'a Engine,
+    graphs: &'a HashMap<String, ProgramId>,
+) -> Context<'a> {
+    Context {
+        registry,
+        programs: engine.programs(),
+        graphs,
+    }
+}
+
+/// Two spheres and a torus between them, joined.
+fn shapes(graph: &mut Graph) -> NodeId {
+    let join = graph.add_node(NodeKind::Join);
+    for radius in [Some(1.0f32), None, Some(2.0)] {
+        let shape = match radius {
+            Some(radius) => {
+                let sphere = graph.add("surface.sphere");
+                graph.set(sphere, "radius", radius).unwrap();
+                sphere
+            }
+            None => graph.add("surface.torus"),
+        };
+        graph.connect(shape, "surface", join, "+").unwrap();
+    }
+    join
+}
+
+#[test]
+fn a_join_of_several_types_has_a_member_for_each() {
+    let (registry, engine) = (registry(), Engine::default());
+    let mut graph = Graph::new("shapes");
+    let join = shapes(&mut graph);
+    let program = graph
+        .lower_node(context(&registry, &engine, &HashMap::new()), join)
+        .unwrap();
+    // The spheres are joined, and the torus is a member of its own.
+    let types: Vec<_> = output_types(&program)
+        .into_iter()
+        .map(|(name, ty)| (name, ty.to_owned()))
+        .collect();
+    assert_eq!(types.len(), 2, "{types:?}");
+    assert!(types.iter().all(|(name, _)| name == JOINED));
+    assert_ne!(types[0].1, types[1].1);
+
+    let mut engine = engine;
+    let id = engine.add_program(program);
+    let mut instance = engine.instantiate(id);
+    assert_eq!(engine.evaluate([&mut instance]), 3);
+    // The first member is both spheres.
+    let sphere = registry.type_named("sphere").unwrap();
+    assert_eq!(
+        engine.read::<u32>(&instance, JOINED).unwrap().len(),
+        2 * sphere.words as usize
+    );
+}
+
+#[test]
+fn nodes_after_a_join_run_once_for_each_type() {
+    let registry = registry();
+    let mut graph = Graph::new("moved shapes");
+    let join = shapes(&mut graph);
+    let transform = graph.add("instance.transform");
+    graph.connect(join, JOINED, transform, "shape").unwrap();
+    graph.add_output("moved", transform, "instances").unwrap();
+
+    let mut engine = Engine::default();
+    let program = graph
+        .lower(context(&registry, &engine, &HashMap::new()))
+        .unwrap();
+    assert_eq!(output_types(&program).len(), 2);
+    let id = engine.add_program(program);
+    let mut instance = engine.instantiate(id);
+    // Three shapes and a transform for each of the two types, not for
+    // each of the three shapes.
+    assert_eq!(engine.evaluate([&mut instance]), 5);
+}
+
+/// A circle between two curves, lofted. Turned into a curve right away,
+/// or where the loft takes it.
+fn lofted_through_a_circle(converted: bool) -> Graph {
+    let mut graph = Graph::new("loft");
+    let join = graph.add_node(NodeKind::Join);
+    let low = lifted_curve(&mut graph, 0.0);
+    let circle = graph.add("curve.circle");
+    let high = lifted_curve(&mut graph, 2.0);
+    graph.connect(low, "segments", join, "+").unwrap();
+    match converted {
+        true => {
+            let curve = graph.add("curve.to_curve");
+            graph.connect(circle, "circle", curve, "shape").unwrap();
+            graph.connect(curve, "curve", join, "+").unwrap();
+        }
+        false => graph.connect(circle, "circle", join, "+").unwrap(),
+    }
+    graph.connect(high, "segments", join, "+").unwrap();
+    let loft = graph.add("surface.loft");
+    graph.connect(join, JOINED, loft, "curves").unwrap();
+    graph.add_output("surface", loft, "surface").unwrap();
+    graph
+}
+
+#[test]
+fn a_port_which_takes_one_type_gets_the_parts_in_order() {
+    // The circle is a member of its own until the loft turns it into a
+    // curve, and then all three are one value again, in their order: a
+    // single loft, the same as through a join of three curves.
+    let mut engine = Engine::default();
+    let mixed = lower(&lofted_through_a_circle(false), &mut engine);
+    let curves = lower(&lofted_through_a_circle(true), &mut engine);
+    assert_eq!(output_types(engine.programs().get(mixed)).len(), 1);
+    let (mut a, mut b) = (engine.instantiate(mixed), engine.instantiate(curves));
+    // Two curves, the circle, it as a curve, and one loft.
+    assert_eq!(engine.evaluate([&mut a]), 5);
+    assert_eq!(engine.evaluate([&mut b]), 0);
+    assert_eq!(
+        engine.output_key(&a, "surface"),
+        engine.output_key(&b, "surface")
+    );
+}
+
+#[test]
+fn a_graph_gives_back_all_types_of_a_join() {
+    let mut inner = Graph::new("shapes");
+    let join = shapes(&mut inner);
+    inner.add_output("shapes", join, JOINED).unwrap();
+
+    let mut outer = Graph::new("scene");
+    let used = outer.add_graph("shapes");
+    let transform = outer.add("instance.transform");
+    outer.connect(used, "shapes", transform, "shape").unwrap();
+    outer.add_output("moved", transform, "instances").unwrap();
+
+    let mut library = Library::new();
+    library.insert(inner);
+    library.insert(outer);
+    let mut engine = Engine::default();
+    let programs = library
+        .lower_into(&registry(), engine.programs_mut())
+        .unwrap();
+    let scene = engine.programs().get(programs["scene"]);
+    assert_eq!(output_types(scene).len(), 2);
+    let mut instance = engine.instantiate(programs["scene"]);
+    assert_eq!(engine.evaluate([&mut instance]), 5);
+
+    // A graph takes one type at each parameter.
+    let mut library = Library::new();
+    let mut takes_one = Graph::new("takes one");
+    let loft = takes_one.add("surface.loft");
+    takes_one.expose(loft, "curves", "shape", None).unwrap();
+    takes_one.add_output("moved", loft, "surface").unwrap();
+    library.insert(takes_one);
+    let mut graph = Graph::new("into a graph");
+    let join = shapes(&mut graph);
+    let user = graph.add_graph("takes one");
+    graph.connect(join, JOINED, user, "shape").unwrap();
+    graph.add_output("moved", user, "moved").unwrap();
+    library.insert(graph);
+    let mut engine = Engine::default();
+    let error = library
+        .lower_into(&registry(), engine.programs_mut())
+        .unwrap_err();
+    assert!(format!("{error:?}").contains("MixedIntoGraph"), "{error:?}");
+}
+
+#[test]
+fn a_join_of_nothing_is_an_error() {
+    let mut graph = Graph::new("empty");
+    let join = graph.add_node(NodeKind::Join);
+    graph.add_output("joined", join, JOINED).unwrap();
+    assert_eq!(
+        error(&graph).2,
+        LowerErrorKind::Build(BuildError::JoinNothing)
+    );
 }

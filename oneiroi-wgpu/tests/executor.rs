@@ -26,6 +26,10 @@ fn counts(stats: GpuStats) -> (usize, usize, usize, usize) {
 }
 
 fn gpu() -> Option<Engine<GpuExecutor>> {
+    Some(Engine::new(executor()?))
+}
+
+fn executor() -> Option<GpuExecutor> {
     let instance = common::instance();
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
@@ -49,7 +53,7 @@ fn gpu() -> Option<Engine<GpuExecutor>> {
         );
         return None;
     }
-    Some(Engine::new(GpuExecutor::new(device, queue)))
+    Some(GpuExecutor::new(device, queue))
 }
 
 /// A curve which bends in every direction.
@@ -736,4 +740,100 @@ fn values_are_right_while_kernels_compile_in_the_background() {
     );
     let after = gpu.executor().stats();
     assert_eq!((after.gpu - before.gpu, after.cpu - before.cpu), (1, 0));
+}
+
+mod join {
+    use oneiroi_core::{
+        engine::Piece,
+        store::{ContentKey, Store},
+        types::DataType,
+    };
+
+    use super::*;
+
+    /// Two curves of their own, joined, and the frames along each.
+    fn program<E: Executor>(engine: &mut Engine<E>) -> ProgramId {
+        let mut b = ProgramBuilder::new("joined curves");
+        let curve = |b: &mut ProgramBuilder, name: &str, count: usize, x: f32| {
+            let points: Vec<_> = points(count)
+                .iter()
+                .map(|point| ControlPoint::at(point.position + glam::Vec3::X * x))
+                .collect();
+            let points = b.param(name, &points);
+            let knots = b.constant::<f32>(&[]);
+            b.node(&NURBS, &[points, knots]).unwrap()[0]
+        };
+        let (one, two) = (curve(&mut b, "one", 9, 0.0), curve(&mut b, "two", 7, 5.0));
+        let joined = b.join(&[one, two]).unwrap();
+        let samples = b.constant::<u32>(&[16]);
+        let (spacing, t) = (b.constant::<f32>(&[0.0]), b.constant::<f32>(&[]));
+        let frames = b
+            .node(&SAMPLE_CURVE_BATCH, &[joined, samples, spacing, t])
+            .unwrap()[0];
+        b.output("joined", joined);
+        b.output("frames", frames);
+        engine.add_program(b.finish())
+    }
+
+    #[test]
+    fn curves_are_joined_on_the_gpu() {
+        let Some(mut gpu) = gpu() else {
+            return;
+        };
+        let mut cpu = Engine::default();
+        let (on_gpu, on_cpu) = (program(&mut gpu), program(&mut cpu));
+        let (mut a, mut b) = (gpu.instantiate(on_gpu), cpu.instantiate(on_cpu));
+        gpu.evaluate([&mut a]);
+        cpu.evaluate([&mut b]);
+
+        // Everything ran on the device, and nothing came back on the way:
+        // where the second curve starts is known from how long the first is.
+        let stats = gpu.executor().stats();
+        assert_eq!((stats.cpu, stats.downloads), (0, 0), "{stats:?}");
+        assert_eq!(gpu.groups(&a, "joined"), Some(&[0, 6, 10][..]));
+        assert_eq!(gpu.groups(&a, "joined"), cpu.groups(&b, "joined"));
+
+        // The curves the backends made differ in their last bits only.
+        let joined: Vec<f32> = gpu.fetch::<f32>(&a, "joined").unwrap().to_vec();
+        assert_close(&joined, cpu.read::<f32>(&b, "joined").unwrap());
+        let frames: Vec<f32> =
+            bytemuck::cast_slice(gpu.fetch::<EvaluatedFrame>(&a, "frames").unwrap()).to_vec();
+        assert_eq!(frames.len(), 2 * 16 * FLOATS);
+        let expected: &[f32] =
+            bytemuck::cast_slice(cpu.read::<EvaluatedFrame>(&b, "frames").unwrap());
+        assert_close(&frames, expected);
+    }
+
+    #[test]
+    fn offsets_only_the_gpu_has_are_moved_there() {
+        let Some(mut gpu) = executor() else {
+            return;
+        };
+        let mut store = Store::new();
+        let offsets = [0u32, 2, 5];
+        let known = ContentKey::of_data(&u32::INFO, &offsets);
+        store.insert(known, &offsets);
+        // A copy made on the device, which only the device has.
+        let remote = ContentKey::of_data(&u32::INFO, &[1]);
+        gpu.gather(&mut store, &[known], remote);
+        assert!(!store.is_resident(remote));
+
+        let moved = ContentKey::of_data(&u32::INFO, &[2]);
+        let pieces = [
+            Piece::whole(known, 3),
+            Piece {
+                key: remote,
+                start: 1,
+                len: 2,
+                add: 10,
+                clamp: 4,
+            },
+        ];
+        gpu.gather_pieces(&mut store, &pieces, moved);
+        assert!(!store.is_resident(moved));
+        assert_eq!(gpu.stats().downloads, 0);
+
+        gpu.download(&mut store, &[moved]);
+        assert_eq!(store.read::<u32>(moved), Some(&[0, 2, 5, 12, 14][..]));
+    }
 }

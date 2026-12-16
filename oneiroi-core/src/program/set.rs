@@ -55,7 +55,7 @@ impl ProgramSet {
             .flat_map(|program| program.ops.iter())
             .filter_map(|op| match op.kind {
                 OpKind::Call(callee) | OpKind::ForEach { callee, .. } => Some(callee),
-                OpKind::Node(_) => None,
+                OpKind::Node(_) | OpKind::Join { .. } => None,
             })
     }
 

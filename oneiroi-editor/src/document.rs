@@ -17,7 +17,7 @@ use oneiroi_core::{
     types::{DataType, InstanceRow, Scalar, Trait, TypeInfo},
 };
 use oneiroi_graph::{
-    About, Context, Graph, GraphParam, Inline, Input, Library, LibraryError, LowerError,
+    About, Context, Graph, GraphParam, Inline, Input, JOINED, Library, LibraryError, LowerError,
     LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
 use oneiroi_nodes::{
@@ -900,14 +900,16 @@ impl Document {
             })
             .collect();
         nodes.sort_by(|a, b| (&a.category, &a.label).cmp(&(&b.category, &b.label)));
-        let ends =
-            [("Input", NodeKind::Input), ("Output", NodeKind::Output)].map(|(label, kind)| {
-                PaletteEntry {
-                    label: label.into(),
-                    category: "Graph".into(),
-                    kind,
-                }
-            });
+        let ends = [
+            ("Input", NodeKind::Input),
+            ("Output", NodeKind::Output),
+            ("Join", NodeKind::Join),
+        ]
+        .map(|(label, kind)| PaletteEntry {
+            label: label.into(),
+            category: "Graph".into(),
+            kind,
+        });
         let graphs = self
             .library
             .iter()
@@ -983,6 +985,10 @@ impl Document {
             NodeKind::Output => "The outputs of the graph: what another graph which uses it gets, \
                 and what the preview shows of the graph as a whole."
                 .into(),
+            NodeKind::Join => "Puts what is linked to it one after the other, as one value. \
+                Whatever comes after it can not tell that it was several: joined curves \
+                are a list of curves, joined points one list of points."
+                .into(),
         }
     }
 
@@ -1001,9 +1007,15 @@ impl Document {
         let Some(node) = graph.node(id) else {
             return (label_of(port), String::new());
         };
-        if port == NEW_PORT && matches!(node.kind, NodeKind::Input | NodeKind::Output) {
+        if port == NEW_PORT
+            && matches!(
+                node.kind,
+                NodeKind::Input | NodeKind::Output | NodeKind::Join
+            )
+        {
             let doc = match node.kind {
                 NodeKind::Input => "Link to an input to make it a new parameter of the graph.",
+                NodeKind::Join => "Link an output to it to join it after the others.",
                 _ => "Link an output to it to make it a new output of the graph.",
             };
             return (NEW_PORT.into(), doc.into());
@@ -1090,6 +1102,22 @@ impl Document {
                 )
             }
             NodeKind::Input | NodeKind::Output => (label_of(port), String::new()),
+            // A part is called after what is linked to it.
+            NodeKind::Join => match side {
+                Side::Output => ("Joined".into(), "All parts, one after the other.".into()),
+                Side::Input => {
+                    let label = match node.inputs.get(port) {
+                        Some(Input::Link { node, output, .. }) => {
+                            let source = self
+                                .pins(*node)
+                                .map_or_else(|| label_of(output), |view| view.title);
+                            format!("{port}. {source}: {}", label_of(output))
+                        }
+                        _ => label_of(port),
+                    };
+                    (label, format!("Part {port} of the join."))
+                }
+            },
         };
         (
             note.and_then(|note| note.label.clone()).unwrap_or(label),
@@ -1144,6 +1172,7 @@ impl Document {
             NodeKind::Node(id) | NodeKind::Graph(id) => id.as_str(),
             NodeKind::Input => "Input",
             NodeKind::Output => "Output",
+            NodeKind::Join => "Join",
         };
         let custom = node.meta.name.clone();
 
@@ -1191,6 +1220,9 @@ impl Document {
                     outputs: Vec::new(),
                     known: true,
                 });
+            }
+            NodeKind::Join => {
+                return Some(self.join_pins(id, custom.unwrap_or_else(|| name.into())));
             }
             _ => {}
         }
@@ -1315,6 +1347,76 @@ impl Document {
         })
     }
 
+    /// The pins of a join: a part for each link, in their order, and a new
+    /// one after them. Each shows what is linked to it, and the output what
+    /// the first part is.
+    fn join_pins(&self, id: NodeId, title: String) -> NodeView {
+        let graph = self.graph();
+        let source = |input: &Input| match input {
+            Input::Link { node, output, .. } => self
+                .pins(*node)?
+                .outputs
+                .into_iter()
+                .find(|port| port.name == *output),
+            _ => None,
+        };
+        let parts: Vec<PortView> = graph
+            .join_parts(id)
+            .into_iter()
+            .map(|(name, input)| {
+                let source = source(input);
+                PortView {
+                    name: name.into(),
+                    label: String::new(),
+                    doc: String::new(),
+                    ty: source.as_ref().map_or(PinType::Unknown, |port| port.ty),
+                    card: source.as_ref().map_or(Card::Many, |port| port.card),
+                    default: Vec::new(),
+                    required: false,
+                    choices: Vec::new(),
+                }
+            })
+            .collect();
+        // Parts of several types are a value of all of them, which nothing
+        // tells about but what comes of it.
+        let ty = match parts.first().map(|part| part.ty) {
+            Some(first) if parts.iter().all(|part| part.ty == first) => first,
+            _ => PinType::Unknown,
+        };
+        let joined = PortView {
+            name: JOINED.into(),
+            label: String::new(),
+            doc: String::new(),
+            ty,
+            card: match ty {
+                PinType::Exact(ty) if ty.parts => Card::Grouped,
+                _ if parts.iter().any(|part| part.card == Card::Grouped) => Card::Grouped,
+                _ => Card::Many,
+            },
+            default: Vec::new(),
+            required: false,
+            choices: Vec::new(),
+        };
+        NodeView {
+            title,
+            doc: String::new(),
+            inputs: parts.into_iter().chain([new_port()]).collect(),
+            outputs: vec![joined],
+            known: true,
+        }
+    }
+
+    /// Moves part `port` of join `node` up (`-1`) or down (`1`) among them.
+    pub fn move_part(&mut self, node: NodeId, port: &str, by: isize) {
+        let Ok(from) = port.parse::<usize>() else {
+            return;
+        };
+        let to = from.saturating_add_signed(by).max(1);
+        if self.graph_mut().move_part(node, from, to) {
+            self.refresh();
+        }
+    }
+
     /// Whether `output` of `from` may be plugged into `input` of `to`.
     pub fn accepts(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> bool {
         self.link(from, output, to, input).is_some()
@@ -1336,6 +1438,15 @@ impl Document {
             ports.into_iter().find(|port| port.name == name)
         };
         let (source, target) = (port(from, output, true)?, port(to, input, false)?);
+        // A join takes values of any type, lowering says if they do not go
+        // together.
+        if self
+            .graph()
+            .node(to)
+            .is_some_and(|node| node.kind == NodeKind::Join)
+        {
+            return Some(false);
+        }
         let takes = |found: &TypeInfo| match target.ty {
             PinType::Exact(expected) => *found == expected,
             PinType::Trait(tr) => self.registry.implements(found, tr),
@@ -2672,6 +2783,7 @@ mod tests {
                 "Value / Vectors",
                 "Graph / Input",
                 "Graph / Output",
+                "Graph / Join",
                 "Graph / baluster",
                 "Graph / bay",
                 "Graph / column",
@@ -3508,5 +3620,54 @@ mod tests {
         assert_eq!(parse_value("-1", Scalar::U32), None);
         assert_eq!(parse_value("", Scalar::F32), Some(Value::F32(vec![])));
         assert_eq!(format_value(&Value::F32(vec![0.5, 2.0])), "0.5, 2");
+    }
+
+    #[test]
+    fn a_join_grows_a_pin_for_every_part_of_any_type() {
+        let mut document = Document::example();
+        let [curve, circle, _] = nodes(&document);
+        let join = document.add(NodeKind::Join, [0.0, 0.0]);
+        let names = |document: &Document| -> Vec<String> {
+            let view = document.view(join).unwrap();
+            view.inputs.into_iter().map(|port| port.name).collect()
+        };
+        assert_eq!(names(&document), [NEW_PORT]);
+
+        assert!(document.connect(curve, "segments", join, NEW_PORT));
+        assert!(document.connect(curve, "segments", join, NEW_PORT));
+        assert_eq!(names(&document), ["1", "2", NEW_PORT]);
+        // The output is what the parts are: curves, a list of them.
+        let view = document.view(join).unwrap();
+        assert_eq!(document.hue(&view.outputs[0].ty), Hue::Amber);
+        assert_eq!(view.outputs[0].card, Card::Grouped);
+        assert!(
+            view.inputs[0].label.contains("NURBS Curve"),
+            "{}",
+            view.inputs[0].label
+        );
+
+        // Anything can be joined: curves and a circle are drawn as both, and
+        // the output carries both.
+        assert!(document.connect(circle, "circle", join, NEW_PORT));
+        document.set_display(Some(join));
+        assert!(document.error().is_none(), "{:?}", document.error());
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("curves and circles can be drawn");
+        };
+        assert_eq!(drawn.len(), 2);
+        assert_eq!(document.view(join).unwrap().outputs[0].ty, PinType::Unknown);
+
+        // Moved to the front and taken out again, the others close up.
+        document.move_part(join, "3", -2);
+        assert!(matches!(
+            document.graph().input_of(join, "1"),
+            Some(Input::Link { node, .. }) if *node == circle
+        ));
+        document.reset(join, "1");
+        assert_eq!(names(&document), ["1", "2", NEW_PORT]);
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("curves can be drawn");
+        };
+        assert_eq!(drawn.len(), 1);
     }
 }
