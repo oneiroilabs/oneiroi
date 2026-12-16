@@ -227,3 +227,66 @@ fn a_join_takes_one_type_of_something() {
         })
     );
 }
+
+/// Runs everything on the CPU, and counts the batches it is handed.
+#[derive(Default)]
+struct Batches {
+    cpu: CpuExecutor,
+    batches: usize,
+}
+
+impl Executor for Batches {
+    fn execute(&mut self, store: &mut Store, work: &[Work]) {
+        self.batches += usize::from(!work.is_empty());
+        self.cpu.execute(store, work);
+    }
+}
+
+#[test]
+fn joins_side_by_side_wait_for_one_batch_together() {
+    // Eight joins of something made first, each read by a node after it:
+    // the backend gets what comes before all of them, then what comes
+    // after all of them, however they were planned.
+    let mut b = ProgramBuilder::new("joins");
+    let values = b.constant::<f32>(&[1., 2.]);
+    let two = b.constant::<f32>(&[2.]);
+    for index in 0..8 {
+        let by = b.constant::<f32>(&[index as f32]);
+        let scaled = b.node(&SCALE, &[values, by]).unwrap()[0];
+        let joined = b.join(&[values, scaled]).unwrap();
+        let shifted = b.node(&OFFSET, &[joined, two]).unwrap()[0];
+        b.output(format!("shifted {index}"), shifted);
+    }
+
+    let mut engine = Engine::new(Batches::default());
+    let id = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    assert_eq!(engine.executor().batches, 2);
+    for index in 0..8 {
+        let by = index as f32;
+        assert_eq!(
+            engine.read::<f32>(&instance, &format!("shifted {index}")),
+            Some(&[3., 4., 1. * by + 2., 2. * by + 2.][..])
+        );
+    }
+
+    // A join of joins waits for the batch after the first ones.
+    let mut b = ProgramBuilder::new("chain");
+    let values = b.constant::<f32>(&[1.]);
+    let two = b.constant::<f32>(&[2.]);
+    let first = b.join(&[values, values]).unwrap();
+    let doubled = b.node(&SCALE, &[first, two]).unwrap()[0];
+    let second = b.join(&[first, doubled]).unwrap();
+    let shifted = b.node(&OFFSET, &[second, two]).unwrap()[0];
+    b.output("shifted", shifted);
+    let mut engine = Engine::new(Batches::default());
+    let id = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    assert_eq!(engine.executor().batches, 2);
+    assert_eq!(
+        engine.read::<f32>(&instance, "shifted"),
+        Some(&[3., 3., 4., 4.][..])
+    );
+}
