@@ -1,0 +1,25 @@
+name: FXC asm probe
+on:
+  push:
+    branches: [warp-crash-probe]
+jobs:
+  fxc:
+    runs-on: windows-2025
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - name: Compile with FXC
+        run: |
+          set +e
+          fxc=$(ls "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/fxc.exe | tail -1)
+          echo "$fxc"
+          cd probe-hlsl
+          for f in *.hlsl; do
+            for e in $(grep -o '^[a-zA-Z0-9_]* \(vs\|fs\|cs\)_[a-z_]*(' $f | sed 's/^[^ ]* //;s/($//'); do
+              case $e in vs_*) t=vs_5_1;; fs_*) t=ps_5_1;; cs_*) t=cs_5_1;; esac
+              "$fxc" -nologo -T $t -E $e -O3 -Fc "$f.$e.asm" "$f" > /dev/null 2> err.txt || { echo "FAIL $f $e"; head -5 err.txt; }
+              echo "ASM $f $e: $(grep -c '^ *[a-z]' "$f.$e.asm") lines; $(grep -h 'dcl_indexableTemp\|dcl_temps' "$f.$e.asm" | tr '\n' ' ')"
+            done
+          done
