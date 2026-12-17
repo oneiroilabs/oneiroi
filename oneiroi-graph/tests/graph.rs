@@ -1704,3 +1704,26 @@ fn a_join_of_nothing_is_an_error() {
         LowerErrorKind::Build(BuildError::JoinNothing)
     );
 }
+
+#[test]
+fn the_meadow_grows() {
+    use oneiroi_nodes::distribute::Scattered;
+    use oneiroi_nodes::primitive::dim3::Plane;
+
+    let meadow = oneiroi_graph::examples::meadow();
+    assert_eq!(Graph::from_json(&meadow.to_json()).unwrap(), meadow);
+    let mut engine = Engine::default();
+    let id = lower(&meadow, &mut engine);
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    assert_eq!(engine.read::<Plane>(&instance, "ground").unwrap().len(), 1);
+    // A recipe for the ground, not the flowers themselves: views make
+    // those. The ground is measured, 12 by 12.
+    let flowers = engine
+        .read::<Scattered<Plane>>(&instance, "flowers")
+        .unwrap();
+    assert_eq!(flowers.len(), 1);
+    let recipe = flowers[0].points.recipe;
+    assert_eq!(recipe.density, 150.0);
+    assert!((recipe.size - 144.0).abs() < 1e-2, "{}", recipe.size);
+}
