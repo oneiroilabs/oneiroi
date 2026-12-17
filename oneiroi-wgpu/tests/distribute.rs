@@ -184,8 +184,9 @@ struct Probed {
 const CAPACITY: u32 = 1 << 16;
 
 /// The kernel which probes the points spread over patches of `S`. The
-/// strategy and spacing are arguments of it, so one serves every case:
-/// compiling it is most of what this test takes on a software adapter.
+/// strategy and spacing are arguments of it, so one serves every case.
+/// WARP compiles every new pipeline again the first time it runs, which
+/// took about 110 s for tubes and sweeps each, so the cases share it.
 fn probe_pipeline<S: Surface + Distributable>(
     device: &wgpu::Device,
     registry: &NodeRegistry,
