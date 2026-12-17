@@ -7,6 +7,9 @@
 //! Every frame is submitted and waited for, so a frame is the time the GPU
 //! takes plus a little for submitting. The view out of sight shows that
 //! little: there is nothing for it to make.
+//!
+//! `-- --hold <thousands> <view> <seconds>`, such as `--hold 1000 0 60`,
+//! keeps drawing that one case, for a profiler to capture a frame of it.
 
 use std::time::{Duration, Instant};
 
@@ -79,12 +82,29 @@ fn main() {
     });
     let target = target.create_view(&Default::default());
 
+    let args: Vec<String> = std::env::args().collect();
+    let hold = match args.iter().position(|arg| arg == "--hold") {
+        Some(at) => {
+            let number = |offset: usize| -> u64 {
+                args.get(at + offset)
+                    .and_then(|arg| arg.parse().ok())
+                    .expect("--hold <thousands> <view> <seconds>")
+            };
+            Some((number(1) as u32, number(2) as usize, number(3)))
+        }
+        None => None,
+    };
+
     println!();
     println!("{WIDTH}×{HEIGHT}, budget {BUDGET} rows, release build: medians of {FRAMES} frames");
     println!();
     println!("| points | view | frame | of which prepare (cpu) | rows made | points wanted |");
     println!("|---:|---|---:|---:|---:|---:|");
-    for thousands in [10u32, 100, 1000] {
+    let sizes = match hold {
+        Some((thousands, _, _)) => vec![thousands],
+        None => vec![10u32, 100, 1000],
+    };
+    for thousands in sizes {
         let meadow = Meadow::new(&device, &registry, thousands as f32 * 1000.0);
         let mut stage = DrawStage::new(&device, FORMAT);
         let center = Vec3::ZERO;
@@ -105,30 +125,32 @@ fn main() {
                 camera
             }),
         ];
-        for (name, camera) in views {
-            let mut frames = Vec::with_capacity(FRAMES);
+        for (view, (name, camera)) in views.into_iter().enumerate() {
+            let frames_wanted = match hold {
+                Some((_, held, _)) if held != view => continue,
+                Some((_, _, seconds)) => {
+                    println!("holding {thousands}k, {name}, for {seconds} s");
+                    let until = Instant::now() + Duration::from_secs(seconds);
+                    while Instant::now() < until {
+                        meadow.prepare(&mut stage, &device, &queue, &registry, &camera);
+                        let mut encoder = device.create_command_encoder(&Default::default());
+                        clear(&mut encoder, &target);
+                        stage.render(&mut encoder, &target, None);
+                        queue.submit([encoder.finish()]);
+                        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    }
+                    FRAMES
+                }
+                None => FRAMES,
+            };
+            let mut frames = Vec::with_capacity(frames_wanted);
             let mut prepares = Vec::with_capacity(FRAMES);
             for frame in 0..WARM + FRAMES {
                 let start = Instant::now();
                 meadow.prepare(&mut stage, &device, &queue, &registry, &camera);
                 let prepared = start.elapsed();
                 let mut encoder = device.create_command_encoder(&Default::default());
-                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: None,
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &target,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+                clear(&mut encoder, &target);
                 stage.render(&mut encoder, &target, None);
                 queue.submit([encoder.finish()]);
                 device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -275,6 +297,26 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer, bytes
     staging.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     bytemuck::cast_slice(&staging.get_mapped_range(..).unwrap()).to_vec()
+}
+
+/// Clears `target` to black.
+fn clear(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+            depth_slice: None,
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
 }
 
 fn median(values: &mut [Duration]) -> Duration {
