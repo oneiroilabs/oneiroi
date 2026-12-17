@@ -193,6 +193,7 @@ fn probed<S: Surface + Distributable>(
     let drawable = registry
         .drawable(&<S as oneiroi_core::types::DataType>::INFO)
         .expect("every surface can be drawn");
+    let t0 = std::time::Instant::now();
     let wgsl = probe_distribute(drawable).unwrap_or_else(|error| panic!("{error}"));
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(S::NAME),
@@ -206,6 +207,7 @@ fn probed<S: Surface + Distributable>(
         compilation_options: Default::default(),
         cache: None,
     });
+    let t1 = std::time::Instant::now();
     let page = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("patches"),
         contents: bytemuck::cast_slice(patches),
@@ -277,9 +279,11 @@ fn probed<S: Surface + Distributable>(
     queue.submit([encoder.finish()]);
     readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let t2 = std::time::Instant::now();
     let words: Vec<u32> =
         bytemuck::pod_collect_to_vec(&readback.slice(..).get_mapped_range().unwrap()[..]);
     let count = words[0];
+    eprintln!("TIMING   probe compile {:?} run+read {:?} points {count}", t1 - t0, t2 - t1);
     assert!(
         count <= CAPACITY,
         "{}: {count} points, too many to check",
@@ -363,14 +367,19 @@ fn alike<S: Surface + Distributable>(
                 jitter: 0.7,
             };
             let what = format!("`{}`, {strategy:?}, {spacing:?}", S::NAME);
+            let t0 = std::time::Instant::now();
             if let Some(engine) = engine {
                 recipes_alike(engine, registry, patches, &groups, &settings, &what);
             }
+            let t1 = std::time::Instant::now();
             let cpu: HashMap<PointId, _> = distribute(patches, &ranges, &settings)
                 .into_iter()
                 .map(|point| (point.id, point))
                 .collect();
+            let t2 = std::time::Instant::now();
             let gpu = probed(gpu, registry, patches, &groups, &settings);
+            let t3 = std::time::Instant::now();
+            eprintln!("TIMING {what}: patches {} recipes {:?} cpu {:?} probed {:?}", patches.len(), t1-t0, t2-t1, t3-t2);
             let mut only_gpu = 0;
             for point in &gpu {
                 let Some(reference) = cpu.get(&point.id) else {

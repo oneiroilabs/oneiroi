@@ -137,6 +137,7 @@ fn compare<S: Surface>(
     (eye, target): (Vec3, Vec3),
     seen: &mut Seen,
 ) {
+    let t0 = std::time::Instant::now();
     let drawable = registry
         .drawable(&S::INFO)
         .expect("every surface can be drawn");
@@ -264,10 +265,12 @@ fn compare<S: Surface>(
     encoder.copy_buffer_to_buffer(&views, 0, &dispatch, 0, LOD_VIEWS_WORDS * 4);
     step(&mut encoder, "cs_look", Some(LOD_LOOK_ARGS));
     step(&mut encoder, "cs_reference", Some(LOD_SCATTER_ARGS));
+    let t1 = std::time::Instant::now();
     queue.submit([encoder.finish()]);
 
     let found = read(device, queue, &record_buffer);
     let wanted = read(device, queue, &reference);
+    eprintln!("TIMING {} {eye}: patches {} build {:?} submit+read {:?}", S::NAME, patches.len(), t1 - t0, t1.elapsed());
     for record in 0..records {
         let want = &wanted[record * REFERENCE_WORDS..][..REFERENCE_WORDS];
         let flags = want[6];
