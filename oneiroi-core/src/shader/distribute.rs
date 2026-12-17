@@ -19,15 +19,12 @@ pub const DISTRIBUTE_PROBE_WORDS: u32 = 18;
 /// starts with: the elements, and the functions of the tree.
 fn distribute_common(out: &mut String, drawable: &Drawable) -> Result<(), ShaderError> {
     let ty = &drawable.ty;
-    let dims = match drawable.topology {
-        Topology::Surface => 2,
-        Topology::Line => {
-            return Err(ShaderError::Invalid {
-                node: ty.name,
-                message: "only points on surfaces are spread on the GPU so far".into(),
-            });
-        }
-    };
+    if drawable.topology == Topology::Line {
+        return Err(ShaderError::Invalid {
+            node: ty.name,
+            message: "only points on surfaces are spread on the GPU so far".into(),
+        });
+    }
     let _ = writeln!(
         out,
         "struct SurfacePoint {{
@@ -37,9 +34,17 @@ fn distribute_common(out: &mut String, drawable: &Drawable) -> Result<(), Shader
 "
     );
     draw_pieces(out, drawable, false);
+    surface_glue(out);
+    Ok(())
+}
+
+/// The tree over the patches of a surface, for a shader which has
+/// `fn element(index: u32)` and `fn surface_point(piece, uv: vec2<f32>)`.
+/// Surfaces have two parameters.
+fn surface_glue(out: &mut String) {
     let _ = writeln!(
         out,
-        "const DISTRIBUTE_DIMS: u32 = {dims}u;
+        "const DISTRIBUTE_DIMS: u32 = 2u;
 
 fn distribute_position(index: u32, p: vec3<f32>) -> vec3<f32> {{
     return surface_point(element(index), p.xy).position;
@@ -60,7 +65,32 @@ fn distribute_frame(index: u32, p: vec3<f32>) -> DistributeFrame {{
 "
     );
     let _ = writeln!(out, "{DISTRIBUTE}");
-    Ok(())
+}
+
+/// What a kernel spreads points over the patches of a surface with: the
+/// surface of `surface` (see `Surface::WGSL` of oneiroi-nodes) for
+/// patches of the WGSL type `piece`, and the functions of the tree, which
+/// work on `fn element(index: u32) -> piece`. The kernel defines that
+/// one, and `DistributeRecipe` comes from the type of its output.
+pub fn distribute_surface(surface: &str, piece: &str) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "struct SurfacePoint {{
+    position: vec3<f32>,
+    normal: vec3<f32>,
+}}
+
+{}
+
+fn surface_point(piece: {piece}, uv: vec2<f32>) -> SurfacePoint {{
+    return surface_at(piece, surface_row(piece, uv.x), uv);
+}}
+",
+        surface.trim()
+    );
+    surface_glue(&mut out);
+    out
 }
 
 /// A compute shader which spreads points over every element of a surface

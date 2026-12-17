@@ -36,6 +36,13 @@ describe_trait! {
     pub const PLACEABLE = "placeable" { label: "Shape", hue: Lime }
 }
 
+describe_trait! {
+    /// Where copies of a shape can go: frames, like the ones along a curve,
+    /// or points spread over a shape by Distribute Points, which are only
+    /// made where they are drawn.
+    pub const POINTS = "points" { label: "Points", hue: Yellow }
+}
+
 /// Where a copy of a shape goes, as a matrix: the shape is scaled, turned
 /// and then moved, all about its origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -395,8 +402,10 @@ generic_node! {
         category: "Instance",
         inputs {
             /// Where the copies go, like the frames of Sample Curve. Every point
-            /// gets a copy of all of the shape.
-            port GenericPort::exact::<EvaluatedFrame>("points").required();
+            /// gets a copy of all of the shape. Points of Distribute Points
+            /// give copies which are only made where they are drawn, as many as
+            /// can be seen from there.
+            port GenericPort::implementing("points", POINTS).required();
             /// What is copied: a shape, or instances, which are then put onto
             /// every point together. Each group of the shape is an instance of
             /// its own.
@@ -501,7 +510,7 @@ fn example_rows(len: usize, offsets: &[u32]) -> Vec<InstanceRow> {
         .collect()
 }
 
-fn group_ranges(len: usize, offsets: &[u32]) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn group_ranges(len: usize, offsets: &[u32]) -> Vec<std::ops::Range<usize>> {
     match offsets.is_empty() {
         true => vec![0..len],
         false => offsets

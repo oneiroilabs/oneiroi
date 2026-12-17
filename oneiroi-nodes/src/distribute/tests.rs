@@ -311,3 +311,172 @@ fn every_part_of_an_id_changes_its_hash() {
     }
     assert_ne!(id.hash(7), id.hash(8));
 }
+
+/// Distribute Points and then Instance on Points make no point at all:
+/// every part of the shape carries its recipe, and the shape put on the
+/// points comes along by reference, as for instances. Nothing but a view
+/// can make the copies yet, so whatever wants them as values is refused.
+#[test]
+fn instances_on_spread_points_are_a_recipe_per_part() {
+    use oneiroi_core::{engine::Engine, node::NodeRegistry, program::ProgramBuilder};
+
+    use crate::{
+        instance::{Align, INSTANCE, Shape, TRANSFORM},
+        with_defaults,
+    };
+
+    let mut registry = NodeRegistry::new();
+    crate::register(&mut registry);
+    let (planes, offsets) = Plane::examples().remove(0);
+    let (spheres, _) = Sphere::examples().remove(0);
+
+    let mut b = ProgramBuilder::new("scatter");
+    let shape = b.param_grouped("shape", Plane::INFO, &[]);
+    let density = b.constant(&[30.0f32]);
+    let seed = b.constant(&[4u32]);
+    let strategy = b.constant(&[Strategy::GridRandom as u32]);
+    let points = with_defaults(
+        &mut b,
+        &registry,
+        &DISTRIBUTE,
+        &[shape, density, seed, strategy],
+    )
+    .unwrap()[0];
+    assert_eq!(b.slot(points).ty, Distributed::<Plane>::INFO);
+    let sphere = b.constant(&spheres);
+    let scale = b.constant(&[0.25f32]);
+    let align = b.constant(&[Align::Upright as u32]);
+    let placed = b
+        .generic(&registry, &INSTANCE, &[points, sphere, scale, align])
+        .unwrap()[0];
+    let ty = scattered_type::<Plane, Sphere>();
+    assert_eq!(b.slot(placed).ty, ty);
+    assert_eq!(ty.prototype, Some(&Sphere::INFO));
+    assert_eq!(b.slot(placed).prototype.unwrap().elements, sphere);
+    // Moving them would need the copies, which only a view makes so far.
+    assert!(with_defaults(&mut b, &registry, &TRANSFORM, &[placed]).is_err());
+    b.output("placed", placed);
+
+    let mut engine = Engine::default();
+    let id = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(id);
+    engine.set_param(&mut instance, "shape", &planes).unwrap();
+    engine
+        .set_param_words(&mut instance, "shape#groups", &offsets)
+        .unwrap();
+    engine.evaluate([&mut instance]);
+
+    let placed = engine
+        .read::<Scattered<Plane>>(&instance, "placed")
+        .unwrap();
+    let groups = crate::instance::group_ranges(planes.len(), &offsets);
+    let settings = Settings {
+        domain: Domain::Outline,
+        strategy: Strategy::GridRandom,
+        spacing: Spacing::Even,
+        density: 30.0,
+        seed: 4,
+        jitter: 1.0,
+    };
+    let recipes = plan_all(&planes, &groups, &settings);
+    assert_eq!(placed.len(), planes.len());
+    for ((placed, recipe), plane) in placed.iter().zip(&recipes).zip(&planes) {
+        assert_eq!(placed.points.recipe, *recipe);
+        assert_eq!(
+            bytemuck::bytes_of(&placed.points.source),
+            bytemuck::bytes_of(plane)
+        );
+        assert_eq!((placed.scale, placed.align()), (0.25, Align::Upright));
+    }
+    // Elements are counted within their group, so a group of more than
+    // one element shows that the groups came along.
+    assert!(
+        recipes
+            .iter()
+            .any(|recipe| recipe.group > 0 || recipe.element > 0)
+    );
+    assert!(recipes.iter().all(|recipe| recipe.deepest > 0));
+}
+
+/// Four threads, which run their tasks one after the other in reverse, so
+/// that a mistake in which part goes where shows.
+struct Backwards;
+
+impl oneiroi_core::tasks::TaskPool for Backwards {
+    fn threads(&self) -> usize {
+        4
+    }
+
+    fn run(&self, tasks: usize, task: &(dyn Fn(usize) + Sync)) {
+        (0..tasks).rev().for_each(task);
+    }
+}
+
+/// Split over threads, the parts cut through groups, every element still
+/// gets the recipe of its own group and place in it.
+#[test]
+fn recipes_are_the_same_on_any_pool() {
+    use std::sync::Arc;
+
+    use oneiroi_core::{
+        engine::{CpuExecutor, Engine},
+        node::NodeRegistry,
+        program::ProgramBuilder,
+    };
+
+    use crate::with_defaults;
+
+    let mut registry = NodeRegistry::new();
+    crate::register(&mut registry);
+    // Groups of 1 to 7 planes, of their own sizes.
+    let planes: Vec<_> = (0..400)
+        .map(|index| Plane::new(1.0 + index as f32 * 0.01, 2.0))
+        .collect();
+    let mut offsets = vec![0u32];
+    while *offsets.last().unwrap() < planes.len() as u32 {
+        let next = offsets.last().unwrap() + 1 + offsets.len() as u32 % 7;
+        offsets.push(next.min(planes.len() as u32));
+    }
+
+    let mut b = ProgramBuilder::new("spread");
+    let shape = b.param_grouped("shape", Plane::INFO, &[]);
+    let points = with_defaults(&mut b, &registry, &DISTRIBUTE, &[shape]).unwrap()[0];
+    b.output("points", points);
+    let program = b.finish();
+
+    let mut engine = Engine::new(CpuExecutor::with_tasks(Arc::new(Backwards)));
+    let id = engine.add_program(program);
+    let mut instance = engine.instantiate(id);
+    engine.set_param(&mut instance, "shape", &planes).unwrap();
+    engine
+        .set_param_words(&mut instance, "shape#groups", &offsets)
+        .unwrap();
+    engine.evaluate([&mut instance]);
+    let made = engine
+        .read::<Distributed<Plane>>(&instance, "points")
+        .unwrap();
+
+    let groups = crate::instance::group_ranges(planes.len(), &offsets);
+    assert!(
+        crate::parallel::parts(
+            &Backwards,
+            planes.len(),
+            planes.len() * 150,
+            crate::parallel::Cost::Evaluate
+        ) > 1,
+        "the work is split"
+    );
+    let settings = Settings {
+        domain: Domain::Outline,
+        strategy: Strategy::Random,
+        spacing: Spacing::Even,
+        density: 10.0,
+        seed: 0,
+        jitter: 1.0,
+    };
+    let recipes = plan_all(&planes, &groups, &settings);
+    assert_eq!(made.len(), recipes.len());
+    for (index, (made, recipe)) in made.iter().zip(&recipes).enumerate() {
+        assert_eq!(made.recipe, *recipe, "element {index}");
+    }
+}
