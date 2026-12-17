@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use iced::widget::{
-    button, canvas, checkbox, column, container, markdown, pick_list, row, scrollable, shader,
-    space, stack, text, text_input, tooltip,
+    button, canvas, checkbox, column, container, markdown, pane_grid, pick_list, row, scrollable,
+    shader, space, stack, text, text_input, tooltip,
 };
 use iced::{Center, Color, Element, Fill, Point, Theme, Vector};
 use iced::{Subscription, Task};
@@ -17,6 +17,7 @@ use oneiroi_editor::document::{
     CurveDrawing, Document, Fields, NEW_PORT, NodeView, PaletteEntry, Side, Target, parse_word,
 };
 use oneiroi_editor::gizmo_view::GizmoOverlay;
+use oneiroi_editor::key_focus::key_focus;
 use oneiroi_editor::look::{self, PinLook};
 use oneiroi_editor::monitor::Monitor;
 use oneiroi_editor::preview::{Detail, Preview};
@@ -42,6 +43,43 @@ const COLORS: [(&str, LodColors); 4] = [
     ("meshlets", LodColors::Meshlets),
     ("facing", LodColors::Facing),
 ];
+
+/// What a pane of the editor shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PaneKind {
+    /// The preview of what the graph makes.
+    Viewport,
+    Graph,
+    /// The inputs of the selected node.
+    Inspector,
+}
+
+impl PaneKind {
+    fn title(self) -> &'static str {
+        match self {
+            PaneKind::Viewport => "Viewport",
+            PaneKind::Graph => "Graph",
+            PaneKind::Inspector => "Inspector",
+        }
+    }
+}
+
+/// The viewport left, the graph in the middle and the inspector right.
+fn default_panes() -> pane_grid::State<PaneKind> {
+    use pane_grid::{Axis, Configuration};
+    let pane = |kind| Box::new(Configuration::Pane(kind));
+    pane_grid::State::with_configuration(Configuration::Split {
+        axis: Axis::Vertical,
+        ratio: 0.32,
+        a: pane(PaneKind::Viewport),
+        b: Box::new(Configuration::Split {
+            axis: Axis::Vertical,
+            ratio: 0.64,
+            a: pane(PaneKind::Graph),
+            b: pane(PaneKind::Inspector),
+        }),
+    })
+}
 
 /// Where a graph is saved to and loaded from, next to where the editor runs.
 const FILE: &str = "graph.json";
@@ -123,10 +161,18 @@ enum Message {
     Link,
     /// A frame of the run `ONEIROI_PROFILE=script` asks for.
     Script,
+    /// A pane was picked up, dropped somewhere or put back.
+    PaneDragged(pane_grid::DragEvent),
+    /// The line between two panes was dragged.
+    PaneResized(pane_grid::ResizeEvent),
+    /// A pane fills the window, or no longer does.
+    Maximize(pane_grid::Pane),
 }
 
 struct Editor {
     document: Document,
+    /// How the window is split into panes.
+    panes: pane_grid::State<PaneKind>,
     selected: Vec<NodeId>,
     /// Pan and zoom of the graph.
     camera: (Point, f32),
@@ -193,6 +239,18 @@ fn save_screenshot(name: &'static str) -> Task<Message> {
     })
 }
 
+/// What the looks of pins and links say.
+fn legend<'a>() -> Element<'a, Message> {
+    text(
+        "●  one     [●]  a list     {●}  a list of lists     filled: exactly this type     ring: any type of a trait     dotted link: instances copied",
+    )
+    .size(11)
+    .wrapping(text::Wrapping::None)
+    .ellipsis(text::Ellipsis::End)
+    .color(Color::from_rgb(0.6, 0.6, 0.65))
+    .into()
+}
+
 /// The pins of a node are named after its ports. An input and an output
 /// may share a name, so they get told apart.
 fn input_pin(name: &str) -> String {
@@ -232,6 +290,7 @@ impl Editor {
     fn new() -> Self {
         Self {
             document: Document::example(),
+            panes: default_panes(),
             selected: Vec::new(),
             camera: (Point::ORIGIN, 1.0),
             edits: HashMap::new(),
@@ -345,6 +404,9 @@ impl Editor {
                 | Message::Colors(..)
                 | Message::GizmoDragged(..)
                 | Message::Link
+                | Message::PaneDragged(..)
+                | Message::PaneResized(..)
+                | Message::Maximize(..)
         );
         {
             let _span = profile::span("update.on");
@@ -605,6 +667,19 @@ impl Editor {
             }
             Message::EditNotes(edit) => self.edit_notes = edit,
             Message::Monitor(shown) => self.monitor = shown,
+            Message::PaneDragged(pane_grid::DragEvent::Dropped { pane, target }) => {
+                self.panes.drop(pane, target);
+            }
+            Message::PaneDragged(
+                pane_grid::DragEvent::Picked { .. } | pane_grid::DragEvent::Canceled { .. },
+            ) => {}
+            Message::PaneResized(pane_grid::ResizeEvent { split, ratio }) => {
+                self.panes.resize(split, ratio);
+            }
+            Message::Maximize(pane) => match self.panes.maximized() {
+                Some(_) => self.panes.restore(),
+                None => self.panes.maximize(pane),
+            },
             Message::NoteLabel(node, side, port, label) => {
                 let note = self.document.note(node.into(), side, &port);
                 let note = Note {
@@ -759,14 +834,45 @@ impl Editor {
         ]
         .spacing(8)
         .align_y(Center);
-        let legend = text(
-            "●  one     [●]  a list     {●}  a list of lists     filled: exactly this type     ring: any type of a trait     dotted link: instances copied",
-        )
-        .size(11)
-        .wrapping(text::Wrapping::None)
-        .ellipsis(text::Ellipsis::End)
-        .color(Color::from_rgb(0.6, 0.6, 0.65));
 
+        // A key typed into a field of the inspector must not delete nodes,
+        // wherever the panes are: the graph only gets the keys pressed after
+        // a click into it, see `key_focus`.
+        let grid = pane_grid(&self.panes, |pane, kind, maximized| {
+            let body: Element<'_, Message> = match kind {
+                PaneKind::Viewport => self.viewport(),
+                PaneKind::Graph => {
+                    let _span = profile::span("view.graph");
+                    column![legend(), key_focus(self.graph())].spacing(8).into()
+                }
+                PaneKind::Inspector => {
+                    let _span = profile::span("view.inspector");
+                    self.inspector()
+                }
+            };
+            let toggle = button(text(if maximized { "restore" } else { "maximize" }).size(11))
+                .padding([1, 6])
+                .on_press(Message::Maximize(pane));
+            let title = pane_grid::TitleBar::new(text(kind.title()).size(12))
+                .controls(pane_grid::Controls::new(toggle))
+                .padding([2, 6])
+                .style(container::dark);
+            pane_grid::Content::new(container(body).padding(6))
+                .title_bar(title)
+                .style(container::bordered_box)
+        })
+        .spacing(6)
+        .on_drag(Message::PaneDragged)
+        .on_resize(8, Message::PaneResized);
+
+        container(column![toolbar, grid].spacing(8))
+            .padding(8)
+            .into()
+    }
+
+    /// The preview, with the gizmo and the performance monitor over it and
+    /// what it draws like under it.
+    fn viewport(&self) -> Element<'_, Message> {
         let preview = shader(Preview {
             session: self.document.session(),
             frame: self.frame,
@@ -842,22 +948,7 @@ impl Editor {
             tooltip::Position::Top,
         ));
 
-        let preview = column![preview, detail].spacing(4);
-
-        // The inspector has to come before the graph: a key typed into one
-        // of its fields is then taken by the field, and the graph only
-        // treats it as a shortcut (like deleting the selection) otherwise.
-        let inspector = {
-            let _span = profile::span("view.inspector");
-            self.inspector()
-        };
-        let side = column![preview, inspector].spacing(8).width(420);
-        let graph = {
-            let _span = profile::span("view.graph");
-            self.graph()
-        };
-        let content = row![side, column![toolbar, legend, graph].spacing(8)].spacing(8);
-        container(content).padding(8).into()
+        column![preview, detail].spacing(4).into()
     }
 
     fn graph(&self) -> Element<'_, Message> {
@@ -1051,7 +1142,7 @@ impl Editor {
                     .on_input(Message::GraphDoc),
                 );
             }
-            return container(rows).height(260).into();
+            return container(rows).height(Fill).into();
         };
 
         let title = tooltip(
@@ -1065,7 +1156,7 @@ impl Editor {
                 self.parts_of_join(node, &view, rows)
                     .padding(iced::Padding::ZERO.right(14)),
             ))
-            .height(260)
+            .height(Fill)
             .into();
         }
         if let Some(kind @ (NodeKind::Input | NodeKind::Output)) = self.kind(node) {
@@ -1073,7 +1164,7 @@ impl Editor {
                 self.ports_of_graph(node, &kind, rows)
                     .padding(iced::Padding::ZERO.right(14)),
             ))
-            .height(260)
+            .height(Fill)
             .into();
         }
         for port in &view.inputs {
@@ -1183,7 +1274,7 @@ impl Editor {
             }
         }
         container(scrollable(rows.padding(iced::Padding::ZERO.right(14))))
-            .height(260)
+            .height(Fill)
             .into()
     }
 
