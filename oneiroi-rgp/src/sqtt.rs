@@ -293,4 +293,78 @@ pub mod field {
             (queue, data)
         })
     }
+
+    /// The unit of a [`Token::Header`] whose instructions are traced, as
+    /// [`slot_unit`] gives it for a wave.
+    pub fn traced_unit(bits: u64) -> u32 {
+        let simd = bits >> 13 & 3;
+        let wgp = bits >> 15 & 7;
+        let sa = bits >> 19 & 1;
+        (sa | simd << 1 | wgp << 3) as u32
+    }
+
+    /// The shader array, SIMD and WGP of a wave slot, without the wave.
+    pub fn slot_unit(slot: u32) -> u32 {
+        slot & 0x3f
+    }
+
+    /// `Inst`: the wave slot and what kind of instruction.
+    pub fn inst(bits: u64) -> (u32, u32) {
+        ((bits >> 8 & 0x1f) as u32, (bits >> 13 & 0x7f) as u32)
+    }
+
+    /// `ValuInst` and `ImmOne`: the wave slot.
+    pub fn inst_wave(bits: u64) -> u32 {
+        (bits >> 7 & 0x1f) as u32
+    }
+
+    /// `Immediate`: the wave slots which each issued an instruction.
+    pub fn immediate_mask(bits: u64) -> u32 {
+        (bits >> 8 & 0xffff) as u32
+    }
+}
+
+/// What a traced wave's instruction token says it issued, after
+/// rocprof-trace-decoder's `gfx11wave.cpp`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Issued {
+    Salu,
+    Smem,
+    /// Vector memory, also flat (they report alike).
+    Vmem,
+    Lds,
+    Valu,
+    /// A branch taken.
+    Taken,
+    NotTaken,
+    /// `ImmOne` and `Immediate` tokens, barriers and messages.
+    Immediate,
+}
+
+impl Issued {
+    /// The kind an `Inst` token's operation code reports, or `None` for
+    /// those that name no instruction of the wave: export requests,
+    /// traps, and memory instructions of other SIMDs.
+    pub fn of_inst(op: u32) -> Option<Issued> {
+        Some(match op {
+            // salu, s_branch ("jump"), salu without exec
+            0x00 | 0x05 | 0x07 => Issued::Salu,
+            0x01 | 0x02 => Issued::Smem,
+            0x03 => Issued::Taken,
+            0x04 => Issued::NotTaken,
+            // message, barrier
+            0x09 | 0x13 => Issued::Immediate,
+            // valu kinds, interpolation
+            0x0a..=0x12 => Issued::Valu,
+            // flat, global, buffer, image, ray tracing
+            0x1c..=0x28 | 0x2f..=0x42 | 0x44..=0x4e | 0x67..=0x6a => Issued::Vmem,
+            0x29..=0x2e | 0x6e | 0x6f | 0x76 => Issued::Lds,
+            // wmma; v_cmpx and other VALU writing exec
+            0x6c | 0x6d | 0x73 | 0x74 => Issued::Valu,
+            // subvector loops, s_*_saveexec, s_rfe
+            0x70 | 0x71 | 0x72 | 0x75 => Issued::Salu,
+            _ => return None,
+        })
+    }
 }

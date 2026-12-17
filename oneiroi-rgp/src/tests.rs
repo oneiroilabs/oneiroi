@@ -3,10 +3,12 @@
 //! specification, read back.
 
 use crate::{
-    capture,
+    capture::{self, Step},
+    isa::{self, Class},
     marker::{self, Api, Kind},
+    pipeline::{self, Limits, msgpack},
     rdf,
-    sqtt::{Token, Tokens, field},
+    sqtt::{Issued, Token, Tokens, field},
 };
 
 /// Writes fields from the lowest bit up, as the thread trace does.
@@ -385,4 +387,291 @@ fn an_engine_which_launches_fewer_dispatches_than_were_issued_is_reported() {
     let capture = capture::read(&file).unwrap();
     assert_eq!(capture.checks.dispatch_mismatches, [(0, 1, 2)]);
     assert!(!capture.checks.clean());
+}
+
+/// Code from dwords, as the ELF stores it.
+fn code(dwords: &[u32]) -> Vec<u8> {
+    dwords.iter().flat_map(|d| d.to_le_bytes()).collect()
+}
+
+#[test]
+fn instructions_have_the_size_and_class_llvm_gives_them() {
+    // Encodings and meanings from llvm-objdump / llvm-mc (gfx1101).
+    let cases: &[(&[u32], usize, Class)] = &[
+        // s_mov_b32 m0, s9
+        (&[0xBEFD0009], 4, Class::Salu),
+        // s_mul_i32 s4, s2, 0x480: a literal
+        (&[0x9604FF02, 0x00000480], 8, Class::Salu),
+        // s_load_b256
+        (&[0xF4080F04, 0xF80000B0], 8, Class::Smem),
+        // v_add_nc_u32_e32 v1, 32, v1 / with a literal
+        (&[0x4A0202A0], 4, Class::Valu),
+        (&[0x4A0200FF, 0x0000020C], 8, Class::Valu),
+        // v_mad_u32_u24 (VOP3)
+        (&[0xD60B0000, 0x0011490A], 8, Class::Valu),
+        // ds_load_b32, lds_param_load
+        (&[0xD8D80000, 0x0200000B], 8, Class::Lds),
+        (&[0xCE0F0802], 4, Class::Lds),
+        // scratch_load_b32
+        (&[0xDC510000, 0x007C0000], 8, Class::Vmem),
+        // exp prim: its token names no wave
+        (&[0xF8002941, 0x00000002], 8, Class::Silent),
+        // s_delay_alu
+        (&[0xBF870499], 4, Class::Silent),
+        // s_waitcnt, s_waitcnt_vscnt, s_waitcnt_depctr
+        (&[0xBF89FC07], 4, Class::Wait),
+        (&[0xBC7C0000], 4, Class::Wait),
+        (&[0xBF88FFFE], 4, Class::Wait),
+        // s_endpgm, s_version
+        (&[0xBFB00000], 4, Class::Immediate),
+        (&[0xB0800000], 4, Class::Immediate),
+        // s_call_b64, s_setpc_b64
+        (&[0xBA000004], 4, Class::Indirect),
+        (&[0xBE804800], 4, Class::Indirect),
+    ];
+    for (dwords, length, class) in cases {
+        let bytes = code(dwords);
+        assert_eq!(isa::length(&bytes), Some(*length), "{dwords:08x?}");
+        assert_eq!(isa::class(&bytes, 0, *length), *class, "{dwords:08x?}");
+        // Cut short, it has no length.
+        assert_eq!(isa::length(&bytes[..length - 1]), None);
+    }
+    // s_branch 15 at 0x100, s_cbranch_execz -12 at 0x182c.
+    let branch = code(&[0xBFA0000F]);
+    assert_eq!(
+        isa::class(&branch, 0x100, 4),
+        Class::Branch {
+            target: 0x100 + 4 + 15 * 4,
+            conditional: false
+        }
+    );
+    let back = code(&[0xBFA5FFF4]);
+    assert_eq!(
+        isa::class(&back, 0x182c, 4),
+        Class::Branch {
+            target: 0x1800,
+            conditional: true
+        }
+    );
+}
+
+#[test]
+fn inst_tokens_name_what_rocprof_trace_decoder_says() {
+    assert_eq!(Issued::of_inst(0x00), Some(Issued::Salu));
+    assert_eq!(Issued::of_inst(0x03), Some(Issued::Taken));
+    assert_eq!(Issued::of_inst(0x04), Some(Issued::NotTaken));
+    // "jump" is s_branch, a scalar instruction.
+    assert_eq!(Issued::of_inst(0x05), Some(Issued::Salu));
+    assert_eq!(Issued::of_inst(0x12), Some(Issued::Valu));
+    assert_eq!(Issued::of_inst(0x29), Some(Issued::Lds));
+    assert_eq!(Issued::of_inst(0x6f), Some(Issued::Lds));
+    assert_eq!(Issued::of_inst(0x21), Some(Issued::Vmem));
+    // Export requests and memory of other SIMDs belong to no traced wave.
+    assert_eq!(Issued::of_inst(0x15), None);
+    assert_eq!(Issued::of_inst(0x50), None);
+}
+
+/// The loop that writes a mesh shader's primitives.
+fn export_loop() -> Vec<u8> {
+    code(&[
+        0xBF870499, // 0x00 s_delay_alu
+        0x4A000081, // 0x04 v_add_nc_u32 v0, 1, v0
+        0xF8002941, 0x00000002, // 0x08 exp prim v2
+        0xBF89FFF0, // 0x10 s_waitcnt expcnt(0)
+        0xBFA5FFFB, // 0x14 s_cbranch_execz 0x04
+        0xBFB00000, // 0x18 s_endpgm
+    ])
+}
+
+fn steps(list: &[(u64, Issued)]) -> Vec<Step> {
+    list.iter()
+        .map(|&(clock, issued)| Step { clock, issued })
+        .collect()
+}
+
+fn walk(code: &[u8], list: &[(u64, Issued)]) -> (Vec<(u64, u64, u64)>, bool) {
+    let mut found: Vec<(u64, u64, u64)> = Vec::new();
+    let lost = capture::walk(code, 0, 0, &steps(list), |offset, cycles| {
+        match found.iter_mut().find(|f| f.0 == offset) {
+            Some(f) => {
+                f.1 += 1;
+                f.2 += cycles;
+            }
+            None => found.push((offset, 1, cycles)),
+        }
+    });
+    found.sort();
+    (found, lost)
+}
+
+#[test]
+fn a_traced_wave_is_walked_through_its_code_token_by_token() {
+    use Issued::*;
+    let code = export_loop();
+    // Twice round the loop: the export and s_delay_alu report nothing.
+    let (found, lost) = walk(
+        &code,
+        &[
+            (10, Valu),
+            (20, Immediate),
+            (25, Taken),
+            (30, Valu),
+            (100, Immediate),
+            (101, NotTaken),
+            (105, Immediate),
+        ],
+    );
+    assert!(!lost);
+    // (offset, hits, clocks waited since the step before)
+    assert_eq!(
+        found,
+        [
+            (0x04, 2, 10 + 5),
+            (0x10, 2, 10 + 70),
+            (0x14, 2, 5 + 1),
+            (0x18, 1, 4)
+        ]
+    );
+}
+
+#[test]
+fn a_walk_out_of_step_with_its_trace_says_so() {
+    use Issued::*;
+    let code = export_loop();
+    // A second VALU token where the wait must report: out of step.
+    let (found, lost) = walk(&code, &[(10, Valu), (20, Valu)]);
+    assert!(lost);
+    assert_eq!(found, [(0x04, 1, 10)]);
+    // A conditional branch needs a branch token.
+    let (_, lost) = walk(&code, &[(10, Valu), (20, Immediate), (25, Salu)]);
+    assert!(lost);
+    // An immediate the VALU took is owed back by the wait, which then takes
+    // the VALU's token.
+    let (found, lost) = walk(&code, &[(10, Immediate), (20, Valu), (25, NotTaken)]);
+    assert!(!lost);
+    assert_eq!(found, [(0x04, 1, 10), (0x10, 1, 10), (0x14, 1, 5)]);
+    // s_branch reports as a scalar instruction and is followed.
+    let jump = code_jumping_back();
+    let (found, lost) = walk(&jump, &[(1, Valu), (2, Salu), (3, Valu)]);
+    assert!(!lost);
+    assert_eq!(found, [(0x00, 2, 2), (0x04, 1, 1)]);
+}
+
+/// v_add, then s_branch back to it.
+fn code_jumping_back() -> Vec<u8> {
+    code(&[0x4A000081, 0xBFA0FFFE])
+}
+
+/// MessagePack as PAL writes it, by hand.
+mod pack {
+    pub fn str(out: &mut Vec<u8>, s: &str) {
+        out.push(0xa0 | s.len() as u8);
+        out.extend(s.as_bytes());
+    }
+    pub fn map(out: &mut Vec<u8>, len: u8) {
+        out.push(0x80 | len);
+    }
+    pub fn array(out: &mut Vec<u8>, len: u8) {
+        out.push(0x90 | len);
+    }
+    /// As the smallest encoding, as msgpack writers do.
+    pub fn uint(out: &mut Vec<u8>, n: u32) {
+        match n {
+            0..=0x7f => out.push(n as u8),
+            0x80..=0xff => out.extend([0xcc, n as u8]),
+            0x100..=0xffff => {
+                out.push(0xcd);
+                out.extend((n as u16).to_be_bytes());
+            }
+            _ => {
+                out.push(0xce);
+                out.extend(n.to_be_bytes());
+            }
+        }
+    }
+}
+
+#[test]
+fn pipeline_metadata_gives_each_stage_its_resources() {
+    let mut m = Vec::new();
+    pack::map(&mut m, 2);
+    pack::str(&mut m, "amdpal.version");
+    pack::array(&mut m, 2);
+    pack::uint(&mut m, 3);
+    pack::uint(&mut m, 0);
+    pack::str(&mut m, "amdpal.pipelines");
+    pack::array(&mut m, 1);
+    pack::map(&mut m, 1);
+    pack::str(&mut m, ".hardware_stages");
+    pack::map(&mut m, 2);
+    pack::str(&mut m, ".cs");
+    pack::map(&mut m, 6);
+    pack::str(&mut m, ".vgpr_count");
+    pack::uint(&mut m, 84);
+    pack::str(&mut m, ".sgpr_count");
+    pack::uint(&mut m, 200);
+    pack::str(&mut m, ".lds_size");
+    pack::uint(&mut m, 32768);
+    pack::str(&mut m, ".scratch_memory_size");
+    pack::uint(&mut m, 70000);
+    pack::str(&mut m, ".wgp_mode");
+    m.push(0xc3);
+    pack::str(&mut m, ".threadgroup_dimensions");
+    pack::array(&mut m, 3);
+    pack::uint(&mut m, 256);
+    pack::uint(&mut m, 1);
+    pack::uint(&mut m, 1);
+    pack::str(&mut m, ".ps");
+    pack::map(&mut m, 2);
+    pack::str(&mut m, ".vgpr_count");
+    pack::uint(&mut m, 11);
+    pack::str(&mut m, ".wavefront_size");
+    pack::uint(&mut m, 32);
+
+    let value = msgpack::read(&m).unwrap();
+    let stages = pipeline::stages_from_metadata(&value);
+    assert_eq!(stages.len(), 2);
+    let (cs, ps) = (&stages[0], &stages[1]);
+    assert_eq!(cs.name, "cs");
+    assert_eq!(
+        (cs.vgprs, cs.sgprs, cs.lds, cs.scratch),
+        (84, 200, 32768, 70000)
+    );
+    assert!(cs.wgp_mode);
+    assert_eq!(cs.threads, Some([256, 1, 1]));
+    // Wave size defaults to 64 when not given.
+    assert_eq!(cs.wave_size, 64);
+    assert_eq!((ps.name.as_str(), ps.vgprs, ps.wave_size), ("ps", 11, 32));
+    assert!(!ps.wgp_mode);
+    assert_eq!(ps.threads, None);
+}
+
+#[test]
+fn occupancy_follows_registers_then_lds() {
+    let limits = Limits::default();
+    let mut stage = pipeline::Stage {
+        name: "cs".into(),
+        vgprs: 84,
+        sgprs: 47,
+        lds: 0,
+        scratch: 0,
+        wave_size: 64,
+        wgp_mode: false,
+        threads: Some([64, 1, 1]),
+    };
+    // 84 VGPRs allocate 96, twice for wave64: 1536 / 192.
+    assert_eq!(stage.occupancy(&limits), 8);
+    stage.wave_size = 32;
+    assert_eq!(stage.occupancy(&limits), 16);
+    // Below the minimum allocation, as if 24.
+    stage.vgprs = 1;
+    assert_eq!(stage.occupancy(&limits), 16);
+    // 48 KiB of LDS: one group of 2 waves per CU, 1 per SIMD.
+    stage.lds = 48 * 1024;
+    assert_eq!(stage.occupancy(&limits), 1);
+    // In WGP mode the group has twice the LDS and SIMDs.
+    stage.wgp_mode = true;
+    assert_eq!(stage.occupancy(&limits), 1);
+    stage.lds = 16 * 1024;
+    assert_eq!(stage.occupancy(&limits), 4);
 }
