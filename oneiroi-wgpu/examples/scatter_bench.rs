@@ -56,13 +56,28 @@ fn main() {
     }))
     .expect("a graphics adapter");
     let info = adapter.get_info();
-    println!("{} ({:?}, {})", info.name, info.backend, info.driver_info);
+    let wanted = wgpu::Features::EXPERIMENTAL_MESH_SHADER | oneiroi_wgpu::FEATURES;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: adapter.features() & oneiroi_wgpu::FEATURES,
+        required_features: adapter.features() & wanted,
         required_limits: adapter.limits(),
+        // SAFETY: the mesh shaders of the draw stage are measured too, as
+        // the editor draws with them.
+        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         ..Default::default()
     }))
     .expect("a device");
+    let stage = DrawStage::new(&device, FORMAT);
+    println!(
+        "{} ({:?}, {}), {}",
+        info.name,
+        info.backend,
+        info.driver_info,
+        match stage.uses_mesh_shaders() {
+            true => "mesh shaders",
+            false => "vertex shaders",
+        }
+    );
+    drop(stage);
 
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
