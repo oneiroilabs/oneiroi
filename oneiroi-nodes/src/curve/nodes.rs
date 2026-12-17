@@ -2,7 +2,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::parallel::per_group;
+use crate::parallel::{self, Cost, per_group};
 use glam::{Vec3, Vec4};
 use oneiroi_core::{
     node::{
@@ -11,8 +11,6 @@ use oneiroi_core::{
     },
     types::{DataType, Field, FieldType, Layout, Scalar},
 };
-
-use rayon::prelude::*;
 
 use super::nurbs::{
     CubicNurbsSegmentCache, MovingFrame, NurbsPiece, clamped_uniform_knots, extract_segments, spans,
@@ -403,14 +401,20 @@ fn nurbs(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let knots = inputs.get::<f32>(1);
     let knot_groups = inputs.groups(1);
 
-    let (segments, offsets) = per_group(inputs.groups(0), |group, curve| {
-        let points: Vec<_> = points[curve]
-            .iter()
-            .map(|point| point.homogeneous())
-            .collect();
-        let knots = curve_knots(points.len(), knots, &knot_groups, group);
-        extract_segments(&points, &knots)
-    });
+    let (segments, offsets) = per_group(
+        inputs.tasks(),
+        inputs.groups(0),
+        Cost::Measure,
+        std::ops::Range::len,
+        |group, curve| {
+            let points: Vec<_> = points[curve]
+                .iter()
+                .map(|point| point.homogeneous())
+                .collect();
+            let knots = curve_knots(points.len(), knots, &knot_groups, group);
+            extract_segments(&points, &knots)
+        },
+    );
     outputs.set(0, &segments);
     outputs.set_groups(0, &offsets);
 }
@@ -602,29 +606,48 @@ fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let ts = inputs.get::<f32>(3);
     let per = per_curve(inputs);
 
-    let (frames, offsets) = per_group(inputs.groups(0), |_, curve| {
-        let curve = &segments[curve];
+    // As many frames as there will be, roughly, without finding them.
+    let frames_of = |curve: &std::ops::Range<usize>| {
+        let curve = &segments[curve.clone()];
         let (Some(first), Some(last)) = (curve.first(), curve.last()) else {
-            return Vec::new();
+            return 0;
         };
-        let start = first.cumulative_length() - first.length();
-        let length = last.cumulative_length() - start;
-        let at = |distance: f32| -> EvaluatedFrame { frame_at(curve, distance).into() };
-        if !ts.is_empty() {
-            ts.iter()
-                .map(|t| at(t.clamp(0.0, 1.0) * length + start))
-                .collect()
-        } else if spacing > 0.0 {
-            let count = ((length / spacing) as usize + 1).min(MAX_SPACED);
-            (0..count).map(|i| at(i as f32 * spacing + start)).collect()
-        } else {
-            let fraction = |i: usize| match per {
-                0 | 1 => 0.0,
-                _ => i as f32 / (per - 1) as f32,
-            };
-            (0..per).map(|i| at(fraction(i) * length + start)).collect()
+        let length = last.cumulative_length() - (first.cumulative_length() - first.length());
+        match (ts.is_empty(), spacing > 0.0) {
+            (false, _) => ts.len(),
+            (true, true) => ((length / spacing) as usize + 1).min(MAX_SPACED),
+            (true, false) => per,
         }
-    });
+    };
+    let (frames, offsets) = per_group(
+        inputs.tasks(),
+        inputs.groups(0),
+        Cost::Evaluate,
+        frames_of,
+        |_, curve| {
+            let curve = &segments[curve];
+            let (Some(first), Some(last)) = (curve.first(), curve.last()) else {
+                return Vec::new();
+            };
+            let start = first.cumulative_length() - first.length();
+            let length = last.cumulative_length() - start;
+            let at = |distance: f32| -> EvaluatedFrame { frame_at(curve, distance).into() };
+            if !ts.is_empty() {
+                ts.iter()
+                    .map(|t| at(t.clamp(0.0, 1.0) * length + start))
+                    .collect()
+            } else if spacing > 0.0 {
+                let count = ((length / spacing) as usize + 1).min(MAX_SPACED);
+                (0..count).map(|i| at(i as f32 * spacing + start)).collect()
+            } else {
+                let fraction = |i: usize| match per {
+                    0 | 1 => 0.0,
+                    _ => i as f32 / (per - 1) as f32,
+                };
+                (0..per).map(|i| at(fraction(i) * length + start)).collect()
+            }
+        },
+    );
     outputs.set(0, &frames);
     outputs.set_groups(0, &offsets);
 }
@@ -705,12 +728,22 @@ fn translate_example(points: &[usize], offset: Vec3) -> Vec<Vec<u32>> {
 fn translate(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let offset = inputs.value::<Vec3>(1);
     let segments = inputs.get::<CubicNurbsSegmentCache>(0);
-    outputs
-        .alloc_unset::<CubicNurbsSegmentCache>(0, segments.len())
-        .par_iter_mut()
-        .zip(segments)
-        .with_min_len(crate::parallel::min_len(segments.len(), segments.len()))
-        .for_each(|(moved, segment)| *moved = segment.translated(offset));
+    let moved = outputs.alloc_unset::<CubicNurbsSegmentCache>(0, segments.len());
+    let tasks = inputs.tasks();
+    let runs = parallel::even(
+        segments.len(),
+        parallel::parts(tasks, segments.len(), segments.len(), Cost::Place),
+    );
+    let parts = parallel::cut(moved, runs.iter().map(ExactSizeIterator::len));
+    parallel::run(
+        tasks,
+        parts.into_iter().zip(runs).collect(),
+        |(moved, run)| {
+            for (moved, segment) in moved.iter_mut().zip(&segments[run]) {
+                *moved = segment.translated(offset);
+            }
+        },
+    );
 }
 
 /// A sphere around the segments in `words`, found by looking at a few

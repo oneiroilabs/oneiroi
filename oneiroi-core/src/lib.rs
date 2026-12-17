@@ -8,6 +8,7 @@
 //! - [`program`]: the static, compiled form of a graph.
 //! - [`engine`]: instances, planning, the [`engine::Executor`] interface and
 //!   the CPU backend.
+//! - [`tasks`]: where the CPU kernels of nodes run.
 //! - [`shader`]: the shaders GPU backends run, generated around the kernels.
 
 pub mod engine;
@@ -16,4 +17,5 @@ pub mod node;
 pub mod program;
 pub mod shader;
 pub mod store;
+pub mod tasks;
 pub mod types;

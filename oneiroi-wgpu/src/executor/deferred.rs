@@ -1,8 +1,11 @@
 //! An executor for a device which only turns up later.
 
+use std::sync::Arc;
+
 use oneiroi_core::{
     engine::{CpuExecutor, Executor, Piece, Work},
     store::{ContentKey, Store},
+    tasks::TaskPool,
 };
 
 use super::GpuExecutor;
@@ -21,7 +24,17 @@ pub struct DeferredExecutor {
 
 impl DeferredExecutor {
     pub fn attach(&mut self, device: wgpu::Device, queue: wgpu::Queue) {
-        self.gpu = Some(GpuExecutor::new(device, queue));
+        let mut gpu = GpuExecutor::new(device, queue);
+        gpu.set_tasks(self.cpu.tasks().clone());
+        self.gpu = Some(gpu);
+    }
+
+    /// Where the CPU kernels split their work up, see [`CpuExecutor::set_tasks`].
+    pub fn set_tasks(&mut self, tasks: Arc<dyn TaskPool>) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.set_tasks(tasks.clone());
+        }
+        self.cpu.set_tasks(tasks);
     }
 
     pub fn gpu(&self) -> Option<&GpuExecutor> {

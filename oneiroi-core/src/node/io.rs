@@ -3,6 +3,7 @@
 use crate::{
     node::{NodeDef, PortDecl, hidden_input, hidden_output, hidden_prototype, hidden_total},
     store::{ContentKey, Handle, Store},
+    tasks::{Inline, TaskPool},
     types::{DataType, InstanceTotal},
 };
 
@@ -16,6 +17,7 @@ pub struct Inputs<'a> {
     pub(crate) handles: &'a [Handle],
     /// The words of every handle.
     pub(crate) words: Words<'a>,
+    tasks: &'a dyn TaskPool,
 }
 
 /// The words of the inputs of a call. Inline for as many inputs as nodes
@@ -61,6 +63,7 @@ impl<'a> Inputs<'a> {
             ports: node.inputs,
             handles,
             words: Words::of(handles.iter().map(|handle| store.words(*handle))),
+            tasks: &Inline,
         }
     }
 
@@ -75,16 +78,23 @@ impl<'a> Inputs<'a> {
         store: &Store,
         ports: &'static [PortDecl],
         handles: &'a [Handle],
+        tasks: &'a dyn TaskPool,
     ) -> Self {
         Self {
             ports,
             handles,
+            tasks,
             words: Words::of(
                 handles
                     .iter()
                     .map(|handle| unsafe { store.words_unbound(*handle) }),
             ),
         }
+    }
+
+    /// Where the kernel may split its work up, see [`crate::tasks`].
+    pub fn tasks(&self) -> &'a dyn TaskPool {
+        self.tasks
     }
 
     fn slice<T: DataType>(&self, index: usize) -> &'a [T] {

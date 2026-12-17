@@ -5885,7 +5885,6 @@ dependencies = [
  "oneiroi-nodes",
  "oneiroi-wgpu",
  "pollster",
- "rayon",
  "serde",
  "serde_json",
  "wgpu",
@@ -5910,6 +5909,7 @@ dependencies = [
  "mlua",
  "naga",
  "nohash-hasher",
+ "rayon",
  "serde",
  "xxhash-rust",
 ]
@@ -5983,7 +5983,6 @@ dependencies = [
  "oneiroi-core-macro",
  "oneiroi-meta",
  "paste",
- "rayon",
  "serde",
 ]
 

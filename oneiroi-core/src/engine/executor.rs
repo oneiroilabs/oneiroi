@@ -1,11 +1,15 @@
 //! What runs the work which was planned: the interface of a backend, and
 //! the backend which runs everything on the CPU.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::{
     node::{Inputs, NodeDef, Outputs},
     store::{ContentKey, Handle, Store},
+    tasks::{Inline, TaskPool},
 };
 
 /// One node to run. Every input is either in the store already or an
@@ -138,14 +142,39 @@ impl Phases {
     }
 }
 
-/// Runs every node through its CPU kernel, one after the other.
-#[derive(Default)]
+/// Runs every node through its CPU kernel, one after the other. A kernel
+/// splits its work up only over the [`TaskPool`] it is given, which is
+/// [`Inline`] unless [`CpuExecutor::set_tasks`] says otherwise.
 pub struct CpuExecutor {
     handles: Vec<Handle>,
     phases: Phases,
+    tasks: Arc<dyn TaskPool>,
+}
+
+impl Default for CpuExecutor {
+    fn default() -> Self {
+        Self::with_tasks(Arc::new(Inline))
+    }
 }
 
 impl CpuExecutor {
+    pub fn with_tasks(tasks: Arc<dyn TaskPool>) -> Self {
+        Self {
+            handles: Vec::new(),
+            phases: Phases::default(),
+            tasks,
+        }
+    }
+
+    /// Where kernels split their work up from now on.
+    pub fn set_tasks(&mut self, tasks: Arc<dyn TaskPool>) {
+        self.tasks = tasks;
+    }
+
+    pub fn tasks(&self) -> &Arc<dyn TaskPool> {
+        &self.tasks
+    }
+
     /// How long the kernels took, and writing what they made into the
     /// store, since the last call.
     pub fn take_phases(&mut self) -> Vec<(&'static str, Duration)> {
@@ -167,7 +196,8 @@ impl Executor for CpuExecutor {
             // and nothing is evicted while it runs. The outputs are kept
             // under other keys, in room which is reserved anew, so writing
             // them never touches what the inputs read.
-            let inputs = unsafe { Inputs::unbound(store, item.node.inputs, &self.handles) };
+            let inputs =
+                unsafe { Inputs::unbound(store, item.node.inputs, &self.handles, &*self.tasks) };
             let mut outputs = Outputs::new(store, item.node.outputs, &item.outputs);
             let start = Instant::now();
             (item.node.cpu)(&inputs, &mut outputs);

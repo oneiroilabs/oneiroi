@@ -11,13 +11,14 @@ mod transfer;
 
 pub use deferred::DeferredExecutor;
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
     engine::{CpuExecutor, Executor, Phases, Piece, Work},
     node::{Caps, NodeDef},
     shader::ShaderError,
     store::{ContentKey, KeyMap, Store},
+    tasks::TaskPool,
 };
 
 use crate::background::{Background, PipelineCache};
@@ -197,6 +198,12 @@ impl GpuExecutor {
     /// is brought back for it. 0 sends all the device can take to it.
     pub fn set_small_on_cpu(&mut self, words: usize) {
         self.small_on_cpu = words;
+    }
+
+    /// Where the kernels which run on the CPU split their work up, see
+    /// [`CpuExecutor::set_tasks`].
+    pub fn set_tasks(&mut self, tasks: Arc<dyn TaskPool>) {
+        self.cpu.set_tasks(tasks);
     }
 
     /// Whether the CPU may take work which reads `inputs`: it has them

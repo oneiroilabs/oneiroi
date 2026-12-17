@@ -16,9 +16,9 @@ use oneiroi_core::{
         Caps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
         PortDecl,
     },
+    tasks::TaskPool,
     types::{DataType, InstanceRow, InstanceTotal, Similarity, TypeInfo},
 };
-use rayon::prelude::*;
 
 use crate::{
     curve::{
@@ -26,6 +26,7 @@ use crate::{
         nurbs::{CubicNurbsSegmentCache, MovingFrame},
     },
     generic::version,
+    parallel::{self, Cost},
     primitive::Circle,
 };
 
@@ -542,26 +543,24 @@ fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let starts = group_firsts(&groups);
     let scale = inputs.get::<f32>(2).first().copied().unwrap_or(1.0);
     let align = Align::from_choice(inputs.choice(3));
-    let rows: Vec<InstanceRow> = points
-        .par_iter()
-        .with_min_len(crate::parallel::min_len(
-            points.len(),
-            points.len() * starts.len(),
-        ))
-        .enumerate()
-        .flat_map_iter(|(point, frame)| {
-            let transform = aligned(frame, scale, align);
-            starts
-                .iter()
-                .enumerate()
-                .map(move |(group, start)| InstanceRow {
+    // A row per point and group, written right where it is kept.
+    let rows = outputs.alloc_unset::<InstanceRow>(0, points.len() * starts.len());
+    for_points(
+        inputs.tasks(),
+        points.len(),
+        starts.len(),
+        rows,
+        |point, rows| {
+            let transform = aligned(&points[point], scale, align);
+            for ((group, start), row) in starts.iter().enumerate().zip(rows) {
+                *row = InstanceRow {
                     transform,
                     group: group as u32,
                     first: point as u32 * covered + start,
-                })
-        })
-        .collect();
-    outputs.set(0, &rows);
+                };
+            }
+        },
+    );
     outputs.set_groups(0, &per_point(points.len(), groups_count(inputs)));
     outputs.set_total(0, instance_total(inputs));
 }
@@ -607,6 +606,34 @@ fn instance_instances_total(inputs: &Inputs<'_>) -> InstanceTotal {
     InstanceTotal::repeated(inputs.len(0) as u32, inputs.total(1), inputs.len(1) as u32)
 }
 
+/// Calls `write` with every point and its `each` of `rows`, the points
+/// split up over `tasks` where that is worth it.
+fn for_points(
+    tasks: &dyn TaskPool,
+    points: usize,
+    each: usize,
+    rows: &mut [InstanceRow],
+    write: impl Fn(usize, &mut [InstanceRow]) + Sync,
+) {
+    if each == 0 {
+        return;
+    }
+    let runs = parallel::even(
+        points,
+        parallel::parts(tasks, points, points * each, Cost::Write),
+    );
+    let parts = parallel::cut(rows, runs.iter().map(|run| run.len() * each));
+    parallel::run(
+        tasks,
+        parts.into_iter().zip(runs).collect(),
+        |(rows, run)| {
+            for (point, rows) in run.zip(rows.chunks_mut(each)) {
+                write(point, rows);
+            }
+        },
+    );
+}
+
 /// Offsets of `points` groups of `each` rows.
 fn per_point(points: usize, each: usize) -> Vec<u32> {
     (0..=points).map(|point| (point * each) as u32).collect()
@@ -619,23 +646,23 @@ fn instance_instances(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let scale = inputs.get::<f32>(2).first().copied().unwrap_or(1.0);
     let align = Align::from_choice(inputs.choice(3));
     let total = inputs.total(1).elements;
-    let rows: Vec<InstanceRow> = points
-        .par_iter()
-        .with_min_len(crate::parallel::min_len(
-            points.len(),
-            points.len() * given.len(),
-        ))
-        .enumerate()
-        .flat_map_iter(|(point, frame)| {
-            let frame = aligned(frame, scale, align);
-            given.iter().map(move |row| InstanceRow {
-                transform: frame.then(&row.transform),
-                group: row.group,
-                first: point as u32 * total + row.first,
-            })
-        })
-        .collect();
-    outputs.set(0, &rows);
+    let rows = outputs.alloc_unset::<InstanceRow>(0, points.len() * given.len());
+    for_points(
+        inputs.tasks(),
+        points.len(),
+        given.len(),
+        rows,
+        |point, rows| {
+            let frame = aligned(&points[point], scale, align);
+            for (given, row) in given.iter().zip(rows) {
+                *row = InstanceRow {
+                    transform: frame.then(&given.transform),
+                    group: given.group,
+                    first: point as u32 * total + given.first,
+                };
+            }
+        },
+    );
     outputs.set_groups(0, &per_point(points.len(), given.len()));
     outputs.set_total(0, instance_instances_total(inputs));
 }
@@ -698,19 +725,34 @@ fn realize<P: Placeable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     for row in rows {
         offsets.push(offsets[offsets.len() - 1] + range(row).len() as u32);
     }
-    // Every copy is written where it is kept, on its own core.
-    let placed = outputs.alloc_unset::<P>(0, offsets[rows.len()] as usize);
-    let min_len = crate::parallel::min_len(rows.len(), offsets[rows.len()] as usize);
-    crate::parallel::split_at_offsets(placed, &offsets)
-        .into_par_iter()
-        .zip(rows)
-        .with_min_len(min_len)
-        .for_each(|(copy, row)| {
-            let place = Placement::of(&row.transform);
-            for (copy, value) in copy.iter_mut().zip(&shape[range(row)]) {
-                *copy = value.placed(&place);
+    // Every copy is written where it is kept, runs of whole copies with
+    // about as many elements on each thread.
+    let total = offsets[rows.len()] as usize;
+    let placed = outputs.alloc_unset::<P>(0, total);
+    let tasks = inputs.tasks();
+    let runs = parallel::balanced(
+        &offsets,
+        parallel::parts(tasks, rows.len(), total, Cost::Place),
+    );
+    let parts = parallel::cut(
+        placed,
+        runs.iter()
+            .map(|run| (offsets[run.end] - offsets[run.start]) as usize),
+    );
+    parallel::run(
+        tasks,
+        parts.into_iter().zip(runs).collect(),
+        |(placed, run)| {
+            let mut placed = placed.iter_mut();
+            for row in &rows[run] {
+                let place = Placement::of(&row.transform);
+                // The shape first, so that no element is taken past the copy.
+                for (value, copy) in shape[range(row)].iter().zip(placed.by_ref()) {
+                    *copy = value.placed(&place);
+                }
             }
-        });
+        },
+    );
     outputs.set_groups(0, &offsets);
 }
 

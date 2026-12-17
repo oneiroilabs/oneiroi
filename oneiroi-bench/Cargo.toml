@@ -10,14 +10,13 @@ readme.workspace = true
 publish = false
 
 [dependencies]
-oneiroi-core.workspace = true
+oneiroi-core = { workspace = true, features = ["rayon"] }
 oneiroi-graph.workspace = true
 oneiroi-nodes.workspace = true
 oneiroi-wgpu.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 glam.workspace = true
-rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 pollster = "0.4"

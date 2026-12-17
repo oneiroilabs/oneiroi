@@ -1,8 +1,14 @@
 //! Running a scenario again and again on one backend and timing it.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use oneiroi_core::engine::{CpuExecutor, Engine, Executor, Instance};
+use oneiroi_core::{
+    engine::{CpuExecutor, Engine, Executor, Instance},
+    tasks::{Inline, RayonPool, TaskPool},
+};
 use oneiroi_wgpu::{GpuExecutor, GpuStats};
 use serde::{Deserialize, Serialize};
 
@@ -11,10 +17,10 @@ use crate::scenario::{Params, Scenario, Size};
 /// Where the nodes run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backend {
-    /// On the CPU, on a single thread.
+    /// On the CPU, every kernel on the calling thread.
     #[serde(rename = "cpu-1")]
     Cpu1,
-    /// On the CPU, on every core.
+    /// On the CPU, split up over a pool of a thread per core.
     #[serde(rename = "cpu")]
     Cpu,
     /// On the GPU where a node has a kernel, else on the CPU.
@@ -418,25 +424,25 @@ pub fn measure<E: Measured>(
     }
 }
 
-/// [`measure`] on the CPU, on `threads` threads or on every core.
+/// [`measure`] on the CPU: every kernel on the calling thread for
+/// `threads` of one, as a host which embeds oneiroi runs it by default,
+/// else split up over a pool of `threads` threads or one per core.
 pub fn measure_cpu(
     scenario: &Scenario,
     size: Size,
     settings: Settings,
     threads: Option<usize>,
 ) -> Measurement {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads.unwrap_or(0))
-        .build()
-        .expect("a thread pool can be made");
-    pool.install(|| {
-        measure(
-            Engine::new(CpuExecutor::default()),
-            scenario,
-            size,
-            settings,
-        )
-    })
+    let tasks: Arc<dyn TaskPool> = match threads {
+        Some(1) => Arc::new(Inline),
+        threads => Arc::new(RayonPool::new(threads)),
+    };
+    measure(
+        Engine::new(CpuExecutor::with_tasks(tasks)),
+        scenario,
+        size,
+        settings,
+    )
 }
 
 /// [`measure`] on `device`, with `small_on_cpu` as in
