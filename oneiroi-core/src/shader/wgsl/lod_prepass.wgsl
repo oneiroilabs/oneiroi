@@ -171,7 +171,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
     }
     var beyond = 31u;
     var facing = lod_facing_start();
-    var lines: array<vec2<f32>, LOD_LINES>;
+    var lines: array<vec3<f32>, LOD_LINES>;
     for (var line = 0u; line < LOD_LINES; line++) {
         var points: array<SurfacePoint, LOD_LINE_POINTS>;
         for (var step = 0u; step < LOD_LINE_POINTS; step++) {
