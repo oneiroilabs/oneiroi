@@ -15,7 +15,7 @@ use oneiroi_nodes::curve::{
     ControlPoint, EvaluatedFrame, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH,
     nurbs::clamped_uniform_knots,
 };
-use oneiroi_wgpu::{GpuExecutor, GpuStats};
+use oneiroi_wgpu::{GpuExecutor, GpuStats, LevelStats};
 
 /// Floats in one frame, so lengths below count frames.
 const FLOATS: usize = size_of::<EvaluatedFrame>() / 4;
@@ -161,6 +161,43 @@ fn nodes_run_once_on_the_gpu() {
     gpu.set_param(&mut instance, "samples", &[3u32]).unwrap();
     assert_eq!(frames(&mut gpu, &mut instance).len(), 3 * FLOATS);
     assert_eq!(counts(gpu.executor().stats()), (3, 0, 4, 2));
+}
+
+/// Batch, nodes, nodes on the GPU, dispatches and downloads of each level
+/// of the last run.
+fn levels(gpu: &Engine<GpuExecutor>) -> Vec<(u32, u32, u32, u32, u32)> {
+    gpu.executor()
+        .levels()
+        .iter()
+        .map(|level: &LevelStats| {
+            (
+                level.batch,
+                level.nodes,
+                level.on_gpu,
+                level.dispatches,
+                level.downloads,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn each_run_says_what_its_levels_ran() {
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    let program = program(&mut gpu, 9);
+    let mut instance = gpu.instantiate(program);
+
+    // The curve, then its frames, which read it: two levels of one batch.
+    // The curve takes two passes, its pieces and its segments.
+    frames(&mut gpu, &mut instance);
+    assert_eq!(levels(&gpu), [(0, 1, 1, 2, 0), (0, 1, 1, 1, 0)]);
+
+    // Only the frames run again: the levels before are forgotten.
+    gpu.set_param(&mut instance, "samples", &[3u32]).unwrap();
+    frames(&mut gpu, &mut instance);
+    assert_eq!(levels(&gpu), [(0, 1, 1, 1, 0)]);
 }
 
 #[test]
