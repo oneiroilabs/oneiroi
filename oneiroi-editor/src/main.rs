@@ -5,7 +5,7 @@ use iced::widget::{
     shader, space, stack, text, text_input, tooltip,
 };
 use iced::{Center, Color, Element, Fill, Point, Theme, Vector};
-use iced::{Subscription, Task};
+use iced::{Subscription, Task, window};
 use iced_nodegraph::{
     ColorQuad, EdgeStyle, Keymap, NodeGraph, NodeStyle, Pattern, PinDirection, PinRef,
     default_can_connect, default_edge_style, default_node_style, edge, node, node_header, pin,
@@ -64,6 +64,59 @@ impl PaneKind {
     }
 }
 
+/// A pane popped out into a window of its own, and where it goes back.
+struct Popped {
+    window: window::Id,
+    kind: PaneKind,
+    dock: Dock,
+}
+
+/// Where a pane was in the grid: split off which pane, along which axis,
+/// on which side and with how much of the room.
+#[derive(Debug, Clone, Copy)]
+struct Dock {
+    /// The pane next to it, or the first of the panes next to it.
+    sibling: pane_grid::Pane,
+    axis: pane_grid::Axis,
+    /// Whether it was left of or above the rest.
+    first: bool,
+    /// Its share of the room of the split.
+    ratio: f32,
+    /// Whether the split was the whole grid, so it goes back to an edge.
+    outermost: bool,
+}
+
+/// The split `pane` is a side of: its id, axis and ratio, whether `pane`
+/// is the first side, and whether the split is all of `node`.
+fn parent_split(
+    node: &pane_grid::Node,
+    pane: pane_grid::Pane,
+) -> Option<(pane_grid::Split, pane_grid::Axis, f32, bool, bool)> {
+    fn find(
+        node: &pane_grid::Node,
+        pane: pane_grid::Pane,
+        outermost: bool,
+    ) -> Option<(pane_grid::Split, pane_grid::Axis, f32, bool, bool)> {
+        let pane_grid::Node::Split {
+            id,
+            axis,
+            ratio,
+            a,
+            b,
+        } = node
+        else {
+            return None;
+        };
+        let is = |side: &pane_grid::Node| matches!(side, pane_grid::Node::Pane(p) if *p == pane);
+        match (is(a), is(b)) {
+            (true, _) => Some((*id, *axis, *ratio, true, outermost)),
+            (_, true) => Some((*id, *axis, *ratio, false, outermost)),
+            _ => find(a, pane, false).or_else(|| find(b, pane, false)),
+        }
+    }
+    find(node, pane, true)
+}
+
 /// The viewport left, the graph in the middle and the inspector right.
 fn default_panes() -> pane_grid::State<PaneKind> {
     use pane_grid::{Axis, Configuration};
@@ -87,10 +140,10 @@ const FILE: &str = "graph.json";
 fn main() -> iced::Result {
     env_logger::init();
 
-    iced::application(Editor::new, Editor::update, Editor::view)
-        .title("Oneiroi")
+    // A daemon, for panes popped out into windows of their own.
+    iced::daemon(Editor::new, Editor::update, Editor::view)
+        .title(Editor::title)
         .theme(Editor::theme)
-        .window_size((1280.0, 720.0))
         .subscription(Editor::subscription)
         .run()
 }
@@ -170,6 +223,13 @@ enum Message {
     PaneResized(pane_grid::ResizeEvent),
     /// A pane fills the window, or no longer does.
     Maximize(pane_grid::Pane),
+    /// A pane goes into a window of its own.
+    PopOut(pane_grid::Pane),
+    /// The pane of a window goes back into the main window.
+    DockBack(window::Id),
+    /// A window was closed: the main one ends the editor, the one of a
+    /// pane docks it back.
+    WindowClosed(window::Id),
 }
 
 /// A graph open in a tab, and where its tab left off.
@@ -196,8 +256,12 @@ struct Editor {
     tabs: Vec<Tab>,
     /// Which of [`Editor::tabs`] is the one edited.
     tab: usize,
-    /// How the window is split into panes.
+    /// The window with the toolbar, closing it ends the editor.
+    main: window::Id,
+    /// How the main window is split into panes.
     panes: pane_grid::State<PaneKind>,
+    /// The panes in windows of their own.
+    popped: Vec<Popped>,
     /// What is typed into an input and not committed yet.
     edits: HashMap<(NodeId, String), String>,
     /// What is typed into a number of an element, by its target, element
@@ -232,32 +296,29 @@ struct Script {
 
 /// Saves a screenshot of the window as `profile-<name>.png` where the
 /// editor runs.
-fn save_screenshot(name: &'static str) -> Task<Message> {
-    iced::window::latest().then(move |id| match id {
-        Some(id) => iced::window::screenshot(id).map(move |shot| {
-            let path = format!("profile-{name}.png");
-            let saved = std::fs::File::create(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|file| {
-                    let mut encoder = png::Encoder::new(
-                        std::io::BufWriter::new(file),
-                        shot.size.width,
-                        shot.size.height,
-                    );
-                    encoder.set_color(png::ColorType::Rgba);
-                    encoder.set_depth(png::BitDepth::Eight);
-                    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-                    writer
-                        .write_image_data(&shot.rgba)
-                        .map_err(|e| e.to_string())
-                });
-            profile::mark(match saved {
-                Ok(()) => format!("screenshot saved: {path}"),
-                Err(error) => format!("screenshot {path} failed: {error}"),
+fn save_screenshot(window: window::Id, name: &'static str) -> Task<Message> {
+    window::screenshot(window).map(move |shot| {
+        let path = format!("profile-{name}.png");
+        let saved = std::fs::File::create(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|file| {
+                let mut encoder = png::Encoder::new(
+                    std::io::BufWriter::new(file),
+                    shot.size.width,
+                    shot.size.height,
+                );
+                encoder.set_color(png::ColorType::Rgba);
+                encoder.set_depth(png::BitDepth::Eight);
+                let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+                writer
+                    .write_image_data(&shot.rgba)
+                    .map_err(|e| e.to_string())
             });
-            Message::Link
-        }),
-        None => Task::none(),
+        profile::mark(match saved {
+            Ok(()) => format!("screenshot saved: {path}"),
+            Err(error) => format!("screenshot {path} failed: {error}"),
+        });
+        Message::Link
     })
 }
 
@@ -309,12 +370,18 @@ fn node_tip(title: &str, doc: &str) -> String {
 }
 
 impl Editor {
-    fn new() -> Self {
-        Self {
+    fn new() -> (Self, Task<Message>) {
+        let (main, open) = window::open(window::Settings {
+            size: iced::Size::new(1280.0, 720.0),
+            ..window::Settings::default()
+        });
+        let editor = Self {
             tabs: Vec::new(),
             tab: 0,
             document: Document::example(),
+            main,
             panes: default_panes(),
+            popped: Vec::new(),
             edits: HashMap::new(),
             typing: HashMap::new(),
             frame: 0,
@@ -327,7 +394,8 @@ impl Editor {
             script: Script::default(),
         }
         .with_docs()
-        .with_tabs()
+        .with_tabs();
+        (editor, open.discard())
     }
 
     /// One tab, of the graph which is open.
@@ -415,8 +483,83 @@ impl Editor {
             .into()
     }
 
-    fn theme(&self) -> Theme {
+    fn theme(&self, _window: window::Id) -> Theme {
         Theme::Dark
+    }
+
+    fn title(&self, window: window::Id) -> String {
+        match self.popped.iter().find(|popped| popped.window == window) {
+            Some(popped) => format!("Oneiroi · {}", popped.kind.title()),
+            None => "Oneiroi".to_string(),
+        }
+    }
+
+    /// Takes `pane` out of the grid into a window of its own. The last
+    /// pane stays, so the main window always shows one.
+    fn pop_out(&mut self, pane: pane_grid::Pane) -> Task<Message> {
+        let Some((_, axis, ratio, first, outermost)) = parent_split(self.panes.layout(), pane)
+        else {
+            return Task::none();
+        };
+        let Some((kind, sibling)) = self.panes.close(pane) else {
+            return Task::none();
+        };
+        let (window, open) = window::open(window::Settings {
+            size: match kind {
+                PaneKind::Viewport => iced::Size::new(640.0, 560.0),
+                PaneKind::Graph => iced::Size::new(960.0, 640.0),
+                PaneKind::Inspector => iced::Size::new(420.0, 640.0),
+            },
+            ..window::Settings::default()
+        });
+        let dock = Dock {
+            sibling,
+            axis,
+            first,
+            ratio: if first { ratio } else { 1.0 - ratio },
+            outermost,
+        };
+        self.popped.push(Popped { window, kind, dock });
+        open.discard()
+    }
+
+    /// Puts the pane of `window` back where it was in the grid, as near as
+    /// the grid still allows.
+    fn dock(&mut self, window: window::Id) {
+        let Some(index) = self
+            .popped
+            .iter()
+            .position(|popped| popped.window == window)
+        else {
+            return;
+        };
+        let Popped { kind, dock, .. } = self.popped.remove(index);
+        // Next to the pane it was split off, if that is still there, or
+        // else next to any: the grid always keeps one.
+        let any = self.panes.iter().next().map(|(pane, _)| *pane);
+        let Some(sibling) = self.panes.get(dock.sibling).map(|_| dock.sibling).or(any) else {
+            return;
+        };
+        let Some((pane, _)) = self.panes.split(dock.axis, sibling, kind) else {
+            return;
+        };
+        match (dock.outermost, dock.first) {
+            (true, first) => self.panes.move_to_edge(
+                pane,
+                match (dock.axis, first) {
+                    (pane_grid::Axis::Vertical, true) => pane_grid::Edge::Left,
+                    (pane_grid::Axis::Vertical, false) => pane_grid::Edge::Right,
+                    (pane_grid::Axis::Horizontal, true) => pane_grid::Edge::Top,
+                    (pane_grid::Axis::Horizontal, false) => pane_grid::Edge::Bottom,
+                },
+            ),
+            (false, true) => self.panes.swap(pane, sibling),
+            (false, false) => {}
+        }
+        if let Some((split, _, _, first, _)) = parent_split(self.panes.layout(), pane) {
+            self.panes
+                .resize(split, if first { dock.ratio } else { 1.0 - dock.ratio });
+        }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -428,8 +571,16 @@ impl Editor {
             _ => "update other",
         };
         let _span = profile::span(name);
-        if let Message::Script = message {
-            return self.script();
+        match message {
+            Message::Script => return self.script(),
+            Message::PopOut(pane) => return self.pop_out(pane),
+            Message::DockBack(window) => return window::close(window),
+            Message::WindowClosed(window) if window == self.main => return iced::exit(),
+            Message::WindowClosed(window) => {
+                self.dock(window);
+                return Task::none();
+            }
+            _ => {}
         }
         // Panning, moving and selecting nodes and what the preview looks
         // like change nothing the tooltips say: they come in at the rate of
@@ -449,6 +600,9 @@ impl Editor {
                 | Message::PaneDragged(..)
                 | Message::PaneResized(..)
                 | Message::Maximize(..)
+                | Message::PopOut(..)
+                | Message::DockBack(..)
+                | Message::WindowClosed(..)
         );
         {
             let _span = profile::span("update.on");
@@ -463,8 +617,11 @@ impl Editor {
 
     fn subscription(&self) -> Subscription<Message> {
         match profile::scripted() {
-            true => iced::window::frames().map(|_| Message::Script),
-            false => Subscription::none(),
+            true => Subscription::batch([
+                window::frames().map(|_| Message::Script),
+                window::close_events().map(Message::WindowClosed),
+            ]),
+            false => window::close_events().map(Message::WindowClosed),
         }
     }
 
@@ -528,7 +685,7 @@ impl Editor {
             step if step < held => Task::none(),
             step if step == held => {
                 report("settle");
-                save_screenshot("overview")
+                save_screenshot(self.main, "overview")
             }
             step if step < panned => {
                 let (position, zoom) = self.active().camera;
@@ -570,7 +727,7 @@ impl Editor {
             step if step < close => Task::none(),
             step if step == close => {
                 report("settle close up");
-                save_screenshot("close")
+                save_screenshot(self.main, "close")
             }
             step if step < orbited => {
                 let turned = (step - close) as f32 / ORBIT as f32 * std::f32::consts::TAU;
@@ -852,7 +1009,12 @@ impl Editor {
                     self.document.drag_gizmo(node, &handle, to);
                 }
             }
-            Message::Link | Message::Script => {}
+            // Handled before, since they make tasks.
+            Message::Link
+            | Message::Script
+            | Message::PopOut(..)
+            | Message::DockBack(..)
+            | Message::WindowClosed(..) => {}
         }
     }
 
@@ -894,8 +1056,26 @@ impl Editor {
         self.frame += 1;
     }
 
-    fn view(&self) -> Element<'_, Message> {
+    fn view(&self, window: window::Id) -> Element<'_, Message> {
         let _span = profile::span("view");
+        if let Some(popped) = self.popped.iter().find(|popped| popped.window == window) {
+            let dock = button(text("dock back").size(11))
+                .padding([1, 6])
+                .on_press(Message::DockBack(window));
+            let bar = container(
+                row![
+                    text(popped.kind.title()).size(12),
+                    space::horizontal(),
+                    dock
+                ]
+                .align_y(Center),
+            )
+            .padding([2, 6])
+            .style(container::dark);
+            return container(column![bar, self.pane(popped.kind)].spacing(6))
+                .padding(8)
+                .into();
+        }
         let message = self.note.clone().or_else(|| {
             let _span = profile::span("view.status");
             self.document.message()
@@ -927,24 +1107,22 @@ impl Editor {
         // wherever the panes are: the graph only gets the keys pressed after
         // a click into it, see `key_focus`.
         let grid = pane_grid(&self.panes, |pane, kind, maximized| {
-            let body: Element<'_, Message> = match kind {
-                PaneKind::Viewport => self.viewport(),
-                PaneKind::Graph => {
-                    let _span = profile::span("view.graph");
-                    column![self.tab_bar(), legend(), key_focus(self.graph())]
-                        .spacing(8)
-                        .into()
-                }
-                PaneKind::Inspector => {
-                    let _span = profile::span("view.inspector");
-                    self.inspector()
-                }
+            let body = self.pane(*kind);
+            let control = |label, message| {
+                button(text(label).size(11))
+                    .padding([1, 6])
+                    .on_press(message)
             };
-            let toggle = button(text(if maximized { "restore" } else { "maximize" }).size(11))
-                .padding([1, 6])
-                .on_press(Message::Maximize(pane));
+            let controls = row![
+                control("pop out", Message::PopOut(pane)),
+                control(
+                    if maximized { "restore" } else { "maximize" },
+                    Message::Maximize(pane)
+                ),
+            ]
+            .spacing(4);
             let title = pane_grid::TitleBar::new(text(kind.title()).size(12))
-                .controls(pane_grid::Controls::new(toggle))
+                .controls(pane_grid::Controls::new(controls))
                 .padding([2, 6])
                 .style(container::dark);
             pane_grid::Content::new(container(body).padding(6))
@@ -958,6 +1136,23 @@ impl Editor {
         container(column![toolbar, grid].spacing(8))
             .padding(8)
             .into()
+    }
+
+    /// What a pane of `kind` shows, in the grid or in a window of its own.
+    fn pane(&self, kind: PaneKind) -> Element<'_, Message> {
+        match kind {
+            PaneKind::Viewport => self.viewport(),
+            PaneKind::Graph => {
+                let _span = profile::span("view.graph");
+                column![self.tab_bar(), legend(), key_focus(self.graph())]
+                    .spacing(8)
+                    .into()
+            }
+            PaneKind::Inspector => {
+                let _span = profile::span("view.inspector");
+                self.inspector()
+            }
+        }
     }
 
     /// A tab for each graph open, to switch between them and close them.
@@ -1710,7 +1905,7 @@ mod tests {
 
     #[test]
     fn a_graph_opens_once_and_comes_back_where_its_tab_left_off() {
-        let mut editor = Editor::new();
+        let (mut editor, _) = Editor::new();
         assert_eq!((graphs(&editor), edited(&editor)), (vec!["tube"], "tube"));
         let node = editor.document.graph().nodes().next().unwrap().0;
         let _ = editor.update(Message::Panned(Point::new(40.0, 10.0), 2.0));
@@ -1733,7 +1928,7 @@ mod tests {
 
     #[test]
     fn closing_a_tab_keeps_editing_a_graph_which_is_open() {
-        let mut editor = Editor::new();
+        let (mut editor, _) = Editor::new();
         for graph in ["fence", "meadow"] {
             let _ = editor.update(Message::Open(graph.into()));
         }
@@ -1756,9 +1951,71 @@ mod tests {
         assert_eq!(edited(&editor), "meadow");
     }
 
+    /// The panes of the main window from left to right, with their
+    /// widths, in a grid 1000 wide.
+    fn panes(editor: &Editor) -> Vec<(PaneKind, f32)> {
+        let regions = editor
+            .panes
+            .layout()
+            .pane_regions(0.0, 0.0, iced::Size::new(1000.0, 600.0));
+        let mut panes: Vec<_> = regions
+            .iter()
+            .map(|(pane, region)| (*editor.panes.get(*pane).unwrap(), region.x, region.width))
+            .collect();
+        panes.sort_by(|a, b| a.1.total_cmp(&b.1));
+        panes
+            .into_iter()
+            .map(|(kind, _, width)| (kind, width.round()))
+            .collect()
+    }
+
+    fn pane_of(editor: &Editor, kind: PaneKind) -> pane_grid::Pane {
+        let found = editor.panes.iter().find(|(_, k)| **k == kind);
+        *found.unwrap().0
+    }
+
+    #[test]
+    fn a_pane_popped_out_docks_back_where_it_was() {
+        use PaneKind::{Graph, Inspector, Viewport};
+        let (mut editor, _) = Editor::new();
+        let start = panes(&editor);
+        assert_eq!(
+            start,
+            [(Viewport, 320.0), (Graph, 435.0), (Inspector, 245.0)]
+        );
+
+        // From an edge, from the middle, and the other edge.
+        for kind in [Viewport, Graph, Inspector] {
+            let _ = editor.update(Message::PopOut(pane_of(&editor, kind)));
+            let shown: Vec<_> = panes(&editor).into_iter().map(|(kind, _)| kind).collect();
+            assert_eq!(shown.len(), 2);
+            assert!(!shown.contains(&kind));
+            let window = editor.popped[0].window;
+            let _ = editor.update(Message::WindowClosed(window));
+            assert!(editor.popped.is_empty());
+            assert_eq!(panes(&editor), start, "{kind:?} docked back elsewhere");
+        }
+    }
+
+    #[test]
+    fn the_last_pane_stays_in_the_main_window() {
+        let (mut editor, _) = Editor::new();
+        for kind in [PaneKind::Viewport, PaneKind::Graph] {
+            let _ = editor.update(Message::PopOut(pane_of(&editor, kind)));
+        }
+        let _ = editor.update(Message::PopOut(pane_of(&editor, PaneKind::Inspector)));
+        assert_eq!(panes(&editor).len(), 1);
+        assert_eq!(editor.popped.len(), 2);
+        // Both come back, whichever closes first.
+        for _ in 0..2 {
+            let _ = editor.update(Message::WindowClosed(editor.popped[0].window));
+        }
+        assert_eq!(panes(&editor).len(), 3);
+    }
+
     #[test]
     fn closing_the_last_active_tab_edits_the_one_before() {
-        let mut editor = Editor::new();
+        let (mut editor, _) = Editor::new();
         let _ = editor.update(Message::NewGraph);
         let new = editor.document.current().to_string();
         assert_eq!(graphs(&editor), ["tube", new.as_str()]);
