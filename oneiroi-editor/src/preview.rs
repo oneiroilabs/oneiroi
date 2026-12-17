@@ -108,9 +108,11 @@ impl<Message> shader::Program<Message> for Preview {
         cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
         let budget = matches!(self.detail, Detail::Triangles(_));
-        if let Event::Window(iced::window::Event::RedrawRequested(_)) = event {
-            // Draw again while the detail of a budget is not found yet.
+        if let Event::Window(iced::window::Event::RedrawRequested(at)) = event {
             let mut session = self.session.lock().unwrap();
+            // Where the frame starts, for the performance monitor.
+            session.times.redraw(*at);
+            // Draw again while the detail of a budget is not found yet.
             if budget && session.settling > 0 {
                 session.settling -= 1;
                 return Some(Action::request_redraw());
@@ -303,6 +305,8 @@ impl Primitive for Shot {
                 .render_all(encoder, target, Some(pipeline.bounds)),
             Drawing::Mesh => pipeline.mesh.render(encoder, target, Some(pipeline.bounds)),
         }
+        // The frame is recorded; what is left is submitting and presenting.
+        self.session.lock().unwrap().times.drawn();
     }
 }
 
