@@ -15,6 +15,7 @@ pub use paste as __paste;
 mod describe;
 
 pub mod curve;
+pub mod distribute;
 mod generic;
 pub use generic::with_defaults;
 #[cfg(feature = "meta")]
