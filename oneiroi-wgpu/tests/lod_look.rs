@@ -128,59 +128,93 @@ fn compute_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// The steps of the prepass, then `cs_reference`, in the order they run.
+const STEPS: [&str; 5] = [
+    "cs_split_args",
+    "cs_split",
+    "cs_split_done",
+    "cs_look",
+    "cs_reference",
+];
+
+/// The prepass of a surface type with `cs_reference` appended, compiled
+/// once and run from every camera: compiling it is most of what this test
+/// takes on a software adapter.
+struct Prepass {
+    layout: wgpu::BindGroupLayout,
+    /// Those of [`STEPS`], in that order.
+    pipelines: Vec<wgpu::ComputePipeline>,
+}
+
+impl Prepass {
+    fn new<S: Surface>(device: &wgpu::Device, registry: &NodeRegistry) -> Self {
+        let drawable = registry
+            .drawable(&S::INFO)
+            .expect("every surface can be drawn");
+        let LodShader { prepass_alone, .. } =
+            draw_lod(drawable, LodMethod::VertexPulling).unwrap_or_else(|error| panic!("{error}"));
+        let wgsl = format!("{prepass_alone}\n{REFERENCE}");
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(S::NAME),
+            source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+        });
+        let mut entries = vec![
+            compute_entry(0, true),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ];
+        entries.extend((7..=11).map(|binding| compute_entry(binding, false)));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &entries,
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipelines = STEPS
+            .iter()
+            .map(|entry| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            })
+            .collect();
+        Self { layout, pipelines }
+    }
+
+    fn step(&self, entry: &str) -> &wgpu::ComputePipeline {
+        let index = STEPS
+            .iter()
+            .position(|step| *step == entry)
+            .unwrap_or_else(|| panic!("`{entry}` is a step"));
+        &self.pipelines[index]
+    }
+}
+
 /// The prepass of `patches` through `cs_look`, from where `eye` looks at
 /// `target`, against `lod_look` of each record.
 fn compare<S: Surface>(
     (device, queue): &(wgpu::Device, wgpu::Queue),
-    registry: &NodeRegistry,
+    prepass: &Prepass,
     patches: &[S],
     (eye, target): (Vec3, Vec3),
     seen: &mut Seen,
 ) {
-    let drawable = registry
-        .drawable(&S::INFO)
-        .expect("every surface can be drawn");
-    let LodShader { prepass_alone, .. } =
-        draw_lod(drawable, LodMethod::VertexPulling).unwrap_or_else(|error| panic!("{error}"));
-    let wgsl = format!("{prepass_alone}\n{REFERENCE}");
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(S::NAME),
-        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-    });
-    let mut entries = vec![
-        compute_entry(0, true),
-        wgpu::BindGroupLayoutEntry {
-            binding: 1,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        },
-    ];
-    entries.extend((7..=11).map(|binding| compute_entry(binding, false)));
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: None,
-        entries: &entries,
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: None,
-        bind_group_layouts: &[Some(&layout)],
-        immediate_size: 0,
-    });
-    let pipeline = |entry: &str| {
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(entry),
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some(entry),
-            compilation_options: Default::default(),
-            cache: None,
-        })
-    };
-
     let count = patches.len() as u32;
     let max_split = LodShader::MAX_SPLIT;
     let extra = count * (max_split * max_split - 1);
@@ -230,7 +264,7 @@ fn compare<S: Surface>(
     });
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
-        layout: &layout,
+        layout: &prepass.layout,
         entries: &[
             (0, &page),
             (1, &uniform),
@@ -248,9 +282,8 @@ fn compare<S: Surface>(
 
     let mut encoder = device.create_command_encoder(&Default::default());
     let step = |encoder: &mut wgpu::CommandEncoder, entry: &str, indirect: Option<u64>| {
-        let pipeline = pipeline(entry);
         let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
+        pass.set_pipeline(prepass.step(entry));
         pass.set_bind_group(0, &bind_group, &[]);
         match indirect {
             Some(at) => pass.dispatch_workgroups_indirect(&dispatch, at * 4),
@@ -342,19 +375,33 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
         // From the middle, inside of what goes around it.
         (origin, Vec3::new(1.0, 0.2, 0.3)),
     ];
+    let sphere = (
+        examples::<Sphere>(),
+        Prepass::new::<Sphere>(&gpu.0, &registry),
+    );
+    let torus = (
+        examples::<Torus>(),
+        Prepass::new::<Torus>(&gpu.0, &registry),
+    );
+    let plane = (
+        examples::<Plane>(),
+        Prepass::new::<Plane>(&gpu.0, &registry),
+    );
+    let nurbs = (
+        examples::<NurbsPatch>(),
+        Prepass::new::<NurbsPatch>(&gpu.0, &registry),
+    );
+    let tube = (
+        examples::<TubePatch>(),
+        Prepass::new::<TubePatch>(&gpu.0, &registry),
+    );
     let mut seen = Seen::default();
     for camera in cameras {
-        compare(&gpu, &registry, &examples::<Sphere>(), camera, &mut seen);
-        compare(&gpu, &registry, &examples::<Torus>(), camera, &mut seen);
-        compare(&gpu, &registry, &examples::<Plane>(), camera, &mut seen);
-        compare(
-            &gpu,
-            &registry,
-            &examples::<NurbsPatch>(),
-            camera,
-            &mut seen,
-        );
-        compare(&gpu, &registry, &examples::<TubePatch>(), camera, &mut seen);
+        compare(&gpu, &sphere.1, &sphere.0, camera, &mut seen);
+        compare(&gpu, &torus.1, &torus.0, camera, &mut seen);
+        compare(&gpu, &plane.1, &plane.0, camera, &mut seen);
+        compare(&gpu, &nurbs.1, &nurbs.0, camera, &mut seen);
+        compare(&gpu, &tube.1, &tube.0, camera, &mut seen);
     }
     // A flat square seen from below, from beyond one corner, lower and
     // lower: whether it faces away is decided by the corner furthest
@@ -363,7 +410,7 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
     let turned_away = seen.turned_away;
     for k in 1..=60 {
         let eye = Vec3::new(-3.0, -0.05 * k as f32, 3.0);
-        compare(&gpu, &registry, &square, (eye, origin), &mut seen);
+        compare(&gpu, &plane.1, &square, (eye, origin), &mut seen);
     }
     assert!(
         seen.turned_away > turned_away,

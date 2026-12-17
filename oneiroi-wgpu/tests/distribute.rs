@@ -183,13 +183,13 @@ struct Probed {
 
 const CAPACITY: u32 = 1 << 16;
 
-fn probed<S: Surface + Distributable>(
-    (device, queue): &(wgpu::Device, wgpu::Queue),
+/// The kernel which probes the points spread over patches of `S`. The
+/// strategy and spacing are arguments of it, so one serves every case:
+/// compiling it is most of what this test takes on a software adapter.
+fn probe_pipeline<S: Surface + Distributable>(
+    device: &wgpu::Device,
     registry: &NodeRegistry,
-    patches: &[S],
-    groups: &[u32],
-    settings: &Settings,
-) -> Vec<Probed> {
+) -> wgpu::ComputePipeline {
     let drawable = registry
         .drawable(&<S as oneiroi_core::types::DataType>::INFO)
         .expect("every surface can be drawn");
@@ -198,14 +198,23 @@ fn probed<S: Surface + Distributable>(
         label: Some(S::NAME),
         source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(S::NAME),
         layout: None,
         module: &module,
         entry_point: Some("cs_probe"),
         compilation_options: Default::default(),
         cache: None,
-    });
+    })
+}
+
+fn probed<S: Surface + Distributable>(
+    (device, queue): &(wgpu::Device, wgpu::Queue),
+    pipeline: &wgpu::ComputePipeline,
+    patches: &[S],
+    groups: &[u32],
+    settings: &Settings,
+) -> Vec<Probed> {
     let page = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("patches"),
         contents: bytemuck::cast_slice(patches),
@@ -269,7 +278,7 @@ fn probed<S: Surface + Distributable>(
     encoder.clear_buffer(&out, 0, Some(4));
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
         pass.dispatch_workgroups((patches.len() as u32).div_ceil(64), 1, 1);
     }
@@ -352,6 +361,7 @@ fn alike<S: Surface + Distributable>(
         .map(|patch| oneiroi_nodes::distribute::measure(patch, Domain::Outline, 2).size)
         .sum();
 
+    let pipeline = probe_pipeline::<S>(&gpu.0, registry);
     for strategy in [Strategy::Random, Strategy::Grid, Strategy::GridRandom] {
         for spacing in [Spacing::Even, Spacing::FollowSurface] {
             let settings = Settings {
@@ -370,7 +380,7 @@ fn alike<S: Surface + Distributable>(
                 .into_iter()
                 .map(|point| (point.id, point))
                 .collect();
-            let gpu = probed(gpu, registry, patches, &groups, &settings);
+            let gpu = probed(gpu, &pipeline, patches, &groups, &settings);
             let mut only_gpu = 0;
             for point in &gpu {
                 let Some(reference) = cpu.get(&point.id) else {
