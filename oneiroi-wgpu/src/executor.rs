@@ -11,7 +11,7 @@ mod transfer;
 
 pub use deferred::DeferredExecutor;
 
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use oneiroi_core::{
     engine::{CpuExecutor, Executor, Phases, Piece, Work},
@@ -51,6 +51,28 @@ pub struct GpuStats {
     pub buffers: usize,
     /// How many times work was handed to the device.
     pub submits: usize,
+}
+
+/// What one level of the last run did, for monitors. A level is work
+/// which reads nothing else of its batch that has not run before it, and
+/// a batch is what runs between two joins. Measured on the CPU only:
+/// nothing is read back from the device for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LevelStats {
+    /// Which batch of the run the level is in, from 0.
+    pub batch: u32,
+    /// How many nodes ran in the level.
+    pub nodes: u32,
+    /// How many of those ran on the GPU, the rest on the CPU.
+    pub on_gpu: u32,
+    /// How many dispatches the nodes on the GPU took.
+    pub dispatches: u32,
+    /// How many values nodes on the CPU had to bring back from the GPU
+    /// first, each a wait for the device.
+    pub downloads: u32,
+    /// How long the CPU took for the level: running the nodes which run
+    /// there and recording the dispatches of the others.
+    pub cpu: Duration,
 }
 
 /// The features a device needs for an executor to run anything on it.
@@ -125,6 +147,13 @@ pub struct GpuExecutor {
     phases: Phases,
     /// See [`GpuExecutor::set_small_on_cpu`].
     small_on_cpu: usize,
+    /// The levels of the last run, see [`GpuExecutor::levels`].
+    levels: Vec<LevelStats>,
+    /// The batch the next work is in.
+    batch: u32,
+    /// Whether everything so far was handed over, so that the next work
+    /// starts a new run.
+    handed_over: bool,
 }
 
 /// Whether `ONEIROI_COMPUTE=cpu` asks for every node to run on the CPU.
@@ -188,6 +217,9 @@ impl GpuExecutor {
             profiler: None,
             phases: Phases::default(),
             small_on_cpu: SMALL_ON_CPU,
+            levels: Vec::new(),
+            batch: 0,
+            handed_over: true,
         }
     }
 
@@ -243,6 +275,13 @@ impl GpuExecutor {
         self.stats
     }
 
+    /// The levels of the work of the last run, in the order they ran: from
+    /// the first work after things were handed over to the device until
+    /// they were handed over again.
+    pub fn levels(&self) -> &[LevelStats] {
+        &self.levels
+    }
+
     /// The kernels which did not compile. Their nodes run on the CPU.
     pub fn errors(&self) -> &[ShaderError] {
         &self.errors
@@ -253,6 +292,10 @@ impl Executor for GpuExecutor {
     fn execute(&mut self, store: &mut Store, work: &[Work]) {
         if work.is_empty() {
             return;
+        }
+        if std::mem::take(&mut self.handed_over) {
+            self.levels.clear();
+            self.batch = 0;
         }
         // The joins before this batch, which it may read, in a pass of
         // their own.
@@ -279,6 +322,8 @@ impl Executor for GpuExecutor {
         }
 
         for level in levels {
+            let start = std::time::Instant::now();
+            let before = self.stats;
             let mut nodes: Vec<(&'static NodeDef, Vec<&Work>)> = Vec::new();
             for item in level {
                 match nodes
@@ -293,13 +338,24 @@ impl Executor for GpuExecutor {
                 self.run_node(store, node, &items);
             }
             self.record_level();
+            let ran = |after: usize, before: usize| (after - before) as u32;
+            self.levels.push(LevelStats {
+                batch: self.batch,
+                nodes: ran(self.stats.gpu + self.stats.cpu, before.gpu + before.cpu),
+                on_gpu: ran(self.stats.gpu, before.gpu),
+                dispatches: ran(self.stats.dispatches, before.dispatches),
+                downloads: ran(self.stats.downloads, before.downloads),
+                cpu: start.elapsed(),
+            });
         }
+        self.batch += 1;
         // Handed over once the engine is done, see `Executor::submit`: work
         // after a join goes to the device together with what came before.
     }
 
     fn submit(&mut self) {
         self.hand_over();
+        self.handed_over = true;
     }
 
     fn gather_pieces(&mut self, store: &mut Store, pieces: &[Piece], output: ContentKey) {

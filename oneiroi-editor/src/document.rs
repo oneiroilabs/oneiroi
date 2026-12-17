@@ -33,7 +33,7 @@ use oneiroi_nodes::{
         label_of, markdown,
     },
 };
-use oneiroi_wgpu::{DeferredExecutor, orbit::OrbitCamera};
+use oneiroi_wgpu::{DeferredExecutor, LevelStats, orbit::OrbitCamera};
 
 use crate::monitor::FrameTimes;
 
@@ -218,6 +218,8 @@ pub struct Session {
     ran: usize,
     /// How many of those ran on the GPU.
     ran_on_gpu: usize,
+    /// The levels of the last run which ran something, in order.
+    pub levels: Vec<LevelStats>,
     /// What the preview draws surfaces with, once it drew one.
     pub drawn_with: Option<&'static str>,
     /// How many triangles the preview drew the last time they were counted.
@@ -296,6 +298,7 @@ impl Session {
             framed: None,
             ran: 0,
             ran_on_gpu: 0,
+            levels: Vec::new(),
             drawn_with: None,
             triangles: None,
             turned_away: None,
@@ -370,6 +373,10 @@ impl Session {
         self.ran_on_gpu += on_gpu(&self.engine) - before;
         self.overflows = self.engine.overflows().to_vec();
         if ran > 0 {
+            if let Some(gpu) = self.engine.executor().gpu() {
+                self.levels.clear();
+                self.levels.extend_from_slice(gpu.levels());
+            }
             self.engine.end_frame(BUDGET_WORDS);
         }
         let took = start.elapsed();

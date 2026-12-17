@@ -18,6 +18,8 @@ use iced::{
     widget::canvas::{self, Frame, Geometry, Path, Text},
 };
 
+use oneiroi_wgpu::LevelStats;
+
 use crate::document::{Compute, Counts, Session};
 
 /// How many frames the monitor keeps.
@@ -238,6 +240,25 @@ fn grouped(n: u32) -> String {
     out
 }
 
+/// The line over the levels of the last run of the graph.
+pub fn levels_line(levels: &[LevelStats]) -> String {
+    if levels.is_empty() {
+        return "levels -".into();
+    }
+    let batches = levels.last().map_or(0, |level| level.batch + 1);
+    let cpu: Duration = levels.iter().map(|level| level.cpu).sum();
+    let downloads: u32 = levels.iter().map(|level| level.downloads).sum();
+    let mut line = format!("levels {}", levels.len());
+    if batches > 1 {
+        line += &format!(" in {batches} batches");
+    }
+    line += &format!("  cpu {:.2} ms", ms(cpu));
+    if downloads > 0 {
+        line += &format!("  {downloads} read back");
+    }
+    line
+}
+
 /// The lines of the monitor, for a graph of `nodes` nodes.
 pub fn lines(summary: &Summary, counts: &Counts, nodes: usize) -> [String; LINES] {
     // How often frames are drawn says how often something happened, not
@@ -288,6 +309,14 @@ const LINE: f32 = 14.0;
 const PAD: f32 = 6.0;
 const WIDTH: f32 = 280.0;
 const LINES: usize = 5;
+/// How tall the levels of the last run are drawn, under their line.
+const LEVELS: f32 = 20.0;
+/// How many levels are drawn at most; more are left out.
+const MOST_LEVELS: usize = 64;
+/// How wide a level is drawn at most.
+const LEVEL: f32 = 10.0;
+/// The space between the levels of two batches, where joins ran.
+const JOIN: f32 = 4.0;
 /// How wide a frame is in the graph of frame times.
 const BAR: f32 = 2.0;
 /// How tall the graph of frame times is.
@@ -297,6 +326,7 @@ const GOOD: Color = Color::from_rgb(0.35, 0.8, 0.45);
 const SLOW: Color = Color::from_rgb(0.95, 0.75, 0.25);
 const BAD: Color = Color::from_rgb(0.95, 0.35, 0.3);
 const CPU: Color = Color::from_rgba(0.45, 0.65, 1.0, 0.9);
+const ON_GPU: Color = Color::from_rgb(0.75, 0.55, 0.95);
 
 impl<Message> canvas::Program<Message> for Monitor {
     type State = ();
@@ -309,8 +339,11 @@ impl<Message> canvas::Program<Message> for Monitor {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let (summary, counts, recent) = {
+        let mut levels = [LevelStats::default(); MOST_LEVELS];
+        let (summary, counts, recent, shown) = {
             let session = self.session.lock().unwrap();
+            let shown = session.levels.len().min(MOST_LEVELS);
+            levels[..shown].copy_from_slice(&session.levels[..shown]);
             let mut recent = [(f32::NAN, 0.0); SAMPLES];
             let mut len = 0;
             for (slot, frame) in recent.iter_mut().zip(session.times.recent()) {
@@ -321,11 +354,13 @@ impl<Message> canvas::Program<Message> for Monitor {
                 session.times.summary(Instant::now()),
                 session.counts(),
                 (recent, len),
+                shown,
             )
         };
+        let levels = &levels[..shown];
         let lines = lines(&summary, &counts, self.nodes);
 
-        let height = 2.0 * PAD + LINES as f32 * LINE + 4.0 + CHART;
+        let height = 2.0 * PAD + LINES as f32 * LINE + 4.0 + CHART + 4.0 + LINE + LEVELS;
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill(
             &Path::rectangle(Point::new(PAD, PAD), Size::new(WIDTH, height)),
@@ -383,6 +418,48 @@ impl<Message> canvas::Program<Message> for Monitor {
             ),
             Color::from_rgba(1.0, 1.0, 1.0, 0.35),
         );
+        // The levels of the last run of the graph, in the order they ran,
+        // as tall as the most nodes of any: on the GPU at the bottom, on
+        // the CPU above, and a mark where the CPU had to wait for values
+        // from the GPU. Batches are apart where joins ran between them.
+        let top = bottom + 4.0;
+        frame.fill_text(Text {
+            content: levels_line(levels),
+            position: Point::new(left, top),
+            color: Color::from_rgb(0.85, 0.87, 0.9),
+            size: FONT_SIZE.into(),
+            font: Font::MONOSPACE,
+            ..Text::default()
+        });
+        let floor = top + LINE + LEVELS;
+        let batches = levels.last().map_or(0, |level| level.batch) as f32;
+        let width = ((WIDTH - PAD - batches * JOIN) / levels.len().max(1) as f32).min(LEVEL);
+        let most = levels
+            .iter()
+            .map(|level| level.nodes)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let scale = LEVELS / most as f32;
+        let mut parts = [
+            canvas::path::Builder::new(),
+            canvas::path::Builder::new(),
+            canvas::path::Builder::new(),
+        ];
+        for (i, level) in levels.iter().enumerate() {
+            let x = left + i as f32 * width + level.batch as f32 * JOIN;
+            let gpu = level.on_gpu as f32 * scale;
+            let cpu = (level.nodes - level.on_gpu) as f32 * scale;
+            let size = |h: f32| Size::new((width - 1.0).max(1.0), h);
+            parts[0].rectangle(Point::new(x, floor - gpu), size(gpu));
+            parts[1].rectangle(Point::new(x, floor - gpu - cpu), size(cpu));
+            if level.downloads > 0 {
+                parts[2].rectangle(Point::new(x, floor - LEVELS - 2.0), size(2.0));
+            }
+        }
+        for (part, color) in parts.into_iter().zip([ON_GPU, CPU, BAD]) {
+            frame.fill(&part.build(), color);
+        }
         vec![frame.into_geometry()]
     }
 }
@@ -596,6 +673,25 @@ mod test {
         assert_eq!(triangles, "tris   -");
         assert_eq!(nodes, "nodes  4 in graph, 3 ran on CPU (no kernels)");
         assert_eq!(draw, "draw   -");
+    }
+
+    #[test]
+    fn the_levels_line_sums_up_the_run() {
+        assert_eq!(levels_line(&[]), "levels -");
+        let level = |batch, downloads| LevelStats {
+            batch,
+            nodes: 3,
+            on_gpu: 2,
+            dispatches: 2,
+            downloads,
+            cpu: Duration::from_micros(125),
+        };
+        assert_eq!(levels_line(&[level(0, 0)]), "levels 1  cpu 0.12 ms");
+        // Two batches, a join between them, and a value brought back.
+        assert_eq!(
+            levels_line(&[level(0, 0), level(0, 0), level(1, 1)]),
+            "levels 3 in 2 batches  cpu 0.38 ms  1 read back"
+        );
     }
 
     #[test]
