@@ -14,6 +14,7 @@ mod work;
 
 pub use instanced::Instanced;
 pub use scatter::Scattered;
+pub use times::PassTime;
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -108,6 +109,8 @@ pub struct DrawStage {
     prepass_groups: Mutex<Vec<PrepassGroup>>,
     /// How long each pass takes, while benchmarks measure it.
     times: Option<times::PassTimes>,
+    /// EXPERIMENT: work held for the caller's submit (ONEIROI_WORK=together).
+    held_work: Mutex<Option<wgpu::CommandBuffer>>,
 }
 
 impl DrawStage {
@@ -133,6 +136,7 @@ impl DrawStage {
             bucket_vertices: None,
             gpu: None,
             prepass_groups: Mutex::new(Vec::new()),
+            held_work: Mutex::new(None),
             times: None,
         }
     }

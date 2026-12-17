@@ -58,7 +58,12 @@ impl DrawStage {
         let Some(Some(pipeline)) = self.pipelines.get(&prepared.key) else {
             return;
         };
-        self.submit_work(std::iter::once((index, view)));
+        match super::work::work_mode() {
+            super::work::WorkMode::Draw => {
+                self.record_work(encoder, std::iter::once((index, view)));
+            }
+            _ => self.submit_work(std::iter::once((index, view))),
+        }
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw Pass"),

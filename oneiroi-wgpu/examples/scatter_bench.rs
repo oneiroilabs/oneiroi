@@ -94,9 +94,10 @@ fn main() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
+    let target_texture = target.clone();
     let target = target.create_view(&Default::default());
 
     let args: Vec<String> = std::env::args().collect();
@@ -119,6 +120,14 @@ fn main() {
     println!("|---:|---|---:|---:|---:|---:|");
     // How long the device works on each pass, per case.
     let mut passes: Vec<(String, Vec<(&'static str, Duration)>)> = Vec::new();
+    // EXPERIMENT: `--stable <frames>` reads that many frames of each case
+    // back and counts the different images, which a still view should
+    // never have.
+    let stable: Option<usize> = args
+        .iter()
+        .position(|arg| arg == "--stable")
+        .map(|at| args[at + 1].parse().expect("--stable <frames>"));
+    let mut stabilities: Vec<String> = Vec::new();
     let sizes = match hold {
         Some((thousands, _, _)) => vec![thousands],
         None => vec![10u32, 100, 1000],
@@ -155,7 +164,7 @@ fn main() {
                         let mut encoder = device.create_command_encoder(&Default::default());
                         clear(&mut encoder, &target);
                         stage.render(&mut encoder, &target, None);
-                        queue.submit([encoder.finish()]);
+                        submit(&queue, &stage, encoder);
                         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     }
                     FRAMES
@@ -171,7 +180,7 @@ fn main() {
                 let mut encoder = device.create_command_encoder(&Default::default());
                 clear(&mut encoder, &target);
                 stage.render(&mut encoder, &target, None);
-                queue.submit([encoder.finish()]);
+                submit(&queue, &stage, encoder);
                 device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 if frame >= WARM {
                     frames.push(start.elapsed());
@@ -189,6 +198,23 @@ fn main() {
                 ms(median(&mut prepares)),
             );
 
+            if let Some(count) = stable {
+                let mut images = std::collections::HashMap::new();
+                for _ in 0..count {
+                    meadow.prepare(&mut stage, &device, &queue, &registry, &camera);
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    clear(&mut encoder, &target);
+                    stage.render(&mut encoder, &target, None);
+                    submit(&queue, &stage, encoder);
+                    *images
+                        .entry(image_hash(&device, &queue, &target_texture))
+                        .or_insert(0u32) += 1;
+                }
+                let mut seen: Vec<u32> = images.into_values().collect();
+                seen.sort_unstable_by(|a, b| b.cmp(a));
+                stabilities.push(format!("{thousands}k | {name} | {} | {seen:?}", seen.len()));
+            }
+
             // Then each pass on its own, in frames of their own as reading
             // the timestamps waits for the device.
             if stage.time_passes(&device, &queue) {
@@ -199,10 +225,21 @@ fn main() {
                     clear(&mut encoder, &target);
                     stage.render(&mut encoder, &target, None);
                     stage.resolve_pass_times(&mut encoder);
-                    queue.submit([encoder.finish()]);
-                    for (at, (label, time)) in
-                        stage.take_pass_times(&device).into_iter().enumerate()
-                    {
+                    submit(&queue, &stage, encoder);
+                    let taken = stage.take_pass_times(&device);
+                    // The device given nothing to do between the passes,
+                    // and from the start of the first to the end of the
+                    // last.
+                    let idle = taken
+                        .windows(2)
+                        .map(|pair| pair[1].start.saturating_sub(pair[0].end))
+                        .sum();
+                    let span = taken.last().map_or(Duration::ZERO, |last| last.end);
+                    let lengths = taken
+                        .iter()
+                        .map(|pass| (pass.label, pass.length()))
+                        .chain([("idle", idle), ("span", span)]);
+                    for (at, (label, time)) in lengths.enumerate() {
                         match times.get_mut(at) {
                             Some((known, all)) if *known == label => all.push(time),
                             _ => times.insert(at, (label, vec![time])),
@@ -221,6 +258,53 @@ fn main() {
         }
     }
     print_passes(&passes);
+    if !stabilities.is_empty() {
+        println!();
+        println!("Different images of a still view (counts of each):");
+        println!();
+        println!("| points | view | images | frames of each |");
+        println!("|---:|---|---:|---|");
+        for line in stabilities {
+            println!("| {line} |");
+        }
+    }
+}
+
+/// Submits the frame recorded in `encoder`, with the work of the views
+/// before it if the stage held that back.
+fn submit(queue: &wgpu::Queue, stage: &DrawStage, encoder: wgpu::CommandEncoder) {
+    queue.submit(stage.take_work().into_iter().chain([encoder.finish()]));
+}
+
+/// A hash of what `texture` shows, read back and waited for.
+fn image_hash(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let row = WIDTH * 4;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: (row * HEIGHT) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    staging.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    staging.get_mapped_range(..).unwrap().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The medians of how long the device worked on each pass, a column for

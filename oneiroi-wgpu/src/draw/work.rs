@@ -23,6 +23,26 @@ fn folded(count: u32, per: u32) -> (u32, u32) {
     (groups.min(FOLD), groups.div_ceil(FOLD))
 }
 
+/// EXPERIMENT: where the work of the views goes, from ONEIROI_WORK.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum WorkMode {
+    /// A submit of its own (default).
+    Own,
+    /// Its own command buffer, in the caller's submit.
+    Together,
+    /// The caller's encoder, before the draw.
+    Draw,
+}
+
+pub(super) fn work_mode() -> WorkMode {
+    static MODE: std::sync::OnceLock<WorkMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("ONEIROI_WORK").as_deref() {
+        Ok("together") => WorkMode::Together,
+        Ok("draw") => WorkMode::Draw,
+        _ => WorkMode::Own,
+    })
+}
+
 impl DrawStage {
     /// Hands over what views compute before they are drawn, in a command
     /// buffer of its own, before the draw is recorded: the culling of all
@@ -42,13 +62,24 @@ impl DrawStage {
             label: Some("Oneiroi Views Work"),
         });
         if self.record_work(&mut encoder, views) {
-            queue.submit([encoder.finish()]);
+            match work_mode() {
+                WorkMode::Together => *self.held_work.lock().unwrap() = Some(encoder.finish()),
+                _ => {
+                    queue.submit([encoder.finish()]);
+                }
+            }
         }
+    }
+
+    /// EXPERIMENT: the work held back with ONEIROI_WORK=together, for the
+    /// caller to submit in the same call as the draw, before it.
+    pub fn take_work(&self) -> Option<wgpu::CommandBuffer> {
+        self.held_work.lock().unwrap().take()
     }
 
     /// Records the work of [`DrawStage::submit_work`], and whether there
     /// was any.
-    fn record_work<'a>(
+    pub(super) fn record_work<'a>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         views: impl Iterator<Item = (usize, &'a View)> + Clone,
