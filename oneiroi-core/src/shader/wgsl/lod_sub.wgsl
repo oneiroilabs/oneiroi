@@ -117,30 +117,40 @@ fn lod_line_point(line: u32, step: u32) -> vec2<f32> {
     return mix(a, b, f32(step) / f32(LOD_LINE_POINTS - 1u));
 }
 
-// How many steps the edge through `points` gets, how many it would like
-// to get: its length on screen in steps of the size which was asked for,
-// and that length in pixels. `beyond` keeps the sides of what the camera sees which all points
-// looked at so far are beyond, `facing` which way they face, see
-// `lod_look`.
-fn lod_edge_of(points: array<SurfacePoint, LOD_LINE_POINTS>, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec3<f32> {
-    var along = points;
-    let start = along[0];
-    let first = start.position;
-    *beyond &= lod_beyond(first);
-    lod_face(facing, start, true);
-    var last = first;
-    var length = 0.0;
-    var on_screen = 0.0;
-    for (var step = 1u; step < LOD_LINE_POINTS; step++) {
-        let point = along[step];
-        let next = point.position;
-        *beyond &= lod_beyond(next);
-        lod_face(facing, point, false);
-        length += distance(last, next);
-        on_screen += distance(lod_pixels(last), lod_pixels(next));
-        last = next;
-    }
+// What `lod_edge_of` adds up of a line, point by point: where it starts,
+// where the point before is, on screen as well, and how long it is so
+// far, in space and on screen. Kept as it goes instead of holding all of
+// its points, which would take more registers than there are.
+struct LodLine {
+    first: vec3<f32>,
+    last: vec3<f32>,
+    last_pixels: vec2<f32>,
+    length: f32,
+    on_screen: f32,
+}
 
+fn lod_line_start(point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> LodLine {
+    *beyond &= lod_beyond(point.position);
+    lod_face(facing, point, true);
+    return LodLine(point.position, point.position, lod_pixels(point.position), 0.0, 0.0);
+}
+
+fn lod_line_step(line: ptr<function, LodLine>, point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) {
+    let next = point.position;
+    let pixels = lod_pixels(next);
+    *beyond &= lod_beyond(next);
+    lod_face(facing, point, false);
+    (*line).length += distance((*line).last, next);
+    (*line).on_screen += distance((*line).last_pixels, pixels);
+    (*line).last = next;
+    (*line).last_pixels = pixels;
+}
+
+// How many steps the edge from `first` to `last` gets, `length` long and
+// `on_screen` pixels long on screen, how many it would like to get: its
+// length on screen in steps of the size which was asked for, and that
+// length in pixels.
+fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, on_screen: f32) -> vec3<f32> {
     // An edge which ends where it starts goes around something. With
     // fewer than four steps there would be nothing left of that.
     var least = 1.0;
@@ -152,13 +162,16 @@ fn lod_edge_of(points: array<SurfacePoint, LOD_LINE_POINTS>, beyond: ptr<functio
     return vec3<f32>(min(wanted, most), wanted, on_screen);
 }
 
-// `lod_edge_of` the points of line `line` of `sub`.
+// `lod_edge_of` line `line` of `sub`, through `LOD_LINE_POINTS` points of
+// it. `beyond` keeps the sides of what the camera sees which all points
+// looked at so far are beyond, `facing` which way they face, see
+// `lod_look`.
 fn lod_edge(sub: Sub, line: u32, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec3<f32> {
-    var points: array<SurfacePoint, LOD_LINE_POINTS>;
-    for (var step = 0u; step < LOD_LINE_POINTS; step++) {
-        points[step] = sub_point(sub, lod_line_point(line, step));
+    var along = lod_line_start(sub_point(sub, lod_line_point(line, 0u)), beyond, facing);
+    for (var step = 1u; step < LOD_LINE_POINTS; step++) {
+        lod_line_step(&along, sub_point(sub, lod_line_point(line, step)), beyond, facing);
     }
-    return lod_edge_of(points, beyond, facing);
+    return lod_edge_of(along.first, along.last, along.length, along.on_screen);
 }
 
 // How fine a piece has to be, whether nothing of it can be on screen, and
@@ -187,11 +200,19 @@ struct LodLook {
 fn lod_look(sub: Sub) -> LodLook {
     var beyond = 31u;
     var facing = lod_facing_start();
-    var edges: array<vec3<f32>, LOD_LINES>;
-    for (var line = 0u; line < LOD_LINES; line++) {
-        edges[line] = lod_edge(sub, line, &beyond, &facing);
-    }
-    return lod_look_of(edges, beyond, facing);
+    // Line by line in turn, each a value of its own: an array indexed in
+    // a loop would end up in scratch memory.
+    let along_from = lod_edge(sub, 0u, &beyond, &facing);
+    let along_to = lod_edge(sub, 1u, &beyond, &facing);
+    let across_from = lod_edge(sub, 2u, &beyond, &facing);
+    let across_to = lod_edge(sub, 3u, &beyond, &facing);
+    let middle_along = lod_edge(sub, 4u, &beyond, &facing);
+    let middle_across = lod_edge(sub, 5u, &beyond, &facing);
+    return lod_look_of(
+        array<vec3<f32>, LOD_LINES>(along_from, along_to, across_from, across_to, middle_along, middle_across),
+        beyond,
+        facing,
+    );
 }
 
 // Whether two opposite edges, `first` and `second` pixels long on screen,
