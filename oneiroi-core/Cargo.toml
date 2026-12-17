@@ -16,6 +16,11 @@ serde.workspace = true
 naga = { version = "30", features = ["wgsl-in"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 nohash-hasher = "0.2"
+rayon = { workspace = true, optional = true }
+
+[features]
+# A [`tasks::RayonPool`] for applications which have the cores to themselves.
+rayon = ["dep:rayon"]
 
 [lints]
 workspace = true

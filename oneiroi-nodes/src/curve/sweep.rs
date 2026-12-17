@@ -926,23 +926,29 @@ fn sweep<P: Profile>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let scale = inputs.get::<CubicNurbsSegmentCache>(3);
     let scales = inputs.groups(3);
     let slots = slots(inputs);
-    let (patches, offsets) = crate::parallel::per_group(inputs.groups(0), |group, curve| {
-        // No curve, no surface, and no caps of it either.
-        if curve.is_empty() {
-            return Vec::new();
-        }
-        let scale = match scale.is_empty() {
-            true => &[][..],
-            false => &scale[scales[group.min(scales.len() - 1)].clone()],
-        };
-        sweep_curve(
-            &spine[curve],
-            P::select(profile, group),
-            capped,
-            scale,
-            slots,
-        )
-    });
+    let (patches, offsets) = crate::parallel::per_group(
+        inputs.tasks(),
+        inputs.groups(0),
+        crate::parallel::Cost::Evaluate,
+        std::ops::Range::len,
+        |group, curve| {
+            // No curve, no surface, and no caps of it either.
+            if curve.is_empty() {
+                return Vec::new();
+            }
+            let scale = match scale.is_empty() {
+                true => &[][..],
+                false => &scale[scales[group.min(scales.len() - 1)].clone()],
+            };
+            sweep_curve(
+                &spine[curve],
+                P::select(profile, group),
+                capped,
+                scale,
+                slots,
+            )
+        },
+    );
     outputs.set(0, &patches);
     outputs.set_groups(0, &offsets);
 }

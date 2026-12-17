@@ -5,7 +5,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use glam::{Vec2, Vec3};
@@ -14,6 +14,7 @@ use oneiroi_core::{
     engine::{Engine, Instance, Overflow},
     node::{Card, Drawable, Items, NodeRegistry, PortType, Topology},
     store::ContentKey,
+    tasks::RayonPool,
     types::{DataType, InstanceRow, Scalar, Trait, TypeInfo},
 };
 use oneiroi_graph::{
@@ -244,10 +245,19 @@ pub struct ShapeSummary {
     pub slots: u32,
 }
 
+/// The editor has the machine to itself: kernels split their work up over
+/// a pool of a thread per core, shared by every document.
+fn executor() -> DeferredExecutor {
+    static TASKS: LazyLock<Arc<RayonPool>> = LazyLock::new(|| Arc::new(RayonPool::new(None)));
+    let mut executor = DeferredExecutor::default();
+    executor.set_tasks(TASKS.clone());
+    executor
+}
+
 impl Session {
     fn new() -> Self {
         Self {
-            engine: Engine::new(DeferredExecutor::default()),
+            engine: Engine::new(executor()),
             instance: None,
             shown: Shown::Nothing,
             generation: 0,

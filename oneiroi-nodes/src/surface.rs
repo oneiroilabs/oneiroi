@@ -6,12 +6,14 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     node::{Drawable, GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl, Topology},
     program::{BuildError, ProgramBuilder, SlotId},
+    tasks::{Inline, TaskPool},
     types::DataType,
 };
 
-use rayon::prelude::*;
-
-use crate::generic::version;
+use crate::{
+    generic::version,
+    parallel::{self, Cost},
+};
 
 describe_trait! {
     /// A surface kept exact instead of as triangles. It gets as fine as it
@@ -201,34 +203,47 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
 /// as good as the probes, so a bend much smaller than a probe step can go
 /// unseen.
 pub fn detail<S: Surface>(patches: &[S], tolerance: f32) -> (usize, usize) {
+    detail_on(&Inline, patches, tolerance)
+}
+
+/// [`detail`] with the patches split up over `tasks`.
+pub fn detail_on<S: Surface>(
+    tasks: &dyn TaskPool,
+    patches: &[S],
+    tolerance: f32,
+) -> (usize, usize) {
     let at = |step: usize| step as f32 / PROBES as f32;
-    // The largest sag along and across of every patch, the patches on
-    // every core. The largest is the same in any order.
-    // Every patch is probed at about as many points as it has steps.
+    // The largest sag along and across of every patch. The largest is the
+    // same in any order. Every patch is probed at about as many points as
+    // it has steps.
     let probes = (PROBES + 1) * PROBES * 6;
-    let (along, across) = patches
-        .par_iter()
-        .with_min_len(crate::parallel::min_len(
-            patches.len(),
-            patches.len() * probes,
-        ))
-        .map(|patch| {
-            let (mut along, mut across) = (0.0f32, 0.0f32);
-            for line in 0..=PROBES {
-                let row = patch.row(at(line));
-                for step in 0..PROBES {
-                    let (from, to) = (at(step), at(step + 1));
-                    let middle = (from + to) * 0.5;
-                    let sag = |point: &dyn Fn(f32) -> Vec3| {
-                        point(middle).distance((point(from) + point(to)) * 0.5)
-                    };
-                    along = along.max(sag(&|u| patch.point(u, at(line)).0));
-                    across = across.max(sag(&|v| patch.at(&row, at(line), v).0));
+    let runs = parallel::even(
+        patches.len(),
+        parallel::parts(tasks, patches.len(), patches.len() * probes, Cost::Evaluate),
+    );
+    let largest = parallel::run(tasks, runs, |run| {
+        patches[run]
+            .iter()
+            .fold((0.0f32, 0.0f32), |largest, patch| {
+                let (mut along, mut across) = largest;
+                for line in 0..=PROBES {
+                    let row = patch.row(at(line));
+                    for step in 0..PROBES {
+                        let (from, to) = (at(step), at(step + 1));
+                        let middle = (from + to) * 0.5;
+                        let sag = |point: &dyn Fn(f32) -> Vec3| {
+                            point(middle).distance((point(from) + point(to)) * 0.5)
+                        };
+                        along = along.max(sag(&|u| patch.point(u, at(line)).0));
+                        across = across.max(sag(&|v| patch.at(&row, at(line), v).0));
+                    }
                 }
-            }
-            (along, across)
-        })
-        .reduce(|| (0.0, 0.0), |a, b| (a.0.max(b.0), a.1.max(b.1)));
+                (along, across)
+            })
+    });
+    let (along, across) = largest
+        .into_iter()
+        .fold((0.0f32, 0.0f32), |a, b| (a.0.max(b.0), a.1.max(b.1)));
     // Where the surface bends both ways, the middle of a quad is off by
     // both, so each way gets half of it.
     let tolerance = (tolerance * 0.5).max(f32::EPSILON);
@@ -291,7 +306,7 @@ fn tessellate<S: Surface>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         .groups(0)
         .into_iter()
         .map(|surface| {
-            let (rings, sides) = detail(&patches[surface.clone()], tolerance);
+            let (rings, sides) = detail_on(inputs.tasks(), &patches[surface.clone()], tolerance);
             (surface, rings, sides)
         })
         .collect();
@@ -306,7 +321,8 @@ fn tessellate<S: Surface>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
                 )
             });
 
-    // Each patch writes its grid right where it is kept, on every core.
+    // Each patch writes its grid right where it is kept.
+    let tasks = inputs.tasks();
     let mut positions = outputs.alloc_unset::<Vec3>(0, vertices);
     let mut normals = outputs.alloc_unset::<Vec3>(1, vertices);
     let mut uvs = outputs.alloc_unset::<Vec2>(2, vertices);
@@ -324,16 +340,31 @@ fn tessellate<S: Surface>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         uvs = rest;
         let (i, rest) = std::mem::take(&mut indices).split_at_mut(count * per_patch_corners);
         indices = rest;
-        p.par_chunks_mut(per_patch)
-            .zip(n.par_chunks_mut(per_patch))
-            .zip(u.par_chunks_mut(per_patch))
-            .zip(i.par_chunks_mut(per_patch_corners))
-            .zip(&patches[surface])
-            .with_min_len(crate::parallel::min_len(count, count * per_patch))
-            .enumerate()
-            .for_each(|(index, ((((p, n), u), i), patch))| {
+        let runs = parallel::even(
+            count,
+            parallel::parts(tasks, count, count * per_patch, Cost::Evaluate),
+        );
+        let lens = |per: usize| runs.iter().map(move |run| run.len() * per);
+        let parts: Vec<_> = parallel::cut(p, lens(per_patch))
+            .into_iter()
+            .zip(parallel::cut(n, lens(per_patch)))
+            .zip(parallel::cut(u, lens(per_patch)))
+            .zip(parallel::cut(i, lens(per_patch_corners)))
+            .zip(runs.iter().cloned())
+            .collect();
+        let patches = &patches[surface];
+        parallel::run(tasks, parts, |((((p, n), u), i), run)| {
+            let chunks = p
+                .chunks_mut(per_patch)
+                .zip(n.chunks_mut(per_patch))
+                .zip(u.chunks_mut(per_patch))
+                .zip(i.chunks_mut(per_patch_corners));
+            for (index, ((((p, n), u), i), patch)) in chunks.zip(&patches[run.clone()]).enumerate()
+            {
+                let index = run.start + index;
                 grid(patch, rings, sides, first + index * per_patch, p, n, u, i)
-            });
+            }
+        });
         first += count * per_patch;
     }
 }

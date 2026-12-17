@@ -3,6 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     num::NonZeroU32,
+    sync::Arc,
 };
 
 use oneiroi_core::{
@@ -10,6 +11,7 @@ use oneiroi_core::{
     node::{Caps, GpuKernel, Inputs, NodeDef},
     shader::{self, CALL_WINDOW, GATHER, GATHER_CALL_WORDS, ShaderError, WORKGROUP_SIZE},
     store::{ContentKey, Handle, KeyMap, Store},
+    tasks::TaskPool,
 };
 
 use crate::background::{Background, PipelineCache};
@@ -397,6 +399,12 @@ impl GpuExecutor {
     /// is brought back for it. 0 sends all the device can take to it.
     pub fn set_small_on_cpu(&mut self, words: usize) {
         self.small_on_cpu = words;
+    }
+
+    /// Where the kernels which run on the CPU split their work up, see
+    /// [`CpuExecutor::set_tasks`].
+    pub fn set_tasks(&mut self, tasks: Arc<dyn TaskPool>) {
+        self.cpu.set_tasks(tasks);
     }
 
     /// Whether the CPU may take work which reads `inputs`: it has them
@@ -1428,7 +1436,17 @@ pub struct DeferredExecutor {
 
 impl DeferredExecutor {
     pub fn attach(&mut self, device: wgpu::Device, queue: wgpu::Queue) {
-        self.gpu = Some(GpuExecutor::new(device, queue));
+        let mut gpu = GpuExecutor::new(device, queue);
+        gpu.set_tasks(self.cpu.tasks().clone());
+        self.gpu = Some(gpu);
+    }
+
+    /// Where the CPU kernels split their work up, see [`CpuExecutor::set_tasks`].
+    pub fn set_tasks(&mut self, tasks: Arc<dyn TaskPool>) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.set_tasks(tasks.clone());
+        }
+        self.cpu.set_tasks(tasks);
     }
 
     pub fn gpu(&self) -> Option<&GpuExecutor> {
