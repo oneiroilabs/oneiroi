@@ -335,6 +335,10 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
         (Vec3::new(40.0, 30.0, 50.0), origin),
         // Looking away from all of it.
         (Vec3::new(0.0, 0.0, 6.0), Vec3::new(0.0, 0.0, 12.0)),
+        // Close from all sides, where many pieces are near the outline.
+        (Vec3::new(2.2, 0.3, 0.1), origin),
+        (Vec3::new(-0.4, 2.6, 0.7), origin),
+        (Vec3::new(-1.3, -1.1, -1.6), origin),
         // From the middle, inside of what goes around it.
         (origin, Vec3::new(1.0, 0.2, 0.3)),
     ];
@@ -352,6 +356,19 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
         );
         compare(&gpu, &registry, &examples::<TubePatch>(), camera, &mut seen);
     }
+    // A flat square seen from below, from beyond one corner, lower and
+    // lower: whether it faces away is decided by the corner furthest
+    // away, which no line starts at, until it does not.
+    let square = [Plane::new(2.0, 2.0)];
+    let turned_away = seen.turned_away;
+    for k in 1..=60 {
+        let eye = Vec3::new(-3.0, -0.05 * k as f32, 3.0);
+        compare(&gpu, &registry, &square, (eye, origin), &mut seen);
+    }
+    assert!(
+        seen.turned_away > turned_away,
+        "the square never faced away: {seen:?}"
+    );
     eprintln!("{seen:?}");
     assert!(seen.cut > 0, "nothing was cut: {seen:?}");
     assert!(seen.hidden > 0, "nothing was hidden: {seen:?}");
