@@ -144,8 +144,8 @@ impl DrawStage {
         view: &DrawView,
     ) {
         self.receive_pipelines();
-        if self.gpu.is_none() {
-            self.gpu = Some((device.clone(), queue.clone()));
+        if self.device.is_none() {
+            self.device = Some(device.clone());
         }
         self.counts.receive();
         self.counts.fit(device, index + 1);

@@ -14,6 +14,7 @@ mod work;
 
 pub use instanced::Instanced;
 pub use scatter::Scattered;
+pub use times::PassTime;
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -101,9 +102,9 @@ pub struct DrawStage {
     cache: Option<PipelineCache>,
     /// The vertex buffer of every multi draw of buckets, made once.
     bucket_vertices: Option<wgpu::Buffer>,
-    /// The device and queue views are prepared with, which the work of
-    /// the views is handed over to.
-    gpu: Option<(wgpu::Device, wgpu::Queue)>,
+    /// The device views are prepared with, which the groups of their LOD
+    /// prepass are made on.
+    device: Option<wgpu::Device>,
     /// The views which went through the LOD prepass together last time.
     prepass_groups: Mutex<Vec<PrepassGroup>>,
     /// How long each pass takes, while benchmarks measure it.
@@ -131,7 +132,7 @@ impl DrawStage {
             background: None,
             cache: None,
             bucket_vertices: None,
-            gpu: None,
+            device: None,
             prepass_groups: Mutex::new(Vec::new()),
             times: None,
         }

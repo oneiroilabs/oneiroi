@@ -58,7 +58,7 @@ impl DrawStage {
         let Some(Some(pipeline)) = self.pipelines.get(&prepared.key) else {
             return;
         };
-        self.submit_work(std::iter::once((index, view)));
+        self.record_work(encoder, std::iter::once((index, view)));
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw Pass"),
@@ -102,7 +102,7 @@ impl DrawStage {
         let Some(first) = self.views.first() else {
             return;
         };
-        self.submit_work(self.views.iter().enumerate());
+        self.record_work(encoder, self.views.iter().enumerate());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw All Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {

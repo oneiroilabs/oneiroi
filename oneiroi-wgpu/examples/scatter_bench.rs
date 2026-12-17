@@ -200,9 +200,20 @@ fn main() {
                     stage.render(&mut encoder, &target, None);
                     stage.resolve_pass_times(&mut encoder);
                     queue.submit([encoder.finish()]);
-                    for (at, (label, time)) in
-                        stage.take_pass_times(&device).into_iter().enumerate()
-                    {
+                    let taken = stage.take_pass_times(&device);
+                    // How long the device had nothing of the stage to do
+                    // between its passes, and from the start of the first
+                    // to the end of the last.
+                    let idle = taken
+                        .windows(2)
+                        .map(|pair| pair[1].start.saturating_sub(pair[0].end))
+                        .sum();
+                    let span = taken.last().map_or(Duration::ZERO, |last| last.end);
+                    let lengths = taken
+                        .iter()
+                        .map(|pass| (pass.label, pass.length()))
+                        .chain([("idle", idle), ("span", span)]);
+                    for (at, (label, time)) in lengths.enumerate() {
                         match times.get_mut(at) {
                             Some((known, all)) if *known == label => all.push(time),
                             _ => times.insert(at, (label, vec![time])),
