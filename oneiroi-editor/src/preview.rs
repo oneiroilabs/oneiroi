@@ -108,7 +108,8 @@ impl<Message> shader::Program<Message> for Preview {
         cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
         let budget = matches!(self.detail, Detail::Triangles(_));
-        if let Event::Window(iced::window::Event::RedrawRequested(_)) = event {
+        if let Event::Window(iced::window::Event::RedrawRequested(at)) = event {
+            crate::profile::frames::redraw(*at);
             // Draw again while the detail of a budget is not found yet.
             let mut session = self.session.lock().unwrap();
             if budget && session.settling > 0 {
@@ -151,6 +152,7 @@ impl<Message> shader::Program<Message> for Preview {
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 cursor.position_in(bounds)?;
+                crate::profile::frames::wheel();
                 let amount = match delta {
                     mouse::ScrollDelta::Lines { y, .. } => *y,
                     mouse::ScrollDelta::Pixels { y, .. } => y * 0.02,
@@ -285,8 +287,10 @@ impl Primitive for Shot {
     ) {
         // How long this takes, for the performance monitor.
         let start = self.session.lock().unwrap().times.begin();
+        let at = std::time::Instant::now();
         self.prepare_frame(pipeline, device, queue, bounds, viewport);
         self.session.lock().unwrap().times.end(start);
+        crate::profile::frames::prepared(at, std::time::Instant::now());
     }
 
     fn render(

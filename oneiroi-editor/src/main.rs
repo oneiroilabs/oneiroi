@@ -246,6 +246,15 @@ impl Editor {
             script: Script::default(),
         }
         .with_docs()
+        .opened(std::env::var("ONEIROI_OPEN").ok())
+    }
+
+    /// Opens `graph` right away, for runs with `ONEIROI_FRAME_LOG`.
+    fn opened(mut self, graph: Option<String>) -> Self {
+        if let Some(graph) = graph {
+            let _ = self.update(Message::Open(graph));
+        }
+        self
     }
 
     fn with_docs(mut self) -> Self {

@@ -101,3 +101,78 @@ pub fn report(title: &str) {
         );
     }
 }
+
+/// A line per frame of the preview, to `ONEIROI_FRAME_LOG`: when the
+/// redraw started, when the preview prepared, and the wheel events since
+/// the frame before. Microseconds since the first frame.
+pub mod frames {
+    use std::io::Write;
+    use std::sync::Mutex;
+    use std::time::Instant;
+
+    struct Log {
+        file: std::io::BufWriter<std::fs::File>,
+        origin: Instant,
+        redraw: Option<Instant>,
+        wheels: u32,
+        last_wheel: Option<Instant>,
+    }
+
+    static LOG: Mutex<Option<Log>> = Mutex::new(None);
+    static OPENED: std::sync::Once = std::sync::Once::new();
+
+    fn with(f: impl FnOnce(&mut Log)) {
+        OPENED.call_once(|| {
+            if let Some(path) = std::env::var_os("ONEIROI_FRAME_LOG") {
+                let mut file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+                writeln!(
+                    file,
+                    "redraw_us,prepare_us,prepared_us,wheels,last_wheel_us"
+                )
+                .unwrap();
+                *LOG.lock().unwrap() = Some(Log {
+                    file,
+                    origin: Instant::now(),
+                    redraw: None,
+                    wheels: 0,
+                    last_wheel: None,
+                });
+            }
+        });
+        if let Some(log) = LOG.lock().unwrap().as_mut() {
+            f(log);
+        }
+    }
+
+    pub fn redraw(at: Instant) {
+        with(|log| log.redraw = Some(at));
+    }
+
+    pub fn wheel() {
+        with(|log| {
+            log.wheels += 1;
+            log.last_wheel = Some(Instant::now());
+        });
+    }
+
+    pub fn prepared(start: Instant, end: Instant) {
+        with(|log| {
+            let us = |at: Option<Instant>| {
+                at.map_or(-1, |at| {
+                    at.saturating_duration_since(log.origin).as_micros() as i64
+                })
+            };
+            let line = format!(
+                "{},{},{},{},{}",
+                us(log.redraw),
+                us(Some(start)),
+                us(Some(end)),
+                log.wheels,
+                us(log.last_wheel)
+            );
+            writeln!(log.file, "{line}").unwrap();
+            log.file.flush().unwrap();
+            log.wheels = 0;
+        });
+    }
+}
