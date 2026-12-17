@@ -1,4 +1,4 @@
-//! The compute work of the views, handed over right before the draw.
+//! The compute work of the views, recorded right before the draw.
 
 use std::sync::atomic::Ordering;
 
@@ -24,31 +24,19 @@ fn folded(count: u32, per: u32) -> (u32, u32) {
 }
 
 impl DrawStage {
-    /// Hands over what views compute before they are drawn, in a command
-    /// buffer of its own, before the draw is recorded: the culling of all
-    /// of them in one pass, then the steps of their LOD prepass, each step
-    /// of all of them in one pass, and the copies of what they counted.
+    /// Records what views compute before they are drawn into `encoder`,
+    /// before the draw: the culling of all of them in one pass, then the
+    /// steps of their LOD prepass, each step of all of them in one pass,
+    /// and the copies of what they counted. Returns whether there was any.
     ///
-    /// Not into the encoder of the draw: on an RX 7800 XT (Vulkan, AMD
-    /// driver) task and mesh shaders in the same command buffer as the
-    /// prepass sometimes saw it unfinished, and whole values went missing
-    /// for a frame. Barriers which name the task and mesh stages did not
-    /// help, a submission of its own does.
-    pub(super) fn submit_work<'a>(&self, views: impl Iterator<Item = (usize, &'a View)> + Clone) {
-        let Some((device, queue)) = &self.gpu else {
-            return;
-        };
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Oneiroi Views Work"),
-        });
-        if self.record_work(&mut encoder, views) {
-            queue.submit([encoder.finish()]);
-        }
-    }
-
-    /// Records the work of [`DrawStage::submit_work`], and whether there
-    /// was any.
-    fn record_work<'a>(
+    /// In the encoder of the draw, not a submission of its own: on an
+    /// RX 7800 XT a submission between them left the device idle for
+    /// 0.05 ms a frame (0.9 ms under RGP), the CPU's time from one submit
+    /// to the next. It was a submission of its own while the mesh path
+    /// had a task shader: task and mesh shaders in the same command buffer
+    /// as the prepass sometimes saw it unfinished, and whole values went
+    /// missing for a frame. The mesh path has no task shader since.
+    pub(super) fn record_work<'a>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         views: impl Iterator<Item = (usize, &'a View)> + Clone,
@@ -180,7 +168,7 @@ impl DrawStage {
             }
         }
         let groups = {
-            let Some((device, _)) = &self.gpu else {
+            let Some(device) = &self.device else {
                 return recorded;
             };
             let mut cached = self

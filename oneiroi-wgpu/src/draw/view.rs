@@ -43,7 +43,7 @@ pub(super) struct Prepared {
 
 /// What a view computes before it is drawn: the culling of instances
 /// and the LOD prepass. It is handed over for all views together, once a
-/// frame, right before the draw, see [`DrawStage::submit_work`].
+/// frame, right before the draw, see [`DrawStage::record_work`].
 pub(super) struct Work {
     /// The bind group of the culling and how many instances it goes over.
     pub(super) cull: Option<(wgpu::BindGroup, u32)>,

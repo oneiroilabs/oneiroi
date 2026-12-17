@@ -16,6 +16,22 @@ pub(super) struct PassTimes {
     period: f64,
 }
 
+/// When the device worked on a pass of a frame, from the start of the
+/// first pass of that frame.
+#[derive(Clone, Copy, Debug)]
+pub struct PassTime {
+    pub label: &'static str,
+    pub start: Duration,
+    pub end: Duration,
+}
+
+impl PassTime {
+    /// How long the device worked on the pass.
+    pub fn length(&self) -> Duration {
+        self.end.saturating_sub(self.start)
+    }
+}
+
 /// How many passes one frame can measure. Those beyond are not measured.
 const TIMED_PASSES: u32 = 32;
 
@@ -116,10 +132,12 @@ impl DrawStage {
         encoder.copy_buffer_to_buffer(&times.resolved, 0, &times.read, 0, used as u64 * 16);
     }
 
-    /// How long the device worked on each pass since the last call, in
-    /// order, once what [`DrawStage::resolve_pass_times`] recorded was
-    /// submitted. Waits for the device: only for benchmarks.
-    pub fn take_pass_times(&self, device: &wgpu::Device) -> Vec<(&'static str, Duration)> {
+    /// When the device worked on each pass since the last call, in order,
+    /// once what [`DrawStage::resolve_pass_times`] recorded was submitted.
+    /// The time between one pass's end and the next's start is time the
+    /// device was given nothing of this stage to do. Waits for the device:
+    /// only for benchmarks.
+    pub fn take_pass_times(&self, device: &wgpu::Device) -> Vec<PassTime> {
         let Some(times) = &self.times else {
             return Vec::new();
         };
@@ -151,12 +169,17 @@ impl DrawStage {
             bytemuck::pod_collect_to_vec(&mapped)
         };
         times.read.unmap();
+        let first = ticks[0];
+        let since = |tick: u64| {
+            Duration::from_nanos((tick.saturating_sub(first) as f64 * times.period) as u64)
+        };
         passes
             .into_iter()
             .zip(ticks.as_chunks::<2>().0)
-            .map(|(label, [start, end])| {
-                let nanoseconds = end.saturating_sub(*start) as f64 * times.period;
-                (label, Duration::from_nanos(nanoseconds as u64))
+            .map(|(label, [start, end])| PassTime {
+                label,
+                start: since(*start),
+                end: since(*end),
             })
             .collect()
     }
