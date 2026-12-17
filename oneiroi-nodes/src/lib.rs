@@ -35,6 +35,7 @@ pub fn register(registry: &mut NodeRegistry) {
     instance::register(registry);
     nurbs_surface::register(registry);
     primitive::dim3::register(registry);
+    distribute::register(registry);
 }
 
 /// A data type with what people see of it, see [`describe_type!`].
@@ -69,6 +70,7 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &instance::INSTANCE_META,
         &instance::TRANSFORM_META,
         &instance::REALIZE_META,
+        &distribute::DISTRIBUTE_META,
         &nurbs_surface::ARC_META,
         &nurbs_surface::REVOLVE_META,
         &nurbs_surface::LOFT_META,
@@ -108,7 +110,10 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
     meta.add_trait(curve::OUTLINE_META);
     meta.add_trait(surface::SURFACE_META);
     meta.add_trait(instance::PLACEABLE_META);
+    meta.add_trait(instance::POINTS_META);
+    meta.add_trait(distribute::DISTRIBUTABLE_META);
     meta.add_trait(primitive::dim3::PRIMITIVE_META);
     instance::describe(meta);
+    distribute::describe(meta);
     gizmo::describe(meta);
 }

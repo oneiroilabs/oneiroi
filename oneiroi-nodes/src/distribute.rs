@@ -24,10 +24,16 @@ use crate::{
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
     surface::Surface,
 };
-use oneiroi_core::types::DataType;
+use bytemuck::{Pod, Zeroable};
+use oneiroi_core::types::{DataType, Field, FieldType, Layout, Scalar};
 
+mod nodes;
 #[cfg(test)]
 mod tests;
+
+pub use nodes::{DISTRIBUTABLE, DISTRIBUTE, Scattered, register, scattered_type};
+#[cfg(feature = "meta")]
+pub use nodes::{DISTRIBUTABLE_META, DISTRIBUTE_META, describe};
 
 /// Which part of a shape points are spread over.
 #[repr(u32)]
@@ -44,6 +50,11 @@ pub enum Domain {
 }
 
 impl Domain {
+    /// What a stored word is, the same as [`Domain::from_choice`].
+    pub fn from_word(word: u32) -> Self {
+        Self::from_choice(word as usize)
+    }
+
     pub const CHOICES: &[&str] = &["outline", "inside", "edges"];
 
     /// The domain of choice `index`. Anything beyond the last is the last,
@@ -71,6 +82,11 @@ pub enum Strategy {
 }
 
 impl Strategy {
+    /// What a stored word is, the same as [`Strategy::from_choice`].
+    pub fn from_word(word: u32) -> Self {
+        Self::from_choice(word as usize)
+    }
+
     pub const CHOICES: &[&str] = &["random", "grid", "grid_random"];
 
     pub fn from_choice(index: usize) -> Self {
@@ -108,6 +124,11 @@ impl Spacing {
 /// A shape points can be spread over: each element a box of parameters of
 /// one to three dimensions for every [`Domain`] it has.
 pub trait Distributable: DataType + Send + Sync {
+    /// The name of [`Distributed`] of it, `distribution<name>` by
+    /// convention, its WGSL struct, and the WGSL struct of [`Scattered`]
+    /// of it.
+    const DISTRIBUTION: (&'static str, &'static str, &'static str);
+
     /// How many parameters `domain` has, or `None` without it.
     fn dims(domain: Domain) -> Option<u32>;
 
@@ -135,8 +156,10 @@ fn surface_frame<S: Surface>(patch: &S, u: f32, v: f32) -> MovingFrame {
 }
 
 macro_rules! surfaces {
-    ($($ty:ty),* $(,)?) => {$(
+    ($($ty:ty: $name:literal, $wgsl:literal, $scattered:literal);* $(;)?) => {$(
         impl Distributable for $ty {
+            const DISTRIBUTION: (&'static str, &'static str, &'static str) = ($name, $wgsl, $scattered);
+
             fn dims(domain: Domain) -> Option<u32> {
                 match domain {
                     Domain::Outline => Some(2),
@@ -152,11 +175,22 @@ macro_rules! surfaces {
 }
 
 surfaces!(
-    Sphere, Torus, Cylinder, Cone, Disk, Plane, NurbsPatch, TubePatch, SweptPatch,
+    Sphere: "distribution<sphere>", "DistributedSphere", "ScatteredSphere";
+    Torus: "distribution<torus>", "DistributedTorus", "ScatteredTorus";
+    Cylinder: "distribution<cylinder>", "DistributedCylinder", "ScatteredCylinder";
+    Cone: "distribution<cone>", "DistributedCone", "ScatteredCone";
+    Disk: "distribution<disk>", "DistributedDisk", "ScatteredDisk";
+    Plane: "distribution<plane>", "DistributedPlane", "ScatteredPlane";
+    NurbsPatch: "distribution<nurbs_patch>", "DistributedNurbsPatch", "ScatteredNurbsPatch";
+    TubePatch: "distribution<tube_patch>", "DistributedTubePatch", "ScatteredTubePatch";
+    SweptPatch: "distribution<swept_patch>", "DistributedSweptPatch", "ScatteredSweptPatch";
 );
 
 /// A segment of a curve: its outline is itself, its parameter `u`.
 impl Distributable for CubicNurbsSegmentCache {
+    const DISTRIBUTION: (&'static str, &'static str, &'static str) =
+        ("distribution<curve>", "DistributedCurve", "ScatteredCurve");
+
     fn dims(domain: Domain) -> Option<u32> {
         match domain {
             Domain::Outline => Some(1),
@@ -229,6 +263,105 @@ impl PointId {
 pub struct Point {
     pub id: PointId,
     pub frame: EvaluatedFrame,
+}
+
+/// How points are spread over one element, worked out once for it: who it
+/// is, how it is spread, and what was measured of it. Everything a point
+/// needs besides the element itself, so points can be made of it again
+/// and again, every frame and every view, without measuring anything.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct Recipe {
+    /// The group of the shape, and which element of the group it is.
+    pub group: u32,
+    pub element: u32,
+    pub seed: u32,
+    /// A [`Strategy`], see [`Recipe::strategy`].
+    pub strategy: u32,
+    /// A [`Domain`], see [`Recipe::domain`].
+    pub domain: u32,
+    pub jitter: f32,
+    /// Points per unit of the measure, as asked for.
+    pub density: f32,
+    /// What [`measure`] found: the size, and the most it stretches.
+    pub size: f32,
+    pub stretch: f32,
+    /// How many cells the base grid has along each parameter.
+    pub base: [u32; 3],
+    /// How deep the tree goes, and how much of its deepest level is kept.
+    /// Nothing is kept of an element without points: a `fraction` of
+    /// zero at level zero.
+    pub deepest: u32,
+    pub fraction: f32,
+}
+
+impl Recipe {
+    pub fn strategy(&self) -> Strategy {
+        Strategy::from_word(self.strategy)
+    }
+
+    pub fn domain(&self) -> Domain {
+        Domain::from_word(self.domain)
+    }
+
+    /// How many cells the base grid has in all, of `dims` parameters.
+    pub fn cells(&self, dims: u32) -> u32 {
+        self.base[..dims as usize].iter().product()
+    }
+}
+
+impl DataType for Recipe {
+    type ConfigurationOptions = ();
+
+    const NAME: &'static str = "distribute_recipe";
+    const WGSL: &'static str = "DistributeRecipe";
+    const SCALAR: Scalar = Scalar::U32;
+    const LAYOUT: Layout = Layout::Struct(&[
+        Field::new("group", FieldType::U32),
+        Field::new("element", FieldType::U32),
+        Field::new("seed", FieldType::U32),
+        Field::new("strategy", FieldType::U32),
+        Field::new("domain", FieldType::U32),
+        Field::new("jitter", FieldType::F32),
+        Field::new("density", FieldType::F32),
+        Field::new("size", FieldType::F32),
+        Field::new("stretch", FieldType::F32),
+        Field::new("base_x", FieldType::U32),
+        Field::new("base_y", FieldType::U32),
+        Field::new("base_z", FieldType::U32),
+        Field::new("deepest", FieldType::U32),
+        Field::new("fraction", FieldType::F32),
+    ]);
+}
+
+/// An element of a shape with its [`Recipe`]: what Distribute Points
+/// gives. The points themselves are never stored; whoever needs them
+/// makes them of this, as many as it needs, where it needs them. The
+/// shape is copied in, so nothing else has to come along.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Distributed<D> {
+    pub source: D,
+    pub recipe: Recipe,
+}
+
+// SAFETY: a `DataType` is made of whole words and aligned like them, and
+// so is a `Recipe`: there is no padding between or after them, and any
+// words are a valid value of both.
+unsafe impl<D: DataType> Zeroable for Distributed<D> {}
+unsafe impl<D: DataType> Pod for Distributed<D> {}
+
+impl<D: Distributable> DataType for Distributed<D> {
+    type ConfigurationOptions = ();
+
+    const NAME: &'static str = D::DISTRIBUTION.0;
+    const WGSL: &'static str = D::DISTRIBUTION.1;
+    const SCALAR: Scalar = D::SCALAR;
+    const LAYOUT: Layout = Layout::Struct(&[
+        Field::nested("source", D::INFO),
+        Field::nested("recipe", Recipe::INFO),
+    ]);
+    const PARTS: bool = D::PARTS;
 }
 
 /// A hash which scatters neighbouring numbers far apart (PCG). The same as
@@ -376,6 +509,65 @@ fn depth(wanted: f32, dims: u32) -> (u32, f32) {
     (level, fraction)
 }
 
+/// The recipe of `element`, which is element `index` of group `group`:
+/// it is measured, and its base grid and tree are worked out.
+pub fn plan<D: Distributable>(element: &D, group: u32, index: u32, settings: &Settings) -> Recipe {
+    let mut recipe = Recipe {
+        group,
+        element: index,
+        seed: settings.seed,
+        strategy: settings.strategy as u32,
+        domain: settings.domain as u32,
+        jitter: settings.jitter,
+        density: settings.density,
+        size: 0.0,
+        stretch: 0.0,
+        base: [1; 3],
+        deepest: 0,
+        fraction: 0.0,
+    };
+    let Some(dims) = D::dims(settings.domain) else {
+        return recipe;
+    };
+    let measure = measure(element, settings.domain, dims);
+    let base = base_cells(&measure, dims, settings.spacing);
+    let cells = base[..dims as usize].iter().product::<u32>() as f32;
+    // Random candidates are kept where the shape stretches, so there have
+    // to be as many more of them as it stretches at most. The lattice is
+    // never thinned, the parameters decide where it is.
+    let wanted = match settings.strategy {
+        Strategy::Random => settings.density * measure.stretch,
+        Strategy::Grid | Strategy::GridRandom => settings.density * measure.size,
+    } / cells;
+    recipe.size = measure.size;
+    recipe.stretch = measure.stretch;
+    recipe.base = base;
+    if wanted > 0.0 && measure.size > 0.0 {
+        (recipe.deepest, recipe.fraction) = depth(wanted, dims);
+    }
+    recipe
+}
+
+/// The recipe of every element of `elements`, which are in `groups`.
+pub fn plan_all<D: Distributable>(
+    elements: &[D],
+    groups: &[Range<usize>],
+    settings: &Settings,
+) -> Vec<Recipe> {
+    let mut recipes = Vec::with_capacity(elements.len());
+    for (group, range) in groups.iter().enumerate() {
+        for (element, index) in range.clone().enumerate() {
+            recipes.push(plan(
+                &elements[index],
+                group as u32,
+                element as u32,
+                settings,
+            ));
+        }
+    }
+    recipes
+}
+
 /// Every point of `elements`, which are in `groups`, spread as `settings`
 /// say. Points are ordered by element, then by level, then by cell.
 pub fn distribute<D: Distributable>(
@@ -383,58 +575,37 @@ pub fn distribute<D: Distributable>(
     groups: &[Range<usize>],
     settings: &Settings,
 ) -> Vec<Point> {
-    let Some(dims) = D::dims(settings.domain) else {
-        return Vec::new();
-    };
     let mut points = Vec::new();
     for (group, range) in groups.iter().enumerate() {
         for (element, index) in range.clone().enumerate() {
-            spread(
-                &elements[index],
-                dims,
-                group as u32,
-                element as u32,
-                settings,
-                &mut points,
-            );
+            let element = Distributed {
+                source: elements[index],
+                recipe: plan(&elements[index], group as u32, element as u32, settings),
+            };
+            spread(&element, &mut points);
         }
     }
     points
 }
 
-fn spread<D: Distributable>(
-    element: &D,
-    dims: u32,
-    group: u32,
-    index: u32,
-    settings: &Settings,
-    points: &mut Vec<Point>,
-) {
-    let domain = settings.domain;
-    let measure = measure(element, domain, dims);
-    let base = base_cells(&measure, dims, settings.spacing);
-    let cells = base[..dims as usize].iter().product::<u32>() as f32;
-    let area_test = settings.strategy == Strategy::Random;
-    // Random candidates are kept where the shape stretches, so there have
-    // to be as many more of them as it stretches at most. The lattice is
-    // never thinned, the parameters decide where it is.
-    let wanted = match area_test {
-        true => settings.density * measure.stretch,
-        false => settings.density * measure.size,
-    } / cells;
-    if !(wanted > 0.0) || measure.size <= 0.0 {
+/// Every point of one element, as its recipe says.
+pub fn spread<D: Distributable>(element: &Distributed<D>, points: &mut Vec<Point>) {
+    let recipe = &element.recipe;
+    let domain = recipe.domain();
+    let Some(dims) = D::dims(domain) else {
         return;
-    }
-    let (deepest, fraction) = depth(wanted, dims);
-
-    for b in 0..cells as u32 {
+    };
+    let source = &element.source;
+    let base = recipe.base;
+    let area_test = recipe.strategy() == Strategy::Random;
+    for b in 0..recipe.cells(dims) {
         let mut base_cell = [0u32; 3];
         let mut rest = b;
         for axis in 0..dims as usize {
             base_cell[axis] = rest % base[axis];
             rest /= base[axis];
         }
-        for level in 0..=deepest {
+        for level in 0..=recipe.deepest {
             let side = 1u32 << level;
             for c in 0..side.pow(dims) {
                 let mut cell = [0u32; 3];
@@ -448,31 +619,31 @@ fn spread<D: Distributable>(
                     continue;
                 }
                 let id = PointId {
-                    group,
-                    element: index,
+                    group: recipe.group,
+                    element: recipe.element,
                     base: base_cell,
                     level,
                     cell,
                 };
-                let h = id.hash(settings.seed);
-                if level == deepest && unit(pcg(h ^ 1)) >= fraction {
+                let h = id.hash(recipe.seed);
+                if level == recipe.deepest && unit(pcg(h ^ 1)) >= recipe.fraction {
                     continue;
                 }
-                let local = place(cell, level, dims, h, settings);
+                let local = place(cell, level, dims, h, recipe);
                 let mut p = Vec3::ZERO;
                 for axis in 0..dims as usize {
                     p[axis] = ((base_cell[axis] as f32 + local[axis]) / base[axis] as f32)
                         .clamp(0.0, 1.0);
                 }
                 if area_test {
-                    let s = stretch(element, domain, dims, p);
-                    if unit(pcg(h ^ 5)) * measure.stretch >= s {
+                    let s = stretch(source, domain, dims, p);
+                    if unit(pcg(h ^ 5)) * recipe.stretch >= s {
                         continue;
                     }
                 }
                 points.push(Point {
                     id,
-                    frame: element.frame(domain, p).into(),
+                    frame: source.frame(domain, p).into(),
                 });
             }
         }
@@ -481,13 +652,13 @@ fn spread<D: Distributable>(
 
 /// Where in its cell of the base grid, in `0..1` along each parameter, the
 /// candidate of `cell` at `level` is.
-fn place(cell: [u32; 3], level: u32, dims: u32, hash: u32, settings: &Settings) -> Vec3 {
+fn place(cell: [u32; 3], level: u32, dims: u32, hash: u32, recipe: &Recipe) -> Vec3 {
     let size = 1.0 / (1u32 << level) as f32;
     let mut local = Vec3::ZERO;
     for axis in 0..dims as usize {
         let corner = cell[axis] as f32 * size;
         let random = unit(pcg(hash ^ (2 + axis as u32)));
-        local[axis] = match settings.strategy {
+        local[axis] = match recipe.strategy() {
             // Anywhere in the parent: every parent holds the candidates of
             // all but its first child, so each level covers it evenly.
             Strategy::Random => match level {
@@ -495,9 +666,7 @@ fn place(cell: [u32; 3], level: u32, dims: u32, hash: u32, settings: &Settings) 
                 _ => (cell[axis] >> 1) as f32 * size * 2.0 + random * size * 2.0,
             },
             Strategy::Grid => corner,
-            Strategy::GridRandom => {
-                corner + (random - 0.5) * settings.jitter.clamp(0.0, 1.0) * size
-            }
+            Strategy::GridRandom => corner + (random - 0.5) * recipe.jitter.clamp(0.0, 1.0) * size,
         };
     }
     local

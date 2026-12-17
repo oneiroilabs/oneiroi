@@ -2774,6 +2774,7 @@ mod tests {
                 "Curve / Sweep",
                 "Curve / To Curve",
                 "Curve / Translate Curve",
+                "Instance / Distribute Points",
                 "Instance / Instance on Points",
                 "Instance / Realize Instances",
                 "Instance / Transform",

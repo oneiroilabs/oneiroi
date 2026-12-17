@@ -1023,8 +1023,9 @@ mod tests {
         // 32 before NURBS surfaces, which add Revolve, Loft, and Instance on
         // Points, Transform both ways and Realize for their patches. Each of
         // the 6 primitives has its node, the same 5 and To NURBS Surface.
-        // Polyline came later.
-        assert_eq!(checked, 32 + 2 + 5 + 6 * (1 + 5 + 1) + 1);
+        // Polyline came later, then Distribute Points for each of the 9
+        // surfaces and Instance on Points of each of the 11 shapes on them.
+        assert_eq!(checked, 32 + 2 + 5 + 6 * (1 + 5 + 1) + 1 + 9 * (1 + 11));
 
         // And so does everything which says it can be drawn as it is: the
         // three kinds of surface, the curve and the circle.
@@ -1069,10 +1070,12 @@ mod tests {
         // the 3 which can be copied. And for NURBS surfaces Arc, Revolve,
         // Loft, a mesh, Instance on Points and Transform both ways, and
         // Realize. And for each of the 6 primitives its node, a mesh, the
-        // same 5 as well and To NURBS Surface.
+        // same 5 as well and To NURBS Surface. And for each of the 9
+        // surfaces Distribute Points, and Instance on Points of each of the
+        // 11 shapes on its points.
         assert_eq!(
             registry.iter().count(),
-            22 + 4 * 4 + 3 + 3 + 1 + 4 + 1 + 6 * (1 + 1 + 5 + 1)
+            22 + 4 * 4 + 3 + 3 + 1 + 4 + 1 + 6 * (1 + 1 + 5 + 1) + 9 * (1 + 11)
         );
         assert!(registry.get("curve.nurbs").is_some());
     }

@@ -1,6 +1,7 @@
 //! The GPU spreads the same points over every surface as the CPU, which is
 //! the reference: the same cells of the same trees hold points, and those
-//! are in the same places.
+//! are in the same places. Distribute Points makes the same recipes there
+//! as well, which say what trees there are.
 //!
 //! This needs a graphics adapter. A software one is enough. Without any it
 //! passes without having checked anything, unless `ONEIROI_REQUIRE_GPU=1`.
@@ -11,17 +12,23 @@ use std::collections::HashMap;
 
 use glam::{Mat3, Quat, Vec3};
 use oneiroi_core::{
-    node::NodeRegistry,
+    engine::{Engine, Executor},
+    node::{Card, NodeRegistry},
+    program::{ProgramBuilder, groups_param},
     shader::{DISTRIBUTE_PROBE_WORDS, probe_distribute},
 };
 use oneiroi_nodes::{
     curve::{SweptPatch, TubePatch},
-    distribute::{Distributable, Domain, PointId, Settings, Spacing, Strategy, distribute},
+    distribute::{
+        Distributable, Distributed, Domain, PointId, Recipe, Settings, Spacing, Strategy,
+        distribute,
+    },
     instance::{Placeable, Placement},
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
     surface::Surface,
 };
+use oneiroi_wgpu::GpuExecutor;
 use wgpu::util::DeviceExt;
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -37,6 +44,133 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
         common::unchecked("no device of the adapter, nothing was checked");
     }
     device.ok()
+}
+
+/// An engine which runs every kernel it can on the GPU, also small ones.
+fn gpu_engine() -> Option<Engine<GpuExecutor>> {
+    let instance = common::instance();
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .ok()?;
+    let descriptor = wgpu::DeviceDescriptor {
+        required_features: adapter.features() & oneiroi_wgpu::FEATURES,
+        required_limits: adapter.limits(),
+        ..Default::default()
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).ok()?;
+    if !GpuExecutor::supports(&device) {
+        common::unchecked_without(
+            common::Feature::BindingArrays,
+            "no binding arrays, the recipes were not checked",
+        );
+        return None;
+    }
+    let mut executor = GpuExecutor::new(device, queue);
+    executor.set_small_on_cpu(0);
+    Some(Engine::new(executor))
+}
+
+/// The recipes Distribute Points makes of `patches` in `groups`, as `engine`
+/// runs it.
+fn recipes<S: Distributable, E: Executor>(
+    engine: &mut Engine<E>,
+    registry: &NodeRegistry,
+    patches: &[S],
+    groups: &[u32],
+    settings: &Settings,
+) -> Vec<Recipe> {
+    let id = format!("distribute.points<{}>", S::NAME);
+    let node = registry
+        .get(&id)
+        .unwrap_or_else(|| panic!("`{id}` is registered"));
+    let mut b = ProgramBuilder::new(node.id);
+    let inputs: Vec<_> = node
+        .inputs
+        .iter()
+        .map(|port| match port.card {
+            Card::One => b.param_one(port.name, port.ty, port.default.words()),
+            Card::Many => b.param_words(port.name, port.ty, port.default.words()),
+            Card::Grouped => b.param_grouped(port.name, port.ty, port.default.words()),
+        })
+        .collect();
+    let outputs = b.node(node, &inputs).unwrap();
+    b.output("points", outputs[0]);
+    let program = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(program);
+    let words = |value: &[u32]| value.to_vec();
+    for (name, value) in [
+        ("shape", bytemuck::cast_slice::<S, u32>(patches).to_vec()),
+        (groups_param("shape").as_str(), words(groups)),
+        ("density", words(&[settings.density.to_bits()])),
+        ("seed", words(&[settings.seed])),
+        ("strategy", words(&[settings.strategy as u32])),
+        ("spacing", words(&[settings.spacing as u32])),
+        ("jitter", words(&[settings.jitter.to_bits()])),
+        ("domain", words(&[settings.domain as u32])),
+    ] {
+        engine.set_param_words(&mut instance, name, &value).unwrap();
+    }
+    engine.evaluate([&mut instance]);
+    engine
+        .fetch::<Distributed<S>>(&instance, "points")
+        .expect("the points were made")
+        .iter()
+        .map(|points| points.recipe)
+        .collect()
+}
+
+/// Checks that the GPU makes the recipes the CPU makes: whatever says
+/// which cells and points there are exactly, what was measured nearly.
+fn recipes_alike<S: Distributable>(
+    gpu: &mut Engine<GpuExecutor>,
+    registry: &NodeRegistry,
+    patches: &[S],
+    groups: &[u32],
+    settings: &Settings,
+    what: &str,
+) {
+    let cpu = recipes(&mut Engine::default(), registry, patches, groups, settings);
+    let gpu = recipes(gpu, registry, patches, groups, settings);
+    assert_eq!(cpu.len(), patches.len(), "{what}");
+    assert_eq!(gpu.len(), cpu.len(), "{what}");
+    let near = |a: f32, b: f32| (a - b).abs() <= 1e-4 * (1.0 + b.abs());
+    for (index, (gpu, cpu)) in gpu.iter().zip(&cpu).enumerate() {
+        let exact = |recipe: &Recipe| {
+            (
+                recipe.group,
+                recipe.element,
+                recipe.seed,
+                recipe.strategy,
+                recipe.domain,
+                recipe.base,
+                recipe.deepest,
+            )
+        };
+        assert_eq!(exact(gpu), exact(cpu), "{what}: recipe {index}");
+        assert_eq!(
+            (gpu.density, gpu.jitter),
+            (cpu.density, cpu.jitter),
+            "{what}: recipe {index}"
+        );
+        for (name, a, b) in [
+            ("size", gpu.size, cpu.size),
+            ("stretch", gpu.stretch, cpu.stretch),
+        ] {
+            assert!(
+                near(a, b),
+                "{what}: the {name} of recipe {index} is {a}, not {b}"
+            );
+        }
+        // The fraction is what is left over of the wanted candidates past
+        // the levels above, so it moves several times as much as the
+        // stretch. It only decides the few candidates whose rank falls in
+        // between.
+        let (a, b) = (gpu.fraction, cpu.fraction);
+        assert!(
+            (a - b).abs() <= 1e-3,
+            "{what}: the fraction of recipe {index} is {a}, not {b}"
+        );
+    }
 }
 
 /// A point the GPU spread: where it is in its tree, its position and its
@@ -197,6 +331,7 @@ fn placed_examples<P: Placeable>() -> Vec<P> {
 /// edge may differ, but no more than a few in a thousand.
 fn alike<S: Surface + Distributable>(
     gpu: &(wgpu::Device, wgpu::Queue),
+    engine: &mut Option<Engine<GpuExecutor>>,
     registry: &NodeRegistry,
     patches: &[S],
 ) {
@@ -228,6 +363,9 @@ fn alike<S: Surface + Distributable>(
                 jitter: 0.7,
             };
             let what = format!("`{}`, {strategy:?}, {spacing:?}", S::NAME);
+            if let Some(engine) = engine {
+                recipes_alike(engine, registry, patches, &groups, &settings, &what);
+            }
             let cpu: HashMap<PointId, _> = distribute(patches, &ranges, &settings)
                 .into_iter()
                 .map(|point| (point.id, point))
@@ -272,14 +410,30 @@ fn the_gpu_spreads_the_points_the_cpu_spreads() {
     };
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
+    let mut engine = gpu_engine();
 
-    alike(&gpu, &registry, &placed_examples::<Sphere>());
-    alike(&gpu, &registry, &placed_examples::<Torus>());
-    alike(&gpu, &registry, &placed_examples::<Cylinder>());
-    alike(&gpu, &registry, &placed_examples::<Cone>());
-    alike(&gpu, &registry, &placed_examples::<Disk>());
-    alike(&gpu, &registry, &placed_examples::<Plane>());
-    alike(&gpu, &registry, &placed_examples::<NurbsPatch>());
-    alike(&gpu, &registry, &placed_examples::<TubePatch>());
-    alike(&gpu, &registry, &placed_examples::<SweptPatch>());
+    alike(&gpu, &mut engine, &registry, &placed_examples::<Sphere>());
+    alike(&gpu, &mut engine, &registry, &placed_examples::<Torus>());
+    alike(&gpu, &mut engine, &registry, &placed_examples::<Cylinder>());
+    alike(&gpu, &mut engine, &registry, &placed_examples::<Cone>());
+    alike(&gpu, &mut engine, &registry, &placed_examples::<Disk>());
+    alike(&gpu, &mut engine, &registry, &placed_examples::<Plane>());
+    alike(
+        &gpu,
+        &mut engine,
+        &registry,
+        &placed_examples::<NurbsPatch>(),
+    );
+    alike(
+        &gpu,
+        &mut engine,
+        &registry,
+        &placed_examples::<TubePatch>(),
+    );
+    alike(
+        &gpu,
+        &mut engine,
+        &registry,
+        &placed_examples::<SweptPatch>(),
+    );
 }

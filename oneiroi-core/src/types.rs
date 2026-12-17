@@ -153,9 +153,14 @@ impl TypeInfo {
 
 impl TypeInfo {
     /// Whether values of this type are stored as elements of `element`:
-    /// of the type itself, or instance rows for instances.
+    /// of the type itself, or for a type with a prototype, instance rows or
+    /// any other type which is laid out the same, which a type for every
+    /// shape is made of the way [`TypeInfo::instances`] makes instances.
     pub fn stored_as(&self, element: &TypeInfo) -> bool {
-        self == element || (self.prototype.is_some() && *element == InstanceRow::INFO)
+        self == element
+            || (self.prototype.is_some()
+                && (*element == InstanceRow::INFO
+                    || (self.words == element.words && self.layout == element.layout)))
     }
 }
 
