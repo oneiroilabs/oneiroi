@@ -154,24 +154,39 @@ fn cs_cells_args() {
     write_args(CELLS_ARGS, min(atomicLoad(&work[CELLS]), args.cells_capacity));
 }
 
-// How many tiles the levels up to `level` of one cell are cut into.
-fn tiles_up_to(level: u32) -> u32 {
+// How many tiles the levels before `levels` of a part of a cell are cut
+// into, counted from the level of the part.
+fn tiles_before(levels: u32) -> u32 {
     var tiles = 0u;
-    for (var l = 0u; l <= level; l++) {
+    for (var l = 0u; l < levels; l++) {
         let side = 1u << l;
         tiles += (side * side + TILE - 1u) / TILE;
     }
     return tiles;
 }
 
-// Every tile of the levels of a cell which can be seen.
-@compute @workgroup_size(64)
-fn cs_cells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    let item = workgroup_index(group);
-    let at = cell_item(item);
-    let top = atomicLoad(&work[at + 2u]);
-    let count = tiles_up_to(top);
-    for (var tile = local; tile < count; tile += 64u) {
+// A part of a cell of the base grid at level `split` of its tree takes
+// over its finer levels, so that what is far away or out of view of a
+// large cell is left out in whole parts rather than point by point. Its
+// tree goes `PART_LEVELS` deep under it, the finest level of a part has
+// as many cells as 16 tiles.
+const PART_LEVELS: u32 = 5u;
+// A cell is cut into at most 64 × 64 parts.
+const MOST_SPLIT: u32 = 6u;
+
+fn split_of(recipe: DistributeRecipe) -> u32 {
+    if (recipe.deepest <= PART_LEVELS) {
+        return 0u;
+    }
+    return min(recipe.deepest - PART_LEVELS, MOST_SPLIT);
+}
+
+// Appends the tiles of `levels` levels of part `part` of cell item `item`,
+// from level `start`. A part is `region`: which one it is, and at which
+// level of the tree of the cell, in the top 8 bits.
+fn append_tiles(item: u32, start: u32, levels: u32, region: u32, first: u32, step: u32) {
+    let count = tiles_before(levels);
+    for (var tile = first; tile < count; tile += step) {
         // The level of the tile, and its first cell there.
         var level = 0u;
         var before = 0u;
@@ -190,8 +205,51 @@ fn cs_cells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         }
         let to = tile_item(slot);
         atomicStore(&work[to], item);
-        atomicStore(&work[to + 1u], level);
+        atomicStore(&work[to + 1u], start + level);
         atomicStore(&work[to + 2u], (tile - before) * TILE);
+        atomicStore(&work[to + 3u], region);
+    }
+}
+
+// Every tile of the levels of a cell which can be seen: the levels above
+// its split over all of it, the ones below for every part which can be
+// seen, as deep as it can be seen.
+@compute @workgroup_size(64)
+fn cs_cells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let item = workgroup_index(group);
+    let at = cell_item(item);
+    let index = atomicLoad(&work[at]);
+    let top = atomicLoad(&work[at + 2u]);
+    let recipe = recipe_of(index);
+    let split = split_of(recipe);
+    append_tiles(item, 0u, min(top + 1u, split), 0u, local, 64u);
+    if (top < split) {
+        return;
+    }
+    let side = 1u << split;
+    let size = vec2<f32>(f32(max(recipe.base_x, 1u)), f32(max(recipe.base_y, 1u)));
+    let cell = vec2<f32>(base_cell(recipe, atomicLoad(&work[at + 1u])).xy);
+    let reach = args.reach * abs(scale_of(index));
+    for (var part = local; part < side * side; part += 64u) {
+        let corner = cell + vec2<f32>(f32(part % side), f32(part / side)) / f32(side);
+        let span = 1.0 / f32(side);
+        let center = distribute_position(index, vec3<f32>((corner + 0.5 * span) / size, 0.0));
+        var radius = 0.0;
+        for (var i = 0u; i < 9u; i++) {
+            let at_corner = vec2<f32>(f32(i % 3u), f32(i / 3u)) * 0.5 * span;
+            let p = distribute_position(index, vec3<f32>((corner + at_corner) / size, 0.0));
+            radius = max(radius, distance(p, center));
+        }
+        radius = radius * 1.25 + reach;
+        if (outside(center, radius)) {
+            continue;
+        }
+        let levels = levels_at(recipe, depth_of(center) - radius);
+        if (!(levels > f32(split))) {
+            continue;
+        }
+        let deepest = min(top, u32(ceil(min(levels, 64.0))));
+        append_tiles(item, split, deepest - split + 1u, part | (split << 24u), 0u, 1u);
     }
 }
 
@@ -262,10 +320,16 @@ fn cs_points(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let item = cell_item(atomicLoad(&work[tile]));
     let level = atomicLoad(&work[tile + 1u]);
     let c = atomicLoad(&work[tile + 2u]) + local;
-    let side = 1u << level;
+    // The part of the cell the tile is in, see `append_tiles`.
+    let region = atomicLoad(&work[tile + 3u]);
+    let split = region >> 24u;
+    let part = region & 0xffffffu;
+    let side = 1u << (level - split);
     if (c >= side * side) {
         return;
     }
+    let parts = 1u << split;
+    let corner = vec2<u32>(part % parts, part / parts) * side;
     let index = atomicLoad(&work[item]);
     let recipe = recipe_of(index);
     let id = DistributeId(
@@ -273,7 +337,7 @@ fn cs_points(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
         recipe.element,
         base_cell(recipe, atomicLoad(&work[item + 1u])),
         level,
-        vec3<u32>(c % side, c / side, 0u),
+        vec3<u32>(corner.x + c % side, corner.y + c / side, 0u),
     );
     let candidate = distribute_candidate(index, measure_of(recipe), id, recipe.seed, recipe.strategy, recipe.jitter);
     if (!candidate.kept) {
@@ -321,12 +385,14 @@ fn cs_finish() {
     if (!(scale >= 1.0)) {
         scale = 1.0;
     }
-    let overflowed = atomicLoad(&work[CELLS]) > args.cells_capacity
-        || atomicLoad(&work[TILES]) > args.tiles_capacity;
+    // Fewer cells are not to be had by fading, only fewer tiles.
+    let overflowed = atomicLoad(&work[TILES]) > args.tiles_capacity;
     if (wanted > room || overflowed) {
         scale *= max(sqrt(wanted / room), 1.0) * 1.05;
     } else if (wanted < room * 0.5) {
-        scale = max(scale * 0.98, 1.0);
+        // As far back as would fill three quarters, half way at most, so
+        // that a view which turns away from a crowd is soon fine again.
+        scale = max(scale * clamp(sqrt(wanted / (room * 0.75)), 0.5, 0.98), 1.0);
     }
     atomicStore(&work[FADE], bitcast<u32>(min(scale, 1e6)));
 

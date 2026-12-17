@@ -40,9 +40,9 @@ pub const SCATTER_FADE: u64 = 12;
 pub const SCATTER_HEADER_WORDS: u64 = 16;
 
 /// Words of an item of either list: a cell of a base grid (element, cell,
-/// top level) or a tile of 64 cells of one level of its tree (cell item,
-/// level, first cell).
-pub const SCATTER_ITEM_WORDS: u64 = 3;
+/// top level, unused) or a tile of 64 cells of one level of its tree (cell
+/// item, level, first cell, the part of the cell it is in).
+pub const SCATTER_ITEM_WORDS: u64 = 4;
 
 /// How many cells of one level of a tree a tile holds.
 pub const SCATTER_TILE: u32 = 64;

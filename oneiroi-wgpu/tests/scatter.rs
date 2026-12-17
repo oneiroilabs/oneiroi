@@ -10,7 +10,7 @@ mod common;
 use glam::Vec3;
 use oneiroi_core::{
     node::{Drawable, NodeRegistry},
-    shader::{LodColors, SCATTER_WANTED},
+    shader::{LodColors, SCATTER_TILES, SCATTER_WANTED},
     store::Handle,
     types::{DataType, InstanceRow},
 };
@@ -77,11 +77,17 @@ struct Scene {
 const SCALE: f32 = 0.05;
 
 fn scene() -> Option<Scene> {
+    let (planes, offsets) = Plane::examples().remove(0);
+    scene_of(planes, offsets, 2000.0)
+}
+
+/// Spheres on about `points` points spread over `planes` in groups which
+/// start at `plane_offsets`.
+fn scene_of(planes: Vec<Plane>, plane_offsets: Vec<u32>, points: f32) -> Option<Scene> {
     let (device, queue) = device()?;
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
 
-    let (planes, plane_offsets) = Plane::examples().remove(0);
     let groups: Vec<_> = match plane_offsets.is_empty() {
         true => vec![0..planes.len()],
         false => plane_offsets
@@ -97,7 +103,7 @@ fn scene() -> Option<Scene> {
         domain: Domain::Outline,
         strategy: Strategy::Random,
         spacing: Spacing::Even,
-        density: 2000.0 / area,
+        density: points / area,
         seed: 5,
         jitter: 1.0,
     };
@@ -182,6 +188,8 @@ struct Made {
     wanted: u32,
     /// How many pixels were drawn.
     drawn: usize,
+    /// How many tiles of cells were looked at.
+    tiles: u32,
 }
 
 impl Scene {
@@ -275,6 +283,7 @@ impl Scene {
         Made {
             rows,
             wanted: work[SCATTER_WANTED as usize],
+            tiles: work[SCATTER_TILES as usize],
             drawn,
         }
     }
@@ -551,4 +560,33 @@ fn further_away_fewer_of_the_same_points_are_made() {
         closer = Some(now);
     }
     assert!(grown_in > 0, "no copy was growing in");
+}
+
+/// A cell of a large ground with many points is cut into parts, each seen
+/// or not and as fine as it is seen on its own: from close by, only the
+/// parts in view are looked at, and what is made is still what the CPU
+/// spreads.
+#[test]
+fn the_parts_of_a_large_cell_are_seen_on_their_own() {
+    let Some(scene) = scene_of(vec![Plane::new(64.0, 64.0)], vec![0, 1], 100_000.0) else {
+        return;
+    };
+    let recipes = plan_all(&scene.planes, &scene.groups, &scene.settings);
+    assert!(recipes[0].deepest > 6, "a tree deep enough to be cut");
+    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
+    let mut camera = OrbitCamera::new(Vec3::new(20.0, 0.0, 20.0), 3.0);
+    camera.yaw_pitch_delta(0.3, -0.4);
+    let made = scene.draw(&mut stage, &camera, 1 << 16, 2.0);
+    let points = points(&scene, &made);
+    let reference = scene.reference();
+    assert!(points.len() > 100, "{} points", points.len());
+    assert_eq!(
+        missing(&points, &reference, scene.radius * 1e-4),
+        0,
+        "every point made is one the CPU spreads"
+    );
+    // A tile for every 64 cells of every level, out to the finest, would
+    // be over 87 thousand; this view needs about 1200, and 3700 if parts
+    // out of view were not left out.
+    assert!(made.tiles < 2000, "{} tiles", made.tiles);
 }
