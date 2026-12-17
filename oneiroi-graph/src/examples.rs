@@ -541,6 +541,74 @@ pub fn fence() -> Graph {
     graph
 }
 
+/// A meadow: a ground plane, `size` wide and deep, with flowers spread
+/// over it, `density` of them by area, and spheres put onto them. The
+/// flowers are not made when the graph is evaluated: every view makes as
+/// many of them as it sees, finer close by.
+pub fn meadow() -> Graph {
+    let mut graph = Graph::new("meadow");
+    let input = graph.add_node(NodeKind::Input);
+    graph.node_mut(input).unwrap().meta.position = [-250.0, 0.0];
+    for (name, default) in [("size", 12.0), ("density", 150.0)] {
+        let param = GraphParam {
+            ty: Some("f32".into()),
+            card: Some(Card::One),
+            default: Some(Value::F32(vec![default])),
+            ..GraphParam::new(name)
+        };
+        let added = graph.add_param(param);
+        debug_assert!(added.is_ok());
+    }
+    let g = &mut graph;
+    let ground = add(
+        g,
+        "surface.plane",
+        [0., 0.],
+        vec![
+            ("width", link(input, "size")),
+            ("depth", link(input, "size")),
+        ],
+    );
+    let points = add(
+        g,
+        "distribute.points",
+        [250., 0.],
+        vec![
+            ("shape", link(ground, "surface")),
+            ("density", link(input, "density")),
+        ],
+    );
+    let flower = add(
+        g,
+        "surface.sphere",
+        [250., 150.],
+        vec![("radius", f32s(&[0.03]))],
+    );
+    let flowers = add(
+        g,
+        "instance.on_points",
+        [500., 0.],
+        vec![
+            ("points", link(points, "points")),
+            ("shape", link(flower, "surface")),
+        ],
+    );
+    let output = g.add_node(NodeKind::Output);
+    g.node_mut(output).unwrap().meta.position = [750., 0.];
+    for (name, node, port) in [
+        ("ground", ground, "surface"),
+        ("flowers", flowers, "instances"),
+    ] {
+        let done = g.connect(node, port, output, name);
+        debug_assert!(done.is_ok());
+    }
+    graph.about.doc = Some(
+        "A ground plane with spheres on points spread over it: every view makes the ones it sees."
+            .into(),
+    );
+    graph
+}
+
 impl Arg {
     /// The same link again, for another input.
     fn clone_link(&self) -> Arg {

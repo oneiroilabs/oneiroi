@@ -770,13 +770,14 @@ impl Document {
     }
 
     /// Something to look at: a circle swept along a curve, and in a second
-    /// graph small rings put onto points along the same curve; a fence, and
-    /// a palace of graphs which use each other.
+    /// graph small rings put onto points along the same curve; a fence,
+    /// a meadow, and a palace of graphs which use each other.
     pub fn example() -> Self {
         let mut library = Library::new();
         library.insert(Self::tube_example());
         library.insert(Self::instances_example());
         library.insert(oneiroi_graph::examples::fence());
+        library.insert(oneiroi_graph::examples::meadow());
         for graph in oneiroi_graph::examples::palace().iter() {
             library.insert(graph.clone());
         }
@@ -2847,6 +2848,7 @@ mod tests {
                 "Graph / column",
                 "Graph / fence",
                 "Graph / instances",
+                "Graph / meadow",
                 "Graph / palace",
                 "Graph / portico",
                 "Graph / roof ring",
@@ -3086,6 +3088,7 @@ mod tests {
                 "fence",
                 "graph",
                 "instances",
+                "meadow",
                 "palace",
                 "portico",
                 "roof ring",
@@ -3235,12 +3238,13 @@ mod tests {
 
     /// The second example puts rings onto points along its curve.
     /// The graphs of [`Document::example`], by name.
-    const EXAMPLES: [&str; 11] = [
+    const EXAMPLES: [&str; 12] = [
         "baluster",
         "bay",
         "column",
         "fence",
         "instances",
+        "meadow",
         "palace",
         "portico",
         "roof ring",
