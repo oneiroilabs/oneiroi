@@ -17,7 +17,7 @@ use glam::Vec3;
 
 use crate::{
     curve::{
-        EvaluatedFrame,
+        EvaluatedFrame, SweptPatch, TubePatch,
         nurbs::{CubicNurbsSegmentCache, MovingFrame},
     },
     nurbs_surface::NurbsPatch,
@@ -151,7 +151,9 @@ macro_rules! surfaces {
     )*};
 }
 
-surfaces!(Sphere, Torus, Cylinder, Cone, Disk, Plane, NurbsPatch);
+surfaces!(
+    Sphere, Torus, Cylinder, Cone, Disk, Plane, NurbsPatch, TubePatch, SweptPatch,
+);
 
 /// A segment of a curve: its outline is itself, its parameter `u`.
 impl Distributable for CubicNurbsSegmentCache {
@@ -350,7 +352,8 @@ fn base_cells(measure: &Measure, dims: u32, spacing: Spacing) -> [u32; 3] {
         return cells;
     }
     for (axis, length) in extent.iter().enumerate() {
-        cells[axis] = ((length / shortest).round() as u32).clamp(1, MAX_BASE);
+        // Rounded half up, as the shader does: WGSL rounds half to even.
+        cells[axis] = ((length / shortest + 0.5).floor() as u32).clamp(1, MAX_BASE);
     }
     cells
 }
@@ -362,11 +365,13 @@ fn depth(wanted: f32, dims: u32) -> (u32, f32) {
         return (0, wanted.max(0.0));
     }
     let children = (1u32 << dims) as f32;
+    // Powers of two, exact in `f32` as in the shader.
     let mut level = 1;
-    while level < MAX_LEVEL && children.powi(level as i32) < wanted {
+    let mut above = 1.0;
+    while level < MAX_LEVEL && above * children < wanted {
         level += 1;
+        above *= children;
     }
-    let above = children.powi(level as i32 - 1);
     let fraction = ((wanted - above) / (above * (children - 1.0))).clamp(0.0, 1.0);
     (level, fraction)
 }
