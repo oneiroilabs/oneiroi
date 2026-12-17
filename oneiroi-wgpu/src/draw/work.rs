@@ -72,7 +72,7 @@ impl DrawStage {
             }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Cull"),
-                timestamp_writes: None,
+                timestamp_writes: self.compute_times("Oneiroi Cull"),
             });
             for (_, bind_group, instances) in culled {
                 pass.set_bind_group(0, bind_group, &[]);
@@ -116,7 +116,7 @@ impl DrawStage {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Oneiroi Scatter Elements"),
-                    timestamp_writes: None,
+                    timestamp_writes: self.compute_times("Oneiroi Scatter Elements"),
                 });
                 for (scatter, pipelines) in scattered.clone() {
                     pass.set_bind_group(0, &scatter.bind_group, &[]);
@@ -131,7 +131,7 @@ impl DrawStage {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Oneiroi Scatter Cells"),
-                    timestamp_writes: None,
+                    timestamp_writes: self.compute_times("Oneiroi Scatter Cells"),
                 });
                 for (scatter, pipelines) in scattered.clone() {
                     pass.set_bind_group(0, &scatter.bind_group, &[]);
@@ -145,7 +145,7 @@ impl DrawStage {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Oneiroi Scatter Points"),
-                    timestamp_writes: None,
+                    timestamp_writes: self.compute_times("Oneiroi Scatter Points"),
                 });
                 for (scatter, pipelines) in scattered {
                     pass.set_bind_group(0, &scatter.bind_group, &[]);
@@ -230,7 +230,7 @@ impl DrawStage {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Split Args"),
-                timestamp_writes: None,
+                timestamp_writes: self.compute_times("Oneiroi Lod Split Args"),
             });
             for (prepass, views, bind_group, _, _) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
@@ -242,7 +242,7 @@ impl DrawStage {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Split"),
-                timestamp_writes: None,
+                timestamp_writes: self.compute_times("Oneiroi Lod Split"),
             });
             for (prepass, views, bind_group, _, dispatch) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
@@ -256,12 +256,21 @@ impl DrawStage {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Look"),
-                timestamp_writes: None,
+                timestamp_writes: self.compute_times("Oneiroi Lod Look"),
             });
-            for (prepass, views, bind_group, _, dispatch) in &groups {
+            for (prepass, _, bind_group, _, dispatch) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.look);
                 pass.dispatch_workgroups_indirect(dispatch, LOD_LOOK_ARGS * 4);
+            }
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Oneiroi Lod Sort"),
+                timestamp_writes: self.compute_times("Oneiroi Lod Sort"),
+            });
+            for (prepass, views, bind_group, _, dispatch) in &groups {
+                pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.buckets);
                 pass.dispatch_workgroups(1, 1, *views);
                 pass.set_pipeline(&prepass.scatter);

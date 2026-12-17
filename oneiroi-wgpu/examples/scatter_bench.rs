@@ -56,7 +56,9 @@ fn main() {
     }))
     .expect("a graphics adapter");
     let info = adapter.get_info();
-    let wanted = wgpu::Features::EXPERIMENTAL_MESH_SHADER | oneiroi_wgpu::FEATURES;
+    let wanted = wgpu::Features::EXPERIMENTAL_MESH_SHADER
+        | wgpu::Features::TIMESTAMP_QUERY
+        | oneiroi_wgpu::FEATURES;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
         required_limits: adapter.limits(),
@@ -115,6 +117,8 @@ fn main() {
     println!();
     println!("| points | view | frame | of which prepare (cpu) | rows made | points wanted |");
     println!("|---:|---|---:|---:|---:|---:|");
+    // How long the device works on each pass, per case.
+    let mut passes: Vec<(String, Vec<(&'static str, Duration)>)> = Vec::new();
     let sizes = match hold {
         Some((thousands, _, _)) => vec![thousands],
         None => vec![10u32, 100, 1000],
@@ -184,7 +188,77 @@ fn main() {
                 ms(median(&mut frames)),
                 ms(median(&mut prepares)),
             );
+
+            // Then each pass on its own, in frames of their own as reading
+            // the timestamps waits for the device.
+            if stage.time_passes(&device, &queue) {
+                let mut times: Vec<(&'static str, Vec<Duration>)> = Vec::new();
+                for _ in 0..FRAMES {
+                    meadow.prepare(&mut stage, &device, &queue, &registry, &camera);
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    clear(&mut encoder, &target);
+                    stage.render(&mut encoder, &target, None);
+                    stage.resolve_pass_times(&mut encoder);
+                    queue.submit([encoder.finish()]);
+                    for (at, (label, time)) in
+                        stage.take_pass_times(&device).into_iter().enumerate()
+                    {
+                        match times.get_mut(at) {
+                            Some((known, all)) if *known == label => all.push(time),
+                            _ => times.insert(at, (label, vec![time])),
+                        }
+                    }
+                }
+                stage.stop_timing_passes();
+                passes.push((
+                    format!("{thousands}k | {name}"),
+                    times
+                        .into_iter()
+                        .map(|(label, mut all)| (label, median(&mut all)))
+                        .collect(),
+                ));
+            }
         }
+    }
+    print_passes(&passes);
+}
+
+/// The medians of how long the device worked on each pass, a column for
+/// every pass any case had.
+fn print_passes(passes: &[(String, Vec<(&'static str, Duration)>)]) {
+    let mut labels: Vec<&'static str> = Vec::new();
+    for (_, times) in passes {
+        for (label, _) in times {
+            if !labels.contains(label) {
+                labels.push(label);
+            }
+        }
+    }
+    if labels.is_empty() {
+        return;
+    }
+    println!();
+    println!("Device time of each pass, medians of {FRAMES} frames, in µs:");
+    println!();
+    let names: Vec<&str> = labels
+        .iter()
+        .map(|label| label.trim_start_matches("Oneiroi "))
+        .collect();
+    println!("| points | view | {} |", names.join(" | "));
+    println!("|---:|---|{}", "---:|".repeat(labels.len()));
+    for (case, times) in passes {
+        let cells: Vec<String> = labels
+            .iter()
+            .map(|label| {
+                times
+                    .iter()
+                    .find(|(known, _)| known == label)
+                    .map_or("".into(), |(_, time)| {
+                        format!("{:.0}", time.as_secs_f64() * 1e6)
+                    })
+            })
+            .collect();
+        println!("| {case} | {} |", cells.join(" | "));
     }
 }
 

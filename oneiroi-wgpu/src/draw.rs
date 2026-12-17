@@ -8,6 +8,7 @@ mod pipelines;
 mod prepare;
 mod render;
 mod scatter;
+mod times;
 mod view;
 mod work;
 
@@ -105,6 +106,8 @@ pub struct DrawStage {
     gpu: Option<(wgpu::Device, wgpu::Queue)>,
     /// The views which went through the LOD prepass together last time.
     prepass_groups: Mutex<Vec<PrepassGroup>>,
+    /// How long each pass takes, while benchmarks measure it.
+    times: Option<times::PassTimes>,
 }
 
 impl DrawStage {
@@ -130,6 +133,7 @@ impl DrawStage {
             bucket_vertices: None,
             gpu: None,
             prepass_groups: Mutex::new(Vec::new()),
+            times: None,
         }
     }
 

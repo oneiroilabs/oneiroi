@@ -79,7 +79,7 @@ impl DrawStage {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: self.render_times("Oneiroi Draw Pass"),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -122,7 +122,7 @@ impl DrawStage {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: self.render_times("Oneiroi Draw All Pass"),
             occlusion_query_set: None,
             multiview_mask: None,
         });
