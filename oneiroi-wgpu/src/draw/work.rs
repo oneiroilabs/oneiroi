@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use oneiroi_core::shader::{
     FOLD, LOD_CLEARED, LOD_LOOK_ARGS, LOD_SCATTER_ARGS, LOD_SPLIT_ARGS, LOD_TRIANGLES,
-    LOD_VIEWS_WORDS,
+    LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS,
 };
 
 use super::{
@@ -12,6 +12,7 @@ use super::{
     counts::COUNTED_WORDS,
     lod::{Prepass, PrepassGroup, ViewPrepass},
     pipelines::Kind,
+    scatter::DISPATCH_WORDS,
     view::View,
 };
 
@@ -80,6 +81,79 @@ impl DrawStage {
                 pass.dispatch_workgroups(x, y, 1);
                 pass.set_pipeline(&pipelines.finish);
                 pass.dispatch_workgroups(1, 1, 1);
+            }
+        }
+
+        // Copies on points are made where culling would be: the cells which
+        // can be seen, their tiles, and the points of those, each step of
+        // all views in one pass, the arguments of the next copied out in
+        // between.
+        let scattered = work.clone().filter_map(|(_, _, prepared, _)| {
+            let scatter = prepared.work.scatter.as_ref()?;
+            Some((scatter, self.scatter.get(scatter.source)?.as_ref()?))
+        });
+        if scattered.clone().next().is_some() {
+            recorded = true;
+            for (scatter, _) in scattered.clone() {
+                encoder.clear_buffer(
+                    &scatter.work,
+                    SCATTER_CLEARED.start * 4,
+                    Some((SCATTER_CLEARED.end - SCATTER_CLEARED.start) * 4),
+                );
+                encoder.clear_buffer(&scatter.visible, 0, Some(4));
+            }
+            let copy_args = |encoder: &mut wgpu::CommandEncoder| {
+                for (scatter, _) in scattered.clone() {
+                    encoder.copy_buffer_to_buffer(
+                        &scatter.work,
+                        SCATTER_CELLS_ARGS * 4,
+                        &scatter.dispatch,
+                        0,
+                        DISPATCH_WORDS * 4,
+                    );
+                }
+            };
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Oneiroi Scatter Elements"),
+                    timestamp_writes: None,
+                });
+                for (scatter, pipelines) in scattered.clone() {
+                    pass.set_bind_group(0, &scatter.bind_group, &[]);
+                    pass.set_pipeline(&pipelines.elements);
+                    let (x, y) = folded(scatter.elements, 64);
+                    pass.dispatch_workgroups(x, y, 1);
+                    pass.set_pipeline(&pipelines.cells_args);
+                    pass.dispatch_workgroups(1, 1, 1);
+                }
+            }
+            copy_args(encoder);
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Oneiroi Scatter Cells"),
+                    timestamp_writes: None,
+                });
+                for (scatter, pipelines) in scattered.clone() {
+                    pass.set_bind_group(0, &scatter.bind_group, &[]);
+                    pass.set_pipeline(&pipelines.cells);
+                    pass.dispatch_workgroups_indirect(&scatter.dispatch, SCATTER_CELLS_ARGS * 4);
+                    pass.set_pipeline(&pipelines.tiles_args);
+                    pass.dispatch_workgroups(1, 1, 1);
+                }
+            }
+            copy_args(encoder);
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Oneiroi Scatter Points"),
+                    timestamp_writes: None,
+                });
+                for (scatter, pipelines) in scattered {
+                    pass.set_bind_group(0, &scatter.bind_group, &[]);
+                    pass.set_pipeline(&pipelines.points);
+                    pass.dispatch_workgroups_indirect(&scatter.dispatch, SCATTER_TILES_ARGS * 4);
+                    pass.set_pipeline(&pipelines.finish);
+                    pass.dispatch_workgroups(1, 1, 1);
+                }
             }
         }
 

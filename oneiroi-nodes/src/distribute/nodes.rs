@@ -10,7 +10,8 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use oneiroi_core::{
     node::{
-        Caps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl,
+        Caps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
+        PortDecl, ScatterTypes,
     },
     shader::distribute_surface,
     types::{DataType, Field, FieldType, InstanceTotal, Layout, TypeInfo},
@@ -483,6 +484,17 @@ fn register_scatter<D: Distributable + Shape, S: Shape>(registry: &mut NodeRegis
         }
     });
     registry.register_instance(&INSTANCE, node);
+    // Drawn as instances of the shape, which every view makes of them.
+    if let Some(shape) = registry.drawable(&S::INFO).copied() {
+        registry.register_drawable(Drawable {
+            ty: scattered_type::<D, S>(),
+            scatter: Some(ScatterTypes {
+                source: D::INFO,
+                instances: S::INSTANCES,
+            }),
+            ..shape
+        });
+    }
 }
 
 /// Makes Distribute Points and what can be put on its points known to

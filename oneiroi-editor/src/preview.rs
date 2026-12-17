@@ -17,7 +17,7 @@ use oneiroi_core::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
-    orbit::OrbitCamera,
+    Scattered, orbit::OrbitCamera,
 };
 
 use crate::document::{Drawn, Session, Shown};
@@ -39,6 +39,13 @@ const SETTLE_FRAMES: u32 = 30;
 
 /// How many steps every piece of a line is drawn with.
 const LINE_STEPS: u32 = 64;
+
+/// How many copies on points the preview draws at most, a row for each
+/// group of their shape: 40 bytes each.
+const SCATTER_BUDGET: u32 = 1 << 18;
+
+/// How many pixels apart points on a surface are where they fade out.
+const SCATTER_FADE: f32 = 6.0;
 
 /// A patch of a surface gets at most `2^MAX_LEVEL` steps along a side.
 const MAX_LEVEL: u32 = 6;
@@ -373,6 +380,7 @@ impl Primitive for Shot {
                         key,
                         drawable,
                         shape,
+                        source,
                     },
                 ) in drawn.iter().copied().enumerate()
                 {
@@ -402,6 +410,33 @@ impl Primitive for Shot {
                             {
                                 pipeline.stage.prepare_view(
                                     index, device, queue, size, &drawable, page, handle, &view,
+                                );
+                                pipeline.drawing = Drawing::Value;
+                            }
+                        }
+                        Some((elements, groups)) if source.is_some() => {
+                            let handles = (store.get(key), store.get(elements), store.get(groups));
+                            if let (Some(points), Some(elements), Some(groups), Some(summary)) =
+                                (handles.0, handles.1, handles.2, &summary)
+                                && let (Some(points_page), Some(page)) =
+                                    (gpu.page(points.page), gpu.page(elements.page))
+                                && let Some(source) = &source
+                            {
+                                let groups_page = gpu.page(groups.page).unwrap_or(points_page);
+                                let scattered = Scattered {
+                                    source,
+                                    elements: (points_page, points),
+                                    groups: (groups_page, groups),
+                                    spheres: &summary.spheres,
+                                    shape_elements: summary.elements,
+                                    slots: summary.slots,
+                                    budget: SCATTER_BUDGET,
+                                    fade: SCATTER_FADE,
+                                    min_pixels: 1.0,
+                                };
+                                pipeline.stage.prepare_scattered_view(
+                                    index, device, queue, size, &drawable, page, elements,
+                                    scattered, &view,
                                 );
                                 pipeline.drawing = Drawing::Value;
                             }

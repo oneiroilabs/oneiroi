@@ -839,6 +839,7 @@ pub fn register(registry: &mut NodeRegistry) {
         wgsl: concat!(include_str!("curve.wgsl"), include_str!("curve_line.wgsl")),
         bounds: curve_bounds,
         split: false,
+        scatter: None,
     });
     registry.register_drawable(crate::primitive::CIRCLE_LINE);
 
@@ -1029,11 +1030,12 @@ mod tests {
 
         // And so does everything which says it can be drawn as it is: the
         // three kinds of surface, the curve and the circle.
+        // and every surface can have points spread over it where it is
+        // drawn.
         for ty in registry.implementors(crate::surface::SURFACE) {
-            assert!(
-                registry.drawable(&ty).is_some(),
-                "every surface can be drawn"
-            );
+            let drawable = registry.drawable(&ty);
+            assert!(drawable.is_some(), "every surface can be drawn");
+            oneiroi_core::shader::scatter(drawable.unwrap()).unwrap_or_else(|e| panic!("{e}"));
         }
         use oneiroi_core::{
             node::Topology,
@@ -1053,8 +1055,10 @@ mod tests {
             }
         }
         // And instances of each of them: 10 drawables, 6 of them surfaces,
-        // and the 6 primitives and instances of them.
-        assert_eq!((drawn, detailed), (10 + 12, 12 + 24));
+        // and the 6 primitives and instances of them. And copies of each of
+        // the 11 shapes on points of each of the 9 surfaces, drawn as their
+        // instances: 9 of the shapes are surfaces.
+        assert_eq!((drawn, detailed), (10 + 12 + 9 * 11, 12 + 24 + 9 * 9 * 2));
     }
 
     #[test]

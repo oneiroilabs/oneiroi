@@ -7,10 +7,12 @@ mod lod;
 mod pipelines;
 mod prepare;
 mod render;
+mod scatter;
 mod view;
 mod work;
 
 pub use instanced::Instanced;
+pub use scatter::Scattered;
 
 use std::{collections::HashMap, sync::Mutex};
 
@@ -24,6 +26,7 @@ use self::{
     cull::CullPipelines,
     lod::PrepassGroup,
     pipelines::{Built, Job, Kind, Pipeline},
+    scatter::ScatterPipelines,
     view::View,
 };
 
@@ -89,6 +92,9 @@ pub struct DrawStage {
     counts: Counts,
     bind_groups: usize,
     cull: Option<CullPipelines>,
+    /// The generators of copies on points, by the name of the type of
+    /// surface they are spread over. `None` where it is broken.
+    scatter: HashMap<&'static str, Option<ScatterPipelines>>,
     /// The shaders still being compiled on another thread.
     background: Option<Background<Job, Built>>,
     cache: Option<PipelineCache>,
@@ -118,6 +124,7 @@ impl DrawStage {
             counts: Counts::new(device, 1),
             bind_groups: 0,
             cull: None,
+            scatter: HashMap::new(),
             background: None,
             cache: None,
             bucket_vertices: None,
@@ -147,6 +154,19 @@ impl DrawStage {
     pub fn without_mesh_shaders(mut self) -> Self {
         self.mesh_shaders = false;
         self
+    }
+
+    /// The rows a view made of copies on points, which of them are seen,
+    /// and the work it made them with, where tests can copy them from.
+    #[doc(hidden)]
+    pub fn scattered_buffers(&self, index: usize) -> Option<[wgpu::Buffer; 3]> {
+        let view = self.views.get(index)?;
+        let scattering = view.scattering.as_ref()?;
+        Some([
+            scattering.rows.clone(),
+            view.culling.as_ref()?.visible.clone(),
+            scattering.work.clone(),
+        ])
     }
 
     /// Draws nothing into any view until something is prepared again.

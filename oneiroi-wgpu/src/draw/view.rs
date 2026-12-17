@@ -7,6 +7,7 @@ use super::{
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
     pipelines::Kind,
+    scatter::Scattering,
 };
 use crate::mesh::depth_texture;
 
@@ -46,10 +47,24 @@ pub(super) struct Prepared {
 pub(super) struct Work {
     /// The bind group of the culling and how many instances it goes over.
     pub(super) cull: Option<(wgpu::BindGroup, u32)>,
+    /// What makes the copies on points of the view, instead of culling.
+    pub(super) scatter: Option<ScatterWork>,
     /// What the LOD prepass of the view binds.
     pub(super) prepass: Option<ViewPrepass>,
     /// Whether the counts of the prepass are copied for the CPU this frame.
     pub(super) count: bool,
+}
+
+/// What makes the copies on points of a view: the generator of which type
+/// of surface, its bind group, over how many elements, and the buffers it
+/// clears and copies its arguments out of.
+pub(super) struct ScatterWork {
+    pub(super) source: &'static str,
+    pub(super) bind_group: wgpu::BindGroup,
+    pub(super) elements: u32,
+    pub(super) work: wgpu::Buffer,
+    pub(super) dispatch: wgpu::Buffer,
+    pub(super) visible: wgpu::Buffer,
 }
 
 /// What is drawn into one view.
@@ -69,6 +84,10 @@ pub(super) struct View {
     pub(super) instance_uniform: wgpu::Buffer,
     pub(super) culling: Option<Culling>,
     pub(super) lod: Option<LodBuffers>,
+    /// What makes copies on points, and the bind group of it of the last
+    /// frame with what it was made for.
+    pub(super) scattering: Option<Scattering>,
+    pub(super) scatter_bound: Option<([wgpu::Buffer; 5], wgpu::BindGroup)>,
 }
 
 /// What a bind group of a view is made of: the pipeline it is for, the
@@ -110,6 +129,8 @@ impl View {
             bound: None,
             culling: None,
             lod: None,
+            scattering: None,
+            scatter_bound: None,
         }
     }
 }

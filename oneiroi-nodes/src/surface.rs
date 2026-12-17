@@ -190,6 +190,7 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
         wgsl: <S as Surface>::WGSL,
         bounds: bounds::<S>,
         split: S::SPLIT,
+        scatter: None,
     });
 }
 

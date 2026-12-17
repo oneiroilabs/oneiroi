@@ -11,6 +11,7 @@ mod distribute;
 mod draw;
 mod layout;
 mod lod;
+mod scatter;
 #[cfg(test)]
 mod tests;
 
@@ -18,14 +19,18 @@ pub use args::{
     CULL_COUNT, CULL_DRAW, CULL_TASKS, CULL_WORDS, CullArgs, DrawArgs, InstanceArgs, LOD_BASES,
     LOD_BUCKET_SHIFT, LOD_BUCKETS, LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_EXTRA,
     LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SCATTER_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS,
-    LOD_TASK_ARGS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, eye_of,
-    lod_bucket_vertex_count, lod_bucket_vertices,
+    LOD_TASK_ARGS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs,
+    ScatterArgs, eye_of, lod_bucket_vertex_count, lod_bucket_vertices,
 };
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};
 pub use draw::{DrawShader, cull, draw, probe_surface};
 pub(crate) use layout::{declare, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod};
+pub use scatter::{
+    SCATTER_CELLS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_FADE, SCATTER_HEADER_WORDS,
+    SCATTER_ITEM_WORDS, SCATTER_TILE, SCATTER_TILES, SCATTER_TILES_ARGS, SCATTER_WANTED, scatter,
+};
 
 use std::fmt;
 
