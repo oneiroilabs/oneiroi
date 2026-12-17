@@ -161,6 +161,9 @@ enum Message {
     Link,
     /// A frame of the run `ONEIROI_PROFILE=script` asks for.
     Script,
+    /// The graph of a tab is edited, by the place of the tab.
+    TabSelected(usize),
+    TabClosed(usize),
     /// A pane was picked up, dropped somewhere or put back.
     PaneDragged(pane_grid::DragEvent),
     /// The line between two panes was dragged.
@@ -169,13 +172,32 @@ enum Message {
     Maximize(pane_grid::Pane),
 }
 
-struct Editor {
-    document: Document,
-    /// How the window is split into panes.
-    panes: pane_grid::State<PaneKind>,
-    selected: Vec<NodeId>,
+/// A graph open in a tab, and where its tab left off.
+struct Tab {
+    graph: String,
     /// Pan and zoom of the graph.
     camera: (Point, f32),
+    selected: Vec<NodeId>,
+}
+
+impl Tab {
+    fn new(graph: String) -> Self {
+        Self {
+            graph,
+            camera: (Point::ORIGIN, 1.0),
+            selected: Vec::new(),
+        }
+    }
+}
+
+struct Editor {
+    document: Document,
+    /// The graphs open, in the order of their tabs. There is always one.
+    tabs: Vec<Tab>,
+    /// Which of [`Editor::tabs`] is the one edited.
+    tab: usize,
+    /// How the window is split into panes.
+    panes: pane_grid::State<PaneKind>,
     /// What is typed into an input and not committed yet.
     edits: HashMap<(NodeId, String), String>,
     /// What is typed into a number of an element, by its target, element
@@ -289,10 +311,10 @@ fn node_tip(title: &str, doc: &str) -> String {
 impl Editor {
     fn new() -> Self {
         Self {
+            tabs: Vec::new(),
+            tab: 0,
             document: Document::example(),
             panes: default_panes(),
-            selected: Vec::new(),
-            camera: (Point::ORIGIN, 1.0),
             edits: HashMap::new(),
             typing: HashMap::new(),
             frame: 0,
@@ -305,6 +327,26 @@ impl Editor {
             script: Script::default(),
         }
         .with_docs()
+        .with_tabs()
+    }
+
+    /// One tab, of the graph which is open.
+    fn with_tabs(mut self) -> Self {
+        self.reset_tabs();
+        self
+    }
+
+    fn reset_tabs(&mut self) {
+        self.tabs = vec![Tab::new(self.document.current().to_string())];
+        self.tab = 0;
+    }
+
+    fn active(&self) -> &Tab {
+        &self.tabs[self.tab]
+    }
+
+    fn active_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.tab]
     }
 
     fn with_docs(mut self) -> Self {
@@ -489,7 +531,7 @@ impl Editor {
                 save_screenshot("overview")
             }
             step if step < panned => {
-                let (position, zoom) = self.camera;
+                let (position, zoom) = self.active().camera;
                 self.update(Message::Panned(
                     Point::new(position.x + 2.0, position.y + 1.0),
                     zoom,
@@ -500,7 +542,7 @@ impl Editor {
                 Task::none()
             }
             step if step < zoomed => {
-                let (position, zoom) = self.camera;
+                let (position, zoom) = self.active().camera;
                 let zoom = if step < panned + 1 + ZOOM / 2 {
                     zoom * 0.99
                 } else {
@@ -562,13 +604,15 @@ impl Editor {
             Message::Deleted(nodes) => {
                 let nodes: Vec<_> = nodes.into_iter().map(NodeId::from).collect();
                 self.document.remove_nodes(&nodes);
-                self.selected.retain(|node| !nodes.contains(node));
+                self.active_mut()
+                    .selected
+                    .retain(|node| !nodes.contains(node));
             }
             Message::Selected(nodes) => {
-                self.selected = nodes.into_iter().map(NodeId::from).collect();
+                self.active_mut().selected = nodes.into_iter().map(NodeId::from).collect();
                 self.typing.clear();
             }
-            Message::Panned(position, zoom) => self.camera = (position, zoom),
+            Message::Panned(position, zoom) => self.active_mut().camera = (position, zoom),
             Message::EdgesCut(edges) => {
                 self.typing.clear();
                 for edge in edges {
@@ -581,19 +625,45 @@ impl Editor {
             }
             Message::Add(entry) => {
                 // Roughly the middle of what is visible of the graph.
-                let (pan, zoom) = self.camera;
+                let (pan, zoom) = self.active().camera;
                 let position = [300.0 / zoom - pan.x, 200.0 / zoom - pan.y];
                 let node = self.document.add(entry.kind, position);
-                self.selected = vec![node];
+                self.active_mut().selected = vec![node];
             }
             Message::Open(name) => {
-                if self.document.open(&name) {
-                    self.switched();
+                let tab = self.tabs.iter().position(|tab| tab.graph == name);
+                match tab {
+                    Some(tab) => self.select_tab(tab),
+                    None if self.document.open(&name) => {
+                        self.tabs.push(Tab::new(name));
+                        self.select_tab(self.tabs.len() - 1);
+                    }
+                    None => {}
                 }
             }
             Message::NewGraph => {
-                self.document.new_graph();
-                self.switched();
+                let name = self.document.new_graph();
+                self.tabs.push(Tab::new(name));
+                self.select_tab(self.tabs.len() - 1);
+            }
+            Message::TabSelected(tab) => self.select_tab(tab),
+            Message::TabClosed(tab) => {
+                // The last tab stays: there is always a graph to edit.
+                if tab < self.tabs.len() && self.tabs.len() > 1 {
+                    self.tabs.remove(tab);
+                    match tab.cmp(&self.tab) {
+                        // The tabs after it moved one down, the active
+                        // one among them.
+                        std::cmp::Ordering::Less => self.tab -= 1,
+                        // The next one takes its place, or the one before
+                        // if it was the last.
+                        std::cmp::Ordering::Equal => {
+                            self.tab = tab.min(self.tabs.len() - 1);
+                            self.edit_active();
+                        }
+                        std::cmp::Ordering::Greater => {}
+                    }
+                }
             }
             Message::Expose(node, input) => {
                 self.edits.remove(&(node.into(), input.clone()));
@@ -659,6 +729,7 @@ impl Editor {
                 self.note = Some(match loaded {
                     Ok(document) => {
                         self.document = document;
+                        self.reset_tabs();
                         self.switched();
                         format!("loaded {FILE}")
                     }
@@ -799,10 +870,27 @@ impl Editor {
     }
 
     /// Another graph is on the screen: nothing of the old one applies.
+    /// Edits the graph of tab `tab`, where its tab left off.
+    fn select_tab(&mut self, tab: usize) {
+        if tab == self.tab || tab >= self.tabs.len() {
+            return;
+        }
+        self.tab = tab;
+        self.edit_active();
+    }
+
+    /// Opens the graph of the active tab.
+    fn edit_active(&mut self) {
+        let name = self.active().graph.clone();
+        if self.document.open(&name) {
+            self.switched();
+        }
+    }
+
+    /// Another graph is edited: what was typed for the last one is gone,
+    /// and the preview aims at the new one.
     fn switched(&mut self) {
-        self.selected.clear();
         self.edits.clear();
-        self.camera = (Point::ORIGIN, 1.0);
         self.frame += 1;
     }
 
@@ -843,7 +931,9 @@ impl Editor {
                 PaneKind::Viewport => self.viewport(),
                 PaneKind::Graph => {
                     let _span = profile::span("view.graph");
-                    column![legend(), key_focus(self.graph())].spacing(8).into()
+                    column![self.tab_bar(), legend(), key_focus(self.graph())]
+                        .spacing(8)
+                        .into()
                 }
                 PaneKind::Inspector => {
                     let _span = profile::span("view.inspector");
@@ -870,6 +960,40 @@ impl Editor {
             .into()
     }
 
+    /// A tab for each graph open, to switch between them and close them.
+    fn tab_bar(&self) -> Element<'_, Message> {
+        let closable = self.tabs.len() > 1;
+        let mut bar = row![].spacing(2);
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let active = index == self.tab;
+            let mut label = row![text(tab.graph.clone()).size(12)]
+                .spacing(6)
+                .align_y(Center);
+            if closable {
+                label = label.push(
+                    button(text("×").size(12))
+                        .padding([0, 4])
+                        .style(button::text)
+                        .on_press(Message::TabClosed(index)),
+                );
+            }
+            let tab = button(label)
+                .padding([2, 8])
+                .style(match active {
+                    true => button::primary,
+                    false => button::secondary,
+                })
+                .on_press(Message::TabSelected(index));
+            bar = bar.push(tab);
+        }
+        scrollable(bar)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::new().width(4).scroller_width(4),
+            ))
+            .width(Fill)
+            .into()
+    }
+
     /// The preview, with the gizmo and the performance monitor over it and
     /// what it draws like under it.
     fn viewport(&self) -> Element<'_, Message> {
@@ -884,6 +1008,7 @@ impl Editor {
         .height(Fill);
         // The gizmo of the selected node, over the preview.
         let gizmo = self
+            .active()
             .selected
             .first()
             .and_then(|node| Some((*node, self.document.gizmo(*node)?)))
@@ -955,7 +1080,7 @@ impl Editor {
         let document = &self.document;
         let mut graph: NodeGraph<'_, u32, String, PinLook, Message, iced::Renderer, String> =
             NodeGraph::default()
-                .view(self.camera.0, self.camera.1)
+                .view(self.active().camera.0, self.active().camera.1)
                 .on_connect(Message::Connected)
                 .on_disconnect(Message::Disconnected)
                 .on_move(Message::Moved)
@@ -1051,7 +1176,7 @@ impl Editor {
             let position = Point::new(data.meta.position[0], data.meta.position[1]);
             graph.push_node(
                 node(id.raw(), position, body)
-                    .selected(self.selected.contains(&id))
+                    .selected(self.active().selected.contains(&id))
                     .style(move |theme, status| {
                         let base = default_node_style(theme, status);
                         if broken {
@@ -1116,7 +1241,7 @@ impl Editor {
 
     /// The inputs of the selected node, to type values into.
     fn inspector(&self) -> Element<'_, Message> {
-        let selected = self.selected.first().copied();
+        let selected = self.active().selected.first().copied();
         let notes = checkbox(self.edit_notes)
             .label("notes")
             .text_size(11)
@@ -1566,5 +1691,78 @@ impl Editor {
         .size(11)
         .on_input(move |doc| Message::NoteDoc(node.raw(), side, name.clone(), doc));
         row![label, doc].spacing(6).padding([0, 0]).into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn graphs(editor: &Editor) -> Vec<&str> {
+        editor.tabs.iter().map(|tab| tab.graph.as_str()).collect()
+    }
+
+    /// The graph the editor edits is the one of the active tab.
+    fn edited(editor: &Editor) -> &str {
+        assert_eq!(editor.document.current(), editor.active().graph);
+        editor.document.current()
+    }
+
+    #[test]
+    fn a_graph_opens_once_and_comes_back_where_its_tab_left_off() {
+        let mut editor = Editor::new();
+        assert_eq!((graphs(&editor), edited(&editor)), (vec!["tube"], "tube"));
+        let node = editor.document.graph().nodes().next().unwrap().0;
+        let _ = editor.update(Message::Panned(Point::new(40.0, 10.0), 2.0));
+        let _ = editor.update(Message::Selected(vec![node.raw()]));
+
+        let _ = editor.update(Message::Open("fence".into()));
+        assert_eq!(graphs(&editor), ["tube", "fence"]);
+        assert_eq!(edited(&editor), "fence");
+        // A new tab starts at the origin with nothing selected.
+        assert_eq!(editor.active().camera, (Point::ORIGIN, 1.0));
+        assert!(editor.active().selected.is_empty());
+
+        // Opening it again switches to its tab rather than adding one.
+        let _ = editor.update(Message::Open("tube".into()));
+        assert_eq!(graphs(&editor), ["tube", "fence"]);
+        assert_eq!(edited(&editor), "tube");
+        assert_eq!(editor.active().camera, (Point::new(40.0, 10.0), 2.0));
+        assert_eq!(editor.active().selected, [node]);
+    }
+
+    #[test]
+    fn closing_a_tab_keeps_editing_a_graph_which_is_open() {
+        let mut editor = Editor::new();
+        for graph in ["fence", "meadow"] {
+            let _ = editor.update(Message::Open(graph.into()));
+        }
+        let _ = editor.update(Message::TabSelected(1));
+        assert_eq!(edited(&editor), "fence");
+
+        // A tab before the active one: the same graph is still edited.
+        let _ = editor.update(Message::TabClosed(0));
+        assert_eq!(graphs(&editor), ["fence", "meadow"]);
+        assert_eq!(edited(&editor), "fence");
+
+        // The active one: the next tab takes its place.
+        let _ = editor.update(Message::TabClosed(0));
+        assert_eq!(graphs(&editor), ["meadow"]);
+        assert_eq!(edited(&editor), "meadow");
+
+        // The last one stays.
+        let _ = editor.update(Message::TabClosed(0));
+        assert_eq!(graphs(&editor), ["meadow"]);
+        assert_eq!(edited(&editor), "meadow");
+    }
+
+    #[test]
+    fn closing_the_last_active_tab_edits_the_one_before() {
+        let mut editor = Editor::new();
+        let _ = editor.update(Message::NewGraph);
+        let new = editor.document.current().to_string();
+        assert_eq!(graphs(&editor), ["tube", new.as_str()]);
+        let _ = editor.update(Message::TabClosed(1));
+        assert_eq!((graphs(&editor), edited(&editor)), (vec!["tube"], "tube"));
     }
 }
