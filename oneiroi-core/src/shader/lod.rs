@@ -274,6 +274,7 @@ fn pieces(out: &mut String, drawable: &Drawable) {
 /// Writes the shaders which draw a surface as fine as it appears, and
 /// checks that they compile. Only surfaces can be drawn like that.
 pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, ShaderError> {
+    let drawable = &drawable.drawn();
     let ty = &drawable.ty;
     if drawable.topology != Topology::Surface {
         return Err(ShaderError::Invalid {

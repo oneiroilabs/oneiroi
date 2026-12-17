@@ -313,6 +313,7 @@ fn cs_finish() {{
 /// Writes the shader which draws values of a drawable type, and checks
 /// that it compiles.
 pub fn draw(drawable: &Drawable) -> Result<DrawShader, ShaderError> {
+    let drawable = &drawable.drawn();
     let ty = &drawable.ty;
     let mut wgsl = String::new();
     let out = &mut wgsl;

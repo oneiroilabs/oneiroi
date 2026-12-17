@@ -1,6 +1,10 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec2, Vec3};
 
+mod distribute;
+
+pub use distribute::{DistributeRecipe, Domain, Spacing, Strategy};
+
 /// What the 32-bit words of a [`DataType`] are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scalar {

@@ -3,7 +3,8 @@
 use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{
-        CullArgs, DrawArgs, InstanceArgs, LodArgs, LodMethod, LodShader, MAX_LOD_LEVEL, eye_of,
+        CullArgs, DrawArgs, InstanceArgs, LodArgs, LodMethod, LodShader, MAX_LOD_LEVEL,
+        ScatterArgs, eye_of,
     },
     store::Handle,
 };
@@ -14,7 +15,8 @@ use super::{
     instanced::{Instanced, instanced_bindings},
     lod::{LOD_EXTRA_RECORDS, LodBuffers, ViewPrepass},
     pipelines::{Job, Kind, bucket_vertices, compile},
-    view::{BindKey, Draw, Prepared, View, Work},
+    scatter::{ROW_WORDS, ScatterPipelines, Scattered, Scattering, reach, scattered_words},
+    view::{BindKey, Draw, Prepared, ScatterWork, View, Work},
 };
 
 impl DrawStage {
@@ -58,6 +60,7 @@ impl DrawStage {
             page,
             handle,
             None,
+            None,
             view,
         );
     }
@@ -89,6 +92,39 @@ impl DrawStage {
             page,
             handle,
             Some(instanced),
+            None,
+            view,
+        );
+    }
+
+    /// [`DrawStage::prepare_view`] for copies of a shape on points spread
+    /// over another, see [`Scattered`]. `drawable` is the one of their type,
+    /// see [`Drawable::scatter`], `page` and `handle` are where the elements
+    /// of the shape are. The copies are made in this view for this view, as many as can
+    /// be seen and the budget allows, and then drawn like instances.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_scattered_view(
+        &mut self,
+        index: usize,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_size: (u32, u32),
+        drawable: &Drawable,
+        page: &wgpu::Buffer,
+        handle: Handle,
+        scattered: Scattered<'_>,
+        view: &DrawView,
+    ) {
+        self.prepare_any(
+            index,
+            device,
+            queue,
+            target_size,
+            &drawable.drawn(),
+            page,
+            handle,
+            None,
+            Some(scattered),
             view,
         );
     }
@@ -104,6 +140,7 @@ impl DrawStage {
         page: &wgpu::Buffer,
         handle: Handle,
         instanced: Option<Instanced<'_>>,
+        scattered: Option<Scattered<'_>>,
         view: &DrawView,
     ) {
         self.receive_pipelines();
@@ -169,6 +206,20 @@ impl DrawStage {
                 }
             }
         };
+        // The generator of copies on points, made where it is first needed.
+        if let Some(scattered) = &scattered {
+            let name = scattered.source.ty.name;
+            if !self.scatter.contains_key(name) {
+                let pipelines =
+                    ScatterPipelines::new(device, self.cache.as_ref(), scattered.source)
+                        .map_err(|error| self.errors.push(error))
+                        .ok();
+                self.scatter.insert(name, pipelines);
+            }
+            if self.scatter[name].is_none() {
+                return;
+            }
+        }
         if instanced.is_some() && self.cull.is_none() {
             if self.is_pending(Job::Cull) {
                 self.hurry(Job::Cull);
@@ -181,6 +232,37 @@ impl DrawStage {
             return;
         };
         let slot = &mut self.views[index];
+
+        // Copies on points are rows the view makes, as many as there is
+        // room for, a whole number of points.
+        let rows;
+        let instanced = match &scattered {
+            Some(scattered) => {
+                let groups = (scattered.spheres.len() as u32).max(1);
+                let capacity = scattered.budget / groups * groups;
+                let scattering = slot
+                    .scattering
+                    .get_or_insert_with(|| Scattering::new(device));
+                scattering.fit(device, capacity);
+                rows = scattering.rows.clone();
+                Some(Instanced {
+                    rows: (
+                        &rows,
+                        Handle {
+                            page: 0,
+                            offset: 0,
+                            len: capacity * ROW_WORDS,
+                        },
+                    ),
+                    groups: scattered.groups,
+                    spheres: scattered.spheres,
+                    elements: scattered.shape_elements,
+                    slots: scattered.slots,
+                    min_pixels: scattered.min_pixels,
+                })
+            }
+            None => instanced,
+        };
 
         let instances = match &instanced {
             Some(instanced) => match instanced.slots {
@@ -293,73 +375,149 @@ impl DrawStage {
             }
         };
 
-        // Instances are culled first, and then drawn as many as are left.
+        // Instances are culled first, and copies on points made, and then
+        // drawn as many as are left.
         let mut cull = None;
-        if let (Some(instanced), Some(culling), Some(pipelines)) =
-            (instanced, &mut slot.culling, &self.cull)
-        {
+        let mut scatter = None;
+        if let (Some(instanced), Some(culling)) = (instanced, &mut slot.culling) {
             let viewport = view
                 .auto
                 .map_or((target_size.0 as f32, target_size.1 as f32), |auto| {
                     auto.viewport
                 });
-            let args = CullArgs {
-                view_projection,
-                viewport: [viewport.0.max(1.0), viewport.1.max(1.0)],
-                min_pixels: instanced.min_pixels,
-                rows_offset: instanced.rows.1.offset,
-                rows: instances,
-                slots: instanced.slots,
-                vertices,
-                _padding: 0,
-            };
-            queue.write_buffer(&culling.uniform, 0, bytemuck::bytes_of(&args));
+            let viewport = [viewport.0.max(1.0), viewport.1.max(1.0)];
             // The shape of instances seldom changes while they are drawn.
             if !instanced.spheres.is_empty() && culling.uploaded != instanced.spheres {
                 queue.write_buffer(&culling.spheres, 0, bytemuck::cast_slice(instanced.spheres));
                 culling.uploaded.clear();
                 culling.uploaded.extend_from_slice(instanced.spheres);
             }
-            let key = [
-                instanced.rows.0.clone(),
-                culling.spheres.clone(),
-                culling.visible.clone(),
-            ];
-            let bind_group = match &slot.cull_bound {
-                Some((bound, bind_group)) if *bound == key => bind_group.clone(),
-                _ => {
-                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Oneiroi Cull"),
-                        layout: &pipelines.layout,
-                        entries: &[
-                            wgpu::BindGroupEntry {
-                                binding: 0,
-                                resource: instanced.rows.0.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 1,
-                                resource: culling.uniform.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 2,
-                                resource: culling.spheres.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: culling.visible.as_entire_binding(),
-                            },
-                            wgpu::BindGroupEntry {
-                                binding: 4,
-                                resource: culling.indirect.as_entire_binding(),
-                            },
-                        ],
+            match (&scattered, slot.scattering.as_ref()) {
+                (Some(scattered), Some(scattering)) => {
+                    let elements = scattered.elements.1.len / scattered_words(scattered.source);
+                    let args = ScatterArgs {
+                        view_projection,
+                        viewport,
+                        fade: scattered.fade,
+                        min_pixels: scattered.min_pixels,
+                        offset: scattered.elements.1.offset,
+                        elements,
+                        capacity: scattering.capacity,
+                        groups: (instanced.spheres.len() as u32).max(1),
+                        slots: instanced.slots,
+                        vertices,
+                        reach: reach(instanced.spheres),
+                        cells_capacity: scattering.lists.0,
+                        tiles_capacity: scattering.lists.1,
+                        _padding: [0; 3],
+                    };
+                    queue.write_buffer(&scattering.uniform, 0, bytemuck::bytes_of(&args));
+                    let pipelines = self.scatter[scattered.source.ty.name]
+                        .as_ref()
+                        .expect("only made with its pipelines");
+                    let key = [
+                        scattered.elements.0.clone(),
+                        culling.spheres.clone(),
+                        scattering.work.clone(),
+                        scattering.rows.clone(),
+                        culling.visible.clone(),
+                    ];
+                    let bind_group = match &slot.scatter_bound {
+                        Some((bound, bind_group)) if *bound == key => bind_group.clone(),
+                        _ => {
+                            fn entry(
+                                binding: u32,
+                                buffer: &wgpu::Buffer,
+                            ) -> wgpu::BindGroupEntry<'_> {
+                                wgpu::BindGroupEntry {
+                                    binding,
+                                    resource: buffer.as_entire_binding(),
+                                }
+                            }
+                            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("Oneiroi Scatter"),
+                                layout: &pipelines.layout,
+                                entries: &[
+                                    entry(0, scattered.elements.0),
+                                    entry(1, &scattering.uniform),
+                                    entry(2, &culling.spheres),
+                                    entry(3, &scattering.work),
+                                    entry(4, &scattering.rows),
+                                    entry(5, &culling.visible),
+                                    entry(6, &culling.indirect),
+                                ],
+                            });
+                            self.bind_groups += 1;
+                            slot.scatter_bound = Some((key, bind_group.clone()));
+                            bind_group
+                        }
+                    };
+                    scatter = Some(ScatterWork {
+                        source: scattered.source.ty.name,
+                        bind_group,
+                        elements,
+                        work: scattering.work.clone(),
+                        dispatch: scattering.dispatch.clone(),
+                        visible: culling.visible.clone(),
                     });
-                    self.bind_groups += 1;
-                    slot.cull_bound = Some((key, bind_group.clone()));
-                    bind_group
                 }
-            };
-            cull = Some((bind_group, instances));
+                _ => {
+                    let Some(pipelines) = &self.cull else {
+                        return;
+                    };
+                    let args = CullArgs {
+                        view_projection,
+                        viewport,
+                        min_pixels: instanced.min_pixels,
+                        rows_offset: instanced.rows.1.offset,
+                        rows: instances,
+                        slots: instanced.slots,
+                        vertices,
+                        _padding: 0,
+                    };
+                    queue.write_buffer(&culling.uniform, 0, bytemuck::bytes_of(&args));
+                    let key = [
+                        instanced.rows.0.clone(),
+                        culling.spheres.clone(),
+                        culling.visible.clone(),
+                    ];
+                    let bind_group = match &slot.cull_bound {
+                        Some((bound, bind_group)) if *bound == key => bind_group.clone(),
+                        _ => {
+                            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("Oneiroi Cull"),
+                                layout: &pipelines.layout,
+                                entries: &[
+                                    wgpu::BindGroupEntry {
+                                        binding: 0,
+                                        resource: instanced.rows.0.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 1,
+                                        resource: culling.uniform.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 2,
+                                        resource: culling.spheres.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 3,
+                                        resource: culling.visible.as_entire_binding(),
+                                    },
+                                    wgpu::BindGroupEntry {
+                                        binding: 4,
+                                        resource: culling.indirect.as_entire_binding(),
+                                    },
+                                ],
+                            });
+                            self.bind_groups += 1;
+                            slot.cull_bound = Some((key, bind_group.clone()));
+                            bind_group
+                        }
+                    };
+                    cull = Some((bind_group, instances));
+                }
+            }
             if let Draw::Vertices { .. } = draw {
                 draw = Draw::Indirect {
                     buffer: culling.indirect.clone(),
@@ -435,6 +593,7 @@ impl DrawStage {
             draw,
             work: Work {
                 cull,
+                scatter,
                 prepass,
                 count,
             },

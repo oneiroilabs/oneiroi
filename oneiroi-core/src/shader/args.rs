@@ -57,6 +57,43 @@ pub struct CullArgs {
     pub _padding: u32,
 }
 
+/// The uniform of [`scatter`](super::scatter).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ScatterArgs {
+    /// Column-major, as WGSL wants it.
+    pub view_projection: [[f32; 4]; 4],
+    /// The size in pixels of what is drawn into.
+    pub viewport: [f32; 2],
+    /// How many pixels apart the points of a level are where the level
+    /// is gone: a level grows in while its points come from `fade` to
+    /// twice as far apart.
+    pub fade: f32,
+    /// Copies smaller than this many pixels across are not drawn.
+    pub min_pixels: f32,
+    /// The word the first element starts at in its page, and how many
+    /// elements there are.
+    pub offset: u32,
+    pub elements: u32,
+    /// How many rows there is room for: a whole number of points, each
+    /// with a row for every group of the shape.
+    pub capacity: u32,
+    /// How many groups the shape put on the points has.
+    pub groups: u32,
+    /// See [`InstanceArgs::slots`].
+    pub slots: u32,
+    /// How many vertices a draw without mesh shaders has per piece.
+    pub vertices: u32,
+    /// How far from its origin the shape reaches at scale 1: the radius of
+    /// a sphere around every copy of it, before it is scaled.
+    pub reach: f32,
+    /// How many items the lists of the work have room for, see
+    /// [`SCATTER_CELLS_ARGS`](super::SCATTER_CELLS_ARGS).
+    pub cells_capacity: u32,
+    pub tiles_capacity: u32,
+    pub _padding: [u32; 3],
+}
+
 /// Where [`cull`] writes the arguments of what comes after it, in words of
 /// the indirect buffer: task shaders, a draw without them, and counting.
 pub const CULL_TASKS: u64 = 0;

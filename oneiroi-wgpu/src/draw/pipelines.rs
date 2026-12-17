@@ -289,8 +289,11 @@ impl DrawStage {
         drawables: impl IntoIterator<Item = &'a Drawable>,
     ) {
         self.wait_for_pipelines();
+        // Copies on points are drawn as instances of their shape, which are
+        // among the drawables themselves.
         let drawables: HashMap<&'static str, Drawable> = drawables
             .into_iter()
+            .filter(|drawable| drawable.scatter.is_none())
             .map(|drawable| (drawable.ty.name, *drawable))
             .collect();
         let lod = Kind::Lod(match self.mesh_shaders {

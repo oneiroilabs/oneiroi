@@ -147,6 +147,36 @@ pub struct Drawable {
     /// have to return the same one, so that they are cut alike along it.
     /// See [`shader::draw_lod`](crate::shader::draw_lod).
     pub split: bool,
+    /// For copies of a shape on points spread over another, which a view
+    /// makes for itself where it draws them: the types it needs for that.
+    /// `ty` is then the type of the points with their copies, whose
+    /// prototype is the shape, and the rest of this is how to draw the
+    /// shape.
+    pub scatter: Option<ScatterTypes>,
+}
+
+impl Drawable {
+    /// What is drawn in the end: for copies on points the instances of the
+    /// shape a view makes of them, else itself.
+    pub fn drawn(&self) -> Drawable {
+        match self.scatter {
+            Some(types) => Drawable {
+                ty: types.instances,
+                scatter: None,
+                ..*self
+            },
+            None => *self,
+        }
+    }
+}
+
+/// What [`Drawable::scatter`] says: the type of the shape the points are
+/// spread over, whose drawable says how to evaluate it, and the type of
+/// instances of the shape put on them, which are drawn like any.
+#[derive(Debug, Clone, Copy)]
+pub struct ScatterTypes {
+    pub source: TypeInfo,
+    pub instances: TypeInfo,
 }
 
 struct Generic {

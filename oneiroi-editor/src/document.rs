@@ -142,6 +142,9 @@ pub struct Drawn {
     pub key: ContentKey,
     pub drawable: Drawable,
     pub shape: Option<(ContentKey, ContentKey)>,
+    /// For copies on points, how the shape the points are spread over is
+    /// drawn, which says how to evaluate it: see [`Drawable::scatter`].
+    pub source: Option<Drawable>,
 }
 
 impl PartialEq for Drawn {
@@ -428,6 +431,38 @@ impl Session {
         (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
     }
 
+    /// A sphere around copies on points: around the shape the points are
+    /// spread over, as far out as the largest copy reaches.
+    fn scattered_bounds(
+        &mut self,
+        key: ContentKey,
+        drawable: &Drawable,
+        source: &Drawable,
+        elements: ContentKey,
+        groups: ContentKey,
+    ) -> Option<(Vec3, f32)> {
+        let reach = self
+            .shape_summary(drawable, elements, groups)?
+            .spheres
+            .iter()
+            .filter(|sphere| sphere[3] >= 0.0)
+            .map(|[x, y, z, radius]| Vec3::new(*x, *y, *z).length() + radius)
+            .fold(0.0, f32::max);
+        let words = self.engine.fetch_key::<u32>(key)?;
+        // Each element is its source, its recipe, and then the scale and
+        // align of its copies.
+        let stride = drawable.ty.words as usize;
+        let source_words = source.ty.words as usize;
+        let mut sources = Vec::with_capacity(words.len() / stride * source_words);
+        let mut scale = 0.0f32;
+        for element in words.chunks_exact(stride) {
+            sources.extend_from_slice(&element[..source_words]);
+            scale = scale.max(f32::from_bits(element[stride - 2]).abs());
+        }
+        let (center, radius) = (source.bounds)(&sources)?;
+        Some((center, radius + reach * scale))
+    }
+
     /// Center and radius of a sphere around what is shown.
     pub fn bounds(&mut self) -> Option<(Vec3, f32)> {
         self.run();
@@ -443,9 +478,18 @@ impl Session {
                                 (drawn.drawable.bounds)(self.engine.fetch_key::<u32>(drawn.key)?)?;
                             Some((center, radius))
                         }
-                        Some((elements, groups)) => {
-                            self.instances_bounds(drawn.key, &drawn.drawable, elements, groups)
-                        }
+                        Some((elements, groups)) => match drawn.source {
+                            Some(source) => self.scattered_bounds(
+                                drawn.key,
+                                &drawn.drawable,
+                                &source,
+                                elements,
+                                groups,
+                            ),
+                            None => {
+                                self.instances_bounds(drawn.key, &drawn.drawable, elements, groups)
+                            }
+                        },
                     })
                     .collect();
                 let (min, max) =
@@ -2232,10 +2276,14 @@ impl Document {
                 let drawable = *self.registry.drawable(&program.slot(output.slot).ty)?;
                 let key = session.engine.output_key(&instance, &output.name)?;
                 let shape = session.engine.prototype_keys(&instance, &output.name);
+                let source = drawable
+                    .scatter
+                    .and_then(|types| self.registry.drawable(&types.source).copied());
                 Some(Drawn {
                     key,
                     drawable,
                     shape,
+                    source,
                 })
             })
             .collect();
@@ -3324,6 +3372,44 @@ mod tests {
         let Drawn { drawable, .. } = drawn[0];
         assert_eq!(drawable.ty.name, "cubic_nurbs_segment");
         assert!(document.error().is_none());
+    }
+
+    /// Spheres on points spread over a plane are drawn as copies a view
+    /// makes for itself, of the plane it says how to evaluate, and framed
+    /// around the plane.
+    #[test]
+    fn copies_on_spread_points_are_drawn_where_they_are_seen() {
+        let mut document = Document::example();
+        let plane = document.add_node("surface.plane", [0.0, 0.0]);
+        assert!(document.set_input(plane, "width", "8"));
+        let points = document.add_node("distribute.points", [0.0, 0.0]);
+        let sphere = document.add_node("surface.sphere", [0.0, 0.0]);
+        let placed = document.add_node("instance.on_points", [0.0, 0.0]);
+        assert!(document.connect(plane, "surface", points, "shape"));
+        assert!(document.connect(points, "points", placed, "points"));
+        assert!(document.connect(sphere, "surface", placed, "shape"));
+        document.set_display(Some(placed));
+        assert!(document.error().is_none(), "{:?}", document.error());
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("the copies are not drawn");
+        };
+        let Drawn {
+            drawable,
+            shape,
+            source,
+            ..
+        } = drawn[0];
+        let types = drawable.scatter.expect("drawn as copies on points");
+        assert_eq!(types.source.name, "plane");
+        assert_eq!(types.instances.name, "instances<sphere>");
+        assert_eq!(source.map(|source| source.ty.name), Some("plane"));
+        assert!(shape.is_some());
+
+        let (center, radius) = document.session.lock().unwrap().bounds().unwrap();
+        // Around the plane, 8 wide and 1 deep, and the spheres of radius 1
+        // on it, loosely: a box around the spheres around each.
+        assert!(center.length() < 1e-3, "{center}");
+        assert!((4.03 + 1.0..12.0).contains(&radius), "{radius}");
     }
 
     #[test]
