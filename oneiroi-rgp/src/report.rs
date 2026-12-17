@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use crate::capture::Capture;
+use crate::{capture::Capture, counters::Unit};
 
 /// One debug label, with everything recorded under it.
 pub struct Region {
@@ -148,6 +148,77 @@ pub fn gap_table(capture: &Capture, min: f64) -> String {
             name(gap.before),
             name(gap.after)
         );
+    }
+    out
+}
+
+/// The hardware counters over each region and the whole capture: every
+/// percentage and every count of bytes, as RGP names them. Samples come
+/// every few µs, so a region shorter than that shares its samples with
+/// its neighbours, in proportion to the time they overlap.
+pub fn counter_table(capture: &Capture) -> String {
+    let mut out = String::new();
+    let Some(counters) = &capture.counters else {
+        let _ = writeln!(
+            out,
+            "no hardware counters (capture with \"Collect counters\")"
+        );
+        return out;
+    };
+    let shown: Vec<usize> = counters
+        .counters
+        .iter()
+        .enumerate()
+        .filter(|(_, counter)| matches!(counter.unit, Some(Unit::Percent | Unit::Bytes)))
+        .map(|(index, _)| index)
+        .collect();
+    let s = &counters.samples;
+    let interval = match s.len() {
+        0 | 1 => 0.0,
+        n => (s[n - 1] - s[0]) / (n - 1) as f64,
+    };
+    let _ = writeln!(
+        out,
+        "hardware counters, {} samples, one every {interval:.2} µs:",
+        s.len()
+    );
+    let _ = writeln!(out);
+    let names: Vec<String> = shown
+        .iter()
+        .map(|&index| {
+            let counter = &counters.counters[index];
+            match counter.unit {
+                Some(Unit::Percent) => format!("{} %", counter.name),
+                _ => format!("{} MB", counter.name),
+            }
+        })
+        .collect();
+    let _ = writeln!(out, "| region | {} |", names.join(" | "));
+    let _ = writeln!(out, "|---|{}", "---:|".repeat(shown.len()));
+    let whole = (0.0, capture.busy.last().map_or(0.0, |b| b.1));
+    let rows = std::iter::once(("whole capture".to_string(), whole)).chain(
+        regions(capture).into_iter().map(|r| {
+            let name = format!(
+                "{}{}",
+                "· ".repeat(r.path.len() - 1),
+                r.path.last().unwrap()
+            );
+            (name, r.span)
+        }),
+    );
+    for (name, span) in rows {
+        let cells: Vec<String> = shown
+            .iter()
+            .map(|&index| {
+                let value = counters.over(index, span);
+                match (counters.counters[index].unit, value) {
+                    (_, None) => String::new(),
+                    (Some(Unit::Percent), Some(value)) => format!("{value:.1}"),
+                    (_, Some(value)) => format!("{:.2}", value / 1e6),
+                }
+            })
+            .collect();
+        let _ = writeln!(out, "| {name} | {} |", cells.join(" | "));
     }
     out
 }

@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 
 use crate::{
+    counters::Counters,
     isa::{self, Class},
     marker::{self, Api, Kind},
     pipeline::{self, Limits, Pipeline},
@@ -53,6 +54,8 @@ pub struct Capture {
     pub pipelines: Vec<Pipeline>,
     pub limits: Limits,
     pub checks: Checks,
+    /// The hardware counters, if the capture collected them.
+    pub counters: Option<Counters>,
 }
 
 #[derive(Debug, Serialize)]
@@ -622,6 +625,19 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
         b.0 -= origin;
         b.1 -= origin;
     }
+    // The first timestamp of the trace sits where its clock starts: the
+    // counters' samples are placed against it.
+    let counters = engines[marker_engine]
+        .realtime
+        .first()
+        .and_then(|&(_, stamp)| {
+            let stamp_us = stamp as f64 * 1e6 / timestamp_hz;
+            Counters::read(file, &chunks, timestamp_hz, (stamp, stamp_us))
+        })
+        .map(|mut counters| {
+            counters.shift(origin);
+            counters
+        });
 
     Ok(Capture {
         device,
@@ -632,6 +648,7 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
         pipelines,
         limits,
         checks,
+        counters,
     })
 }
 

@@ -10,8 +10,13 @@
 //! and occupancy per stage. Where the capture traced instructions, the
 //! traced unit's waves are walked through their code ([`isa`]) to find
 //! the instructions they waited on most.
+//!
+//! Captures taken with counters ([`counters`]) carry RGP's cache hit
+//! rates and memory traffic, sampled every few µs, which are summed over
+//! each region.
 
 pub mod capture;
+pub mod counters;
 pub mod isa;
 pub mod marker;
 pub mod pipeline;
