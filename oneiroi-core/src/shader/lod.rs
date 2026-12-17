@@ -107,7 +107,7 @@ impl LodShader {
 
     /// How many pieces one task workgroup of [`LodMethod::MeshShader`]
     /// takes care of.
-    pub const TASK_GROUP: u32 = 32;
+    pub const TASK_GROUP: u32 = 16;
 
     /// The finest [`LodMethod::MeshShader`] draws: keeps the mesh
     /// workgroups one task workgroup asks for in bounds.
