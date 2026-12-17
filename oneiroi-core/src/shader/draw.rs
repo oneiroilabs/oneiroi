@@ -69,6 +69,7 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
                 out,
                 "fn piece_count() -> u32 {{\n    return args.patches;\n}}\n"
             );
+            let _ = writeln!(out, "{LOD_AS_ASKED}");
         }
         let _ = writeln!(out, "{}\n", drawable.wgsl.trim());
         if drawable.topology == Topology::Surface {
@@ -163,8 +164,38 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
     if drawable.topology == Topology::Surface {
         let _ = writeln!(out, "{}", surface_point("Placed"));
     }
+    if lod {
+        let _ = writeln!(out, "{LOD_SMALL_COPIES}");
+    }
     "Placed"
 }
+
+/// Pieces of what is not instances get the steps which were asked for.
+const LOD_AS_ASKED: &str = "fn lod_coarser(sub: Sub) -> f32 {
+    return 1.0;
+}
+";
+
+/// A copy small on screen gets coarser steps than were asked for: one
+/// less than `LOD_SMALL` steps of that size across is drawn with steps as
+/// much larger as it is smaller, so that its pieces want about the square
+/// of the steps a large one would, and tiny copies few triangles. All
+/// pieces of a copy get the same, so that their edges agree.
+const LOD_SMALL_COPIES: &str = "const LOD_SMALL: f32 = 6.0;
+
+fn lod_coarser(sub: Sub) -> f32 {
+    let t = sub.piece.transform;
+    let across = 2.0 * instance_args.reach * abs(t.scale);
+    let row_y = vec4<f32>(args.view_projection[0][1], args.view_projection[1][1], args.view_projection[2][1], args.view_projection[3][1]);
+    let row_w = vec4<f32>(args.view_projection[0][3], args.view_projection[1][3], args.view_projection[2][3], args.view_projection[3][3]);
+    let depth = dot(row_w.xyz, t.offset) + row_w.w;
+    if (!(across > 0.0) || depth <= across) {
+        return 1.0;
+    }
+    let pixels = across * length(row_y.xyz) / depth * args.viewport.y * 0.5;
+    return max(LOD_SMALL * max(args.pixels, 1.0) / max(pixels, 1e-3), 1.0);
+}
+";
 
 /// `surface_point` of a piece of type `piece`, for whatever needs single
 /// points: the row at its `u`, and the point of that.

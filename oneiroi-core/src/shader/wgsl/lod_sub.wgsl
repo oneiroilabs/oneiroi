@@ -119,10 +119,10 @@ fn lod_line_point(line: u32, step: u32) -> vec2<f32> {
 
 // How many steps the edge through `points` gets, how many it would like
 // to get: its length on screen in steps of the size which was asked for,
-// and that length in pixels. `beyond` keeps the sides of what the camera sees which all points
+// that length in pixels, and the fewest steps it can have. `beyond` keeps the sides of what the camera sees which all points
 // looked at so far are beyond, `facing` which way they face, see
 // `lod_look`.
-fn lod_edge_of(points: array<SurfacePoint, LOD_LINE_POINTS>, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec3<f32> {
+fn lod_edge_of(points: array<SurfacePoint, LOD_LINE_POINTS>, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec4<f32> {
     var along = points;
     let start = along[0];
     let first = start.position;
@@ -147,13 +147,19 @@ fn lod_edge_of(points: array<SurfacePoint, LOD_LINE_POINTS>, beyond: ptr<functio
     if (distance(first, last) < 1e-3 * length) {
         least = 4.0;
     }
+    return lod_steps(on_screen, least, 1.0);
+}
+
+// `lod_edge_of` for an edge `on_screen` pixels long, of at least `least`
+// steps, with steps `coarser` times the size which was asked for.
+fn lod_steps(on_screen: f32, least: f32, coarser: f32) -> vec4<f32> {
     let most = f32(1u << args.max_level);
-    let wanted = max(on_screen / max(args.pixels, 1.0), least);
-    return vec3<f32>(min(wanted, most), wanted, on_screen);
+    let wanted = max(on_screen / (max(args.pixels, 1.0) * coarser), least);
+    return vec4<f32>(min(wanted, most), wanted, on_screen, least);
 }
 
 // `lod_edge_of` the points of line `line` of `sub`.
-fn lod_edge(sub: Sub, line: u32, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec3<f32> {
+fn lod_edge(sub: Sub, line: u32, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec4<f32> {
     var points: array<SurfacePoint, LOD_LINE_POINTS>;
     for (var step = 0u; step < LOD_LINE_POINTS; step++) {
         points[step] = sub_point(sub, lod_line_point(line, step));
@@ -187,11 +193,11 @@ struct LodLook {
 fn lod_look(sub: Sub) -> LodLook {
     var beyond = 31u;
     var facing = lod_facing_start();
-    var edges: array<vec3<f32>, LOD_LINES>;
+    var edges: array<vec4<f32>, LOD_LINES>;
     for (var line = 0u; line < LOD_LINES; line++) {
         edges[line] = lod_edge(sub, line, &beyond, &facing);
     }
-    return lod_look_of(edges, beyond, facing);
+    return lod_look_of(edges, beyond, facing, lod_coarser(sub));
 }
 
 // Whether two opposite edges, `first` and `second` pixels long on screen,
@@ -202,14 +208,19 @@ fn lod_pointed(first: f32, second: f32, middle: f32) -> bool {
 }
 
 // `lod_look` from what `lod_edge_of` says of each of `LOD_LINES`, in turn,
-// and what `beyond` and `facing` are after all of them.
-fn lod_look_of(lines: array<vec3<f32>, LOD_LINES>, beyond: u32, facing: LodFacing) -> LodLook {
-    let along_from = lines[0];
-    let along_to = lines[1];
-    let across_from = lines[2];
-    let across_to = lines[3];
-    let middle_along = lines[4];
-    let middle_across = lines[5];
+// and what `beyond` and `facing` are after all of them, with steps
+// `coarser` times the size which was asked for, see `lod_coarser`.
+fn lod_look_of(lines: array<vec4<f32>, LOD_LINES>, beyond: u32, facing: LodFacing, coarser: f32) -> LodLook {
+    var steps: array<vec4<f32>, LOD_LINES>;
+    for (var line = 0u; line < LOD_LINES; line++) {
+        steps[line] = lod_steps(lines[line].z, lines[line].w, coarser);
+    }
+    let along_from = steps[0];
+    let along_to = steps[1];
+    let across_from = steps[2];
+    let across_to = steps[3];
+    let middle_along = steps[4];
+    let middle_across = steps[5];
     // Where both edges of one way are points, the poles of a sphere, a
     // single step the other way goes from point to point and covers
     // nothing: it takes two at least, so that the middle is in between.

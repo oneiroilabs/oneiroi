@@ -284,7 +284,13 @@ impl DrawStage {
                 groups: instanced.groups.1.len,
                 elements: instanced.elements,
                 slots: instanced.slots,
-                _padding: [0; 2],
+                reach: instanced
+                    .spheres
+                    .iter()
+                    .filter(|sphere| sphere[3] >= 0.0)
+                    .map(|sphere| glam::Vec3::from_slice(sphere).length() + sphere[3])
+                    .fold(0.0, f32::max),
+                _padding: 0,
             };
             queue.write_buffer(&slot.instance_uniform, 0, bytemuck::bytes_of(&args));
             let culling = slot.culling.get_or_insert_with(|| Culling::new(device));

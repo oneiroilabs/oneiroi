@@ -9,6 +9,9 @@ struct InstanceArgs {
     // How many elements the shape has, and its longest group.
     elements: u32,
     slots: u32,
+    // How far the shape reaches from its origin, the farthest of its
+    // groups: how large a copy is, see `lod_coarser`.
+    reach: f32,
 }
 
 @group(0) @binding(3) var<storage, read> instance_rows: array<u32>;

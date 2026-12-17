@@ -1534,3 +1534,38 @@ fn nothing_is_drawn_outside_the_bounds_of_the_surface() {
         }
     }
 }
+
+/// Instances large on screen get the detail their copies get. Small ones
+/// get coarser steps, and so fewer triangles, and are still drawn.
+#[test]
+fn small_instances_are_drawn_coarser() {
+    let Some(mut scene) = instances_scene() else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let triangles = |scene: &mut Scene, stage: &mut DrawStage, distance: f32| {
+            scene.camera.frame(Vec3::ZERO, distance);
+            let view = scene.auto(4.0, LodColors::Shaded);
+            let instances = scene.instances(stage, view, 0.0);
+            arrived(scene, stage);
+            let drawn = stage.triangles(0).unwrap();
+            let copies = scene.output(stage, "copies", view);
+            arrived(scene, stage);
+            let copied = stage.triangles(0).unwrap();
+            assert!(covered(&instances) > 0, "{name}, {distance}: drawn");
+            (drawn, copied, covered(&instances), covered(&copies))
+        };
+        let (drawn, copied, ..) = triangles(&mut scene, &mut stage, 9.0);
+        assert_eq!(drawn, copied, "{name}: large on screen");
+        let (drawn, copied, lit, lit_copies) = triangles(&mut scene, &mut stage, 60.0);
+        assert!(
+            drawn < copied,
+            "{name}: small on screen, {drawn} of {copied}"
+        );
+        // Still about as large.
+        assert!(
+            lit * 10 > lit_copies * 8,
+            "{name}: {lit} pixels of {lit_copies}"
+        );
+    }
+}

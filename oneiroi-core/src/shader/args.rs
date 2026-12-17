@@ -33,7 +33,10 @@ pub struct InstanceArgs {
     pub elements: u32,
     /// How many elements its longest group has.
     pub slots: u32,
-    pub _padding: [u32; 2],
+    /// How far the shape reaches from its origin, the farthest of its
+    /// groups: copies small on screen are drawn coarser.
+    pub reach: f32,
+    pub _padding: u32,
 }
 
 /// The uniform of [`cull`].

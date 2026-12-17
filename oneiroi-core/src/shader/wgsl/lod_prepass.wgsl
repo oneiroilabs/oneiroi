@@ -171,7 +171,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
     }
     var beyond = 31u;
     var facing = lod_facing_start();
-    var lines: array<vec3<f32>, LOD_LINES>;
+    var lines: array<vec4<f32>, LOD_LINES>;
     for (var line = 0u; line < LOD_LINES; line++) {
         var points: array<SurfacePoint, LOD_LINE_POINTS>;
         for (var step = 0u; step < LOD_LINE_POINTS; step++) {
@@ -179,7 +179,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
         }
         lines[line] = lod_edge_of(points, &beyond, &facing);
     }
-    let look = lod_look_of(lines, beyond, facing);
+    let look = lod_look_of(lines, beyond, facing, lod_coarser(lod_record_sub(record)));
     var bucket = LOD_NO_BUCKET;
     if (!look.hidden) {
         let inside = lod_inside(look.lod);
