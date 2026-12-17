@@ -3,6 +3,7 @@ use iced::window;
 pub mod curve_edit;
 pub mod document;
 pub mod gizmo_view;
+pub mod key_focus;
 pub mod look;
 pub mod monitor;
 pub mod preview;
