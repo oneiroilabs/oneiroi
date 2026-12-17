@@ -37,10 +37,21 @@ const BUDGET_MS: f32 = 1000.0 / 60.0;
 /// How long the last [`SAMPLES`] frames took, oldest first from `next`.
 /// Each frame is a slot in arrays of their own, which the monitor reads
 /// straight through.
+///
+/// What a frame took is the time from when the window started to redraw
+/// until the preview recorded its draw, not the time since the frame
+/// before: the editor only draws when something happens, so while the
+/// wheel zooms the time between frames is the time between its notches.
+/// Waiting for an image of the window to draw into is part of a frame, so
+/// a frame drawn right after another takes at least the refresh interval
+/// of the display.
 #[derive(Debug, Clone)]
 pub struct FrameTimes {
     /// Milliseconds since the frame before, NaN after an idle pause.
     interval: [f32; SAMPLES],
+    /// Milliseconds from the start of the redraw until the preview's draw
+    /// was recorded, NaN until it is.
+    took: [f32; SAMPLES],
     /// Milliseconds of CPU the preview took to prepare the frame, without
     /// running the graph.
     views: [f32; SAMPLES],
@@ -50,6 +61,10 @@ pub struct FrameTimes {
     len: usize,
     /// When the last frame started.
     last: Option<Instant>,
+    /// When the window started the redraw the next frame belongs to.
+    redraw: Option<Instant>,
+    /// When the last frame's redraw started, until its draw is recorded.
+    drawing: Option<Instant>,
     /// How long the graph ran since the last frame, wherever it ran: the
     /// interface runs it too when it asks what happened.
     graph: Duration,
@@ -61,10 +76,13 @@ impl Default for FrameTimes {
     fn default() -> Self {
         Self {
             interval: [f32::NAN; SAMPLES],
+            took: [f32::NAN; SAMPLES],
             views: [0.0; SAMPLES],
             next: 0,
             len: 0,
             last: None,
+            redraw: None,
+            drawing: None,
             graph: Duration::ZERO,
             last_graph: None,
         }
@@ -82,10 +100,12 @@ pub struct FrameStart {
 /// What the monitor says about the latest frames.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Summary {
-    /// The average time between frames drawn back to back, in ms.
-    pub interval: Option<f32>,
+    /// The average time a frame took, in ms.
+    pub took: Option<f32>,
     /// The longest of those of all frames kept, in ms.
     pub worst: Option<f32>,
+    /// The average time between frames drawn back to back, in ms.
+    pub interval: Option<f32>,
     /// The average CPU time the preview took to prepare a frame, in ms.
     pub views: Option<f32>,
     /// How long the graph ran the last time it ran, in ms.
@@ -104,6 +124,11 @@ impl FrameTimes {
         self.graph += took;
     }
 
+    /// The window started to redraw at `at`.
+    pub fn redraw(&mut self, at: Instant) {
+        self.redraw = Some(at);
+    }
+
     /// A frame starts preparing now.
     pub fn begin(&self) -> FrameStart {
         self.begin_at(Instant::now())
@@ -112,6 +137,18 @@ impl FrameTimes {
     /// The frame which started at `start` is prepared.
     pub fn end(&mut self, start: FrameStart) {
         self.end_at(start, Instant::now());
+    }
+
+    /// The draw of the last frame is recorded.
+    pub fn drawn(&mut self) {
+        self.drawn_at(Instant::now());
+    }
+
+    fn drawn_at(&mut self, at: Instant) {
+        if let Some(redraw) = self.drawing.take() {
+            let slot = (self.next + SAMPLES - 1) % SAMPLES;
+            self.took[slot] = ms(at.saturating_duration_since(redraw));
+        }
     }
 
     fn begin_at(&self, at: Instant) -> FrameStart {
@@ -130,6 +167,15 @@ impl FrameTimes {
             .last
             .map(|last| start.at.saturating_duration_since(last))
             .filter(|interval| *interval <= IDLE);
+        // A redraw which started before the frame before was prepared, or
+        // after this one, is not this frame's.
+        let previous = self.last;
+        self.drawing = Some(
+            self.redraw
+                .take()
+                .filter(|redraw| *redraw <= start.at && previous.is_none_or(|last| *redraw >= last))
+                .unwrap_or(start.at),
+        );
         self.last = Some(start.at);
         if !self.graph.is_zero() {
             self.last_graph = Some(self.graph);
@@ -137,6 +183,7 @@ impl FrameTimes {
         self.graph = Duration::ZERO;
 
         self.interval[self.next] = interval.map_or(f32::NAN, ms);
+        self.took[self.next] = f32::NAN;
         self.views[self.next] = ms(views);
         self.next = (self.next + 1) % SAMPLES;
         self.len = (self.len + 1).min(SAMPLES);
@@ -148,10 +195,10 @@ impl FrameTimes {
         (0..self.len).map(move |i| (first + i) % SAMPLES)
     }
 
-    /// The time between frames and the CPU time of the views of the
-    /// frames kept, oldest first, in ms.
+    /// What the frames kept took and the CPU time of their views, oldest
+    /// first, in ms.
     pub fn recent(&self) -> impl Iterator<Item = (f32, f32)> + '_ {
-        self.slots().map(|i| (self.interval[i], self.views[i]))
+        self.slots().map(|i| (self.took[i], self.views[i]))
     }
 
     /// What the latest frames took, as of `now`.
@@ -164,12 +211,13 @@ impl FrameTimes {
         };
         let latest = || self.slots().rev().take(AVERAGE);
         Summary {
-            interval: average(&mut latest().map(|i| self.interval[i])),
+            took: average(&mut latest().map(|i| self.took[i])),
             worst: self
                 .slots()
-                .map(|i| self.interval[i])
+                .map(|i| self.took[i])
                 .filter(|value| !value.is_nan())
                 .reduce(f32::max),
+            interval: average(&mut latest().map(|i| self.interval[i])),
             views: average(&mut latest().map(|i| self.views[i])),
             graph: self.last_graph.map(ms),
             idle: self.last.is_none_or(|last| now - last > IDLE),
@@ -192,13 +240,18 @@ fn grouped(n: u32) -> String {
 
 /// The lines of the monitor, for a graph of `nodes` nodes.
 pub fn lines(summary: &Summary, counts: &Counts, nodes: usize) -> [String; LINES] {
-    let frame = match (summary.interval, summary.idle) {
-        (Some(interval), false) => format!(
-            "frame  {interval:5.1} ms  {:3.0} fps  worst {:.1}",
-            1000.0 / interval.max(0.001),
-            summary.worst.unwrap_or(interval)
+    // How often frames are drawn says how often something happened, not
+    // how fast they are: the editor draws when something changes.
+    let rate = match (summary.interval, summary.idle) {
+        (Some(interval), false) => format!("  {:3.0}/s", 1000.0 / interval.max(0.001)),
+        _ => String::new(),
+    };
+    let frame = match (summary.took, summary.idle) {
+        (Some(took), false) => format!(
+            "frame  {took:5.2} ms  worst {:.1}{rate}",
+            summary.worst.unwrap_or(took)
         ),
-        (Some(interval), true) => format!("frame  idle, was {interval:.1} ms"),
+        (Some(took), true) => format!("frame  idle, was {took:.2} ms"),
         (None, _) => "frame  idle".into(),
     };
     let graph = summary
@@ -290,9 +343,9 @@ impl<Message> canvas::Program<Message> for Monitor {
             });
         }
 
-        // The time between frames as bars, newest on the right, coloured
-        // by whether they keep 60 and 30 frames a second; the CPU time of
-        // the views of each in front of them. Twice the budget fills the
+        // What frames took as bars, newest on the right, coloured by
+        // whether they keep 60 and 30 frames a second; the CPU time of the
+        // views of each in front of them. Twice the budget fills the
         // height, longer frames are cut.
         let bottom = 2.0 * PAD + LINES as f32 * LINE + 4.0 + CHART;
         let scale = CHART / (2.0 * BUDGET_MS);
@@ -304,15 +357,15 @@ impl<Message> canvas::Program<Message> for Monitor {
             canvas::path::Builder::new(),
             canvas::path::Builder::new(),
         ];
-        for (i, (interval, views)) in recent[..len].iter().copied().enumerate() {
+        for (i, (took, views)) in recent[..len].iter().copied().enumerate() {
             let x = start + i as f32 * BAR;
-            if !interval.is_nan() {
-                let bar = match interval {
-                    i if i <= BUDGET_MS * 1.05 => 0,
-                    i if i <= BUDGET_MS * 2.1 => 1,
+            if !took.is_nan() {
+                let bar = match took {
+                    t if t <= BUDGET_MS * 1.05 => 0,
+                    t if t <= BUDGET_MS * 2.1 => 1,
                     _ => 2,
                 };
-                let h = (interval * scale).min(CHART);
+                let h = (took * scale).min(CHART);
                 bars[bar].rectangle(Point::new(x, bottom - h), Size::new(BAR - 0.5, h));
             }
             let h = (views * scale).min(CHART);
@@ -338,46 +391,112 @@ impl<Message> canvas::Program<Message> for Monitor {
 mod test {
     use super::*;
 
+    /// A frame whose redraw starts at `at`, which waits `wait` (for an
+    /// image of the window and the rest of the interface), prepares its
+    /// views and runs the graph, then records its draw at once.
     fn frame(times: &mut FrameTimes, at: Instant, views: Duration, graph: Duration) {
-        let start = times.begin_at(at);
+        waited_frame(times, at, Duration::ZERO, views, graph);
+    }
+
+    fn waited_frame(
+        times: &mut FrameTimes,
+        at: Instant,
+        wait: Duration,
+        views: Duration,
+        graph: Duration,
+    ) {
+        times.redraw(at);
+        let start = times.begin_at(at + wait);
         times.ran_graph(graph);
-        times.end_at(start, at + views + graph);
+        let end = at + wait + views + graph;
+        times.end_at(start, end);
+        times.drawn_at(end);
+    }
+
+    const MS: Duration = Duration::from_millis(1);
+
+    #[test]
+    fn frames_paced_by_input_take_their_work_not_the_time_between() {
+        // The wheel turns a notch every 30 ms, and each notch draws a frame
+        // which spends 1 ms in the interface before 1 ms of views.
+        let mut times = FrameTimes::default();
+        let t0 = Instant::now();
+        for notch in 0..10 {
+            waited_frame(&mut times, t0 + notch * 30 * MS, MS, MS, Duration::ZERO);
+        }
+        let summary = times.summary(t0 + 280 * MS);
+        assert!((summary.took.unwrap() - 2.0).abs() < 0.01, "{summary:?}");
+        assert!((summary.worst.unwrap() - 2.0).abs() < 0.01, "{summary:?}");
+        // How often they are drawn is still said, apart.
+        assert!(
+            (summary.interval.unwrap() - 30.0).abs() < 0.01,
+            "{summary:?}"
+        );
+        assert_eq!(
+            lines(
+                &summary,
+                &Counts {
+                    ran: 0,
+                    ran_on_gpu: 0,
+                    compute: Compute::Gpu,
+                    drawn_with: None,
+                    triangles: None,
+                },
+                0
+            )[0],
+            "frame   2.00 ms  worst 2.0   33/s"
+        );
     }
 
     #[test]
-    fn frames_after_a_pause_are_not_slow_frames() {
+    fn a_frame_without_its_redraw_counts_from_where_it_prepares() {
         let mut times = FrameTimes::default();
         let t0 = Instant::now();
-        let views = Duration::from_millis(2);
+        // A redraw which prepared nothing, then a frame 50 ms later which
+        // the window started to redraw without the preview seeing it.
+        times.redraw(t0);
+        frame(&mut times, t0 + 10 * MS, 4 * MS, Duration::ZERO);
+        times.redraw(t0 + 5 * MS);
+        let start = times.begin_at(t0 + 60 * MS);
+        times.end_at(start, t0 + 63 * MS);
+        times.drawn_at(t0 + 63 * MS);
+        let took: Vec<f32> = times.recent().map(|(took, _)| took).collect();
+        // The first frame's redraw was at 10 ms, the stale one at 5 ms is
+        // before it and left out.
+        assert!((took[0] - 4.0).abs() < 0.01, "{took:?}");
+        assert!((took[1] - 3.0).abs() < 0.01, "{took:?}");
+    }
+
+    #[test]
+    fn frames_not_drawn_yet_are_left_out() {
+        let mut times = FrameTimes::default();
+        let t0 = Instant::now();
+        frame(&mut times, t0, 2 * MS, Duration::ZERO);
+        let start = times.begin_at(t0 + 16 * MS);
+        times.end_at(start, t0 + 26 * MS);
+        let summary = times.summary(t0 + 26 * MS);
+        assert!((summary.took.unwrap() - 2.0).abs() < 0.01, "{summary:?}");
+        assert!(times.recent().last().unwrap().0.is_nan());
+    }
+
+    #[test]
+    fn frames_after_a_pause_are_drawn_at_no_rate() {
+        let mut times = FrameTimes::default();
+        let t0 = Instant::now();
+        let views = 2 * MS;
         frame(&mut times, t0, views, Duration::ZERO);
-        frame(
-            &mut times,
-            t0 + Duration::from_millis(10),
-            views,
-            Duration::ZERO,
-        );
-        frame(
-            &mut times,
-            t0 + Duration::from_millis(30),
-            views,
-            Duration::ZERO,
-        );
+        frame(&mut times, t0 + 10 * MS, views, Duration::ZERO);
+        frame(&mut times, t0 + 30 * MS, views, Duration::ZERO);
         // A second of nothing, then two frames back to back again.
         let t1 = t0 + Duration::from_secs(1);
         frame(&mut times, t1, views, Duration::ZERO);
-        frame(
-            &mut times,
-            t1 + Duration::from_millis(16),
-            views,
-            Duration::ZERO,
-        );
+        frame(&mut times, t1 + 16 * MS, views, Duration::ZERO);
 
-        let intervals: Vec<f32> = times.recent().map(|(interval, _)| interval).collect();
+        let intervals: Vec<f32> = times.slots().map(|i| times.interval[i]).collect();
         assert!(intervals[0].is_nan() && intervals[3].is_nan());
-        let summary = times.summary(t1 + Duration::from_millis(20));
+        let summary = times.summary(t1 + 20 * MS);
         // (10 + 20 + 16) / 3, the second of idle is left out.
         assert!((summary.interval.unwrap() - 46.0 / 3.0).abs() < 0.01);
-        assert_eq!(summary.worst, Some(20.0));
         assert!(!summary.idle);
         assert!(times.summary(t1 + Duration::from_secs(1)).idle);
     }
@@ -438,8 +557,9 @@ mod test {
     #[test]
     fn lines_say_where_nodes_ran_and_what_was_drawn() {
         let summary = Summary {
-            interval: Some(BUDGET_MS),
+            took: Some(3.25),
             worst: Some(21.3),
+            interval: Some(BUDGET_MS),
             views: Some(1.5),
             graph: None,
             idle: false,
@@ -454,7 +574,7 @@ mod test {
         assert_eq!(
             lines(&summary, &counts, 4),
             [
-                "frame   16.7 ms   60 fps  worst 21.3",
+                "frame   3.25 ms  worst 21.3   60/s",
                 "cpu    views 1.50 ms  graph -",
                 "tris   20,480  +8 facing away",
                 "nodes  4 in graph, 3 ran, 2 on GPU",
@@ -472,7 +592,7 @@ mod test {
             ..summary
         };
         let [frame, _, triangles, nodes, draw] = lines(&idle, &counts, 4);
-        assert_eq!(frame, "frame  idle, was 16.7 ms");
+        assert_eq!(frame, "frame  idle, was 3.25 ms");
         assert_eq!(triangles, "tris   -");
         assert_eq!(nodes, "nodes  4 in graph, 3 ran on CPU (no kernels)");
         assert_eq!(draw, "draw   -");
