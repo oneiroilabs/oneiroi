@@ -303,8 +303,6 @@ impl DrawStage {
         let capacity = instanced.map_or(instances, |instanced| instances * instanced.slots);
         let (uniform, mut draw, vertices, count) = match (kind, auto) {
             (Kind::Lod(method), Some(auto)) => {
-                // What one task workgroup asks of mesh shaders has to fit
-                // into its payload.
                 let max_level = auto.max_level.min(match method {
                     LodMethod::MeshShader => LodShader::MESH_MAX_LEVEL,
                     LodMethod::VertexPulling => MAX_LOD_LEVEL,

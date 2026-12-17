@@ -201,9 +201,9 @@ pub const LOD_SCATTER_ARGS: u64 = 8;
 pub const LOD_VIEWS_WORDS: u64 = 12;
 
 /// Where the LOD prepass keeps what it finds, in words of the state buffer
-/// of a view, which is the indirect buffer of its draw as well: the task
+/// of a view, which is the indirect buffer of its draw as well: the mesh
 /// shaders which draw the sorted patches,
-pub const LOD_TASK_ARGS: u64 = 0;
+pub const LOD_MESH_ARGS: u64 = 0;
 
 /// a draw for every bucket, four words each,
 pub const LOD_DRAW_ARGS: u64 = 4;
@@ -228,8 +228,12 @@ pub const LOD_CURSORS: u64 = LOD_COUNTS + LOD_BUCKETS;
 
 pub const LOD_BASES: u64 = LOD_CURSORS + LOD_BUCKETS;
 
+/// The first mesh shader of each bucket, and after the last bucket how
+/// many there are in all.
+pub const LOD_MESH_FIRST: u64 = LOD_BASES + LOD_BUCKETS;
+
 /// How long the state buffer is, in words.
-pub const LOD_STATE_WORDS: u64 = LOD_BASES + LOD_BUCKETS;
+pub const LOD_STATE_WORDS: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
 
 /// The words of the state buffer which start at 0 every frame: those
 /// from [`LOD_EXTRA`] on, up to the bases.
