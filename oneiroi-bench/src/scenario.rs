@@ -213,6 +213,42 @@ fn joined_shapes(registry: &NodeRegistry, programs: &mut ProgramSet, size: Size)
         .expect("the joined shapes are a whole graph")
 }
 
+/// For the meadow, as many thousand points on its ground.
+const MEADOWS: &[Size] = &[Size::new(10, 1), Size::new(100, 1), Size::new(1000, 1)];
+const MEADOWS_QUICK: &[Size] = &[Size::new(100, 1)];
+/// How wide and deep the ground of the meadow is.
+const MEADOW: f32 = 64.0;
+
+/// How dense the points of the meadow are, for as many as `size` asks.
+fn meadow_density(size: Size) -> f32 {
+    size.curves as f32 * 1000.0 / (MEADOW * MEADOW)
+}
+
+/// Spheres on points spread evenly over a plane, `density` of them by
+/// area.
+fn meadow(registry: &NodeRegistry, programs: &mut ProgramSet) -> Program {
+    use oneiroi_graph::Graph;
+    let mut graph = Graph::new("meadow");
+    let ground = graph.add("surface.plane");
+    graph.set(ground, "width", MEADOW).unwrap();
+    graph.set(ground, "depth", MEADOW).unwrap();
+    let points = graph.add("distribute.points");
+    graph.connect(ground, "surface", points, "shape").unwrap();
+    graph.expose(points, "density", "density", None).unwrap();
+    let flower = graph.add("surface.sphere");
+    graph.set(flower, "radius", 0.05f32).unwrap();
+    let flowers = graph.add("instance.on_points");
+    graph.connect(points, "points", flowers, "points").unwrap();
+    graph.connect(flower, "surface", flowers, "shape").unwrap();
+    graph.add_output("flowers", flowers, "instances").unwrap();
+    let context = oneiroi_graph::Context {
+        registry,
+        programs,
+        graphs: &std::collections::HashMap::new(),
+    };
+    graph.lower(context).expect("the meadow is a whole graph")
+}
+
 /// How many frames Sample Curve makes of each curve.
 const SAMPLES: usize = 64;
 
@@ -559,6 +595,17 @@ pub const SCENARIOS: &[Scenario] = &[
                 ]
             },
             edit: |_, n| vec![("first", words(&[longer(1.0, n)]))],
+        },
+    },
+    Scenario {
+        name: "meadow",
+        about: "Spheres on points spread over a ground plane, as many thousands as the first number, a little denser: what is evaluated is a recipe, views make the copies",
+        sizes: MEADOWS,
+        quick: MEADOWS_QUICK,
+        work: Work::One {
+            build: |registry, programs, _| meadow(registry, programs),
+            setup: |size| vec![("density", words(&[meadow_density(size)]))],
+            edit: |size, n| vec![("density", words(&[longer(meadow_density(size), n)]))],
         },
     },
     Scenario {
