@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use iced::widget::{
-    button, canvas, checkbox, column, container, markdown, pane_grid, pick_list, row, scrollable,
-    shader, space, stack, text, text_input, tooltip,
+    button, canvas, checkbox, column, container, markdown, mouse_area, pane_grid, pick_list, row,
+    scrollable, shader, space, stack, text, text_input, tooltip,
 };
 use iced::{Center, Color, Element, Fill, Point, Theme, Vector};
 use iced::{Subscription, Task, window};
@@ -69,6 +69,83 @@ struct Popped {
     window: window::Id,
     kind: PaneKind,
     dock: Dock,
+    /// Where the window is on the screen, as far as it was told.
+    at: Option<Point>,
+    /// The window is being dragged by its bar, to dock it by dropping it
+    /// over the main window.
+    grab: Option<Grab>,
+}
+
+/// A window dragged by the bar of its pane.
+#[derive(Debug, Clone, Copy, Default)]
+struct Grab {
+    /// Where in the window the cursor held it, once it moved.
+    held: Option<Point>,
+    /// Where the cursor is in the window.
+    cursor: Option<Point>,
+}
+
+/// Where a window is and how large it is, on the screen. Positions are of
+/// the outer corner, sizes of the inside, both in logical pixels.
+///
+/// Comparing a cursor in one window with another works without knowing how
+/// large the title bars are: both windows have the same, so they cancel.
+#[derive(Debug, Clone, Copy, Default)]
+struct Placement {
+    at: Option<Point>,
+    size: iced::Size,
+}
+
+impl Placement {
+    /// Whether `point`, in the coordinates of [`Placement::at`], is over it.
+    fn contains(&self, point: Point) -> bool {
+        self.at
+            .is_some_and(|at| iced::Rectangle::new(at, self.size).contains(point))
+    }
+}
+
+/// A pane popped out by dragging it out of the main window gets its window
+/// put so that the cursor is this far into its bar.
+const HELD_AT: Vector = Vector::new(60.0, 12.0);
+
+/// Where windows are and what size, which is rare enough to always listen
+/// to.
+fn placement_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Window(window::Event::Opened { position, size, .. }) => {
+            Some(Message::Placed(window, position, Some(size)))
+        }
+        iced::Event::Window(window::Event::Moved(position)) => {
+            Some(Message::Placed(window, Some(position), None))
+        }
+        iced::Event::Window(window::Event::Resized(size)) => {
+            Some(Message::Placed(window, None, Some(size)))
+        }
+        _ => None,
+    }
+}
+
+/// Where the cursor goes and when the button lets go, listened to only
+/// while a pane or window is dragged: a message for every move of the
+/// mouse would have the whole editor viewed again for it.
+fn pointer_event(
+    event: iced::Event,
+    _status: iced::event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorMoved { position }) => {
+            Some(Message::Pointer(window, position))
+        }
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => {
+            Some(Message::Released(window))
+        }
+        _ => None,
+    }
 }
 
 /// Where a pane was in the grid: split off which pane, along which axis,
@@ -230,6 +307,14 @@ enum Message {
     /// A window was closed: the main one ends the editor, the one of a
     /// pane docks it back.
     WindowClosed(window::Id),
+    /// A window opened, moved or was resized: where it is now, its size.
+    Placed(window::Id, Option<Point>, Option<iced::Size>),
+    /// The cursor moved in a window, while something is dragged.
+    Pointer(window::Id, Point),
+    /// The left button let go in a window, while something is dragged.
+    Released(window::Id),
+    /// The bar of a popped out pane was pressed, to drag its window.
+    Grab(window::Id),
 }
 
 /// A graph open in a tab, and where its tab left off.
@@ -262,6 +347,11 @@ struct Editor {
     panes: pane_grid::State<PaneKind>,
     /// The panes in windows of their own.
     popped: Vec<Popped>,
+    /// Where the main window is.
+    placement: Placement,
+    /// A pane of the grid is being dragged, and where the cursor is in the
+    /// main window once it moved.
+    picked: Option<(pane_grid::Pane, Option<Point>)>,
     /// What is typed into an input and not committed yet.
     edits: HashMap<(NodeId, String), String>,
     /// What is typed into a number of an element, by its target, element
@@ -382,6 +472,11 @@ impl Editor {
             main,
             panes: default_panes(),
             popped: Vec::new(),
+            placement: Placement {
+                at: None,
+                size: iced::Size::new(1280.0, 720.0),
+            },
+            picked: None,
             edits: HashMap::new(),
             typing: HashMap::new(),
             frame: 0,
@@ -496,7 +591,7 @@ impl Editor {
 
     /// Takes `pane` out of the grid into a window of its own. The last
     /// pane stays, so the main window always shows one.
-    fn pop_out(&mut self, pane: pane_grid::Pane) -> Task<Message> {
+    fn pop_out(&mut self, pane: pane_grid::Pane, at: Option<Point>) -> Task<Message> {
         let Some((_, axis, ratio, first, outermost)) = parent_split(self.panes.layout(), pane)
         else {
             return Task::none();
@@ -510,6 +605,10 @@ impl Editor {
                 PaneKind::Graph => iced::Size::new(960.0, 640.0),
                 PaneKind::Inspector => iced::Size::new(420.0, 640.0),
             },
+            position: match at {
+                Some(at) => window::Position::Specific(at),
+                None => window::Position::Default,
+            },
             ..window::Settings::default()
         });
         let dock = Dock {
@@ -519,8 +618,105 @@ impl Editor {
             ratio: if first { ratio } else { 1.0 - ratio },
             outermost,
         };
-        self.popped.push(Popped { window, kind, dock });
+        self.popped.push(Popped {
+            window,
+            kind,
+            dock,
+            at,
+            grab: None,
+        });
         open.discard()
+    }
+
+    fn placed(&mut self, window: window::Id, at: Option<Point>, size: Option<iced::Size>) {
+        if window == self.main {
+            self.placement.at = at.or(self.placement.at);
+            self.placement.size = size.unwrap_or(self.placement.size);
+        } else if let Some(popped) = self.popped.iter_mut().find(|p| p.window == window) {
+            popped.at = at.or(popped.at);
+        }
+    }
+
+    /// Follows the cursor while a pane is dragged in the main window, or a
+    /// popped out pane drags its window along.
+    fn pointer(&mut self, window: window::Id, cursor: Point) -> Task<Message> {
+        if window == self.main {
+            if let Some((_, at)) = &mut self.picked {
+                *at = Some(cursor);
+            }
+            return Task::none();
+        }
+        let Some(popped) = self.popped.iter_mut().find(|p| p.window == window) else {
+            return Task::none();
+        };
+        let Some(grab) = &mut popped.grab else {
+            return Task::none();
+        };
+        grab.cursor = Some(cursor);
+        let held = *grab.held.get_or_insert(cursor);
+        // The window goes along so the cursor holds it where it took it.
+        match popped.at {
+            Some(at) if cursor != held => {
+                let to = at + (cursor - held);
+                popped.at = Some(to);
+                grab.cursor = Some(held);
+                window::move_to(window, to)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// A pane of the grid let go outside of the main window goes into a
+    /// window of its own, there.
+    ///
+    /// The grid says so itself only while it still knows where the cursor
+    /// is, which it may not outside of the window (on X11 it does not), so
+    /// the left button letting go says so as well, whichever comes first.
+    fn let_go(&mut self) -> Task<Message> {
+        let Some((pane, Some(cursor))) = self.picked.take() else {
+            return Task::none();
+        };
+        if iced::Rectangle::with_size(self.placement.size).contains(cursor) {
+            return Task::none();
+        }
+        let at = self
+            .placement
+            .at
+            .map(|at| at + (cursor - HELD_AT - Point::ORIGIN));
+        self.pop_out(pane, at)
+    }
+
+    /// A popped out window let go over the main window docks back.
+    fn released(&mut self, window: window::Id) -> Task<Message> {
+        if window == self.main {
+            return self.let_go();
+        }
+        let Some(popped) = self.popped.iter_mut().find(|p| p.window == window) else {
+            return Task::none();
+        };
+        let Some(grab) = popped.grab.take() else {
+            return Task::none();
+        };
+        let at = popped.at;
+        match self.docking(at, grab) {
+            true => window::close(window),
+            false => Task::none(),
+        }
+    }
+
+    /// Whether a window at `at`, held by `grab`, would dock if let go now:
+    /// the cursor is over the main window.
+    fn docking(&self, at: Option<Point>, grab: Grab) -> bool {
+        at.zip(grab.cursor)
+            .is_some_and(|(at, cursor)| self.placement.contains(at + (cursor - Point::ORIGIN)))
+    }
+
+    /// The pane which docks if let go now, to show it over the main window.
+    fn dock_hint(&self) -> Option<PaneKind> {
+        self.popped.iter().find_map(|popped| {
+            let grab = popped.grab?;
+            self.docking(popped.at, grab).then_some(popped.kind)
+        })
     }
 
     /// Puts the pane of `window` back where it was in the grid, as near as
@@ -573,7 +769,26 @@ impl Editor {
         let _span = profile::span(name);
         match message {
             Message::Script => return self.script(),
-            Message::PopOut(pane) => return self.pop_out(pane),
+            Message::PopOut(pane) => return self.pop_out(pane, None),
+            Message::PaneDragged(pane_grid::DragEvent::Picked { pane }) => {
+                self.picked = Some((pane, None));
+                return Task::none();
+            }
+            Message::PaneDragged(pane_grid::DragEvent::Canceled { .. }) => {
+                return self.let_go();
+            }
+            Message::Placed(window, at, size) => {
+                self.placed(window, at, size);
+                return Task::none();
+            }
+            Message::Pointer(window, cursor) => return self.pointer(window, cursor),
+            Message::Released(window) => return self.released(window),
+            Message::Grab(window) => {
+                if let Some(popped) = self.popped.iter_mut().find(|p| p.window == window) {
+                    popped.grab = Some(Grab::default());
+                }
+                return Task::none();
+            }
             Message::DockBack(window) => return window::close(window),
             Message::WindowClosed(window) if window == self.main => return iced::exit(),
             Message::WindowClosed(window) => {
@@ -616,13 +831,22 @@ impl Editor {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        match profile::scripted() {
+        let base = match profile::scripted() {
             true => Subscription::batch([
                 window::frames().map(|_| Message::Script),
                 window::close_events().map(Message::WindowClosed),
             ]),
             false => window::close_events().map(Message::WindowClosed),
-        }
+        };
+        let dragging = self.picked.is_some() || self.popped.iter().any(|p| p.grab.is_some());
+        Subscription::batch([
+            base,
+            iced::event::listen_with(placement_event),
+            match dragging {
+                true => iced::event::listen_with(pointer_event),
+                false => Subscription::none(),
+            },
+        ])
     }
 
     /// One frame of the scripted run: settle, open a graph
@@ -896,11 +1120,9 @@ impl Editor {
             Message::EditNotes(edit) => self.edit_notes = edit,
             Message::Monitor(shown) => self.monitor = shown,
             Message::PaneDragged(pane_grid::DragEvent::Dropped { pane, target }) => {
+                self.picked = None;
                 self.panes.drop(pane, target);
             }
-            Message::PaneDragged(
-                pane_grid::DragEvent::Picked { .. } | pane_grid::DragEvent::Canceled { .. },
-            ) => {}
             Message::PaneResized(pane_grid::ResizeEvent { split, ratio }) => {
                 self.panes.resize(split, ratio);
             }
@@ -1014,7 +1236,14 @@ impl Editor {
             | Message::Script
             | Message::PopOut(..)
             | Message::DockBack(..)
-            | Message::WindowClosed(..) => {}
+            | Message::WindowClosed(..)
+            | Message::PaneDragged(
+                pane_grid::DragEvent::Picked { .. } | pane_grid::DragEvent::Canceled { .. },
+            )
+            | Message::Placed(..)
+            | Message::Pointer(..)
+            | Message::Released(..)
+            | Message::Grab(..) => {}
         }
     }
 
@@ -1062,16 +1291,18 @@ impl Editor {
             let dock = button(text("dock back").size(11))
                 .padding([1, 6])
                 .on_press(Message::DockBack(window));
-            let bar = container(
-                row![
-                    text(popped.kind.title()).size(12),
-                    space::horizontal(),
-                    dock
-                ]
-                .align_y(Center),
+            // Dragged by its bar, the window goes along, and docks when let
+            // go over the main window.
+            let title = mouse_area(
+                container(text(popped.kind.title()).size(12))
+                    .width(Fill)
+                    .padding([2, 6]),
             )
-            .padding([2, 6])
-            .style(container::dark);
+            .on_press(Message::Grab(window))
+            .interaction(iced::mouse::Interaction::Grab);
+            let bar = container(row![title, dock].align_y(Center))
+                .padding(iced::Padding::ZERO.right(6))
+                .style(container::dark);
             return container(column![bar, self.pane(popped.kind)].spacing(6))
                 .padding(8)
                 .into();
@@ -1133,9 +1364,30 @@ impl Editor {
         .on_drag(Message::PaneDragged)
         .on_resize(8, Message::PaneResized);
 
-        container(column![toolbar, grid].spacing(8))
-            .padding(8)
-            .into()
+        let content = container(column![toolbar, grid].spacing(8)).padding(8);
+        match self.dock_hint() {
+            Some(kind) => stack![
+                content,
+                container(
+                    container(
+                        text(format!(
+                            "Let go to dock the {}",
+                            kind.title().to_lowercase()
+                        ))
+                        .size(16)
+                    )
+                    .padding([10, 16])
+                    .style(container::rounded_box)
+                )
+                // At the top, the window dragged is likely in the middle.
+                .center_x(Fill)
+                .height(Fill)
+                .padding(iced::Padding::ZERO.top(80))
+                .style(|_| container::background(Color::from_rgba(0.3, 0.5, 1.0, 0.15)))
+            ]
+            .into(),
+            None => content.into(),
+        }
     }
 
     /// What a pane of `kind` shows, in the grid or in a window of its own.
@@ -2010,6 +2262,92 @@ mod tests {
         for _ in 0..2 {
             let _ = editor.update(Message::WindowClosed(editor.popped[0].window));
         }
+        assert_eq!(panes(&editor).len(), 3);
+    }
+
+    /// The main window at (100, 50), 1280 by 720.
+    fn placed() -> Editor {
+        let (mut editor, _) = Editor::new();
+        let size = Some(iced::Size::new(1280.0, 720.0));
+        let _ = editor.update(Message::Placed(
+            editor.main,
+            Some(Point::new(100.0, 50.0)),
+            size,
+        ));
+        editor
+    }
+
+    /// Drags the pane of `kind` by its title bar and lets go at `cursor`,
+    /// in the coordinates of the main window.
+    fn drag_pane(editor: &mut Editor, kind: PaneKind, cursor: Point) {
+        let pane = pane_of(editor, kind);
+        let _ = editor.update(Message::PaneDragged(pane_grid::DragEvent::Picked { pane }));
+        let _ = editor.update(Message::Pointer(editor.main, cursor));
+        let _ = editor.update(Message::PaneDragged(pane_grid::DragEvent::Canceled {
+            pane,
+        }));
+    }
+
+    #[test]
+    fn a_pane_let_go_outside_the_main_window_pops_out_there() {
+        let mut editor = placed();
+        // Let go on nothing inside the window: it stays.
+        drag_pane(&mut editor, PaneKind::Viewport, Point::new(640.0, 30.0));
+        assert!(editor.popped.is_empty() && editor.picked.is_none());
+        assert_eq!(panes(&editor).len(), 3);
+
+        // Right of the window: a window of its own, its bar under the cursor.
+        drag_pane(&mut editor, PaneKind::Viewport, Point::new(1400.0, 300.0));
+        assert_eq!(panes(&editor).len(), 2);
+        let popped = &editor.popped[0];
+        assert_eq!(popped.kind, PaneKind::Viewport);
+        let at = Point::new(100.0 + 1400.0, 50.0 + 300.0) - HELD_AT;
+        assert_eq!(popped.at, Some(at));
+        assert!(editor.picked.is_none());
+
+        // Where the grid loses the cursor outside the window and says
+        // nothing, the button letting go pops it out all the same.
+        let pane = pane_of(&editor, PaneKind::Inspector);
+        let _ = editor.update(Message::PaneDragged(pane_grid::DragEvent::Picked { pane }));
+        let _ = editor.update(Message::Pointer(editor.main, Point::new(300.0, 900.0)));
+        let _ = editor.update(Message::Released(editor.main));
+        assert_eq!(panes(&editor), [(PaneKind::Graph, 1000.0)]);
+        assert_eq!(editor.popped[1].kind, PaneKind::Inspector);
+        // The grid saying so after changes nothing.
+        let _ = editor.update(Message::PaneDragged(pane_grid::DragEvent::Canceled {
+            pane,
+        }));
+        assert_eq!(editor.popped.len(), 2);
+    }
+
+    #[test]
+    fn a_window_dragged_by_its_bar_docks_when_let_go_over_the_main_window() {
+        let mut editor = placed();
+        drag_pane(&mut editor, PaneKind::Inspector, Point::new(1400.0, 300.0));
+        let window = editor.popped[0].window;
+        // Its bar held 20 pixels in, dragged back over the main window.
+        let _ = editor.update(Message::Grab(window));
+        let _ = editor.update(Message::Pointer(window, Point::new(20.0, 10.0)));
+        assert_eq!(editor.dock_hint(), None);
+        let _ = editor.update(Message::Pointer(window, Point::new(-500.0, 10.0)));
+        let at = editor.popped[0].at.unwrap();
+        assert_eq!(at, Point::new(1440.0 - 520.0, 338.0));
+        assert_eq!(editor.dock_hint(), Some(PaneKind::Inspector));
+
+        // Dragged off again and let go: it stays out.
+        let _ = editor.update(Message::Pointer(window, Point::new(1000.0, 10.0)));
+        assert_eq!(editor.dock_hint(), None);
+        let _ = editor.update(Message::Released(window));
+        assert!(editor.popped[0].grab.is_none());
+
+        // Over the main window and let go: its window closes, which docks it.
+        let _ = editor.update(Message::Grab(window));
+        let _ = editor.update(Message::Pointer(window, Point::new(20.0, 10.0)));
+        let _ = editor.update(Message::Pointer(window, Point::new(-1500.0, 10.0)));
+        assert_eq!(editor.dock_hint(), Some(PaneKind::Inspector));
+        let _ = editor.update(Message::Released(window));
+        let _ = editor.update(Message::WindowClosed(window));
+        assert!(editor.popped.is_empty());
         assert_eq!(panes(&editor).len(), 3);
     }
 
