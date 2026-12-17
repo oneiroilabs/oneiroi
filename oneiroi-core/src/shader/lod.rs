@@ -53,7 +53,7 @@ pub enum LodMethod {
 ///    of it faces away from the camera: surfaces have one side, the one
 ///    their normals point to.
 /// 5. `cs_buckets`, a workgroup per view with an invocation for every
-///    bucket: where each bucket starts, a draw for each and the task
+///    bucket: where each bucket starts, a draw for each and the mesh
 ///    shaders for all.
 /// 6. `cs_scatter`, indirect, an invocation per record in workgroups of
 ///    64: every piece seen into the sorted list.
@@ -61,9 +61,9 @@ pub enum LodMethod {
 /// Then [`LodShader::wgsl`] draws the sorted pieces, reading how fine each
 /// is from its record instead of finding out again:
 ///
-/// - [`LodMethod::MeshShader`]: entry points `ts_main`, `ms_main` and
-///   `fs_main`. Draw the task shaders at
-///   [`LOD_TASK_ARGS`](super::LOD_TASK_ARGS) of the state.
+/// - [`LodMethod::MeshShader`]: entry points `ms_main` and `fs_main`, no
+///   task shader. Draw the mesh shaders at
+///   [`LOD_MESH_ARGS`](super::LOD_MESH_ARGS) of the state.
 /// - [`LodMethod::VertexPulling`]: entry points `vs_main` and `fs_main`.
 ///   Draw all buckets at [`LOD_DRAW_ARGS`](super::LOD_DRAW_ARGS) of the
 ///   state with one multi draw of [`LOD_BUCKETS`](super::LOD_BUCKETS): each
@@ -109,8 +109,7 @@ impl LodShader {
     /// takes care of.
     pub const TASK_GROUP: u32 = 16;
 
-    /// The finest [`LodMethod::MeshShader`] draws: what one task workgroup
-    /// asks of mesh shaders has to fit into its payload.
+    /// The finest [`LodMethod::MeshShader`] draws.
     pub const MESH_MAX_LEVEL: u32 = 6;
 
     /// Into how many pieces a patch can be cut at most along each side.
@@ -243,7 +242,7 @@ const LOD_BUCKET_SHIFT: u32 = {LOD_BUCKET_SHIFT}u;
 const LOD_SPLIT_ARGS: u32 = {LOD_SPLIT_ARGS}u;
 const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
 const LOD_SCATTER_ARGS: u32 = {LOD_SCATTER_ARGS}u;
-const LOD_TASK_ARGS: u32 = {LOD_TASK_ARGS}u;
+const LOD_MESH_ARGS: u32 = {LOD_MESH_ARGS}u;
 const LOD_DRAW_ARGS: u32 = {LOD_DRAW_ARGS}u;
 const LOD_EXTRA: u32 = {LOD_EXTRA}u;
 const LOD_TRIANGLES: u32 = {LOD_TRIANGLES}u;
@@ -252,9 +251,8 @@ const LOD_TURNED_AWAY: u32 = {LOD_TURNED_AWAY}u;
 const LOD_COUNTS: u32 = {LOD_COUNTS}u;
 const LOD_CURSORS: u32 = {LOD_CURSORS}u;
 const LOD_BASES: u32 = {LOD_BASES}u;
-const LOD_TASK_GROUP: u32 = {}u;
-",
-        LodShader::TASK_GROUP
+const LOD_MESH_FIRST: u32 = {LOD_MESH_FIRST}u;
+"
     );
 }
 

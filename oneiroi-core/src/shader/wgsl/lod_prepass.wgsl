@@ -207,19 +207,22 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
 }
 
 // Where each bucket starts in the sorted list, a draw for each, and the
-// task shaders for all of them: an invocation for every bucket, which
-// adds up those before it.
-var<workgroup> bucket_sums: array<vec2<u32>, 64>;
+// mesh shaders for all of them: an invocation for every bucket, which adds
+// up those before it.
+var<workgroup> bucket_sums: array<vec3<u32>, 64>;
 
 @compute @workgroup_size(64)
 fn cs_buckets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) bucket: u32) {
     lod_enter(group.z);
-    var own = vec2<u32>(0u);
+    var own = vec3<u32>(0u);
     if (bucket < LOD_BUCKETS) {
-        let cells = vec2<u32>(1u) << lod_bucket_levels(bucket);
-        // How many records it gets, and how many vertices it takes up in
-        // the vertex buffer which tells the draw which bucket it is of.
-        own = vec2<u32>(atomicLoad(&lod_state[LOD_COUNTS + bucket]), cells.x * cells.y * 6u);
+        let levels = lod_bucket_levels(bucket);
+        let cells = vec2<u32>(1u) << levels;
+        // How many records it gets, how many vertices it takes up in the
+        // vertex buffer which tells the draw which bucket it is of, and
+        // how many mesh shaders draw it.
+        let count = atomicLoad(&lod_state[LOD_COUNTS + bucket]);
+        own = vec3<u32>(count, cells.x * cells.y * 6u, lod_mesh_groups(levels, count));
     }
     // What all buckets up to this one add up to, in steps which double.
     bucket_sums[bucket] = own;
@@ -236,6 +239,7 @@ fn cs_buckets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     if (bucket < LOD_BUCKETS) {
         let before = bucket_sums[bucket] - own;
         atomicStore(&lod_state[LOD_BASES + bucket], before.x);
+        atomicStore(&lod_state[LOD_MESH_FIRST + bucket], before.z);
         let draw = LOD_DRAW_ARGS + bucket * 4u;
         atomicStore(&lod_state[draw], own.y);
         atomicStore(&lod_state[draw + 1u], own.x);
@@ -243,9 +247,10 @@ fn cs_buckets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
         atomicStore(&lod_state[draw + 3u], 0u);
     }
     if (bucket == 0u) {
-        let total = bucket_sums[63u].x;
-        atomicStore(&lod_state[LOD_TOTAL], total);
-        lod_dispatch(LOD_TASK_ARGS, total, LOD_TASK_GROUP);
+        let total = bucket_sums[63u];
+        atomicStore(&lod_state[LOD_TOTAL], total.x);
+        atomicStore(&lod_state[LOD_MESH_FIRST + LOD_BUCKETS], total.z);
+        lod_dispatch(LOD_MESH_ARGS, total.z, 1u);
     }
 }
 

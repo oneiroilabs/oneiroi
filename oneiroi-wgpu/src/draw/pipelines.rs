@@ -183,11 +183,8 @@ fn build(
         device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
             label: Some(drawable.ty.name),
             layout: Some(&pipeline_layout),
-            task: Some(wgpu::TaskState {
-                module: &module,
-                entry_point: Some("ts_main"),
-                compilation_options: unzeroed.clone(),
-            }),
+            // The prepass already lays out what every mesh shader draws.
+            task: None,
             mesh: wgpu::MeshState {
                 module: &module,
                 entry_point: Some("ms_main"),

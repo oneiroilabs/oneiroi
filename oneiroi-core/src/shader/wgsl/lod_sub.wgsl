@@ -257,3 +257,36 @@ fn lod_record_lod(record: u32) -> Lod {
 fn lod_bucket_levels(bucket: u32) -> vec2<u32> {
     return vec2<u32>(bucket / (LOD_MAX_LEVEL + 1u), bucket % (LOD_MAX_LEVEL + 1u));
 }
+
+// With mesh shaders a large patch is cut into blocks of this many cells
+// along each side, one mesh shader each. Small ones are bundled: several
+// patches of the same bucket share one.
+const LOD_MESH_BLOCK: u32 = 8u;
+// What one mesh shader can make at most.
+const LOD_MESH_VERTICES: u32 = 81u;
+const LOD_MESH_TRIANGLES: u32 = 128u;
+
+// How many patches of a bucket of `levels` one mesh shader makes whole, or
+// 0 when each is cut into blocks.
+fn lod_mesh_bundle(levels: vec2<u32>) -> u32 {
+    let cells = vec2<u32>(1u) << levels;
+    let vertices = (cells.x + 1u) * (cells.y + 1u);
+    let triangles = cells.x * cells.y * 2u;
+    return min(LOD_MESH_VERTICES / vertices, LOD_MESH_TRIANGLES / triangles);
+}
+
+// Into how many blocks along and across a patch of `levels` is cut.
+fn lod_mesh_blocks(levels: vec2<u32>) -> vec2<u32> {
+    let cells = vec2<u32>(1u) << levels;
+    return (cells + LOD_MESH_BLOCK - 1u) / LOD_MESH_BLOCK;
+}
+
+// How many mesh shaders `count` patches of a bucket of `levels` take.
+fn lod_mesh_groups(levels: vec2<u32>, count: u32) -> u32 {
+    let bundle = lod_mesh_bundle(levels);
+    if (bundle != 0u) {
+        return (count + bundle - 1u) / bundle;
+    }
+    let blocks = lod_mesh_blocks(levels);
+    return count * blocks.x * blocks.y;
+}
