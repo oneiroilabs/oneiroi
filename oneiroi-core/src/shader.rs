@@ -7,6 +7,7 @@
 
 mod args;
 mod compute;
+mod distribute;
 mod draw;
 mod layout;
 mod lod;
@@ -21,6 +22,7 @@ pub use args::{
     lod_bucket_vertex_count, lod_bucket_vertices,
 };
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
+pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
 pub use draw::{DrawShader, cull, draw, probe_surface};
 pub(crate) use layout::{declare, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod};
