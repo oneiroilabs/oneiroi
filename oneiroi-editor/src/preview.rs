@@ -88,11 +88,21 @@ impl Default for CameraState {
 }
 
 impl Preview {
-    /// The camera which was aimed for the current request, once drawing
-    /// has found out where to aim it.
-    fn aimed(&self) -> Option<OrbitCamera> {
-        let (request, camera) = self.session.lock().unwrap().framed?;
-        (request == self.frame).then_some(camera)
+    /// The camera to take on where `state` was not aimed for the current
+    /// request: the one aimed for it, once drawing has found out where to
+    /// aim. A preview which is new while the request is answered
+    /// already, as when its pane moves into another window, goes on where
+    /// the last one drew from instead of aiming again.
+    fn aim(&self, state: &CameraState) -> Option<OrbitCamera> {
+        let session = self.session.lock().unwrap();
+        let (request, aimed) = session.framed?;
+        if request != self.frame {
+            return None;
+        }
+        match state.framed {
+            None => Some(session.camera.unwrap_or(aimed)),
+            Some(_) => Some(aimed),
+        }
     }
 }
 
@@ -122,7 +132,7 @@ impl<Message> shader::Program<Message> for Preview {
             self.session.lock().unwrap().settling = SETTLE_FRAMES;
         }
         if state.framed != Some(self.frame)
-            && let Some(camera) = self.aimed()
+            && let Some(camera) = self.aim(state)
         {
             let dragging = state.camera.dragging();
             state.camera = camera;
@@ -175,7 +185,7 @@ impl<Message> shader::Program<Message> for Preview {
         let (camera, frame) = if state.framed == Some(self.frame) {
             (state.camera, None)
         } else {
-            match self.aimed() {
+            match self.aim(state) {
                 Some(camera) => (camera, None),
                 None => (state.camera, Some(self.frame)),
             }
