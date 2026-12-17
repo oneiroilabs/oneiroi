@@ -1,5 +1,5 @@
 //! `cargo run --release -p oneiroi-rgp -- <capture.rgp> [<other.rgp>]
-//! [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--gaps <µs>] [--json]`
+//! [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--gaps <µs>] [--counters] [--json]`
 //!
 //! Prints how long the labelled regions (wgpu's passes) and the events of
 //! an RGP capture ran on the GPU. With two captures, compares their
@@ -11,11 +11,14 @@
 //! spent the most time on, per event; `ONEIROI_OBJDUMP` names the
 //! `llvm-objdump` that prints their text. `--gaps <µs>` lists the times
 //! between waves when no wave ran of at least that long (default 10), and
-//! whether the GPU had the work after them yet.
+//! whether the GPU had the work after them yet. A capture with hardware
+//! counters ("Collect counters", `--rgp-counter-collection`) also lists
+//! RGP's cache hit rates and memory traffic per region; `--counters` says
+//! so when a capture has none.
 
 use oneiroi_rgp::{capture, report};
 
-const USAGE: &str = "usage: oneiroi-rgp <capture.rgp> [<other.rgp>] [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--gaps <µs>] [--json]";
+const USAGE: &str = "usage: oneiroi-rgp <capture.rgp> [<other.rgp>] [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--gaps <µs>] [--counters] [--json]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -45,7 +48,7 @@ fn main() {
                     .and_then(|n| n.parse().ok())
                     .unwrap_or_else(|| fail(USAGE));
             }
-            "--events" | "--all" | "--json" => {}
+            "--events" | "--all" | "--json" | "--counters" => {}
             other if other.starts_with("--") => fail(USAGE),
             path => paths.push(path),
         }
@@ -80,6 +83,9 @@ fn main() {
         [(_, capture)] => {
             println!("{}", report::region_table(capture));
             println!("{}", report::gap_table(capture, gaps));
+            if capture.counters.is_some() || flag("--counters") {
+                println!("{}", report::counter_table(capture));
+            }
             if flag("--events") || !filter.is_empty() {
                 println!("{}", report::event_table(capture, filter, flag("--all")));
             }

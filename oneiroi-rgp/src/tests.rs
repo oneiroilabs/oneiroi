@@ -708,6 +708,7 @@ fn capture_with_gaps() -> capture::Capture {
         pipelines: Vec::new(),
         limits: Limits::default(),
         checks: capture::Checks::default(),
+        counters: None,
     }
 }
 
@@ -736,4 +737,114 @@ fn gaps_name_the_events_around_them_and_whether_the_gpu_had_the_next() {
     assert_eq!(gaps[1].issued_late(&capture), Some(true));
     // Shorter gaps than asked for are left out.
     assert_eq!(crate::report::gaps(&capture, 31.0).len(), 1);
+}
+
+/// An RDF file whose chunks have headers too.
+fn rdf_file_with_headers(chunks: &[(&str, Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    let mut file = vec![0u8; 32];
+    let mut entries = Vec::new();
+    for (id, header, data) in chunks {
+        let header_at = file.len() as i64;
+        file.extend_from_slice(header);
+        let data_at = file.len() as i64;
+        file.extend_from_slice(data);
+        let mut entry = [0u8; 64];
+        entry[..id.len()].copy_from_slice(id.as_bytes());
+        entry[20..24].copy_from_slice(&1u32.to_le_bytes());
+        let fields = [
+            header_at,
+            header.len() as i64,
+            data_at,
+            data.len() as i64,
+            0,
+        ];
+        for (i, value) in fields.into_iter().enumerate() {
+            entry[24 + 8 * i..32 + 8 * i].copy_from_slice(&value.to_le_bytes());
+        }
+        entries.extend_from_slice(&entry);
+    }
+    let index = file.len() as i64;
+    file.extend_from_slice(&entries);
+    file[..8].copy_from_slice(b"AMD_RDF ");
+    file[16..24].copy_from_slice(&index.to_le_bytes());
+    file[24..32].copy_from_slice(&(entries.len() as i64).to_le_bytes());
+    file
+}
+
+fn words(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// A derived counter chunk as the Radeon Developer Panel writes it.
+fn derived(
+    index: u32,
+    unit: u32,
+    parts: &[u32],
+    name: &str,
+    values: &[f64],
+) -> (&'static str, Vec<u8>, Vec<u8>) {
+    let description = "what it counts";
+    let header = words(&[
+        0,
+        index,
+        parts.len() as u32,
+        unit,
+        name.len() as u32,
+        description.len() as u32,
+    ]);
+    let mut data: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    data.extend(words(parts));
+    data.extend(name.as_bytes());
+    data.extend(description.as_bytes());
+    ("DerivedSpmCtr", header, data)
+}
+
+#[test]
+fn counters_are_placed_on_the_trace_clock_and_summed_by_overlap() {
+    // The trace's stamp sits 100 ticks below a wrap of its 36 bits; the
+    // samples' full timestamps come every 160 ticks (1.6 µs at 100 MHz),
+    // the later two past the wrap.
+    let stamp = (1u64 << 36) - 100;
+    let stamp_us = 1000.0;
+    let stamps: Vec<u8> = (0..3u64)
+        .flat_map(|k| ((7u64 << 36) + stamp + k * 160).to_le_bytes())
+        .collect();
+    let file = rdf_file_with_headers(&[
+        ("SpmSession", words(&[0, 0, 4096, 3, 0]), stamps),
+        // Out of order: indices, not places in the file, name counters.
+        derived(2, 1, &[0, 1], "Hit", &[50.0, 100.0, 25.0]),
+        derived(1, 5, &[], "Hits", &[5.0, 20.0, 10.0]),
+        derived(0, 5, &[], "Requests", &[10.0, 20.0, 40.0]),
+        derived(3, 9, &[], "Unknown", &[1.0, 1.0, 1.0]),
+        ("DerivedSpmGroup", words(&[0, 0, 1, 5, 0]), {
+            let mut data = words(&[2]);
+            data.extend(b"Cache");
+            data
+        }),
+    ]);
+    let chunks = rdf::chunks(&file).unwrap();
+    let counters = crate::counters::Counters::read(&file, &chunks, 1e8, (stamp, stamp_us)).unwrap();
+    for (got, want) in counters.samples.iter().zip([1000.0, 1001.6, 1003.2]) {
+        assert!((got - want).abs() < 1e-6, "{:?}", counters.samples);
+    }
+    let names: Vec<&str> = counters.counters.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Requests", "Hits", "Hit", "Unknown"]);
+    assert_eq!(counters.counters[2].components, [0, 1]);
+    assert_eq!(counters.counters[2].description, "what it counts");
+    assert_eq!(counters.counters[3].unit, None);
+    assert_eq!(counters.groups[0].name, "Cache");
+    assert_eq!(counters.groups[0].counters, [2]);
+
+    // All of it: 100 × 35 hits / 70 requests.
+    let all = (900.0, 1100.0);
+    assert_eq!(counters.over(2, all), Some(50.0));
+    assert_eq!(counters.over(0, all), Some(70.0));
+    // The second sample (counted from 1000 to 1001.6) and half of the
+    // third: 100 × (20 + 5) / (20 + 20), where summing the per-sample
+    // percentages or taking samples whole would give something else.
+    let part = (1000.0, 1002.4);
+    let hit = counters.over(2, part).unwrap();
+    assert!((hit - 62.5).abs() < 1e-9, "{hit}");
+    // Nothing counted in a span before the first sample's time.
+    assert_eq!(counters.over(2, (0.0, 10.0)), None);
 }
