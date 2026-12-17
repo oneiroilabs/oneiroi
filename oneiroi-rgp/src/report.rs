@@ -44,6 +44,114 @@ pub fn regions(capture: &Capture) -> Vec<Region> {
     out
 }
 
+/// A time between two waves when none ran, and the events on either side.
+#[derive(Debug, PartialEq)]
+pub struct Gap {
+    /// When the last wave before it ended and the first after it started.
+    pub span: (f64, f64),
+    /// The event whose waves ended last before it.
+    pub before: Option<usize>,
+    /// The event whose waves started first after it.
+    pub after: Option<usize>,
+}
+
+impl Gap {
+    pub fn idle(&self) -> f64 {
+        self.span.1 - self.span.0
+    }
+
+    /// Whether the command processor reached the event after the gap only
+    /// in its second half: then the GPU sat idle because nothing was
+    /// handed to it yet (the CPU between submits, or a wait before the
+    /// submit), not because it held back work it had (a barrier, a cache
+    /// flush).
+    pub fn issued_late(&self, capture: &Capture) -> Option<bool> {
+        let issued = capture.events[self.after?].issued;
+        Some(issued > self.span.0 + self.idle() / 2.0)
+    }
+}
+
+/// The times of at least `min` µs between the first wave and the last when
+/// no wave ran, in order.
+pub fn gaps(capture: &Capture, min: f64) -> Vec<Gap> {
+    capture
+        .busy
+        .windows(2)
+        .filter(|pair| pair[1].0 - pair[0].1 >= min)
+        .map(|pair| {
+            let span = (pair[0].1, pair[1].0);
+            let spans = capture
+                .events
+                .iter()
+                .enumerate()
+                .filter_map(|(index, event)| Some((index, event.span?)));
+            let before = spans
+                .clone()
+                .filter(|(_, (_, end))| *end <= span.0)
+                .max_by(|a, b| a.1.1.total_cmp(&b.1.1))
+                .map(|(index, _)| index);
+            let after = spans
+                .filter(|(_, (start, _))| *start >= span.1)
+                .min_by(|a, b| a.1.0.total_cmp(&b.1.0))
+                .map(|(index, _)| index);
+            Gap {
+                span,
+                before,
+                after,
+            }
+        })
+        .collect()
+}
+
+/// The gaps of at least `min` µs, with what ran around them and whether
+/// the GPU had been handed the work after them yet.
+pub fn gap_table(capture: &Capture, min: f64) -> String {
+    let gaps = gaps(capture, min);
+    let mut out = String::new();
+    if gaps.is_empty() {
+        let _ = writeln!(out, "no gaps of {min} µs or more between waves");
+        return out;
+    }
+    let total: f64 = gaps.iter().map(Gap::idle).sum();
+    let _ = writeln!(
+        out,
+        "{} gaps of {min} µs or more between waves, {total:.1} µs idle:",
+        gaps.len()
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| from µs | idle µs | before | after | after issued at µs | why |"
+    );
+    let _ = writeln!(out, "|---:|---:|---|---|---:|---|");
+    let name = |event: Option<usize>| {
+        event.map_or(String::new(), |index| {
+            let event = &capture.events[index];
+            let label = capture.labels[event.label].join(" / ");
+            format!("#{index} {} {label}", event.api)
+        })
+    };
+    for gap in &gaps {
+        let issued = gap.after.map_or(String::new(), |index| {
+            format!("{:.1}", capture.events[index].issued)
+        });
+        let why = match gap.issued_late(capture) {
+            Some(true) => "not handed over yet (CPU, submit)",
+            Some(false) => "held back (barrier, flush)",
+            None => "",
+        };
+        let _ = writeln!(
+            out,
+            "| {:.1} | {:.1} | {} | {} | {issued} | {why} |",
+            gap.span.0,
+            gap.idle(),
+            name(gap.before),
+            name(gap.after)
+        );
+    }
+    out
+}
+
 pub fn summary(capture: &Capture, name: &str) -> String {
     let mut out = String::new();
     let busy: f64 = capture.busy.iter().map(|(s, e)| e - s).sum();
