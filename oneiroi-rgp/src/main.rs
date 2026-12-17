@@ -1,5 +1,5 @@
 //! `cargo run --release -p oneiroi-rgp -- <capture.rgp> [<other.rgp>]
-//! [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--json]`
+//! [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--gaps <µs>] [--json]`
 //!
 //! Prints how long the labelled regions (wgpu's passes) and the events of
 //! an RGP capture ran on the GPU. With two captures, compares their
@@ -9,17 +9,20 @@
 //! are of graphics events, whose waves are told apart by time alone.
 //! `--hotspots` lists the `n` (default 20) instructions the traced unit
 //! spent the most time on, per event; `ONEIROI_OBJDUMP` names the
-//! `llvm-objdump` that prints their text.
+//! `llvm-objdump` that prints their text. `--gaps <µs>` lists the times
+//! between waves when no wave ran of at least that long (default 10), and
+//! whether the GPU had the work after them yet.
 
 use oneiroi_rgp::{capture, report};
 
-const USAGE: &str = "usage: oneiroi-rgp <capture.rgp> [<other.rgp>] [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--json]";
+const USAGE: &str = "usage: oneiroi-rgp <capture.rgp> [<other.rgp>] [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--gaps <µs>] [--json]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
     let mut filter = "";
     let mut hotspots = None;
+    let mut gaps = 10.0;
     let mut paths = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -34,6 +37,13 @@ fn main() {
                     i += 1;
                 }
                 hotspots = Some(n.unwrap_or(20));
+            }
+            "--gaps" => {
+                i += 1;
+                gaps = args
+                    .get(i)
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| fail(USAGE));
             }
             "--events" | "--all" | "--json" => {}
             other if other.starts_with("--") => fail(USAGE),
@@ -61,9 +71,15 @@ fn main() {
         println!("{}", report::summary(capture, name));
     }
     match captures.as_slice() {
-        [(_, a), (_, b)] => println!("{}", report::compare_table(a, b)),
+        [(name_a, a), (name_b, b)] => {
+            println!("{}", report::compare_table(a, b));
+            for (name, capture) in [(name_a, a), (name_b, b)] {
+                println!("{name}: {}", report::gap_table(capture, gaps));
+            }
+        }
         [(_, capture)] => {
             println!("{}", report::region_table(capture));
+            println!("{}", report::gap_table(capture, gaps));
             if flag("--events") || !filter.is_empty() {
                 println!("{}", report::event_table(capture, filter, flag("--all")));
             }

@@ -675,3 +675,65 @@ fn occupancy_follows_registers_then_lds() {
     stage.lds = 16 * 1024;
     assert_eq!(stage.occupancy(&limits), 4);
 }
+
+/// Three events as in a capture of the scatter bench: the prepass, a short
+/// wait for a barrier, and the draw handed over much later.
+fn capture_with_gaps() -> capture::Capture {
+    let event = |api: Api, issued: f64, span: (f64, f64)| capture::Event {
+        queue: (0, 0),
+        api: api.name(),
+        kind: api,
+        issued,
+        label: 0,
+        threads: None,
+        pipeline: None,
+        dispatches: 1,
+        waves: 1,
+        span: Some(span),
+        wave_time: span.1 - span.0,
+        approximate: false,
+        traced_waves: 0,
+        instructions: Vec::new(),
+    };
+    capture::Capture {
+        device: "test".into(),
+        shader_engines: 1,
+        events: vec![
+            event(Api::DISPATCH, 0.0, (0.0, 100.0)),
+            event(Api::DISPATCH_INDIRECT, 101.0, (130.0, 500.0)),
+            event(Api::DRAW_MESH_TASKS, 1400.0, (1420.0, 3000.0)),
+        ],
+        labels: vec![Vec::new()],
+        busy: vec![(0.0, 100.0), (130.0, 500.0), (1420.0, 3000.0)],
+        pipelines: Vec::new(),
+        limits: Limits::default(),
+        checks: capture::Checks::default(),
+    }
+}
+
+#[test]
+fn gaps_name_the_events_around_them_and_whether_the_gpu_had_the_next() {
+    let capture = capture_with_gaps();
+    let gaps = crate::report::gaps(&capture, 10.0);
+    assert_eq!(
+        gaps,
+        [
+            crate::report::Gap {
+                span: (100.0, 130.0),
+                before: Some(0),
+                after: Some(1),
+            },
+            crate::report::Gap {
+                span: (500.0, 1420.0),
+                before: Some(1),
+                after: Some(2),
+            },
+        ]
+    );
+    // Issued 1 µs into a 30 µs gap: the GPU had it and held it back.
+    assert_eq!(gaps[0].issued_late(&capture), Some(false));
+    // Issued 900 µs into a 920 µs gap: nothing was handed over before.
+    assert_eq!(gaps[1].issued_late(&capture), Some(true));
+    // Shorter gaps than asked for are left out.
+    assert_eq!(crate::report::gaps(&capture, 31.0).len(), 1);
+}
