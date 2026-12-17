@@ -18,6 +18,7 @@ use oneiroi_editor::document::{
 };
 use oneiroi_editor::gizmo_view::GizmoOverlay;
 use oneiroi_editor::look::{self, PinLook};
+use oneiroi_editor::monitor::Monitor;
 use oneiroi_editor::preview::{Detail, Preview};
 use oneiroi_editor::profile;
 use oneiroi_graph::Note;
@@ -87,6 +88,8 @@ enum Message {
     Load,
     /// Whether the inspector shows the notes of the ports to edit.
     EditNotes(bool),
+    /// Shows or hides the performance monitor.
+    Monitor(bool),
     NoteLabel(u32, Side, String, String),
     NoteDoc(u32, Side, String, String),
     /// What the open graph says about itself.
@@ -141,6 +144,8 @@ struct Editor {
     detail: usize,
     colors: LodColors,
     edit_notes: bool,
+    /// Whether the performance monitor is shown over the preview.
+    monitor: bool,
     /// The documentation shown in tooltips, parsed, by its markdown. Made
     /// anew after every update, since a view can only borrow it.
     docs: HashMap<String, markdown::Content>,
@@ -236,6 +241,7 @@ impl Editor {
             detail: 1,
             colors: LodColors::Shaded,
             edit_notes: false,
+            monitor: true,
             docs: HashMap::new(),
             script: Script::default(),
         }
@@ -273,6 +279,25 @@ impl Editor {
     }
 
     /// `doc` rendered, in a box to float over the graph.
+    /// What the preview or the last edit has to say, on one line so the
+    /// toolbar, and the graph under it, keep their height whatever it
+    /// says. A message too long for it is cut, and shown whole on hover.
+    fn message(&self, message: Option<String>) -> Element<'_, Message> {
+        let Some(message) = message else {
+            return space::horizontal().into();
+        };
+        let line = container(
+            text(message.clone())
+                .size(13)
+                .wrapping(text::Wrapping::None)
+                .ellipsis(text::Ellipsis::End)
+                .color(Color::from_rgb(1.0, 0.75, 0.4)),
+        )
+        .width(Fill)
+        .clip(true);
+        tooltip(line, self.tip(&message), tooltip::Position::Bottom).into()
+    }
+
     fn tip(&self, doc: &str) -> Element<'_, Message> {
         let content: Element<'_, Message> = match self.docs.get(doc) {
             Some(content) => markdown::view(
@@ -579,6 +604,7 @@ impl Editor {
                 });
             }
             Message::EditNotes(edit) => self.edit_notes = edit,
+            Message::Monitor(shown) => self.monitor = shown,
             Message::NoteLabel(node, side, port, label) => {
                 let note = self.document.note(node.into(), side, &port);
                 let note = Note {
@@ -707,9 +733,9 @@ impl Editor {
 
     fn view(&self) -> Element<'_, Message> {
         let _span = profile::span("view");
-        let status = self.note.clone().unwrap_or_else(|| {
+        let message = self.note.clone().or_else(|| {
             let _span = profile::span("view.status");
-            self.document.status()
+            self.document.message()
         });
         let palette = {
             let _span = profile::span("view.palette");
@@ -729,7 +755,7 @@ impl Editor {
             button("Save").on_press(Message::Save),
             button("Load").on_press(Message::Load),
             button("Frame").on_press(Message::Frame),
-            text(status).size(13),
+            self.message(message),
         ]
         .spacing(8)
         .align_y(Center);
@@ -737,6 +763,8 @@ impl Editor {
             "●  one     [●]  a list     {●}  a list of lists     filled: exactly this type     ring: any type of a trait     dotted link: instances copied",
         )
         .size(11)
+        .wrapping(text::Wrapping::None)
+        .ellipsis(text::Ellipsis::End)
         .color(Color::from_rgb(0.6, 0.6, 0.65));
 
         let preview = shader(Preview {
@@ -754,6 +782,20 @@ impl Editor {
             .first()
             .and_then(|node| Some((*node, self.document.gizmo(*node)?)))
             .filter(|(_, gizmo)| !gizmo.handles.is_empty() || !gizmo.guides.is_empty());
+        // The performance monitor goes over the preview, under the gizmo.
+        let preview: Element<'_, Message> = match self.monitor {
+            true => stack![
+                preview,
+                canvas(Monitor {
+                    session: self.document.session(),
+                    nodes: self.document.graph().nodes().count(),
+                })
+                .width(Fill)
+                .height(Fill)
+            ]
+            .into(),
+            false => preview.into(),
+        };
         let preview: Element<'_, Message> = match gizmo {
             Some((node, gizmo)) => {
                 let overlay: Element<'_, (usize, [f32; 3])> = canvas(GizmoOverlay {
@@ -767,7 +809,7 @@ impl Editor {
                     overlay.map(move |(handle, to)| Message::GizmoDragged(node.raw(), handle, to));
                 stack![preview, overlay].into()
             }
-            None => preview.into(),
+            None => preview,
         };
 
         let mut detail = row![text("Detail").size(12)].spacing(4).align_y(Center);
@@ -790,6 +832,15 @@ impl Editor {
                 .padding([1, 6])
                 .on_select(Message::Colors),
         );
+        // The row is full, so the toggle of the monitor says what it is
+        // on hover.
+        let detail = detail.push(tooltip(
+            checkbox(self.monitor).on_toggle(Message::Monitor),
+            container(text("performance monitor").size(12))
+                .padding([4, 8])
+                .style(container::rounded_box),
+            tooltip::Position::Top,
+        ));
 
         let preview = column![preview, detail].spacing(4);
 
