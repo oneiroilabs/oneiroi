@@ -121,9 +121,15 @@ pub fn event_table(capture: &Capture, filter: &str, all: bool) -> String {
             None => ("".into(), "".into()),
         };
         let mark = if event.approximate { "~" } else { "" };
+        let pipeline = event.pipeline.map_or(String::new(), |p| {
+            let stages = &capture.pipelines[p].stages;
+            let described: Vec<String> =
+                stages.iter().map(|s| s.describe(&capture.limits)).collect();
+            described.join(", ")
+        });
         let _ = writeln!(
             out,
-            "| {index} | {start} | {mark}{duration} | {} | {label} | {} | {} |",
+            "| {index} | {start} | {mark}{duration} | {} | {label} | {} | {} | {pipeline} |",
             event.api, event.dispatches, event.waves
         );
     }
@@ -164,4 +170,94 @@ pub fn compare_table(a: &Capture, b: &Capture) -> String {
         );
     }
     out
+}
+
+/// The instructions each traced event waited on most, `top` per event.
+pub fn instruction_table(capture: &Capture, filter: &str, top: usize) -> String {
+    let mut out = String::new();
+    let mut texts: Vec<Option<std::collections::HashMap<u64, String>>> =
+        vec![None; capture.pipelines.len()];
+    for (index, event) in capture.events.iter().enumerate() {
+        let label = capture.labels[event.label].join(" / ");
+        if event.instructions.is_empty() || !(label.contains(filter) || event.api.contains(filter))
+        {
+            continue;
+        }
+        let total: u64 = event.instructions.iter().map(|i| i.cycles).sum();
+        let _ = writeln!(
+            out,
+            "#{index} {} {label}: {} traced waves, {total} clocks",
+            event.api, event.traced_waves
+        );
+        if let Some(pipeline) = event.pipeline.map(|p| &capture.pipelines[p]) {
+            let _ = writeln!(
+                out,
+                "by kind: {}",
+                kind_shares(&pipeline.text, &event.instructions, total)
+            );
+        }
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "| stage | offset | hits | clocks | share | clocks/hit | instruction |"
+        );
+        let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---|");
+        let text = event
+            .pipeline
+            .map(|p| &*texts[p].get_or_insert_with(|| capture.pipelines[p].disassemble()));
+        for i in event.instructions.iter().take(top) {
+            let asm = text
+                .and_then(|t| t.get(&i.offset))
+                .map_or("", String::as_str);
+            let _ = writeln!(
+                out,
+                "| {} | {:#06x} | {} | {} | {:.1}% | {:.1} | `{asm}` |",
+                i.stage,
+                i.offset,
+                i.hits,
+                i.cycles,
+                100.0 * i.cycles as f64 / total.max(1) as f64,
+                i.cycles as f64 / i.hits.max(1) as f64,
+            );
+        }
+        let _ = writeln!(out);
+    }
+    out
+}
+
+/// How the clocks of `instructions` split by kind of instruction, most
+/// first, such as "wait 41%, valu 22%".
+fn kind_shares(code: &[u8], instructions: &[crate::capture::Instruction], total: u64) -> String {
+    use crate::isa::{self, Class};
+    let mut kinds: Vec<(&str, u64)> = Vec::new();
+    for i in instructions {
+        let at = &code[i.offset as usize..];
+        let class = isa::length(at).map(|length| isa::class(at, i.offset, length));
+        let kind = match class {
+            Some(Class::Wait) => "wait",
+            Some(Class::Valu) => "valu",
+            Some(Class::Salu) => "salu",
+            Some(Class::Smem) => "smem",
+            Some(Class::Vmem) => "vmem",
+            Some(Class::Lds) => "lds",
+            Some(Class::Branch { .. }) => "branch",
+            Some(Class::Immediate) => "other",
+            Some(Class::Silent | Class::Indirect) | None => "?",
+        };
+        match kinds.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, cycles)) => *cycles += i.cycles,
+            None => kinds.push((kind, i.cycles)),
+        }
+    }
+    kinds.sort_by_key(|k| std::cmp::Reverse(k.1));
+    let parts: Vec<String> = kinds
+        .iter()
+        .map(|(kind, cycles)| {
+            format!(
+                "{kind} {:.0}%",
+                100.0 * *cycles as f64 / total.max(1) as f64
+            )
+        })
+        .collect();
+    parts.join(", ")
 }

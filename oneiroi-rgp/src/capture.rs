@@ -23,9 +23,11 @@ use std::collections::{BTreeMap, HashMap};
 use serde::Serialize;
 
 use crate::{
+    isa::{self, Class},
     marker::{self, Api, Kind},
+    pipeline::{self, Limits, Pipeline},
     rdf,
-    sqtt::{self, Token, field},
+    sqtt::{self, Issued, Token, field},
 };
 
 /// The hardware stage of compute waves on the graphics micro engine.
@@ -47,6 +49,9 @@ pub struct Capture {
     pub labels: Vec<Vec<String>>,
     /// When any wave ran, merged, in µs.
     pub busy: Vec<(f64, f64)>,
+    /// The pipelines bound for events. `Event::pipeline` indexes this.
+    pub pipelines: Vec<Pipeline>,
+    pub limits: Limits,
     pub checks: Checks,
 }
 
@@ -61,6 +66,8 @@ pub struct Event {
     pub label: usize,
     /// Threads per group of a dispatch, when the driver recorded them.
     pub threads: Option<[u32; 3]>,
+    /// The pipeline it ran, if the capture has its code object.
+    pub pipeline: Option<usize>,
     pub dispatches: u32,
     pub waves: u64,
     /// The first wave's start and the last wave's end, in µs.
@@ -69,6 +76,33 @@ pub struct Event {
     pub wave_time: f64,
     /// Whether its waves were given to it by time alone (graphics).
     pub approximate: bool,
+    /// Waves of it whose instructions the trace followed.
+    pub traced_waves: u32,
+    /// Where those waves spent their time, by instruction, most first.
+    /// Only read when asked for ([`Options::instructions`]).
+    pub instructions: Vec<Instruction>,
+}
+
+/// One instruction of an event's pipeline, over its traced waves.
+#[derive(Debug, Serialize)]
+pub struct Instruction {
+    /// The hardware stage whose code it is in (`cs`, `gs`, `ps`...).
+    pub stage: &'static str,
+    /// Its byte offset in the pipeline's code.
+    pub offset: u64,
+    /// How often a traced wave issued it.
+    pub hits: u64,
+    /// Shader clocks from the wave's previous instruction (or its start)
+    /// to this one being issued, summed: the time waiting for it.
+    pub cycles: u64,
+}
+
+/// What to read besides event times.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Follow the instructions of traced waves through their code, for
+    /// [`Event::instructions`]. Needs a capture with instruction tracing.
+    pub instructions: bool,
 }
 
 impl Event {
@@ -96,6 +130,10 @@ pub struct Checks {
     pub waves_running_at_end: u64,
     /// Waves of work issued before the first marker of the capture.
     pub waves_before_first_event: u64,
+    /// Traced waves whose walk through their code lost step with the
+    /// trace: a wait or conditional branch without its token, or a jump
+    /// to an address in registers. Their instructions up to there count.
+    pub lost_waves: u64,
 }
 
 impl Checks {
@@ -190,6 +228,22 @@ struct Wave {
     owner: Owner,
 }
 
+/// A wave whose instructions the trace reports.
+struct TracedWave {
+    /// Index in `Engine::waves`.
+    wave: usize,
+    /// Its hardware stage, to find its entry point.
+    stage: u32,
+    steps: std::ops::Range<usize>,
+}
+
+/// One instruction a traced wave issued, and when.
+#[derive(Clone, Copy)]
+pub(crate) struct Step {
+    pub clock: u64,
+    pub issued: Issued,
+}
+
 /// What one shader engine's stream says.
 #[derive(Default)]
 struct Engine {
@@ -205,20 +259,37 @@ struct Engine {
     /// as the task shaders AMD runs beside a mesh shader draw).
     issued_so_far: BTreeMap<Queue, u32>,
     waves: Vec<Wave>,
+    /// Waves of the unit whose instructions were traced.
+    traced: Vec<TracedWave>,
+    /// The instructions of traced waves, each wave's in a run.
+    steps: Vec<Step>,
     lost: u64,
     cut_at: Option<usize>,
     wave_ends_without_start: u64,
     running_at_end: u64,
 }
 
-fn read_engine(stream: &[u8]) -> Engine {
+fn read_engine(stream: &[u8], instructions: bool) -> Engine {
     let mut engine = Engine::default();
     // Waves running now, by slot: their start and owner.
     let mut running: HashMap<u32, (u64, Owner)> = HashMap::new();
+    // The unit whose instructions are traced: (shader array, WGP, SIMD).
+    let mut unit = None;
+    // Traced waves running now, by wave slot: their stage and steps.
+    let mut traced: HashMap<u32, (u32, Vec<Step>)> = HashMap::new();
     let mut tokens = sqtt::Tokens::new(stream);
     while let Some(packet) = tokens.next() {
         let bits = packet.bits;
+        let mut step = |wave: u32, issued: Issued| {
+            if let Some((_, steps)) = traced.get_mut(&wave) {
+                steps.push(Step {
+                    clock: packet.clock,
+                    issued,
+                });
+            }
+        };
         match packet.token {
+            Token::Header => unit = Some(field::traced_unit(bits)),
             Token::Timestamp => {
                 if let Some(stamp) = packet.realtime() {
                     engine.realtime.push((packet.clock, stamp));
@@ -254,19 +325,65 @@ fn read_engine(stream: &[u8]) -> Engine {
                 } else {
                     Owner::Graphics
                 };
-                running.insert(field::wave_start_slot(bits), (packet.clock, owner));
+                let slot = field::wave_start_slot(bits);
+                running.insert(slot, (packet.clock, owner));
+                if instructions && unit == Some(field::slot_unit(slot)) {
+                    // Async compute waves, such as task shaders, run the
+                    // compute stage of their pipeline.
+                    let stage = if field::wave_start_async(bits) {
+                        STAGE_COMPUTE
+                    } else {
+                        field::wave_start_stage(bits)
+                    };
+                    traced.insert(slot >> 6, (stage, Vec::new()));
+                }
             }
-            Token::WaveEnd => match running.remove(&field::wave_end_slot(bits)) {
-                Some((start, owner)) => engine.waves.push(Wave {
-                    start,
-                    end: packet.clock,
-                    owner,
-                }),
-                None => engine.wave_ends_without_start += 1,
-            },
+            Token::WaveEnd => {
+                let slot = field::wave_end_slot(bits);
+                match running.remove(&slot) {
+                    Some((start, owner)) => {
+                        if unit == Some(field::slot_unit(slot))
+                            && let Some((stage, steps)) = traced.remove(&(slot >> 6))
+                        {
+                            let first = engine.steps.len();
+                            engine.steps.extend(steps);
+                            engine.traced.push(TracedWave {
+                                wave: engine.waves.len(),
+                                stage,
+                                steps: first..engine.steps.len(),
+                            });
+                        }
+                        engine.waves.push(Wave {
+                            start,
+                            end: packet.clock,
+                            owner,
+                        });
+                    }
+                    None => engine.wave_ends_without_start += 1,
+                }
+            }
+            Token::Inst => {
+                let (wave, op) = field::inst(bits);
+                if let Some(issued) = Issued::of_inst(op) {
+                    step(wave, issued);
+                }
+            }
+            Token::ValuInst => step(field::inst_wave(bits), Issued::Valu),
+            Token::ImmOne => step(field::inst_wave(bits), Issued::Immediate),
+            Token::Immediate => {
+                let mask = field::immediate_mask(bits);
+                for wave in (0..16).filter(|w| mask >> w & 1 == 1) {
+                    step(wave, Issued::Immediate);
+                }
+            }
             Token::Unknown => engine.cut_at = Some(tokens.position() / 8),
             _ => {}
         }
+    }
+    // Every engine names a unit in its header, but only those chosen for
+    // instruction tracing report instructions.
+    if engine.steps.is_empty() {
+        engine.traced.clear();
     }
     engine.running_at_end = running.len() as u64;
     engine
@@ -290,6 +407,10 @@ fn dispatch(engine: &Engine, queue: Queue) -> Owner {
 
 /// Reads the capture in `file`, the bytes of an `.rgp`.
 pub fn read(file: &[u8]) -> Result<Capture, Error> {
+    read_with(file, Options::default())
+}
+
+pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
     let chunks = rdf::chunks(file).map_err(Error::Rdf)?;
     let asic = chunks
         .iter()
@@ -299,11 +420,13 @@ pub fn read(file: &[u8]) -> Result<Capture, Error> {
         .filter(|&hz| hz != 0)
         .unwrap_or(100_000_000) as f64;
     let device = asic.map_or_else(String::new, |c| printable_run(&file[c.data.clone()]));
+    let limits = asic.map_or_else(Limits::default, |c| Limits::read(&file[c.data.clone()]));
+    let pipelines = pipeline::read_all(file, &chunks);
 
     let engines: Vec<Engine> = chunks
         .iter()
         .filter(|c| c.id == "SqttData")
-        .map(|c| read_engine(&file[c.data.clone()]))
+        .map(|c| read_engine(&file[c.data.clone()], options.instructions))
         .collect();
     if engines.is_empty() {
         return Err(Error::NoThreadTrace);
@@ -336,6 +459,8 @@ pub fn read(file: &[u8]) -> Result<Capture, Error> {
     let mut label_index: HashMap<Vec<String>, usize> = HashMap::new();
     for (&queue, dwords) in &main.markers {
         let mut stack: Vec<String> = Vec::new();
+        // The API hash of the bound graphics and compute pipeline.
+        let mut bound = [0u64; 2];
         for m in marker::parse(dwords) {
             match m.kind {
                 Kind::Push(name) => stack.push(name),
@@ -343,12 +468,16 @@ pub fn read(file: &[u8]) -> Result<Capture, Error> {
                     stack.pop();
                 }
                 Kind::Unknown(_) => checks.unknown_markers += 1,
+                Kind::Bind { compute, hash } => bound[compute as usize] = hash,
                 Kind::Event { api, threads, .. } => {
                     let label = *label_index.entry(stack.clone()).or_insert_with(|| {
                         labels.push(stack.clone());
                         labels.len() - 1
                     });
+                    let compute = api.is_dispatch() || threads.is_some();
+                    let hash = bound[compute as usize];
                     events.push(Event {
+                        pipeline: pipelines.iter().position(|p| p.api_hash == hash),
                         queue,
                         api: api.name(),
                         kind: api,
@@ -360,6 +489,8 @@ pub fn read(file: &[u8]) -> Result<Capture, Error> {
                         span: None,
                         wave_time: 0.0,
                         approximate: false,
+                        traced_waves: 0,
+                        instructions: Vec::new(),
                     });
                 }
                 _ => {}
@@ -436,7 +567,10 @@ pub fn read(file: &[u8]) -> Result<Capture, Error> {
         .collect();
 
     let mut intervals: Vec<(f64, f64)> = Vec::new();
+    // The event of each wave, per engine.
+    let mut wave_events: Vec<Vec<Option<usize>>> = Vec::with_capacity(engines.len());
     for (engine, clock) in engines.iter().zip(&clocks) {
+        let mut of_waves = Vec::with_capacity(engine.waves.len());
         for wave in &engine.waves {
             let (start, end) = (clock.us(wave.start), clock.us(wave.end));
             intervals.push((start, end));
@@ -450,6 +584,7 @@ pub fn read(file: &[u8]) -> Result<Capture, Error> {
                 }
                 Owner::Unknown => None,
             };
+            of_waves.push(owner);
             let Some(owner) = owner else {
                 checks.waves_before_first_event += 1;
                 continue;
@@ -463,6 +598,10 @@ pub fn read(file: &[u8]) -> Result<Capture, Error> {
                 Some((s, e)) => (s.min(start), e.max(end)),
             });
         }
+        wave_events.push(of_waves);
+    }
+    if options.instructions {
+        follow_instructions(&engines, &wave_events, &mut events, &pipelines, &mut checks);
     }
     intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut busy: Vec<(f64, f64)> = Vec::new();
@@ -490,6 +629,8 @@ pub fn read(file: &[u8]) -> Result<Capture, Error> {
         events,
         labels,
         busy,
+        pipelines,
+        limits,
         checks,
     })
 }
@@ -506,4 +647,154 @@ fn printable_run(bytes: &[u8]) -> String {
         }
     }
     String::new()
+}
+
+/// Walks the code of each traced wave along its instruction tokens, and
+/// sums per instruction how often it was issued and how long it waited.
+fn follow_instructions(
+    engines: &[Engine],
+    wave_events: &[Vec<Option<usize>>],
+    events: &mut [Event],
+    pipelines: &[Pipeline],
+    checks: &mut Checks,
+) {
+    // Per event: (stage, offset) -> (hits, cycles).
+    let mut sums: HashMap<usize, HashMap<(&'static str, u64), (u64, u64)>> = HashMap::new();
+    for (engine, of_waves) in engines.iter().zip(wave_events) {
+        for traced in &engine.traced {
+            let Some(event) = of_waves[traced.wave] else {
+                continue;
+            };
+            let stage = stage_name(traced.stage);
+            let code = events[event]
+                .pipeline
+                .map(|p| &pipelines[p])
+                .and_then(|p| Some((p, p.entry(stage)?)));
+            // Driver work such as render pass clears binds no pipeline.
+            let Some((pipeline, entry)) = code else {
+                continue;
+            };
+            let sum = sums.entry(event).or_default();
+            let start = engine.waves[traced.wave].start;
+            let steps = &engine.steps[traced.steps.clone()];
+            let lost = walk(&pipeline.text, entry, start, steps, |offset, cycles| {
+                let entry = sum.entry((stage, offset)).or_default();
+                entry.0 += 1;
+                entry.1 += cycles;
+            });
+            if lost {
+                checks.lost_waves += 1;
+            } else {
+                events[event].traced_waves += 1;
+            }
+        }
+    }
+    for (event, sum) in sums {
+        let mut list: Vec<Instruction> = sum
+            .into_iter()
+            .map(|((stage, offset), (hits, cycles))| Instruction {
+                stage,
+                offset,
+                hits,
+                cycles,
+            })
+            .collect();
+        list.sort_by(|a, b| b.cycles.cmp(&a.cycles).then(a.offset.cmp(&b.offset)));
+        events[event].instructions = list;
+    }
+}
+
+/// Walks a traced wave through `code` from `entry`, matching each of its
+/// `steps` to the instruction that reported it, as rocprof-trace-decoder
+/// stitches waves (`source/stitch/stitch.cpp`). Calls `found` with each
+/// matched instruction's offset and the clocks since the wave's previous
+/// step (or its `start`): the time it waited to issue. Returns whether the
+/// walk lost step with the trace before its end.
+pub(crate) fn walk(
+    code: &[u8],
+    entry: u64,
+    start: u64,
+    steps: &[Step],
+    mut found: impl FnMut(u64, u64),
+) -> bool {
+    /// Instructions passed without a token in a row before giving up.
+    const MOST_UNMATCHED: u32 = 1000;
+    let mut pc = entry;
+    let mut last = start;
+    let mut steps = steps.iter().peekable();
+    // Immediates taken by other instructions: an `s_waitcnt` later takes
+    // that instruction's token in turn.
+    let mut owed = 0u32;
+    let mut unmatched = 0;
+    while let Some(step) = steps.peek() {
+        let Some(length) = code.get(pc as usize..).and_then(isa::length) else {
+            return true;
+        };
+        let after = pc + length as u64;
+        let (next, matched) = match (isa::class(&code[pc as usize..], pc, length), step.issued) {
+            (Class::Silent, _) => (after, false),
+            // Where to is in registers, which the trace doesn't say.
+            (Class::Indirect, _) => return true,
+            (Class::Branch { target, .. }, Issued::Taken) => (target, true),
+            (Class::Branch { .. }, Issued::NotTaken) => (after, true),
+            // `s_branch` reports as a scalar instruction.
+            (
+                Class::Branch {
+                    target,
+                    conditional: false,
+                },
+                _,
+            ) => (target, true),
+            (
+                Class::Branch {
+                    conditional: true, ..
+                },
+                _,
+            ) => return true,
+            (Class::Salu, Issued::Salu)
+            | (Class::Smem, Issued::Smem)
+            | (Class::Vmem, Issued::Vmem)
+            | (Class::Lds, Issued::Lds)
+            | (Class::Valu, Issued::Valu)
+            | (Class::Immediate | Class::Wait, Issued::Immediate) => (after, true),
+            (Class::Smem | Class::Vmem | Class::Lds | Class::Valu, Issued::Immediate) => {
+                owed += 1;
+                (after, true)
+            }
+            (Class::Wait, _) if owed > 0 => {
+                owed -= 1;
+                (after, true)
+            }
+            // A wait always reports: the walk is out of step.
+            (Class::Wait, _) => return true,
+            // The instruction reported nothing.
+            _ => (after, false),
+        };
+        if matched {
+            found(pc, step.clock.saturating_sub(last));
+            last = step.clock;
+            steps.next();
+            unmatched = 0;
+        } else {
+            unmatched += 1;
+            if unmatched > MOST_UNMATCHED {
+                return true;
+            }
+        }
+        pc = next;
+    }
+    false
+}
+
+/// The name PAL gives the hardware stage a wave ran on.
+fn stage_name(stage: u32) -> &'static str {
+    match stage {
+        STAGE_COMPUTE => "cs",
+        2 => "gs",
+        3 => "es",
+        4 => "hs",
+        5 => "ls",
+        // Pixel shader waves show 0 and 7, by their wave counts.
+        _ => "ps",
+    }
 }

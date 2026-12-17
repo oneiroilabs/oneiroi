@@ -1,5 +1,5 @@
 //! `cargo run --release -p oneiroi-rgp -- <capture.rgp> [<other.rgp>]
-//! [--events] [--all] [--filter <text>] [--json]`
+//! [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--json]`
 //!
 //! Prints how long the labelled regions (wgpu's passes) and the events of
 //! an RGP capture ran on the GPU. With two captures, compares their
@@ -7,16 +7,19 @@
 //! event), `--filter` only those whose label or API name contains the
 //! text, `--json` everything read instead of tables. Durations with `~`
 //! are of graphics events, whose waves are told apart by time alone.
+//! `--hotspots` lists the `n` (default 20) instructions the traced unit
+//! spent the most time on, per event; `ONEIROI_OBJDUMP` names the
+//! `llvm-objdump` that prints their text.
 
 use oneiroi_rgp::{capture, report};
 
-const USAGE: &str =
-    "usage: oneiroi-rgp <capture.rgp> [<other.rgp>] [--events] [--all] [--filter <text>] [--json]";
+const USAGE: &str = "usage: oneiroi-rgp <capture.rgp> [<other.rgp>] [--events] [--all] [--filter <text>] [--hotspots [<n>]] [--json]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
     let mut filter = "";
+    let mut hotspots = None;
     let mut paths = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -25,6 +28,13 @@ fn main() {
                 i += 1;
                 filter = args.get(i).map_or("", String::as_str);
             }
+            "--hotspots" => {
+                let n = args.get(i + 1).and_then(|n| n.parse().ok());
+                if n.is_some() {
+                    i += 1;
+                }
+                hotspots = Some(n.unwrap_or(20));
+            }
             "--events" | "--all" | "--json" => {}
             other if other.starts_with("--") => fail(USAGE),
             path => paths.push(path),
@@ -32,7 +42,10 @@ fn main() {
         i += 1;
     }
     let captures: Vec<(String, capture::Capture)> = match paths.as_slice() {
-        [_] | [_, _] => paths.iter().map(|path| load(path)).collect(),
+        [_] | [_, _] => paths
+            .iter()
+            .map(|path| load(path, hotspots.is_some()))
+            .collect(),
         _ => fail(USAGE),
     };
     if flag("--json") {
@@ -54,14 +67,18 @@ fn main() {
             if flag("--events") || !filter.is_empty() {
                 println!("{}", report::event_table(capture, filter, flag("--all")));
             }
+            if let Some(top) = hotspots {
+                println!("{}", report::instruction_table(capture, filter, top));
+            }
         }
         _ => unreachable!(),
     }
 }
 
-fn load(path: &str) -> (String, capture::Capture) {
+fn load(path: &str, instructions: bool) -> (String, capture::Capture) {
     let file = std::fs::read(path).unwrap_or_else(|error| fail(&format!("{path}: {error}")));
-    let capture = capture::read(&file).unwrap_or_else(|error| fail(&format!("{path}: {error}")));
+    let capture = capture::read_with(&file, capture::Options { instructions })
+        .unwrap_or_else(|error| fail(&format!("{path}: {error}")));
     let name = std::path::Path::new(path)
         .file_name()
         .map_or(path.into(), |n| n.to_string_lossy().into_owned());
