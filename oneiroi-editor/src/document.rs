@@ -12,7 +12,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::program::ProgramId;
 use oneiroi_core::{
     engine::{Engine, Instance, Overflow},
-    node::{Card, Drawable, Items, NodeRegistry, PortType, Topology},
+    node::{Card, Drawable, Items, NodeRegistry, PortType},
     store::ContentKey,
     tasks::RayonPool,
     types::{DataType, InstanceRow, Scalar, Trait, TypeInfo},
@@ -34,6 +34,8 @@ use oneiroi_nodes::{
     },
 };
 use oneiroi_wgpu::{DeferredExecutor, orbit::OrbitCamera};
+
+use crate::monitor::FrameTimes;
 
 /// How many 32-bit words of results the preview keeps around.
 const BUDGET_WORDS: u64 = 1 << 26;
@@ -232,6 +234,33 @@ pub struct Session {
     summaries: Vec<ShapeSummary>,
     /// The camera the preview drew with last, which gizmos are drawn with.
     pub camera: Option<OrbitCamera>,
+    /// How long the last frames took, for the performance monitor.
+    pub times: FrameTimes,
+}
+
+/// Where the nodes of the graph run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compute {
+    /// On the GPU where a node has a kernel, on the CPU otherwise.
+    Gpu,
+    /// All on the CPU, as `ONEIROI_COMPUTE` asks.
+    CpuAsked,
+    /// All on the CPU: the device can not run kernels.
+    CpuOnly,
+}
+
+/// What the preview counted, for the performance monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    /// How many nodes ran for what is shown since it was last planned.
+    pub ran: usize,
+    /// How many of those ran on the GPU.
+    pub ran_on_gpu: usize,
+    pub compute: Compute,
+    /// What surfaces are drawn with, once one was drawn.
+    pub drawn_with: Option<&'static str>,
+    /// The triangles drawn, and those facing away which were not.
+    pub triangles: Option<(u32, u32)>,
 }
 
 /// What drawing instances needs to know of the shape they refer to, see
@@ -274,6 +303,28 @@ impl Session {
             overflows: Vec::new(),
             summaries: Vec::new(),
             camera: None,
+            times: FrameTimes::default(),
+        }
+    }
+
+    /// What the preview counted. Reads only what is known, nothing runs.
+    pub fn counts(&self) -> Counts {
+        let cpu_only = self
+            .engine
+            .executor()
+            .gpu()
+            .is_some_and(|gpu| !gpu.is_supported());
+        let compute = match (cpu_only, oneiroi_wgpu::compute_disabled()) {
+            (false, _) => Compute::Gpu,
+            (true, true) => Compute::CpuAsked,
+            (true, false) => Compute::CpuOnly,
+        };
+        Counts {
+            ran: self.ran,
+            ran_on_gpu: self.ran_on_gpu,
+            compute,
+            drawn_with: self.drawn_with,
+            triangles: self.triangles.zip(self.turned_away),
         }
     }
 
@@ -322,6 +373,7 @@ impl Session {
             self.engine.end_frame(BUDGET_WORDS);
         }
         let took = start.elapsed();
+        self.times.ran_graph(took);
         crate::profile::record("session.run", took);
         crate::profile::mark(format!(
             "session.run: {pending} pending, {ran} ran, {} on the GPU, {:.1} ms",
@@ -2316,42 +2368,20 @@ impl Document {
         self.error.as_ref()
     }
 
-    /// One line about the state of the preview.
-    pub fn status(&self) -> String {
-        // What is planned runs here if the preview did not get to it yet,
-        // so what is said is what happened.
-        let (ran, on_gpu, overflows, drawn_with, counted) = {
+    /// What the preview has to say beyond its numbers: why nothing or
+    /// not all of it is shown. What is planned runs here if the preview
+    /// did not get to it yet, so what is said is what happened.
+    pub fn message(&self) -> Option<String> {
+        let overflow = {
             let mut session = self.session.lock().unwrap();
             session.run();
-            let on_gpu = session.ran_on_gpu;
-            (
-                session.ran,
-                on_gpu,
-                session.overflows.clone(),
-                session.drawn_with,
-                session.triangles.zip(session.turned_away),
-            )
+            session.overflows.first().cloned()
         };
-        // Without binding arrays the device can not run the graph at all.
-        let cpu_only = {
-            let session = self.session.lock().unwrap();
-            let gpu = session.engine.executor().gpu();
-            gpu.is_some_and(|gpu| !gpu.is_supported())
-        };
-        let ran = match (cpu_only, oneiroi_wgpu::compute_disabled()) {
-            (true, true) => format!("{ran} (all on the CPU, as ONEIROI_COMPUTE asks)"),
-            (true, false) => format!("{ran} (all on the CPU, the device can not run kernels)"),
-            (false, _) => ran.to_string(),
-        };
-        let ran = match on_gpu {
-            0 => ran,
-            on_gpu => format!("{ran} ({on_gpu} on the GPU)"),
-        };
-        if let Some(overflow) = overflows.first() {
-            return format!(
+        if let Some(overflow) = overflow {
+            return Some(format!(
                 "`{}` ran for {} of {} elements, the rest is left out",
                 overflow.program, overflow.max, overflow.elements
-            );
+            ));
         }
         if let Some(error) = &self.error {
             // A graph which is used here and broken itself says more
@@ -2361,37 +2391,23 @@ impl Document {
                     |inner| matches!(inner, LibraryError::Lower { graph, .. } if graph == name),
                 )
             {
-                return inner.to_string();
+                return Some(inner.to_string());
             }
-            return error.to_string();
+            return Some(error.to_string());
         }
         match (self.shown(), self.displayed()) {
-            (Shown::Drawn(drawn), _) => {
-                let surfaces = drawn
-                    .iter()
-                    .any(|drawn| drawn.drawable.topology == Topology::Surface);
-                let with = match (surfaces, drawn_with, counted) {
-                    (true, Some(with), Some((triangles, turned_away))) => format!(
-                        " with {with} in {triangles} triangles, {turned_away} more turned away"
-                    ),
-                    (true, Some(with), None) => format!(" with {with}"),
-                    _ => String::new(),
-                };
-                match drawn.as_slice() {
-                    [one] => format!(
-                        "`{}` drawn as it is{with}, {ran} nodes ran",
-                        one.drawable.ty.name
-                    ),
-                    all => format!(
-                        "{} values drawn as they are{with}, {ran} nodes ran",
-                        all.len()
-                    ),
-                }
-            }
-            (Shown::Mesh { .. }, _) => format!("a mesh, {ran} nodes ran"),
-            (Shown::Nothing, Some(_)) => "the displayed node has nothing to show".into(),
-            (Shown::Nothing, None) => "no node is displayed".into(),
+            (Shown::Drawn(_) | Shown::Mesh { .. }, _) => None,
+            (Shown::Nothing, Some(_)) => Some("the displayed node has nothing to show".into()),
+            (Shown::Nothing, None) => Some("no node is displayed".into()),
         }
+    }
+
+    /// How many nodes ran for what is shown since it was last planned,
+    /// running what is still planned first.
+    pub fn ran(&self) -> usize {
+        let mut session = self.session.lock().unwrap();
+        session.run();
+        session.ran
     }
 
     /// Whether a node runs for each element of what is linked to `input`.
@@ -2559,7 +2575,7 @@ mod tests {
         let mut document = Document::example();
         let [curve, circle, sweep] = nodes(&document);
         // The surface was looked at before, so it is there already.
-        document.status();
+        document.ran();
         let mesh = add_mesh(&mut document);
         document.set_display(Some(mesh));
         (document, [curve, circle, sweep, mesh])
@@ -2579,10 +2595,7 @@ mod tests {
         };
         let Drawn { key, drawable, .. } = drawn[0];
         assert_eq!(drawable.ty.name, "tube_patch");
-        assert_eq!(
-            document.status(),
-            "`tube_patch` drawn as it is, 3 nodes ran"
-        );
+        assert_eq!((document.message(), document.ran()), (None, 3));
         assert!(document.mesh().is_none() && document.error().is_none());
 
         // Saying how many nodes ran runs them, if the preview did not.
@@ -2605,7 +2618,7 @@ mod tests {
         assert!(!mesh.positions.is_empty() && mesh.positions.len() % 7 == 0);
         assert!(mesh.normals.is_some());
         // Only the mesh was new, the surface was there from before.
-        assert_eq!(document.status(), "a mesh, 1 nodes ran");
+        assert_eq!((document.message(), document.ran()), (None, 1));
         assert!(document.session().lock().unwrap().bounds().unwrap().1 > 3.0);
     }
 
@@ -2619,7 +2632,7 @@ mod tests {
         assert_ne!(before, document.session().lock().unwrap().generation());
         assert!(document.mesh().unwrap().positions.len() < fine);
         // The surface is what it was, only its mesh had to be made again.
-        assert!(document.status().contains("1 nodes ran"));
+        assert_eq!(document.ran(), 1);
 
         // Text which is not a value of the input changes nothing.
         let after = document.session().lock().unwrap().generation();
@@ -2735,7 +2748,12 @@ mod tests {
 
         document.disconnect(circle, "circle", sweep, "profile");
         assert_eq!(document.shown(), Shown::Nothing);
-        assert!(document.status().contains("something has to be connected"));
+        assert!(
+            document
+                .message()
+                .unwrap()
+                .contains("something has to be connected")
+        );
         assert_eq!(document.error().unwrap().node, Some(sweep));
 
         assert!(document.connect(circle, "circle", sweep, "profile"));
@@ -2751,10 +2769,11 @@ mod tests {
         // A curve and a circle are shown as the lines they are. The sweep
         // was never looked at, so only the curve had to run.
         document.set_display(Some(curve));
-        assert_eq!(
-            document.status(),
-            "`cubic_nurbs_segment` drawn as it is, 1 nodes ran"
-        );
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("a curve can be drawn");
+        };
+        assert_eq!(drawn[0].drawable.ty.name, "cubic_nurbs_segment");
+        assert_eq!((document.message(), document.ran()), (None, 1));
         document.set_display(Some(circle));
         assert!(matches!(document.shown(), Shown::Drawn(_)));
         assert!(document.session().lock().unwrap().bounds().unwrap().1 > 0.2);
@@ -2764,7 +2783,10 @@ mod tests {
         document.connect(curve, "segments", frames, "segments");
         document.set_display(Some(frames));
         assert_eq!(document.shown(), Shown::Nothing);
-        assert_eq!(document.status(), "the displayed node has nothing to show");
+        assert_eq!(
+            document.message().as_deref(),
+            Some("the displayed node has nothing to show")
+        );
 
         document.set_display(Some(mesh));
         assert!(matches!(document.shown(), Shown::Mesh { .. }));
@@ -2775,7 +2797,10 @@ mod tests {
         document.remove_nodes(&[sweep]);
         assert_eq!(document.graph().display, None);
         assert_eq!(document.displayed(), document.graph().output_node());
-        assert_eq!(document.status(), "the displayed node has nothing to show");
+        assert_eq!(
+            document.message().as_deref(),
+            Some("the displayed node has nothing to show")
+        );
     }
 
     #[test]
@@ -3154,10 +3179,7 @@ mod tests {
         let Drawn { key, drawable, .. } = drawn[0];
         assert_eq!(drawable.ty.name, "tube_patch");
         // The numbers, the curve once, and a circle and a sweep for each.
-        assert_eq!(
-            document.status(),
-            "`tube_patch` drawn as it is, 8 nodes ran"
-        );
+        assert_eq!((document.message(), document.ran()), (None, 8));
         let session = document.session();
         let patches = session
             .lock()
@@ -3190,10 +3212,10 @@ mod tests {
         document.set_display(Some(used));
 
         // The sweep in there has no profile, which is the real problem.
+        let message = document.message().unwrap();
         assert!(
-            document.status().contains("something has to be connected"),
-            "{}",
-            document.status()
+            message.contains("something has to be connected"),
+            "{message}"
         );
         assert!(!document.view(used).unwrap().known);
 
@@ -3446,7 +3468,7 @@ mod tests {
         };
         let types: Vec<_> = drawn.iter().map(|drawn| drawn.drawable.ty.name).collect();
         assert_eq!(types, ["tube_patch", "circle"]);
-        assert!(document.status().starts_with("2 values drawn as they are"));
+        assert_eq!(document.message(), None);
         // Named after the output, with a number when that is taken.
         assert!(document.connect(sweep, "surface", output, NEW_PORT));
         assert_eq!(document.graph().outputs()[2].name, "surface 2");

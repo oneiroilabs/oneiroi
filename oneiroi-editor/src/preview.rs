@@ -283,6 +283,39 @@ impl Primitive for Shot {
         bounds: &Rectangle,
         viewport: &shader::Viewport,
     ) {
+        // How long this takes, for the performance monitor.
+        let start = self.session.lock().unwrap().times.begin();
+        self.prepare_frame(pipeline, device, queue, bounds, viewport);
+        self.session.lock().unwrap().times.end(start);
+    }
+
+    fn render(
+        &self,
+        pipeline: &Self::Pipeline,
+        encoder: &mut iced::wgpu::CommandEncoder,
+        target: &iced::wgpu::TextureView,
+        _clip_bounds: &Rectangle<u32>,
+    ) {
+        match pipeline.drawing {
+            Drawing::Nothing => {}
+            Drawing::Value => pipeline
+                .stage
+                .render_all(encoder, target, Some(pipeline.bounds)),
+            Drawing::Mesh => pipeline.mesh.render(encoder, target, Some(pipeline.bounds)),
+        }
+    }
+}
+
+impl Shot {
+    /// Runs what is planned and prepares the views which show it.
+    fn prepare_frame(
+        &self,
+        pipeline: &mut PreviewPipeline,
+        device: &iced::wgpu::Device,
+        queue: &iced::wgpu::Queue,
+        bounds: &Rectangle,
+        viewport: &shader::Viewport,
+    ) {
         let _span = crate::profile::span("prepare");
         frame_interval();
         let mut session = self.session.lock().unwrap();
@@ -515,22 +548,6 @@ impl Primitive for Shot {
                     .prepare(device, queue, size, view.view_projection, view.light);
                 pipeline.drawing = Drawing::Mesh;
             }
-        }
-    }
-
-    fn render(
-        &self,
-        pipeline: &Self::Pipeline,
-        encoder: &mut iced::wgpu::CommandEncoder,
-        target: &iced::wgpu::TextureView,
-        _clip_bounds: &Rectangle<u32>,
-    ) {
-        match pipeline.drawing {
-            Drawing::Nothing => {}
-            Drawing::Value => pipeline
-                .stage
-                .render_all(encoder, target, Some(pipeline.bounds)),
-            Drawing::Mesh => pipeline.mesh.render(encoder, target, Some(pipeline.bounds)),
         }
     }
 }

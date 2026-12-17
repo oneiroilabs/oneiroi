@@ -4,6 +4,7 @@ pub mod curve_edit;
 pub mod document;
 pub mod gizmo_view;
 pub mod look;
+pub mod monitor;
 pub mod preview;
 pub mod profile;
 
