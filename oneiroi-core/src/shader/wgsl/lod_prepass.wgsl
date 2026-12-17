@@ -150,42 +150,36 @@ var<workgroup> look_subs: array<Sub, LOOK_RECORDS>;
 var<workgroup> look_present: array<u32, LOOK_RECORDS>;
 // Per point: where it is, in space and on screen, its normal and the way
 // the camera looks at it, both of length 1, or 0 where it says nothing
-// of which way it faces, and the sides of what the camera sees it is
-// beyond.
+// of which way it faces, how much it faces away, 1 where it says nothing
+// of that, and the sides of what the camera sees it is beyond, with
+// `LOOK_UNSURE` where it says nothing.
 var<workgroup> look_positions: array<vec3<f32>, 64>;
 var<workgroup> look_pixels: array<vec2<f32>, 64>;
 var<workgroup> look_normals: array<vec3<f32>, 64>;
 var<workgroup> look_ways: array<vec3<f32>, 64>;
+var<workgroup> look_away: array<f32, 64>;
 var<workgroup> look_beyond: array<u32, 64>;
 // Per point but the first of a line: the step from the point before, its
 // length in space and on screen, and the cosines of how far the normal and
 // the way the camera looks turn over it, 1 where either point says
-// nothing of that.
+// nothing of that. At the first point of a line, once the steps are
+// added up: the least of those cosines over the line, the least any of
+// its points faces away, and in `look_beyond` what that of all of them
+// has in common, with `LOOK_UNSURE` where any says nothing.
 var<workgroup> look_steps: array<vec4<f32>, 64>;
+// Per line of each record: what `lod_edge_of` says of it.
+var<workgroup> look_edges: array<vec3<f32>, 64>;
 
-// `lod_edge_of` line `line` of the record whose points start at `first`
-// of the workgroup, from the steps between them, with the turns over
-// those steps taken into `facing`.
-fn look_line(first: u32, line: u32, facing: ptr<function, LodFacing>) -> vec3<f32> {
-    let start = first + line * LOD_LINE_POINTS;
-    var length = 0.0;
-    var on_screen = 0.0;
-    for (var step = 1u; step < LOD_LINE_POINTS; step++) {
-        let taken = look_steps[start + step];
-        length += taken.x;
-        on_screen += taken.y;
-        (*facing).bend = min((*facing).bend, taken.z);
-        (*facing).sweep = min((*facing).sweep, taken.w);
-    }
-    return lod_edge_of(look_positions[start], look_positions[start + LOD_LINE_POINTS - 1u], length, on_screen);
-}
+const LOOK_UNSURE: u32 = 32u;
 
 // Per record: how fine its piece is drawn, and whether it is seen at all.
 // A piece which is gets counted in its bucket, unless it faces away from
-// the camera. What `lod_look` finds, with the work of each point done by
-// an invocation of its own, and only the sums of the lines and the least
-// of the turns taken together by the first of the record: it holds no
-// point, so nothing of it has to wait in scratch memory.
+// the camera. What `lod_look` finds, in three steps side by side: an
+// invocation for each point, then one for each line, which adds up its
+// steps in the order `lod_look` does, then the first of the record takes
+// the lines together. Nothing holds all points at once, so nothing has to
+// wait in scratch memory, and no invocation waits on more than a few
+// reads of workgroup memory one after the other.
 @compute @workgroup_size(64)
 fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     lod_enter(group.z);
@@ -205,28 +199,36 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
     workgroupBarrier();
     let present = look_present[slot] != 0u;
     let points = LOD_LINES * LOD_LINE_POINTS;
+    let line = lane / LOD_LINE_POINTS;
+    let step = lane % LOD_LINE_POINTS;
     if (present && lane < points) {
-        let point = sub_point(look_subs[slot], lod_line_point(lane / LOD_LINE_POINTS, lane % LOD_LINE_POINTS));
+        let point = sub_point(look_subs[slot], lod_line_point(line, step));
         let looking = lod_looking(point.position);
         var normal = vec3<f32>(0.0);
         var way = vec3<f32>(0.0);
+        var away = 1.0;
+        var beyond = lod_beyond(point.position);
         if (dot(point.normal, point.normal) >= 1e-12 && dot(looking, looking) >= 1e-12) {
             normal = normalize(point.normal);
             way = normalize(looking);
+            away = dot(normal, way);
+        } else {
+            beyond |= LOOK_UNSURE;
         }
         look_positions[local.x] = point.position;
         look_pixels[local.x] = lod_pixels(point.position);
         look_normals[local.x] = normal;
         look_ways[local.x] = way;
-        look_beyond[local.x] = lod_beyond(point.position);
+        look_away[local.x] = away;
+        look_beyond[local.x] = beyond;
     }
     workgroupBarrier();
-    if (present && lane < points && lane % LOD_LINE_POINTS != 0u) {
+    if (present && lane < points && step != 0u) {
         let before = local.x - 1u;
         var bend = 1.0;
         var sweep = 1.0;
         // Both have a normal, and the camera is at neither.
-        if (any(look_ways[local.x] != vec3<f32>(0.0)) && any(look_ways[before] != vec3<f32>(0.0))) {
+        if (((look_beyond[local.x] | look_beyond[before]) & LOOK_UNSURE) == 0u) {
             bend = dot(look_normals[local.x], look_normals[before]);
             sweep = dot(look_ways[local.x], look_ways[before]);
         }
@@ -238,29 +240,57 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
         );
     }
     workgroupBarrier();
+    if (present && lane < points && step == 0u) {
+        var length = 0.0;
+        var on_screen = 0.0;
+        var bend = 1.0;
+        var sweep = 1.0;
+        var away = look_away[local.x];
+        // The sides all are beyond, and whether any says nothing.
+        var beyond = look_beyond[local.x];
+        var unsure = beyond & LOOK_UNSURE;
+        for (var at = local.x + 1u; at < local.x + LOD_LINE_POINTS; at++) {
+            let taken = look_steps[at];
+            length += taken.x;
+            on_screen += taken.y;
+            bend = min(bend, taken.z);
+            sweep = min(sweep, taken.w);
+            away = min(away, look_away[at]);
+            beyond &= look_beyond[at];
+            unsure |= look_beyond[at] & LOOK_UNSURE;
+        }
+        look_edges[first + line] = lod_edge_of(
+            look_positions[local.x],
+            look_positions[local.x + LOD_LINE_POINTS - 1u],
+            length,
+            on_screen,
+        );
+        look_steps[local.x] = vec4<f32>(bend, sweep, away, 0.0);
+        look_beyond[local.x] = (beyond & ~LOOK_UNSURE) | unsure;
+    }
+    workgroupBarrier();
     if (!present || lane != 0u) {
         return;
     }
     var beyond = 31u;
     var facing = lod_facing_start();
-    for (var at = first; at < first + points; at++) {
-        beyond &= look_beyond[at];
-        let way = look_ways[at];
-        if (all(way == vec3<f32>(0.0))) {
-            facing.unsure = true;
-        } else {
-            facing.away = min(facing.away, dot(look_normals[at], way));
-        }
+    for (var at = first; at < first + points; at += LOD_LINE_POINTS) {
+        let line = look_steps[at];
+        let flags = look_beyond[at];
+        facing.bend = min(facing.bend, line.x);
+        facing.sweep = min(facing.sweep, line.y);
+        facing.away = min(facing.away, line.z);
+        facing.unsure = facing.unsure || (flags & LOOK_UNSURE) != 0u;
+        beyond &= flags;
     }
-    // Line by line, each a value of its own: an array indexed in a loop
-    // would end up in scratch memory.
-    let along_from = look_line(first, 0u, &facing);
-    let along_to = look_line(first, 1u, &facing);
-    let across_from = look_line(first, 2u, &facing);
-    let across_to = look_line(first, 3u, &facing);
-    let middle_along = look_line(first, 4u, &facing);
-    let middle_across = look_line(first, 5u, &facing);
-    let lines = array<vec3<f32>, LOD_LINES>(along_from, along_to, across_from, across_to, middle_along, middle_across);
+    let lines = array<vec3<f32>, LOD_LINES>(
+        look_edges[first],
+        look_edges[first + 1u],
+        look_edges[first + 2u],
+        look_edges[first + 3u],
+        look_edges[first + 4u],
+        look_edges[first + 5u],
+    );
     let look = lod_look_of(lines, beyond, facing);
     var bucket = LOD_NO_BUCKET;
     if (!look.hidden) {
