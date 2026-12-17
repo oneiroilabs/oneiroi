@@ -4,28 +4,32 @@ const BLOCK: u32 = 8u;
 // What one mesh shader can make at most.
 const VERTICES: u32 = 81u;
 const TRIANGLES: u32 = 128u;
-// How many patches one task shader takes care of.
-const PATCHES: u32 = 16u;
+// How many patches one task shader takes care of: one invocation each.
+const PATCHES: u32 = LOD_TASK_GROUP;
 
+// What a task shader hands to its mesh shaders, small, as it goes through
+// a ring in memory: per patch only scalars, as DXC crashes on a payload
+// with an array of vectors (naga hands the payload to a function by
+// value).
 struct Payload {
     first: u32,
-    // How fine each of the patches is, by its place among the 16.
-    // Only arrays of scalars: DXC crashes on a payload with an array of
-    // vectors, as naga hands the payload to a function by value. Both
+    // How fine each of the patches is, by its place among them. Both
     // levels are in one word, along and then across from bit 16 on.
-    levels: array<u32, 16>,
-    along_from: array<f32, 16>,
-    along_to: array<f32, 16>,
-    across_from: array<f32, 16>,
-    across_to: array<f32, 16>,
-    inside_along: array<f32, 16>,
-    inside_across: array<f32, 16>,
-    // What each mesh shader makes. The lowest 4 bits are the place of a
-    // patch. Above them is how many patches from there on it makes whole,
-    // or 0 if it makes one block of that patch, which is at the bits from
-    // 8 on (along) and from 16 on (across).
-    groups: array<u32, 1024>,
+    levels: array<u32, PATCHES>,
+    along_from: array<f32, PATCHES>,
+    along_to: array<f32, PATCHES>,
+    across_from: array<f32, PATCHES>,
+    across_to: array<f32, PATCHES>,
+    inside_along: array<f32, PATCHES>,
+    inside_across: array<f32, PATCHES>,
+    // The first mesh shader of each patch, and what it makes: nothing
+    // (0), a bundle of this many patches whole from it, or blocks, with
+    // `BLOCKS` set and as many along and across from bit 8 and 16 on.
+    group_first: array<u32, PATCHES>,
+    group_kind: array<u32, PATCHES>,
 }
+
+const BLOCKS: u32 = 0x80000000u;
 
 var<task_payload> payload: Payload;
 
@@ -50,12 +54,20 @@ fn levels_of(word: u32) -> vec2<u32> {
     return vec2<u32>(word & 0xffffu, word >> 16u);
 }
 
-// Which of the 16 patches are on screen, found by one invocation each.
-var<workgroup> task_shown: array<u32, 16>;
+// How many mesh shaders a patch of `kind` starts.
+fn groups_of(kind: u32) -> u32 {
+    if ((kind & BLOCKS) != 0u) {
+        return ((kind >> 8u) & 255u) * ((kind >> 16u) & 255u);
+    }
+    return select(0u, 1u, kind != 0u);
+}
+
+// Which of the patches are on screen, found by one invocation each.
+var<workgroup> task_shown: array<u32, PATCHES>;
 // How many mesh shaders the task shader starts.
 var<workgroup> task_groups: u32;
 
-@task @payload(payload) @workgroup_size(32)
+@task @payload(payload) @workgroup_size(PATCHES)
 fn ts_main(
     @builtin(workgroup_id) group: vec3<u32>,
     // Not `local_invocation_index`: naga declares that one for DX12 itself,
@@ -66,25 +78,22 @@ fn ts_main(
     let first = (group.x + group.y * FOLD) * PATCHES;
     // Every piece on its own: how fine it gets, which the prepass found.
     // It only sorted in what is seen.
-    if (lane < PATCHES) {
-        var shown = 0u;
-        let index = first + lane;
-        if (index < lod_state[LOD_TOTAL]) {
-            {
-                let lod = lod_record_lod(lod_order[index]);
-                let inside = lod_inside(lod);
-                payload.levels[lane] = lod_level(inside.x) | (lod_level(inside.y) << 16u);
-                payload.along_from[lane] = lod.along.x;
-                payload.along_to[lane] = lod.along.y;
-                payload.across_from[lane] = lod.across.x;
-                payload.across_to[lane] = lod.across.y;
-                payload.inside_along[lane] = inside.x;
-                payload.inside_across[lane] = inside.y;
-                shown = 1u;
-            }
-        }
-        task_shown[lane] = shown;
+    var shown = 0u;
+    let index = first + lane;
+    if (index < lod_state[LOD_TOTAL]) {
+        let lod = lod_record_lod(lod_order[index]);
+        let inside = lod_inside(lod);
+        payload.levels[lane] = lod_level(inside.x) | (lod_level(inside.y) << 16u);
+        payload.along_from[lane] = lod.along.x;
+        payload.along_to[lane] = lod.along.y;
+        payload.across_from[lane] = lod.across.x;
+        payload.across_to[lane] = lod.across.y;
+        payload.inside_along[lane] = inside.x;
+        payload.inside_across[lane] = inside.y;
+        shown = 1u;
     }
+    task_shown[lane] = shown;
+    payload.group_kind[lane] = 0u;
     workgroupBarrier();
 
     // Then what the mesh shaders make, in order, by a single invocation.
@@ -96,7 +105,8 @@ fn ts_main(
             if (task_shown[place] == 0u) {
                 // A bundle is a run of patches which are all there.
                 if (bundle.count > 0u) {
-                    payload.groups[groups] = bundle.start | (bundle.count << 4u);
+                    payload.group_first[bundle.start] = groups;
+                    payload.group_kind[bundle.start] = bundle.count;
                     groups++;
                     bundle = Bundle(0u, 0u, 0u, 0u);
                 }
@@ -111,7 +121,8 @@ fn ts_main(
                 || bundle.vertices + vertices > VERTICES
                 || bundle.triangles + triangles > TRIANGLES;
             if (bundle.count > 0u && (!fits || full)) {
-                payload.groups[groups] = bundle.start | (bundle.count << 4u);
+                payload.group_first[bundle.start] = groups;
+                payload.group_kind[bundle.start] = bundle.count;
                 groups++;
                 bundle = Bundle(0u, 0u, 0u, 0u);
             }
@@ -125,21 +136,43 @@ fn ts_main(
                 bundle.triangles += triangles;
             } else {
                 let blocks = (cells + BLOCK - 1u) / BLOCK;
-                for (var x = 0u; x < blocks.x; x++) {
-                    for (var y = 0u; y < blocks.y; y++) {
-                        payload.groups[groups] = place | (x << 8u) | (y << 16u);
-                        groups++;
-                    }
-                }
+                payload.group_first[place] = groups;
+                payload.group_kind[place] = BLOCKS | (blocks.x << 8u) | (blocks.y << 16u);
+                groups += blocks.x * blocks.y;
             }
         }
         if (bundle.count > 0u) {
-            payload.groups[groups] = bundle.start | (bundle.count << 4u);
+            payload.group_first[bundle.start] = groups;
+            payload.group_kind[bundle.start] = bundle.count;
             groups++;
         }
         task_groups = groups;
     }
     return vec3<u32>(workgroupUniformLoad(&task_groups), 1u, 1u);
+}
+
+// What mesh shader `group` of the task shader makes: from which patch, how
+// many patches whole (0 for a block of it), and which block.
+struct MeshWork {
+    start: u32,
+    count: u32,
+    block: vec2<u32>,
+}
+
+fn mesh_work(group: u32) -> MeshWork {
+    var place = 0u;
+    for (var p = 0u; p < PATCHES; p++) {
+        if (payload.group_kind[p] != 0u && payload.group_first[p] <= group) {
+            place = p;
+        }
+    }
+    let kind = payload.group_kind[place];
+    if ((kind & BLOCKS) != 0u) {
+        let blocks_y = (kind >> 16u) & 255u;
+        let b = group - payload.group_first[place];
+        return MeshWork(place, 0u, vec2<u32>(b / blocks_y, b % blocks_y));
+    }
+    return MeshWork(place, kind, vec2<u32>(0u));
 }
 
 struct PrimitiveOutput {
@@ -194,15 +227,15 @@ fn ms_main(
     @builtin(local_invocation_id) local: vec3<u32>,
 ) {
     let lane = local.x;
-    let word = payload.groups[group.x];
-    let start = word & 15u;
-    let whole = ((word >> 4u) & 15u) != 0u;
-    var count = (word >> 4u) & 15u;
+    let work = mesh_work(group.x);
+    let start = work.start;
+    let whole = work.count != 0u;
+    var count = work.count;
     var block = vec2<u32>(0u);
     var block_size = vec2<u32>(0u);
     if (!whole) {
         let cells = cells_of(levels_of(payload.levels[start]));
-        block = vec2<u32>((word >> 8u) & 255u, (word >> 16u) & 255u) * BLOCK;
+        block = work.block * BLOCK;
         block_size = min(cells - block, vec2<u32>(BLOCK));
         count = 1u;
     }
@@ -273,8 +306,8 @@ fn ms_main(
             point.normal,
             lod_vertex_detail(lod, point),
             // A meshlet: this mesh shader of the task shader which starts at
-            // the patch `first`. A task shader starts at most 1024.
-            payload.first * 1024u + group.x,
+            // the patch `first`.
+            payload.first * 4096u + group.x,
         );
     }
     for (var triangle = lane; triangle < triangles; triangle += LANES) {

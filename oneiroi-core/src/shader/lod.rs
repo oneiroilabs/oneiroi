@@ -107,10 +107,10 @@ impl LodShader {
 
     /// How many pieces one task workgroup of [`LodMethod::MeshShader`]
     /// takes care of.
-    pub const TASK_GROUP: u32 = 16;
+    pub const TASK_GROUP: u32 = 32;
 
-    /// The finest [`LodMethod::MeshShader`] draws: what one task workgroup
-    /// asks of mesh shaders has to fit into its payload.
+    /// The finest [`LodMethod::MeshShader`] draws: keeps the mesh
+    /// workgroups one task workgroup asks for in bounds.
     pub const MESH_MAX_LEVEL: u32 = 6;
 
     /// Into how many pieces a patch can be cut at most along each side.
