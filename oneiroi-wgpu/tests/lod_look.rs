@@ -137,9 +137,9 @@ const STEPS: [&str; 5] = [
     "cs_reference",
 ];
 
-/// The prepass of a surface type with `cs_reference` appended, compiled
-/// once and run from every camera: compiling it is most of what this test
-/// takes on a software adapter.
+/// The prepass of a surface type with `cs_reference` appended, built once
+/// and run from every camera. WARP compiles every new pipeline again the
+/// first time it runs, which took about 10 s a camera, so they share it.
 struct Prepass {
     layout: wgpu::BindGroupLayout,
     /// Those of [`STEPS`], in that order.
