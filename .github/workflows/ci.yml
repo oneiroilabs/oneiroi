@@ -26,6 +26,7 @@ env:
     -p oneiroi-wgpu
     -p oneiroi-editor
     -p oneiroi-bench
+    -p oneiroi-rgp
 
 jobs:
   fmt:

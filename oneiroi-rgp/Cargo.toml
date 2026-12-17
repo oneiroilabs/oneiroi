@@ -1,0 +1,17 @@
+[package]
+name = "oneiroi-rgp"
+description = "Reads Radeon GPU Profiler captures: how long each pass and dispatch took"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

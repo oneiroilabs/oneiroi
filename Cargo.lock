@@ -5987,6 +5987,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneiroi-rgp"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oneiroi-wgpu"
 version = "0.0.0"
 dependencies = [
