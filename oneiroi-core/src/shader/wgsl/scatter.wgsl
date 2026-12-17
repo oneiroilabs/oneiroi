@@ -138,14 +138,27 @@ fn cs_elements(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
         if (!(top > 0.0)) {
             continue;
         }
-        let item = atomicAdd(&work[CELLS], 1u);
-        if (item >= args.cells_capacity) {
-            continue;
+        // An item for every 64 parts of the cell, each a workgroup of
+        // `cs_cells`, or one for a cell which is not cut or not seen
+        // finely enough to be.
+        let deepest = min(recipe.deepest, u32(ceil(min(top, 64.0))));
+        let split = split_of(recipe);
+        var blocks = 1u;
+        if (deepest >= split) {
+            blocks = max((1u << (2u * split)) / 64u, 1u);
         }
-        let at = cell_item(item);
-        atomicStore(&work[at], index);
-        atomicStore(&work[at + 1u], b);
-        atomicStore(&work[at + 2u], min(recipe.deepest, u32(ceil(min(top, 64.0)))));
+        let first = atomicAdd(&work[CELLS], blocks);
+        for (var block = 0u; block < blocks; block++) {
+            let item = first + block;
+            if (item >= args.cells_capacity) {
+                break;
+            }
+            let at = cell_item(item);
+            atomicStore(&work[at], index);
+            atomicStore(&work[at + 1u], b);
+            atomicStore(&work[at + 2u], deepest);
+            atomicStore(&work[at + 3u], block);
+        }
     }
 }
 
@@ -181,58 +194,60 @@ fn split_of(recipe: DistributeRecipe) -> u32 {
     return min(recipe.deepest - PART_LEVELS, MOST_SPLIT);
 }
 
-// Appends the tiles of `levels` levels of part `part` of cell item `item`,
-// from level `start`. A part is `region`: which one it is, and at which
-// level of the tree of the cell, in the top 8 bits.
-fn append_tiles(item: u32, start: u32, levels: u32, region: u32, first: u32, step: u32) {
-    let count = tiles_before(levels);
-    for (var tile = first; tile < count; tile += step) {
-        // The level of the tile, and its first cell there.
-        var level = 0u;
-        var before = 0u;
-        loop {
-            let side = 1u << level;
-            let here = (side * side + TILE - 1u) / TILE;
-            if (tile < before + here) {
-                break;
+// Writes the tiles of `levels` levels of a part of cell item `item`, from
+// level `start`, to the list from `slot` on. A part is `region`: which one
+// it is, and at which level of the tree of the cell, in the top 8 bits.
+fn write_tiles(slot: u32, item: u32, start: u32, levels: u32, region: u32) {
+    var at = slot;
+    for (var level = 0u; level < levels; level++) {
+        let side = 1u << level;
+        let cells = side * side;
+        for (var first = 0u; first < cells; first += TILE) {
+            if (at < args.tiles_capacity) {
+                let to = tile_item(at);
+                atomicStore(&work[to], item);
+                atomicStore(&work[to + 1u], start + level);
+                atomicStore(&work[to + 2u], first);
+                atomicStore(&work[to + 3u], region);
             }
-            before += here;
-            level += 1u;
+            at += 1u;
         }
-        let slot = atomicAdd(&work[TILES], 1u);
-        if (slot >= args.tiles_capacity) {
-            return;
-        }
-        let to = tile_item(slot);
-        atomicStore(&work[to], item);
-        atomicStore(&work[to + 1u], start + level);
-        atomicStore(&work[to + 2u], (tile - before) * TILE);
-        atomicStore(&work[to + 3u], region);
     }
 }
 
-// Every tile of the levels of a cell which can be seen: the levels above
-// its split over all of it, the ones below for every part which can be
-// seen, as deep as it can be seen.
+var<workgroup> tile_counts: array<u32, 64>;
+var<workgroup> tile_base: u32;
+
+// Every tile of the levels of a cell which can be seen, a workgroup for
+// every 64 of its parts, an invocation for each: the levels above its
+// split over all of it, by the first of the first workgroup, the ones
+// below for every part which can be seen, as deep as it can be seen. The
+// tiles of all invocations are counted together and reserved with one
+// atomic.
 @compute @workgroup_size(64)
 fn cs_cells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     let item = workgroup_index(group);
     let at = cell_item(item);
     let index = atomicLoad(&work[at]);
     let top = atomicLoad(&work[at + 2u]);
+    let block = atomicLoad(&work[at + 3u]);
     let recipe = recipe_of(index);
     let split = split_of(recipe);
-    append_tiles(item, 0u, min(top + 1u, split), 0u, local, 64u);
-    if (top < split) {
-        return;
+
+    // Above the split, over all of the cell.
+    var above = 0u;
+    if (block == 0u && local == 0u) {
+        above = min(top + 1u, split);
     }
+    // This invocation's part, if it is seen.
+    var below = 0u;
     let side = 1u << split;
-    let size = vec2<f32>(f32(max(recipe.base_x, 1u)), f32(max(recipe.base_y, 1u)));
-    let cell = vec2<f32>(base_cell(recipe, atomicLoad(&work[at + 1u])).xy);
-    let reach = args.reach * abs(scale_of(index));
-    for (var part = local; part < side * side; part += 64u) {
-        let corner = cell + vec2<f32>(f32(part % side), f32(part / side)) / f32(side);
+    let part = block * 64u + local;
+    if (top >= split && part < side * side) {
+        let size = vec2<f32>(f32(max(recipe.base_x, 1u)), f32(max(recipe.base_y, 1u)));
+        let cell = vec2<f32>(base_cell(recipe, atomicLoad(&work[at + 1u])).xy);
         let span = 1.0 / f32(side);
+        let corner = cell + vec2<f32>(f32(part % side), f32(part / side)) * span;
         let center = distribute_position(index, vec3<f32>((corner + 0.5 * span) / size, 0.0));
         var radius = 0.0;
         for (var i = 0u; i < 9u; i++) {
@@ -240,17 +255,35 @@ fn cs_cells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             let p = distribute_position(index, vec3<f32>((corner + at_corner) / size, 0.0));
             radius = max(radius, distance(p, center));
         }
-        radius = radius * 1.25 + reach;
-        if (outside(center, radius)) {
-            continue;
+        radius = radius * 1.25 + args.reach * abs(scale_of(index));
+        if (!outside(center, radius)) {
+            let levels = levels_at(recipe, depth_of(center) - radius);
+            if (levels > f32(split)) {
+                below = min(top, u32(ceil(min(levels, 64.0)))) - split + 1u;
+            }
         }
-        let levels = levels_at(recipe, depth_of(center) - radius);
-        if (!(levels > f32(split))) {
-            continue;
-        }
-        let deepest = min(top, u32(ceil(min(levels, 64.0))));
-        append_tiles(item, split, deepest - split + 1u, part | (split << 24u), 0u, 1u);
     }
+    let mine = tiles_before(above) + tiles_before(below);
+
+    // Where the tiles of each invocation start, after those before it.
+    tile_counts[local] = mine;
+    workgroupBarrier();
+    for (var reach = 1u; reach < 64u; reach <<= 1u) {
+        var sum = tile_counts[local];
+        if (local >= reach) {
+            sum += tile_counts[local - reach];
+        }
+        workgroupBarrier();
+        tile_counts[local] = sum;
+        workgroupBarrier();
+    }
+    if (local == 63u) {
+        tile_base = atomicAdd(&work[TILES], tile_counts[63]);
+    }
+    workgroupBarrier();
+    let slot = tile_base + tile_counts[local] - mine;
+    write_tiles(slot, item, 0u, above, 0u);
+    write_tiles(slot + tiles_before(above), item, split, below, part | (split << 24u));
 }
 
 @compute @workgroup_size(1)
@@ -320,7 +353,7 @@ fn cs_points(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let item = cell_item(atomicLoad(&work[tile]));
     let level = atomicLoad(&work[tile + 1u]);
     let c = atomicLoad(&work[tile + 2u]) + local;
-    // The part of the cell the tile is in, see `append_tiles`.
+    // The part of the cell the tile is in, see `write_tiles`.
     let region = atomicLoad(&work[tile + 3u]);
     let split = region >> 24u;
     let part = region & 0xffffffu;

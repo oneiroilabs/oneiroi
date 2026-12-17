@@ -585,6 +585,13 @@ fn the_parts_of_a_large_cell_are_seen_on_their_own() {
         0,
         "every point made is one the CPU spreads"
     );
+    let mut distinct: Vec<_> = points
+        .iter()
+        .map(|point| point.to_array().map(f32::to_bits))
+        .collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(distinct.len(), points.len(), "every point made once");
     // A tile for every 64 cells of every level, out to the finest, would
     // be over 87 thousand; this view needs about 1200, and 3700 if parts
     // out of view were not left out.
