@@ -13,6 +13,7 @@ members = [
     "oneiroi-bench",
     "oneiroi-meta",
     "oneiroi-core-macro",
+    "oneiroi-rgp",
 ]
 package.authors = ["kistz (Kilian Strunz)"]
 package.repository = "https://github.com/oneiroilabs/oneiroi"
