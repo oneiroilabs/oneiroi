@@ -8,7 +8,7 @@ use std::sync::Arc;
 use oneiroi_core::{
     material::{
         AlphaMode, ConstantKind, Expr, Faces, Lighting, MATERIAL, MaterialDecl, MaterialSettings,
-        OutputInput, SURFACE_FIELDS, Shaded, ShaderOp, generate,
+        OutputInput, STANDARD_INPUTS, STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, generate,
     },
     node::{GenericNode, Items, NodeDef, PortDecl},
     program::{BuildError, Program, ProgramId, SlotId, SlotSource},
@@ -336,19 +336,33 @@ impl Lowerer<'_> {
                     faces: Faces::of_choice(choice(OutputInput::Faces)?),
                     lighting: Lighting::of_choice(choice(OutputInput::Lighting)?),
                 };
-                let generated = generate(&self.exprs, &fields, &settings);
-                let constants = generated
-                    .constants
+                Ok(vec![Arg::Material(self.material(&fields, settings))])
+            }
+            ShaderOp::Standard => {
+                let settings_at = node.inputs.len() - 3;
+                let mut call: Vec<u32> = STANDARD_INPUTS
                     .iter()
-                    .map(|expr| self.constants[expr])
+                    .map(|input| self.push(Expr::Input(*input)))
                     .collect();
-                self.materials.push(Lowered {
-                    wgsl: generated.wgsl,
-                    structure: generated.structure,
-                    settings,
-                    constants,
+                for (port, arg) in node.inputs.iter().zip(args).take(settings_at) {
+                    call.push(self.standard_constant(node, port, *arg)?);
+                }
+                let call = self.push(Expr::Call {
+                    name: "standard_material",
+                    library: &[STANDARD_WGSL],
+                    args: call.into(),
                 });
-                Ok(vec![Arg::Material(self.materials.len() - 1)])
+                let fields: Vec<u32> = SURFACE_FIELDS
+                    .iter()
+                    .map(|(field, _)| self.push(Expr::Field { of: call, field }))
+                    .collect();
+                let choice = |at: usize| self.literal(&node.inputs[at], args[at]);
+                let settings = MaterialSettings {
+                    alpha_mode: AlphaMode::of_choice(choice(settings_at)?),
+                    faces: Faces::of_choice(choice(settings_at + 1)?),
+                    lighting: Lighting::of_choice(choice(settings_at + 2)?),
+                };
+                Ok(vec![Arg::Material(self.material(&fields, settings))])
             }
             ShaderOp::Bind => match (args[0], args[1]) {
                 (Arg::Slot(shape, _), Arg::Material(material)) => {
@@ -357,6 +371,48 @@ impl Lowerer<'_> {
                 (Arg::Slot(..), other) => Err(self.mismatch(node, &node.inputs[1], other)),
                 (other, _) => Err(self.mismatch(node, &node.inputs[0], other)),
             },
+        }
+    }
+
+    /// A material of `fields`, expressions of the [`SURFACE_FIELDS`].
+    fn material(&mut self, fields: &[u32], settings: MaterialSettings) -> MaterialId {
+        let generated = generate(&self.exprs, fields, &settings);
+        let constants = generated
+            .constants
+            .iter()
+            .map(|expr| self.constants[expr])
+            .collect();
+        self.materials.push(Lowered {
+            wgsl: generated.wgsl,
+            structure: generated.structure,
+            settings,
+            constants,
+        });
+        self.materials.len() - 1
+    }
+
+    /// The constant `arg` is at input `port` of Standard Material: a single
+    /// value, also where it is a choice, so that it never changes the
+    /// shader.
+    fn standard_constant(
+        &mut self,
+        node: &NodeDef,
+        port: &PortDecl,
+        arg: Arg,
+    ) -> Result<u32, Failed> {
+        match arg {
+            Arg::Slot(slot, None)
+                if ConstantKind::of(&self.builder.slot_type(slot)).is_some()
+                    && self.builder.slot_type(slot) == port.ty =>
+            {
+                match self.builder.items(slot) {
+                    Items::One => Ok(self.constant(slot)),
+                    Items::Many | Items::Nested => {
+                        Err((Some(port.name.to_string()), LowerErrorKind::ListPerPixel))
+                    }
+                }
+            }
+            _ => Err(self.mismatch(node, port, arg)),
         }
     }
 

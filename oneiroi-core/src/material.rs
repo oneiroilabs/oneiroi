@@ -207,7 +207,184 @@ pub enum ShaderOp {
     /// Set Material: its inputs are a shape and a material, its output is
     /// the shape, which is drawn with that material from then on.
     Bind,
+    /// Standard Material: a material whose shader is always the same, see
+    /// [`STANDARD_WGSL`]. Every input but the last three is a constant,
+    /// choices too, so that all standard materials of the same
+    /// [`MaterialSettings`] share one shader; the last three are those
+    /// settings, as in [`OutputInput`].
+    Standard,
 }
+
+/// Where the second layer of a standard material covers the first, see
+/// [`STANDARD_WGSL`].
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum LayerMask {
+    /// Nowhere.
+    #[default]
+    None,
+    /// Where the surface faces up, by the `y` of its normal.
+    Facing,
+    /// Where it is high, by the height of its world position.
+    Height,
+    /// On the part whose number is the threshold.
+    Part,
+}
+
+impl LayerMask {
+    pub const CHOICES: &[&str] = &["none", "facing", "height", "part"];
+
+    pub fn of_choice(choice: u32) -> Self {
+        match choice {
+            1 => Self::Facing,
+            2 => Self::Height,
+            3 => Self::Part,
+            _ => Self::None,
+        }
+    }
+}
+
+/// The function of every standard material, which Standard Material calls
+/// with what the pixel knows and its constants. Whatever is not used
+/// costs a branch every pixel of a draw takes the same way.
+///
+/// - `tint`: how far the hue (in turns), saturation and value of each
+///   instance stray from the base colour, at most.
+/// - The second layer has a colour, metallic and roughness of its own and
+///   covers the first by `mask`, see [`LayerMask`]: fully above
+///   `threshold + softness`, not at all below `threshold - softness`.
+pub const STANDARD_WGSL: &str = "
+fn standard_hash(instance: u32, salt: u32) -> f32 {
+    var h = (instance ^ (salt * 2654435769u)) * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return f32(h >> 8u) / 16777216.0;
+}
+
+fn standard_hsv(rgb: vec3<f32>) -> vec3<f32> {
+    let high = max(rgb.r, max(rgb.g, rgb.b));
+    let low = min(rgb.r, min(rgb.g, rgb.b));
+    let range = high - low;
+    var hue = 0.0;
+    if (range > 0.0) {
+        if (high == rgb.r) {
+            hue = (rgb.g - rgb.b) / range;
+        } else if (high == rgb.g) {
+            hue = 2.0 + (rgb.b - rgb.r) / range;
+        } else {
+            hue = 4.0 + (rgb.r - rgb.g) / range;
+        }
+    }
+    return vec3<f32>(fract(hue / 6.0), select(0.0, range / high, high > 0.0), high);
+}
+
+fn standard_rgb(hsv: vec3<f32>) -> vec3<f32> {
+    let k = fract(vec3<f32>(hsv.x) + vec3<f32>(1.0, 2.0 / 3.0, 1.0 / 3.0));
+    let p = abs(k * 6.0 - vec3<f32>(3.0)) - vec3<f32>(1.0);
+    return hsv.z * mix(vec3<f32>(1.0), clamp(p, vec3<f32>(0.0), vec3<f32>(1.0)), hsv.y);
+}
+
+fn standard_material(
+    world: vec3<f32>,
+    normal: vec3<f32>,
+    part: f32,
+    instance: u32,
+    base_color: vec3<f32>,
+    alpha: f32,
+    alpha_cutoff: f32,
+    metallic: f32,
+    perceptual_roughness: f32,
+    reflectance: f32,
+    emissive: vec3<f32>,
+    occlusion: f32,
+    tint: vec3<f32>,
+    layer_color: vec3<f32>,
+    layer_metallic: f32,
+    layer_roughness: f32,
+    mask: u32,
+    threshold: f32,
+    softness: f32,
+) -> MaterialSurface {
+    var surface: MaterialSurface;
+    surface.base_color = base_color;
+    surface.alpha = alpha;
+    surface.alpha_cutoff = alpha_cutoff;
+    surface.metallic = metallic;
+    surface.perceptual_roughness = perceptual_roughness;
+    surface.reflectance = reflectance;
+    surface.emissive = emissive;
+    surface.occlusion = occlusion;
+    if (mask != 0u) {
+        var at = 0.0;
+        switch mask {
+            case 1u: { at = normalize(normal).y; }
+            case 2u: { at = world.y; }
+            default: { at = 1.0 - abs(part - threshold); }
+        }
+        let edge = max(softness, 1e-4);
+        let center = select(threshold, 0.5, mask == 3u);
+        let cover = smoothstep(center - edge, center + edge, at);
+        surface.base_color = mix(surface.base_color, layer_color, cover);
+        surface.metallic = mix(surface.metallic, layer_metallic, cover);
+        surface.perceptual_roughness = mix(surface.perceptual_roughness, layer_roughness, cover);
+    }
+    if (any(tint != vec3<f32>(0.0))) {
+        let jitter = vec3<f32>(
+            standard_hash(instance, 1u),
+            standard_hash(instance, 2u),
+            standard_hash(instance, 3u),
+        ) * 2.0 - vec3<f32>(1.0);
+        var hsv = standard_hsv(surface.base_color);
+        hsv.x = fract(hsv.x + jitter.x * tint.x);
+        hsv.y = clamp(hsv.y * (1.0 + jitter.y * tint.y), 0.0, 1.0);
+        hsv.z = max(hsv.z * (1.0 + jitter.z * tint.z), 0.0);
+        surface.base_color = standard_rgb(hsv);
+    }
+    return surface;
+}
+";
+
+/// The constants [`STANDARD_WGSL`] reads after [`STANDARD_INPUTS`], the
+/// inputs of Standard Material but its settings, in their order.
+pub const STANDARD_CONSTANTS: [ConstantKind; 15] = {
+    use ConstantKind::{F32, U32, Vec3};
+    [
+        Vec3, F32, F32, F32, F32, F32, Vec3, F32, Vec3, Vec3, F32, F32, U32, F32, F32,
+    ]
+};
+
+/// The shader of every standard material of `settings`, the same as
+/// Standard Material lowers to: what is compiled up front. Its constants
+/// are the [`STANDARD_CONSTANTS`] in their order.
+pub fn standard_material(settings: &MaterialSettings) -> Generated {
+    let mut exprs: Vec<Expr> = STANDARD_INPUTS
+        .iter()
+        .map(|input| Expr::Input(*input))
+        .collect();
+    exprs.extend(STANDARD_CONSTANTS.iter().map(|kind| Expr::Constant(*kind)));
+    let call = exprs.len() as ExprId;
+    exprs.push(Expr::Call {
+        name: "standard_material",
+        library: &[STANDARD_WGSL],
+        args: (0..call).collect(),
+    });
+    let fields: Vec<ExprId> = SURFACE_FIELDS
+        .iter()
+        .map(|(field, _)| {
+            exprs.push(Expr::Field { of: call, field });
+            exprs.len() as ExprId - 1
+        })
+        .collect();
+    generate(&exprs, &fields, settings)
+}
+
+/// What [`STANDARD_WGSL`] reads of the pixel, before its constants.
+pub const STANDARD_INPUTS: [ShadedInput; 4] = [
+    ShadedInput::WorldPosition,
+    ShadedInput::Normal,
+    ShadedInput::Part,
+    ShadedInput::Instance,
+];
 
 /// The inputs of Material Output behind the [`SURFACE_FIELDS`].
 #[repr(u32)]

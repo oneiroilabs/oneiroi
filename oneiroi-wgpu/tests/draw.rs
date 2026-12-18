@@ -12,7 +12,10 @@ use std::sync::OnceLock;
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
-    material::{AlphaMode, ConstantKind, Expr, Faces, Lighting, MaterialSettings, generate},
+    material::{
+        AlphaMode, ConstantKind, Expr, Faces, LayerMask, Lighting, MaterialSettings,
+        STANDARD_INPUTS, ShadedInput, generate, standard_material,
+    },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
     shader::LodColors,
@@ -209,7 +212,28 @@ fn material_constants(b: &mut ProgramBuilder) {
         let slot = b.constant(&[value]);
         b.output(name, slot);
     }
-    for (name, value) in [("one", 1.0f32), ("nil", 0.0)] {
+    for (name, value) in [("one", 1.0f32), ("nil", 0.0), ("soft", 0.01)] {
+        let slot = b.constant(&[value]);
+        b.output(name, slot);
+    }
+    // A hue which strays by up to half a turn, and masks by facing and none.
+    for (name, value) in [
+        ("hue", Vec3::new(0.5, 0.0, 0.0)),
+        ("orange", Vec3::new(0.8, 0.5, 0.2)),
+        ("teal", Vec3::new(0.2, 0.7, 0.5)),
+        ("violet", Vec3::new(0.4, 0.3, 0.9)),
+        // Strays by nothing visible, but goes through the colour space.
+        ("faint", Vec3::new(0.0, 1e-6, 0.0)),
+    ] {
+        let slot = b.constant(&[value]);
+        b.output(name, slot);
+    }
+    for (name, value) in [
+        ("facing", LayerMask::Facing as u32),
+        ("height", LayerMask::Height as u32),
+        ("part", LayerMask::Part as u32),
+        ("unmasked", LayerMask::None as u32),
+    ] {
         let slot = b.constant(&[value]);
         b.output(name, slot);
     }
@@ -451,6 +475,82 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &constants,
+            }),
+        );
+    }
+
+    /// Draws the surface with what its pixels know of `input` as their
+    /// unlit colour from now on.
+    fn shown(&mut self, stage: &mut DrawStage, input: ShadedInput) {
+        let exprs = [
+            Expr::Input(input),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::Vec3),
+        ];
+        let settings = MaterialSettings {
+            lighting: Lighting::Unlit,
+            ..Default::default()
+        };
+        let generated = generate(&exprs, &[0, 1, 1, 2, 1, 2, 3, 1], &settings);
+        let names = ["", "one", "nil", "zero"];
+        let (store, executor) = self.engine.parts_mut();
+        executor.sync(store);
+        let pages: Vec<_> = generated
+            .constants
+            .iter()
+            .map(|&expr| {
+                let key = self
+                    .engine
+                    .output_key(&self.instance, names[expr as usize])
+                    .unwrap();
+                let (store, executor) = self.engine.parts_mut();
+                let handle = store.get(key).unwrap();
+                (executor.page(handle.page).unwrap().clone(), handle)
+            })
+            .collect();
+        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        stage.use_material(
+            0,
+            Some(ViewMaterial {
+                wgsl: &generated.wgsl,
+                structure: generated.structure,
+                settings,
+                constants: &pages,
+            }),
+        );
+    }
+
+    /// A standard material of the outputs `constants`, in the order of the
+    /// inputs of Standard Material, unlit, on view `index` from now on.
+    fn standard_at(&mut self, stage: &mut DrawStage, index: usize, constants: [&str; 15]) {
+        let settings = MaterialSettings {
+            lighting: Lighting::Unlit,
+            ..Default::default()
+        };
+        let generated = standard_material(&settings);
+        let (store, executor) = self.engine.parts_mut();
+        executor.sync(store);
+        let first = STANDARD_INPUTS.len() as u32;
+        let pages: Vec<_> = generated
+            .constants
+            .iter()
+            .map(|&expr| {
+                let name = constants[(expr - first) as usize];
+                let key = self.engine.output_key(&self.instance, name).unwrap();
+                let (store, executor) = self.engine.parts_mut();
+                let handle = store.get(key).unwrap();
+                (executor.page(handle.page).unwrap().clone(), handle)
+            })
+            .collect();
+        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        stage.use_material(
+            index,
+            Some(ViewMaterial {
+                wgsl: &generated.wgsl,
+                structure: generated.structure,
+                settings,
+                constants: &pages,
             }),
         );
     }
@@ -1566,6 +1666,186 @@ fn a_material_colours_instances() {
                     .count();
                 assert_eq!(wrong, 0, "{name}");
             }
+        }
+    }
+}
+
+/// The constants of a standard material of `base`, `tint` and `layer`
+/// over what faces up, with a mask of `mask`.
+fn standard(base: &'static str, tint: &'static str, mask: &'static str) -> [&'static str; 15] {
+    standard_at(base, tint, mask, "nil")
+}
+
+/// [`standard`] with the threshold of the mask the output `threshold`.
+fn standard_at(
+    base: &'static str,
+    tint: &'static str,
+    mask: &'static str,
+    threshold: &'static str,
+) -> [&'static str; 15] {
+    [
+        base, "one", "one", "nil", "one", "nil", "zero", "one", tint, "green", "nil", "one", mask,
+        threshold, "soft",
+    ]
+}
+
+/// The second layer of a standard material covers what faces up, and
+/// nothing without a mask.
+#[test]
+fn a_standard_layer_covers_what_faces_up() {
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let view = scene.auto(4.0, LodColors::Shaded);
+        let count = |stage: &mut DrawStage, scene: &mut Scene, mask| {
+            scene.standard_at(stage, 0, standard("red", "zero", mask));
+            scene.drawn(stage, view);
+            stage.wait_for_pipelines();
+            let pixels = scene.drawn(stage, view);
+            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            let of = |color| pixels.iter().filter(|pixel| **pixel == color).count();
+            (of(red), of(green), covered(&pixels))
+        };
+        let (red_up, green_up, covered_up) = count(&mut stage, &mut scene, "facing");
+        assert!(
+            red_up > 150 && green_up > 150,
+            "{name}: {red_up} red, {green_up} green"
+        );
+        // Only the soft edge of the layer is neither.
+        assert!(red_up + green_up > covered_up * 9 / 10, "{name}");
+        // The layer is where the normal points up, or the surface is above
+        // nothing, and the base where not: the green of a picture of the
+        // normals, or of the positions.
+        for (mask, input) in [
+            ("facing", ShadedInput::Normal),
+            ("height", ShadedInput::WorldPosition),
+        ] {
+            scene.standard_at(&mut stage, 0, standard("red", "zero", mask));
+            scene.drawn(&mut stage, view);
+            stage.wait_for_pipelines();
+            let layered = scene.drawn(&mut stage, view);
+            scene.shown(&mut stage, input);
+            scene.drawn(&mut stage, view);
+            stage.wait_for_pipelines();
+            let shown = scene.drawn(&mut stage, view);
+            let misplaced = layered
+                .iter()
+                .zip(&shown)
+                .filter(|(layered, shown)| {
+                    (**layered == green && shown[1] < 20) || (**layered == red && shown[1] > 60)
+                })
+                .count();
+            let green = layered.iter().filter(|pixel| **pixel == green).count();
+            assert!(green > 150, "{name}: {mask}");
+            assert!(misplaced < 10, "{name}: {mask} {misplaced}");
+        }
+        // The part of a tube is 0 everywhere.
+        for (threshold, layer) in [("nil", true), ("one", false)] {
+            scene.standard_at(&mut stage, 0, standard_at("red", "zero", "part", threshold));
+            scene.drawn(&mut stage, view);
+            stage.wait_for_pipelines();
+            let pixels = scene.drawn(&mut stage, view);
+            let all = pixels
+                .iter()
+                .filter(|pixel| **pixel == [green, red][usize::from(!layer)]);
+            assert_eq!(all.count(), covered(&pixels), "{name}: part {threshold}");
+        }
+        let (red_none, green_none, covered_none) = count(&mut stage, &mut scene, "unmasked");
+        assert_eq!((red_none, green_none), (covered_none, 0), "{name}");
+    }
+}
+
+/// A material compiled up front draws from the first frame on: nothing
+/// waits for it.
+#[test]
+fn a_material_compiled_up_front_draws_at_once() {
+    let red = [255, 0, 0, 255];
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let view = scene.auto(4.0, LodColors::Shaded);
+        let settings = MaterialSettings {
+            lighting: Lighting::Unlit,
+            ..Default::default()
+        };
+        let shader = standard_material(&settings);
+        let drawables: Vec<_> = scene.registry.drawables().copied().collect();
+        stage.compile_materials_in_background(
+            &scene.device,
+            &drawables,
+            &[(shader.wgsl, shader.structure, settings)],
+        );
+        // The shaders of the types, which compile_in_background makes.
+        scene.drawn(&mut stage, view);
+        stage.wait_for_pipelines();
+        assert!(!stage.compiling(), "{name}");
+        scene.standard_at(&mut stage, 0, standard("red", "zero", "unmasked"));
+        let first = scene.drawn(&mut stage, view);
+        assert!(!stage.compiling(), "{name}: nothing left to compile");
+        assert!(covered(&first) > 500, "{name}");
+        assert_eq!(
+            first.iter().filter(|pixel| **pixel == red).count(),
+            covered(&first),
+            "{name}"
+        );
+    }
+}
+
+/// Copies of a standard material with a tint stray from its colour, each
+/// by its own amount, and without a tint have exactly it.
+#[test]
+fn a_standard_tint_varies_the_colour_of_copies() {
+    let Some(mut scene) = instances_scene() else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let view = scene.view(8, 8);
+        let colors = |stage: &mut DrawStage, scene: &mut Scene, tint| {
+            scene.standard_at(stage, 0, standard("red", tint, "unmasked"));
+            scene.instances(stage, view, 0.0);
+            stage.wait_for_pipelines();
+            let pixels = scene.instances(stage, view, 0.0);
+            let mut colors: Vec<[u8; 4]> = pixels
+                .into_iter()
+                .filter(|pixel| *pixel != BACKGROUND)
+                .collect();
+            colors.sort_unstable();
+            colors.dedup();
+            colors
+        };
+        assert_eq!(
+            colors(&mut stage, &mut scene, "zero"),
+            [[255, 0, 0, 255]],
+            "{name}"
+        );
+        // Into hue, saturation and value and back is the same colour.
+        // Red, green and blue highest each once.
+        for base in ["orange", "teal", "violet"] {
+            let plain = |stage: &mut DrawStage, scene: &mut Scene, tint| {
+                scene.standard_at(stage, 0, standard(base, tint, "unmasked"));
+                scene.instances(stage, view, 0.0);
+                stage.wait_for_pipelines();
+                scene.instances(stage, view, 0.0)
+            };
+            let untinted = plain(&mut stage, &mut scene, "zero");
+            let faint = plain(&mut stage, &mut scene, "faint");
+            assert!(covered(&untinted) > 300, "{name}");
+            let off = untinted
+                .iter()
+                .zip(&faint)
+                .filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 1))
+                .count();
+            assert_eq!(off, 0, "{name}: {base}");
+        }
+        let tinted = colors(&mut stage, &mut scene, "hue");
+        // Three copies, each fully saturated and bright in a hue of its own.
+        assert_eq!(tinted.len(), 3, "{name}: {tinted:?}");
+        for color in &tinted {
+            assert_eq!(color.iter().take(3).max(), Some(&255), "{name}: {tinted:?}");
+            assert_eq!(color.iter().take(3).min(), Some(&0), "{name}: {tinted:?}");
         }
     }
 }
