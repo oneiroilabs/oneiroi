@@ -13,16 +13,26 @@ use crate::mesh::restrict;
 fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
     let material = prepared.material.as_ref().and_then(|material| {
         let pipeline = stage.materials.get(&material.key)?.as_ref()?;
-        Some((pipeline, &material.bind_group))
+        let environment = stage.environment.as_ref()?;
+        Some((pipeline, &material.bind_group, environment))
     });
-    let Some((pipeline, bind_group)) = material.or_else(|| {
-        let pipeline = stage.pipelines.get(&prepared.key)?.as_ref()?;
-        Some((pipeline, &prepared.bind_group))
-    }) else {
+    if let Some((pipeline, bind_group, environment)) = material {
+        pass.set_pipeline(&pipeline.pipeline);
+        pass.set_bind_group(0, bind_group, &[]);
+        pass.set_bind_group(1, environment.bind_group(), &[]);
+        record(pass, prepared);
+        return;
+    }
+    let Some(pipeline) = stage.pipelines.get(&prepared.key).and_then(Option::as_ref) else {
         return;
     };
     pass.set_pipeline(&pipeline.pipeline);
-    pass.set_bind_group(0, bind_group, &[]);
+    pass.set_bind_group(0, &prepared.bind_group, &[]);
+    record(pass, prepared);
+}
+
+/// The draw call of what was prepared, its pipeline and bind groups set.
+fn record(pass: &mut wgpu::RenderPass<'_>, prepared: &Prepared) {
     match &prepared.draw {
         Draw::Vertices {
             vertices,

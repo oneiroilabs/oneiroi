@@ -19,7 +19,7 @@ mod tests;
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use crate::types::{FieldType, Layout, Scalar, TypeInfo};
@@ -350,6 +350,43 @@ pub enum Expr {
     },
     /// A field of what an earlier expression is, like `x` of a vector.
     Field { of: ExprId, field: &'static str },
+}
+
+/// A material which reads no constants: the defaults of Material Output,
+/// what a surface without a material of its own is lit with.
+#[derive(Debug, Clone)]
+pub struct DefaultMaterial {
+    pub wgsl: Arc<str>,
+    pub structure: u64,
+    pub settings: MaterialSettings,
+}
+
+/// See [`DefaultMaterial`].
+pub fn default_material() -> &'static DefaultMaterial {
+    static DEFAULT: LazyLock<DefaultMaterial> = LazyLock::new(|| {
+        let wgsl: Arc<str> = Arc::from(
+            "fn material(input: MaterialInput) -> MaterialSurface {
+    var surface: MaterialSurface;
+    surface.base_color = vec3<f32>(0.8, 0.8, 0.8);
+    surface.alpha = 1.0;
+    surface.alpha_cutoff = 0.5;
+    surface.metallic = 0.0;
+    surface.perceptual_roughness = 0.5;
+    surface.reflectance = 0.5;
+    surface.emissive = vec3<f32>(0.0);
+    surface.occlusion = 1.0;
+    return surface;
+}
+",
+        );
+        let settings = MaterialSettings::default();
+        DefaultMaterial {
+            structure: structure(&wgsl, &settings),
+            wgsl,
+            settings,
+        }
+    });
+    &DEFAULT
 }
 
 /// The WGSL of a material and what goes with it.

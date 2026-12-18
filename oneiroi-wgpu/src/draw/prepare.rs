@@ -240,6 +240,9 @@ impl DrawStage {
             true => self.material_pipeline(index, device, drawable, kind),
             false => None,
         };
+        if material.is_some() {
+            self.environment(device, queue, eye_of(view.view_projection));
+        }
         let one_sided = UsedMaterial::one_sided(self.used(index));
         let Some(pipeline) = &self.pipelines[&key] else {
             return;

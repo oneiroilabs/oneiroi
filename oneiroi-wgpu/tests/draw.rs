@@ -24,7 +24,9 @@ use oneiroi_nodes::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
-    MeshPreview, SharedPipelines, ViewMaterial, orbit::OrbitCamera,
+    MeshPreview, SharedPipelines, ViewMaterial,
+    light::{Environment, Sky, Tonemapper, tonemapped_at_texel},
+    orbit::OrbitCamera,
 };
 
 const SIZE: u32 = 128;
@@ -195,18 +197,36 @@ fn program_scaled(
 
 /// The constants of materials, see [`Scene::material`].
 fn material_constants(b: &mut ProgramBuilder) {
-    for (name, value) in [("red", Vec3::X), ("green", Vec3::Y), ("zero", Vec3::ZERO)] {
+    for (name, value) in [
+        ("red", Vec3::X),
+        ("green", Vec3::Y),
+        ("zero", Vec3::ZERO),
+        ("white", Vec3::ONE),
+    ] {
         let slot = b.constant(&[value]);
         b.output(name, slot);
     }
-    let one = b.constant::<f32>(&[1.0]);
-    b.output("one", one);
+    for (name, value) in [("one", 1.0f32), ("nil", 0.0)] {
+        let slot = b.constant(&[value]);
+        b.output(name, slot);
+    }
 }
 
 /// Lets `draw` draw into a blue texture and returns its pixels.
 fn picture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    draw: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+) -> Vec<[u8; 4]> {
+    picture_in(device, queue, FORMAT, wgpu::Color::BLUE, draw)
+}
+
+/// [`picture`] in `format`, first cleared to `clear`.
+fn picture_in(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    format: wgpu::TextureFormat,
+    clear: wgpu::Color,
     draw: impl FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
 ) -> Vec<[u8; 4]> {
     let extent = wgpu::Extent3d {
@@ -220,7 +240,7 @@ fn picture(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: FORMAT,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
@@ -233,7 +253,7 @@ fn picture(
             view: &view,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                load: wgpu::LoadOp::Clear(clear),
                 store: wgpu::StoreOp::Store,
             },
             depth_slice: None,
@@ -359,21 +379,34 @@ impl Scene {
     /// Draws the surface with an unlit material from now on, which is all
     /// of the colour of the output `color` and seen from `faces`.
     fn material(&mut self, stage: &mut DrawStage, color: &str, faces: Faces) {
+        self.material_lit(stage, color, faces, Lighting::Unlit);
+    }
+
+    /// [`Scene::material`], `lighting` lit: a rough dielectric which
+    /// reflects nothing head on, all of its light diffuse.
+    fn material_lit(
+        &mut self,
+        stage: &mut DrawStage,
+        color: &str,
+        faces: Faces,
+        lighting: Lighting,
+    ) {
         let exprs = [
             Expr::Constant(ConstantKind::Vec3),
             Expr::Constant(ConstantKind::F32),
             Expr::Constant(ConstantKind::Vec3),
+            Expr::Constant(ConstantKind::F32),
         ];
         // Base colour, alpha, cutoff, metallic, roughness, reflectance,
         // emissive, occlusion.
-        let fields = [0, 1, 1, 1, 1, 1, 2, 1];
+        let fields = [0, 1, 1, 3, 1, 3, 2, 1];
         let settings = MaterialSettings {
             faces,
-            lighting: Lighting::Unlit,
+            lighting,
             ..Default::default()
         };
         let generated = generate(&exprs, &fields, &settings);
-        let names = [color, "one", "zero"];
+        let names = [color, "one", "zero", "nil"];
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
         let constants: Vec<_> = generated
@@ -1502,6 +1535,301 @@ fn a_material_colours_instances() {
                 assert_eq!(wrong, 0, "{name}");
             }
         }
+    }
+}
+
+/// Reads the first `words` of `buffer` back, waiting for them.
+fn read_back(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer) -> Vec<f32> {
+    let size = buffer.size();
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, size);
+    queue.submit([encoder.finish()]);
+    staging.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    bytemuck::cast_slice(&staging.get_mapped_range(..).unwrap()).to_vec()
+}
+
+/// The diffuse light of an environment: the same light from everywhere is
+/// only its constant harmonic, `L·√(4π)`, and a sky brighter above than
+/// below leans up, along the harmonic of y.
+#[test]
+fn the_light_from_around_is_projected_onto_harmonics() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let light = Vec3::new(0.5, 0.25, 1.0);
+    let uniform = Environment::new(&device, &queue, &Sky::uniform(light));
+    let sh = read_back(&device, &queue, uniform.sh());
+    let constant = light * (4.0 * std::f32::consts::PI).sqrt();
+    for channel in 0..3 {
+        assert!((sh[channel] - constant[channel]).abs() < 1e-3, "{sh:?}");
+    }
+    for (k, coefficient) in sh.chunks(4).enumerate().skip(1) {
+        assert!(
+            coefficient[..3].iter().all(|c| c.abs() < 1e-3),
+            "{k}: {sh:?}"
+        );
+    }
+
+    let above = Sky {
+        ground: Vec3::ZERO,
+        ..Sky::uniform(light)
+    };
+    let sh = read_back(
+        &device,
+        &queue,
+        Environment::new(&device, &queue, &above).sh(),
+    );
+    // y is the second harmonic, x the fourth.
+    assert!(sh[4] > 0.1 && sh[12].abs() < 1e-3, "{sh:?}");
+}
+
+/// A white surface which only scatters, under the same light from
+/// everywhere, sends exactly that light back: the furnace test. In sRGB,
+/// 0.5 is 188.
+#[test]
+fn a_white_surface_in_a_furnace_is_as_bright_as_the_furnace() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let environment =
+            Environment::new(&scene.device, &scene.queue, &Sky::uniform(Vec3::splat(0.5)));
+        stage.use_environment(environment);
+        for view in [scene.view(8, 8), scene.auto(4.0, LodColors::Shaded)] {
+            scene.material_lit(&mut stage, "white", Faces::Front, Lighting::Lit);
+            scene.drawn(&mut stage, view);
+            stage.wait_for_pipelines();
+            let lit = scene.drawn(&mut stage, view);
+            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            let surface: Vec<_> = lit.iter().filter(|pixel| **pixel != BACKGROUND).collect();
+            assert!(surface.len() > 500, "{name}");
+            let off = surface
+                .iter()
+                .filter(|pixel| pixel[..3].iter().any(|c| c.abs_diff(188) > 2))
+                .count();
+            assert_eq!(off, 0, "{name}: {:?}", surface.first());
+        }
+    }
+}
+
+/// The sun lights what faces it: from behind the camera everything which
+/// can be seen, from behind the surface nothing which can.
+#[test]
+fn the_sun_lights_what_faces_it() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let view = scene.auto(4.0, LodColors::Shaded);
+        let toward_camera = (scene.camera.position() - scene.camera.target()).normalize();
+        let mut brightness = Vec::new();
+        for sun_direction in [toward_camera, -toward_camera] {
+            let sky = Sky {
+                sun_direction,
+                sun_illuminance: std::f32::consts::PI,
+                sun_color: Vec3::ONE,
+                ..Sky::uniform(Vec3::ZERO)
+            };
+            stage.use_environment(Environment::new(&scene.device, &scene.queue, &sky));
+            scene.material_lit(&mut stage, "white", Faces::Front, Lighting::Lit);
+            scene.drawn(&mut stage, view);
+            stage.wait_for_pipelines();
+            let lit = scene.drawn(&mut stage, view);
+            let surface: Vec<_> = lit.iter().filter(|pixel| **pixel != BACKGROUND).collect();
+            assert!(surface.len() > 500, "{name}");
+            let mean =
+                surface.iter().map(|pixel| u32::from(pixel[1])).sum::<u32>() / surface.len() as u32;
+            brightness.push(mean);
+        }
+        assert!(
+            brightness[0] > 120 && brightness[1] < 3,
+            "{name}: {brightness:?}"
+        );
+    }
+}
+
+/// The tonemapper shows what the table of Tony McMapface says. Light of
+/// `k / (47 - k)` falls right onto texel `k` of the table.
+#[test]
+fn the_tonemapper_shows_what_its_table_says() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut tonemapper = Tonemapper::new(&device, &queue, format);
+    for k in [0u32, 6, 20, 40] {
+        let light = k as f64 / (47 - k) as f64;
+        let hdr = tonemapper.hdr(&device, (SIZE, SIZE));
+        let pixels = picture_in(
+            &device,
+            &queue,
+            format,
+            wgpu::Color::BLACK,
+            |encoder, target| {
+                encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &hdr,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: light,
+                                g: light,
+                                b: light,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    ..Default::default()
+                });
+                tonemapper.resolve(encoder, target, None);
+            },
+        );
+        let expected = tonemapped_at_texel([k; 3]).map(|c| (c * 255.0).round() as u8);
+        let off = pixels.iter().filter(|pixel| {
+            pixel[..3]
+                .iter()
+                .zip(expected)
+                .any(|(a, b)| a.abs_diff(b) > 1)
+        });
+        assert_eq!(off.count(), 0, "{k}: {:?} for {expected:?}", pixels[0]);
+        assert!(k == 0 || expected[0] > 0, "{k}");
+    }
+}
+
+/// The sky behind what is drawn is the light of the environment, from
+/// where it comes: the cube map is laid out the way it is read.
+#[test]
+fn the_sky_is_drawn_where_its_light_comes_from() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut tonemapper = Tonemapper::new(&device, &queue, format);
+    let sky = Sky::uniform(Vec3::splat(10.0 / 37.0));
+    let environment = Environment::new(&device, &queue, &sky);
+    let mut camera = OrbitCamera::default();
+    camera.frame(Vec3::ZERO, 7.0);
+    tonemapper.hdr(&device, (SIZE, SIZE));
+    tonemapper.prepare_sky(&device, &queue, &environment, camera.view_projection(1.0));
+    let pixels = picture_in(
+        &device,
+        &queue,
+        format,
+        wgpu::Color::BLACK,
+        |encoder, target| {
+            tonemapper.draw_sky(encoder);
+            tonemapper.resolve(encoder, target, None);
+        },
+    );
+    let expected = tonemapped_at_texel([10; 3]).map(|c| (c * 255.0).round() as u8);
+    let off = pixels.iter().filter(|pixel| {
+        pixel[..3]
+            .iter()
+            .zip(expected)
+            .any(|(a, b)| a.abs_diff(b) > 1)
+    });
+    assert_eq!(off.count(), 0, "{:?} for {expected:?}", pixels[0]);
+
+    // Looking level, the sky is above and the ground below.
+    let above = Sky {
+        ground: Vec3::ZERO,
+        ..Sky::uniform(Vec3::ONE)
+    };
+    let environment = Environment::new(&device, &queue, &above);
+    tonemapper.prepare_sky(&device, &queue, &environment, camera.view_projection(1.0));
+    let pixels = picture_in(
+        &device,
+        &queue,
+        format,
+        wgpu::Color::BLACK,
+        |encoder, target| {
+            tonemapper.draw_sky(encoder);
+            tonemapper.resolve(encoder, target, None);
+        },
+    );
+    let row = |y: u32| pixels[(y * SIZE) as usize..((y + 1) * SIZE) as usize].to_vec();
+    assert!(row(0).iter().all(|pixel| pixel[1] > 100), "{:?}", row(0)[0]);
+    assert!(
+        row(SIZE - 1).iter().all(|pixel| pixel[1] < 3),
+        "{:?}",
+        row(SIZE - 1)[0]
+    );
+    // Straight up, all of it is sky, straight down all ground. The camera
+    // pitches the other way round.
+    for (pitch, sky) in [(1.5, true), (-1.5, false)] {
+        let mut looking = camera;
+        looking.yaw_pitch_delta(0.4, pitch);
+        tonemapper.prepare_sky(&device, &queue, &environment, looking.view_projection(1.0));
+        let pixels = picture_in(
+            &device,
+            &queue,
+            format,
+            wgpu::Color::BLACK,
+            |encoder, target| {
+                tonemapper.draw_sky(encoder);
+                tonemapper.resolve(encoder, target, None);
+            },
+        );
+        let bright = pixels.iter().filter(|pixel| pixel[1] > 100).count();
+        assert_eq!(bright, if sky { pixels.len() } else { 0 }, "{pitch}");
+    }
+
+    // Every way it looks, the glow around the sun is where the sun is: in
+    // the middle when the camera looks right at it.
+    for sun in [
+        Vec3::new(0.3, 0.5, -0.8),
+        Vec3::new(-0.9, 0.2, 0.3),
+        Vec3::new(0.1, 0.95, 0.2),
+        Vec3::new(-0.4, 0.1, -0.9),
+        // One on each face of the cube which can have the sun.
+        Vec3::new(0.8, 0.3, 0.5),
+        Vec3::new(-0.5, 0.35, 0.8),
+    ] {
+        let sun = sun.normalize();
+        let glowing = Sky {
+            sun_direction: sun,
+            sun_color: Vec3::ONE,
+            glow: 1.0,
+            ..Sky::uniform(Vec3::ZERO)
+        };
+        let environment = Environment::new(&device, &queue, &glowing);
+        // The camera is on the other side of what it looks at.
+        let mut camera = OrbitCamera::default();
+        camera.frame(Vec3::ZERO, 7.0);
+        camera.yaw_pitch_delta((-sun.x).atan2(-sun.z), sun.y.asin());
+        tonemapper.prepare_sky(&device, &queue, &environment, camera.view_projection(1.0));
+        let pixels = picture_in(
+            &device,
+            &queue,
+            format,
+            wgpu::Color::BLACK,
+            |encoder, target| {
+                tonemapper.draw_sky(encoder);
+                tonemapper.resolve(encoder, target, None);
+            },
+        );
+        let at = |x: u32, y: u32| pixels[(y * SIZE + x) as usize][1];
+        let middle = at(SIZE / 2, SIZE / 2);
+        let corners = [
+            at(0, 0),
+            at(SIZE - 1, 0),
+            at(0, SIZE - 1),
+            at(SIZE - 1, SIZE - 1),
+        ];
+        assert!(
+            corners.iter().all(|corner| *corner + 20 < middle),
+            "{sun}: {middle} {corners:?}"
+        );
     }
 }
 

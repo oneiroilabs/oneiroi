@@ -126,3 +126,16 @@ fn shaded_types_turn_into_their_uniform_twins_and_back() {
     assert_eq!(Shaded::of(&f32::INFO), None);
     assert_eq!(Shaded::of(&MATERIAL), None);
 }
+
+/// The default material is a material like any other, of the defaults of
+/// Material Output.
+#[test]
+fn the_default_material_is_valid() {
+    let default = default_material();
+    validate(&default.wgsl).unwrap();
+    assert_eq!(
+        default.structure,
+        structure(&default.wgsl, &default.settings)
+    );
+    assert!(default.wgsl.contains("vec3<f32>(0.8, 0.8, 0.8)"));
+}
