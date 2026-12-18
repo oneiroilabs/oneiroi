@@ -1,15 +1,3 @@
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) normal: vec3<f32>,
-    // How fine the patch is drawn, from 0 to 1, or for `LOD_FACING` how
-    // much it faces the camera, from -1 to 1.
-    @location(1) detail: f32,
-    // What it was drawn as a part of: the meshlet of a mesh shader, or
-    // the patch when vertices are pulled. Only for the colours of
-    // `LOD_MESHLETS`.
-    @location(2) @interpolate(flat) group: u32,
-}
-
 // A hash which scatters neighbouring numbers, so neighbouring meshlets get
 // hues far apart (PCG).
 fn lod_hash(value: u32) -> u32 {

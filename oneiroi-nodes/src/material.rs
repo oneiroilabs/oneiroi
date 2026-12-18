@@ -313,3 +313,99 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
         doc: "How a surface looks at every pixel, made by Material Output.",
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use oneiroi_core::{
+        material::{AlphaMode, ConstantKind, Expr, Lighting, MaterialSettings, generate},
+        node::Topology,
+        shader::{DrawMaterial, LodMethod, draw_lod_with, draw_with},
+    };
+
+    use super::*;
+
+    /// A material which reads everything a pixel knows: its shader only
+    /// compiles if the draw hands all of it over.
+    fn everything(settings: &MaterialSettings) -> String {
+        use ShadedInput::*;
+        let exprs = vec![
+            Expr::Input(RestPosition),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Input(Instance),
+            Expr::Literal(3),
+            Expr::Call {
+                name: "material_random",
+                library: &[RANDOM_WGSL],
+                args: [2, 3].into(),
+            },
+            Expr::Input(SurfaceUv),
+            Expr::Field { of: 5, field: "x" },
+            Expr::Input(InstancePosition),
+            Expr::Field { of: 7, field: "y" },
+            Expr::Input(Normal),
+            Expr::Input(WorldPosition),
+            Expr::Input(Part),
+            Expr::Call {
+                name: "material_position",
+                library: &[POSITION_WGSL],
+                args: [10, 0, 3].into(),
+            },
+        ];
+        // base color, alpha, cutoff, metallic, roughness, reflectance,
+        // emissive, occlusion
+        let fields = [12, 1, 1, 4, 6, 8, 9, 11];
+        generate(&exprs, &fields, settings).wgsl.to_string()
+    }
+
+    #[test]
+    fn every_surface_can_be_drawn_with_a_material() {
+        let mut registry = NodeRegistry::new();
+        crate::register(&mut registry);
+        let settings = MaterialSettings::default();
+        let wgsl = everything(&settings);
+        let material = DrawMaterial {
+            wgsl: &wgsl,
+            settings,
+        };
+        let mut drawn = 0;
+        for drawable in registry.drawables() {
+            if drawable.topology != Topology::Surface {
+                assert!(draw_with(drawable, Some(material)).is_err());
+                continue;
+            }
+            let fixed = draw_with(drawable, Some(material)).unwrap_or_else(|e| panic!("{e}"));
+            assert!(fixed.wgsl.contains("material_constants"));
+            for method in [LodMethod::VertexPulling, LodMethod::MeshShader] {
+                draw_lod_with(drawable, method, material).unwrap_or_else(|e| panic!("{e}"));
+            }
+            drawn += 1;
+        }
+        // The 9 surface types, instances of each, and each of the 9 scattered
+        // over the 9 kinds of points.
+        assert_eq!(drawn, 9 + 9 + 9 * 9);
+
+        // Masked and unlit: a hole where alpha is below the cutoff, and no
+        // light.
+        let settings = MaterialSettings {
+            alpha_mode: AlphaMode::Mask,
+            lighting: Lighting::Unlit,
+            ..settings
+        };
+        let wgsl = everything(&settings);
+        let sphere = registry
+            .drawables()
+            .find(|drawable| drawable.ty.name == "sphere")
+            .unwrap();
+        let shader = draw_with(
+            sphere,
+            Some(DrawMaterial {
+                wgsl: &wgsl,
+                settings,
+            }),
+        )
+        .unwrap()
+        .wgsl;
+        assert!(shader.contains("discard;"));
+        assert!(!shader.contains("args.light"));
+    }
+}
