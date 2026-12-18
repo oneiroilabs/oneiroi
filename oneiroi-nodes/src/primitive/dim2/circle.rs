@@ -182,6 +182,7 @@ pub const CIRCLE_LINE: Drawable = Drawable {
         Some((glam::Vec3::ZERO, radius))
     },
     split: false,
+    meters: false,
     scatter: None,
 };
 

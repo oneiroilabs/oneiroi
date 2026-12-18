@@ -1,4 +1,4 @@
-use std::f32::consts::PI;
+use std::f32::consts::{PI, TAU};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
@@ -122,6 +122,16 @@ impl Surface for Sphere {
 
     fn uv(&self, u: f32, v: f32) -> Vec2 {
         Vec2::new(v, u)
+    }
+
+    const METERS: bool = true;
+
+    /// Around the equator and from pole to pole, on an ellipsoid as if it
+    /// were round with the mean of its radii.
+    fn meters(&self, u: f32, v: f32) -> Vec2 {
+        let r = self.radii.abs();
+        let around = (r.x + r.z) * 0.5;
+        Vec2::new(TAU * around * v, PI * (r.y + around) * 0.5 * u)
     }
 
     /// Its only patch is the whole sphere, which shares no edge with any

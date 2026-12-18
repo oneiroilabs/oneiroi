@@ -7,7 +7,7 @@
 
 mod common;
 
-use glam::{Mat3, Quat, Vec3};
+use glam::{Mat3, Quat, Vec2, Vec3};
 use oneiroi_core::{node::NodeRegistry, shader::probe_surface};
 use oneiroi_nodes::{
     curve::{SweptPatch, TubePatch},
@@ -36,12 +36,12 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 const STEPS: u32 = 12;
 
 /// The points of `patches` at a grid of `STEPS` both ways, computed by the
-/// GPU: positions and normals.
+/// GPU: positions, normals and where they are in meters.
 fn probed<S: Surface>(
     (device, queue): &(wgpu::Device, wgpu::Queue),
     registry: &NodeRegistry,
     patches: &[S],
-) -> Vec<(Vec3, Vec3)> {
+) -> Vec<(Vec3, Vec3, Vec2)> {
     let drawable = registry
         .drawable(&S::INFO)
         .expect("every surface can be drawn");
@@ -69,7 +69,7 @@ fn probed<S: Surface>(
         contents: bytemuck::cast_slice(&[0, patches.len() as u32, STEPS, 0]),
         usage: wgpu::BufferUsages::UNIFORM,
     });
-    let size = points as u64 * 6 * 4;
+    let size = points as u64 * 8 * 4;
     let out = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("probed"),
         size,
@@ -114,11 +114,12 @@ fn probed<S: Surface>(
     let words: Vec<f32> =
         bytemuck::pod_collect_to_vec(&readback.slice(..).get_mapped_range().unwrap()[..]);
     words
-        .chunks(6)
+        .chunks(8)
         .map(|point| {
             (
                 Vec3::new(point[0], point[1], point[2]),
                 Vec3::new(point[3], point[4], point[5]),
+                Vec2::new(point[6], point[7]),
             )
         })
         .collect()
@@ -153,7 +154,7 @@ fn alike<S: Surface>(gpu: &(wgpu::Device, wgpu::Queue), registry: &NodeRegistry,
                 let (u, v) = (i as f32 / STEPS as f32, j as f32 / STEPS as f32);
                 let (point, normal) = patch.point(u, v);
                 let at = (index as u32 * (STEPS + 1) + i) * (STEPS + 1) + j;
-                let (gpu_point, gpu_normal) = probed[at as usize];
+                let (gpu_point, gpu_normal, gpu_meters) = probed[at as usize];
                 let what = format!("`{}`, patch {index} at {u} {v}", S::NAME);
                 let off = point.distance(gpu_point) / size;
                 assert!(
@@ -164,6 +165,12 @@ fn alike<S: Surface>(gpu: &(wgpu::Device, wgpu::Queue), registry: &NodeRegistry,
                 assert!(
                     turned < 1e-3,
                     "{what}: the normal is {gpu_normal} on the GPU, {normal} on the CPU"
+                );
+                let meters = patch.meters(u, v);
+                let apart = meters.distance(gpu_meters) / meters.length().max(1.0);
+                assert!(
+                    apart < 1e-4,
+                    "{what}: {gpu_meters} meters on the GPU, {meters} on the CPU"
                 );
                 worst = (worst.0.max(off), worst.1.max(turned));
             }

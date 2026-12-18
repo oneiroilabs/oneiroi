@@ -2693,13 +2693,26 @@ fn shaders_compiled_in_the_background_draw_alike() {
 
 /// The node alone with its defaults, as a surface and as its mesh.
 fn primitive_scene(node: &'static oneiroi_core::node::NodeDef) -> Option<Scene> {
+    primitive_scene_of(node, &[])
+}
+
+/// A scene of `node` with its defaults, but for the inputs named in `sizes`.
+fn primitive_scene_of(
+    node: &'static oneiroi_core::node::NodeDef,
+    sizes: &[(&str, f32)],
+) -> Option<Scene> {
     let (device, queue) = device()?;
     let registry = registry();
     let mut b = ProgramBuilder::new(node.id);
     let inputs: Vec<_> = node
         .inputs
         .iter()
-        .map(|port| b.constant_words(port.ty, port.default.words()))
+        .map(
+            |port| match sizes.iter().find(|(name, _)| *name == port.name) {
+                Some((_, size)) => b.constant(&[*size]),
+                None => b.constant_words(port.ty, port.default.words()),
+            },
+        )
         .collect();
     let surface = b.node(node, &inputs).unwrap()[0];
     let tolerance = b.constant::<f32>(&[TOLERANCE]);
@@ -2708,6 +2721,7 @@ fn primitive_scene(node: &'static oneiroi_core::node::NodeDef) -> Option<Scene> 
     for (name, slot) in mesh {
         b.output(name, slot);
     }
+    material_constants(&mut b);
     let mut engine = Engine::new(GpuExecutor::new(device.clone(), queue.clone()));
     let id = engine.add_program(b.finish());
     let mut instance = engine.instantiate(id);
@@ -2749,6 +2763,59 @@ fn primitives_drawn_as_fine_as_they_appear_look_like_their_mesh() {
                 node.id
             );
         }
+    }
+}
+
+/// Meters reach every pixel: on a plane 3 wide and 2 deep, stripes half a
+/// meter apart in meters are the ones in its surface UV stretched to its
+/// size, and not the ones of its surface UV, which a surface without
+/// meters would give.
+#[test]
+fn a_plane_is_as_many_meters_as_it_is_large() {
+    use oneiroi_nodes::primitive::dim3::PLANE;
+    let Some(mut scene) = primitive_scene_of(&PLANE, &[("width", 3.0), ("depth", 2.0)]) else {
+        return;
+    };
+    const STRIPES: &str = "
+fn stripes(at: vec3<f32>) -> vec3<f32> {
+    return fract(at * 2.0);
+}
+fn stretched(uv: vec3<f32>) -> vec3<f32> {
+    return stripes(vec3<f32>(uv.y * 3.0, uv.x * 2.0, 0.0));
+}
+fn swapped(uv: vec3<f32>) -> vec3<f32> {
+    return stripes(vec3<f32>(uv.y, uv.x, 0.0));
+}";
+    let painted = |name: &'static str, input| {
+        vec![
+            Expr::Input(input),
+            Expr::Call {
+                name,
+                library: &[STRIPES],
+                args: [0].into(),
+            },
+        ]
+    };
+    for (way, mut stage) in stages(&scene) {
+        let view = scene.auto(4.0, LodColors::Shaded);
+        let mut picture = |stage: &mut DrawStage, exprs| {
+            scene.colored_by(stage, exprs, &[], 1, &[]);
+            scene.drawn(stage, view);
+            stage.wait_for_pipelines();
+            let picture = scene.drawn(stage, view);
+            assert!(stage.errors().is_empty(), "{way}: {:?}", stage.errors());
+            picture
+        };
+        let meters = picture(&mut stage, painted("stripes", ShadedInput::UvMeters));
+        let stretched = picture(&mut stage, painted("stretched", ShadedInput::SurfaceUv));
+        let swapped = picture(&mut stage, painted("swapped", ShadedInput::SurfaceUv));
+        let lit = covered(&meters);
+        assert!(lit > 500, "{way}: {lit}");
+        // Where a stripe wraps, neighbouring pixels may land either side.
+        let off = different(&meters, &stretched);
+        assert!(off * 20 < lit, "{way}: {off} of {lit} pixels differ");
+        let off = different(&meters, &swapped);
+        assert!(off * 3 > lit, "{way}: only {off} of {lit} pixels differ");
     }
 }
 

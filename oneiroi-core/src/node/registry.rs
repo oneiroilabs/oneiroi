@@ -161,6 +161,10 @@ pub struct Drawable {
     /// have to return the same one, so that they are cut alike along it.
     /// See [`shader::draw_lod`](crate::shader::draw_lod).
     pub split: bool,
+    /// Whether its WGSL has `fn surface_meters(piece: Type, uv: vec2<f32>)
+    /// -> vec2<f32>`: where on the surface a point is, in meters along it,
+    /// for images laid on in meters. Without, it is the surface UV.
+    pub meters: bool,
     /// For copies of a shape on points spread over another, which a view
     /// makes for itself where it draws them: the types it needs for that.
     /// `ty` is then the type of the points with their copies, whose

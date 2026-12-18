@@ -28,7 +28,7 @@ use crate::types::{FieldType, Layout, Scalar, TypeInfo};
 /// interface, or a function every material uses. It is part of every
 /// [structure](Generated::structure), so a shader of an older version is
 /// never used for a newer material.
-pub const LIBRARY_VERSION: u32 = 3;
+pub const LIBRARY_VERSION: u32 = 4;
 
 /// The type of a value which is worked out for every pixel a surface is
 /// drawn at. Lowering never stores one: it becomes part of the shader of
@@ -229,6 +229,9 @@ pub enum ShadedInput {
     RestNormal,
     /// Where on its patch: `u` and `v` from `0` to `1`, and `0`.
     SurfaceUv,
+    /// Where on the surface, in meters along it: across and along, and
+    /// `0`. Surfaces which can not say yet give their [`ShadedInput::SurfaceUv`].
+    UvMeters,
     /// Which part of the shape it is on, like the side of a box, as a
     /// number.
     Part,
@@ -248,6 +251,7 @@ impl ShadedInput {
             Self::Normal => "normal",
             Self::RestNormal => "rest_normal",
             Self::SurfaceUv => "surface_uv",
+            Self::UvMeters => "uv_meters",
             Self::Part => "part",
             Self::Instance => "instance",
             Self::InstancePosition => "instance_position",
@@ -270,6 +274,7 @@ struct MaterialInput {
     normal: vec3<f32>,
     rest_normal: vec3<f32>,
     surface_uv: vec3<f32>,
+    uv_meters: vec3<f32>,
     part: f32,
     instance: u32,
     instance_position: vec3<f32>,
