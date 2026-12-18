@@ -59,6 +59,7 @@ pub(super) fn work_lists(capacity: u32) -> (u32, u32) {
 }
 
 /// The pipelines of the generator for one type of surface.
+#[derive(Clone)]
 pub(super) struct ScatterPipelines {
     pub(super) layout: wgpu::BindGroupLayout,
     pub(super) elements: wgpu::ComputePipeline,

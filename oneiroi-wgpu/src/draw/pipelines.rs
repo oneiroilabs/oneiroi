@@ -1,7 +1,10 @@
 //! The pipelines of the shaders of a type, and compiling them on another
 //! thread.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use oneiroi_core::{
     node::{Drawable, Topology},
@@ -13,6 +16,7 @@ use super::{
     cull::CullPipelines,
     instanced::instanced_entries,
     lod::{LodPipelines, Prepass, lod_entries, prepass_views},
+    scatter::ScatterPipelines,
 };
 use crate::background::{Background, PipelineCache};
 
@@ -54,6 +58,95 @@ pub(super) fn compile(
         node: drawable.ty.name,
         message,
     })
+}
+
+/// Pipelines which every [`DrawStage`] made with them shares, so that each
+/// is compiled once however many stages draw with it, like the previews
+/// of several windows. Only for stages on one device which draw into the
+/// same format.
+///
+/// A pipeline is also what a driver compiles further when it first runs,
+/// and some do that again for every new pipeline of the same shader, WARP
+/// for one, at up to a minute each for the largest shaders.
+#[derive(Clone, Default)]
+pub struct SharedPipelines(Arc<Mutex<Shared>>);
+
+#[derive(Default)]
+struct Shared {
+    /// The format of the stages, set by the first which compiles.
+    format: Option<wgpu::TextureFormat>,
+    draw: HashMap<(&'static str, Kind), Result<Pipeline, ShaderError>>,
+    cull: Option<CullPipelines>,
+    scatter: HashMap<&'static str, Result<ScatterPipelines, ShaderError>>,
+}
+
+impl SharedPipelines {
+    /// Held while compiling, so that what one stage compiles another only
+    /// waits for instead of compiling it again.
+    fn lock(&self, format: wgpu::TextureFormat) -> std::sync::MutexGuard<'_, Shared> {
+        let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let used = *shared.format.get_or_insert(format);
+        assert_eq!(
+            used, format,
+            "stages which share their pipelines draw into the same format"
+        );
+        shared
+    }
+}
+
+/// Where a stage gets its pipelines: its own, or [`SharedPipelines`].
+#[derive(Clone, Copy)]
+pub(super) struct Source<'a> {
+    pub(super) format: wgpu::TextureFormat,
+    pub(super) cache: Option<&'a PipelineCache>,
+    pub(super) shared: Option<&'a SharedPipelines>,
+}
+
+impl Source<'_> {
+    /// [`compile`], or what was compiled for another stage.
+    pub(super) fn draw(
+        self,
+        device: &wgpu::Device,
+        drawable: &Drawable,
+        kind: Kind,
+    ) -> Result<Pipeline, ShaderError> {
+        let Some(shared) = self.shared else {
+            return compile(device, self.format, self.cache, drawable, kind);
+        };
+        let mut shared = shared.lock(self.format);
+        shared
+            .draw
+            .entry((drawable.ty.name, kind))
+            .or_insert_with(|| compile(device, self.format, self.cache, drawable, kind))
+            .clone()
+    }
+
+    pub(super) fn cull(self, device: &wgpu::Device) -> CullPipelines {
+        let Some(shared) = self.shared else {
+            return CullPipelines::new(device, self.cache);
+        };
+        let mut shared = shared.lock(self.format);
+        shared
+            .cull
+            .get_or_insert_with(|| CullPipelines::new(device, self.cache))
+            .clone()
+    }
+
+    pub(super) fn scatter(
+        self,
+        device: &wgpu::Device,
+        source: &Drawable,
+    ) -> Result<ScatterPipelines, ShaderError> {
+        let Some(shared) = self.shared else {
+            return ScatterPipelines::new(device, self.cache, source);
+        };
+        let mut shared = shared.lock(self.format);
+        shared
+            .scatter
+            .entry(source.ty.name)
+            .or_insert_with(|| ScatterPipelines::new(device, self.cache, source))
+            .clone()
+    }
 }
 
 /// What [`DrawStage::compile_in_background`] compiles: a shader of a type,
@@ -228,6 +321,7 @@ fn build(
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Pipeline {
     pub(super) pipeline: wgpu::RenderPipeline,
     pub(super) layout: wgpu::BindGroupLayout,
@@ -267,6 +361,23 @@ pub(super) fn bucket_vertices(device: &wgpu::Device) -> wgpu::Buffer {
 }
 
 impl DrawStage {
+    /// Shares the pipelines this makes from now on with every other stage
+    /// made with `shared`, see [`SharedPipelines`]. They have to be on the
+    /// same device and draw into the same format.
+    pub fn sharing_pipelines(mut self, shared: &SharedPipelines) -> Self {
+        self.shared = Some(shared.clone());
+        self
+    }
+
+    /// Where this gets its pipelines.
+    pub(super) fn source(&self) -> Source<'_> {
+        Source {
+            format: self.format,
+            cache: self.cache.as_ref(),
+            shared: self.shared.as_ref(),
+        }
+    }
+
     /// Uses `cache` for every pipeline made from now on. See
     /// [`DrawStage::compile_in_background`] for when it is saved.
     pub fn use_pipeline_cache(&mut self, cache: PipelineCache) {
@@ -314,19 +425,23 @@ impl DrawStage {
             return;
         }
         let (device, format, cache) = (device.clone(), self.format, self.cache.clone());
+        let shared = self.shared.clone();
         let saved = self.cache.clone();
         self.background = Some(Background::spawn(
             "oneiroi shaders",
             jobs,
-            move |job| match *job {
-                Job::Draw(name, kind) => Built::Draw(compile(
-                    &device,
+            move |job| {
+                let source = Source {
                     format,
-                    cache.as_ref(),
-                    &drawables[name],
-                    kind,
-                )),
-                Job::Cull => Built::Cull(CullPipelines::new(&device, cache.as_ref())),
+                    cache: cache.as_ref(),
+                    shared: shared.as_ref(),
+                };
+                match *job {
+                    Job::Draw(name, kind) => {
+                        Built::Draw(source.draw(&device, &drawables[name], kind))
+                    }
+                    Job::Cull => Built::Cull(source.cull(&device)),
+                }
             },
             move || {
                 if let Some(cache) = saved {

@@ -25,6 +25,7 @@ pub(super) fn lod_entries(
 }
 
 /// The pipelines of the LOD prepass of a type, see [`LodShader`].
+#[derive(Clone)]
 pub(super) struct Prepass {
     layout: wgpu::BindGroupLayout,
     /// How many views one dispatch goes over at most: the elements of
@@ -48,6 +49,7 @@ pub(super) fn prepass_views(device: &wgpu::Device) -> Option<u32> {
 }
 
 /// What a surface which picks its own detail has besides its draw.
+#[derive(Clone)]
 pub(super) struct LodPipelines {
     pub(super) prepass: Prepass,
 }
