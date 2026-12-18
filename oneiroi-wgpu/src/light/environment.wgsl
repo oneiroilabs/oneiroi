@@ -1,6 +1,7 @@
 // Prefilters an environment for lighting: its glossy cube map, one mip per
-// dispatch, and its 9 spherical harmonics. Prepended by `fn radiance(dir)`,
-// the light which comes from the direction `dir`, unexposed.
+// dispatch, and its 9 spherical harmonics. Prepended by
+// `fn radiance(dir, lod)`, the light which comes from the direction `dir`,
+// unexposed, blurred over `lod` mips of its source if it has any.
 
 struct Prefilter {
     // The size of the mip in texels.
@@ -9,14 +10,30 @@ struct Prefilter {
     samples: u32,
     // The perceptual roughness the mip is for.
     perceptual_roughness: f32,
-    _padding: u32,
+    // The solid angle of a texel of the largest mip of the source, 0 for
+    // a source without texels.
+    texel_solid_angle: f32,
 }
 
 @group(0) @binding(0) var<uniform> prefilter: Prefilter;
 @group(0) @binding(1) var glossy: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(2) var<storage, read_write> sh: array<vec4<f32>, 9>;
+// The source, if it is an image: see `radiance`.
+@group(0) @binding(3) var source: texture_2d<f32>;
+@group(0) @binding(4) var source_sampler: sampler;
 
 const PI: f32 = 3.14159265;
+
+// The mip of the source whose texels cover `solid_angle` each: a sample
+// which stands for that much of the sphere reads the source blurred that
+// much, or it would miss what lies between the samples (Křivánek and
+// Colbert's filtered importance sampling).
+fn footprint_lod(solid_angle: f32) -> f32 {
+    if (prefilter.texel_solid_angle <= 0.0) {
+        return 0.0;
+    }
+    return max(0.5 * log2(solid_angle / prefilter.texel_solid_angle), 0.0);
+}
 
 // The direction through texel `texel` of face `face`, in the order and
 // orientation of a cube map: +x, -x, +y, -y, +z, -z.
@@ -61,17 +78,25 @@ fn cs_glossy(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let n = cube_direction(id.z, id.xy, size);
     var color = vec3<f32>(0.0);
+    // What a texel of this mip covers of the sphere.
+    let texel = 4.0 * PI / (6.0 * f32(size * size));
     if (prefilter.perceptual_roughness <= 0.0) {
-        color = radiance(n);
+        color = radiance(n, footprint_lod(texel));
     } else {
         let roughness = prefilter.perceptual_roughness * prefilter.perceptual_roughness;
+        let a2 = roughness * roughness;
         var weight = 0.0;
         for (var i = 0u; i < prefilter.samples; i++) {
             let h = ggx_half(hammersley(i, prefilter.samples), n, roughness);
-            let l = 2.0 * dot(n, h) * h - n;
+            let n_dot_h = dot(n, h);
+            let l = 2.0 * n_dot_h * h - n;
             let n_dot_l = dot(n, l);
             if (n_dot_l > 0.0) {
-                color += radiance(l) * n_dot_l;
+                // With the view along the normal, the pdf of `l` is D / 4.
+                let d = n_dot_h * n_dot_h * (a2 - 1.0) + 1.0;
+                let pdf = a2 / (PI * d * d) / 4.0;
+                let covered = max(1.0 / (f32(prefilter.samples) * pdf), texel);
+                color += radiance(l, footprint_lod(covered)) * n_dot_l;
                 weight += n_dot_l;
             }
         }
@@ -112,7 +137,7 @@ fn cs_sh(@builtin(local_invocation_index) thread: u32) {
         let phi = f32(i) * 2.39996323;
         let d = vec3<f32>(r * cos(phi), r * sin(phi), z);
         let basis = sh_basis(d);
-        let light = radiance(d);
+        let light = radiance(d, footprint_lod(4.0 * PI / f32(count)));
         for (var k = 0u; k < 9u; k++) {
             sum[k] += light * basis[k];
         }

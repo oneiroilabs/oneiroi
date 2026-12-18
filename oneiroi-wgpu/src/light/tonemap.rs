@@ -236,7 +236,7 @@ impl Tonemapper {
     ) {
         let mut words = [0f32; 20];
         words[..16].copy_from_slice(&view_projection.inverse().to_cols_array());
-        words[16] = environment.sky().exposure();
+        words[16] = environment.exposed();
         words[17] = SKY_LOD;
         queue.write_buffer(&self.sky_uniform, 0, bytemuck::cast_slice(&words));
         let (glossy, sampler) = environment.glossy();
