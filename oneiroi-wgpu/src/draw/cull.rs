@@ -6,6 +6,7 @@ use crate::background::PipelineCache;
 
 /// The pipelines which find the instances worth drawing, see
 /// [`shader::cull`]. The same for every type.
+#[derive(Clone)]
 pub(super) struct CullPipelines {
     pub(super) layout: wgpu::BindGroupLayout,
     pub(super) cull: wgpu::ComputePipeline,

@@ -11,11 +11,11 @@ use oneiroi_core::{
 
 use super::{
     DrawStage, DrawView,
-    cull::{CullPipelines, Culling},
+    cull::Culling,
     instanced::{Instanced, instanced_bindings},
     lod::{LOD_EXTRA_RECORDS, LodBuffers, ViewPrepass},
-    pipelines::{Job, Kind, bucket_vertices, compile},
-    scatter::{ROW_WORDS, ScatterPipelines, Scattered, Scattering, reach, scattered_words},
+    pipelines::{Job, Kind, bucket_vertices},
+    scatter::{ROW_WORDS, Scattered, Scattering, reach, scattered_words},
     view::{BindKey, Draw, Prepared, ScatterWork, View, Work},
 };
 
@@ -187,7 +187,7 @@ impl DrawStage {
                 }
                 return;
             }
-            match compile(device, self.format, self.cache.as_ref(), drawable, kind) {
+            match self.source().draw(device, drawable, kind) {
                 Ok(pipeline) => {
                     self.pipelines.insert(key, Some(pipeline));
                     break kind;
@@ -210,10 +210,11 @@ impl DrawStage {
         if let Some(scattered) = &scattered {
             let name = scattered.source.ty.name;
             if !self.scatter.contains_key(name) {
-                let pipelines =
-                    ScatterPipelines::new(device, self.cache.as_ref(), scattered.source)
-                        .map_err(|error| self.errors.push(error))
-                        .ok();
+                let pipelines = self
+                    .source()
+                    .scatter(device, scattered.source)
+                    .map_err(|error| self.errors.push(error))
+                    .ok();
                 self.scatter.insert(name, pipelines);
             }
             if self.scatter[name].is_none() {
@@ -225,7 +226,7 @@ impl DrawStage {
                 self.hurry(Job::Cull);
                 return;
             }
-            self.cull = Some(CullPipelines::new(device, self.cache.as_ref()));
+            self.cull = Some(self.source().cull(device));
         }
         let key = (drawable.ty.name, kind);
         let Some(pipeline) = &self.pipelines[&key] else {

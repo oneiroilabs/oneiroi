@@ -7,6 +7,8 @@
 
 mod common;
 
+use std::sync::OnceLock;
+
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
@@ -21,7 +23,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
-    MeshPreview, orbit::OrbitCamera,
+    MeshPreview, SharedPipelines, orbit::OrbitCamera,
 };
 
 const SIZE: u32 = 128;
@@ -30,21 +32,29 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// How close the mesh of a surface is to it.
 const TOLERANCE: f32 = 0.005;
 
-/// A device, with mesh shaders if the adapter has them. `WGPU_BACKEND`
-/// picks the backend and `WGPU_VALIDATION=1` turns on its validation, the
-/// same as in the editor.
+/// A device, with mesh shaders if the adapter has them, the same one for
+/// every test. `WGPU_BACKEND` picks the backend and `WGPU_VALIDATION=1`
+/// turns on its validation, the same as in the editor.
 ///
 /// Shaders are compiled with optimizations like in the editor, also in a
 /// debug build. On DX12, DXC refuses some unoptimized mesh shaders.
 /// `WGPU_DEBUG=1` compiles them without.
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    static DEVICE: OnceLock<Result<(wgpu::Device, wgpu::Queue), &'static str>> = OnceLock::new();
+    match DEVICE.get_or_init(new_device) {
+        Ok(device) => Some(device.clone()),
+        Err(what) => {
+            common::unchecked(what);
+            None
+        }
+    }
+}
+
+fn new_device() -> Result<(wgpu::Device, wgpu::Queue), &'static str> {
     let instance = common::instance();
     let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
-    let Ok(adapter) = adapter else {
-        common::unchecked("no graphics adapter, nothing was checked");
-        return None;
-    };
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .map_err(|_| "no graphics adapter, nothing was checked")?;
     let info = adapter.get_info();
     let mesh_shaders = adapter
         .features()
@@ -68,14 +78,21 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         ..Default::default()
     };
-    let Ok((device, queue)) = pollster::block_on(adapter.request_device(&descriptor)) else {
-        common::unchecked("no device of the adapter, nothing was checked");
-        return None;
-    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))
+        .map_err(|_| "no device of the adapter, nothing was checked")?;
     device.set_device_lost_callback(|reason, message| {
         eprintln!("the GPU device was lost ({reason:?}): {message}");
     });
-    Some((device, queue))
+    Ok((device, queue))
+}
+
+/// A stage on the device of [`device`] which shares its pipelines with
+/// those of every other test. WARP compiles each new pipeline again when
+/// it first runs, up to a minute for the largest shaders, which most of
+/// these tests would otherwise each wait for.
+fn shared_stage(device: &wgpu::Device) -> DrawStage {
+    static PIPELINES: OnceLock<SharedPipelines> = OnceLock::new();
+    DrawStage::new(device, FORMAT).sharing_pipelines(PIPELINES.get_or_init(Default::default))
 }
 
 fn registry() -> NodeRegistry {
@@ -427,7 +444,7 @@ fn a_surface_drawn_from_its_patches_looks_like_its_mesh() {
         let Some(mut scene) = scene(circle) else {
             return;
         };
-        let mut stage = DrawStage::new(&scene.device, FORMAT);
+        let mut stage = shared_stage(&scene.device);
         // As fine as the mesh is, so both are the same triangles.
         let (rings, sides) = scene.detail(circle);
         let drawn = scene.drawn(&mut stage, scene.view(rings, sides));
@@ -454,7 +471,7 @@ fn a_scaled_surface_drawn_from_its_patches_looks_like_its_mesh() {
         let Some(mut scene) = scene_scaled(circle, &BENT, &scale) else {
             return;
         };
-        let mut stage = DrawStage::new(&scene.device, FORMAT);
+        let mut stage = shared_stage(&scene.device);
         let (rings, sides) = scene.detail(circle);
         let drawn = scene.drawn(&mut stage, scene.view(rings, sides));
         let meshed = scene.meshed();
@@ -471,7 +488,7 @@ fn detail_is_decided_when_drawing() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    let mut stage = DrawStage::new(&scene.device, FORMAT);
+    let mut stage = shared_stage(&scene.device);
     let nodes = scene.engine.executor().stats();
 
     // The same patches, drawn coarse and fine.
@@ -505,7 +522,7 @@ fn curves_and_profiles_are_drawn_as_lines() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    let mut stage = DrawStage::new(&scene.device, FORMAT);
+    let mut stage = shared_stage(&scene.device);
     let tube = scene.drawn(&mut stage, scene.view(12, 10));
 
     // The curve runs through the middle of the tube around it.
@@ -535,7 +552,7 @@ fn drawing_stays_inside_its_bounds() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    let mut stage = DrawStage::new(&scene.device, FORMAT);
+    let mut stage = shared_stage(&scene.device);
     scene.drawn(&mut stage, scene.view(12, 10));
 
     let half = SIZE as f32 / 2.0;
@@ -579,9 +596,9 @@ fn a_device_can_turn_up_later() {
 fn stages(scene: &Scene) -> Vec<(&'static str, DrawStage)> {
     let mut stages = vec![(
         "vertex pulling",
-        DrawStage::new(&scene.device, FORMAT).without_mesh_shaders(),
+        shared_stage(&scene.device).without_mesh_shaders(),
     )];
-    let stage = DrawStage::new(&scene.device, FORMAT);
+    let stage = shared_stage(&scene.device);
     if stage.uses_mesh_shaders() {
         stages.push(("mesh shaders", stage));
     } else {
@@ -628,7 +645,7 @@ fn detail_follows_the_size_on_screen() {
             return;
         };
         // What it should look like: the surface drawn very fine.
-        let mut fixed = DrawStage::new(&scene.device, FORMAT);
+        let mut fixed = shared_stage(&scene.device);
         let near = scene.drawn(&mut fixed, scene.view(64, 64));
         let lit = covered(&near);
 
@@ -687,7 +704,7 @@ fn there_are_no_cracks_between_patches() {
         let seam = curve.segments()[0].frame(1.0);
         scene.camera.frame(seam.position, 1.1);
 
-        let mut fixed = DrawStage::new(&scene.device, FORMAT);
+        let mut fixed = shared_stage(&scene.device);
         let reference = scene.drawn(&mut fixed, scene.view(64, 64));
         assert_eq!(
             open_in_the_middle(&reference),
@@ -756,7 +773,7 @@ fn what_is_out_of_view_is_not_drawn() {
 
         // Half of it in view is half of the fine picture.
         scene.camera.frame(Vec3::new(2.0, 0.0, 0.0), 3.0);
-        let mut fixed = DrawStage::new(&scene.device, FORMAT);
+        let mut fixed = shared_stage(&scene.device);
         let reference = scene.drawn(&mut fixed, scene.view(64, 64));
         let partly = scene.drawn(&mut stage, scene.auto(3.0, LodColors::Shaded));
         let lit = covered(&reference);
@@ -1346,6 +1363,7 @@ fn shaders_compiled_in_the_background_draw_alike() {
         return;
     };
     for (name, mut built) in stages(&scene) {
+        // Its own pipelines, so that it compiles them in the background.
         let mut early = DrawStage::new(&scene.device, FORMAT);
         if !built.uses_mesh_shaders() {
             early = early.without_mesh_shaders();

@@ -13,6 +13,7 @@ mod view;
 mod work;
 
 pub use instanced::Instanced;
+pub use pipelines::SharedPipelines;
 pub use scatter::Scattered;
 pub use times::PassTime;
 
@@ -100,6 +101,8 @@ pub struct DrawStage {
     /// The shaders still being compiled on another thread.
     background: Option<Background<Job, Built>>,
     cache: Option<PipelineCache>,
+    /// Where pipelines other stages compiled are taken from.
+    shared: Option<SharedPipelines>,
     /// The vertex buffer of every multi draw of buckets, made once.
     bucket_vertices: Option<wgpu::Buffer>,
     /// The device views are prepared with, which the groups of their LOD
@@ -131,6 +134,7 @@ impl DrawStage {
             scatter: HashMap::new(),
             background: None,
             cache: None,
+            shared: None,
             bucket_vertices: None,
             device: None,
             prepass_groups: Mutex::new(Vec::new()),
