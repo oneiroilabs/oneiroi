@@ -24,7 +24,10 @@ use std::{collections::HashMap, sync::Mutex};
 use glam::{Mat4, Vec3};
 use oneiroi_core::shader::{LodColors, ShaderError};
 
-use crate::background::{Background, PipelineCache};
+use crate::{
+    background::{Background, PipelineCache},
+    light::Environment,
+};
 
 use self::{
     counts::Counts,
@@ -96,6 +99,8 @@ pub struct DrawStage {
     material_background: Option<Background<MaterialJob, Result<Pipeline, ShaderError>>>,
     /// What every view is drawn with, see [`DrawStage::use_material`].
     used: Vec<Option<UsedMaterial>>,
+    /// What lit materials are lit with, see [`DrawStage::use_environment`].
+    environment: Option<Environment>,
     errors: Vec<ShaderError>,
     /// Whether the device can run task and mesh shaders.
     mesh_shaders: bool,
@@ -133,6 +138,7 @@ impl DrawStage {
             materials: HashMap::new(),
             material_background: None,
             used: Vec::new(),
+            environment: None,
             errors: Vec::new(),
             // `ONEIROI_MESH_SHADERS=off` draws with vertex shaders anyway.
             mesh_shaders: device

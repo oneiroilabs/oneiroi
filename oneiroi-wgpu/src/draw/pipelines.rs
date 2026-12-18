@@ -19,7 +19,10 @@ use super::{
     lod::{LodPipelines, Prepass, lod_entries, prepass_views},
     scatter::ScatterPipelines,
 };
-use crate::background::{Background, PipelineCache};
+use crate::{
+    background::{Background, PipelineCache},
+    light::lighting_layout,
+};
 
 /// Which of the shaders of a type something is drawn with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -326,9 +329,14 @@ fn build(
         label: Some(drawable.ty.name),
         entries: &entries,
     });
+    // A material is lit by an environment besides.
+    let lighting = match variant {
+        Variant::Material => Some(lighting_layout(device)),
+        Variant::Default(_) => None,
+    };
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(drawable.ty.name),
-        bind_group_layouts: &[Some(&layout)],
+        bind_group_layouts: &[Some(&layout), lighting.as_ref()],
         immediate_size: 0,
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {

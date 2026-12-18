@@ -12,12 +12,15 @@ use iced::{
     widget::shader::{self, Action, Pipeline, Primitive},
 };
 use oneiroi_core::{
+    material::default_material,
     node::{NodeRegistry, Topology},
     shader::LodColors,
 };
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
-    Scattered, ViewMaterial, orbit::OrbitCamera,
+    Scattered, ViewMaterial,
+    light::{Environment, HDR_FORMAT, Sky, Tonemapper},
+    orbit::OrbitCamera,
 };
 
 use crate::document::{Drawn, Session, Shown};
@@ -258,11 +261,17 @@ fn pipeline_cache_dir() -> Option<std::path::PathBuf> {
 pub struct PreviewPipeline {
     stage: DrawStage,
     mesh: MeshPreview,
+    /// The sky behind what is drawn, and what brings its light to the
+    /// screen: everything is drawn into light first.
+    tonemapper: Tonemapper,
+    environment: Environment,
     drawing: Drawing,
     /// The generation of the session the mesh was uploaded for.
     uploaded: Option<u64>,
     /// Where the widget is, in pixels of the target.
     bounds: (f32, f32, f32, f32),
+    /// The light everything is drawn into, of the size of the widget.
+    hdr: Option<iced::wgpu::TextureView>,
     /// Finds the detail of a budget of triangles, if there is one.
     budget: DetailBudget,
 }
@@ -270,15 +279,21 @@ pub struct PreviewPipeline {
 impl Pipeline for PreviewPipeline {
     fn new(
         device: &iced::wgpu::Device,
-        _queue: &iced::wgpu::Queue,
+        queue: &iced::wgpu::Queue,
         format: iced::wgpu::TextureFormat,
     ) -> Self {
+        let environment = Environment::new(device, queue, &Sky::default());
+        let mut stage = DrawStage::new(device, HDR_FORMAT);
+        stage.use_environment(environment.clone());
         Self {
-            stage: DrawStage::new(device, format),
-            mesh: MeshPreview::new(device, format),
+            stage,
+            mesh: MeshPreview::new(device, HDR_FORMAT),
+            tonemapper: Tonemapper::new(device, queue, format),
+            environment,
             drawing: Drawing::Nothing,
             uploaded: None,
             bounds: (0.0, 0.0, 1.0, 1.0),
+            hdr: None,
             budget: DetailBudget::new(0, 8.0),
         }
     }
@@ -308,13 +323,18 @@ impl Primitive for Shot {
         target: &iced::wgpu::TextureView,
         _clip_bounds: &Rectangle<u32>,
     ) {
-        match pipeline.drawing {
-            Drawing::Nothing => {}
-            Drawing::Value => pipeline
-                .stage
-                .render_all(encoder, target, Some(pipeline.bounds)),
-            Drawing::Mesh => pipeline.mesh.render(encoder, target, Some(pipeline.bounds)),
+        // Into light over the sky, then to the screen.
+        pipeline.tonemapper.draw_sky(encoder);
+        if let Some(hdr) = &pipeline.hdr {
+            match pipeline.drawing {
+                Drawing::Nothing => {}
+                Drawing::Value => pipeline.stage.render_all(encoder, hdr, None),
+                Drawing::Mesh => pipeline.mesh.render(encoder, hdr, None),
+            }
         }
+        pipeline
+            .tonemapper
+            .resolve(encoder, target, Some(pipeline.bounds));
         // The frame is recorded; what is left is submitting and presenting.
         self.session.lock().unwrap().times.drawn();
     }
@@ -378,10 +398,19 @@ impl Shot {
             bounds.width * scale,
             bounds.height * scale,
         );
-        let size = viewport.physical_size();
-        let size = (size.width, size.height);
+        // Drawn into light of the size of the widget, which the tonemapper
+        // brings to where the widget is.
+        let size = (
+            (pipeline.bounds.2.round() as u32).max(1),
+            (pipeline.bounds.3.round() as u32).max(1),
+        );
+        pipeline.hdr = Some(pipeline.tonemapper.hdr(device, size));
+        let view_projection = camera.view_projection(bounds.width / bounds.height.max(1.0));
+        pipeline
+            .tonemapper
+            .prepare_sky(device, queue, &pipeline.environment, view_projection);
         let view = DrawView {
-            view_projection: camera.view_projection(bounds.width / bounds.height.max(1.0)),
+            view_projection,
             light: camera.position() - camera.target(),
             color: Vec3::new(0.8, 0.7, 0.6),
             rings: LINE_STEPS,
@@ -443,16 +472,26 @@ impl Shot {
                             .cloned()
                     };
                     // The constants of the material, wherever they are.
+                    // A surface without a material of its own is lit with the
+                    // default one, like everything else.
                     let material = material.and_then(|material| session.material(material));
-                    pipeline.stage.use_material(
-                        index,
-                        material.as_ref().map(|(material, constants)| ViewMaterial {
+                    let default = default_material();
+                    let view_material = match &material {
+                        Some((material, constants)) => Some(ViewMaterial {
                             wgsl: &material.wgsl,
                             structure: material.structure,
                             settings: material.settings,
                             constants,
                         }),
-                    );
+                        None if drawable.topology == Topology::Surface => Some(ViewMaterial {
+                            wgsl: &default.wgsl,
+                            structure: default.structure,
+                            settings: default.settings,
+                            constants: &[],
+                        }),
+                        None => None,
+                    };
+                    pipeline.stage.use_material(index, view_material);
                     let (store, executor) = session.engine_mut().parts_mut();
                     let Some(gpu) = executor.gpu() else {
                         return;

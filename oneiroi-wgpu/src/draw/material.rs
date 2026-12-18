@@ -15,7 +15,10 @@ use super::{
     DrawStage,
     pipelines::{Kind, MaterialJob, MaterialKey, Source},
 };
-use crate::background::Background;
+use crate::{
+    background::Background,
+    light::{Environment, Sky},
+};
 
 /// The material a view draws its value with, see
 /// [`DrawStage::use_material`].
@@ -111,6 +114,27 @@ impl DrawStage {
                 .iter()
                 .map(|(buffer, handle)| ((*buffer).clone(), *handle)),
         );
+    }
+
+    /// Lights materials with `environment` from now on. Until this is
+    /// called, they are lit by the default [`Sky`].
+    pub fn use_environment(&mut self, environment: Environment) {
+        self.environment = Some(environment);
+    }
+
+    /// What lit materials are lit with, made with the default [`Sky`] the
+    /// first time it is needed, looking from `eye`.
+    pub(super) fn environment(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        eye: [f32; 4],
+    ) -> &Environment {
+        let environment = self
+            .environment
+            .get_or_insert_with(|| Environment::new(device, queue, &Sky::default()));
+        environment.look_from(queue, eye);
+        environment
     }
 
     pub(super) fn used(&self, index: usize) -> Option<&UsedMaterial> {

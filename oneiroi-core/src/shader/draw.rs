@@ -34,6 +34,7 @@ const DRAW_ARGS: &str = include_str!("wgsl/draw_args.wgsl");
 const SURFACE_STAGES: &str = include_str!("wgsl/surface_stages.wgsl");
 
 const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
+const LIGHTING: &str = include_str!("wgsl/lighting.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
 
@@ -381,6 +382,14 @@ pub struct DrawMaterial<'a> {
 /// order it reads them.
 pub const MATERIAL_BINDING: u32 = 11;
 
+/// The group of how a lit material is lit, in every draw shader with a
+/// material, lit or not: binding 0 the [`LightingArgs`](super::LightingArgs)
+/// (uniform), 1 the radiance of the environment as 9 spherical harmonics
+/// (read-only storage, `array<vec4<f32>, 9>`), 2 the glossy cube map,
+/// prefiltered by roughness along its mips, 3 its filtering sampler. All
+/// for fragments only.
+pub const LIGHTING_GROUP: u32 = 1;
+
 /// What the vertex stage hands the fragment stage, and
 /// `fn material_vertex(out, piece, uv, point)`, which every vertex calls
 /// with the piece it is of, where on its patch it is and its point: what
@@ -469,12 +478,9 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
     };
     let shade = match material.settings.lighting {
         Lighting::Unlit => "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);",
-        // Both sides are lit the same, like the preview without a
-        // material.
         Lighting::Lit => {
-            "    let diffuse = abs(dot(normalize(input.normal), normalize(args.light.xyz)));
-    let lit = (0.2 * surface.occlusion + 0.8 * diffuse) * (1.0 - surface.metallic);
-    return vec4<f32>(surface.base_color * lit + surface.emissive, 1.0);"
+            "    let lit = lighting_shade(surface, input.world, input.normal);
+    return vec4<f32>(lit + surface.emissive, 1.0);"
         }
     };
     let _ = writeln!(
@@ -485,6 +491,7 @@ fn material_constant(index: u32) -> vec4<f32> {{
     return material_constants[index];
 }}
 {MATERIAL_INTERFACE}
+{LIGHTING}
 {wgsl}
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{

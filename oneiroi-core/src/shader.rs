@@ -20,11 +20,14 @@ pub use args::{
     LOD_BUCKET_SHIFT, LOD_BUCKETS, LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_EXTRA,
     LOD_LOOK_ARGS, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_RECORD_WORDS, LOD_SCATTER_ARGS,
     LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS,
-    LodArgs, ScatterArgs, eye_of, lod_bucket_vertex_count, lod_bucket_vertices,
+    LightingArgs, LodArgs, ScatterArgs, eye_of, lod_bucket_vertex_count, lod_bucket_vertices,
 };
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};
-pub use draw::{DrawMaterial, DrawShader, MATERIAL_BINDING, cull, draw, draw_with, probe_surface};
+pub use draw::{
+    DrawMaterial, DrawShader, LIGHTING_GROUP, MATERIAL_BINDING, cull, draw, draw_with,
+    probe_surface,
+};
 pub(crate) use layout::{declare, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
 pub use scatter::{
