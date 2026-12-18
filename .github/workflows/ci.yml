@@ -7,6 +7,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      warp:
+        description: nuget or system
+        default: nuget
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -101,7 +105,11 @@ jobs:
         run: cargo test -p oneiroi-wgpu --features dxc --no-run
       # Probe: WARP from NuGet instead of the one of the runner's Windows.
       # D3D12 loads d3d10warp.dll from the directory of the exe first.
+      - name: Machine
+        shell: pwsh
+        run: Get-CimInstance Win32_Processor | Format-List Name,NumberOfCores,NumberOfLogicalProcessors
       - name: Newer WARP
+        if: ${{ inputs.warp != 'system' }}
         shell: pwsh
         run: |
           Invoke-WebRequest https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.23/microsoft.direct3d.warp.1.0.23.nupkg -OutFile warp.zip
@@ -121,3 +129,7 @@ jobs:
           & $cdb -g -G -c "sxe ld:d3d10warp; g; lmv m d3d10warp; q" $exe a_mesh_shows_up | Select-String -Pattern "d3d10warp|Image path|File version|Product version"
       - name: Run tests
         run: cargo test -p oneiroi-wgpu --features dxc --no-fail-fast
+      - name: Shader caches
+        if: always()
+        shell: pwsh
+        run: Get-ChildItem $env:LOCALAPPDATA/D3DSCache, $env:TEMP -Recurse -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum
