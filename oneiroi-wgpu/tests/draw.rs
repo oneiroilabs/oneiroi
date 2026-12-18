@@ -13,12 +13,13 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
     material::{
-        AlphaMode, ConstantKind, Expr, Faces, LayerMask, Lighting, MaterialSettings,
-        STANDARD_INPUTS, ShadedInput, generate, standard_material,
+        AlphaMode, ColorSpace, ConstantKind, Expr, Faces, LayerMask, Lighting, MaterialSettings,
+        STANDARD_INPUTS, ShadedInput, TextureDecl, TextureFilter, TextureWrap, generate, sampler,
+        standard_material,
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
-    shader::LodColors,
+    shader::{Images as Access, LodColors},
 };
 use oneiroi_nodes::{
     curve::{ControlPoint, NURBS, SweptPatch, TubePatch, nurbs::clamped_uniform_knots, swept},
@@ -28,6 +29,7 @@ use oneiroi_nodes::{
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
     MeshPreview, SharedPipelines, ViewMaterial,
+    images::{Image, ImageId, Images, image_access},
     light::{
         Environment, Equirect, SHADOW_SIZE, Sky, SunShadow, Tonemapper, read_hdr, to_rgbe,
         tonemapped_at_texel,
@@ -79,7 +81,9 @@ fn new_device() -> Result<(wgpu::Device, wgpu::Queue), &'static str> {
             false => "without mesh shaders",
         }
     );
-    let wanted = wgpu::Features::EXPERIMENTAL_MESH_SHADER | oneiroi_wgpu::FEATURES;
+    let wanted = wgpu::Features::EXPERIMENTAL_MESH_SHADER
+        | oneiroi_wgpu::FEATURES
+        | oneiroi_wgpu::images::IMAGE_FEATURES;
     let descriptor = wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
         required_limits: adapter.limits(),
@@ -482,6 +486,7 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &constants,
+                images: &[],
             }),
         );
     }
@@ -524,6 +529,63 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
+                images: &[],
+            }),
+        );
+    }
+
+    /// Draws the surface with the colour of the first of `images` at its
+    /// surface UV, read nearest and clamped, unlit, from now on.
+    fn textured(&mut self, stage: &mut DrawStage, images: &[ImageId]) {
+        let exprs = [
+            Expr::Input(ShadedInput::SurfaceUv),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::Vec3),
+            Expr::Texture {
+                texture: TextureDecl {
+                    path: "halves.png".into(),
+                    color: ColorSpace::Linear,
+                },
+                sampler: sampler(TextureWrap::Clamp, TextureFilter::Nearest),
+                uv: 0,
+            },
+            Expr::Field {
+                of: 4,
+                field: "rgb",
+            },
+        ];
+        let settings = MaterialSettings {
+            lighting: Lighting::Unlit,
+            ..Default::default()
+        };
+        let generated = generate(&exprs, &[5, 1, 1, 2, 1, 2, 3, 1], &settings);
+        assert_eq!(generated.textures.len(), 1);
+        let names = ["", "one", "nil", "zero"];
+        let (store, executor) = self.engine.parts_mut();
+        executor.sync(store);
+        let pages: Vec<_> = generated
+            .constants
+            .iter()
+            .map(|&expr| {
+                let key = self
+                    .engine
+                    .output_key(&self.instance, names[expr as usize])
+                    .unwrap();
+                let (store, executor) = self.engine.parts_mut();
+                let handle = store.get(key).unwrap();
+                (executor.page(handle.page).unwrap().clone(), handle)
+            })
+            .collect();
+        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        stage.use_material(
+            0,
+            Some(ViewMaterial {
+                wgsl: &generated.wgsl,
+                structure: generated.structure,
+                settings,
+                constants: &pages,
+                images,
             }),
         );
     }
@@ -558,6 +620,7 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
+                images: &[],
             }),
         );
     }
@@ -2678,6 +2741,95 @@ fn nothing_is_drawn_outside_the_bounds_of_the_surface() {
                 let outside = outside_bounds(&mut scene, &drawn, 1.0);
                 assert_eq!(outside, 0, "{name} at {pixels}: lit outside the bounds");
             }
+        }
+    }
+}
+
+/// An image of two colours, the left one and the right one.
+fn halves(left: [u8; 4], right: [u8; 4]) -> Image {
+    Image {
+        width: 2,
+        height: 1,
+        pixels: [left, right].concat(),
+        color: ColorSpace::Linear,
+    }
+}
+
+/// A material reads its image where it says, both from the array of all
+/// images and from a binding of its own, and shows a new version of the
+/// image as soon as it replaces the old one.
+#[test]
+fn a_material_reads_its_images() {
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    let mut ways = vec![Access::Slots];
+    match image_access(&scene.device) {
+        Access::Bindless => ways.push(Access::Bindless),
+        Access::Slots => common::unchecked_without(
+            common::Feature::BindingArrays,
+            "no binding arrays of textures, only images bound with every draw were checked",
+        ),
+    }
+    for access in ways {
+        // The way is decided before any material is asked for.
+        for (name, mut stage) in stages(&scene) {
+            let view = scene.auto(4.0, LodColors::Shaded);
+            let (device, queue) = (scene.device.clone(), scene.queue.clone());
+            let mut images = Images::with_access(&device, &queue, access);
+            // Another image first, so that reading the wrong one shows.
+            images.add(
+                &device,
+                &queue,
+                &halves([255, 255, 0, 255], [255, 255, 0, 255]),
+            );
+            let id = images.add(&device, &queue, &halves(red, green));
+            stage.use_images(images);
+            let draw = |stage: &mut DrawStage, scene: &mut Scene| {
+                scene.drawn(stage, view);
+                stage.wait_for_pipelines();
+                let pixels = scene.drawn(stage, view);
+                assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+                pixels
+            };
+            scene.textured(&mut stage, &[id]);
+            let pixels = draw(&mut stage, &mut scene);
+            scene.shown(&mut stage, ShadedInput::SurfaceUv);
+            let uv = draw(&mut stage, &mut scene);
+
+            let of = |pixels: &[[u8; 4]], color| pixels.iter().filter(|p| **p == color).count();
+            let (reds, greens) = (of(&pixels, red), of(&pixels, green));
+            assert!(
+                reds > 150 && greens > 150,
+                "{name} {access:?}: {reds} red, {greens} green"
+            );
+            assert_eq!(reds + greens, covered(&pixels), "{name} {access:?}");
+            // Red where u is below a half, green where above.
+            let misplaced = pixels
+                .iter()
+                .zip(&uv)
+                .filter(|(pixel, uv)| {
+                    (**pixel == red && uv[0] > 200) || (**pixel == green && uv[0] < 100)
+                })
+                .count();
+            assert!(misplaced < 10, "{name} {access:?}: {misplaced}");
+
+            // Saved again with the colours the other way around.
+            stage
+                .images(&device, &queue)
+                .replace(&device, &queue, id, &halves(green, red));
+            scene.textured(&mut stage, &[id]);
+            let swapped = draw(&mut stage, &mut scene);
+            let turned = pixels
+                .iter()
+                .zip(&swapped)
+                .filter(|(before, after)| {
+                    (**before == red && **after == green) || (**before == green && **after == red)
+                })
+                .count();
+            assert_eq!(turned, reds + greens, "{name} {access:?}");
         }
     }
 }

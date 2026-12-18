@@ -3,11 +3,11 @@
 use std::fmt::Write;
 
 use crate::{
-    material::{AlphaMode, Lighting, MATERIAL_INTERFACE, MaterialSettings},
+    material::{AlphaMode, Lighting, MATERIAL_INTERFACE, MaterialSettings, SAMPLERS},
     node::{Drawable, Topology},
     shader::{
         CULL_COUNT, CULL_DRAW, CULL_TASKS, FOLD, LodShader, ShaderError, declare, read_element,
-        validate,
+        validate, validate_with,
     },
     types::{DataType, InstanceRow},
 };
@@ -338,6 +338,7 @@ pub fn draw_with(
     }
     let mut wgsl = String::new();
     let out = &mut wgsl;
+    super::material_enables(out, material);
 
     let _ = writeln!(out, "// Generated to draw `{}`.\n", ty.name);
     if drawable.topology == Topology::Surface {
@@ -364,7 +365,7 @@ pub fn draw_with(
         }
     }
 
-    validate(ty.name, &wgsl)?;
+    validate_with(ty.name, &wgsl, super::material_capabilities(material))?;
     Ok(DrawShader { wgsl })
 }
 
@@ -375,12 +376,47 @@ pub fn draw_with(
 pub struct DrawMaterial<'a> {
     pub wgsl: &'a str,
     pub settings: MaterialSettings,
+    /// How many constants it reads.
+    pub constants: u32,
+    /// How many images it reads, see
+    /// [`Generated::textures`](crate::material::Generated::textures).
+    pub textures: u32,
+    pub images: Images,
+}
+
+/// How a draw shader with a material gets at its images.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Images {
+    /// All images the host has are an array in the lighting group, at
+    /// [`IMAGES_BINDING`], and the material's constants are followed by
+    /// where in it each of its images is: the bits of the `x` of a
+    /// `vec4` each, in their order.
+    #[default]
+    Bindless,
+    /// The images of the material are bound with every draw of it, in
+    /// group 0 from [`IMAGE_SLOTS_BINDING`] on, one binding each. For
+    /// devices without binding arrays of textures.
+    Slots,
 }
 
 /// Where a draw shader with a material reads its constants: a read-only
 /// `array<vec4<f32>>` in group 0, the constants of the material in the
-/// order it reads them.
+/// order it reads them, and for [`Images::Bindless`] where its images are.
 pub const MATERIAL_BINDING: u32 = 11;
+
+/// Where the images of a material are bound for [`Images::Slots`]: one
+/// `texture_2d<f32>` each in group 0, from this binding on.
+pub const IMAGE_SLOTS_BINDING: u32 = 12;
+
+/// Where in the lighting group the samplers of images are, one for every
+/// [sampler](crate::material::sampler), from this binding on: filtering
+/// samplers with mips, in any way images are bound.
+pub const SAMPLERS_BINDING: u32 = 6;
+
+/// Where in the lighting group all images are for [`Images::Bindless`]:
+/// a `binding_array<texture_2d<f32>>`, partially bound.
+pub const IMAGES_BINDING: u32 = SAMPLERS_BINDING + SAMPLERS;
 
 /// The group of how a lit material is lit, in every draw shader with a
 /// material, lit or not: binding 0 the [`LightingArgs`](super::LightingArgs)
@@ -388,7 +424,9 @@ pub const MATERIAL_BINDING: u32 = 11;
 /// (read-only storage, `array<vec4<f32>, 9>`), 2 the glossy cube map,
 /// prefiltered by roughness along its mips, 3 its filtering sampler, 4 the
 /// shadow map of the sun (`texture_depth_2d`), 5 its comparison sampler
-/// (greater or equal, reversed depth). All for fragments only.
+/// (greater or equal, reversed depth), and then the samplers and images
+/// of materials, see [`SAMPLERS_BINDING`] and [`IMAGES_BINDING`]. All for
+/// fragments only.
 pub const LIGHTING_GROUP: u32 = 1;
 
 /// What the vertex stage hands the fragment stage, and
@@ -491,6 +529,7 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
 fn material_constant(index: u32) -> vec4<f32> {{
     return material_constants[index];
 }}
+{images}
 {MATERIAL_INTERFACE}
 {LIGHTING}
 {wgsl}
@@ -508,6 +547,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
 {discard}{shade}
 }}",
         wgsl = material.wgsl,
+        images = material_images(material),
     );
     // What casts shadows only needs depth, and only a mask has to compute
     // its material for that.
@@ -529,6 +569,80 @@ fn fs_depth(input: VertexOutput) {{
 {discard}}}"
         );
     }
+}
+
+/// The samplers and images of a material, and
+/// `fn material_sample(image, way, uv)`, see
+/// [`MATERIAL_INTERFACE`](crate::material::MATERIAL_INTERFACE).
+fn material_images(material: DrawMaterial<'_>) -> String {
+    let mut out = String::new();
+    if material.textures == 0 {
+        return out;
+    }
+    for way in 0..SAMPLERS {
+        let _ = writeln!(
+            out,
+            "@group({LIGHTING_GROUP}) @binding({}) var material_sampler_{way}: sampler;",
+            SAMPLERS_BINDING + way
+        );
+    }
+    let read = |image: &str| {
+        let mut ways = String::new();
+        for way in 0..SAMPLERS {
+            let _ = writeln!(
+                ways,
+                "        case {way}u: {{ return textureSampleGrad({image}, material_sampler_{way}, uv, dx, dy); }}"
+            );
+        }
+        format!(
+            "    switch way {{\n{ways}        default: {{ return vec4<f32>(1.0, 0.0, 1.0, 1.0); }}\n    }}\n"
+        )
+    };
+    match material.images {
+        Images::Bindless => {
+            let _ = writeln!(
+                out,
+                "@group({LIGHTING_GROUP}) @binding({IMAGES_BINDING}) var material_images: binding_array<texture_2d<f32>>;
+
+fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+    let at = bitcast<u32>(material_constants[{constants}u + image].x);
+{read}}}",
+                constants = material.constants,
+                read = read("material_images[at]"),
+            );
+        }
+        Images::Slots => {
+            for slot in 0..material.textures {
+                let _ = writeln!(
+                    out,
+                    "@group(0) @binding({}) var material_image_{slot}: texture_2d<f32>;",
+                    IMAGE_SLOTS_BINDING + slot
+                );
+            }
+            let mut slots = String::new();
+            for slot in 0..material.textures {
+                let _ = write!(
+                    slots,
+                    "    if (image == {slot}u) {{\n{}    }}\n",
+                    read(&format!("material_image_{slot}"))
+                        .lines()
+                        .map(|line| format!("    {line}\n"))
+                        .collect::<String>()
+                );
+            }
+            let _ = writeln!(
+                out,
+                "fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
+    let dx = dpdx(uv);
+    let dy = dpdy(uv);
+{slots}    return vec4<f32>(1.0, 0.0, 1.0, 1.0);
+}}"
+            );
+        }
+    }
+    out
 }
 
 /// A compute shader which evaluates points of a surface at a grid of

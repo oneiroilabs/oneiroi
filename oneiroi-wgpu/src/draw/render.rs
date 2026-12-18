@@ -4,6 +4,7 @@ use oneiroi_core::shader::{CULL_DRAW, LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS}
 
 use super::{
     DrawStage,
+    pipelines::OPAQUE_DEPTH,
     view::{Draw, Prepared},
 };
 use crate::mesh::restrict;
@@ -13,13 +14,13 @@ use crate::mesh::restrict;
 fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
     let material = prepared.material.as_ref().and_then(|material| {
         let pipeline = stage.materials.get(&material.key)?.as_ref()?;
-        let environment = stage.environment.as_ref()?;
-        Some((pipeline, &material.bind_group, environment))
+        let lighting = stage.lighting_bind_group(false)?;
+        Some((pipeline, &material.bind_group, lighting))
     });
-    if let Some((pipeline, bind_group, environment)) = material {
+    if let Some((pipeline, bind_group, lighting)) = material {
         pass.set_pipeline(&pipeline.pipeline);
         pass.set_bind_group(0, bind_group, &[]);
-        pass.set_bind_group(1, environment.bind_group(), &[]);
+        pass.set_bind_group(1, lighting, &[]);
         record(pass, prepared);
         return;
     }
@@ -42,6 +43,13 @@ fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Pre
     };
     pass.set_pipeline(&pipeline.pipeline);
     pass.set_bind_group(0, &material.bind_group, &[]);
+    // A mask reads its images with the samplers of the lighting group.
+    if material.key.2 != OPAQUE_DEPTH {
+        let Some(lighting) = stage.lighting_bind_group(true) else {
+            return;
+        };
+        pass.set_bind_group(1, lighting, &[]);
+    }
     record(pass, prepared);
 }
 

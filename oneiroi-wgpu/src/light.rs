@@ -8,7 +8,7 @@ mod tonemap;
 use std::fmt::Write;
 
 use glam::{Mat4, Vec3};
-use oneiroi_core::shader::LightingArgs;
+use oneiroi_core::shader::{Images as Access, LightingArgs};
 
 pub use hdr::{Equirect, HdrError, read_hdr, to_rgbe};
 pub use tonemap::{HDR_FORMAT, Tonemapper, tonemapped_at_texel};
@@ -128,72 +128,85 @@ pub struct Environment {
     /// The shadow map of the sun, which [`DrawStage`](crate::DrawStage)
     /// draws into.
     shadow: wgpu::TextureView,
-    bind_group: wgpu::BindGroup,
+    /// What stands in for the shadow map while it is drawn into: one texel,
+    /// so that masks read their images in the same group as they are lit.
+    no_shadow: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    /// The same for clones, which share everything above, and different
+    /// for every other environment.
+    id: u64,
 }
 
-/// The layout of group [`LIGHTING_GROUP`](oneiroi_core::shader::LIGHTING_GROUP).
-/// The same for every device, so pipelines made with one made elsewhere
-/// take the bind group of any [`Environment`].
-pub fn lighting_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+/// The layout of group [`LIGHTING_GROUP`](oneiroi_core::shader::LIGHTING_GROUP):
+/// an [`Environment`], and the samplers and images of materials, see
+/// [`crate::images`], got at by `access`. The same for every device of the
+/// same features, so that pipelines made with one made elsewhere take the
+/// bind group of any.
+pub fn lighting_layout(device: &wgpu::Device, access: Access) -> wgpu::BindGroupLayout {
     let fragment = wgpu::ShaderStages::FRAGMENT;
+    let mut entries = vec![
+        wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: fragment,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: fragment,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 2,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::Cube,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: fragment,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 4,
+            visibility: fragment,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: 5,
+            visibility: fragment,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            count: None,
+        },
+    ];
+    entries.extend(crate::images::image_layout_entries(device, access));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Oneiroi Lighting"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: fragment,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: fragment,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: fragment,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::Cube,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: fragment,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 4,
-                visibility: fragment,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 5,
-                visibility: fragment,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                count: None,
-            },
-        ],
+        entries: &entries,
     })
 }
+
+/// Where the id of the next environment comes from.
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The texels along a side of the shadow map of the sun.
 pub const SHADOW_SIZE: u32 = 2048;
@@ -306,7 +319,7 @@ impl Environment {
         let args = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Oneiroi Lighting Args"),
             size: size_of::<LightingArgs>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let glossy = glossy.create_view(&wgpu::TextureViewDescriptor {
@@ -325,42 +338,14 @@ impl Environment {
             (SHADOW_SIZE, SHADOW_SIZE),
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        let no_shadow =
+            crate::mesh::depth_texture_for(device, (1, 1), wgpu::TextureUsages::TEXTURE_BINDING);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Oneiroi Shadow"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             compare: Some(wgpu::CompareFunction::GreaterEqual),
             ..Default::default()
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Oneiroi Lighting"),
-            layout: &lighting_layout(device),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: args.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: sh.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&glossy),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&shadow),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                },
-            ],
         });
         let environment = Self {
             sky,
@@ -370,7 +355,9 @@ impl Environment {
             glossy,
             sampler,
             shadow,
-            bind_group,
+            no_shadow,
+            shadow_sampler,
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         };
         environment.look_from(queue, [0.0, 0.0, 1.0, 0.0], None);
         environment
@@ -609,9 +596,47 @@ impl Environment {
         &self.shadow
     }
 
-    /// The bind group of group [`LIGHTING_GROUP`](oneiroi_core::shader::LIGHTING_GROUP).
-    pub fn bind_group(&self) -> &wgpu::BindGroup {
-        &self.bind_group
+    /// What it binds of group [`LIGHTING_GROUP`](oneiroi_core::shader::LIGHTING_GROUP),
+    /// the bindings before the images of materials.
+    /// The entries of the lighting group, see [`lighting_layout`]: for
+    /// drawing into the shadow map (`depth`) with a stand-in for it, since
+    /// what is drawn into can not be read at the same time.
+    pub(crate) fn entries(&self, depth: bool) -> [wgpu::BindGroupEntry<'_>; 6] {
+        let shadow = match depth {
+            true => &self.no_shadow,
+            false => &self.shadow,
+        };
+        [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: self.args.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: self.sh.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&self.glossy),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(shadow),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+            },
+        ]
+    }
+
+    /// The same for clones and different for every other environment.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 
     /// The glossy cube map, prefiltered along its mips, and its sampler.

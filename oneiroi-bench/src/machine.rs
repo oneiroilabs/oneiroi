@@ -87,8 +87,10 @@ pub fn gpu_device_or_why() -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterIn
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
             .map_err(|error| format!("no adapter: {error}"))?;
     let info = adapter.get_info();
-    let wanted =
-        oneiroi_wgpu::FEATURES | wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_CACHE;
+    let wanted = oneiroi_wgpu::FEATURES
+        | oneiroi_wgpu::images::IMAGE_FEATURES
+        | wgpu::Features::TIMESTAMP_QUERY
+        | wgpu::Features::PIPELINE_CACHE;
     let descriptor = wgpu::DeviceDescriptor {
         label: Some("Oneiroi Benchmarks"),
         required_features: adapter.features() & wanted,

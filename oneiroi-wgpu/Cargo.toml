@@ -17,6 +17,7 @@ dxc = ["wgpu/static-dxc"]
 
 [dependencies]
 pollster = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 oneiroi-core.workspace = true
 bytemuck.workspace = true

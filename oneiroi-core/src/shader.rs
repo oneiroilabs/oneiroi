@@ -25,8 +25,8 @@ pub use args::{
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};
 pub use draw::{
-    DrawMaterial, DrawShader, LIGHTING_GROUP, MATERIAL_BINDING, cull, draw, draw_with,
-    probe_surface,
+    DrawMaterial, DrawShader, IMAGE_SLOTS_BINDING, IMAGES_BINDING, Images, LIGHTING_GROUP,
+    MATERIAL_BINDING, SAMPLERS_BINDING, cull, draw, draw_with, probe_surface,
 };
 pub(crate) use layout::{declare, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
@@ -51,6 +51,37 @@ fn bindless() -> naga::valid::Capabilities {
 }
 
 const BINDLESS: &str = include_str!("shader/wgsl/bindless.wgsl");
+
+/// What a device needs to draw `material`, as `naga` calls it.
+fn material_capabilities(material: Option<DrawMaterial<'_>>) -> naga::valid::Capabilities {
+    match reads_image_array(material) {
+        true => {
+            naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
+                | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING
+        }
+        false => naga::valid::Capabilities::empty(),
+    }
+}
+
+/// Whether the draw shader of `material` reads images out of the array of
+/// all of them, which needs `enable wgpu_binding_array;` first. A material
+/// which reads no image never does, so it draws on any device.
+fn reads_image_array(material: Option<DrawMaterial<'_>>) -> bool {
+    match material {
+        Some(material) => match material.images {
+            Images::Bindless => material.textures > 0,
+            Images::Slots => false,
+        },
+        None => false,
+    }
+}
+
+/// The directives the draw shader of `material` starts with.
+fn material_enables(out: &mut String, material: Option<DrawMaterial<'_>>) {
+    if reads_image_array(material) {
+        out.push_str("enable wgpu_binding_array;\n\n");
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShaderError {

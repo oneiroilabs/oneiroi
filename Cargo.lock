@@ -6001,6 +6001,7 @@ dependencies = [
  "bytemuck",
  "glam 0.32.1",
  "half",
+ "image",
  "oneiroi-core",
  "oneiroi-nodes",
  "pollster",
