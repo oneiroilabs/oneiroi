@@ -4,7 +4,11 @@ use std::fmt::Write;
 
 use crate::{
     node::{Drawable, Topology},
-    shader::{ShaderError, bindless, draw::draw_pieces, validate_with},
+    shader::{
+        ShaderError, bindless,
+        draw::{DrawMaterial, draw_pieces, material_fragment, vertex_output},
+        validate_with,
+    },
 };
 
 /// How a [`LodShader`] turns patches into triangles.
@@ -258,7 +262,7 @@ const LOD_MESH_FIRST: u32 = {LOD_MESH_FIRST}u;
 
 /// What both the prepass and the draw start with: the patches and the
 /// pieces of them.
-fn pieces(out: &mut String, drawable: &Drawable) {
+fn pieces(out: &mut String, drawable: &Drawable) -> &'static str {
     let _ = writeln!(
         out,
         "struct SurfacePoint {{\n    position: vec3<f32>,\n    normal: vec3<f32>,\n}}\n"
@@ -267,20 +271,17 @@ fn pieces(out: &mut String, drawable: &Drawable) {
     let _ = writeln!(out, "{LOD_COMMON}");
     let piece = draw_pieces(out, drawable, true);
     let _ = writeln!(out, "{}", LOD_SUB.replace("PIECE", piece));
+    piece
 }
 
-/// Writes the shaders which draw a surface as fine as it appears, and
-/// checks that they compile. Only surfaces can be drawn like that.
-pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, ShaderError> {
-    let drawable = &drawable.drawn();
+/// The shader which draws the pieces the prepass sorted, with `material`
+/// if one is given: see [`draw_with`](super::draw_with).
+fn lod_render(
+    drawable: &Drawable,
+    method: LodMethod,
+    material: Option<DrawMaterial<'_>>,
+) -> Result<String, ShaderError> {
     let ty = &drawable.ty;
-    if drawable.topology != Topology::Surface {
-        return Err(ShaderError::Invalid {
-            node: ty.name,
-            message: "only a surface has detail to choose".into(),
-        });
-    }
-
     let mut wgsl = String::new();
     let out = &mut wgsl;
     if method == LodMethod::MeshShader {
@@ -291,9 +292,15 @@ pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, Sha
         "// Generated to draw `{}` as fine as it appears.\n",
         ty.name
     );
-    pieces(out, drawable);
+    let piece = pieces(out, drawable);
     let _ = writeln!(out, "{LOD_DRAW_BINDINGS}");
-    let _ = writeln!(out, "{LOD_FRAGMENT}");
+    vertex_output(out, piece, true, material);
+    match material {
+        Some(material) => material_fragment(out, material),
+        None => {
+            let _ = writeln!(out, "{LOD_FRAGMENT}");
+        }
+    }
     let _ = write!(
         out,
         "{}",
@@ -307,6 +314,38 @@ pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, Sha
         LodMethod::VertexPulling => naga::valid::Capabilities::empty(),
     };
     validate_with(ty.name, &wgsl, capabilities)?;
+    Ok(wgsl)
+}
+
+/// Only the shader which draws, see [`LodShader::wgsl`], with
+/// `material`: the prepass is the same with every material.
+pub fn draw_lod_with(
+    drawable: &Drawable,
+    method: LodMethod,
+    material: DrawMaterial<'_>,
+) -> Result<String, ShaderError> {
+    let drawable = &drawable.drawn();
+    if drawable.topology != Topology::Surface {
+        return Err(ShaderError::Invalid {
+            node: drawable.ty.name,
+            message: "only a surface has detail to choose".into(),
+        });
+    }
+    lod_render(drawable, method, Some(material))
+}
+
+/// Writes the shaders which draw a surface as fine as it appears, and
+/// checks that they compile. Only surfaces can be drawn like that.
+pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, ShaderError> {
+    let drawable = &drawable.drawn();
+    let ty = &drawable.ty;
+    if drawable.topology != Topology::Surface {
+        return Err(ShaderError::Invalid {
+            node: ty.name,
+            message: "only a surface has detail to choose".into(),
+        });
+    }
+    let wgsl = lod_render(drawable, method, None)?;
 
     let mut prepass = String::new();
     let out = &mut prepass;

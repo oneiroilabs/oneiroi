@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use crate::{
+    material::{AlphaMode, Lighting, MATERIAL_INTERFACE, MaterialSettings},
     node::{Drawable, Topology},
     shader::{
         CULL_COUNT, CULL_DRAW, CULL_TASKS, FOLD, LodShader, ShaderError, declare, read_element,
@@ -31,6 +32,8 @@ pub struct DrawShader {
 const DRAW_ARGS: &str = include_str!("wgsl/draw_args.wgsl");
 
 const SURFACE_STAGES: &str = include_str!("wgsl/surface_stages.wgsl");
+
+const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
 
@@ -82,7 +85,7 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
     let _ = writeln!(out, "{INSTANCED}");
     let _ = writeln!(
         out,
-        "struct Placed {{\n    piece: {shape},\n    transform: Similarity,\n}}\n
+        "struct Placed {{\n    piece: {shape},\n    transform: Similarity,\n    // The row of the instance.\n    row: u32,\n}}\n
 
 fn instance_row(index: u32) -> {row} {{
     let base = instance_args.rows_offset + index * {row_words}u;
@@ -106,9 +109,10 @@ fn piece_present(index: u32) -> bool {{
 }}
 
 fn element(index: u32) -> Placed {{
-    let row = instance_of(index);
+    let at = instance_visible[1u + index / instance_args.slots];
+    let row = instance_row(at);
     let base = args.offset + (instance_group_start(row.group) + index % instance_args.slots) * {words}u;
-    return Placed({read}, row.transform);
+    return Placed({read}, row.transform, at);
 }}
 ",
         shape = shape.wgsl,
@@ -155,7 +159,7 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
         let _ = writeln!(
             out,
             "fn surface_split_from(placed: Placed) -> Placed {{
-    return Placed(shape_surface_split_from(placed.piece), placed.transform);
+    return Placed(shape_surface_split_from(placed.piece), placed.transform, placed.row);
 }}
 "
         );
@@ -313,8 +317,24 @@ fn cs_finish() {{
 /// Writes the shader which draws values of a drawable type, and checks
 /// that it compiles.
 pub fn draw(drawable: &Drawable) -> Result<DrawShader, ShaderError> {
+    draw_with(drawable, None)
+}
+
+/// [`draw`] with `material`, if it is given, instead of the plain colour
+/// of the preview. Only surfaces have materials. Its constants are bound
+/// at binding [`MATERIAL_BINDING`], see [`material_fragment`].
+pub fn draw_with(
+    drawable: &Drawable,
+    material: Option<DrawMaterial<'_>>,
+) -> Result<DrawShader, ShaderError> {
     let drawable = &drawable.drawn();
     let ty = &drawable.ty;
+    if material.is_some() && drawable.topology != Topology::Surface {
+        return Err(ShaderError::Invalid {
+            node: ty.name,
+            message: "only a surface is drawn with a material".into(),
+        });
+    }
     let mut wgsl = String::new();
     let out = &mut wgsl;
 
@@ -326,18 +346,157 @@ pub fn draw(drawable: &Drawable) -> Result<DrawShader, ShaderError> {
         );
     }
     let _ = writeln!(out, "{DRAW_ARGS}");
-    draw_pieces(out, drawable, false);
-    let _ = write!(
-        out,
-        "{}",
-        match drawable.topology {
-            Topology::Surface => SURFACE_STAGES,
-            Topology::Line => LINE_STAGES,
+    let piece = draw_pieces(out, drawable, false);
+    match drawable.topology {
+        Topology::Surface => {
+            vertex_output(out, piece, false, material);
+            let _ = writeln!(out, "{SURFACE_STAGES}");
+            match material {
+                Some(material) => material_fragment(out, material),
+                None => {
+                    let _ = write!(out, "{SURFACE_FRAGMENT}");
+                }
+            }
         }
-    );
+        Topology::Line => {
+            let _ = write!(out, "{LINE_STAGES}");
+        }
+    }
 
     validate(ty.name, &wgsl)?;
     Ok(DrawShader { wgsl })
+}
+
+/// The shader of a material, see [`crate::material`], as a draw shader
+/// puts it in: [`Generated::wgsl`](crate::material::Generated::wgsl) and
+/// its settings.
+#[derive(Debug, Clone, Copy)]
+pub struct DrawMaterial<'a> {
+    pub wgsl: &'a str,
+    pub settings: MaterialSettings,
+}
+
+/// Where a draw shader with a material reads its constants: a read-only
+/// `array<vec4<f32>>` in group 0, the constants of the material in the
+/// order it reads them.
+pub const MATERIAL_BINDING: u32 = 11;
+
+/// What the vertex stage hands the fragment stage, and
+/// `fn material_vertex(out, piece, uv, point)`, which every vertex calls
+/// with the piece it is of, where on its patch it is and its point: what
+/// a material needs to know of a pixel, or nothing without one.
+pub(super) fn vertex_output(
+    out: &mut String,
+    piece: &str,
+    lod: bool,
+    material: Option<DrawMaterial<'_>>,
+) {
+    let _ = writeln!(
+        out,
+        "struct VertexOutput {{
+    @builtin(position) position: vec4<f32>,
+    @location(0) normal: vec3<f32>,"
+    );
+    if lod {
+        let _ = writeln!(
+            out,
+            "    // How fine the patch is drawn, from 0 to 1, or for `LOD_FACING` how
+    // much it faces the camera, from -1 to 1.
+    @location(1) detail: f32,
+    // What it was drawn as a part of: the meshlet of a mesh shader, or
+    // the patch when vertices are pulled. Only for the colours of
+    // `LOD_MESHLETS`.
+    @location(2) @interpolate(flat) group: u32,"
+        );
+    }
+    if material.is_none() {
+        let _ = writeln!(
+            out,
+            "}}
+
+fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f32>, point: SurfacePoint) {{}}
+"
+        );
+        return;
+    }
+    let instanced = piece == "Placed";
+    let _ = writeln!(
+        out,
+        "    @location(3) world: vec3<f32>,
+    @location(4) rest: vec3<f32>,
+    @location(5) uv: vec2<f32>,
+    @location(6) @interpolate(flat) instance: u32,
+    @location(7) @interpolate(flat) origin: vec3<f32>,
+}}
+
+fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f32>, point: SurfacePoint) {{
+    (*out).world = point.position;
+    (*out).uv = uv;"
+    );
+    let _ = writeln!(
+        out,
+        "{}",
+        match instanced {
+            // The point on the shape before its instance put it somewhere:
+            // the same however the instance is placed.
+            true => "    let t = piece.transform;
+    let turned_back = vec4<f32>(-t.rotation.xyz, t.rotation.w);
+    (*out).rest = instance_rotate(turned_back, point.position - t.offset) / t.scale;
+    (*out).instance = piece.row;
+    (*out).origin = t.offset;
+}
+",
+            false => "    (*out).rest = point.position;
+    (*out).instance = 0u;
+    (*out).origin = vec3<f32>(0.0);
+}
+",
+        }
+    );
+}
+
+/// The fragment stage of a draw with a material: its constants, the
+/// interface, the material itself and `fs_main`, which lights what the
+/// material says the surface is.
+pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
+    let discard = match material.settings.alpha_mode {
+        AlphaMode::Opaque => "",
+        AlphaMode::Mask => "    if (surface.alpha < surface.alpha_cutoff) {\n        discard;\n    }\n",
+    };
+    let shade = match material.settings.lighting {
+        Lighting::Unlit => "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);",
+        // Both sides are lit the same, like the preview without a
+        // material.
+        Lighting::Lit => {
+            "    let diffuse = abs(dot(normalize(input.normal), normalize(args.light.xyz)));
+    let lit = (0.2 * surface.occlusion + 0.8 * diffuse) * (1.0 - surface.metallic);
+    return vec4<f32>(surface.base_color * lit + surface.emissive, 1.0);"
+        }
+    };
+    let _ = writeln!(
+        out,
+        "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_constants: array<vec4<f32>>;
+
+fn material_constant(index: u32) -> vec4<f32> {{
+    return material_constants[index];
+}}
+{MATERIAL_INTERFACE}
+{wgsl}
+@fragment
+fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
+    var pixel: MaterialInput;
+    pixel.world_position = input.world;
+    pixel.rest_position = input.rest;
+    pixel.normal = normalize(input.normal);
+    pixel.surface_uv = vec3<f32>(input.uv, 0.0);
+    pixel.part = 0.0;
+    pixel.instance = input.instance;
+    pixel.instance_position = input.origin;
+    let surface = material(pixel);
+{discard}{shade}
+}}",
+        wgsl = material.wgsl,
+    );
 }
 
 /// A compute shader which evaluates points of a surface at a grid of

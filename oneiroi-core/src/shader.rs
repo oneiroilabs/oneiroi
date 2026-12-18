@@ -24,9 +24,11 @@ pub use args::{
 };
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};
-pub use draw::{DrawShader, cull, draw, probe_surface};
+pub use draw::{
+    DrawMaterial, DrawShader, MATERIAL_BINDING, cull, draw, draw_with, probe_surface,
+};
 pub(crate) use layout::{declare, read_element};
-pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod};
+pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
 pub use scatter::{
     SCATTER_CELLS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_FADE, SCATTER_HEADER_WORDS,
     SCATTER_ITEM_WORDS, SCATTER_TILE, SCATTER_TILES, SCATTER_TILES_ARGS, SCATTER_WANTED, scatter,

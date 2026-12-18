@@ -19,13 +19,16 @@ fn vs_main(@location(0) bucket_and_vertex: u32, @builtin(instance_index) instanc
 
     let record = lod_order[lod_state[LOD_BASES + bucket] + instance];
     let lod = lod_record_lod(record);
-    let point = sub_point(lod_record_sub(record), lod_uv(lod, levels, index));
+    let sub = lod_record_sub(record);
+    let uv = lod_uv(lod, levels, index);
+    let point = sub_point(sub, uv);
+    var out: VertexOutput;
+    out.position = args.view_projection * vec4<f32>(point.position, 1.0);
+    out.normal = point.normal;
+    out.detail = lod_vertex_detail(lod, point);
     // Without mesh shaders there are no meshlets: a piece is drawn on its
     // own, and is what is coloured.
-    return VertexOutput(
-        args.view_projection * vec4<f32>(point.position, 1.0),
-        point.normal,
-        lod_vertex_detail(lod, point),
-        record,
-    );
+    out.group = record;
+    material_vertex(&out, sub.piece, sub_uv(sub, uv), point);
+    return out;
 }

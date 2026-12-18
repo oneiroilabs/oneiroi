@@ -1,12 +1,8 @@
-struct VertexOutput {
-    @builtin(position) position: vec4<f32>,
-    @location(0) normal: vec3<f32>,
-}
-
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    var out: VertexOutput;
     if (!piece_present(instance)) {
-        return VertexOutput(vec4<f32>(0.0), vec3<f32>(0.0));
+        return out;
     }
     // Six vertices per cell of the grid: two triangles which wind the
     // way the mesh of the same surface does.
@@ -20,14 +16,10 @@ fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     let side = cell % args.sides + corner.y;
     let uv = vec2<f32>(f32(ring) / f32(args.rings), f32(side) / f32(args.sides));
 
-    let point = surface_point(element(instance), uv);
-    return VertexOutput(args.view_projection * vec4<f32>(point.position, 1.0), point.normal);
-}
-
-@fragment
-fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    // Both sides are lit the same, a preview should never hide a surface
-    // just because it faces the wrong way.
-    let diffuse = abs(dot(normalize(input.normal), normalize(args.light.xyz)));
-    return vec4<f32>(args.color.rgb * (0.2 + 0.8 * diffuse), 1.0);
+    let piece = element(instance);
+    let point = surface_point(piece, uv);
+    out.position = args.view_projection * vec4<f32>(point.position, 1.0);
+    out.normal = point.normal;
+    material_vertex(&out, piece, uv, point);
+    return out;
 }

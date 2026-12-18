@@ -140,13 +140,14 @@ fn ms_main(
             row = sub_row(piece, uv.x);
         }
         let point = sub_at(piece, row, uv);
-        mesh_output.vertices[vertex] = VertexOutput(
-            args.view_projection * vec4<f32>(point.position, 1.0),
-            point.normal,
-            lod_vertex_detail(lod, point),
-            // A meshlet: this mesh shader.
-            id,
-        );
+        var out: VertexOutput;
+        out.position = args.view_projection * vec4<f32>(point.position, 1.0);
+        out.normal = point.normal;
+        out.detail = lod_vertex_detail(lod, point);
+        // A meshlet: this mesh shader.
+        out.group = id;
+        material_vertex(&out, piece.piece, sub_uv(piece, uv), point);
+        mesh_output.vertices[vertex] = out;
     }
     let triangles = count * triangle_count;
     for (var triangle = lane; triangle < triangles; triangle += LANES) {
