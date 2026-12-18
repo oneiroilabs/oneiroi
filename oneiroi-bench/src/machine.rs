@@ -72,25 +72,39 @@ fn cpu_name() -> String {
 
 /// A device to measure on, as the tests make it: `WGPU_BACKEND` picks the
 /// backend, and shaders are compiled with optimizations unless
-/// `WGPU_DEBUG=1`.
+/// `WGPU_DEBUG=1`. With a pipeline cache where the device has one.
 pub fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
+    gpu_device_or_why().ok()
+}
+
+/// [`gpu_device`], or why there is none.
+pub fn gpu_device_or_why() -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo), String> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = wgpu::Backends::from_env().unwrap_or(descriptor.backends);
     descriptor.flags = oneiroi_wgpu::instance_flags();
     let instance = wgpu::Instance::new(descriptor);
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-            .ok()?;
-    let wanted = oneiroi_wgpu::FEATURES | wgpu::Features::TIMESTAMP_QUERY;
+            .map_err(|error| format!("no adapter: {error}"))?;
+    let info = adapter.get_info();
+    let wanted =
+        oneiroi_wgpu::FEATURES | wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::PIPELINE_CACHE;
     let descriptor = wgpu::DeviceDescriptor {
         label: Some("Oneiroi Benchmarks"),
         required_features: adapter.features() & wanted,
         required_limits: adapter.limits(),
         ..Default::default()
     };
-    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))
+        .map_err(|error| format!("{} refused a device: {error}", info.name))?;
     if !oneiroi_wgpu::GpuExecutor::supports(&device) {
-        return None;
+        return Err(format!(
+            "{} on {:?} can not run graphs: it lacks {:?}, and binds up to {} buffers in an array",
+            info.name,
+            info.backend,
+            oneiroi_wgpu::FEATURES - device.features(),
+            device.limits().max_binding_array_elements_per_shader_stage
+        ));
     }
-    Some((device, queue, adapter.get_info()))
+    Ok((device, queue, info))
 }
