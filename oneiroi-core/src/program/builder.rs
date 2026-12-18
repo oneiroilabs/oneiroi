@@ -11,7 +11,7 @@ use crate::{
     material::{ConstantKind, MaterialDecl, MaterialSettings},
     node::{Card, GenericNode, Groups, Items, NodeDef, NodeRegistry, PortType},
     program::{
-        Op, OpKind, OutputDecl, ParamDecl, Program, ProgramId, ProgramSet, Prototype, SlotDecl,
+        Op, OpKind, OutputDecl, ParamDecl, Program, ProgramId, ProgramSet, Prototype, Runs, SlotDecl,
         SlotId, SlotSource, groups_param, prototype_param, total_param,
     },
     store::ContentKey,
@@ -133,6 +133,9 @@ pub struct ProgramBuilder {
     outputs: Vec<OutputDecl>,
     /// With the slots of their constants, which become hidden outputs.
     materials: Vec<(MaterialDecl, Vec<SlotId>)>,
+    /// The outputs drawn in runs, with the slots of their starts, which
+    /// become hidden outputs.
+    runs: Vec<(usize, SlotId)>,
     hasher: DefaultHasher,
 }
 
@@ -145,6 +148,7 @@ impl ProgramBuilder {
             ops: Vec::new(),
             outputs: Vec::new(),
             materials: Vec::new(),
+            runs: Vec::new(),
             hasher: DefaultHasher::new(),
         }
     }
@@ -645,6 +649,21 @@ impl ProgramBuilder {
     /// is a plain list otherwise, so that the result is what a single node
     /// would have made, and nothing after it can tell.
     pub fn join(&mut self, parts: &[SlotId]) -> Result<SlotId, BuildError> {
+        self.join_parts(parts, false).map(|(joined, _)| joined)
+    }
+
+    /// [`ProgramBuilder::join`], and the element every part starts at and
+    /// how many there are in all, a `u32` each: see [`OpKind::Join`].
+    pub fn join_starts(&mut self, parts: &[SlotId]) -> Result<(SlotId, SlotId), BuildError> {
+        self.join_parts(parts, true)
+            .map(|(joined, starts)| (joined, starts.expect("asked for")))
+    }
+
+    fn join_parts(
+        &mut self,
+        parts: &[SlotId],
+        starts: bool,
+    ) -> Result<(SlotId, Option<SlotId>), BuildError> {
         let first = *parts.first().ok_or(BuildError::JoinNothing)?;
         let ty = self.slot_type(first);
         if ty.prototype.is_some() {
@@ -674,19 +693,26 @@ impl ProgramBuilder {
                 inputs.push(groups);
             }
         }
-        ("join", grouped, &inputs).hash(&mut self.hasher);
-        let types = match grouped {
+        ("join", grouped, starts, &inputs).hash(&mut self.hasher);
+        let mut types = match grouped {
             true => vec![ty, u32::INFO],
             false => vec![ty],
         };
-        let slots = self.push_op(OpKind::Join { grouped }, inputs, types);
+        if starts {
+            types.push(u32::INFO);
+        }
+        let slots = self.push_op(OpKind::Join { grouped, starts }, inputs, types);
         let decl = self.slot_mut(slots[0]);
         decl.card = match grouped {
             true => Card::Grouped,
             false => Card::Many,
         };
-        decl.groups = slots.get(1).copied();
-        Ok(slots[0])
+        decl.groups = grouped.then(|| slots[1]);
+        let starts = starts.then(|| slots[slots.len() - 1]);
+        if let Some(starts) = starts {
+            self.slot_mut(starts).card = Card::Many;
+        }
+        Ok((slots[0], starts))
     }
 
     fn check(
@@ -751,6 +777,36 @@ impl ProgramBuilder {
             name: name.into(),
             slot,
             material: None,
+            runs: None,
+            hidden: false,
+        });
+    }
+
+    /// Makes `slot` an output drawn in runs, see [`Runs`]: of `materials`,
+    /// materials of [`ProgramBuilder::material`] or none, from where
+    /// `starts` says, the starts of [`ProgramBuilder::join_starts`]. They
+    /// become a hidden output, behind all others.
+    pub fn output_in_runs(
+        &mut self,
+        name: impl Into<String>,
+        slot: SlotId,
+        starts: SlotId,
+        materials: &[Option<u32>],
+    ) {
+        ("output runs", slot, starts, materials).hash(&mut self.hasher);
+        assert!(materials
+            .iter()
+            .flatten()
+            .all(|material| (*material as usize) < self.materials.len()));
+        self.runs.push((self.outputs.len(), starts));
+        self.outputs.push(OutputDecl {
+            name: name.into(),
+            slot,
+            material: None,
+            runs: Some(Runs {
+                starts: u32::MAX,
+                materials: materials.into(),
+            }),
             hidden: false,
         });
     }
@@ -764,6 +820,7 @@ impl ProgramBuilder {
             name: name.into(),
             slot,
             material: Some(material),
+            runs: None,
             hidden: false,
         });
     }
@@ -809,12 +866,26 @@ impl ProgramBuilder {
                         name: format!("#material{index}.{constant}"),
                         slot,
                         material: None,
+                        runs: None,
                         hidden: true,
                     });
                     self.outputs.len() as u32 - 1
                 })
                 .collect();
             materials.push(material);
+        }
+        for (index, (output, starts)) in std::mem::take(&mut self.runs).into_iter().enumerate() {
+            let at = self.outputs.len() as u32;
+            self.outputs.push(OutputDecl {
+                name: format!("#runs{index}"),
+                slot: starts,
+                material: None,
+                runs: None,
+                hidden: true,
+            });
+            if let Some(runs) = &mut self.outputs[output].runs {
+                runs.starts = at;
+            }
         }
         Program {
             name: self.name,

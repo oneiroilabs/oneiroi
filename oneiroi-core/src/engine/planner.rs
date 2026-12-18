@@ -131,7 +131,7 @@ impl Planner<'_> {
                             outputs,
                         }));
                     }
-                    OpKind::Join { grouped } => {
+                    OpKind::Join { grouped, starts } => {
                         for input in &op.inputs {
                             self.ensure(scope, *input);
                         }
@@ -147,7 +147,8 @@ impl Planner<'_> {
                             parts: op.inputs[..count].iter().map(key).collect(),
                             groups: op.inputs[count..].iter().map(key).collect(),
                             output: outputs[0],
-                            offsets: outputs.get(1).copied(),
+                            offsets: grouped.then(|| outputs[1]),
+                            starts: starts.then(|| outputs[outputs.len() - 1]),
                         }));
                     }
                     OpKind::Call(callee) => {

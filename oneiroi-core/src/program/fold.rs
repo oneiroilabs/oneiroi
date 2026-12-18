@@ -142,6 +142,7 @@ impl Program {
                     name: output.name.clone(),
                     slot: map(output.slot),
                     material: output.material,
+                    runs: output.runs.clone(),
                     hidden: output.hidden,
                 })
                 .collect(),

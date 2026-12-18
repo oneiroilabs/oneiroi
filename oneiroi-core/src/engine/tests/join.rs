@@ -68,6 +68,40 @@ fn a_join_of_lists_is_one_list() {
 }
 
 #[test]
+fn a_join_says_where_every_part_starts() {
+    let mut b = ProgramBuilder::new("join");
+    let one = segments(&mut b, &[1., 2.]);
+    let two = b.param_grouped("two", SEGMENT, bytemuck::cast_slice(&[3f32, 4., 5.]));
+    let empty = segments(&mut b, &[]);
+    let four = segments(&mut b, &[6.]);
+    let (joined, starts) = b.join_starts(&[one, two, empty, four]).unwrap();
+    b.output("joined", joined);
+    b.output("starts", starts);
+    // The same join without starts is the same value.
+    let plain = b.join(&[one, two, empty, four]).unwrap();
+    b.output("plain", plain);
+
+    let (mut engine, mut instance) = evaluated(b);
+    assert_eq!(
+        engine.read::<u32>(&instance, "starts"),
+        Some(&[0, 2, 5, 5, 6][..])
+    );
+    assert_eq!(
+        engine.read::<f32>(&instance, "joined"),
+        engine.read::<f32>(&instance, "plain")
+    );
+    // Only lengths count: a part of other values starts at the same place.
+    engine
+        .set_param_words(&mut instance, "two", bytemuck::cast_slice(&[9f32, 9., 9., 9.]))
+        .unwrap();
+    engine.evaluate([&mut instance]);
+    assert_eq!(
+        engine.read::<u32>(&instance, "starts"),
+        Some(&[0, 2, 6, 6, 7][..])
+    );
+}
+
+#[test]
 fn a_join_of_shapes_is_a_list_of_them() {
     let mut b = ProgramBuilder::new("join");
     let one = segments(&mut b, &[1., 2.]);
