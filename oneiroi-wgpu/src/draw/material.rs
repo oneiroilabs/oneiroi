@@ -1,0 +1,276 @@
+//! Drawing with a material: its pipelines, compiled on another thread
+//! while the type is drawn without it, and its constants, copied from the
+//! pages they are in.
+
+use std::sync::Arc;
+
+use oneiroi_core::{
+    material::{Faces, MaterialSettings},
+    node::{Drawable, Topology},
+    shader::MATERIAL_BINDING,
+    store::Handle,
+};
+
+use super::{
+    DrawStage,
+    pipelines::{Kind, MaterialJob, MaterialKey, Source},
+};
+use crate::background::Background;
+
+/// The material a view draws its value with, see
+/// [`DrawStage::use_material`].
+#[derive(Clone, Copy)]
+pub struct ViewMaterial<'a> {
+    /// What the material computes, `fn material`, see
+    /// [`oneiroi_core::material::generate`].
+    pub wgsl: &'a Arc<str>,
+    /// Which materials share a shader: the same structure is the same
+    /// shader, whatever the constants.
+    pub structure: u64,
+    pub settings: MaterialSettings,
+    /// Where every constant the material reads is, in the order it reads
+    /// them: the buffer of its page and where in that page it is. Each is
+    /// at most four words.
+    pub constants: &'a [(&'a wgpu::Buffer, Handle)],
+}
+
+pub(super) struct UsedMaterial {
+    wgsl: Arc<str>,
+    structure: u64,
+    settings: MaterialSettings,
+    constants: Vec<(wgpu::Buffer, Handle)>,
+}
+
+impl UsedMaterial {
+    /// Whether the camera may skip what faces away from it.
+    pub(super) fn one_sided(used: Option<&Self>) -> bool {
+        match used.map(|used| used.settings.faces) {
+            None | Some(Faces::Front) => true,
+            Some(Faces::Both) => false,
+        }
+    }
+}
+
+/// A copy of a constant from its page into the constants of a view, right
+/// before the draw: GPU to GPU, so a constant computed on the GPU never
+/// comes back to the CPU.
+pub(super) struct ConstantCopy {
+    pub(super) from: wgpu::Buffer,
+    pub(super) from_offset: u64,
+    pub(super) to: wgpu::Buffer,
+    pub(super) to_offset: u64,
+    pub(super) size: u64,
+}
+
+/// What a view draws its material with this frame: the key of the
+/// pipeline, the bind group, and the copies of the constants.
+pub(super) struct MaterialDraw {
+    pub(super) key: MaterialKey,
+    pub(super) bind_group: wgpu::BindGroup,
+    pub(super) copies: Vec<ConstantCopy>,
+}
+
+/// Bytes of one constant in the buffer of a view, a `vec4<f32>`.
+const CONSTANT_BYTES: u64 = 16;
+
+impl DrawStage {
+    /// Draws the value of view `index` with `material` from the next time
+    /// it is prepared on, or without one with `None`. Only a surface has a
+    /// material: anything else is drawn as it is.
+    ///
+    /// The first time a type is drawn with the structure of a material, its
+    /// shader is compiled on another thread, and until it is ready the
+    /// value is drawn without the material. A material whose shader is
+    /// broken is drawn without it as well, and its error is among
+    /// [`DrawStage::errors`].
+    pub fn use_material(&mut self, index: usize, material: Option<ViewMaterial<'_>>) {
+        if self.used.len() <= index {
+            self.used.resize_with(index + 1, || None);
+        }
+        let Some(material) = material else {
+            self.used[index] = None;
+            return;
+        };
+        // The vector of the last frame is used again: most frames draw the
+        // same material.
+        let used = self.used[index].get_or_insert_with(|| UsedMaterial {
+            wgsl: material.wgsl.clone(),
+            structure: material.structure,
+            settings: material.settings,
+            constants: Vec::new(),
+        });
+        if used.structure != material.structure {
+            used.wgsl = material.wgsl.clone();
+            used.structure = material.structure;
+        }
+        used.settings = material.settings;
+        used.constants.clear();
+        used.constants.extend(
+            material
+                .constants
+                .iter()
+                .map(|(buffer, handle)| ((*buffer).clone(), *handle)),
+        );
+    }
+
+    pub(super) fn used(&self, index: usize) -> Option<&UsedMaterial> {
+        self.used.get(index)?.as_ref()
+    }
+
+    /// The pipeline of the material of view `index` for `drawable` drawn
+    /// with `kind`, if it is ready. If it is not, it is compiled on another
+    /// thread.
+    pub(super) fn material_pipeline(
+        &mut self,
+        index: usize,
+        device: &wgpu::Device,
+        drawable: &Drawable,
+        kind: Kind,
+    ) -> Option<MaterialKey> {
+        if drawable.topology != Topology::Surface {
+            return None;
+        }
+        let used = self.used.get(index)?.as_ref()?;
+        let key = (drawable.ty.name, kind, used.structure);
+        if let Some(pipeline) = self.materials.get(&key) {
+            return pipeline.as_ref().map(|_| key);
+        }
+        let job = MaterialJob {
+            key,
+            drawable: *drawable,
+            wgsl: used.wgsl.clone(),
+            settings: used.settings,
+        };
+        let job = match &mut self.material_background {
+            Some(background) if background.is_pending(&job) => return None,
+            Some(background) => match background.push(job) {
+                Ok(()) => return None,
+                Err(job) => job,
+            },
+            None => job,
+        };
+        // Everything the last thread compiled is taken before it is
+        // replaced: it is gone, so nothing more comes from it.
+        self.receive_materials();
+        let (device, format, cache) = (device.clone(), self.format, self.cache.clone());
+        let shared = self.shared.clone();
+        let saved = self.cache.clone();
+        self.material_background = Some(Background::spawn(
+            "oneiroi materials",
+            vec![job],
+            move |job| {
+                let source = Source {
+                    format,
+                    cache: cache.as_ref(),
+                    shared: shared.as_ref(),
+                };
+                source.material(&device, job)
+            },
+            move || {
+                if let Some(cache) = saved {
+                    cache.save_or_warn();
+                }
+            },
+        ));
+        None
+    }
+
+    /// Takes the pipelines of materials which are ready.
+    pub(super) fn receive_materials(&mut self) {
+        let Some(background) = &mut self.material_background else {
+            return;
+        };
+        let (materials, errors) = (&mut self.materials, &mut self.errors);
+        background.receive(|job, built| {
+            materials.insert(job.key, built.map_err(|error| errors.push(error)).ok());
+        });
+    }
+
+    /// Waits for the pipelines of the materials being compiled.
+    pub(super) fn wait_for_materials(&mut self) {
+        let Some(mut background) = self.material_background.take() else {
+            return;
+        };
+        let (materials, errors) = (&mut self.materials, &mut self.errors);
+        background.wait(|job, built| {
+            materials.insert(job.key, built.map_err(|error| errors.push(error)).ok());
+        });
+    }
+
+    /// The bind group view `index` draws its material with, `entries` the
+    /// ones it has without, and the copies of its constants.
+    pub(super) fn material_draw(
+        &mut self,
+        index: usize,
+        device: &wgpu::Device,
+        key: MaterialKey,
+        entries: &[wgpu::BindGroupEntry<'_>],
+        base: &super::view::BindKey,
+    ) -> Option<MaterialDraw> {
+        let pipeline = self.materials.get(&key)?.as_ref()?;
+        let used = self.used.get(index)?.as_ref()?;
+        let slot = &mut self.views[index];
+        let needed = (used.constants.len() as u64).max(1) * CONSTANT_BYTES;
+        let constants = match &slot.constants {
+            Some(buffer) if buffer.size() >= needed => buffer.clone(),
+            _ => {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Oneiroi Material Constants"),
+                    size: needed.next_power_of_two(),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                slot.constants = Some(buffer.clone());
+                buffer
+            }
+        };
+        let bound_key = (base.clone(), key, constants.clone());
+        let bind_group = match &slot.material_bound {
+            Some((bound, bind_group)) if *bound == bound_key => bind_group.clone(),
+            _ => {
+                let mut entries = entries.to_vec();
+                entries.push(wgpu::BindGroupEntry {
+                    binding: MATERIAL_BINDING,
+                    resource: constants.as_entire_binding(),
+                });
+                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Oneiroi Material"),
+                    layout: &pipeline.layout,
+                    entries: &entries,
+                });
+                self.bind_groups += 1;
+                slot.material_bound = Some((bound_key, bind_group.clone()));
+                bind_group
+            }
+        };
+        // Constants next to each other in the same page are copied at once.
+        let mut copies: Vec<ConstantCopy> = Vec::with_capacity(used.constants.len());
+        for (i, (page, handle)) in used.constants.iter().enumerate() {
+            let size = u64::from(handle.len.min(4)) * 4;
+            let (from_offset, to_offset) =
+                (u64::from(handle.offset) * 4, i as u64 * CONSTANT_BYTES);
+            if let Some(last) = copies.last_mut()
+                && last.from == *page
+                && last.from_offset + last.size == from_offset
+                && last.to_offset + last.size == to_offset
+            {
+                last.size += size;
+                continue;
+            }
+            if size > 0 {
+                copies.push(ConstantCopy {
+                    from: page.clone(),
+                    from_offset,
+                    to: constants.clone(),
+                    to_offset,
+                    size,
+                });
+            }
+        }
+        Some(MaterialDraw {
+            key,
+            bind_group,
+            copies,
+        })
+    }
+}

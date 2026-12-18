@@ -51,6 +51,23 @@ impl DrawStage {
             Some((view.culling.as_ref()?, bind_group, *instances))
         });
         let mut recorded = false;
+        // The constants of materials, where they were computed or uploaded.
+        for (_, _, prepared, _) in work.clone() {
+            for copy in prepared
+                .material
+                .iter()
+                .flat_map(|material| &material.copies)
+            {
+                encoder.copy_buffer_to_buffer(
+                    &copy.from,
+                    copy.from_offset,
+                    &copy.to,
+                    copy.to_offset,
+                    copy.size,
+                );
+                recorded = true;
+            }
+        }
         if let Some(pipelines) = &self.cull
             && culled.clone().next().is_some()
         {

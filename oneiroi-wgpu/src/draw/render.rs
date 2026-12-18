@@ -4,15 +4,25 @@ use oneiroi_core::shader::{CULL_DRAW, LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS}
 
 use super::{
     DrawStage,
-    pipelines::Pipeline,
     view::{Draw, Prepared},
 };
 use crate::mesh::restrict;
 
-/// Draws what was prepared for a view into a pass which is begun already.
-fn draw(pass: &mut wgpu::RenderPass<'_>, pipeline: &Pipeline, prepared: &Prepared) {
+/// Draws what was prepared for a view into a pass which is begun already,
+/// with its material if that has a pipeline.
+fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
+    let material = prepared.material.as_ref().and_then(|material| {
+        let pipeline = stage.materials.get(&material.key)?.as_ref()?;
+        Some((pipeline, &material.bind_group))
+    });
+    let Some((pipeline, bind_group)) = material.or_else(|| {
+        let pipeline = stage.pipelines.get(&prepared.key)?.as_ref()?;
+        Some((pipeline, &prepared.bind_group))
+    }) else {
+        return;
+    };
     pass.set_pipeline(&pipeline.pipeline);
-    pass.set_bind_group(0, &prepared.bind_group, &[]);
+    pass.set_bind_group(0, bind_group, &[]);
     match &prepared.draw {
         Draw::Vertices {
             vertices,
@@ -55,7 +65,7 @@ impl DrawStage {
         let Some(prepared) = &view.prepared else {
             return;
         };
-        let Some(Some(pipeline)) = self.pipelines.get(&prepared.key) else {
+        let Some(Some(_)) = self.pipelines.get(&prepared.key) else {
             return;
         };
         self.record_work(encoder, std::iter::once((index, view)));
@@ -87,7 +97,7 @@ impl DrawStage {
             return;
         }
 
-        draw(&mut pass, pipeline, prepared);
+        draw(&mut pass, self, prepared);
     }
 
     /// Draws what was prepared for every view into `bounds` of `target`,
@@ -133,9 +143,7 @@ impl DrawStage {
             let Some(prepared) = &view.prepared else {
                 continue;
             };
-            if let Some(Some(pipeline)) = self.pipelines.get(&prepared.key) {
-                draw(&mut pass, pipeline, prepared);
-            }
+            draw(&mut pass, self, prepared);
         }
     }
 }

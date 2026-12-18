@@ -7,7 +7,9 @@ pub mod orbit;
 
 pub use background::PipelineCache;
 pub use budget::DetailBudget;
-pub use draw::{AutoDetail, DrawStage, DrawView, Instanced, Scattered, SharedPipelines};
+pub use draw::{
+    AutoDetail, DrawStage, DrawView, Instanced, Scattered, SharedPipelines, ViewMaterial,
+};
 pub use executor::{
     DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, SMALL_ON_CPU,
     compute_disabled,

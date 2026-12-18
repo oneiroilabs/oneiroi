@@ -27,7 +27,13 @@ pub(crate) struct Background<K, T> {
     done: Mutex<Receiver<(K, T)>>,
     pending: HashSet<K>,
     /// What the thread has not started on yet, in the order it takes them.
-    queue: Arc<Mutex<VecDeque<K>>>,
+    queue: Arc<Mutex<Queue<K>>>,
+}
+
+struct Queue<K> {
+    keys: VecDeque<K>,
+    /// Whether the thread found nothing left and is gone.
+    closed: bool,
 }
 
 impl<K, T> Background<K, T>
@@ -45,7 +51,10 @@ where
     ) -> Self {
         let (send, done) = mpsc::channel();
         let pending = keys.iter().cloned().collect();
-        let queue = Arc::new(Mutex::new(VecDeque::from(keys)));
+        let queue = Arc::new(Mutex::new(Queue {
+            keys: VecDeque::from(keys),
+            closed: false,
+        }));
         let taken = queue.clone();
         std::thread::Builder::new()
             .name(name.into())
@@ -53,10 +62,16 @@ where
                 loop {
                     // Not locked while building, so a key can be hurried
                     // meanwhile.
-                    let next = taken
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .pop_front();
+                    let next = {
+                        let mut queue = taken
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let next = queue.keys.pop_front();
+                        // Closed under the same lock, so that nothing is
+                        // pushed which the thread does not see anymore.
+                        queue.closed = next.is_none();
+                        next
+                    };
                     let Some(key) = next else {
                         break;
                     };
@@ -85,12 +100,28 @@ where
             .queue
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(index) = queue.iter().position(|queued| queued == key)
+        if let Some(index) = queue.keys.iter().position(|queued| queued == key)
             && index > 0
-            && let Some(key) = queue.remove(index)
+            && let Some(key) = queue.keys.remove(index)
         {
-            queue.push_front(key);
+            queue.keys.push_front(key);
         }
+    }
+
+    /// Builds `key` as well, after everything before it, unless the thread
+    /// is gone already because it had built everything: then it is handed
+    /// back, for a new [`Background`].
+    pub fn push(&mut self, key: K) -> Result<(), K> {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if queue.closed {
+            return Err(key);
+        }
+        self.pending.insert(key.clone());
+        queue.keys.push_back(key);
+        Ok(())
     }
 
     /// Hands what was built since the last call to `each`, without waiting.

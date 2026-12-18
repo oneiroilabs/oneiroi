@@ -57,6 +57,7 @@ pub(super) struct LodPipelines {
 /// What a view needs for the LOD prepass: the records, the sorted list,
 /// the state, and where the workgroups which go over the records are
 /// copied to.
+#[derive(Clone)]
 pub(super) struct LodBuffers {
     pub(super) records: wgpu::Buffer,
     order: wgpu::Buffer,

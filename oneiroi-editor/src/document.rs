@@ -12,6 +12,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::program::ProgramId;
 use oneiroi_core::{
     engine::{Engine, Instance, Overflow},
+    material::MaterialSettings,
     node::{Card, Drawable, Items, NodeRegistry, PortType},
     store::ContentKey,
     tasks::RayonPool,
@@ -161,12 +162,25 @@ pub struct Drawn {
     /// For copies on points, how the shape the points are spread over is
     /// drawn, which says how to evaluate it: see [`Drawable::scatter`].
     pub source: Option<Drawable>,
+    /// The material it is drawn with, of [`Session::materials`].
+    pub material: Option<u32>,
 }
 
 impl PartialEq for Drawn {
     fn eq(&self, other: &Self) -> bool {
-        (self.key, self.drawable.ty, self.shape) == (other.key, other.drawable.ty, other.shape)
+        (self.key, self.drawable.ty, self.shape, self.material)
+            == (other.key, other.drawable.ty, other.shape, other.material)
     }
+}
+
+/// A material of what is shown: its shader, and where its constants are.
+#[derive(Debug, Clone)]
+pub struct ShownMaterial {
+    pub wgsl: Arc<str>,
+    pub structure: u64,
+    pub settings: MaterialSettings,
+    /// The outputs which are its constants, in the order it reads them.
+    pub constants: Vec<ContentKey>,
 }
 
 /// What the preview shows of the displayed node.
@@ -248,6 +262,9 @@ pub struct Session {
     overflows: Vec<Overflow>,
     /// The shapes of the instances which are shown.
     summaries: Vec<ShapeSummary>,
+    /// The materials of what is shown, see [`Drawn::material`]. `None`
+    /// where not all of the constants of one are there.
+    pub materials: Vec<Option<ShownMaterial>>,
     /// The camera the preview drew with last, which gizmos are drawn with.
     pub camera: Option<OrbitCamera>,
     /// How long the last frames took, for the performance monitor.
@@ -319,6 +336,7 @@ impl Session {
             settling: 0,
             overflows: Vec::new(),
             summaries: Vec::new(),
+            materials: Vec::new(),
             camera: None,
             times: FrameTimes::default(),
         }
@@ -343,6 +361,28 @@ impl Session {
             drawn_with: self.drawn_with,
             triangles: self.triangles.zip(self.turned_away),
         }
+    }
+
+    /// Material `index` of what is shown, see [`Drawn::material`], and
+    /// where each of its constants is on the GPU: `None` until all are.
+    pub fn material(
+        &self,
+        index: u32,
+    ) -> Option<(
+        &ShownMaterial,
+        Vec<(&iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
+    )> {
+        let material = self.materials.get(index as usize)?.as_ref()?;
+        let gpu = self.engine.executor().gpu()?;
+        let constants = material
+            .constants
+            .iter()
+            .map(|&key| {
+                let handle = self.engine.store().get(key)?;
+                Some((gpu.page(handle.page)?, handle))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((material, constants))
     }
 
     pub fn engine_mut(&mut self) -> &mut Engine<DeferredExecutor> {
@@ -2351,6 +2391,28 @@ impl Document {
                 .then(|| session.engine.output_key(&instance, name))
                 .flatten()
         };
+        // Each material once, however many outputs are drawn with it. One
+        // whose constants are not all there is left out.
+        let materials: Vec<Option<ShownMaterial>> = program
+            .materials
+            .iter()
+            .map(|material| {
+                let constants = material
+                    .constants
+                    .iter()
+                    .map(|&output| {
+                        let name = &program.outputs[output as usize].name;
+                        session.engine.output_key(&instance, name)
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ShownMaterial {
+                    wgsl: material.wgsl.clone(),
+                    structure: material.structure,
+                    settings: material.settings,
+                    constants,
+                })
+            })
+            .collect();
         let drawn: Vec<_> = program
             .outputs
             .iter()
@@ -2361,11 +2423,15 @@ impl Document {
                 let source = drawable
                     .scatter
                     .and_then(|types| self.registry.drawable(&types.source).copied());
+                let material = output
+                    .material
+                    .filter(|&material| materials[material as usize].is_some());
                 Some(Drawn {
                     key,
                     drawable,
                     shape,
                     source,
+                    material,
                 })
             })
             .collect();
@@ -2379,6 +2445,7 @@ impl Document {
         };
         let shown = drawn.or_else(mesh).unwrap_or(Shown::Nothing);
 
+        session.materials = materials;
         session.instance = Some(instance);
         session.show(shown);
     }
@@ -2678,6 +2745,54 @@ mod tests {
             document.input_text(noise, "vectors").unwrap(),
             ("needs a link".into(), false)
         );
+    }
+
+    /// A surface with a material is drawn with it, and its constants are
+    /// outputs which the preview finds: a value typed in is one of them,
+    /// and typing in another changes only that, not the shader.
+    #[test]
+    fn a_surface_is_shown_with_its_material() {
+        let mut document = Document::example();
+        let [_, _, sweep] = nodes(&document);
+        let output = document.add_node("material.output", [540.0, 300.0]);
+        let set = document.add_node("material.set", [700.0, 110.0]);
+        assert!(document.connect(sweep, "surface", set, "shape"));
+        assert!(document.connect(output, "material", set, "material"));
+        assert!(document.set_input(output, "base_color", "0.1, 0.2, 0.3"));
+        document.set_display(Some(set));
+
+        let shown = |document: &Document| {
+            let Shown::Drawn(drawn) = document.shown() else {
+                panic!("a surface can be drawn");
+            };
+            assert_eq!(drawn.len(), 1);
+            assert_eq!(drawn[0].drawable.ty.name, "tube_patch");
+            let session = document.session();
+            let mut session = session.lock().unwrap();
+            session.run();
+            let material = session.materials[drawn[0].material.unwrap() as usize]
+                .clone()
+                .unwrap();
+            // The constants of three words.
+            let mut colors = Vec::new();
+            for &key in &material.constants {
+                let words = session.engine_mut().fetch_key::<u32>(key).unwrap();
+                if let [x, y, z] = *words {
+                    colors.push(Vec3::new(
+                        f32::from_bits(x),
+                        f32::from_bits(y),
+                        f32::from_bits(z),
+                    ));
+                }
+            }
+            (material.structure, colors)
+        };
+        let (structure, colors) = shown(&document);
+        // The base colour and the light it gives off, nothing.
+        assert_eq!(colors, [Vec3::new(0.1, 0.2, 0.3), Vec3::ZERO]);
+
+        assert!(document.set_input(output, "base_color", "1, 0, 0"));
+        assert_eq!(shown(&document), (structure, vec![Vec3::X, Vec3::ZERO]));
     }
 
     #[test]
