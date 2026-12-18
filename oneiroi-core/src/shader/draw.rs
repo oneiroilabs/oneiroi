@@ -76,6 +76,7 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
         }
         let _ = writeln!(out, "{}\n", drawable.wgsl.trim());
         if drawable.topology == Topology::Surface {
+            let _ = writeln!(out, "{}", surface_meters(drawable, ty.wgsl, ""));
             let _ = writeln!(out, "{}", surface_point(ty.wgsl));
         }
         return ty.wgsl;
@@ -130,8 +131,12 @@ fn element(index: u32) -> Placed {{
         .replace("fn surface_row(", "fn shape_surface_row(")
         .replace("fn surface_at(", "fn shape_surface_at(")
         .replace("fn surface_split_from(", "fn shape_surface_split_from(")
+        .replace("fn surface_meters(", "fn shape_surface_meters(")
         .replace("fn line_point(", "fn shape_line_point(");
     let _ = writeln!(out, "{}\n", wgsl.trim());
+    if drawable.topology == Topology::Surface {
+        let _ = writeln!(out, "{}", surface_meters(drawable, shape.wgsl, "shape_"));
+    }
     let _ = writeln!(
         out,
         "{}",
@@ -139,6 +144,12 @@ fn element(index: u32) -> Placed {{
             Topology::Surface =>
                 "fn surface_row(placed: Placed, u: f32) -> SurfaceRow {
     return shape_surface_row(placed.piece, u);
+}
+
+// In meters on the shape as it is, before the instance scales it: an
+// image laid on in meters grows with the instance.
+fn surface_meters(placed: Placed, uv: vec2<f32>) -> vec2<f32> {
+    return shape_surface_meters(placed.piece, uv);
 }
 
 fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
@@ -169,6 +180,21 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
         let _ = writeln!(out, "{}", surface_point("Placed"));
     }
     "Placed"
+}
+
+/// `fn {prefix}surface_meters` of a piece of type `piece` where `drawable`
+/// has none of its own: its surface UV, `v` first like the meters of the
+/// types which have them.
+fn surface_meters(drawable: &Drawable, piece: &str, prefix: &str) -> String {
+    match drawable.meters {
+        true => String::new(),
+        false => format!(
+            "fn {prefix}surface_meters(piece: {piece}, uv: vec2<f32>) -> vec2<f32> {{
+    return uv.yx;
+}}
+"
+        ),
+    }
 }
 
 /// `surface_point` of a piece of type `piece`, for whatever needs single
@@ -476,11 +502,13 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
     @location(6) @interpolate(flat) instance: u32,
     @location(7) @interpolate(flat) origin: vec3<f32>,
     @location(8) rest_normal: vec3<f32>,
+    @location(9) meters: vec2<f32>,
 }}
 
 fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f32>, point: SurfacePoint) {{
     (*out).world = point.position;
-    (*out).uv = uv;"
+    (*out).uv = uv;
+    (*out).meters = surface_meters(piece, uv);"
     );
     let _ = writeln!(
         out,
@@ -545,6 +573,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
     pixel.normal = normalize(input.normal);
     pixel.rest_normal = normalize(input.rest_normal);
     pixel.surface_uv = vec3<f32>(input.uv, 0.0);
+    pixel.uv_meters = vec3<f32>(input.meters, 0.0);
     pixel.part = 0.0;
     pixel.instance = input.instance;
     pixel.instance_position = input.origin;
@@ -568,6 +597,7 @@ fn fs_depth(input: VertexOutput) {{
     pixel.normal = normalize(input.normal);
     pixel.rest_normal = normalize(input.rest_normal);
     pixel.surface_uv = vec3<f32>(input.uv, 0.0);
+    pixel.uv_meters = vec3<f32>(input.meters, 0.0);
     pixel.part = 0.0;
     pixel.instance = input.instance;
     pixel.instance_position = input.origin;
@@ -657,8 +687,9 @@ fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
 /// Bound in group 0: binding 0 the page of the patches (read-only
 /// `array<u32>`), binding 1 a uniform of three `u32`s (where the patches
 /// start in the page, how many there are, and the steps of the grid both
-/// ways), binding 2 where the points go (`array<f32>`, six per point:
-/// position and normal). The points of a patch are `(steps + 1)²`, `u`
+/// ways), binding 2 where the points go (`array<f32>`, eight per point:
+/// position, normal and where it is in meters, see
+/// [`Drawable::meters`]). The points of a patch are `(steps + 1)²`, `u`
 /// in the outer and `v` in the inner loop. Entry point `cs_probe`, one
 /// invocation per point in workgroups of 64.
 pub fn probe_surface(drawable: &Drawable) -> Result<String, ShaderError> {
@@ -703,14 +734,18 @@ fn cs_probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     }}
     let at = id.x % (side * side);
     let uv = vec2<f32>(f32(at / side), f32(at % side)) / f32(args.steps);
-    let point = surface_point(element(id.x / (side * side)), uv);
-    let base = id.x * 6u;
+    let piece = element(id.x / (side * side));
+    let point = surface_point(piece, uv);
+    let meters = surface_meters(piece, uv);
+    let base = id.x * 8u;
     probed[base] = point.position.x;
     probed[base + 1u] = point.position.y;
     probed[base + 2u] = point.position.z;
     probed[base + 3u] = point.normal.x;
     probed[base + 4u] = point.normal.y;
     probed[base + 5u] = point.normal.z;
+    probed[base + 6u] = meters.x;
+    probed[base + 7u] = meters.y;
 }}"
     );
     validate(ty.name, &wgsl)?;

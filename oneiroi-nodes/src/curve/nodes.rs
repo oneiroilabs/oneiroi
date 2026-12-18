@@ -839,6 +839,7 @@ pub fn register(registry: &mut NodeRegistry) {
         wgsl: concat!(include_str!("curve.wgsl"), include_str!("curve_line.wgsl")),
         bounds: curve_bounds,
         split: false,
+        meters: false,
         scatter: None,
     });
     registry.register_drawable(crate::primitive::CIRCLE_LINE);
@@ -1079,7 +1080,7 @@ mod tests {
         // surfaces Distribute Points, and Instance on Points of each of the
         // 11 shapes on its points. Math, Combine XYZ, Separate XYZ, Mix and
         // Noise come of lists and per pixel, which adds 8 values, and there
-        // are 6 inputs of materials, Material Output, Standard Material,
+        // are 7 inputs of materials, Material Output, Standard Material,
         // Image Texture, Triplanar Texture and Set Material for each of the
         // 121 types which can be drawn.
         assert_eq!(
@@ -1093,7 +1094,7 @@ mod tests {
                 + 6 * (1 + 1 + 5 + 1)
                 + 9 * (1 + 11)
                 + 8
-                + 6
+                + 7
                 + 1
                 + 1
                 + 1

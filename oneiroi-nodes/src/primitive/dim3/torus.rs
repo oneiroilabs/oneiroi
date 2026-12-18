@@ -107,6 +107,16 @@ impl Surface for Torus {
         Vec2::new(v, u)
     }
 
+    const METERS: bool = true;
+
+    /// Around the tube and around the ring, through the middle of the tube.
+    fn meters(&self, u: f32, v: f32) -> Vec2 {
+        Vec2::new(
+            std::f32::consts::TAU * self.minor.abs() * v,
+            std::f32::consts::TAU * self.major.abs() * u,
+        )
+    }
+
     /// Its only patch is the whole torus, which shares no edge with any
     /// other: cut into as many pieces as it needs up close.
     const SPLIT: bool = true;

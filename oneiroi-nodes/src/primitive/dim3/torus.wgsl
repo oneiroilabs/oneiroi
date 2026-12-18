@@ -22,3 +22,8 @@ fn surface_at(piece: Torus, row: vec2<f32>, uv: vec2<f32>) -> SurfacePoint {
 fn surface_split_from(piece: Torus) -> Torus {
     return piece;
 }
+
+// Around the tube and around the ring, the same as `Torus::meters`.
+fn surface_meters(piece: Torus, uv: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(6.2831855 * abs(piece.minor) * uv.y, 6.2831855 * abs(piece.major) * uv.x);
+}

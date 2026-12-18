@@ -29,3 +29,10 @@ fn surface_at(piece: Sphere, row: vec2<f32>, uv: vec2<f32>) -> SurfacePoint {
 fn surface_split_from(piece: Sphere) -> Sphere {
     return piece;
 }
+
+// Around the equator and from pole to pole, the same as `Sphere::meters`.
+fn surface_meters(piece: Sphere, uv: vec2<f32>) -> vec2<f32> {
+    let r = abs(piece.radii);
+    let around = (r.x + r.z) * 0.5;
+    return vec2<f32>(6.2831855 * around * uv.y, 3.1415927 * (r.y + around) * 0.5 * uv.x);
+}

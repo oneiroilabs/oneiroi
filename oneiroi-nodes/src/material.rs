@@ -55,6 +55,16 @@ input_node! {
 }
 
 input_node! {
+    /// Where on its shape every pixel is, in meters along it as `x` and `y`,
+    /// and a `z` of `0`: an image laid on with it is the same size on a small
+    /// sphere and a large one, and on every face of a cone. Plane, disk,
+    /// cylinder and cone are rolled out exactly; a sphere is exact along its
+    /// equator and from pole to pole, a torus around its tube and along the
+    /// ring through it. Curves, sweeps and NURBS give their surface UV.
+    UV_METERS = "material.uv_meters", "UV in Meters", "uv": Shaded::VEC3_INFO
+}
+
+input_node! {
     /// Which part of its shape every pixel is on, as a number, like the sides,
     /// the top and the bottom of a cylinder.
     PART = "material.part", "Part", "part": Shaded::F32_INFO
@@ -405,6 +415,7 @@ pub fn register(registry: &mut NodeRegistry) {
             },
         ),
         (&SURFACE_UV, ShaderOp::Input(SurfaceUv)),
+        (&UV_METERS, ShaderOp::Input(UvMeters)),
         (&PART, ShaderOp::Input(Part)),
         (&INSTANCE_POSITION, ShaderOp::Input(InstancePosition)),
         (
@@ -458,6 +469,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
     for node in [
         &NORMAL_META,
         &SURFACE_UV_META,
+        &UV_METERS_META,
         &PART_META,
         &INSTANCE_POSITION_META,
         &POSITION_META,

@@ -3124,6 +3124,7 @@ mod tests {
                 "Material / Standard Material",
                 "Material / Surface UV",
                 "Material / Triplanar Texture",
+                "Material / UV in Meters",
                 "Surface / Cone",
                 "Surface / Cylinder",
                 "Surface / Disk",

@@ -150,6 +150,50 @@ fn round_extent(frame: &Frame, bottom: f32, top: f32, height: f32, face: Face) -
 
 /// Texture coordinates of face `face`: `v` around, and `u` in meters
 /// along the side, or out from the middle of a cap.
+/// Where the point at `u` and `v` of face `face` is in meters: around the
+/// side and up its slant, and on the caps flat, like seen from above. See
+/// [`Surface::meters`].
+/// Meters on face `face` at `u`, `v`. The side is rolled out flat, the
+/// way a cone is cut from paper: into a ring around where its tip is, so
+/// every step on it is as long in meters, both ways. A cylinder rolls out
+/// into a strip, which is the same ring around a tip infinitely far away,
+/// and the sums below stay exact on the way there. The caps are what they
+/// are seen from above.
+fn round_meters(bottom: f32, top: f32, height: f32, face: Face, u: f32, v: f32) -> Vec2 {
+    match face {
+        Face::Side => {
+            let (bottom, top) = (bottom.abs(), top.abs());
+            let slant = Vec2::new(height, bottom - top).length();
+            // How much of a full turn the rolled out side spans.
+            let narrowing = if slant > 0.0 {
+                (bottom - top) / slant
+            } else {
+                0.0
+            };
+            let angle = std::f32::consts::TAU * v * narrowing;
+            let around = std::f32::consts::TAU * v;
+            let radius = bottom * (1.0 - u) + top * u;
+            Vec2::new(
+                radius * around * sinc(angle),
+                slant * u * angle.cos() + bottom * around * (angle * 0.5).sin() * sinc(angle * 0.5),
+            )
+        }
+        Face::Bottom | Face::Top => {
+            let radius = match face {
+                Face::Bottom => bottom * u,
+                Face::Side | Face::Top => top * (1.0 - u),
+            };
+            let (sin, cos) = turn(v);
+            Vec2::new(sin, cos) * radius
+        }
+    }
+}
+
+/// `sin(x) / x`, which is `1` at `0`.
+fn sinc(x: f32) -> f32 {
+    if x.abs() < 1e-4 { 1.0 } else { x.sin() / x }
+}
+
 fn round_uv(bottom: f32, top: f32, height: f32, face: Face, u: f32, v: f32) -> Vec2 {
     let along = match face {
         Face::Side => Vec2::new(height, bottom - top).length(),
@@ -264,6 +308,12 @@ impl Surface for Cylinder {
         round_uv(self.radius, self.radius, self.height, self.face(), u, v)
     }
 
+    const METERS: bool = true;
+
+    fn meters(&self, u: f32, v: f32) -> Vec2 {
+        round_meters(self.radius, self.radius, self.height, self.face(), u, v)
+    }
+
     /// Its faces meet each other only, and are cut alike around, by how
     /// large the side looks: see [`Surface::SPLIT`].
     const SPLIT: bool = true;
@@ -277,6 +327,10 @@ fn surface_split_from(piece: Cylinder) -> Cylinder {
     var side = piece;
     side.face = 0u;
     return side;
+}
+
+fn surface_meters(piece: Cylinder, uv: vec2<f32>) -> vec2<f32> {
+    return round_meters(piece.radius, piece.radius, piece.height, piece.face, uv);
 }
 
 fn surface_row(piece: Cylinder, u: f32) -> RoundRow {
@@ -394,6 +448,12 @@ impl Surface for Cone {
         round_uv(self.bottom, self.top, self.height, self.face(), u, v)
     }
 
+    const METERS: bool = true;
+
+    fn meters(&self, u: f32, v: f32) -> Vec2 {
+        round_meters(self.bottom, self.top, self.height, self.face(), u, v)
+    }
+
     /// Like a cylinder's, see [`Surface::SPLIT`].
     const SPLIT: bool = true;
 
@@ -406,6 +466,10 @@ fn surface_split_from(piece: Cone) -> Cone {
     var side = piece;
     side.face = 0u;
     return side;
+}
+
+fn surface_meters(piece: Cone, uv: vec2<f32>) -> vec2<f32> {
+    return round_meters(piece.bottom, piece.top, piece.height, piece.face, uv);
 }
 
 fn surface_row(piece: Cone, u: f32) -> RoundRow {

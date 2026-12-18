@@ -73,6 +73,19 @@ pub trait Surface: DataType + Send + Sync {
         Vec2::new(v, u)
     }
 
+    /// Whether [`Surface::meters`] is in meters, and [`Surface::WGSL`] has
+    /// `fn surface_meters(piece: Self, uv: vec2<f32>) -> vec2<f32>`, the
+    /// same on the GPU. See [`Drawable::meters`].
+    const METERS: bool = false;
+
+    /// Where the point at `u` and `v` is on the surface, in meters along
+    /// it: across, the way of `v`, and along, the way of `u`. Images laid
+    /// on in meters are the same size on every surface, whatever its
+    /// size. Until a type knows, `v` and `u` as they are.
+    fn meters(&self, u: f32, v: f32) -> Vec2 {
+        Vec2::new(v, u)
+    }
+
     /// [`Surface::row`] and [`Surface::at`] for the GPU, which draws a
     /// surface without it ever becoming a mesh: a type `SurfaceRow` (a
     /// struct or an alias),
@@ -190,6 +203,7 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
         wgsl: <S as Surface>::WGSL,
         bounds: bounds::<S>,
         split: S::SPLIT,
+        meters: S::METERS,
         scatter: None,
     });
 }

@@ -37,3 +37,30 @@ fn round_at(bottom: f32, top: f32, height: f32, face: u32, row: RoundRow, v: f32
     }
     return SurfacePoint(local, normal);
 }
+
+// Where a point is on face `face` in meters, the same as `round_meters` on
+// the CPU: around the side and up its slant, and on the caps flat, like
+// seen from above.
+// Meters on a face, see `round_meters` in round.rs: the side rolled out
+// flat around where its tip is, the caps as seen from above.
+fn round_meters(bottom: f32, top: f32, height: f32, face: u32, uv: vec2<f32>) -> vec2<f32> {
+    if (face == 0u) {
+        let b = abs(bottom);
+        let t = abs(top);
+        let slant = length(vec2<f32>(height, b - t));
+        let narrowing = select(0.0, (b - t) / slant, slant > 0.0);
+        let angle = 6.2831855 * uv.y * narrowing;
+        let around = 6.2831855 * uv.y;
+        let radius = b * (1.0 - uv.x) + t * uv.x;
+        return vec2<f32>(
+            radius * around * round_sinc(angle),
+            slant * uv.x * cos(angle) + b * around * sin(angle * 0.5) * round_sinc(angle * 0.5),
+        );
+    }
+    let row = round_row(bottom, top, height, face, uv.x);
+    return primitive_turn(uv.y) * row.radius;
+}
+
+fn round_sinc(x: f32) -> f32 {
+    return select(sin(x) / x, 1.0, abs(x) < 1e-4);
+}

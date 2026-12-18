@@ -560,3 +560,79 @@ fn caps_say_which_faces_there_are() {
         assert_eq!(round::Face::from_word(face as u32), face);
     }
 }
+
+/// How far apart two points close to each other are in meters, for every
+/// step of `step` (in `u` and `v`) over a patch, against how far apart
+/// they are on it: the worst ratio, which is `1` for an exact length. Only
+/// where `keep` says the length is meant to be exact.
+fn stretch<S: Surface>(patch: &S, step: Vec2, keep: impl Fn(f32, f32) -> bool) -> f32 {
+    let mut worst: f32 = 1.0;
+    let steps = 16;
+    for i in 0..steps {
+        for j in 0..steps {
+            let (u, v) = (
+                (i as f32 + 0.5) / steps as f32,
+                (j as f32 + 0.5) / steps as f32,
+            );
+            if !keep(u, v) {
+                continue;
+            }
+            let (a, b) = (patch.point(u, v).0, patch.point(u + step.x, v + step.y).0);
+            let meters = patch
+                .meters(u, v)
+                .distance(patch.meters(u + step.x, v + step.y));
+            let ratio = meters / a.distance(b);
+            worst = if (ratio - 1.0).abs() > (worst - 1.0).abs() {
+                ratio
+            } else {
+                worst
+            };
+        }
+    }
+    worst
+}
+
+/// A step in meters on a primitive is a step as long on it, both ways:
+/// images laid on in meters are their size everywhere, whatever the size
+/// of the primitive. A sphere is exact along its equator and its
+/// meridians, a torus around its tube, a cone up its slant.
+#[test]
+fn meters_of_primitives_are_as_long_as_the_surface() {
+    let (along, around) = (Vec2::new(1e-3, 0.0), Vec2::new(0.0, 1e-3));
+    let all = |_: f32, _: f32| true;
+    let exact = |ratio: f32, what: &str| {
+        assert!((ratio - 1.0).abs() < 0.01, "{what}: {ratio}");
+    };
+    let plane = Plane::at(awkward(), Vec2::new(3.0, 0.5));
+    exact(stretch(&plane, along, all), "plane along");
+    exact(stretch(&plane, around, all), "plane across");
+    let disk = Disk::at(awkward(), 2.5);
+    exact(stretch(&disk, along, all), "disk out");
+    exact(stretch(&disk, around, all), "disk around");
+    for face in [round::Face::Side, round::Face::Bottom, round::Face::Top] {
+        let cylinder = Cylinder::at(awkward(), 0.7, 4.0, face);
+        exact(stretch(&cylinder, along, all), "cylinder along");
+        exact(stretch(&cylinder, around, all), "cylinder around");
+        let cone = Cone::at(awkward(), 1.5, 0.5, 2.0, face);
+        exact(stretch(&cone, along, all), "cone along");
+        exact(stretch(&cone, around, all), "cone around");
+    }
+    let sphere = Sphere::at(awkward(), Vec3::splat(1.8));
+    exact(stretch(&sphere, along, all), "sphere pole to pole");
+    let equator = |u: f32, _: f32| (u - 0.5).abs() < 0.04;
+    exact(
+        stretch(&sphere, around, equator),
+        "sphere around its equator",
+    );
+    let torus = Torus::at(awkward(), 3.0, 0.4);
+    exact(stretch(&torus, around, all), "torus around its tube");
+    // Around the ring through the middle of the tube, where it faces up
+    // and down: only there, so only at those `v`.
+    for v in [0.25, 0.75] {
+        for u in [0.1, 0.4, 0.8] {
+            let ratio = torus.meters(u + 1e-3, v).distance(torus.meters(u, v))
+                / torus.point(u + 1e-3, v).0.distance(torus.point(u, v).0);
+            exact(ratio, "torus around its ring");
+        }
+    }
+}

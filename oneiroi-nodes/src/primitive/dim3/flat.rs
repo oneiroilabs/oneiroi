@@ -88,6 +88,14 @@ impl Surface for Disk {
         Vec2::new(v, u * self.radius.abs())
     }
 
+    const METERS: bool = true;
+
+    /// Flat, like seen from above.
+    fn meters(&self, u: f32, v: f32) -> Vec2 {
+        let (sin, cos) = turn(v);
+        Vec2::new(sin, cos) * self.radius * (1.0 - u)
+    }
+
     /// Its only patch is the whole disk: cut into as many pieces as its rim
     /// needs up close.
     const SPLIT: bool = true;
@@ -101,6 +109,11 @@ fn surface_split_from(piece: Disk) -> Disk {
 
 // A disk, the same as `Disk` on the CPU: how far out a ring is.
 alias SurfaceRow = f32;
+
+// Flat, like seen from above, the same as `Disk::meters`.
+fn surface_meters(piece: Disk, uv: vec2<f32>) -> vec2<f32> {
+    return primitive_turn(uv.y) * piece.radius * (1.0 - uv.x);
+}
 
 fn surface_row(piece: Disk, u: f32) -> f32 {
     return piece.radius * (1.0 - u);
@@ -197,11 +210,22 @@ impl Surface for Plane {
         Vec2::new(v, u) * self.size.abs()
     }
 
+    const METERS: bool = true;
+
+    fn meters(&self, u: f32, v: f32) -> Vec2 {
+        self.uv(u, v)
+    }
+
     const WGSL: &'static str = concat!(
         include_str!("frame.wgsl"),
         "
 // A plane, the same as `Plane` on the CPU: how far along `z` a row is.
 alias SurfaceRow = f32;
+
+// The same as `Plane::meters`.
+fn surface_meters(piece: Plane, uv: vec2<f32>) -> vec2<f32> {
+    return uv.yx * abs(piece.size);
+}
 
 fn surface_row(piece: Plane, u: f32) -> f32 {
     return piece.size.y * (0.5 - u);
