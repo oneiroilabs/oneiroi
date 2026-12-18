@@ -15,6 +15,8 @@ pub(super) struct Join {
     pub(super) groups: Box<[ContentKey]>,
     pub(super) output: ContentKey,
     pub(super) offsets: Option<ContentKey>,
+    /// Where the element every part starts at goes, if anywhere.
+    pub(super) starts: Option<ContentKey>,
 }
 
 impl<E: Executor> Engine<E> {
@@ -28,8 +30,25 @@ impl<E: Executor> Engine<E> {
             groups,
             output,
             offsets,
+            starts,
         } = join;
         self.executor.gather(&mut self.store, &parts, output);
+        if let Some(starts) = starts {
+            let mut at = 0;
+            let mut firsts: Vec<u32> = parts
+                .iter()
+                .map(|part| {
+                    let first = at;
+                    at += self
+                        .store
+                        .get(*part)
+                        .map_or(0, |handle| handle.len / ty.words);
+                    first
+                })
+                .collect();
+            firsts.push(at);
+            self.store.insert(starts, &firsts);
+        }
         let Some(offsets) = offsets else {
             return;
         };

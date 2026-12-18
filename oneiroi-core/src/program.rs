@@ -80,9 +80,27 @@ pub struct OutputDecl {
     /// The material it is drawn with, an index into
     /// [`Program::materials`], if one was set on it.
     pub material: Option<u32>,
-    /// Holds a constant of a material. Nobody reads it by name: it comes
-    /// along with the outputs drawn with that material.
+    /// Drawn with several materials, each on a run of its elements, if
+    /// several were joined: then `material` is `None`.
+    pub runs: Option<Runs>,
+    /// Holds a constant of a material, or the starts of runs. Nobody reads
+    /// it by name: it comes along with the outputs which need it.
     pub hidden: bool,
+}
+
+/// What a value of several materials is drawn with: its elements from
+/// `starts[i]` up to `starts[i + 1]` with material `materials[i]`, or
+/// with none. The starts are what [`OpKind::Join`] counted, a `u32` for
+/// every run and one for the end, in the hidden output `starts`.
+///
+/// Which material a run has is no part of the value: changing it changes
+/// no key of what is drawn.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Runs {
+    /// The output which holds the starts.
+    pub starts: u32,
+    /// An index into [`Program::materials`] for every run.
+    pub materials: Box<[Option<u32>]>,
 }
 
 /// The name of the hidden parameter which holds the groups of `param`.
@@ -128,9 +146,12 @@ pub enum OpKind {
     /// Its inputs are the parts, and then, if it is `grouped`, the offsets
     /// of every part. Its output is the parts together, and then, if it is
     /// `grouped`, its offsets: each part brings its groups along, and a
-    /// part without groups is one group.
+    /// part without groups is one group. With `starts`, a last output says
+    /// at which element every part starts, and then how many there are in
+    /// all: what the CPU knows of their lengths, never read back.
     Join {
         grouped: bool,
+        starts: bool,
     },
 }
 
@@ -180,6 +201,11 @@ impl Program {
     }
 
     /// The material output `index` is drawn with, if one was set on it.
+    /// The runs output `output` is drawn in, if it has several materials.
+    pub fn runs(&self, output: usize) -> Option<&Runs> {
+        self.outputs[output].runs.as_ref()
+    }
+
     pub fn material(&self, output: usize) -> Option<&MaterialDecl> {
         self.outputs[output]
             .material
