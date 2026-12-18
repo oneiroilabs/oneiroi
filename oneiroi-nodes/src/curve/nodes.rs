@@ -1080,8 +1080,8 @@ mod tests {
         // 11 shapes on its points. Math, Combine XYZ, Separate XYZ, Mix and
         // Noise come of lists and per pixel, which adds 8 values, and there
         // are 6 inputs of materials, Material Output, Standard Material,
-        // Image Texture and Set Material for each of the 121 types which can
-        // be drawn.
+        // Image Texture, Triplanar Texture and Set Material for each of the
+        // 121 types which can be drawn.
         assert_eq!(
             registry.iter().count(),
             22 + 4 * 4
@@ -1094,6 +1094,7 @@ mod tests {
                 + 9 * (1 + 11)
                 + 8
                 + 6
+                + 1
                 + 1
                 + 1
                 + 1

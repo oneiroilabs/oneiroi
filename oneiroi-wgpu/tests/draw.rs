@@ -14,8 +14,8 @@ use oneiroi_core::{
     engine::{Engine, Instance},
     material::{
         AlphaMode, ColorSpace, ConstantKind, Expr, Faces, LayerMask, Lighting, MaterialSettings,
-        STANDARD_INPUTS, ShadedInput, TextureDecl, TextureFilter, TextureWrap, generate, sampler,
-        standard_material,
+        STANDARD_INPUTS, ShadedInput, TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureWrap,
+        generate, sampler, standard_material,
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
@@ -216,7 +216,12 @@ fn material_constants(b: &mut ProgramBuilder) {
         let slot = b.constant(&[value]);
         b.output(name, slot);
     }
-    for (name, value) in [("one", 1.0f32), ("nil", 0.0), ("soft", 0.01)] {
+    for (name, value) in [
+        ("one", 1.0f32),
+        ("nil", 0.0),
+        ("soft", 0.01),
+        ("sharp", 4.0),
+    ] {
         let slot = b.constant(&[value]);
         b.output(name, slot);
     }
@@ -588,6 +593,105 @@ impl Scene {
                 images,
             }),
         );
+    }
+
+    /// Draws the surface unlit with the colour `color`, an expression of
+    /// `exprs`, which reads `images`, from now on. `named` are the outputs
+    /// the constant expressions among `exprs` read.
+    fn colored_by(
+        &mut self,
+        stage: &mut DrawStage,
+        mut exprs: Vec<Expr>,
+        named: &[(u32, &str)],
+        color: u32,
+        images: &[ImageId],
+    ) {
+        let first = exprs.len() as u32;
+        exprs.extend([
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::Vec3),
+        ]);
+        let mut names: Vec<(u32, &str)> = named.to_vec();
+        names.extend([(first, "one"), (first + 1, "nil"), (first + 2, "zero")]);
+        let settings = MaterialSettings {
+            lighting: Lighting::Unlit,
+            ..Default::default()
+        };
+        let (one, nil, zero) = (first, first + 1, first + 2);
+        let generated = generate(
+            &exprs,
+            &[color, one, one, nil, one, nil, zero, one],
+            &settings,
+        );
+        let (store, executor) = self.engine.parts_mut();
+        executor.sync(store);
+        let pages: Vec<_> = generated
+            .constants
+            .iter()
+            .map(|&expr| {
+                let name = names.iter().find(|(at, _)| *at == expr).unwrap().1;
+                let key = self.engine.output_key(&self.instance, name).unwrap();
+                let (store, executor) = self.engine.parts_mut();
+                let handle = store.get(key).unwrap();
+                (executor.page(handle.page).unwrap().clone(), handle)
+            })
+            .collect();
+        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        stage.use_material(
+            0,
+            Some(ViewMaterial {
+                wgsl: &generated.wgsl,
+                structure: generated.structure,
+                settings,
+                constants: &pages,
+                images,
+            }),
+        );
+    }
+
+    /// Draws the surface with the colour of the first of `images` laid on
+    /// it from three sides in `space`, a meter to a repeat, from now on.
+    fn triplanar(&mut self, stage: &mut DrawStage, images: &[ImageId], space: u32) {
+        use ShadedInput::*;
+        let call = |name, args: &[u32]| Expr::Call {
+            name,
+            library: &[TRIPLANAR_WGSL],
+            args: args.into(),
+        };
+        let texture = |uv| Expr::Texture {
+            texture: TextureDecl {
+                path: "stone.png".into(),
+                color: ColorSpace::Linear,
+            },
+            sampler: sampler(TextureWrap::Repeat, TextureFilter::Nearest),
+            uv,
+        };
+        let exprs = vec![
+            Expr::Input(WorldPosition),
+            Expr::Input(RestPosition),
+            Expr::Literal(space),
+            call("triplanar_space", &[0, 1, 2]),
+            Expr::Input(Normal),
+            Expr::Input(RestNormal),
+            call("triplanar_space", &[4, 5, 2]),
+            // Size and sharpness, from 7 on.
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::F32),
+            call("triplanar_uv_x", &[3, 7]),
+            call("triplanar_uv_y", &[3, 7]),
+            call("triplanar_uv_z", &[3, 7]),
+            texture(9),
+            texture(10),
+            texture(11),
+            call("triplanar_weights", &[6, 8]),
+            call("triplanar_blend", &[12, 13, 14, 15]),
+            Expr::Field {
+                of: 16,
+                field: "rgb",
+            },
+        ];
+        self.colored_by(stage, exprs, &[(7, "one"), (8, "sharp")], 17, images);
     }
 
     /// A standard material of the outputs `constants`, in the order of the
@@ -2831,5 +2935,97 @@ fn a_material_reads_its_images() {
                 .count();
             assert_eq!(turned, reds + greens, "{name} {access:?}");
         }
+    }
+}
+
+/// The normal of the shape as its material was set turns with the shape:
+/// it is the normal in the world where nothing turned the shape, and
+/// another one where instances turned it.
+#[test]
+fn the_rest_normal_turns_with_the_shape() {
+    let Some(mut scene) = instances_scene() else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let view = scene.auto(4.0, LodColors::Shaded);
+        let mut pictures = |input| {
+            scene.shown(&mut stage, input);
+            scene.instances(&mut stage, view, 0.0);
+            scene.output(&mut stage, "copies", view);
+            stage.wait_for_pipelines();
+            let pictures = [
+                scene.instances(&mut stage, view, 0.0),
+                scene.output(&mut stage, "copies", view),
+            ];
+            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            pictures
+        };
+        let [instances, copies] = pictures(ShadedInput::Normal);
+        let [rest_instances, rest_copies] = pictures(ShadedInput::RestNormal);
+        assert!(covered(&copies) > 300, "{name}");
+        assert_eq!(different(&copies, &rest_copies), 0, "{name}");
+        assert!(
+            different(&instances, &rest_instances) > covered(&instances) / 4,
+            "{name}"
+        );
+    }
+}
+
+/// A triplanar texture blends three reads of its image to one: an image of
+/// one colour is that colour everywhere. In the space of the shape copies
+/// of it look alike, and only the copies made from instances are turned.
+#[test]
+fn a_triplanar_texture_is_laid_on_from_three_sides() {
+    let Some(mut scene) = instances_scene() else {
+        return;
+    };
+    let (device, queue) = (scene.device.clone(), scene.queue.clone());
+    for (name, mut stage) in stages(&scene) {
+        let view = scene.auto(4.0, LodColors::Shaded);
+        let images = stage.images(&device, &queue);
+        let even = images.add(
+            &device,
+            &queue,
+            &halves([96, 160, 32, 255], [96, 160, 32, 255]),
+        );
+        let halved = images.add(&device, &queue, &halves([255, 0, 0, 255], [0, 255, 0, 255]));
+        let drawn = |scene: &mut Scene, stage: &mut DrawStage, image, space| {
+            scene.triplanar(stage, &[image], space);
+            scene.instances(stage, view, 0.0);
+            scene.output(stage, "copies", view);
+            stage.wait_for_pipelines();
+            let pictures = [
+                scene.instances(stage, view, 0.0),
+                scene.output(stage, "copies", view),
+            ];
+            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            pictures
+        };
+        // The colour of the image read once, at the surface UV.
+        scene.textured(&mut stage, &[even]);
+        scene.instances(&mut stage, view, 0.0);
+        stage.wait_for_pipelines();
+        let once = scene.instances(&mut stage, view, 0.0);
+        let colour = *once.iter().find(|pixel| **pixel != BACKGROUND).unwrap();
+        assert_eq!(
+            once.iter().filter(|pixel| **pixel == colour).count(),
+            covered(&once),
+            "{name}"
+        );
+        for space in [0, 1] {
+            for picture in drawn(&mut scene, &mut stage, even, space) {
+                assert!(covered(&picture) > 300, "{name}");
+                let off = picture
+                    .iter()
+                    .filter(|pixel| **pixel != BACKGROUND && **pixel != colour)
+                    .count();
+                assert_eq!(off, 0, "{name}: space {space}");
+            }
+        }
+
+        let [world_instances, world_copies] = drawn(&mut scene, &mut stage, halved, 0);
+        let [rest_instances, rest_copies] = drawn(&mut scene, &mut stage, halved, 1);
+        assert_eq!(different(&world_copies, &rest_copies), 0, "{name}");
+        assert!(different(&world_instances, &rest_instances) > 100, "{name}");
     }
 }

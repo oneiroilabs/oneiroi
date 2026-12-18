@@ -3123,6 +3123,7 @@ mod tests {
                 "Material / Set Material",
                 "Material / Standard Material",
                 "Material / Surface UV",
+                "Material / Triplanar Texture",
                 "Surface / Cone",
                 "Surface / Cylinder",
                 "Surface / Disk",

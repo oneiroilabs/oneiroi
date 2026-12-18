@@ -28,7 +28,7 @@ use crate::types::{FieldType, Layout, Scalar, TypeInfo};
 /// interface, or a function every material uses. It is part of every
 /// [structure](Generated::structure), so a shader of an older version is
 /// never used for a newer material.
-pub const LIBRARY_VERSION: u32 = 2;
+pub const LIBRARY_VERSION: u32 = 3;
 
 /// The type of a value which is worked out for every pixel a surface is
 /// drawn at. Lowering never stores one: it becomes part of the shader of
@@ -224,6 +224,9 @@ pub enum ShadedInput {
     RestPosition,
     /// Which way the surface faces there, in the world.
     Normal,
+    /// Which way it faces on the shape as it was when its material was
+    /// set, like [`ShadedInput::RestPosition`].
+    RestNormal,
     /// Where on its patch: `u` and `v` from `0` to `1`, and `0`.
     SurfaceUv,
     /// Which part of the shape it is on, like the side of a box, as a
@@ -243,6 +246,7 @@ impl ShadedInput {
             Self::WorldPosition => "world_position",
             Self::RestPosition => "rest_position",
             Self::Normal => "normal",
+            Self::RestNormal => "rest_normal",
             Self::SurfaceUv => "surface_uv",
             Self::Part => "part",
             Self::Instance => "instance",
@@ -264,6 +268,7 @@ struct MaterialInput {
     world_position: vec3<f32>,
     rest_position: vec3<f32>,
     normal: vec3<f32>,
+    rest_normal: vec3<f32>,
     surface_uv: vec3<f32>,
     part: f32,
     instance: u32,
@@ -330,7 +335,56 @@ pub enum ShaderOp {
     /// a value per pixel, and the choices of [`TextureInput`]; its outputs
     /// are the colour and the alpha there.
     Texture,
+    /// Triplanar Texture: an [`IMAGE`] read three times, along the axes of
+    /// a space, and blended by the normal there, see [`TRIPLANAR_WGSL`].
+    /// Its inputs are in the order of [`TriplanarInput`]; its outputs are
+    /// the colour and the alpha.
+    Triplanar,
 }
+
+/// The inputs of Triplanar Texture, by their place.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TriplanarInput {
+    Image,
+    Size,
+    Sharpness,
+    Space,
+    Filter,
+    Color,
+}
+
+/// What Triplanar Texture calls: where on the image a point is seen from
+/// each axis, and how much each of the three counts for a normal.
+pub const TRIPLANAR_WGSL: &str = "
+fn triplanar_space(world: vec3<f32>, rest: vec3<f32>, space: u32) -> vec3<f32> {
+    return select(world, rest, space == 1u);
+}
+
+// Seen along x, y and z: the other two axes, in repeats of the image, with
+// v growing downwards like the rows of an image.
+fn triplanar_uv_x(position: vec3<f32>, size: f32) -> vec3<f32> {
+    return vec3<f32>(position.z, -position.y, 0.0) / size;
+}
+
+fn triplanar_uv_y(position: vec3<f32>, size: f32) -> vec3<f32> {
+    return vec3<f32>(position.x, -position.z, 0.0) / size;
+}
+
+fn triplanar_uv_z(position: vec3<f32>, size: f32) -> vec3<f32> {
+    return vec3<f32>(position.x, -position.y, 0.0) / size;
+}
+
+// How much each side counts, summing to 1.
+fn triplanar_weights(normal: vec3<f32>, sharpness: f32) -> vec3<f32> {
+    let w = pow(abs(normal), vec3<f32>(max(sharpness, 1.0)));
+    return w / max(w.x + w.y + w.z, 1e-6);
+}
+
+fn triplanar_blend(x: vec4<f32>, y: vec4<f32>, z: vec4<f32>, weights: vec3<f32>) -> vec4<f32> {
+    return x * weights.x + y * weights.y + z * weights.z;
+}
+";
 
 /// The inputs of Image Texture, by their place.
 #[repr(u32)]

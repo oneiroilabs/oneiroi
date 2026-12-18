@@ -9,8 +9,8 @@ use oneiroi_core::{
     material::{
         AlphaMode, ColorSpace, ConstantKind, Expr, Faces, Lighting, MATERIAL,
         MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput, STANDARD_INPUTS,
-        STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, TextureDecl, TextureFilter, TextureInput,
-        TextureWrap, generate, sampler,
+        STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, TRIPLANAR_WGSL, TextureDecl,
+        TextureFilter, TextureInput, TextureWrap, TriplanarInput, generate, sampler,
     },
     node::{GenericNode, Items, NodeDef, PortDecl},
     program::{BuildError, Program, ProgramId, SlotId, SlotSource},
@@ -404,6 +404,68 @@ impl Lowerer<'_> {
                 });
                 let alpha = self.push(Expr::Field {
                     of: sample,
+                    field: "a",
+                });
+                Ok(vec![
+                    Arg::Shaded(rgb, Shaded::Vec3),
+                    Arg::Shaded(alpha, Shaded::F32),
+                ])
+            }
+            ShaderOp::Triplanar => {
+                use oneiroi_core::material::ShadedInput;
+                let input =
+                    |input: TriplanarInput| (&node.inputs[input as usize], args[input as usize]);
+                let (port, arg) = input(TriplanarInput::Image);
+                let path = self.image(port, arg)?;
+                let (port, arg) = input(TriplanarInput::Size);
+                let size = self.expr(node, port, arg)?;
+                let (port, arg) = input(TriplanarInput::Sharpness);
+                let sharpness = self.expr(node, port, arg)?;
+                let choice = |input: TriplanarInput| {
+                    let (port, arg) = (&node.inputs[input as usize], args[input as usize]);
+                    self.literal(port, arg)
+                };
+                let picked = choice(TriplanarInput::Space)?;
+                let filter = TextureFilter::of_choice(choice(TriplanarInput::Filter)?);
+                let color = ColorSpace::of_choice(choice(TriplanarInput::Color)?);
+                let space = self.push(Expr::Literal(picked));
+                let call = |lowerer: &mut Self, name, args: &[u32]| {
+                    lowerer.push(Expr::Call {
+                        name,
+                        library: &[TRIPLANAR_WGSL],
+                        args: args.into(),
+                    })
+                };
+                let world = self.push(Expr::Input(ShadedInput::WorldPosition));
+                let rest = self.push(Expr::Input(ShadedInput::RestPosition));
+                let position = call(self, "triplanar_space", &[world, rest, space]);
+                let world = self.push(Expr::Input(ShadedInput::Normal));
+                let rest = self.push(Expr::Input(ShadedInput::RestNormal));
+                let normal = call(self, "triplanar_space", &[world, rest, space]);
+                let texture = TextureDecl { path, color };
+                let way = sampler(TextureWrap::Repeat, filter);
+                let mut samples = [0; 3];
+                for (sample, name) in
+                    samples
+                        .iter_mut()
+                        .zip(["triplanar_uv_x", "triplanar_uv_y", "triplanar_uv_z"])
+                {
+                    let uv = call(self, name, &[position, size]);
+                    *sample = self.push(Expr::Texture {
+                        texture: texture.clone(),
+                        sampler: way,
+                        uv,
+                    });
+                }
+                let weights = call(self, "triplanar_weights", &[normal, sharpness]);
+                let [x, y, z] = samples;
+                let blend = call(self, "triplanar_blend", &[x, y, z, weights]);
+                let rgb = self.push(Expr::Field {
+                    of: blend,
+                    field: "rgb",
+                });
+                let alpha = self.push(Expr::Field {
+                    of: blend,
                     field: "a",
                 });
                 Ok(vec![
