@@ -20,6 +20,7 @@ pollster = "0.4"
 
 oneiroi-core.workspace = true
 bytemuck.workspace = true
+half.workspace = true
 glam.workspace = true
 wgpu.workspace = true
 

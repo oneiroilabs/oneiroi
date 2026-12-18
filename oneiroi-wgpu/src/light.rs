@@ -2,6 +2,7 @@
 //! environment prefiltered on the GPU once, when it is made. See
 //! `lighting.wgsl` in the core for how a material reads it.
 
+mod hdr;
 mod tonemap;
 
 use std::fmt::Write;
@@ -9,6 +10,7 @@ use std::fmt::Write;
 use glam::Vec3;
 use oneiroi_core::shader::LightingArgs;
 
+pub use hdr::{Equirect, HdrError, read_hdr, to_rgbe};
 pub use tonemap::{HDR_FORMAT, Tonemapper, tonemapped_at_texel};
 
 /// A clear sky with a sun, the default environment. The sky is light from
@@ -70,15 +72,15 @@ impl Sky {
         1.0 / (2.0f32.powf(self.ev100) * 1.2)
     }
 
-    /// `fn radiance(dir: vec3<f32>) -> vec3<f32>` of this sky, which the
-    /// prefiltering and the background read.
+    /// `fn radiance(dir: vec3<f32>, lod: f32) -> vec3<f32>` of this sky,
+    /// which the prefiltering reads. It has no texels to blur.
     fn radiance_wgsl(&self) -> String {
         let v = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
         let sun = self.sun_direction.normalize_or(Vec3::Y);
         let mut wgsl = String::new();
         let _ = writeln!(
             wgsl,
-            "fn radiance(dir: vec3<f32>) -> vec3<f32> {{
+            "fn radiance(dir: vec3<f32>, lod: f32) -> vec3<f32> {{
     let up = dir.y;
     let sky = mix({horizon}, {zenith}, sqrt(saturate(up)));
     let glow = {sun_color} * {glow:?} * pow(saturate(dot(dir, {sun})), 8.0);
@@ -113,7 +115,12 @@ const SH_SAMPLES: u32 = 64 * 256;
 /// of a draw shader with a material binds. Cheap to clone.
 #[derive(Clone)]
 pub struct Environment {
+    /// The sun, and the exposure; for an image, a sun of no light where
+    /// its brightest texel is.
     sky: Sky,
+    /// How much brighter the light from around is drawn than it is stored,
+    /// before the exposure.
+    intensity: f32,
     args: wgpu::Buffer,
     sh: wgpu::Buffer,
     glossy: wgpu::TextureView,
@@ -173,6 +180,53 @@ impl Environment {
     /// Prefilters `sky` on the GPU: submitted at once, nothing waits for
     /// it, and whatever draws with it after runs after it.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sky: &Sky) -> Self {
+        Self::prefiltered(device, queue, *sky, 1.0, Source::Sky(sky.radiance_wgsl()))
+    }
+
+    /// Prefilters an image of the light from all around, `intensity` times
+    /// as bright as it is stored, on the GPU: see [`Environment::new`]. The
+    /// texels of `image` wrap around the sphere from its top row, straight
+    /// up, to its bottom row, straight down, and from its left edge around
+    /// the way −z, +x, +z, −x: the middle column is −z.
+    ///
+    /// An image has its sun in it already, so there is no sun besides: the
+    /// direction of its brightest texel is kept as where the sun is, for
+    /// what needs one, like shadows.
+    pub fn from_equirect(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &Equirect,
+        intensity: f32,
+    ) -> Self {
+        let brightest = image
+            .texels
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| luminance(**a).total_cmp(&luminance(**b)))
+            .map_or(0, |(index, _)| index);
+        let (x, y) = (
+            brightest as u32 % image.width,
+            brightest as u32 / image.width,
+        );
+        let sky = Sky {
+            sun_direction: equirect_direction(
+                (x as f32 + 0.5) / image.width as f32,
+                (y as f32 + 0.5) / image.height as f32,
+            ),
+            sun_illuminance: 0.0,
+            ..Sky::default()
+        };
+        let texture = upload_equirect(device, queue, image);
+        Self::prefiltered(device, queue, sky, intensity, Source::Equirect(texture))
+    }
+
+    fn prefiltered(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sky: Sky,
+        intensity: f32,
+        source: Source,
+    ) -> Self {
         let glossy = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Oneiroi Glossy Environment"),
             size: wgpu::Extent3d {
@@ -193,7 +247,7 @@ impl Environment {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        Self::prefilter(device, queue, sky, &glossy, &sh);
+        Self::prefilter(device, queue, &source, &glossy, &sh);
 
         let args = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Oneiroi Lighting Args"),
@@ -235,7 +289,8 @@ impl Environment {
             ],
         });
         let environment = Self {
-            sky: *sky,
+            sky,
+            intensity,
             args,
             sh,
             glossy,
@@ -249,18 +304,35 @@ impl Environment {
     fn prefilter(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        sky: &Sky,
+        source: &Source,
         glossy: &wgpu::Texture,
         sh: &wgpu::Buffer,
     ) {
-        let source = format!(
-            "{}\n{}",
-            sky.radiance_wgsl(),
-            include_str!("light/environment.wgsl")
-        );
+        // A source without texels still binds some, which it never reads.
+        let (radiance, texture) = match source {
+            Source::Sky(radiance) => (radiance.as_str(), placeholder(device)),
+            Source::Equirect(texture) => (EQUIRECT_RADIANCE, texture.clone()),
+        };
+        let texel_solid_angle = match source {
+            Source::Sky(_) => 0.0,
+            Source::Equirect(texture) => {
+                4.0 * std::f32::consts::PI / (texture.width() * texture.height()) as f32
+            }
+        };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Oneiroi Prefilter"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{radiance}\n{}", include_str!("light/environment.wgsl")).into(),
+            ),
+        });
+        let source_view = texture.create_view(&Default::default());
+        let source_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Oneiroi Environment Source"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Oneiroi Prefilter"),
@@ -293,6 +365,22 @@ impl Environment {
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -333,7 +421,12 @@ impl Environment {
                 ),
                 false => (0, SH_SAMPLES, 0.0),
             };
-            words[at..at + 3].copy_from_slice(&[size, samples, roughness.to_bits()]);
+            words[at..at + 4].copy_from_slice(&[
+                size,
+                samples,
+                roughness.to_bits(),
+                texel_solid_angle.to_bits(),
+            ]);
         }
         queue.write_buffer(&uniforms, 0, bytemuck::cast_slice(&words));
 
@@ -373,6 +466,14 @@ impl Environment {
                             binding: 2,
                             resource: sh.as_entire_binding(),
                         },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&source_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&source_sampler),
+                        },
                     ],
                 });
                 pass.set_bind_group(0, &bind_group, &[]);
@@ -389,9 +490,16 @@ impl Environment {
         queue.submit([encoder.finish()]);
     }
 
-    /// The sky this was made of.
+    /// The sky this was made of: for an image, its exposure and where its
+    /// sun is.
     pub fn sky(&self) -> &Sky {
         &self.sky
+    }
+
+    /// How much brighter the light from around is drawn than it is stored,
+    /// exposed.
+    pub fn exposed(&self) -> f32 {
+        self.intensity * self.sky.exposure()
     }
 
     /// Lights what is drawn with it next as seen from `eye`, see
@@ -400,6 +508,7 @@ impl Environment {
         let sky = &self.sky;
         let exposure = sky.exposure();
         let sun = sky.sun_color * sky.sun_illuminance * exposure;
+        let environment = self.exposed();
         let args = LightingArgs {
             eye,
             sun_direction: sky
@@ -408,7 +517,7 @@ impl Environment {
                 .extend(0.0)
                 .to_array(),
             sun: sun.extend(0.0).to_array(),
-            environment: exposure,
+            environment,
             mips: GLOSSY_MIPS as f32,
             _padding: [0.0; 2],
         };
@@ -436,3 +545,167 @@ impl Environment {
         GLOSSY_MIPS
     }
 }
+
+/// What an environment is prefiltered from.
+enum Source {
+    /// `fn radiance` of a [`Sky`].
+    Sky(String),
+    /// An image of [`Environment::from_equirect`], with all of its mips.
+    Equirect(wgpu::Texture),
+}
+
+/// `fn radiance` of an image wrapped around the sphere, see
+/// [`Environment::from_equirect`].
+const EQUIRECT_RADIANCE: &str = "
+fn radiance(dir: vec3<f32>, lod: f32) -> vec3<f32> {
+    let uv = vec2<f32>(
+        0.5 + atan2(dir.x, -dir.z) / (2.0 * 3.14159265),
+        acos(clamp(dir.y, -1.0, 1.0)) / 3.14159265,
+    );
+    return textureSampleLevel(source, source_sampler, uv, lod).rgb;
+}
+";
+
+/// The direction `(u, v)` of an image of [`Environment::from_equirect`]
+/// looks along, the inverse of `EQUIRECT_RADIANCE`.
+fn equirect_direction(u: f32, v: f32) -> Vec3 {
+    let (phi, theta) = ((u - 0.5) * std::f32::consts::TAU, v * std::f32::consts::PI);
+    Vec3::new(
+        theta.sin() * phi.sin(),
+        theta.cos(),
+        -theta.sin() * phi.cos(),
+    )
+}
+
+fn luminance(rgb: [f32; 3]) -> f32 {
+    0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+}
+
+/// A texture to bind where nothing reads one.
+fn placeholder(device: &wgpu::Device) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Oneiroi Placeholder"),
+        size: wgpu::Extent3d::default(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+/// Uploads `image` with all of its mips, each made on the GPU from the one
+/// before by averaging 2×2 texels.
+fn upload_equirect(device: &wgpu::Device, queue: &wgpu::Queue, image: &Equirect) -> wgpu::Texture {
+    let mips = image.width.max(image.height).ilog2() + 1;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Oneiroi Environment Image"),
+        size: wgpu::Extent3d {
+            width: image.width,
+            height: image.height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mips,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let texels: Vec<[u16; 4]> = image
+        .texels
+        .iter()
+        .map(|&[r, g, b]| [r, g, b, 1.0].map(|channel| half::f16::from_f32(channel).to_bits()))
+        .collect();
+    queue.write_texture(
+        texture.as_image_copy(),
+        bytemuck::cast_slice(&texels),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(image.width * 8),
+            rows_per_image: None,
+        },
+        texture.size(),
+    );
+
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Oneiroi Downsample"),
+        source: wgpu::ShaderSource::Wgsl(DOWNSAMPLE.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("Oneiroi Downsample"),
+        layout: None,
+        module: &module,
+        entry_point: Some("cs_downsample"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let layout = pipeline.get_bind_group_layout(0);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        for mip in 1..mips {
+            let view = |level, usage| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    usage: Some(usage),
+                    ..Default::default()
+                })
+            };
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Oneiroi Downsample"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view(
+                            mip - 1,
+                            wgpu::TextureUsages::TEXTURE_BINDING,
+                        )),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&view(
+                            mip,
+                            wgpu::TextureUsages::STORAGE_BINDING,
+                        )),
+                    },
+                ],
+            });
+            pass.set_bind_group(0, &bind_group, &[]);
+            let (width, height) = ((image.width >> mip).max(1), (image.height >> mip).max(1));
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+    }
+    queue.submit([encoder.finish()]);
+    texture
+}
+
+/// One mip of an image from the one before it: each texel the average of
+/// the 2×2 it covers. At the edge of an odd size the last texel counts
+/// twice.
+const DOWNSAMPLE: &str = "
+@group(0) @binding(0) var larger: texture_2d<f32>;
+@group(0) @binding(1) var smaller: texture_storage_2d<rgba16float, write>;
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_downsample(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = textureDimensions(smaller);
+    if (id.x >= size.x || id.y >= size.y) {
+        return;
+    }
+    let last = textureDimensions(larger) - 1u;
+    var sum = vec4<f32>(0.0);
+    for (var dy = 0u; dy < 2u; dy++) {
+        for (var dx = 0u; dx < 2u; dx++) {
+            sum += textureLoad(larger, min(id.xy * 2u + vec2<u32>(dx, dy), last), 0);
+        }
+    }
+    textureStore(smaller, id.xy, sum / 4.0);
+}
+";

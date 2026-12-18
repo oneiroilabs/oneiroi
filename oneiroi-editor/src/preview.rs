@@ -4,7 +4,10 @@
 //! graphics device only while it draws, so what the application planned is
 //! executed here, on that device, right before it is shown.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    thread::JoinHandle,
+};
 
 use glam::{Vec2, Vec3};
 use iced::{
@@ -19,7 +22,7 @@ use oneiroi_core::{
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
     Scattered, ViewMaterial,
-    light::{Environment, HDR_FORMAT, Sky, Tonemapper},
+    light::{Environment, Equirect, HDR_FORMAT, Sky, Tonemapper, read_hdr},
     orbit::OrbitCamera,
 };
 
@@ -258,6 +261,29 @@ fn pipeline_cache_dir() -> Option<std::path::PathBuf> {
     base.map(|base| base.join("oneiroi").join("pipelines"))
 }
 
+/// Reads the image of the light around which `ONEIROI_ENVIRONMENT` names,
+/// a Radiance `.hdr` file, on a thread of its own. Without one the preview
+/// is lit by the default sky.
+fn load_environment() -> Option<JoinHandle<Result<Equirect, String>>> {
+    let path = std::path::PathBuf::from(std::env::var_os("ONEIROI_ENVIRONMENT")?);
+    Some(std::thread::spawn(move || {
+        std::fs::read(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| read_hdr(&bytes).map_err(|error| error.to_string()))
+            .map_err(|error| format!("could not read {}: {error}", path.display()))
+    }))
+}
+
+/// How much brighter than it is stored an image of the light around is
+/// drawn, before the exposure of 9.7 EV: `ONEIROI_ENVIRONMENT_INTENSITY`,
+/// 1000 unless it says otherwise, about what Bevy's examples use.
+fn environment_intensity() -> f32 {
+    std::env::var("ONEIROI_ENVIRONMENT_INTENSITY")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(1000.0)
+}
+
 pub struct PreviewPipeline {
     stage: DrawStage,
     mesh: MeshPreview,
@@ -265,6 +291,9 @@ pub struct PreviewPipeline {
     /// screen: everything is drawn into light first.
     tonemapper: Tonemapper,
     environment: Environment,
+    /// An image of the light around being read on another thread, which
+    /// replaces the sky once it is there.
+    loading: Option<JoinHandle<Result<Equirect, String>>>,
     drawing: Drawing,
     /// The generation of the session the mesh was uploaded for.
     uploaded: Option<u64>,
@@ -290,6 +319,7 @@ impl Pipeline for PreviewPipeline {
             mesh: MeshPreview::new(device, HDR_FORMAT),
             tonemapper: Tonemapper::new(device, queue, format),
             environment,
+            loading: load_environment(),
             drawing: Drawing::Nothing,
             uploaded: None,
             bounds: (0.0, 0.0, 1.0, 1.0),
@@ -381,6 +411,27 @@ impl Shot {
         {
             let _span = crate::profile::span("prepare.run");
             session.run();
+        }
+
+        // The image of the light around, once it is read.
+        if pipeline
+            .loading
+            .as_ref()
+            .is_some_and(|loading| loading.is_finished())
+            && let Some(loading) = pipeline.loading.take()
+        {
+            let loaded = loading
+                .join()
+                .unwrap_or_else(|_| Err("reading the environment panicked".into()));
+            match loaded {
+                Ok(image) => {
+                    let environment =
+                        Environment::from_equirect(device, queue, &image, environment_intensity());
+                    pipeline.stage.use_environment(environment.clone());
+                    pipeline.environment = environment;
+                }
+                Err(error) => eprintln!("oneiroi: {error}"),
+            }
         }
 
         let mut camera = self.camera;

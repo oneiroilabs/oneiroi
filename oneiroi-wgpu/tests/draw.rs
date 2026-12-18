@@ -25,7 +25,7 @@ use oneiroi_nodes::{
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
     MeshPreview, SharedPipelines, ViewMaterial,
-    light::{Environment, Sky, Tonemapper, tonemapped_at_texel},
+    light::{Environment, Equirect, Sky, Tonemapper, read_hdr, to_rgbe, tonemapped_at_texel},
     orbit::OrbitCamera,
 };
 
@@ -1829,6 +1829,96 @@ fn the_sky_is_drawn_where_its_light_comes_from() {
         assert!(
             corners.iter().all(|corner| *corner + 20 < middle),
             "{sun}: {middle} {corners:?}"
+        );
+    }
+}
+
+/// An image of the light around, read from a `.hdr` file, lights like a
+/// sky: light only from above leans the harmonics up and is half of the
+/// light from everywhere, and a bright spot in it is where its sun is
+/// taken to be and where the sky behind shows it.
+#[test]
+fn an_image_of_the_light_around_lights_like_a_sky() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let (width, height) = (128u32, 64u32);
+    let image = |spot: Option<(u32, u32)>| {
+        let mut file =
+            format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {height} +X {width}\n").into_bytes();
+        for y in 0..height {
+            for x in 0..width {
+                let light = match spot {
+                    // Brightest in its middle.
+                    Some(spot) => match (x.abs_diff(spot.0), y.abs_diff(spot.1)) {
+                        (0, 0) => [60.0; 3],
+                        (0..=2, 0..=2) => [50.0; 3],
+                        _ => [0.0; 3],
+                    },
+                    None => [if y < height / 2 { 1.0 } else { 0.0 }; 3],
+                };
+                file.extend(to_rgbe(light));
+            }
+        }
+        read_hdr(&file).unwrap()
+    };
+
+    let above: Equirect = image(None);
+    let environment = Environment::from_equirect(&device, &queue, &above, 1.0);
+    let sh = read_back(&device, &queue, environment.sh());
+    // Half of the constant of light 1 from everywhere, `√(4π) / 2`.
+    let half = (4.0 * std::f32::consts::PI).sqrt() / 2.0;
+    assert!((sh[0] - half).abs() < 0.02 * half, "{sh:?}");
+    assert!(sh[4] > 0.5 && sh[12].abs() < 0.02, "{sh:?}");
+
+    // A large image is read through its smaller mips where samples are
+    // far apart: they keep all of its light.
+    let everywhere = Equirect {
+        width: 1024,
+        height: 512,
+        texels: vec![[1.0; 3]; 1024 * 512],
+    };
+    let sh = read_back(
+        &device,
+        &queue,
+        Environment::from_equirect(&device, &queue, &everywhere, 1.0).sh(),
+    );
+    assert!((sh[0] - 2.0 * half).abs() < 0.01 * half, "{sh:?}");
+
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut tonemapper = Tonemapper::new(&device, &queue, format);
+    tonemapper.hdr(&device, (SIZE, SIZE));
+    for spot in [(20, 20), (90, 28), (60, 12)] {
+        // As bright as it is stored, after the exposure.
+        let intensity = 1.0 / Sky::default().exposure();
+        let environment =
+            Environment::from_equirect(&device, &queue, &image(Some(spot)), intensity);
+        let sun = environment.sky().sun_direction;
+        let mut camera = OrbitCamera::default();
+        camera.frame(Vec3::ZERO, 7.0);
+        camera.yaw_pitch_delta((-sun.x).atan2(-sun.z), sun.y.asin());
+        tonemapper.prepare_sky(&device, &queue, &environment, camera.view_projection(1.0));
+        let pixels = picture_in(
+            &device,
+            &queue,
+            format,
+            wgpu::Color::BLACK,
+            |encoder, target| {
+                tonemapper.draw_sky(encoder);
+                tonemapper.resolve(encoder, target, None);
+            },
+        );
+        let at = |x: u32, y: u32| pixels[(y * SIZE + x) as usize][1];
+        let middle = at(SIZE / 2, SIZE / 2);
+        let corners = [
+            at(0, 0),
+            at(SIZE - 1, 0),
+            at(0, SIZE - 1),
+            at(SIZE - 1, SIZE - 1),
+        ];
+        assert!(
+            middle > 100 && corners.iter().all(|corner| *corner < 20),
+            "{spot:?} {sun}: {middle} {corners:?}"
         );
     }
 }

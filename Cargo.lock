@@ -6000,6 +6000,7 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "glam 0.32.1",
+ "half",
  "oneiroi-core",
  "oneiroi-nodes",
  "pollster",
