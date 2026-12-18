@@ -1,0 +1,507 @@
+//! Materials: how a surface looks where it is drawn, worked out for every
+//! pixel by a shader made of the material nodes of a graph.
+//!
+//! Material nodes live in the same graph as every other node. What they
+//! work with are values per pixel, of the types [`Shaded`]: a Noise of a
+//! list of points is a list of numbers, a Noise of the position of a pixel
+//! is a number for every pixel. Such a value is never stored. Lowering
+//! turns everything which leads to a Material Output into an expression of
+//! [`Expr`]s, and [`generate`] writes the WGSL of the material from it.
+//!
+//! Every number which is typed in or linked from an ordinary node is a
+//! constant of the material, read out of a buffer by the shader. Changing
+//! one changes no shader, only what is in the buffer. The
+//! [structure](Generated::structure) of a material says which shader it
+//! needs: two materials with the same nodes and settings share it.
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
+
+use crate::types::{FieldType, Layout, Scalar, TypeInfo};
+
+/// Counts up whenever what the WGSL of materials means changes: the
+/// interface, or a function every material uses. It is part of every
+/// [structure](Generated::structure), so a shader of an older version is
+/// never used for a newer material.
+pub const LIBRARY_VERSION: u32 = 1;
+
+/// The type of a value which is worked out for every pixel a surface is
+/// drawn at. Lowering never stores one: it becomes part of the shader of
+/// the material it ends up in.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Shaded {
+    F32,
+    Vec3,
+}
+
+/// A type of values per pixel or of materials: only for the ports of
+/// nodes, as nothing of it is ever stored. A word stands for it where a
+/// size is asked for.
+const fn lowered(name: &'static str, wgsl: &'static str, field: FieldType) -> TypeInfo {
+    TypeInfo {
+        name,
+        wgsl,
+        words: 1,
+        scalar: Scalar::F32,
+        layout: Layout::Value(field),
+        parts: false,
+        prototype: None,
+    }
+}
+
+impl Shaded {
+    pub const ALL: [Shaded; 2] = [Shaded::F32, Shaded::Vec3];
+
+    /// The type of a number per pixel.
+    pub const F32_INFO: TypeInfo = lowered("shaded<f32>", "f32", FieldType::F32);
+    /// The type of a vector per pixel.
+    pub const VEC3_INFO: TypeInfo = lowered("shaded<vec3>", "vec3<f32>", FieldType::Vec3);
+
+    pub const fn info(self) -> TypeInfo {
+        match self {
+            Self::F32 => Self::F32_INFO,
+            Self::Vec3 => Self::VEC3_INFO,
+        }
+    }
+
+    /// The type of one value of it, which a single value of is the same
+    /// for every pixel.
+    pub fn uniform(self) -> TypeInfo {
+        use crate::types::DataType;
+        match self {
+            Self::F32 => f32::INFO,
+            Self::Vec3 => glam::Vec3::INFO,
+        }
+    }
+
+    /// Which of these `ty` is, if any.
+    pub fn of(ty: &TypeInfo) -> Option<Shaded> {
+        Self::ALL.into_iter().find(|shaded| shaded.info() == *ty)
+    }
+
+    /// The type per pixel a single value of `ty` turns into, if any.
+    pub fn lifted(ty: &TypeInfo) -> Option<Shaded> {
+        Self::ALL.into_iter().find(|shaded| shaded.uniform() == *ty)
+    }
+
+    pub const fn wgsl(self) -> &'static str {
+        match self {
+            Self::F32 => "f32",
+            Self::Vec3 => "vec3<f32>",
+        }
+    }
+}
+
+/// The type of a material, what Material Output makes and Set Material
+/// takes. Like [`Shaded`] values it is never stored: lowering binds it to
+/// the shapes it is set on.
+pub const MATERIAL: TypeInfo = lowered("material", "u32", FieldType::U32);
+
+/// What a material knows about the pixel it is worked out for, the fields
+/// of `MaterialInput` in [`MATERIAL_INTERFACE`].
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ShadedInput {
+    /// Where the pixel is in the world.
+    WorldPosition,
+    /// Where it is on the shape as it was when its material was set,
+    /// before it was placed anywhere: the same however the shape is moved,
+    /// turned or copied afterwards.
+    RestPosition,
+    /// Which way the surface faces there, in the world.
+    Normal,
+    /// Where on its patch: `u` and `v` from `0` to `1`, and `0`.
+    SurfaceUv,
+    /// Which part of the shape it is on, like the side of a box, as a
+    /// number.
+    Part,
+    /// A number which is the same for the whole of an instance and
+    /// different for every other one, whatever it is drawn among.
+    Instance,
+    /// Where the origin of the instance is in the world.
+    InstancePosition,
+}
+
+impl ShadedInput {
+    /// The field of `MaterialInput` it is read from.
+    pub const fn field(self) -> &'static str {
+        match self {
+            Self::WorldPosition => "world_position",
+            Self::RestPosition => "rest_position",
+            Self::Normal => "normal",
+            Self::SurfaceUv => "surface_uv",
+            Self::Part => "part",
+            Self::Instance => "instance",
+            Self::InstancePosition => "instance_position",
+        }
+    }
+}
+
+/// What the host puts around every material: what it gets, what it gives
+/// back, and where its constants are. The host defines
+/// `fn material_constant(index: u32) -> vec4<f32>`.
+pub const MATERIAL_INTERFACE: &str = "
+struct MaterialInput {
+    world_position: vec3<f32>,
+    rest_position: vec3<f32>,
+    normal: vec3<f32>,
+    surface_uv: vec3<f32>,
+    part: f32,
+    instance: u32,
+    instance_position: vec3<f32>,
+}
+
+struct MaterialSurface {
+    base_color: vec3<f32>,
+    alpha: f32,
+    alpha_cutoff: f32,
+    metallic: f32,
+    perceptual_roughness: f32,
+    reflectance: f32,
+    emissive: vec3<f32>,
+    occlusion: f32,
+}
+";
+
+/// The fields of `MaterialSurface`, which are the inputs of Material
+/// Output in this order, and their types.
+pub const SURFACE_FIELDS: [(&str, Shaded); 8] = [
+    ("base_color", Shaded::Vec3),
+    ("alpha", Shaded::F32),
+    ("alpha_cutoff", Shaded::F32),
+    ("metallic", Shaded::F32),
+    ("perceptual_roughness", Shaded::F32),
+    ("reflectance", Shaded::F32),
+    ("emissive", Shaded::Vec3),
+    ("occlusion", Shaded::F32),
+];
+
+/// What a material node is to lowering, by the id of its version which
+/// takes and gives values per pixel. See
+/// [`NodeRegistry::register_shader`](crate::node::NodeRegistry::register_shader).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShaderOp {
+    /// Gives what the pixel knows about itself.
+    Input(ShadedInput),
+    /// Calls the WGSL function `name`: with the fields `inputs` first, and
+    /// then with every input of the node in their order. A value per pixel
+    /// is passed as it is, a choice as the number it is (`2u`), which
+    /// makes it part of the shader, and any other single value as a
+    /// constant. `library` defines `name` and everything it uses; equal
+    /// strings are written once. A node of several outputs gets the
+    /// fields of what `name` returns, by the names of the outputs.
+    Function {
+        name: &'static str,
+        library: &'static [&'static str],
+        inputs: &'static [ShadedInput],
+    },
+    /// Material Output: its inputs are the [`SURFACE_FIELDS`], and then
+    /// the choices of [`MaterialSettings`], see [`OutputInput`].
+    Output,
+    /// Set Material: its inputs are a shape and a material, its output is
+    /// the shape, which is drawn with that material from then on.
+    Bind,
+}
+
+/// The inputs of Material Output behind the [`SURFACE_FIELDS`].
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputInput {
+    AlphaMode = SURFACE_FIELDS.len() as u32,
+    Faces,
+    Lighting,
+}
+
+/// How what is behind a surface shows through it.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AlphaMode {
+    /// Not at all: alpha is ignored.
+    #[default]
+    Opaque,
+    /// Fully where alpha is below the cutoff, else not at all.
+    Mask,
+}
+
+impl AlphaMode {
+    pub const CHOICES: &[&str] = &["opaque", "mask"];
+
+    pub fn of_choice(choice: u32) -> Self {
+        match choice {
+            0 => Self::Opaque,
+            _ => Self::Mask,
+        }
+    }
+}
+
+/// Which sides of a surface are drawn.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Faces {
+    /// Only the side its normal points out of. The other is never seen
+    /// on a closed shape, so it is not drawn.
+    #[default]
+    Front,
+    /// Both, like a leaf or a sheet.
+    Both,
+}
+
+impl Faces {
+    pub const CHOICES: &[&str] = &["front", "both"];
+
+    pub fn of_choice(choice: u32) -> Self {
+        match choice {
+            0 => Self::Front,
+            _ => Self::Both,
+        }
+    }
+}
+
+/// Whether light changes how a surface looks.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Lighting {
+    #[default]
+    Lit,
+    /// It is its base color everywhere, like a sky or a sign which glows.
+    Unlit,
+}
+
+impl Lighting {
+    pub const CHOICES: &[&str] = &["lit", "unlit"];
+
+    pub fn of_choice(choice: u32) -> Self {
+        match choice {
+            0 => Self::Lit,
+            _ => Self::Unlit,
+        }
+    }
+}
+
+/// What a material changes about how it is drawn, apart from its shader:
+/// part of its [structure](Generated::structure).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct MaterialSettings {
+    pub alpha_mode: AlphaMode,
+    pub faces: Faces,
+    pub lighting: Lighting,
+}
+
+/// What a constant of a material is, by the type of the value it comes
+/// from. The host writes each as a `vec4<f32>`.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ConstantKind {
+    /// In `x`.
+    F32,
+    /// In `x`, `y` and `z`.
+    Vec3,
+    /// The bits of `x`.
+    U32,
+}
+
+impl ConstantKind {
+    pub fn of(ty: &TypeInfo) -> Option<Self> {
+        use crate::types::DataType;
+        [
+            (f32::INFO, Self::F32),
+            (glam::Vec3::INFO, Self::Vec3),
+            (u32::INFO, Self::U32),
+        ]
+        .into_iter()
+        .find(|(info, _)| info == ty)
+        .map(|(_, kind)| kind)
+    }
+
+    fn read(self, index: usize) -> String {
+        match self {
+            Self::F32 => format!("material_constant({index}u).x"),
+            Self::Vec3 => format!("material_constant({index}u).xyz"),
+            Self::U32 => format!("bitcast<u32>(material_constant({index}u).x)"),
+        }
+    }
+}
+
+/// An index into the expressions of [`generate`].
+pub type ExprId = u32;
+
+/// One step of working out a material, which reads earlier ones.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    /// A field of `MaterialInput`.
+    Input(ShadedInput),
+    /// A value the same for every pixel, read from the constants of the
+    /// material. Each constant expression is one constant, even if two
+    /// have the same value, so that changing one never changes a shader.
+    Constant(ConstantKind),
+    /// A number which is part of the shader, like a choice.
+    Literal(u32),
+    /// A call of a function of a library.
+    Call {
+        name: &'static str,
+        library: &'static [&'static str],
+        args: Box<[ExprId]>,
+    },
+    /// A field of what an earlier expression is, like `x` of a vector.
+    Field { of: ExprId, field: &'static str },
+}
+
+/// The WGSL of a material and what goes with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Generated {
+    /// The libraries it uses and
+    /// `fn material(input: MaterialInput) -> MaterialSurface`, without
+    /// [`MATERIAL_INTERFACE`].
+    pub wgsl: Arc<str>,
+    /// The constant expressions it reads, by the index it reads them at.
+    pub constants: Vec<ExprId>,
+    /// Which shader and pipeline it needs: a hash of everything which
+    /// changes them, and of nothing else. See [`structure`].
+    pub structure: u64,
+}
+
+/// The hash two materials have the same of exactly when they can share a
+/// shader and a pipeline.
+pub fn structure(wgsl: &str, settings: &MaterialSettings) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (LIBRARY_VERSION, wgsl, settings).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Writes the shader of a material whose [`SURFACE_FIELDS`] are `fields`,
+/// expressions of `exprs`. Only what they read is written, in the order
+/// they first read it, so the same nodes always give the same WGSL.
+///
+/// Panics if `fields` are not one for every field, or an expression reads
+/// one which is not before it.
+pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) -> Generated {
+    assert_eq!(fields.len(), SURFACE_FIELDS.len());
+    struct Writer<'a> {
+        exprs: &'a [Expr],
+        /// The local each written expression is, by expression.
+        names: Vec<Option<String>>,
+        body: String,
+        libraries: Vec<&'static str>,
+        constants: Vec<ExprId>,
+        locals: usize,
+    }
+
+    impl Writer<'_> {
+        fn write(&mut self, id: ExprId) -> String {
+            if let Some(name) = &self.names[id as usize] {
+                return name.clone();
+            }
+            let value = match &self.exprs[id as usize] {
+                Expr::Input(input) => format!("input.{}", input.field()),
+                Expr::Constant(kind) => {
+                    self.constants.push(id);
+                    kind.read(self.constants.len() - 1)
+                }
+                Expr::Literal(value) => format!("{value}u"),
+                Expr::Call {
+                    name,
+                    library,
+                    args,
+                } => {
+                    let args: Vec<String> = args.iter().map(|arg| self.write(*arg)).collect();
+                    for code in library.iter() {
+                        if !self.libraries.contains(code) {
+                            self.libraries.push(code);
+                        }
+                    }
+                    format!("{name}({})", args.join(", "))
+                }
+                Expr::Field { of, field } => format!("{}.{field}", self.write(*of)),
+            };
+            let name = format!("v{}", self.locals);
+            self.locals += 1;
+            self.body.push_str(&format!("    let {name} = {value};\n"));
+            self.names[id as usize] = Some(name.clone());
+            name
+        }
+    }
+
+    let mut writer = Writer {
+        exprs,
+        names: vec![None; exprs.len()],
+        body: String::new(),
+        libraries: Vec::new(),
+        constants: Vec::new(),
+        locals: 0,
+    };
+    let values: Vec<String> = fields.iter().map(|field| writer.write(*field)).collect();
+    let mut wgsl = String::new();
+    for library in &writer.libraries {
+        wgsl.push_str(library.trim());
+        wgsl.push_str("\n\n");
+    }
+    wgsl.push_str("fn material(input: MaterialInput) -> MaterialSurface {\n");
+    wgsl.push_str(&writer.body);
+    wgsl.push_str("    var surface: MaterialSurface;\n");
+    for ((field, _), value) in SURFACE_FIELDS.iter().zip(values) {
+        wgsl.push_str(&format!("    surface.{field} = {value};\n"));
+    }
+    wgsl.push_str("    return surface;\n}\n");
+    let structure = structure(&wgsl, settings);
+    Generated {
+        wgsl: wgsl.into(),
+        constants: writer.constants,
+        structure,
+    }
+}
+
+/// Checks the WGSL of a material the way a device would, with a stand-in
+/// for what the host puts around it, and says what is wrong with it.
+pub fn validate(wgsl: &str) -> Result<(), String> {
+    let source = format!(
+        "{MATERIAL_INTERFACE}
+@group(0) @binding(0) var<storage, read> constants: array<vec4<f32>>;
+
+fn material_constant(index: u32) -> vec4<f32> {{
+    return constants[index];
+}}
+
+{wgsl}
+
+@fragment
+fn fs_validate(@location(0) position: vec3<f32>) -> @location(0) vec4<f32> {{
+    var input: MaterialInput;
+    input.world_position = position;
+    let surface = material(input);
+    return vec4<f32>(surface.base_color, surface.alpha);
+}}
+"
+    );
+    let module =
+        naga::front::wgsl::parse_str(&source).map_err(|error| error.emit_to_string(&source))?;
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .map(|_| ())
+    .map_err(|error| error.emit_to_string(&source))
+}
+
+/// A material of a [`Program`](crate::program::Program), which outputs of
+/// it are drawn with. Its constants are hidden outputs of the program, so
+/// they are computed like any value, and a graph which calls the program
+/// gets them back like any output.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MaterialDecl {
+    /// See [`Generated::wgsl`].
+    pub wgsl: Arc<str>,
+    /// See [`Generated::structure`].
+    pub structure: u64,
+    pub settings: MaterialSettings,
+    /// The outputs of the program which are its constants, by the index
+    /// the shader reads them at. Each is a single `f32`, `vec3` or `u32`,
+    /// see [`ConstantKind`].
+    pub constants: Box<[u32]>,
+}

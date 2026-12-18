@@ -86,6 +86,19 @@ pub struct PortView {
     /// The names of what an input of a single `u32` can say, if it is one
     /// to pick from.
     pub choices: Vec<String>,
+    /// The type of the default of an input which takes a trait, like a
+    /// number which can be one per pixel too: what is typed in is one.
+    pub default_ty: Option<TypeInfo>,
+}
+
+impl PortView {
+    /// The type of what can be typed in: of the port, or of its default.
+    pub fn typed(&self) -> Option<TypeInfo> {
+        match self.ty {
+            PinType::Exact(ty) => Some(ty),
+            PinType::Trait(_) | PinType::Unknown => self.default_ty,
+        }
+    }
 }
 
 /// The pin of an input or output node which makes a new parameter or
@@ -113,6 +126,7 @@ fn new_port() -> PortView {
         card: Card::Many,
         default: Vec::new(),
         required: false,
+        default_ty: None,
         choices: Vec::new(),
     }
 }
@@ -1254,7 +1268,9 @@ impl Document {
                 .registry
                 .type_named(name)
                 .map_or(PinType::Unknown, PinType::Exact),
-            None => source.as_ref().map_or(PinType::Unknown, |port| port.ty),
+            None => source.as_ref().map_or(PinType::Unknown, |port| {
+                port.typed().map_or(port.ty, PinType::Exact)
+            }),
         };
         let default = match (&param.default, &ty) {
             (Some(value), _) => value_words(value),
@@ -1275,6 +1291,7 @@ impl Document {
             default,
             // A graph fills in its own defaults, so a parameter is never required.
             required: false,
+            default_ty: None,
             choices: source.map(|port| port.choices).unwrap_or_default(),
         }
     }
@@ -1323,6 +1340,7 @@ impl Document {
                         card: Card::Many,
                         default: Vec::new(),
                         required: false,
+                        default_ty: None,
                         choices: Vec::new(),
                     })
                     .chain([new_port()])
@@ -1360,12 +1378,12 @@ impl Document {
                         card: program.slot(param.slot).card,
                         default: param.default.to_vec(),
                         required: false,
+                        default_ty: None,
                         choices: Vec::new(),
                     })
                     .collect(),
                 outputs: program
-                    .outputs
-                    .iter()
+                    .visible_outputs()
                     .map(|output| PortView {
                         name: output.name.clone(),
                         label: String::new(),
@@ -1374,6 +1392,7 @@ impl Document {
                         card: program.slot(output.slot).card,
                         default: Vec::new(),
                         required: false,
+                        default_ty: None,
                         choices: Vec::new(),
                     })
                     .collect(),
@@ -1391,6 +1410,10 @@ impl Document {
                 card: port.card,
                 default: port.default.words().into(),
                 required: port.is_required(),
+                default_ty: port
+                    .default
+                    .type_name()
+                    .and_then(|name| self.registry.type_named(name)),
                 choices: port
                     .choices
                     .iter()
@@ -1414,6 +1437,7 @@ impl Document {
                 card: port.card,
                 default: port.default.words().into(),
                 required: port.default.is_none(),
+                default_ty: None,
                 choices: port
                     .choices
                     .iter()
@@ -1439,6 +1463,7 @@ impl Document {
             card: Card::Many,
             default: Vec::new(),
             required: false,
+            default_ty: None,
             choices: Vec::new(),
         };
         let mut outputs: Vec<String> = self
@@ -1487,6 +1512,7 @@ impl Document {
                     card: source.as_ref().map_or(Card::Many, |port| port.card),
                     default: Vec::new(),
                     required: false,
+                    default_ty: None,
                     choices: Vec::new(),
                 }
             })
@@ -1509,6 +1535,7 @@ impl Document {
             },
             default: Vec::new(),
             required: false,
+            default_ty: None,
             choices: Vec::new(),
         };
         NodeView {
@@ -1827,7 +1854,7 @@ impl Document {
             }
             _ => {}
         }
-        let PinType::Exact(ty) = port.ty else {
+        let Some(ty) = port.typed() else {
             return Some(("needs a link".into(), false));
         };
         if components(&ty).is_none() {
@@ -1886,9 +1913,7 @@ impl Document {
             Target::Input(node, input) => {
                 let view = self.view(*node)?;
                 let port = view.inputs.into_iter().find(|port| port.name == *input)?;
-                let PinType::Exact(ty) = port.ty else {
-                    return None;
-                };
+                let ty = port.typed()?;
                 let words = match self.graph().node(*node)?.inputs.get(input) {
                     Some(Input::Link { .. } | Input::Inline(_)) => return None,
                     Some(Input::Value(value)) => value_words(value),
@@ -2176,11 +2201,11 @@ impl Document {
         };
         let mut changed = false;
         for edit in (meta.drag)(&inputs, handle, to) {
-            let Some(PinType::Exact(ty)) = view
+            let Some(ty) = view
                 .inputs
                 .iter()
                 .find(|port| port.name == edit.port)
-                .map(|port| port.ty)
+                .and_then(PortView::typed)
             else {
                 continue;
             };
@@ -2232,10 +2257,7 @@ impl Document {
     pub fn set_input(&mut self, node: NodeId, input: &str, text: &str) -> bool {
         let port = self.view(node).and_then(|view| {
             let port = view.inputs.into_iter().find(|port| port.name == input)?;
-            match port.ty {
-                PinType::Exact(ty) => Some((ty, port.card)),
-                _ => None,
-            }
+            Some((port.typed()?, port.card))
         });
         let Some((ty, card)) = port else {
             return false;
@@ -2630,6 +2652,35 @@ mod tests {
     }
 
     #[test]
+    fn numbers_which_can_be_per_pixel_are_typed_in_like_any() {
+        let (mut document, _) = meshed();
+        let math = document.add_node("value.math", [0.0, 0.0]);
+        // The pin takes a number or a number per pixel, and what is typed in
+        // is a number.
+        let a = document.view(math).unwrap().inputs[0].clone();
+        assert!(matches!(a.ty, PinType::Trait(_)));
+        assert_eq!(a.typed(), Some(f32::INFO));
+        assert_eq!(document.input_text(math, "a").unwrap(), ("0".into(), true));
+        assert!(document.set_input(math, "a", "1.5, 2"));
+        assert_eq!(
+            document.input_text(math, "a").unwrap(),
+            ("1.5, 2".into(), true)
+        );
+        assert!(!document.set_input(math, "a", "tiny"));
+
+        let output = document.add_node("material.output", [0.0, 0.0]);
+        assert!(document.set_input(output, "base_color", "0.1, 0.2, 0.3"));
+        // A single color: every pixel has the same.
+        assert!(!document.set_input(output, "base_color", "0.1, 0.2, 0.3, 1, 1, 1"));
+        // A port which only a link gives a type has nothing to type in.
+        let noise = document.add_node("value.noise", [0.0, 0.0]);
+        assert_eq!(
+            document.input_text(noise, "vectors").unwrap(),
+            ("needs a link".into(), false)
+        );
+    }
+
+    #[test]
     fn edits_show_up_in_the_preview() {
         let (mut document, [curve, circle, sweep, mesh]) = meshed();
         let before = document.session().lock().unwrap().generation();
@@ -2859,6 +2910,14 @@ mod tests {
                 "Instance / Instance on Points",
                 "Instance / Realize Instances",
                 "Instance / Transform",
+                "Material / Instance Position",
+                "Material / Material Output",
+                "Material / Normal",
+                "Material / Part",
+                "Material / Position",
+                "Material / Random per Instance",
+                "Material / Set Material",
+                "Material / Surface UV",
                 "Surface / Cone",
                 "Surface / Cylinder",
                 "Surface / Disk",
@@ -2870,7 +2929,10 @@ mod tests {
                 "Surface / Torus",
                 "Value / Combine XYZ",
                 "Value / Math",
+                "Value / Mix",
+                "Value / Noise",
                 "Value / Numbers",
+                "Value / Separate XYZ",
                 "Value / Vectors",
                 "Graph / Input",
                 "Graph / Output",

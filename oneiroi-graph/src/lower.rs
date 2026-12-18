@@ -5,13 +5,17 @@ use std::{
     fmt,
 };
 
+mod material;
+
 use oneiroi_core::{
+    material::{Expr, Shaded},
     node::{Card, GenericNode, NodeDef, NodeRegistry, PortType},
     program::{BuildError, Program, ProgramBuilder, ProgramId, ProgramSet, SlotId},
     types::{Scalar, TypeInfo},
 };
 
 use crate::{Graph, Inline, Input, NodeId, NodeKind, Value};
+use material::{Lowered, MaterialId};
 
 /// What the ids and names inside a graph are looked up in.
 #[derive(Clone, Copy)]
@@ -67,6 +71,17 @@ pub enum LowerErrorKind {
     /// A value of several types goes into a graph, whose parameters each
     /// take one.
     MixedIntoGraph,
+    /// A list goes where values per pixel are taken: only a single value
+    /// is the same for every pixel.
+    ListPerPixel,
+    /// A choice of a node which works per pixel is linked: it is part of
+    /// the shader, so it has to be picked.
+    LinkedChoice,
+    /// Values per pixel or a material go somewhere which keeps values:
+    /// into a join, into or out of a graph.
+    NotStored,
+    /// A material is set on what a graph gives for each element.
+    MaterialForEach,
     Build(BuildError),
 }
 
@@ -112,6 +127,22 @@ impl fmt::Display for LowerError {
                 f,
                 "a graph takes one type at each parameter, and this is a join of several"
             ),
+            LowerErrorKind::ListPerPixel => write!(
+                f,
+                "a list can not be a value per pixel, only a single value can"
+            ),
+            LowerErrorKind::LinkedChoice => write!(
+                f,
+                "in a material this is part of the shader, so it has to be picked, not linked"
+            ),
+            LowerErrorKind::NotStored => write!(
+                f,
+                "values per pixel and materials can only go into material nodes and Set Material"
+            ),
+            LowerErrorKind::MaterialForEach => write!(
+                f,
+                "a graph which runs for each element can not set materials yet"
+            ),
             LowerErrorKind::Build(error) => write!(f, "{error}"),
         }
     }
@@ -147,12 +178,14 @@ struct Port {
     ty: PortType,
     card: Card,
     default: Vec<u32>,
+    /// The type of the default, and of a value written out for the port.
+    value_ty: Option<TypeInfo>,
     /// Whether lowering fails while nothing is linked to it.
     required: bool,
 }
 
 impl Target<'_> {
-    fn inputs(&self) -> Vec<Port> {
+    fn inputs(&self, registry: &NodeRegistry) -> Vec<Port> {
         match self {
             Self::Node(node) => node
                 .inputs
@@ -162,6 +195,7 @@ impl Target<'_> {
                     ty: PortType::Exact(port.ty),
                     card: port.card,
                     default: port.default.words().into(),
+                    value_ty: Some(port.ty),
                     required: port.default.is_none(),
                 })
                 .collect(),
@@ -173,6 +207,13 @@ impl Target<'_> {
                     ty: port.ty,
                     card: port.card,
                     default: port.default.words().into(),
+                    value_ty: match port.ty {
+                        PortType::Exact(ty) => Some(ty),
+                        PortType::Trait(_) => port
+                            .default
+                            .type_name()
+                            .and_then(|name| registry.type_named(name)),
+                    },
                     required: port.is_required(),
                 })
                 .collect(),
@@ -185,6 +226,7 @@ impl Target<'_> {
                     ty: PortType::Exact(program.slot(param.slot).ty),
                     card: program.slot(param.slot).card,
                     default: param.default.to_vec(),
+                    value_ty: Some(program.slot(param.slot).ty),
                     required: false,
                 })
                 .collect(),
@@ -195,7 +237,27 @@ impl Target<'_> {
         match self {
             Self::Node(node) => node.outputs.iter().map(|p| p.name.into()).collect(),
             Self::Generic(node) => node.outputs.iter().map(|p| p.name.into()).collect(),
-            Self::Graph(_, program) => program.outputs.iter().map(|o| o.name.clone()).collect(),
+            Self::Graph(_, program) => program.visible_outputs().map(|o| o.name.clone()).collect(),
+        }
+    }
+}
+
+/// What an output of a lowered node is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arg {
+    /// A value, and the material it is drawn with if one was set on it.
+    Slot(SlotId, Option<MaterialId>),
+    /// A value per pixel: an expression of [`Lowerer::exprs`].
+    Shaded(u32, Shaded),
+    /// A material of [`Lowerer::materials`].
+    Material(MaterialId),
+}
+
+impl Arg {
+    fn slot(self) -> Option<SlotId> {
+        match self {
+            Self::Slot(slot, _) => Some(slot),
+            Self::Shaded(..) | Self::Material(_) => None,
         }
     }
 }
@@ -205,14 +267,21 @@ struct Lowerer<'a> {
     context: Context<'a>,
     builder: ProgramBuilder,
     /// The outputs of every node that is lowered already, by name.
-    done: HashMap<NodeId, Vec<(String, SlotId)>>,
+    done: HashMap<NodeId, Vec<(String, Arg)>>,
     /// The parts of every join in their order, of which its members are
     /// put together by type. A port which takes them all as one type gets
     /// them in this order.
-    ordered: HashMap<NodeId, Vec<SlotId>>,
+    ordered: HashMap<NodeId, Vec<Arg>>,
     visiting: HashSet<NodeId>,
     /// The parameters of the graph, by name, as far as they have a type.
-    params: Vec<(String, SlotId)>,
+    params: Vec<(String, Arg)>,
+    /// Every step of working out a value per pixel.
+    exprs: Vec<Expr>,
+    /// The values of the constant expressions, by expression.
+    constants: HashMap<u32, SlotId>,
+    materials: Vec<Lowered>,
+    /// The materials of the program, by the material they are.
+    program_materials: HashMap<MaterialId, u32>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -256,7 +325,10 @@ impl<'a> Lowerer<'a> {
                 .and_then(|(node, port)| {
                     let node = self.graph.node(node)?;
                     let target = self.target(&node.kind).ok()?;
-                    target.inputs().into_iter().find(|input| input.name == port)
+                    target
+                        .inputs(self.context.registry)
+                        .into_iter()
+                        .find(|input| input.name == port)
                 });
             let registry = self.context.registry;
             let (ty, card) = match (&param.ty, source.as_ref()) {
@@ -280,13 +352,22 @@ impl<'a> Lowerer<'a> {
                         ..
                     }),
                 ) => (*ty, *card),
+                // A port of a trait with a default of one type takes values
+                // of that type written out for it, so a parameter too.
+                (
+                    None,
+                    Some(Port {
+                        ty: PortType::Trait(_),
+                        value_ty: Some(ty),
+                        card,
+                        ..
+                    }),
+                ) => (*ty, *card),
                 // Nothing to tell its type by, so it can not be made. Where
                 // something takes it anyway, that is an error there.
                 (None, _) => continue,
             };
-            let from_port = source
-                .as_ref()
-                .filter(|port| port.ty == PortType::Exact(ty));
+            let from_port = source.as_ref().filter(|port| port.value_ty == Some(ty));
             let default: Vec<u32> = match &param.default {
                 Some(value) => value
                     .words(&ty)
@@ -309,7 +390,7 @@ impl<'a> Lowerer<'a> {
                 Card::Many => self.builder.param_words(name.clone(), ty, &default),
                 Card::Grouped => self.builder.param_grouped(name.clone(), ty, &default),
             };
-            self.params.push((name, slot));
+            self.params.push((name, Arg::Slot(slot, None)));
         }
         Ok(())
     }
@@ -347,7 +428,7 @@ impl<'a> Lowerer<'a> {
         }
         let target = self.target(&node.kind).map_err(|kind| at(None, kind))?;
 
-        let ports = target.inputs();
+        let ports = target.inputs(self.context.registry);
         if let Some(unknown) = node
             .inputs
             .keys()
@@ -360,10 +441,7 @@ impl<'a> Lowerer<'a> {
         // The input the node runs for each element of, if there is one.
         let mut each = None;
         for port in &ports {
-            let exact = |kind| match port.ty {
-                PortType::Exact(ty) => Ok(ty),
-                PortType::Trait(_) => Err(at(Some(&port.name), kind)),
-            };
+            let exact = |kind| port.value_ty.ok_or_else(|| at(Some(&port.name), kind));
             let words = |value: &'a Value, ty: &TypeInfo| {
                 let words = value.words(ty).ok_or_else(|| {
                     at(
@@ -377,76 +455,77 @@ impl<'a> Lowerer<'a> {
                 }
             };
 
-            let slot = match node.inputs.get(&port.name) {
-                // A graph fills in its own defaults.
-                None if matches!(target, Target::Graph(..)) => None,
-                None if port.required => {
-                    return Err(at(Some(&port.name), LowerErrorKind::NeedsLink));
-                }
-                None => {
-                    let ty = exact(LowerErrorKind::NeedsLink)?;
-                    Some(vec![self.builder.constant_words(ty, &port.default)])
-                }
-                Some(Input::Value(value)) => {
-                    let ty = exact(LowerErrorKind::NeedsLink)?;
-                    Some(vec![self.builder.constant_words(ty, words(value, &ty)?)])
-                }
-                Some(Input::Inline(inline)) => Some(vec![
-                    self.inline(inline, port)
-                        .map_err(|kind| at(Some(&port.name), kind))?,
-                ]),
-                Some(Input::Link {
-                    node,
-                    output,
-                    each: per_element,
-                }) => {
-                    if *per_element {
-                        let kind = match (&target, each) {
-                            (Target::Graph(..), None) => None,
-                            (Target::Graph(..), Some(_)) => Some(LowerErrorKind::EachTwice),
-                            _ => Some(LowerErrorKind::EachOnNode),
-                        };
-                        if let Some(kind) = kind {
+            let slot =
+                match node.inputs.get(&port.name) {
+                    // A graph fills in its own defaults.
+                    None if matches!(target, Target::Graph(..)) => None,
+                    None if port.required => {
+                        return Err(at(Some(&port.name), LowerErrorKind::NeedsLink));
+                    }
+                    None => {
+                        let ty = exact(LowerErrorKind::NeedsLink)?;
+                        let slot = self.builder.constant_words(ty, &port.default);
+                        Some(vec![Arg::Slot(slot, None)])
+                    }
+                    Some(Input::Value(value)) => {
+                        let ty = exact(LowerErrorKind::NeedsLink)?;
+                        let slot = self.builder.constant_words(ty, words(value, &ty)?);
+                        Some(vec![Arg::Slot(slot, None)])
+                    }
+                    Some(Input::Inline(inline)) => Some(vec![
+                        self.inline(inline, port)
+                            .map_err(|kind| at(Some(&port.name), kind))?,
+                    ]),
+                    Some(Input::Link {
+                        node,
+                        output,
+                        each: per_element,
+                    }) => {
+                        if *per_element {
+                            let kind = match (&target, each) {
+                                (Target::Graph(..), None) => None,
+                                (Target::Graph(..), Some(_)) => Some(LowerErrorKind::EachTwice),
+                                _ => Some(LowerErrorKind::EachOnNode),
+                            };
+                            if let Some(kind) = kind {
+                                return Err(at(Some(&port.name), kind));
+                            }
+                            each = Some(slots.len());
+                        }
+                        if self.graph.node(*node).is_none() {
+                            return Err(at(Some(&port.name), LowerErrorKind::MissingNode(*node)));
+                        }
+                        self.node(*node)?;
+                        let mut members = self.members(*node, output);
+                        if members.len() > 1
+                            && let Some(ordered) = self.ordered.get(node)
+                        {
+                            members.clone_from(ordered);
+                        }
+                        if members.is_empty() {
+                            let kind = match self.graph.node(*node).map(|node| &node.kind) {
+                                Some(NodeKind::Input) if self.graph.param(output).is_some() => {
+                                    LowerErrorKind::ParamType(output.clone())
+                                }
+                                _ => LowerErrorKind::UnknownOutput {
+                                    node: *node,
+                                    output: output.clone(),
+                                },
+                            };
                             return Err(at(Some(&port.name), kind));
                         }
-                        each = Some(slots.len());
-                    }
-                    if self.graph.node(*node).is_none() {
-                        return Err(at(Some(&port.name), LowerErrorKind::MissingNode(*node)));
-                    }
-                    self.node(*node)?;
-                    let mut members = self.members(*node, output);
-                    if members.len() > 1
-                        && let Some(ordered) = self.ordered.get(node)
-                    {
-                        members.clone_from(ordered);
-                    }
-                    if members.is_empty() {
-                        let kind = match self.graph.node(*node).map(|node| &node.kind) {
-                            Some(NodeKind::Input) if self.graph.param(output).is_some() => {
-                                LowerErrorKind::ParamType(output.clone())
-                            }
-                            _ => LowerErrorKind::UnknownOutput {
-                                node: *node,
-                                output: output.clone(),
-                            },
-                        };
-                        return Err(at(Some(&port.name), kind));
-                    }
-                    let mut realized = Vec::with_capacity(members.len());
-                    for slot in members {
-                        realized.push(
-                            self.realized(slot, port).map_err(|error| {
+                        let mut realized = Vec::with_capacity(members.len());
+                        for arg in members {
+                            realized.push(self.realized(arg, port).map_err(|error| {
                                 at(Some(&port.name), LowerErrorKind::Build(error))
-                            })?,
-                        );
+                            })?);
+                        }
+                        Some(
+                            self.unified(realized)
+                                .map_err(|kind| at(Some(&port.name), kind))?,
+                        )
                     }
-                    Some(
-                        self.unified(realized)
-                            .map_err(|error| at(Some(&port.name), LowerErrorKind::Build(error)))?,
-                    )
-                }
-            };
+                };
             slots.push(slot);
         }
 
@@ -468,7 +547,7 @@ impl<'a> Lowerer<'a> {
                 return Err(at(Some(&ports[index].name), kind));
             }
         }
-        let mut combinations: Vec<Vec<Option<SlotId>>> = vec![Vec::new()];
+        let mut combinations: Vec<Vec<Option<Arg>>> = vec![Vec::new()];
         for members in &slots {
             combinations = match members {
                 None => combinations
@@ -492,42 +571,26 @@ impl<'a> Lowerer<'a> {
         }
 
         let names = target.outputs();
-        let mut made: Vec<(String, SlotId)> = Vec::new();
-        for slots in &combinations {
-            let given = || slots.iter().map(|slot| slot.unwrap()).collect::<Vec<_>>();
+        let mut made: Vec<(String, Arg)> = Vec::new();
+        for args in &combinations {
             let outputs = match target {
-                Target::Node(node) => self.builder.node(node, &given()),
-                Target::Generic(node) => {
-                    self.builder.generic(self.context.registry, node, &given())
+                Target::Node(node) => {
+                    let given: Vec<Arg> = args.iter().map(|arg| arg.unwrap()).collect();
+                    self.apply(node, &given)
                 }
-                Target::Graph(callee, _) => match each {
-                    Some(element) => self.builder.for_each(
-                        self.context.programs,
-                        callee,
-                        slots,
-                        element,
-                        crate::MAX_ELEMENTS,
-                    ),
-                    None => self.builder.call(self.context.programs, callee, slots),
-                },
+                Target::Generic(generic) => {
+                    let given: Vec<Arg> = args.iter().map(|arg| arg.unwrap()).collect();
+                    self.generic(generic, &given)
+                }
+                Target::Graph(callee, program) => self.call(callee, program, args, each),
             }
-            .map_err(|error| {
-                let port = match &error {
-                    BuildError::Type { port, .. }
-                    | BuildError::Trait { port, .. }
-                    | BuildError::Card { port, .. } => Some(port.clone()),
-                    _ => None,
-                };
-                at(port.as_deref(), LowerErrorKind::Build(error))
-            })?;
+            .map_err(|(port, kind)| at(port.as_deref(), kind))?;
             made.extend(names.iter().cloned().zip(outputs));
         }
         // Members which came out of one type are one again.
         let made = match combinations.len() {
             1 => made,
-            _ => self
-                .regrouped(made)
-                .map_err(|error| at(None, LowerErrorKind::Build(error)))?,
+            _ => self.regrouped(made).map_err(|kind| at(None, kind))?,
         };
 
         self.visiting.remove(&id);
@@ -538,64 +601,62 @@ impl<'a> Lowerer<'a> {
     /// The slots of output `output` of a lowered node: one, or a member
     /// for each type of a value of several. None if there is no such
     /// output.
-    fn members(&self, node: NodeId, output: &str) -> Vec<SlotId> {
+    fn members(&self, node: NodeId, output: &str) -> Vec<Arg> {
         self.done[&node]
             .iter()
             .filter(|(name, _)| name == output)
-            .map(|(_, slot)| *slot)
+            .map(|(_, arg)| *arg)
             .collect()
     }
 
     /// The members a port gets, as it takes them: all joined in their order
-    /// if they are of one type, else one for each type, which the node is
-    /// made once for each of.
-    fn unified(&mut self, members: Vec<SlotId>) -> Result<Vec<SlotId>, BuildError> {
+    /// if they are of one type and drawn with one material, else one for
+    /// each type and material, which the node is made once for each of.
+    fn unified(&mut self, members: Vec<Arg>) -> Result<Vec<Arg>, LowerErrorKind> {
         if members.len() == 1 {
             return Ok(members);
         }
-        let ty = self.builder.slot_type(members[0]);
-        if members
-            .iter()
-            .all(|slot| self.builder.slot_type(*slot) == ty)
-        {
-            return Ok(vec![self.builder.join(&members)?]);
-        }
         let named = members
             .into_iter()
-            .map(|slot| (String::new(), slot))
+            .map(|arg| (String::new(), arg))
             .collect();
         Ok(self
             .regrouped(named)?
             .into_iter()
-            .map(|(_, slot)| slot)
+            .map(|(_, arg)| arg)
             .collect())
     }
 
-    /// `made` with every output joined into one member per type, in the
-    /// order the types first come.
+    /// `made` with every output joined into one member per type and
+    /// material, in the order they first come.
     fn regrouped(
         &mut self,
-        made: Vec<(String, SlotId)>,
-    ) -> Result<Vec<(String, SlotId)>, BuildError> {
-        let mut groups: Vec<(String, TypeInfo, Vec<SlotId>)> = Vec::new();
-        for (name, slot) in made {
+        made: Vec<(String, Arg)>,
+    ) -> Result<Vec<(String, Arg)>, LowerErrorKind> {
+        type Group = (String, TypeInfo, Option<MaterialId>, Vec<SlotId>);
+        let mut groups: Vec<Group> = Vec::new();
+        for (name, arg) in made {
+            let Arg::Slot(slot, material) = arg else {
+                return Err(LowerErrorKind::NotStored);
+            };
             let ty = self.builder.slot_type(slot);
             match groups
                 .iter_mut()
-                .find(|(other, other_ty, _)| *other == name && *other_ty == ty)
-            {
-                Some((_, _, slots)) => slots.push(slot),
-                None => groups.push((name, ty, vec![slot])),
+                .find(|(other, other_ty, other_material, _)| {
+                    *other == name && *other_ty == ty && *other_material == material
+                }) {
+                Some((_, _, _, slots)) => slots.push(slot),
+                None => groups.push((name, ty, material, vec![slot])),
             }
         }
         groups
             .into_iter()
-            .map(|(name, _, slots)| {
+            .map(|(name, _, material, slots)| {
                 let slot = match slots.as_slice() {
                     [one] => *one,
-                    _ => self.builder.join(&slots)?,
+                    _ => self.builder.join(&slots).map_err(LowerErrorKind::Build)?,
                 };
-                Ok((name, slot))
+                Ok((name, Arg::Slot(slot, material)))
             })
             .collect()
     }
@@ -651,11 +712,9 @@ impl<'a> Lowerer<'a> {
         // instead, see `Lowerer::unified`.
         let named = slots
             .iter()
-            .map(|slot| (crate::JOINED.to_owned(), *slot))
+            .map(|arg| (crate::JOINED.to_owned(), *arg))
             .collect();
-        let joined = self
-            .regrouped(named)
-            .map_err(|error| at(None, LowerErrorKind::Build(error)))?;
+        let joined = self.regrouped(named).map_err(|kind| at(None, kind))?;
         if joined.len() > 1 {
             self.ordered.insert(id, slots);
         }
@@ -666,7 +725,7 @@ impl<'a> Lowerer<'a> {
 
     /// The first output of the node `inline` makes for `port`, as the port
     /// takes it.
-    fn inline(&mut self, inline: &Inline, port: &Port) -> Result<SlotId, LowerErrorKind> {
+    fn inline(&mut self, inline: &Inline, port: &Port) -> Result<Arg, LowerErrorKind> {
         let node = self
             .context
             .registry
@@ -700,25 +759,32 @@ impl<'a> Lowerer<'a> {
         let first = *made
             .first()
             .ok_or_else(|| LowerErrorKind::UnknownNode(inline.node.clone()))?;
-        self.realized(first, port).map_err(LowerErrorKind::Build)
+        self.realized(Arg::Slot(first, None), port)
+            .map_err(LowerErrorKind::Build)
     }
 
     /// `slot` as `port` takes it: a value of a type the port does not take
     /// goes through a conversion into one it does, like instances linked
     /// to a port which takes their shape.
-    fn realized(&mut self, slot: SlotId, port: &Port) -> Result<SlotId, BuildError> {
+    fn realized(&mut self, arg: Arg, port: &Port) -> Result<Arg, BuildError> {
         let registry = self.context.registry;
+        let Arg::Slot(slot, material) = arg else {
+            return Ok(arg);
+        };
         let ty = self.builder.slot_type(slot);
         let takes = |ty: &TypeInfo| match port.ty {
             PortType::Exact(expected) => expected == *ty,
             PortType::Trait(tr) => registry.implements(ty, tr),
         };
         if takes(&ty) {
-            return Ok(slot);
+            return Ok(arg);
         }
         match registry.conversion(&ty, takes) {
-            Some((conversion, _)) => Ok(self.builder.generic(registry, conversion, &[slot])?[0]),
-            None => Ok(slot),
+            Some((conversion, _)) => {
+                let made = self.builder.generic(registry, conversion, &[slot])?[0];
+                Ok(Arg::Slot(made, self.kept(material, &ty, &made)))
+            }
+            None => Ok(arg),
         }
     }
 
@@ -726,15 +792,33 @@ impl<'a> Lowerer<'a> {
     /// A value of several types is an output of that name for each of its
     /// members, and a graph which uses this one gets them back as one.
     fn output(&mut self, name: &str, node: NodeId, output: &str) -> Result<(), LowerError> {
-        for slot in self.output_members(node, output)? {
-            self.builder.output(name, slot);
+        for arg in self.output_members(node, output)? {
+            let Arg::Slot(slot, material) = arg else {
+                return Err(LowerError {
+                    node: Some(node),
+                    port: Some(output.into()),
+                    kind: LowerErrorKind::NotStored,
+                });
+            };
+            self.output_slot(name, slot, material);
         }
         Ok(())
     }
 
+    /// Makes `slot` an output called `name`, drawn with `material`.
+    fn output_slot(&mut self, name: &str, slot: SlotId, material: Option<MaterialId>) {
+        match material {
+            Some(material) => {
+                let material = self.program_material(material);
+                self.builder.output_drawn_with(name, slot, material);
+            }
+            None => self.builder.output(name, slot),
+        }
+    }
+
     /// [`Lowerer::members`] of a node which is lowered here first, or the
     /// error if there is no such output.
-    fn output_members(&mut self, node: NodeId, output: &str) -> Result<Vec<SlotId>, LowerError> {
+    fn output_members(&mut self, node: NodeId, output: &str) -> Result<Vec<Arg>, LowerError> {
         self.node(node)?;
         let members = self.members(node, output);
         match members.is_empty() {
@@ -761,6 +845,10 @@ impl Graph {
             ordered: HashMap::new(),
             visiting: HashSet::new(),
             params: Vec::new(),
+            exprs: Vec::new(),
+            constants: HashMap::new(),
+            materials: Vec::new(),
+            program_materials: HashMap::new(),
         }
     }
 
@@ -819,7 +907,11 @@ impl Graph {
                 lowerer.done[&node].clone()
             }
         };
-        for (name, slot) in shown_outputs {
+        for (name, arg) in shown_outputs {
+            // Values per pixel and materials show on a surface only.
+            let Arg::Slot(slot, material) = arg else {
+                continue;
+            };
             let ty = lowerer.builder.slot_type(slot);
             let conversion = match shown(&ty) {
                 true => None,
@@ -836,7 +928,8 @@ impl Graph {
                     })?[0],
                 None => slot,
             };
-            lowerer.builder.output(name, slot);
+            let material = lowerer.kept(material, &ty, &slot);
+            lowerer.output_slot(&name, slot, material);
         }
         Ok(lowerer.builder.finish())
     }

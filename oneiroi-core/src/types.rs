@@ -450,6 +450,11 @@ impl PortDefault {
         self.words
     }
 
+    /// The name of the type of the elements, if there are any.
+    pub fn type_name(&self) -> Option<&'static str> {
+        self.ty.filter(|_| !self.is_none())
+    }
+
     pub const fn is_empty(&self) -> bool {
         self.words.is_empty()
     }

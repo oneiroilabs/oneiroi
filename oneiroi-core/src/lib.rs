@@ -4,6 +4,8 @@
 //! - [`key`]: what values are known by, so that whatever is the same is
 //!   shared.
 //! - [`store`]: the content-addressed, paged storage shared by all backends.
+//! - [`material`]: how surfaces look, worked out per pixel by shaders
+//!   generated from material nodes.
 //! - [`node`]: how a node describes itself and its kernels.
 //! - [`program`]: the static, compiled form of a graph.
 //! - [`engine`]: instances, planning, the [`engine::Executor`] interface and
@@ -13,6 +15,7 @@
 
 pub mod engine;
 pub mod key;
+pub mod material;
 pub mod node;
 pub mod program;
 pub mod shader;

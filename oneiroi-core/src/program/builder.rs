@@ -4,9 +4,11 @@
 use std::{
     fmt,
     hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
 };
 
 use crate::{
+    material::{ConstantKind, MaterialDecl, MaterialSettings},
     node::{Card, GenericNode, Groups, Items, NodeDef, NodeRegistry, PortType},
     program::{
         Op, OpKind, OutputDecl, ParamDecl, Program, ProgramId, ProgramSet, Prototype, SlotDecl,
@@ -129,6 +131,8 @@ pub struct ProgramBuilder {
     params: Vec<ParamDecl>,
     ops: Vec<Op>,
     outputs: Vec<OutputDecl>,
+    /// With the slots of their constants, which become hidden outputs.
+    materials: Vec<(MaterialDecl, Vec<SlotId>)>,
     hasher: DefaultHasher,
 }
 
@@ -140,6 +144,7 @@ impl ProgramBuilder {
             params: Vec::new(),
             ops: Vec::new(),
             outputs: Vec::new(),
+            materials: Vec::new(),
             hasher: DefaultHasher::new(),
         }
     }
@@ -745,10 +750,72 @@ impl ProgramBuilder {
         self.outputs.push(OutputDecl {
             name: name.into(),
             slot,
+            material: None,
+            hidden: false,
         });
     }
 
-    pub fn finish(self) -> Program {
+    /// Makes `slot` an output drawn with `material`, a material of
+    /// [`ProgramBuilder::material`].
+    pub fn output_drawn_with(&mut self, name: impl Into<String>, slot: SlotId, material: u32) {
+        ("output", slot, material).hash(&mut self.hasher);
+        assert!((material as usize) < self.materials.len());
+        self.outputs.push(OutputDecl {
+            name: name.into(),
+            slot,
+            material: Some(material),
+            hidden: false,
+        });
+    }
+
+    /// Adds a material outputs can be drawn with, whose shader reads the
+    /// values of `constants`, single values of a [kind](ConstantKind)
+    /// each. They become hidden outputs, behind all others.
+    pub fn material(
+        &mut self,
+        wgsl: Arc<str>,
+        structure: u64,
+        settings: MaterialSettings,
+        constants: &[SlotId],
+    ) -> u32 {
+        ("material", structure, constants).hash(&mut self.hasher);
+        debug_assert!(
+            constants
+                .iter()
+                .all(|slot| ConstantKind::of(&self.slot_type(*slot)).is_some())
+        );
+        self.materials.push((
+            MaterialDecl {
+                wgsl,
+                structure,
+                settings,
+                constants: Box::new([]),
+            },
+            constants.to_vec(),
+        ));
+        self.materials.len() as u32 - 1
+    }
+
+    pub fn finish(mut self) -> Program {
+        let mut materials = Vec::with_capacity(self.materials.len());
+        for (index, (mut material, constants)) in
+            std::mem::take(&mut self.materials).into_iter().enumerate()
+        {
+            material.constants = constants
+                .into_iter()
+                .enumerate()
+                .map(|(constant, slot)| {
+                    self.outputs.push(OutputDecl {
+                        name: format!("#material{index}.{constant}"),
+                        slot,
+                        material: None,
+                        hidden: true,
+                    });
+                    self.outputs.len() as u32 - 1
+                })
+                .collect();
+            materials.push(material);
+        }
         Program {
             name: self.name,
             hash: self.hasher.finish(),
@@ -756,6 +823,7 @@ impl ProgramBuilder {
             params: self.params.into(),
             ops: self.ops.into(),
             outputs: self.outputs.into(),
+            materials: materials.into(),
         }
     }
 }
