@@ -9,7 +9,10 @@ use std::{
 use oneiroi_core::{
     material::MaterialSettings,
     node::{Drawable, Topology},
-    shader::{self, DrawMaterial, LodMethod, MATERIAL_BINDING, ShaderError, lod_bucket_vertices},
+    shader::{
+        self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodMethod, MATERIAL_BINDING, ShaderError,
+        lod_bucket_vertices,
+    },
 };
 
 use super::{
@@ -68,7 +71,11 @@ pub(super) fn compile(
 /// structure of the material and what is drawn: materials of the same
 /// structure share their pipeline, whatever their constants. All which
 /// need no material for their depth share [`OPAQUE_DEPTH`].
-pub(super) type MaterialKey = (&'static str, Kind, u64, Pass);
+/// The type, how its detail is decided, the
+/// [structure](oneiroi_core::material::Generated::structure) of the
+/// material, the pass, and how images are got at, which changes the layout
+/// of every material.
+pub(super) type MaterialKey = (&'static str, Kind, u64, Pass, Images);
 
 /// The structure of the depth pipeline every opaque material of a type
 /// shares: it draws the type without a material.
@@ -90,6 +97,10 @@ pub(super) struct MaterialJob {
     pub(super) drawable: Drawable,
     pub(super) wgsl: std::sync::Arc<str>,
     pub(super) settings: MaterialSettings,
+    /// How many constants and images it reads.
+    pub(super) constants: u32,
+    pub(super) textures: u32,
+    pub(super) images: Images,
 }
 
 impl PartialEq for MaterialJob {
@@ -115,15 +126,23 @@ pub(super) fn compile_material(
     cache: Option<&PipelineCache>,
     job: &MaterialJob,
 ) -> Result<Pipeline, ShaderError> {
-    let (_, kind, structure, pass) = job.key;
+    let (_, kind, structure, pass, _) = job.key;
     let material = DrawMaterial {
         wgsl: &job.wgsl,
         settings: job.settings,
+        constants: job.constants,
+        textures: job.textures,
+        images: job.images,
+    };
+    // Images bound with every draw are bindings of their own.
+    let slots = match job.images {
+        Images::Bindless => 0,
+        Images::Slots => job.textures,
     };
     let variant = match (pass, structure) {
-        (Pass::Color, _) => Variant::Material,
+        (Pass::Color, _) => Variant::Material(job.images, slots),
         (Pass::Depth, OPAQUE_DEPTH) => Variant::OpaqueDepth,
-        (Pass::Depth, _) => Variant::MaskDepth,
+        (Pass::Depth, _) => Variant::MaskDepth(job.images, slots),
     };
     let wgsl = match (kind, variant) {
         (Kind::Fixed, Variant::OpaqueDepth) => {
@@ -271,13 +290,14 @@ enum Variant<'a> {
     /// The one without a material, and the prepass of those which pick
     /// their own detail.
     Default(Option<&'a str>),
-    /// One of a material, with its constants besides.
-    Material,
+    /// One of a material, with its constants besides: how it gets at its
+    /// images, and how many it binds with every draw.
+    Material(Images, u32),
     /// Only the depth of a type, for every material which is no mask.
     OpaqueDepth,
-    /// Only the depth of a mask, with its holes: its constants and
+    /// Only the depth of a mask, with its holes: its constants, images and
     /// `fs_depth`.
-    MaskDepth,
+    MaskDepth(Images, u32),
 }
 
 /// [`build`], or what the backend said when it refused the
@@ -340,8 +360,8 @@ fn build(
     if let Kind::Lod(_) = kind {
         entries.extend(lod_entries(buffer, true));
     }
-    // The constants of the material, only for its fragments.
-    if let Variant::Material | Variant::MaskDepth = variant {
+    // The constants and images of the material, only for its fragments.
+    if let Variant::Material(_, slots) | Variant::MaskDepth(_, slots) = variant {
         entries.push(wgpu::BindGroupLayoutEntry {
             visibility: wgpu::ShaderStages::FRAGMENT,
             ..buffer(
@@ -349,15 +369,28 @@ fn build(
                 wgpu::BufferBindingType::Storage { read_only: true },
             )
         });
+        entries.extend((0..slots).map(|slot| wgpu::BindGroupLayoutEntry {
+            binding: IMAGE_SLOTS_BINDING + slot,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        }));
     }
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(drawable.ty.name),
         entries: &entries,
     });
-    // A material is lit by an environment besides.
+    // A material is lit by an environment besides, and reads its images
+    // with the samplers there, also for its holes.
     let lighting = match variant {
-        Variant::Material => Some(lighting_layout(device)),
-        Variant::Default(_) | Variant::OpaqueDepth | Variant::MaskDepth => None,
+        Variant::Material(access, _) | Variant::MaskDepth(access, _) => {
+            Some(lighting_layout(device, access))
+        }
+        Variant::Default(_) | Variant::OpaqueDepth => None,
     };
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(drawable.ty.name),
@@ -374,9 +407,9 @@ fn build(
         write_mask: wgpu::ColorWrites::ALL,
     })];
     let (entry, targets): (_, &[_]) = match variant {
-        Variant::Default(_) | Variant::Material => (Some("fs_main"), &targets),
+        Variant::Default(_) | Variant::Material(..) => (Some("fs_main"), &targets),
         Variant::OpaqueDepth => (None, &[]),
-        Variant::MaskDepth => (Some("fs_depth"), &[]),
+        Variant::MaskDepth(..) => (Some("fs_depth"), &[]),
     };
     let fragment = entry.map(|entry| wgpu::FragmentState {
         module: &module,
@@ -388,8 +421,8 @@ fn build(
     // farther from the sun, more so where the surface is steep to it, so
     // that a surface does not shadow itself.
     let (bias, tag) = match variant {
-        Variant::Default(_) | Variant::Material => (wgpu::DepthBiasState::default(), "color"),
-        Variant::OpaqueDepth | Variant::MaskDepth => (
+        Variant::Default(_) | Variant::Material(..) => (wgpu::DepthBiasState::default(), "color"),
+        Variant::OpaqueDepth | Variant::MaskDepth(..) => (
             wgpu::DepthBiasState {
                 constant: -2,
                 slope_scale: -2.0,
@@ -467,9 +500,10 @@ fn build(
         Variant::Default(Some(prepass)) => Some(LodPipelines {
             prepass: Prepass::new(device, cache, drawable, prepass),
         }),
-        Variant::Default(None) | Variant::Material | Variant::OpaqueDepth | Variant::MaskDepth => {
-            None
-        }
+        Variant::Default(None)
+        | Variant::Material(..)
+        | Variant::OpaqueDepth
+        | Variant::MaskDepth(..) => None,
     };
     Pipeline {
         pipeline,

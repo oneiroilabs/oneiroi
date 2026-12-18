@@ -26,6 +26,7 @@ use oneiroi_core::shader::{LodColors, ShaderError};
 
 use crate::{
     background::{Background, PipelineCache},
+    images::Images,
     light::{Environment, SunShadow},
 };
 
@@ -101,6 +102,11 @@ pub struct DrawStage {
     used: Vec<Option<UsedMaterial>>,
     /// What lit materials are lit with, see [`DrawStage::use_environment`].
     environment: Option<Environment>,
+    /// The images materials read, made the first time they are needed.
+    images: Option<Images>,
+    /// The bind group of the lighting group, of the environment and the
+    /// images: by the id of the one and the version of the other.
+    lighting_bound: Option<((u64, u64), [wgpu::BindGroup; 2])>,
     /// Where the sun's shadow map is seen from, see
     /// [`DrawStage::cast_shadows`].
     shadow: Option<SunShadow>,
@@ -145,6 +151,8 @@ impl DrawStage {
             material_background: None,
             used: Vec::new(),
             environment: None,
+            images: None,
+            lighting_bound: None,
             shadow: None,
             shadow_views: Vec::new(),
             errors: Vec::new(),

@@ -9,7 +9,7 @@ mod material;
 mod runs;
 
 use oneiroi_core::{
-    material::{Expr, Shaded},
+    material::{Expr, IMAGE, Shaded},
     node::{Card, GenericNode, NodeDef, NodeRegistry, PortType},
     program::{BuildError, Program, ProgramBuilder, ProgramId, ProgramSet, SlotId},
     types::{Scalar, TypeInfo},
@@ -84,6 +84,10 @@ pub enum LowerErrorKind {
     NotStored,
     /// A material is set on what a graph gives for each element.
     MaterialForEach,
+    /// An image is linked: it has to be named right at the input.
+    LinkedImage,
+    /// A material reads more images than a draw can bind.
+    TooManyImages,
     Build(BuildError),
 }
 
@@ -136,6 +140,15 @@ impl fmt::Display for LowerError {
             LowerErrorKind::LinkedChoice => write!(
                 f,
                 "in a material this is part of the shader, so it has to be picked, not linked"
+            ),
+            LowerErrorKind::LinkedImage => write!(
+                f,
+                "an image has to be named right here, by the path of its file"
+            ),
+            LowerErrorKind::TooManyImages => write!(
+                f,
+                "a material reads {} images at most",
+                oneiroi_core::material::MAX_MATERIAL_TEXTURES
             ),
             LowerErrorKind::NotStored => write!(
                 f,
@@ -288,6 +301,8 @@ struct Lowerer<'a> {
     /// The materials of the program, by the material they are.
     program_materials: HashMap<MaterialId, u32>,
     runs: Vec<Runs>,
+    /// The names images are given by, see [`Lowerer::text`].
+    texts: Vec<std::sync::Arc<str>>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -471,6 +486,18 @@ impl<'a> Lowerer<'a> {
                     None => {
                         let ty = exact(LowerErrorKind::NeedsLink)?;
                         let slot = self.builder.constant_words(ty, &port.default);
+                        Some(vec![Arg::Slot(slot, None)])
+                    }
+                    Some(Input::Value(Value::Text(text))) => {
+                        let ty = exact(LowerErrorKind::NeedsLink)?;
+                        if ty != IMAGE {
+                            return Err(at(
+                                Some(&port.name),
+                                LowerErrorKind::Value { expected: ty.name },
+                            ));
+                        }
+                        let word = self.text(text);
+                        let slot = self.builder.constant_words(ty, &[word]);
                         Some(vec![Arg::Slot(slot, None)])
                     }
                     Some(Input::Value(value)) => {
@@ -880,6 +907,7 @@ impl Graph {
             constants: HashMap::new(),
             materials: Vec::new(),
             program_materials: HashMap::new(),
+            texts: Vec::new(),
             runs: Vec::new(),
         }
     }

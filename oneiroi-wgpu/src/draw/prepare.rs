@@ -254,8 +254,15 @@ impl DrawStage {
             (false, true) => self.material_pipeline(index, device, drawable, kind, Pass::Color),
             (false, false) => None,
         };
-        if material.is_some() && !casting {
-            self.environment(device, queue, eye_of(view.view_projection));
+        match (material, casting) {
+            (Some(_), false) => {
+                self.environment(device, queue, eye_of(view.view_projection));
+            }
+            // A mask reads its images for its holes too.
+            (Some(_), true) => {
+                self.bind_lighting(device, queue);
+            }
+            (None, _) => {}
         }
         let one_sided = UsedMaterial::one_sided(self.used(index));
         let Some(pipeline) = &self.pipelines[&key] else {
@@ -598,8 +605,9 @@ impl DrawStage {
                 bind_group
             }
         };
-        let material = material
-            .and_then(|material| self.material_draw(index, device, material, &entries, &bind_key));
+        let material = material.and_then(|material| {
+            self.material_draw(index, device, queue, material, &entries, &bind_key)
+        });
         let slot = &mut self.views[index];
 
         // Which pieces every patch is cut into, how fine each is drawn and

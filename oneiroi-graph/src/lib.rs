@@ -59,6 +59,9 @@ impl From<u32> for NodeId {
 pub enum Value {
     F32(Vec<f32>),
     U32(Vec<u32>),
+    /// A name, like the path of the file an
+    /// [image](oneiroi_core::material::IMAGE) is, relative to the project.
+    Text(String),
 }
 
 impl From<f32> for Value {

@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    material::{ConstantKind, MaterialDecl, MaterialSettings},
+    material::{ConstantKind, MaterialDecl, MaterialSettings, TextureDecl},
     node::{Card, GenericNode, Groups, Items, NodeDef, NodeRegistry, PortType},
     program::{
         Op, OpKind, OutputDecl, ParamDecl, Program, ProgramId, ProgramSet, Prototype, SlotDecl,
@@ -805,15 +805,17 @@ impl ProgramBuilder {
 
     /// Adds a material outputs can be drawn with, whose shader reads the
     /// values of `constants`, single values of a [kind](ConstantKind)
-    /// each. They become hidden outputs, behind all others.
+    /// each, and the images `textures`. The constants become hidden
+    /// outputs, behind all others.
     pub fn material(
         &mut self,
         wgsl: Arc<str>,
         structure: u64,
         settings: MaterialSettings,
         constants: &[SlotId],
+        textures: &[TextureDecl],
     ) -> u32 {
-        ("material", structure, constants).hash(&mut self.hasher);
+        ("material", structure, constants, textures).hash(&mut self.hasher);
         debug_assert!(
             constants
                 .iter()
@@ -825,6 +827,7 @@ impl ProgramBuilder {
                 structure,
                 settings,
                 constants: Box::new([]),
+                textures: textures.into(),
             },
             constants.to_vec(),
         ));

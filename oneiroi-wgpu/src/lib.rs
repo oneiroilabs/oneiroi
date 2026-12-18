@@ -2,6 +2,7 @@ pub mod background;
 pub mod budget;
 pub mod draw;
 pub mod executor;
+pub mod images;
 pub mod light;
 pub mod mesh;
 pub mod orbit;

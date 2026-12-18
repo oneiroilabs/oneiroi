@@ -28,7 +28,7 @@ use crate::types::{FieldType, Layout, Scalar, TypeInfo};
 /// interface, or a function every material uses. It is part of every
 /// [structure](Generated::structure), so a shader of an older version is
 /// never used for a newer material.
-pub const LIBRARY_VERSION: u32 = 1;
+pub const LIBRARY_VERSION: u32 = 2;
 
 /// The type of a value which is worked out for every pixel a surface is
 /// drawn at. Lowering never stores one: it becomes part of the shader of
@@ -103,6 +103,114 @@ impl Shaded {
 /// the shapes it is set on.
 pub const MATERIAL: TypeInfo = lowered("material", "u32", FieldType::U32);
 
+/// The type of an image a material reads, what Image Texture takes. Like
+/// a material it is never stored: a graph names the file, and lowering
+/// makes it one of the [`TextureDecl`]s of the material it is read in.
+pub const IMAGE: TypeInfo = lowered("image", "u32", FieldType::U32);
+
+/// How many images one material reads at most: what a device without
+/// binding arrays of textures binds for every draw.
+pub const MAX_MATERIAL_TEXTURES: usize = 8;
+
+/// How the colours of an image are to be read.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ColorSpace {
+    /// Colours as people see them, like a photo or a painted texture:
+    /// read as the light they stand for.
+    #[default]
+    Srgb,
+    /// Numbers, like a normal map, roughness or a mask: read as they are.
+    Linear,
+}
+
+impl ColorSpace {
+    pub const CHOICES: &[&str] = &["srgb", "linear"];
+
+    pub fn of_choice(choice: u32) -> Self {
+        match choice {
+            0 => Self::Srgb,
+            _ => Self::Linear,
+        }
+    }
+}
+
+/// What an image is outside of `0..1`.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextureWrap {
+    /// It repeats, like tiles.
+    #[default]
+    Repeat,
+    /// Its edge goes on.
+    Clamp,
+}
+
+impl TextureWrap {
+    pub const CHOICES: &[&str] = &["repeat", "clamp"];
+
+    pub fn of_choice(choice: u32) -> Self {
+        match choice {
+            0 => Self::Repeat,
+            _ => Self::Clamp,
+        }
+    }
+}
+
+/// How an image is read between its pixels.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextureFilter {
+    /// Blended between them, and from smaller copies of it far away.
+    #[default]
+    Linear,
+    /// The nearest one, sharp like pixel art.
+    Nearest,
+}
+
+impl TextureFilter {
+    pub const CHOICES: &[&str] = &["linear", "nearest"];
+
+    pub fn of_choice(choice: u32) -> Self {
+        match choice {
+            0 => Self::Linear,
+            _ => Self::Nearest,
+        }
+    }
+}
+
+/// How many ways an image can be read, see [`sampler`].
+pub const SAMPLERS: u32 = 4;
+
+/// The number `material_sample` gets for reading an image with `wrap`
+/// and `filter`, below [`SAMPLERS`].
+pub const fn sampler(wrap: TextureWrap, filter: TextureFilter) -> u32 {
+    wrap as u32 * 2 + filter as u32
+}
+
+/// The wrap and filter of sampler `index`, see [`sampler`].
+pub const fn sampler_of(index: u32) -> (TextureWrap, TextureFilter) {
+    let wrap = match index / 2 {
+        0 => TextureWrap::Repeat,
+        _ => TextureWrap::Clamp,
+    };
+    let filter = match index % 2 {
+        0 => TextureFilter::Linear,
+        _ => TextureFilter::Nearest,
+    };
+    (wrap, filter)
+}
+
+/// An image a material reads: a file, by its path relative to the
+/// project, and how its colours are read. The host loads it and tells the
+/// shader where it is. Which image it is is no part of the shader, so
+/// another image needs no other one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TextureDecl {
+    pub path: Arc<str>,
+    pub color: ColorSpace,
+}
+
 /// What a material knows about the pixel it is worked out for, the fields
 /// of `MaterialInput` in [`MATERIAL_INTERFACE`].
 #[repr(u32)]
@@ -144,8 +252,13 @@ impl ShadedInput {
 }
 
 /// What the host puts around every material: what it gets, what it gives
-/// back, and where its constants are. The host defines
-/// `fn material_constant(index: u32) -> vec4<f32>`.
+/// back, and where its constants and images are. The host defines
+/// `fn material_constant(index: u32) -> vec4<f32>` and
+/// `fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32>`,
+/// which reads image `image` of the material's
+/// [textures](Generated::textures) the way [`sampler`] `way` says. It takes the
+/// derivatives of `uv` itself, so it is only called where every pixel of
+/// a quad calls it.
 pub const MATERIAL_INTERFACE: &str = "
 struct MaterialInput {
     world_position: vec3<f32>,
@@ -213,6 +326,21 @@ pub enum ShaderOp {
     /// [`MaterialSettings`] share one shader; the last three are those
     /// settings, as in [`OutputInput`].
     Standard,
+    /// Image Texture: its inputs are an [`IMAGE`], where on it to read as
+    /// a value per pixel, and the choices of [`TextureInput`]; its outputs
+    /// are the colour and the alpha there.
+    Texture,
+}
+
+/// The inputs of Image Texture, by their place.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureInput {
+    Image,
+    Uv,
+    Wrap,
+    Filter,
+    Color,
 }
 
 /// Where the second layer of a standard material covers the first, see
@@ -527,6 +655,13 @@ pub enum Expr {
     },
     /// A field of what an earlier expression is, like `x` of a vector.
     Field { of: ExprId, field: &'static str },
+    /// The colour and alpha of an image at `uv`, a `vec3` of which `x`
+    /// and `y` are read, the way sampler `sampler` says, see [`sampler`].
+    Texture {
+        texture: TextureDecl,
+        sampler: u32,
+        uv: ExprId,
+    },
 }
 
 /// A material which reads no constants: the defaults of Material Output,
@@ -575,6 +710,9 @@ pub struct Generated {
     pub wgsl: Arc<str>,
     /// The constant expressions it reads, by the index it reads them at.
     pub constants: Vec<ExprId>,
+    /// The images it reads, by the number `material_sample` gets for
+    /// them, each once.
+    pub textures: Vec<TextureDecl>,
     /// Which shader and pipeline it needs: a hash of everything which
     /// changes them, and of nothing else. See [`structure`].
     pub structure: u64,
@@ -603,6 +741,7 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
         body: String,
         libraries: Vec<&'static str>,
         constants: Vec<ExprId>,
+        textures: Vec<TextureDecl>,
         locals: usize,
     }
 
@@ -632,6 +771,21 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
                     format!("{name}({})", args.join(", "))
                 }
                 Expr::Field { of, field } => format!("{}.{field}", self.write(*of)),
+                Expr::Texture {
+                    texture,
+                    sampler,
+                    uv,
+                } => {
+                    let uv = self.write(*uv);
+                    let index = match self.textures.iter().position(|t| t == texture) {
+                        Some(index) => index,
+                        None => {
+                            self.textures.push(texture.clone());
+                            self.textures.len() - 1
+                        }
+                    };
+                    format!("material_sample({index}u, {sampler}u, {uv}.xy)")
+                }
             };
             let name = format!("v{}", self.locals);
             self.locals += 1;
@@ -647,6 +801,7 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
         body: String::new(),
         libraries: Vec::new(),
         constants: Vec::new(),
+        textures: Vec::new(),
         locals: 0,
     };
     let values: Vec<String> = fields.iter().map(|field| writer.write(*field)).collect();
@@ -666,6 +821,7 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
     Generated {
         wgsl: wgsl.into(),
         constants: writer.constants,
+        textures: writer.textures,
         structure,
     }
 }
@@ -679,6 +835,13 @@ pub fn validate(wgsl: &str) -> Result<(), String> {
 
 fn material_constant(index: u32) -> vec4<f32> {{
     return constants[index];
+}}
+
+@group(0) @binding(1) var picture: texture_2d<f32>;
+@group(0) @binding(2) var picture_sampler: sampler;
+
+fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
+    return textureSampleGrad(picture, picture_sampler, uv, dpdx(uv), dpdy(uv));
 }}
 
 {wgsl}
@@ -718,4 +881,6 @@ pub struct MaterialDecl {
     /// the shader reads them at. Each is a single `f32`, `vec3` or `u32`,
     /// see [`ConstantKind`].
     pub constants: Box<[u32]>,
+    /// See [`Generated::textures`].
+    pub textures: Box<[TextureDecl]>,
 }

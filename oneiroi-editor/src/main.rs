@@ -291,6 +291,9 @@ enum Message {
     Link,
     /// A frame of the run `ONEIROI_PROFILE=script` asks for.
     Script,
+    /// An image of a material was loaded, or its file saved again: only
+    /// the preview has to be drawn again.
+    ImagesChanged,
     /// The graph of a tab is edited, by the place of the tab.
     TabSelected(usize),
     TabClosed(usize),
@@ -769,6 +772,7 @@ impl Editor {
         let _span = profile::span(name);
         match message {
             Message::Script => return self.script(),
+            Message::ImagesChanged => return Task::none(),
             Message::PopOut(pane) => return self.pop_out(pane, None),
             Message::PaneDragged(pane_grid::DragEvent::Picked { pane }) => {
                 self.picked = Some((pane, None));
@@ -841,6 +845,7 @@ impl Editor {
         let dragging = self.picked.is_some() || self.popped.iter().any(|p| p.grab.is_some());
         Subscription::batch([
             base,
+            Subscription::run(oneiroi_editor::textures::changed).map(|()| Message::ImagesChanged),
             iced::event::listen_with(placement_event),
             match dragging {
                 true => iced::event::listen_with(pointer_event),
@@ -1234,6 +1239,7 @@ impl Editor {
             // Handled before, since they make tasks.
             Message::Link
             | Message::Script
+            | Message::ImagesChanged
             | Message::PopOut(..)
             | Message::DockBack(..)
             | Message::WindowClosed(..)

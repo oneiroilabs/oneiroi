@@ -7,7 +7,7 @@ use std::sync::Arc;
 use oneiroi_core::{
     material::{AlphaMode, Faces, MaterialSettings},
     node::{Drawable, Topology},
-    shader::MATERIAL_BINDING,
+    shader::{IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING},
     store::Handle,
 };
 
@@ -17,7 +17,8 @@ use super::{
 };
 use crate::{
     background::Background,
-    light::{Environment, Sky, SunShadow},
+    images::{ImageId, Images, image_access},
+    light::{Environment, Sky, SunShadow, lighting_layout},
 };
 
 /// The material a view draws its value with, see
@@ -35,6 +36,11 @@ pub struct ViewMaterial<'a> {
     /// them: the buffer of its page and where in that page it is. Each is
     /// at most four words.
     pub constants: &'a [(&'a wgpu::Buffer, Handle)],
+    /// The images it reads, in the order of its
+    /// [textures](oneiroi_core::material::Generated::textures), of
+    /// [`DrawStage::images`]. [`ImageId::CHECKER`] stands in for one which
+    /// is not loaded yet.
+    pub images: &'a [ImageId],
 }
 
 pub(super) struct UsedMaterial {
@@ -42,6 +48,7 @@ pub(super) struct UsedMaterial {
     structure: u64,
     settings: MaterialSettings,
     constants: Vec<(wgpu::Buffer, Handle)>,
+    images: Vec<ImageId>,
 }
 
 impl UsedMaterial {
@@ -101,6 +108,7 @@ impl DrawStage {
             structure: material.structure,
             settings: material.settings,
             constants: Vec::new(),
+            images: Vec::new(),
         });
         if used.structure != material.structure {
             used.wgsl = material.wgsl.clone();
@@ -114,6 +122,32 @@ impl DrawStage {
                 .iter()
                 .map(|(buffer, handle)| ((*buffer).clone(), *handle)),
         );
+        used.images.clear();
+        used.images.extend_from_slice(material.images);
+    }
+
+    /// The images materials read, made with the [checker](ImageId::CHECKER)
+    /// the first time they are asked for: add one, and hand its id to
+    /// [`ViewMaterial::images`].
+    pub fn images(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> &mut Images {
+        self.images
+            .get_or_insert_with(|| Images::new(device, queue))
+    }
+
+    /// Keeps `images` from now on, in place of the ones it had: like ones
+    /// got at another way than the device does best, to test that way.
+    /// Materials asked for before keep the way of their time.
+    pub fn use_images(&mut self, images: Images) {
+        self.images = Some(images);
+        self.lighting_bound = None;
+    }
+
+    /// How shaders get at images: the way of [`DrawStage::images`] once
+    /// there are some, the best of `device` until then.
+    fn image_access(&self, device: &wgpu::Device) -> Access {
+        self.images
+            .as_ref()
+            .map_or_else(|| image_access(device), Images::access)
     }
 
     /// Lights materials with `environment` from now on. Until this is
@@ -167,9 +201,44 @@ impl DrawStage {
         eye: [f32; 4],
     ) -> &Environment {
         let shadow = self.shadow;
-        let environment = self.lighting(device, queue);
-        environment.look_from(queue, eye, shadow);
+        self.lighting(device, queue).look_from(queue, eye, shadow);
+        self.bind_lighting(device, queue)
+    }
+
+    /// The bind group of the lighting group, made anew if the environment
+    /// or an image changed: what [`DrawStage::lighting_bind_group`] gives.
+    pub(super) fn bind_lighting(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> &Environment {
+        self.lighting(device, queue);
+        self.images(device, queue);
+        let (Some(environment), Some(images)) = (&self.environment, &self.images) else {
+            unreachable!("both were made above");
+        };
+        let key = (environment.id(), images.version());
+        if self
+            .lighting_bound
+            .as_ref()
+            .is_none_or(|(bound, _)| *bound != key)
+        {
+            let layout = lighting_layout(device, images.access());
+            let [color, depth] = [false, true]
+                .map(|depth| images.bind_group(device, &layout, &environment.entries(depth)));
+            self.bind_groups += 2;
+            self.lighting_bound = Some((key, [color, depth]));
+        }
         environment
+    }
+
+    /// The bind group of the lighting group, as the last view prepared
+    /// with a material made it: for drawing into the shadow map (`depth`),
+    /// which it can not read meanwhile, or for drawing what the camera sees.
+    pub(super) fn lighting_bind_group(&self, depth: bool) -> Option<&wgpu::BindGroup> {
+        self.lighting_bound
+            .as_ref()
+            .map(|(_, bind_groups)| &bind_groups[usize::from(depth)])
     }
 
     pub(super) fn used(&self, index: usize) -> Option<&UsedMaterial> {
@@ -201,7 +270,8 @@ impl DrawStage {
             },
             (Pass::Depth, None) => OPAQUE_DEPTH,
         };
-        let key = (drawable.ty.name, kind, structure, pass);
+        let access = self.image_access(device);
+        let key = (drawable.ty.name, kind, structure, pass, access);
         if let Some(pipeline) = self.materials.get(&key) {
             return pipeline.as_ref().map(|_| key);
         }
@@ -210,6 +280,9 @@ impl DrawStage {
             drawable: *drawable,
             wgsl: used.map_or_else(|| Arc::from(""), |used| used.wgsl.clone()),
             settings: used.map(|used| used.settings).unwrap_or_default(),
+            constants: used.map_or(0, |used| used.constants.len() as u32),
+            textures: used.map_or(0, |used| used.images.len() as u32),
+            images: access,
         };
         self.queue_materials(device, vec![job]);
         None
@@ -219,7 +292,8 @@ impl DrawStage {
     /// `drawables` on another thread, in colour and depth: the ones many
     /// surfaces are drawn with, like the default and the standard
     /// materials, so that none of them waits for its shader. Each is
-    /// `(wgsl, structure, settings)`, see [`ViewMaterial`].
+    /// `(wgsl, structure, settings)`, see [`ViewMaterial`], of a material
+    /// which reads no images.
     pub fn compile_materials_in_background<'a>(
         &mut self,
         device: &wgpu::Device,
@@ -230,6 +304,7 @@ impl DrawStage {
             true => oneiroi_core::shader::LodMethod::MeshShader,
             false => oneiroi_core::shader::LodMethod::VertexPulling,
         });
+        let access = self.image_access(device);
         let mut jobs = Vec::new();
         for drawable in drawables {
             if drawable.topology != Topology::Surface || drawable.scatter.is_some() {
@@ -242,7 +317,7 @@ impl DrawStage {
                         AlphaMode::Opaque => OPAQUE_DEPTH,
                     };
                     for (structure, pass) in [(*structure, Pass::Color), (depth, Pass::Depth)] {
-                        let key = (drawable.ty.name, kind, structure, pass);
+                        let key = (drawable.ty.name, kind, structure, pass, access);
                         if self.materials.contains_key(&key)
                             || jobs.iter().any(|job: &MaterialJob| job.key == key)
                         {
@@ -253,6 +328,9 @@ impl DrawStage {
                             drawable: *drawable,
                             wgsl: wgsl.clone(),
                             settings: *settings,
+                            constants: 0,
+                            textures: 0,
+                            images: access,
                         });
                     }
                 }
@@ -332,6 +410,7 @@ impl DrawStage {
         &mut self,
         index: usize,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         key: MaterialKey,
         entries: &[wgpu::BindGroupEntry<'_>],
         base: &super::view::BindKey,
@@ -340,7 +419,7 @@ impl DrawStage {
         let slot = &mut self.views[index];
         // The shared depth of what is no mask reads no constants.
         let used = match key {
-            (_, _, OPAQUE_DEPTH, Pass::Depth) => {
+            (_, _, OPAQUE_DEPTH, Pass::Depth, _) => {
                 let bind_group = match &slot.material_bound {
                     Some(((bound, of, None), bind_group)) if bound == base && *of == key => {
                         bind_group.clone()
@@ -364,7 +443,15 @@ impl DrawStage {
             }
             _ => self.used.get(index)?.as_ref()?,
         };
-        let needed = (used.constants.len() as u64).max(1) * CONSTANT_BYTES;
+        let images = self
+            .images
+            .get_or_insert_with(|| Images::new(device, queue));
+        let access = images.access();
+        let bindless = match access {
+            Access::Bindless => used.images.len() as u64,
+            Access::Slots => 0,
+        };
+        let needed = (used.constants.len() as u64 + bindless).max(1) * CONSTANT_BYTES;
         let constants = match &slot.constants {
             Some(buffer) if buffer.size() >= needed => buffer.clone(),
             _ => {
@@ -378,25 +465,54 @@ impl DrawStage {
                 buffer
             }
         };
-        let bound_key = (base.clone(), key, Some(constants.clone()));
-        let bind_group = match &slot.material_bound {
-            Some((bound, bind_group)) if *bound == bound_key => bind_group.clone(),
-            _ => {
-                let mut entries = entries.to_vec();
-                entries.push(wgpu::BindGroupEntry {
-                    binding: MATERIAL_BINDING,
-                    resource: constants.as_entire_binding(),
-                });
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Oneiroi Material"),
-                    layout: &pipeline.layout,
-                    entries: &entries,
-                });
-                self.bind_groups += 1;
-                slot.material_bound = Some((bound_key, bind_group.clone()));
-                bind_group
-            }
+        // Where its images are in the array goes behind its constants, the
+        // bits of a `vec4` each.
+        if bindless > 0 {
+            let at: Vec<[u32; 4]> = used
+                .images
+                .iter()
+                .map(|image| [image.index(), 0, 0, 0])
+                .collect();
+            queue.write_buffer(
+                &constants,
+                used.constants.len() as u64 * CONSTANT_BYTES,
+                bytemuck::cast_slice(&at),
+            );
+        }
+        let slots: Vec<ImageId> = match access {
+            Access::Bindless => Vec::new(),
+            Access::Slots => used.images.clone(),
         };
+        let bound_key = (
+            base.clone(),
+            key,
+            Some((constants.clone(), slots.clone(), images.version())),
+        );
+        let bind_group =
+            match &slot.material_bound {
+                Some((bound, bind_group)) if *bound == bound_key => bind_group.clone(),
+                _ => {
+                    let mut entries = entries.to_vec();
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: MATERIAL_BINDING,
+                        resource: constants.as_entire_binding(),
+                    });
+                    entries.extend(slots.iter().enumerate().map(|(at, image)| {
+                        wgpu::BindGroupEntry {
+                            binding: IMAGE_SLOTS_BINDING + at as u32,
+                            resource: wgpu::BindingResource::TextureView(images.view(*image)),
+                        }
+                    }));
+                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Oneiroi Material"),
+                        layout: &pipeline.layout,
+                        entries: &entries,
+                    });
+                    self.bind_groups += 1;
+                    slot.material_bound = Some((bound_key, bind_group.clone()));
+                    bind_group
+                }
+            };
         // Constants next to each other in the same page are copied at once.
         let mut copies: Vec<ConstantCopy> = Vec::with_capacity(used.constants.len());
         for (i, (page, handle)) in used.constants.iter().enumerate() {

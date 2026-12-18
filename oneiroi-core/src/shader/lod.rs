@@ -287,6 +287,7 @@ fn lod_render(
     if method == LodMethod::MeshShader {
         let _ = writeln!(out, "enable wgpu_mesh_shader;\n");
     }
+    super::material_enables(out, material);
     let _ = writeln!(
         out,
         "// Generated to draw `{}` as fine as it appears.\n",
@@ -312,7 +313,7 @@ fn lod_render(
     let capabilities = match method {
         LodMethod::MeshShader => naga::valid::Capabilities::MESH_SHADER,
         LodMethod::VertexPulling => naga::valid::Capabilities::empty(),
-    };
+    } | super::material_capabilities(material);
     validate_with(ty.name, &wgsl, capabilities)?;
     Ok(wgsl)
 }

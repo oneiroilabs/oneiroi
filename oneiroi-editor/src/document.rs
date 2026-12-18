@@ -12,7 +12,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::program::ProgramId;
 use oneiroi_core::{
     engine::{Engine, Instance, Overflow},
-    material::MaterialSettings,
+    material::{IMAGE, MaterialSettings, TextureDecl},
     node::{Card, Drawable, Items, NodeRegistry, PortType},
     store::ContentKey,
     tasks::RayonPool,
@@ -181,6 +181,8 @@ pub struct ShownMaterial {
     pub settings: MaterialSettings,
     /// The outputs which are its constants, in the order it reads them.
     pub constants: Vec<ContentKey>,
+    /// The images it reads, in the order it reads them.
+    pub textures: Box<[TextureDecl]>,
 }
 
 /// What the preview shows of the displayed node.
@@ -269,6 +271,8 @@ pub struct Session {
     pub camera: Option<OrbitCamera>,
     /// How long the last frames took, for the performance monitor.
     pub times: FrameTimes,
+    /// Why images of materials could not be loaded, one line each.
+    pub image_errors: Vec<String>,
 }
 
 /// Where the nodes of the graph run.
@@ -339,6 +343,7 @@ impl Session {
             materials: Vec::new(),
             camera: None,
             times: FrameTimes::default(),
+            image_errors: Vec::new(),
         }
     }
 
@@ -631,6 +636,7 @@ pub fn format_value(value: &Value) -> String {
     match value {
         Value::F32(values) => join(values.iter().map(|v| v.to_string()).collect()),
         Value::U32(values) => join(values.iter().map(|v| v.to_string()).collect()),
+        Value::Text(text) => text.clone(),
     }
 }
 
@@ -656,6 +662,9 @@ fn value_words(value: &Value) -> Vec<u32> {
     match value {
         Value::F32(values) => bytemuck::cast_slice(values).to_vec(),
         Value::U32(values) => values.clone(),
+        // Names are no numbers: an input which takes one is typed into as
+        // text, see `Document::set_input`.
+        Value::Text(_) => Vec::new(),
     }
 }
 
@@ -1897,6 +1906,13 @@ impl Document {
         let Some(ty) = port.typed() else {
             return Some(("needs a link".into(), false));
         };
+        // An image is named by the path of its file.
+        if ty == IMAGE {
+            return Some(match stored {
+                Some(Input::Value(Value::Text(path))) => (path.clone(), true),
+                _ => (String::new(), true),
+            });
+        }
         if components(&ty).is_none() {
             // Nothing can be typed in, so it is linked or it is nothing.
             let unset = match port.required || !port.default.is_empty() {
@@ -1954,6 +1970,10 @@ impl Document {
                 let view = self.view(*node)?;
                 let port = view.inputs.into_iter().find(|port| port.name == *input)?;
                 let ty = port.typed()?;
+                // An image is a path, typed in as text, no number.
+                if ty == IMAGE {
+                    return None;
+                }
                 let words = match self.graph().node(*node)?.inputs.get(input) {
                     Some(Input::Link { .. } | Input::Inline(_)) => return None,
                     Some(Input::Value(value)) => value_words(value),
@@ -2302,6 +2322,14 @@ impl Document {
         let Some((ty, card)) = port else {
             return false;
         };
+        if ty == IMAGE {
+            let path = Value::Text(text.trim().to_string());
+            if self.graph_mut().set(node, input, path).is_err() {
+                return false;
+            }
+            self.refresh();
+            return true;
+        }
         match parse_value(text, ty.scalar) {
             Some(value) => self.store(
                 &Target::Input(node, input.into()),
@@ -2407,6 +2435,7 @@ impl Document {
                     structure: material.structure,
                     settings: material.settings,
                     constants,
+                    textures: material.textures.clone(),
                 })
             })
             .collect();
@@ -2490,6 +2519,9 @@ impl Document {
                 return Some(inner.to_string());
             }
             return Some(error.to_string());
+        }
+        if let Some(error) = self.session.lock().unwrap().image_errors.first() {
+            return Some(error.clone());
         }
         match (self.shown(), self.displayed()) {
             (Shown::Drawn(_) | Shown::Mesh { .. }, _) => None,
@@ -2716,6 +2748,26 @@ mod tests {
         // Only the mesh was new, the surface was there from before.
         assert_eq!((document.message(), document.ran()), (None, 1));
         assert!(document.session().lock().unwrap().bounds().unwrap().1 > 3.0);
+    }
+
+    #[test]
+    fn an_image_is_named_by_the_path_of_its_file() {
+        let (mut document, _) = meshed();
+        let texture = document.add_node("material.texture", [0.0, 0.0]);
+        assert_eq!(
+            document.input_text(texture, "image").unwrap(),
+            (String::new(), true)
+        );
+        // A path, not numbers: no fields, any text, and saved as text.
+        let target = Target::Input(texture, "image".into());
+        assert!(document.fields(&target).is_none());
+        assert!(document.set_input(texture, "image", " textures/bricks 2.png "));
+        assert_eq!(
+            document.input_text(texture, "image").unwrap(),
+            ("textures/bricks 2.png".into(), true)
+        );
+        let json = document.to_json();
+        assert!(json.contains("textures/bricks 2.png"), "{json}");
     }
 
     #[test]
@@ -3061,6 +3113,7 @@ mod tests {
                 "Instance / Instance on Points",
                 "Instance / Realize Instances",
                 "Instance / Transform",
+                "Material / Image Texture",
                 "Material / Instance Position",
                 "Material / Material Output",
                 "Material / Normal",

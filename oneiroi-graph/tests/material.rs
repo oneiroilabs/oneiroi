@@ -4,7 +4,10 @@ use std::collections::HashMap;
 
 use oneiroi_core::{
     engine::Engine,
-    material::{AlphaMode, Faces, MaterialSettings, standard_material, validate},
+    material::{
+        AlphaMode, ColorSpace, Faces, MAX_MATERIAL_TEXTURES, MaterialSettings, standard_material,
+        validate,
+    },
     node::NodeRegistry,
     program::{Op, OpKind, Program, ProgramId, ProgramSet, SlotId, SlotSource},
 };
@@ -707,4 +710,123 @@ fn a_standard_material_takes_no_values_per_pixel() {
         .unwrap();
     let program = lower(&graph, &ProgramSet::default()).unwrap();
     assert_eq!(program.materials.len(), 1);
+}
+
+/// The tube, its base color an image read at its surface UV, and its
+/// roughness the alpha of another one: `paths` of each.
+fn textured(paths: [&str; 2]) -> (Graph, [NodeId; 2]) {
+    let (mut graph, nodes) = tube(true);
+    let uv = graph.add("material.surface_uv");
+    let textures = paths.map(|path| {
+        let texture = graph.add("material.texture");
+        graph.connect(uv, "uv", texture, "uv").unwrap();
+        graph
+            .set(texture, "image", Value::Text(path.into()))
+            .unwrap();
+        texture
+    });
+    graph
+        .connect(textures[0], "color", nodes.output, "base_color")
+        .unwrap();
+    graph
+        .connect(textures[1], "alpha", nodes.output, "perceptual_roughness")
+        .unwrap();
+    graph.set(textures[1], "color_space", 1u32).unwrap();
+    (graph, textures)
+}
+
+#[test]
+fn a_material_names_the_images_it_reads_and_its_shader_does_not() {
+    let programs = ProgramSet::default();
+    let lowered = |paths| lower(&textured(paths).0, &programs).unwrap();
+    let program = lowered(["bricks.png", "mask.png"]);
+    let material = program.material(0).unwrap();
+    validate(&material.wgsl).unwrap();
+    let paths: Vec<_> = material
+        .textures
+        .iter()
+        .map(|texture| (&*texture.path, texture.color))
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            ("bricks.png", ColorSpace::Srgb),
+            ("mask.png", ColorSpace::Linear)
+        ]
+    );
+    assert!(material.wgsl.contains("material_sample(0u"));
+    assert!(material.wgsl.contains("material_sample(1u"));
+
+    // Other files are the same shader.
+    let other = lowered(["stones.png", "moss.png"]);
+    let other = other.material(0).unwrap();
+    assert_eq!(other.structure, material.structure);
+    assert_eq!(other.wgsl, material.wgsl);
+    assert_eq!(&*other.textures[0].path, "stones.png");
+
+    // One file read the same way twice is one image.
+    let same = lowered(["bricks.png", "bricks.png"]);
+    let same = same.material(0).unwrap();
+    assert_eq!(same.textures.len(), 2, "read as a colour and as numbers");
+    let (mut graph, textures) = textured(["bricks.png", "bricks.png"]);
+    graph.set(textures[1], "color_space", 0u32).unwrap();
+    let once = lower(&graph, &programs).unwrap();
+    assert_eq!(once.material(0).unwrap().textures.len(), 1);
+
+    // Nothing named yet is the checker, not an error.
+    let unnamed = lowered(["", "mask.png"]);
+    assert_eq!(&*unnamed.material(0).unwrap().textures[0].path, "");
+}
+
+#[test]
+fn an_image_is_named_not_linked_and_a_material_reads_a_few() {
+    // Exposed, the image would come from somewhere else.
+    let (mut graph, textures) = textured(["bricks.png", "mask.png"]);
+    graph.expose(textures[0], "image", "image", None).unwrap();
+    let (node, port, kind) = lower(&graph, &ProgramSet::default()).unwrap_err();
+    assert_eq!(
+        (node, port.as_deref(), kind),
+        (
+            Some(textures[0]),
+            Some("image"),
+            LowerErrorKind::LinkedImage
+        )
+    );
+
+    // Nine images mixed into one color are one too many.
+    let (mut graph, nodes) = tube(true);
+    let uv = graph.add("material.surface_uv");
+    let mut color = None;
+    for image in 0..=MAX_MATERIAL_TEXTURES {
+        let texture = graph.add("material.texture");
+        graph.connect(uv, "uv", texture, "uv").unwrap();
+        graph
+            .set(texture, "image", Value::Text(format!("{image}.png")))
+            .unwrap();
+        color = Some(match color {
+            None => (texture, "color"),
+            Some((before, output)) => {
+                let mix = graph.add("value.mix");
+                graph.connect(before, output, mix, "a").unwrap();
+                graph.connect(texture, "color", mix, "b").unwrap();
+                (mix, "vectors")
+            }
+        });
+    }
+    let (last, output) = color.unwrap();
+    graph
+        .connect(last, output, nodes.output, "base_color")
+        .unwrap();
+    let (_, _, kind) = lower(&graph, &ProgramSet::default()).unwrap_err();
+    assert_eq!(kind, LowerErrorKind::TooManyImages);
+
+    // A path is no value of any other type.
+    let (mut graph, nodes) = tube(true);
+    graph
+        .set(nodes.output, "metallic", Value::Text("one".into()))
+        .unwrap();
+    assert!(matches!(
+        lower(&graph, &ProgramSet::default()).unwrap_err().2,
+        LowerErrorKind::Value { .. }
+    ));
 }

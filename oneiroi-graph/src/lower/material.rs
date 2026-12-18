@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use oneiroi_core::{
     material::{
-        AlphaMode, ConstantKind, Expr, Faces, Lighting, MATERIAL, MaterialDecl, MaterialSettings,
-        OutputInput, STANDARD_INPUTS, STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, generate,
+        AlphaMode, ColorSpace, ConstantKind, Expr, Faces, Lighting, MATERIAL,
+        MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput, STANDARD_INPUTS,
+        STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, TextureDecl, TextureFilter, TextureInput,
+        TextureWrap, generate, sampler,
     },
     node::{GenericNode, Items, NodeDef, PortDecl},
     program::{BuildError, Program, ProgramId, SlotId, SlotSource},
@@ -27,6 +29,8 @@ pub(super) struct Lowered {
     settings: MaterialSettings,
     /// The values the shader reads, by the index it reads them at.
     constants: Vec<SlotId>,
+    /// The images it reads, see [`Generated::textures`](oneiroi_core::material::Generated::textures).
+    textures: Box<[TextureDecl]>,
 }
 
 /// What went wrong, and at which input if at one.
@@ -251,6 +255,7 @@ impl Lowerer<'_> {
                 .iter()
                 .map(|output| outputs[*output as usize])
                 .collect(),
+            textures: material.textures.clone(),
         });
         self.materials.len() - 1
     }
@@ -266,6 +271,7 @@ impl Lowerer<'_> {
             lowered.structure,
             lowered.settings,
             &lowered.constants.clone(),
+            &lowered.textures.clone(),
         );
         self.program_materials.insert(material, index);
         index
@@ -345,7 +351,7 @@ impl Lowerer<'_> {
                     faces: Faces::of_choice(choice(OutputInput::Faces)?),
                     lighting: Lighting::of_choice(choice(OutputInput::Lighting)?),
                 };
-                Ok(vec![Arg::Material(self.material(&fields, settings))])
+                Ok(vec![Arg::Material(self.material(&fields, settings)?)])
             }
             ShaderOp::Standard => {
                 let settings_at = node.inputs.len() - 3;
@@ -371,7 +377,39 @@ impl Lowerer<'_> {
                     faces: Faces::of_choice(choice(settings_at + 1)?),
                     lighting: Lighting::of_choice(choice(settings_at + 2)?),
                 };
-                Ok(vec![Arg::Material(self.material(&fields, settings))])
+                Ok(vec![Arg::Material(self.material(&fields, settings)?)])
+            }
+            ShaderOp::Texture => {
+                let input =
+                    |input: TextureInput| (&node.inputs[input as usize], args[input as usize]);
+                let (port, arg) = input(TextureInput::Image);
+                let path = self.image(port, arg)?;
+                let (port, arg) = input(TextureInput::Uv);
+                let uv = self.expr(node, port, arg)?;
+                let choice = |input: TextureInput| {
+                    let (port, arg) = (&node.inputs[input as usize], args[input as usize]);
+                    self.literal(port, arg)
+                };
+                let wrap = TextureWrap::of_choice(choice(TextureInput::Wrap)?);
+                let filter = TextureFilter::of_choice(choice(TextureInput::Filter)?);
+                let color = ColorSpace::of_choice(choice(TextureInput::Color)?);
+                let sample = self.push(Expr::Texture {
+                    texture: TextureDecl { path, color },
+                    sampler: sampler(wrap, filter),
+                    uv,
+                });
+                let rgb = self.push(Expr::Field {
+                    of: sample,
+                    field: "rgb",
+                });
+                let alpha = self.push(Expr::Field {
+                    of: sample,
+                    field: "a",
+                });
+                Ok(vec![
+                    Arg::Shaded(rgb, Shaded::Vec3),
+                    Arg::Shaded(alpha, Shaded::F32),
+                ])
             }
             ShaderOp::Bind => match (args[0], args[1]) {
                 (Arg::Slot(shape, _) | Arg::Runs(shape, _), Arg::Material(material)) => {
@@ -384,8 +422,15 @@ impl Lowerer<'_> {
     }
 
     /// A material of `fields`, expressions of the [`SURFACE_FIELDS`].
-    fn material(&mut self, fields: &[u32], settings: MaterialSettings) -> MaterialId {
+    fn material(
+        &mut self,
+        fields: &[u32],
+        settings: MaterialSettings,
+    ) -> Result<MaterialId, Failed> {
         let generated = generate(&self.exprs, fields, &settings);
+        if generated.textures.len() > MAX_MATERIAL_TEXTURES {
+            return Err((None, LowerErrorKind::TooManyImages));
+        }
         let constants = generated
             .constants
             .iter()
@@ -396,8 +441,9 @@ impl Lowerer<'_> {
             structure: generated.structure,
             settings,
             constants,
+            textures: generated.textures.into(),
         });
-        self.materials.len() - 1
+        Ok(self.materials.len() - 1)
     }
 
     /// The constant `arg` is at input `port` of Standard Material: a single
@@ -469,6 +515,41 @@ impl Lowerer<'_> {
         let expr = self.push(Expr::Constant(kind));
         self.constants.insert(expr, slot);
         expr
+    }
+
+    /// The path of the image named at `port`: an empty one where none is
+    /// named yet, which the host shows as a checker.
+    fn image(&self, port: &PortDecl, arg: Arg) -> Result<Arc<str>, Failed> {
+        let word = arg
+            .slot()
+            .and_then(|slot| match &self.builder.slot(slot).source {
+                SlotSource::Const { words, .. } => Some(words.first().copied().unwrap_or(0)),
+                SlotSource::Param(_) | SlotSource::Op { .. } => None,
+            })
+            .ok_or_else(|| (Some(port.name.to_string()), LowerErrorKind::LinkedImage))?;
+        Ok(self
+            .texts
+            .get(word as usize)
+            .cloned()
+            .unwrap_or_else(|| "".into()))
+    }
+
+    /// The word an image named `text` is in a program: `0` for none, and
+    /// above for each name of the graph, the same for the same name.
+    pub(super) fn text(&mut self, text: &str) -> u32 {
+        if text.is_empty() {
+            return 0;
+        }
+        if self.texts.is_empty() {
+            self.texts.push("".into());
+        }
+        match self.texts.iter().position(|known| &**known == text) {
+            Some(index) => index as u32,
+            None => {
+                self.texts.push(text.into());
+                self.texts.len() as u32 - 1
+            }
+        }
     }
 
     /// The number picked at `port`, a choice which is part of a shader.

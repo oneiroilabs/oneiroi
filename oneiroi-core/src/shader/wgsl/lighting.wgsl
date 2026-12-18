@@ -24,7 +24,9 @@ struct LightingArgs {
     shadow: mat4x4<f32>,
 }
 
-@group(1) @binding(0) var<uniform> lighting: LightingArgs;
+// Storage rather than uniform: a group with a binding array, as the images
+// of materials are, can have no uniform buffer.
+@group(1) @binding(0) var<storage, read> lighting: LightingArgs;
 // The radiance of the environment as 9 spherical harmonics, band by band.
 @group(1) @binding(1) var<storage, read> lighting_sh: array<vec4<f32>, 9>;
 @group(1) @binding(2) var lighting_glossy: texture_cube<f32>;

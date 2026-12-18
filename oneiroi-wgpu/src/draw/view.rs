@@ -95,9 +95,14 @@ pub(super) struct View {
     /// The constants of the material, a `vec4<f32>` each.
     pub(super) constants: Option<wgpu::Buffer>,
     /// The bind group of the material of the last frame, and what it was
-    /// made for: its constants, if it reads any.
+    /// made for: its constants, if it reads any, and the images it binds
+    /// with them, of a version of all images.
     pub(super) material_bound: Option<(
-        (BindKey, MaterialKey, Option<wgpu::Buffer>),
+        (
+            BindKey,
+            MaterialKey,
+            Option<(wgpu::Buffer, Vec<crate::images::ImageId>, u64)>,
+        ),
         wgpu::BindGroup,
     )>,
 }

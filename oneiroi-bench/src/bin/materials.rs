@@ -441,6 +441,7 @@ impl Bench {
                     structure: shown.structure,
                     settings: shown.settings,
                     constants: &constants,
+                    images: &[],
                 }),
             );
             let page = executor.page(shown.handle.page).unwrap();

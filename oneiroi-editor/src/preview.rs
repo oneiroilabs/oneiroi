@@ -27,6 +27,7 @@ use oneiroi_wgpu::{
 };
 
 use crate::document::{Drawn, Session, Shown};
+use crate::textures::Textures;
 
 /// How finely surfaces are drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -307,6 +308,8 @@ pub struct PreviewPipeline {
     hdr: Option<iced::wgpu::TextureView>,
     /// Finds the detail of a budget of triangles, if there is one.
     budget: DetailBudget,
+    /// The images materials read.
+    textures: Textures,
 }
 
 impl Pipeline for PreviewPipeline {
@@ -329,6 +332,7 @@ impl Pipeline for PreviewPipeline {
             bounds: (0.0, 0.0, 1.0, 1.0),
             hdr: None,
             budget: DetailBudget::new(0, 8.0),
+            textures: Textures::new(),
         }
     }
 }
@@ -502,6 +506,13 @@ impl Shot {
             }),
         };
 
+        // Images decoded since the last frame, in place of their checker
+        // or of what their file was before it was saved again.
+        let images = pipeline.stage.images(device, queue);
+        if pipeline.textures.update(images, device, queue) {
+            session.image_errors = pipeline.textures.errors().map(Into::into).collect();
+        }
+
         pipeline.drawing = Drawing::Nothing;
         let _span = crate::profile::span("prepare.views");
         match session.shown() {
@@ -592,18 +603,24 @@ impl Shot {
                     // default one, like everything else.
                     let material = material.and_then(|material| session.material(material));
                     let default = default_material();
+                    let images = match &material {
+                        Some((material, _)) => pipeline.textures.ids(&material.textures),
+                        None => Vec::new(),
+                    };
                     let view_material = match &material {
                         Some((material, constants)) => Some(ViewMaterial {
                             wgsl: &material.wgsl,
                             structure: material.structure,
                             settings: material.settings,
                             constants,
+                            images: &images,
                         }),
                         None if drawable.topology == Topology::Surface => Some(ViewMaterial {
                             wgsl: &default.wgsl,
                             structure: default.structure,
                             settings: default.settings,
                             constants: &[],
+                            images: &[],
                         }),
                         None => None,
                     };
