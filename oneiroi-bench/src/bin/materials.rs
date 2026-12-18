@@ -12,7 +12,7 @@ use std::{
 };
 
 use glam::Vec3;
-use oneiroi_bench::machine::{Machine, gpu_device};
+use oneiroi_bench::machine::{Machine, gpu_device_or_why};
 use oneiroi_core::{
     engine::{Engine, Instance},
     material::{MaterialSettings, default_material, standard_material},
@@ -652,10 +652,13 @@ fn edit(bench: &Bench, options: &Options) {
 
 fn main() {
     let options = options();
-    let Some((device, queue, adapter)) = gpu_device() else {
-        eprintln!("no graphics adapter to measure on");
+    let (device, queue, adapter) = gpu_device_or_why().unwrap_or_else(|why| {
+        eprintln!("nothing to measure on: {why}");
         std::process::exit(1);
-    };
+    });
+    if options.cache.is_some() && !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
+        println!("this device keeps no pipeline cache: warm is the driver's own cache");
+    }
     let machine = Machine::new(Some(&adapter));
     println!("{} ({})", machine.id(), adapter.driver_info);
     let mut registry = NodeRegistry::new();
