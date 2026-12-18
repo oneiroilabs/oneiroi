@@ -475,6 +475,7 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
     @location(5) uv: vec2<f32>,
     @location(6) @interpolate(flat) instance: u32,
     @location(7) @interpolate(flat) origin: vec3<f32>,
+    @location(8) rest_normal: vec3<f32>,
 }}
 
 fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f32>, point: SurfacePoint) {{
@@ -491,12 +492,15 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
                 "    let t = piece.transform;
     let turned_back = vec4<f32>(-t.rotation.xyz, t.rotation.w);
     (*out).rest = instance_rotate(turned_back, point.position - t.offset) / t.scale;
+    // Scaling by a negative number turns the normal around as well.
+    (*out).rest_normal = instance_rotate(turned_back, point.normal) * t.scale;
     (*out).instance = piece.row;
     (*out).origin = t.offset;
 }
 ",
             false =>
                 "    (*out).rest = point.position;
+    (*out).rest_normal = point.normal;
     (*out).instance = 0u;
     (*out).origin = vec3<f32>(0.0);
 }
@@ -539,6 +543,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
     pixel.world_position = input.world;
     pixel.rest_position = input.rest;
     pixel.normal = normalize(input.normal);
+    pixel.rest_normal = normalize(input.rest_normal);
     pixel.surface_uv = vec3<f32>(input.uv, 0.0);
     pixel.part = 0.0;
     pixel.instance = input.instance;
@@ -561,6 +566,7 @@ fn fs_depth(input: VertexOutput) {{
     pixel.world_position = input.world;
     pixel.rest_position = input.rest;
     pixel.normal = normalize(input.normal);
+    pixel.rest_normal = normalize(input.rest_normal);
     pixel.surface_uv = vec3<f32>(input.uv, 0.0);
     pixel.part = 0.0;
     pixel.instance = input.instance;

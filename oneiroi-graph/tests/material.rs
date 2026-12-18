@@ -830,3 +830,36 @@ fn an_image_is_named_not_linked_and_a_material_reads_a_few() {
         LowerErrorKind::Value { .. }
     ));
 }
+
+/// The tube with the color of a triplanar texture in `space`, `size`
+/// meters to a repeat.
+fn triplanar(space: u32, size: f32) -> Graph {
+    let (mut graph, nodes) = tube(true);
+    let texture = graph.add("material.triplanar");
+    graph
+        .set(texture, "image", Value::Text("stone.png".into()))
+        .unwrap();
+    graph.set(texture, "space", space).unwrap();
+    graph.set(texture, "size", size).unwrap();
+    graph
+        .connect(texture, "color", nodes.output, "base_color")
+        .unwrap();
+    graph
+}
+
+#[test]
+fn a_triplanar_texture_reads_one_image_three_ways() {
+    let programs = ProgramSet::default();
+    let program = lower(&triplanar(0, 2.0), &programs).unwrap();
+    let material = program.material(0).unwrap();
+    validate(&material.wgsl).unwrap();
+    assert_eq!(material.textures.len(), 1);
+    assert_eq!(material.wgsl.matches("material_sample(0u").count(), 3);
+    assert!(material.wgsl.contains("input.rest_normal"));
+
+    // The size is a constant, the space part of the shader.
+    let bigger = lower(&triplanar(0, 5.0), &programs).unwrap();
+    assert_eq!(bigger.material(0).unwrap().structure, material.structure);
+    let rest = lower(&triplanar(1, 2.0), &programs).unwrap();
+    assert_ne!(rest.material(0).unwrap().structure, material.structure);
+}

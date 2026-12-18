@@ -49,11 +49,6 @@ macro_rules! input_node {
 }
 
 input_node! {
-    /// Which way the surface faces at every pixel, in the world.
-    NORMAL = "material.normal", "Normal", "normal": Shaded::VEC3_INFO
-}
-
-input_node! {
     /// Where on its patch every pixel is: `u` and `v` between `0` and `1` as `x`
     /// and `y`, and a `z` of `0`. Each patch of a surface has the whole square.
     SURFACE_UV = "material.surface_uv", "Surface UV", "uv": Shaded::VEC3_INFO
@@ -90,6 +85,27 @@ node! {
         outputs {
             /// The position of every pixel.
             port PortDecl::of("position", Shaded::VEC3_INFO);
+        }
+        cpu: per_pixel,
+        gpu: &[],
+    }
+}
+
+node! {
+    /// Which way the surface faces at every pixel: in the world (`world`), or on
+    /// the shape as it was when its material was set (`rest`), which turns
+    /// along with the shape.
+    pub static NORMAL = "material.normal" {
+        label: "Normal",
+        category: "Material",
+        version: 2,
+        inputs {
+            /// Which normal.
+            port PortDecl::new::<u32>("space").choices(SPACES);
+        }
+        outputs {
+            /// The normal at every pixel, of length `1`.
+            port PortDecl::of("normal", Shaded::VEC3_INFO);
         }
         cpu: per_pixel,
         gpu: &[],
@@ -163,6 +179,46 @@ node! {
             /// The color, red, green and blue from `0` to `1`.
             port PortDecl::of("color", Shaded::VEC3_INFO);
             /// The alpha, from `0` to `1`; `1` where the image has none.
+            port PortDecl::of("alpha", Shaded::F32_INFO);
+        }
+        cpu: per_pixel,
+        gpu: &[],
+    }
+}
+
+node! {
+    /// The color and alpha of an image file, laid onto the surface from the
+    /// three sides, front, side and top, and blended where the surface turns
+    /// between them: no UVs needed, and no stretching on steep faces. Good for
+    /// stone, bark, dirt and anything else without a direction of its own.
+    ///
+    /// In `world` space the pattern stays where it is while the shape moves
+    /// through it; in `rest` space it sticks to the shape, so copies of it look
+    /// alike however they are turned.
+    pub static TRIPLANAR = "material.triplanar" {
+        label: "Triplanar Texture",
+        category: "Material",
+        version: 1,
+        inputs {
+            /// The file, relative to the project, like `textures/stone.png`.
+            port PortDecl::of("image", IMAGE);
+            /// How many meters one repeat of the image covers.
+            port PortDecl::new::<f32>("size").with_default(&[1.0f32]).one();
+            /// How sharply the sides give way to each other where the surface
+            /// turns: `1` blends softly, higher values cut more sharply.
+            port PortDecl::new::<f32>("sharpness").with_default(&[4.0f32]).one();
+            /// Where the image is laid on: the `world`, or the shape as it was
+            /// when its material was set (`rest`).
+            port PortDecl::new::<u32>("space").choices(SPACES);
+            /// Blended between pixels (`linear`), or the `nearest` one.
+            port PortDecl::new::<u32>("filter").choices(TextureFilter::CHOICES);
+            /// `srgb` for colors, `linear` for numbers.
+            port PortDecl::new::<u32>("color_space").choices(ColorSpace::CHOICES);
+        }
+        outputs {
+            /// The color, red, green and blue from `0` to `1`.
+            port PortDecl::of("color", Shaded::VEC3_INFO);
+            /// The alpha, from `0` to `1`.
             port PortDecl::of("alpha", Shaded::F32_INFO);
         }
         cpu: per_pixel,
@@ -340,7 +396,14 @@ generic_node! {
 pub fn register(registry: &mut NodeRegistry) {
     use ShadedInput::*;
     for (node, op) in [
-        (&NORMAL, ShaderOp::Input(Normal)),
+        (
+            &NORMAL,
+            ShaderOp::Function {
+                name: "material_position",
+                library: &[POSITION_WGSL],
+                inputs: &[Normal, RestNormal],
+            },
+        ),
         (&SURFACE_UV, ShaderOp::Input(SurfaceUv)),
         (&PART, ShaderOp::Input(Part)),
         (&INSTANCE_POSITION, ShaderOp::Input(InstancePosition)),
@@ -367,6 +430,7 @@ pub fn register(registry: &mut NodeRegistry) {
     registry.register_shader(&OUTPUT_PIXELS, ShaderOp::Output);
     registry.register_shader(&STANDARD, ShaderOp::Standard);
     registry.register_shader(&TEXTURE, ShaderOp::Texture);
+    registry.register_shader(&TRIPLANAR, ShaderOp::Triplanar);
 
     let mut types: Vec<_> = registry.drawables().map(|drawable| drawable.ty).collect();
     types.sort_unstable_by_key(|ty| ty.name);
@@ -401,6 +465,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
         &OUTPUT_META,
         &STANDARD_META,
         &TEXTURE_META,
+        &TRIPLANAR_META,
         &SET_META,
     ] {
         meta.add_node(*node);
@@ -482,10 +547,16 @@ mod tests {
                 uv: 5,
             },
             Expr::Field { of: 13, field: "a" },
+            Expr::Input(RestNormal),
+            Expr::Call {
+                name: "material_position",
+                library: &[POSITION_WGSL],
+                args: [9, 15, 3].into(),
+            },
         ];
         // base color, alpha, cutoff, metallic, roughness, reflectance,
         // emissive, occlusion
-        let fields = [12, 14, 1, 4, 6, 8, 9, 11];
+        let fields = [12, 14, 1, 4, 6, 8, 16, 11];
         generate(&exprs, &fields, settings)
     }
 
