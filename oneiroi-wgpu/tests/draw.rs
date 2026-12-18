@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
+    material::{ConstantKind, Expr, Faces, Lighting, MaterialSettings, generate},
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
     shader::LodColors,
@@ -23,7 +24,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
-    MeshPreview, SharedPipelines, orbit::OrbitCamera,
+    MeshPreview, SharedPipelines, ViewMaterial, orbit::OrbitCamera,
 };
 
 const SIZE: u32 = 128;
@@ -188,7 +189,18 @@ fn program_scaled(
     for (name, slot) in mesh {
         b.output(name, slot);
     }
+    material_constants(&mut b);
     b.finish()
+}
+
+/// The constants of materials, see [`Scene::material`].
+fn material_constants(b: &mut ProgramBuilder) {
+    for (name, value) in [("red", Vec3::X), ("green", Vec3::Y), ("zero", Vec3::ZERO)] {
+        let slot = b.constant(&[value]);
+        b.output(name, slot);
+    }
+    let one = b.constant::<f32>(&[1.0]);
+    b.output("one", one);
 }
 
 /// Lets `draw` draw into a blue texture and returns its pixels.
@@ -342,6 +354,54 @@ impl Scene {
             }),
             ..self.view(1, 1)
         }
+    }
+
+    /// Draws the surface with an unlit material from now on, which is all
+    /// of the colour of the output `color` and seen from `faces`.
+    fn material(&mut self, stage: &mut DrawStage, color: &str, faces: Faces) {
+        let exprs = [
+            Expr::Constant(ConstantKind::Vec3),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::Vec3),
+        ];
+        // Base colour, alpha, cutoff, metallic, roughness, reflectance,
+        // emissive, occlusion.
+        let fields = [0, 1, 1, 1, 1, 1, 2, 1];
+        let settings = MaterialSettings {
+            faces,
+            lighting: Lighting::Unlit,
+            ..Default::default()
+        };
+        let generated = generate(&exprs, &fields, &settings);
+        let names = [color, "one", "zero"];
+        let (store, executor) = self.engine.parts_mut();
+        executor.sync(store);
+        let constants: Vec<_> = generated
+            .constants
+            .iter()
+            .map(|&expr| {
+                let key = self
+                    .engine
+                    .output_key(&self.instance, names[expr as usize])
+                    .unwrap();
+                let (store, executor) = self.engine.parts_mut();
+                let handle = store.get(key).unwrap();
+                (executor.page(handle.page).unwrap().clone(), handle)
+            })
+            .collect();
+        let constants: Vec<_> = constants
+            .iter()
+            .map(|(page, handle)| (page, *handle))
+            .collect();
+        stage.use_material(
+            0,
+            Some(ViewMaterial {
+                wgsl: &generated.wgsl,
+                structure: generated.structure,
+                settings,
+                constants: &constants,
+            }),
+        );
     }
 
     /// The surface drawn straight from its patches.
@@ -1083,6 +1143,7 @@ fn instances_scene() -> Option<Scene> {
     let copies = b.generic(&registry, &instance::REALIZE, &[placed]).unwrap()[0];
     b.output("instances", placed);
     b.output("copies", copies);
+    material_constants(&mut b);
 
     let mut engine = Engine::new(GpuExecutor::new(device.clone(), queue.clone()));
     let id = engine.add_program(b.finish());
@@ -1351,6 +1412,113 @@ fn every_meshlet_gets_a_colour_of_its_own() {
                 fine > coarse,
                 "{name}: {fine} colours fine, {coarse} coarse"
             );
+        }
+    }
+}
+
+/// A surface with a material is drawn in its colours, once the shader of
+/// the material is compiled on another thread: until then without it. The
+/// colour is a constant read on the GPU, so another colour is the same
+/// shader, and the shape is the same with any material.
+#[test]
+fn a_material_colours_what_it_is_on() {
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        for view in [scene.view(8, 8), scene.auto(4.0, LodColors::Shaded)] {
+            let plain = scene.drawn(&mut stage, view);
+            assert!(covered(&plain) > 500, "{name}");
+            assert!(!plain.contains(&red), "{name}");
+
+            scene.material(&mut stage, "red", Faces::Front);
+            let compiling = scene.drawn(&mut stage, view);
+            stage.wait_for_pipelines();
+            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            let colored = scene.drawn(&mut stage, view);
+            scene.material(&mut stage, "green", Faces::Front);
+            let recolored = scene.drawn(&mut stage, view);
+            assert!(
+                !stage.compiling(),
+                "{name}: another colour is the same shader"
+            );
+            stage.use_material(0, None);
+            let again = scene.drawn(&mut stage, view);
+
+            // The first frame did not wait for the shader of the material.
+            assert_eq!(compiling, plain, "{name}");
+            assert_eq!(again, plain, "{name}");
+            for (pixels, color) in [(&colored, red), (&recolored, green)] {
+                let wrong = pixels
+                    .iter()
+                    .zip(&plain)
+                    .filter(|(pixel, plain)| match **plain == BACKGROUND {
+                        true => **pixel != BACKGROUND,
+                        false => **pixel != color,
+                    })
+                    .count();
+                assert_eq!(wrong, 0, "{name}: {:?}", color);
+            }
+        }
+    }
+}
+
+/// Instances and copies are coloured by their material all the same.
+#[test]
+fn a_material_colours_instances() {
+    let red = [255, 0, 0, 255];
+    let Some(mut scene) = instances_scene() else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        for view in [scene.view(8, 8), scene.auto(4.0, LodColors::Shaded)] {
+            let plain = [
+                scene.instances(&mut stage, view, 0.0),
+                scene.output(&mut stage, "copies", view),
+            ];
+            scene.material(&mut stage, "red", Faces::Front);
+            // Each type compiles the material for itself.
+            scene.instances(&mut stage, view, 0.0);
+            scene.output(&mut stage, "copies", view);
+            stage.wait_for_pipelines();
+            let colored = [
+                scene.instances(&mut stage, view, 0.0),
+                scene.output(&mut stage, "copies", view),
+            ];
+            stage.use_material(0, None);
+            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            for (plain, colored) in plain.iter().zip(&colored) {
+                assert!(covered(plain) > 300, "{name}");
+                let wrong = colored
+                    .iter()
+                    .zip(plain)
+                    .filter(|(pixel, plain)| match **plain == BACKGROUND {
+                        true => **pixel != BACKGROUND,
+                        false => **pixel != red,
+                    })
+                    .count();
+                assert_eq!(wrong, 0, "{name}");
+            }
+        }
+    }
+}
+
+/// Pieces which face away are kept for a material seen from both sides,
+/// and only for that.
+#[test]
+fn a_material_seen_from_both_sides_turns_nothing_away() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let (drawn, away) = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Shaded);
+        assert!(away > 0, "{name}");
+        for (faces, expected) in [(Faces::Front, (drawn, away)), (Faces::Both, (32, 0))] {
+            scene.material(&mut stage, "red", faces);
+            let counted = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Shaded);
+            assert_eq!(counted, expected, "{name} {faces:?}");
         }
     }
 }

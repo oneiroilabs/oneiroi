@@ -4,6 +4,7 @@ mod counts;
 mod cull;
 mod instanced;
 mod lod;
+mod material;
 mod pipelines;
 mod prepare;
 mod render;
@@ -13,6 +14,7 @@ mod view;
 mod work;
 
 pub use instanced::Instanced;
+pub use material::ViewMaterial;
 pub use pipelines::SharedPipelines;
 pub use scatter::Scattered;
 pub use times::PassTime;
@@ -28,7 +30,8 @@ use self::{
     counts::Counts,
     cull::CullPipelines,
     lod::PrepassGroup,
-    pipelines::{Built, Job, Kind, Pipeline},
+    material::UsedMaterial,
+    pipelines::{Built, Job, Kind, MaterialJob, MaterialKey, Pipeline},
     scatter::ScatterPipelines,
     view::View,
 };
@@ -85,6 +88,14 @@ pub struct DrawStage {
     /// By the name of the data type and the kind of shader. `None` when
     /// the shader is broken.
     pipelines: HashMap<(&'static str, Kind), Option<Pipeline>>,
+    /// The pipelines of materials, `None` where one is broken: what it is
+    /// on is then drawn as if it had none.
+    materials: HashMap<MaterialKey, Option<Pipeline>>,
+    /// The materials being compiled on another thread, apart from the
+    /// shaders of the types, which are all known up front.
+    material_background: Option<Background<MaterialJob, Result<Pipeline, ShaderError>>>,
+    /// What every view is drawn with, see [`DrawStage::use_material`].
+    used: Vec<Option<UsedMaterial>>,
     errors: Vec<ShaderError>,
     /// Whether the device can run task and mesh shaders.
     mesh_shaders: bool,
@@ -119,6 +130,9 @@ impl DrawStage {
         Self {
             format: surface_format.add_srgb_suffix(),
             pipelines: HashMap::new(),
+            materials: HashMap::new(),
+            material_background: None,
+            used: Vec::new(),
             errors: Vec::new(),
             // `ONEIROI_MESH_SHADERS=off` draws with vertex shaders anyway.
             mesh_shaders: device

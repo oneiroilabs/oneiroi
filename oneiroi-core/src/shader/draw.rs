@@ -439,14 +439,16 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
         match instanced {
             // The point on the shape before its instance put it somewhere:
             // the same however the instance is placed.
-            true => "    let t = piece.transform;
+            true =>
+                "    let t = piece.transform;
     let turned_back = vec4<f32>(-t.rotation.xyz, t.rotation.w);
     (*out).rest = instance_rotate(turned_back, point.position - t.offset) / t.scale;
     (*out).instance = piece.row;
     (*out).origin = t.offset;
 }
 ",
-            false => "    (*out).rest = point.position;
+            false =>
+                "    (*out).rest = point.position;
     (*out).instance = 0u;
     (*out).origin = vec3<f32>(0.0);
 }
@@ -461,7 +463,9 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
 pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
     let discard = match material.settings.alpha_mode {
         AlphaMode::Opaque => "",
-        AlphaMode::Mask => "    if (surface.alpha < surface.alpha_cutoff) {\n        discard;\n    }\n",
+        AlphaMode::Mask => {
+            "    if (surface.alpha < surface.alpha_cutoff) {\n        discard;\n    }\n"
+        }
     };
     let shade = match material.settings.lighting {
         Lighting::Unlit => "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);",

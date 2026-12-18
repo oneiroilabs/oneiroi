@@ -6,7 +6,8 @@ use super::{
     DrawStage,
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
-    pipelines::Kind,
+    material::MaterialDraw,
+    pipelines::{Kind, MaterialKey},
     scatter::Scattering,
 };
 use crate::mesh::depth_texture;
@@ -36,6 +37,9 @@ pub(super) enum Draw {
 pub(super) struct Prepared {
     pub(super) key: (&'static str, Kind),
     pub(super) bind_group: wgpu::BindGroup,
+    /// What it is drawn with instead, if it has a material whose pipeline
+    /// is ready.
+    pub(super) material: Option<MaterialDraw>,
     pub(super) draw: Draw,
     /// Compute work handed over right before the draw.
     pub(super) work: Work,
@@ -88,6 +92,11 @@ pub(super) struct View {
     /// frame with what it was made for.
     pub(super) scattering: Option<Scattering>,
     pub(super) scatter_bound: Option<([wgpu::Buffer; 5], wgpu::BindGroup)>,
+    /// The constants of the material, a `vec4<f32>` each.
+    pub(super) constants: Option<wgpu::Buffer>,
+    /// The bind group of the material of the last frame, and what it was
+    /// made for.
+    pub(super) material_bound: Option<((BindKey, MaterialKey, wgpu::Buffer), wgpu::BindGroup)>,
 }
 
 /// What a bind group of a view is made of: the pipeline it is for, the
@@ -131,6 +140,8 @@ impl View {
             lod: None,
             scattering: None,
             scatter_bound: None,
+            constants: None,
+            material_bound: None,
         }
     }
 }

@@ -17,7 +17,7 @@ use oneiroi_core::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
-    Scattered, orbit::OrbitCamera,
+    Scattered, ViewMaterial, orbit::OrbitCamera,
 };
 
 use crate::document::{Drawn, Session, Shown};
@@ -428,6 +428,7 @@ impl Shot {
                         drawable,
                         shape,
                         source,
+                        material,
                     },
                 ) in drawn.iter().copied().enumerate()
                 {
@@ -441,6 +442,17 @@ impl Shot {
                             })
                             .cloned()
                     };
+                    // The constants of the material, wherever they are.
+                    let material = material.and_then(|material| session.material(material));
+                    pipeline.stage.use_material(
+                        index,
+                        material.as_ref().map(|(material, constants)| ViewMaterial {
+                            wgsl: &material.wgsl,
+                            structure: material.structure,
+                            settings: material.settings,
+                            constants,
+                        }),
+                    );
                     let (store, executor) = session.engine_mut().parts_mut();
                     let Some(gpu) = executor.gpu() else {
                         return;

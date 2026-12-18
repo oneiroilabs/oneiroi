@@ -7,8 +7,9 @@ use std::{
 };
 
 use oneiroi_core::{
+    material::MaterialSettings,
     node::{Drawable, Topology},
-    shader::{self, LodMethod, ShaderError, lod_bucket_vertices},
+    shader::{self, DrawMaterial, LodMethod, MATERIAL_BINDING, ShaderError, lod_bucket_vertices},
 };
 
 use super::{
@@ -52,10 +53,71 @@ pub(super) fn compile(
         drawable,
         kind,
         &wgsl,
-        prepass.as_deref(),
+        Variant::Default(prepass.as_deref()),
     )
     .map_err(|message| ShaderError::Invalid {
         node: drawable.ty.name,
+        message,
+    })
+}
+
+/// A material a type is drawn with, by the type, the kind of shader and the
+/// structure of the material: materials of the same structure share their
+/// pipeline, whatever their constants.
+pub(super) type MaterialKey = (&'static str, Kind, u64);
+
+/// What a pipeline of a material is compiled from.
+#[derive(Clone)]
+pub(super) struct MaterialJob {
+    pub(super) key: MaterialKey,
+    pub(super) drawable: Drawable,
+    pub(super) wgsl: std::sync::Arc<str>,
+    pub(super) settings: MaterialSettings,
+}
+
+impl PartialEq for MaterialJob {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+    }
+}
+
+impl Eq for MaterialJob {}
+
+impl std::hash::Hash for MaterialJob {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key.hash(state);
+    }
+}
+
+/// The pipeline `job` asks for. It has no prepass of its own: what it
+/// draws is sorted by the prepass of the pipeline of its type without a
+/// material, which only knows the material by the faces it has.
+pub(super) fn compile_material(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    cache: Option<&PipelineCache>,
+    job: &MaterialJob,
+) -> Result<Pipeline, ShaderError> {
+    let (_, kind, _) = job.key;
+    let material = DrawMaterial {
+        wgsl: &job.wgsl,
+        settings: job.settings,
+    };
+    let wgsl = match kind {
+        Kind::Fixed => shader::draw_with(&job.drawable, Some(material)).map(|shader| shader.wgsl),
+        Kind::Lod(method) => shader::draw_lod_with(&job.drawable, method, material),
+    }?;
+    try_build(
+        device,
+        format,
+        cache,
+        &job.drawable,
+        kind,
+        &wgsl,
+        Variant::Material,
+    )
+    .map_err(|message| ShaderError::Invalid {
+        node: job.drawable.ty.name,
         message,
     })
 }
@@ -76,6 +138,7 @@ struct Shared {
     /// The format of the stages, set by the first which compiles.
     format: Option<wgpu::TextureFormat>,
     draw: HashMap<(&'static str, Kind), Result<Pipeline, ShaderError>>,
+    materials: HashMap<MaterialKey, Result<Pipeline, ShaderError>>,
     cull: Option<CullPipelines>,
     scatter: HashMap<&'static str, Result<ScatterPipelines, ShaderError>>,
 }
@@ -121,6 +184,23 @@ impl Source<'_> {
             .clone()
     }
 
+    /// [`compile_material`], or what was compiled for another stage.
+    pub(super) fn material(
+        self,
+        device: &wgpu::Device,
+        job: &MaterialJob,
+    ) -> Result<Pipeline, ShaderError> {
+        let Some(shared) = self.shared else {
+            return compile_material(device, self.format, self.cache, job);
+        };
+        let mut shared = shared.lock(self.format);
+        shared
+            .materials
+            .entry(job.key)
+            .or_insert_with(|| compile_material(device, self.format, self.cache, job))
+            .clone()
+    }
+
     pub(super) fn cull(self, device: &wgpu::Device) -> CullPipelines {
         let Some(shared) = self.shared else {
             return CullPipelines::new(device, self.cache);
@@ -162,6 +242,16 @@ pub(super) enum Built {
     Cull(CullPipelines),
 }
 
+/// Which pipeline of a type [`build`] makes.
+#[derive(Clone, Copy)]
+enum Variant<'a> {
+    /// The one without a material, and the prepass of those which pick
+    /// their own detail.
+    Default(Option<&'a str>),
+    /// One of a material, with its constants besides.
+    Material,
+}
+
 /// [`build`], or what the backend said when it refused the
 /// shader. naga can be fine with a shader which the compiler of the
 /// backend then refuses, which only shows here.
@@ -172,11 +262,11 @@ fn try_build(
     drawable: &Drawable,
     kind: Kind,
     wgsl: &str,
-    prepass: Option<&str>,
+    variant: Variant<'_>,
 ) -> Result<Pipeline, String> {
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipeline = build(device, format, cache, drawable, kind, wgsl, prepass);
+    let pipeline = build(device, format, cache, drawable, kind, wgsl, variant);
     let errors = [
         pollster::block_on(validation.pop()),
         pollster::block_on(internal.pop()),
@@ -194,7 +284,7 @@ fn build(
     drawable: &Drawable,
     kind: Kind,
     wgsl: &str,
-    prepass: Option<&str>,
+    variant: Variant<'_>,
 ) -> Pipeline {
     let mesh = kind == Kind::Lod(LodMethod::MeshShader);
     let visibility = match mesh {
@@ -221,6 +311,16 @@ fn build(
     // What the prepass found, only read.
     if let Kind::Lod(_) = kind {
         entries.extend(lod_entries(buffer, true));
+    }
+    // The constants of the material, only for its fragments.
+    if let Variant::Material = variant {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ..buffer(
+                MATERIAL_BINDING,
+                wgpu::BufferBindingType::Storage { read_only: true },
+            )
+        });
     }
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(drawable.ty.name),
@@ -311,9 +411,12 @@ fn build(
             cache: cache.map(|cache| cache.get((wgsl, format, "vs_main"))),
         })
     };
-    let lod = prepass.map(|prepass| LodPipelines {
-        prepass: Prepass::new(device, cache, drawable, prepass),
-    });
+    let lod = match variant {
+        Variant::Default(Some(prepass)) => Some(LodPipelines {
+            prepass: Prepass::new(device, cache, drawable, prepass),
+        }),
+        Variant::Default(None) | Variant::Material => None,
+    };
     Pipeline {
         pipeline,
         layout,
@@ -456,6 +559,10 @@ impl DrawStage {
         self.background
             .as_ref()
             .is_some_and(|background| !background.is_done())
+            || self
+                .material_background
+                .as_ref()
+                .is_some_and(|background| !background.is_done())
     }
 
     /// Waits until every shader being compiled on another thread is ready.
@@ -463,6 +570,7 @@ impl DrawStage {
         if let Some(mut background) = self.background.take() {
             background.wait(|job, built| self.keep(job, built));
         }
+        self.wait_for_materials();
     }
 
     pub(super) fn is_pending(&self, job: Job) -> bool {
@@ -479,6 +587,7 @@ impl DrawStage {
     }
 
     pub(super) fn receive_pipelines(&mut self) {
+        self.receive_materials();
         let Some(mut background) = self.background.take() else {
             return;
         };

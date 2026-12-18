@@ -3,7 +3,7 @@
 use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{
-        CullArgs, DrawArgs, InstanceArgs, LodArgs, LodMethod, LodShader, MAX_LOD_LEVEL,
+        CullArgs, DrawArgs, InstanceArgs, LodArgs, LodColors, LodMethod, LodShader, MAX_LOD_LEVEL,
         ScatterArgs, eye_of,
     },
     store::Handle,
@@ -14,6 +14,7 @@ use super::{
     cull::Culling,
     instanced::{Instanced, instanced_bindings},
     lod::{LOD_EXTRA_RECORDS, LodBuffers, ViewPrepass},
+    material::UsedMaterial,
     pipelines::{Job, Kind, bucket_vertices},
     scatter::{ROW_WORDS, Scattered, Scattering, reach, scattered_words},
     view::{BindKey, Draw, Prepared, ScatterWork, View, Work},
@@ -229,6 +230,17 @@ impl DrawStage {
             self.cull = Some(self.source().cull(device));
         }
         let key = (drawable.ty.name, kind);
+        if self.pipelines[&key].is_none() {
+            return;
+        }
+        // A material is drawn with its own pipeline once it is ready, but
+        // only in its own colours: the colours of LOD are of the type.
+        let in_colors = auto.is_none_or(|auto| auto.colors == LodColors::Shaded);
+        let material = match in_colors {
+            true => self.material_pipeline(index, device, drawable, kind),
+            false => None,
+        };
+        let one_sided = UsedMaterial::one_sided(self.used(index));
         let Some(pipeline) = &self.pipelines[&key] else {
             return;
         };
@@ -318,7 +330,11 @@ impl DrawStage {
                     view_projection,
                     light,
                     color,
-                    eye: eye_of(view.view_projection),
+                    // A material seen from both sides turns nothing away.
+                    eye: match one_sided {
+                        true => eye_of(view.view_projection),
+                        false => [0.0; 4],
+                    },
                     viewport: [auto.viewport.0.max(1.0), auto.viewport.1.max(1.0)],
                     pixels: auto.pixels,
                     offset: handle.offset,
@@ -524,52 +540,54 @@ impl DrawStage {
             }
         }
 
-        let lod = pipeline.lod.as_ref().zip(slot.lod.as_ref());
+        // Owned, so that the material can be bound with the same entries
+        // while the view changes.
+        let uniform = uniform.clone();
+        let instance_uniform = slot.instance_uniform.clone();
+        let lod_buffers = pipeline.lod.as_ref().and(slot.lod.clone());
         let bind_key = BindKey {
             pipeline: key,
             page: page.clone(),
-            lod: std::ptr::eq(uniform, &slot.lod_uniform),
+            lod: uniform == slot.lod_uniform,
             instanced: extra.clone(),
-            records: lod.map(|(_, buffers)| buffers.records.clone()),
+            records: lod_buffers.as_ref().map(|buffers| buffers.records.clone()),
         };
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: page.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: uniform.as_entire_binding(),
+            },
+        ];
+        if let Some((rows, groups, visible)) = &extra {
+            entries.extend(instanced_bindings(rows, groups, &instance_uniform, visible));
+        }
+        if let Some(buffers) = &lod_buffers {
+            entries.extend(buffers.entries());
+        }
         let bind_group = match &slot.bound {
             Some((bound, bind_group)) if *bound == bind_key => bind_group.clone(),
             _ => {
-                let mut entries = vec![
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: page.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: uniform.as_entire_binding(),
-                    },
-                ];
-                if let Some((rows, groups, visible)) = &extra {
-                    entries.extend(instanced_bindings(
-                        rows,
-                        groups,
-                        &slot.instance_uniform,
-                        visible,
-                    ));
-                }
-                if let Some((_, buffers)) = lod {
-                    entries.extend(buffers.entries());
-                }
                 let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some(key.0),
                     layout: &pipeline.layout,
                     entries: &entries,
                 });
                 self.bind_groups += 1;
-                slot.bound = Some((bind_key, bind_group.clone()));
+                slot.bound = Some((bind_key.clone(), bind_group.clone()));
                 bind_group
             }
         };
+        let material = material
+            .and_then(|material| self.material_draw(index, device, material, &entries, &bind_key));
+        let slot = &mut self.views[index];
 
         // Which pieces every patch is cut into, how fine each is drawn and
         // which are seen, sorted into buckets: recorded with the draw.
-        let prepass = lod.map(|(_, buffers)| {
+        let prepass = lod_buffers.map(|buffers| {
             let mut bound = vec![slot.lod_uniform.clone()];
             if let Some((rows, groups, visible)) = &extra {
                 bound.extend([
@@ -589,6 +607,7 @@ impl DrawStage {
         self.views[index].prepared = Some(Prepared {
             key,
             bind_group,
+            material,
             draw,
             work: Work {
                 cull,
