@@ -95,8 +95,11 @@ pub(super) struct View {
     /// The constants of the material, a `vec4<f32>` each.
     pub(super) constants: Option<wgpu::Buffer>,
     /// The bind group of the material of the last frame, and what it was
-    /// made for.
-    pub(super) material_bound: Option<((BindKey, MaterialKey, wgpu::Buffer), wgpu::BindGroup)>,
+    /// made for: its constants, if it reads any.
+    pub(super) material_bound: Option<(
+        (BindKey, MaterialKey, Option<wgpu::Buffer>),
+        wgpu::BindGroup,
+    )>,
 }
 
 /// What a bind group of a view is made of: the pipeline it is for, the

@@ -26,7 +26,7 @@ use oneiroi_core::shader::{LodColors, ShaderError};
 
 use crate::{
     background::{Background, PipelineCache},
-    light::Environment,
+    light::{Environment, SunShadow},
 };
 
 use self::{
@@ -101,6 +101,12 @@ pub struct DrawStage {
     used: Vec<Option<UsedMaterial>>,
     /// What lit materials are lit with, see [`DrawStage::use_environment`].
     environment: Option<Environment>,
+    /// Where the sun's shadow map is seen from, see
+    /// [`DrawStage::cast_shadows`].
+    shadow: Option<SunShadow>,
+    /// Which views are drawn into the shadow map, see
+    /// [`DrawStage::shadow_view`].
+    shadow_views: Vec<bool>,
     errors: Vec<ShaderError>,
     /// Whether the device can run task and mesh shaders.
     mesh_shaders: bool,
@@ -139,6 +145,8 @@ impl DrawStage {
             material_background: None,
             used: Vec::new(),
             environment: None,
+            shadow: None,
+            shadow_views: Vec::new(),
             errors: Vec::new(),
             // `ONEIROI_MESH_SHADERS=off` draws with vertex shaders anyway.
             mesh_shaders: device

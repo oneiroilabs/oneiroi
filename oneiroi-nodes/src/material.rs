@@ -407,5 +407,22 @@ mod tests {
         .wgsl;
         assert!(shader.contains("discard;"));
         assert!(!shader.contains("args.light"));
+        // A mask casts shadows with holes: a depth entry of its own, which
+        // the opaque one does not need.
+        assert!(shader.contains("fn fs_depth("));
+        let opaque = draw_with(sphere, Some(material)).unwrap().wgsl;
+        assert!(!opaque.contains("fn fs_depth("));
+        for method in [LodMethod::VertexPulling, LodMethod::MeshShader] {
+            let lod = draw_lod_with(
+                sphere,
+                method,
+                DrawMaterial {
+                    wgsl: &wgsl,
+                    settings,
+                },
+            )
+            .unwrap();
+            assert!(lod.contains("fn fs_depth("));
+        }
     }
 }

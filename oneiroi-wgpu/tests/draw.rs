@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
-    material::{ConstantKind, Expr, Faces, Lighting, MaterialSettings, generate},
+    material::{AlphaMode, ConstantKind, Expr, Faces, Lighting, MaterialSettings, generate},
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
     shader::LodColors,
@@ -25,7 +25,10 @@ use oneiroi_nodes::{
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
     MeshPreview, SharedPipelines, ViewMaterial,
-    light::{Environment, Equirect, Sky, Tonemapper, read_hdr, to_rgbe, tonemapped_at_texel},
+    light::{
+        Environment, Equirect, SHADOW_SIZE, Sky, SunShadow, Tonemapper, read_hdr, to_rgbe,
+        tonemapped_at_texel,
+    },
     orbit::OrbitCamera,
 };
 
@@ -391,22 +394,37 @@ impl Scene {
         faces: Faces,
         lighting: Lighting,
     ) {
-        let exprs = [
-            Expr::Constant(ConstantKind::Vec3),
-            Expr::Constant(ConstantKind::F32),
-            Expr::Constant(ConstantKind::Vec3),
-            Expr::Constant(ConstantKind::F32),
-        ];
-        // Base colour, alpha, cutoff, metallic, roughness, reflectance,
-        // emissive, occlusion.
-        let fields = [0, 1, 1, 3, 1, 3, 2, 1];
         let settings = MaterialSettings {
             faces,
             lighting,
             ..Default::default()
         };
+        self.material_at(stage, 0, color, "one", settings);
+    }
+
+    /// The material of view `index` from now on: of the colour of the
+    /// output `color`, with an alpha of the output `alpha` and a cutoff of
+    /// one, so that a mask with an alpha of nil is all holes.
+    fn material_at(
+        &mut self,
+        stage: &mut DrawStage,
+        index: usize,
+        color: &str,
+        alpha: &str,
+        settings: MaterialSettings,
+    ) {
+        let exprs = [
+            Expr::Constant(ConstantKind::Vec3),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::Vec3),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::F32),
+        ];
+        // Base colour, alpha, cutoff, metallic, roughness, reflectance,
+        // emissive, occlusion.
+        let fields = [0, 4, 1, 3, 1, 3, 2, 1];
         let generated = generate(&exprs, &fields, &settings);
-        let names = [color, "one", "zero", "nil"];
+        let names = [color, "one", "zero", "nil", alpha];
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
         let constants: Vec<_> = generated
@@ -427,7 +445,7 @@ impl Scene {
             .map(|(page, handle)| (page, *handle))
             .collect();
         stage.use_material(
-            0,
+            index,
             Some(ViewMaterial {
                 wgsl: &generated.wgsl,
                 structure: generated.structure,
@@ -444,6 +462,22 @@ impl Scene {
 
     /// Any output which can be drawn as it is.
     fn output(&mut self, stage: &mut DrawStage, name: &str, view: DrawView) -> Vec<[u8; 4]> {
+        self.prepare_at(stage, 0, name, (SIZE, SIZE), view);
+        picture(&self.device, &self.queue, |encoder, target| {
+            stage.render(encoder, target, None)
+        })
+    }
+
+    /// Prepares view `index` of `stage` to draw the output `name` into a
+    /// target of `size`.
+    fn prepare_at(
+        &mut self,
+        stage: &mut DrawStage,
+        index: usize,
+        name: &str,
+        size: (u32, u32),
+        view: DrawView,
+    ) {
         let key = self.engine.output_key(&self.instance, name).unwrap();
         let program = self.engine.programs().get(self.instance.program());
         let output = &program.outputs[program.output_index(name).unwrap()];
@@ -454,18 +488,16 @@ impl Scene {
         executor.sync(store);
         let handle = store.get(key).unwrap();
         let page = executor.page(handle.page).unwrap();
-        stage.prepare(
+        stage.prepare_view(
+            index,
             &self.device,
             &self.queue,
-            (SIZE, SIZE),
+            size,
             &drawable,
             page,
             handle,
             &view,
         );
-        picture(&self.device, &self.queue, |encoder, target| {
-            stage.render(encoder, target, None)
-        })
     }
 
     /// How fine the CPU made the mesh of the surface.
@@ -1652,6 +1684,162 @@ fn the_sun_lights_what_faces_it() {
             brightness[0] > 120 && brightness[1] < 3,
             "{name}: {brightness:?}"
         );
+    }
+}
+
+/// The view of the sun's shadow map of `shadow`, as fine as `scene`'s
+/// views.
+fn shadow_view(shadow: &SunShadow) -> DrawView {
+    let size = SHADOW_SIZE as f32;
+    DrawView {
+        view_projection: shadow.view_projection,
+        light: Vec3::Y,
+        color: Vec3::ONE,
+        rings: 1,
+        sides: 1,
+        auto: Some(AutoDetail {
+            pixels: 4.0,
+            max_level: 6,
+            viewport: (size, size),
+            colors: LodColors::Shaded,
+            count: false,
+        }),
+    }
+}
+
+/// Lit only by a sun of `sun_direction` whose light makes white white.
+fn sun_only(sun_direction: Vec3) -> Sky {
+    Sky {
+        sun_direction,
+        sun_illuminance: std::f32::consts::PI,
+        sun_color: Vec3::ONE,
+        ..Sky::uniform(Vec3::ZERO)
+    }
+}
+
+/// The white surface of `receiver` lit by `sky`, and how many of its
+/// pixels are lit. Its sun casts shadows if `itself` or `occluder` cast
+/// them: view 1 is `receiver`'s view of the shadow map, view 2 the one of
+/// `occluder`, which is only seen in the shadow map, with the material
+/// of view 2.
+fn shadowed(
+    receiver: &mut Scene,
+    stage: &mut DrawStage,
+    sky: &Sky,
+    itself: bool,
+    mut occluder: Option<&mut Scene>,
+) -> (Vec<[u8; 4]>, usize) {
+    let view = receiver.auto(4.0, LodColors::Shaded);
+    stage.use_environment(Environment::new(&receiver.device, &receiver.queue, sky));
+    receiver.material_lit(stage, "white", Faces::Front, Lighting::Lit);
+    let shadow = SunShadow::around(sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
+    let casting = itself || occluder.is_some();
+    stage.cast_shadows(casting.then_some(shadow));
+    stage.shadow_view(1, true);
+    stage.shadow_view(2, true);
+    let shadow_size = (SHADOW_SIZE, SHADOW_SIZE);
+    let mut pixels = Vec::new();
+    for _ in 0..2 {
+        stage.clear();
+        receiver.prepare_at(stage, 0, "surface", (SIZE, SIZE), view);
+        if itself {
+            receiver.prepare_at(stage, 1, "surface", shadow_size, shadow_view(&shadow));
+        }
+        if let Some(occluder) = occluder.as_deref_mut() {
+            occluder.prepare_at(stage, 2, "surface", shadow_size, shadow_view(&shadow));
+        }
+        stage.wait_for_pipelines();
+        pixels = picture(&receiver.device, &receiver.queue, |encoder, target| {
+            stage.render_all(encoder, target, None)
+        });
+    }
+    let surface = pixels.iter().filter(|pixel| **pixel != BACKGROUND).count();
+    assert!(surface > 500, "{surface}");
+    let lit = pixels
+        .iter()
+        .filter(|pixel| **pixel != BACKGROUND && pixel[1] > 60)
+        .count();
+    (pixels, lit)
+}
+
+/// A straight tube high above the bent one, along it.
+const ABOVE: [[f32; 4]; 4] = [
+    [-3., 3., 0.3, 1.],
+    [-1., 3., 0.3, 1.],
+    [1., 3., 0.3, 1.],
+    [3., 3., 0.3, 1.],
+];
+
+/// The tube along [`ABOVE`], wide enough to shadow all of the one below.
+fn above() -> Option<Scene> {
+    scene_scaled(true, &ABOVE, &[Vec3::splat(4.0), Vec3::splat(4.0)])
+}
+
+/// A surface in the sun does not shadow what the sun sees of it: with
+/// the sun behind the camera, it looks the same with its own shadows as
+/// without them.
+#[test]
+fn a_surface_does_not_shadow_what_the_sun_sees_of_it() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    let toward_camera = (scene.camera.position() - scene.camera.target()).normalize();
+    let sky = sun_only(toward_camera);
+    for (name, mut stage) in stages(&scene) {
+        let (without, lit) = shadowed(&mut scene, &mut stage, &sky, false, None);
+        assert!(lit > 500, "{name}: {lit}");
+        let (with, _) = shadowed(&mut scene, &mut stage, &sky, true, None);
+        let off = different(&without, &with);
+        assert!(off < 10, "{name}: {off} pixels differ");
+    }
+}
+
+/// What is in the way of the sun shadows what is behind it, also where
+/// it can not be seen itself: a tube high above, only in the shadow map,
+/// darkens the top of the one below.
+#[test]
+fn what_is_in_the_way_of_the_sun_shadows_what_is_behind_it() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    let Some(mut above) = above() else {
+        return;
+    };
+    let sky = sun_only(Vec3::Y);
+    for (name, mut stage) in stages(&scene) {
+        stage.use_material(2, None);
+        let (_, lit) = shadowed(&mut scene, &mut stage, &sky, true, None);
+        let (_, under) = shadowed(&mut scene, &mut stage, &sky, true, Some(&mut above));
+        assert!(lit > 300, "{name}: {lit}");
+        assert!(under * 3 < lit, "{name}: {under} of {lit} still lit");
+    }
+}
+
+/// A mask casts the shadow of what it keeps: the same tube above as all
+/// holes shadows nothing, and kept whole as much as without a material.
+#[test]
+fn a_mask_casts_no_shadow_where_it_has_holes() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    let Some(mut above) = above() else {
+        return;
+    };
+    let sky = sun_only(Vec3::Y);
+    let mask = MaterialSettings {
+        alpha_mode: AlphaMode::Mask,
+        ..Default::default()
+    };
+    for (name, mut stage) in stages(&scene) {
+        let mut lit = Vec::new();
+        for alpha in ["one", "nil"] {
+            above.material_at(&mut stage, 2, "white", alpha, mask);
+            let (_, count) = shadowed(&mut scene, &mut stage, &sky, false, Some(&mut above));
+            lit.push(count);
+        }
+        let (_, unshadowed) = shadowed(&mut scene, &mut stage, &sky, false, None);
+        assert!(lit[0] * 3 < unshadowed, "{name}: {lit:?} of {unshadowed}");
+        assert_eq!(lit[1], unshadowed, "{name}");
     }
 }
 

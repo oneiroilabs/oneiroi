@@ -386,8 +386,9 @@ pub const MATERIAL_BINDING: u32 = 11;
 /// material, lit or not: binding 0 the [`LightingArgs`](super::LightingArgs)
 /// (uniform), 1 the radiance of the environment as 9 spherical harmonics
 /// (read-only storage, `array<vec4<f32>, 9>`), 2 the glossy cube map,
-/// prefiltered by roughness along its mips, 3 its filtering sampler. All
-/// for fragments only.
+/// prefiltered by roughness along its mips, 3 its filtering sampler, 4 the
+/// shadow map of the sun (`texture_depth_2d`), 5 its comparison sampler
+/// (greater or equal, reversed depth). All for fragments only.
 pub const LIGHTING_GROUP: u32 = 1;
 
 /// What the vertex stage hands the fragment stage, and
@@ -508,6 +509,26 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
 }}",
         wgsl = material.wgsl,
     );
+    // What casts shadows only needs depth, and only a mask has to compute
+    // its material for that.
+    if material.settings.alpha_mode == AlphaMode::Mask {
+        let _ = writeln!(
+            out,
+            "
+@fragment
+fn fs_depth(input: VertexOutput) {{
+    var pixel: MaterialInput;
+    pixel.world_position = input.world;
+    pixel.rest_position = input.rest;
+    pixel.normal = normalize(input.normal);
+    pixel.surface_uv = vec3<f32>(input.uv, 0.0);
+    pixel.part = 0.0;
+    pixel.instance = input.instance;
+    pixel.instance_position = input.origin;
+    let surface = material(pixel);
+{discard}}}"
+        );
+    }
 }
 
 /// A compute shader which evaluates points of a surface at a grid of

@@ -164,6 +164,15 @@ impl MeshPreview {
 
 /// A depth buffer for a target of `size` pixels.
 pub(crate) fn depth_texture(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+    depth_texture_for(device, size, wgpu::TextureUsages::RENDER_ATTACHMENT)
+}
+
+/// A depth buffer of `size` with `usage`.
+pub(crate) fn depth_texture_for(
+    device: &wgpu::Device,
+    size: (u32, u32),
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureView {
     {
         device
             .create_texture(&wgpu::TextureDescriptor {
@@ -177,7 +186,7 @@ pub(crate) fn depth_texture(device: &wgpu::Device, size: (u32, u32)) -> wgpu::Te
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Depth32Float,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage,
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default())

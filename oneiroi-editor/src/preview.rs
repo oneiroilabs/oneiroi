@@ -22,7 +22,7 @@ use oneiroi_core::{
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
     Scattered, ViewMaterial,
-    light::{Environment, Equirect, HDR_FORMAT, Sky, Tonemapper, read_hdr},
+    light::{Environment, Equirect, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper, read_hdr},
     orbit::OrbitCamera,
 };
 
@@ -55,6 +55,10 @@ const SCATTER_FADE: f32 = 6.0;
 
 /// A patch of a surface gets at most `2^MAX_LEVEL` steps along a side.
 const MAX_LEVEL: u32 = 6;
+
+/// How long a step of a surface is in the sun's shadow map, in its texels:
+/// coarser than on screen, since a shadow is blurred over a few anyway.
+const SHADOW_PIXELS: f32 = 8.0;
 
 /// Shows what a [`Session`] shows. Drag with the middle mouse button to
 /// orbit, scroll to zoom.
@@ -501,6 +505,45 @@ impl Shot {
                 }
                 let mut counted = Some(0);
                 let mut turned_away = Some(0);
+                // The sun casts the shadows of every surface, each drawn
+                // into its shadow map in a view of its own after the views
+                // of the camera. Copies on points cast none yet.
+                let sky = *pipeline.environment.sky();
+                let shadow = session
+                    .bounds()
+                    .filter(|_| sky.sun_illuminance > 0.0)
+                    .map(|(center, radius)| SunShadow::around(&sky, center, radius));
+                pipeline.stage.cast_shadows(shadow);
+                let shadow_view = shadow.map(|shadow| DrawView {
+                    view_projection: shadow.view_projection,
+                    rings: 1,
+                    auto: view.auto.map(|auto| AutoDetail {
+                        pixels: SHADOW_PIXELS,
+                        viewport: (SHADOW_SIZE as f32, SHADOW_SIZE as f32),
+                        colors: LodColors::Shaded,
+                        count: false,
+                        ..auto
+                    }),
+                    ..view
+                });
+                let shown = drawn.len();
+                let casting = shadow_view.iter().flat_map(|_| {
+                    drawn
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter_map(|(index, drawn)| {
+                            let casts = drawn.drawable.topology == Topology::Surface
+                                && drawn.source.is_none();
+                            casts.then_some((shown + index, drawn, true))
+                        })
+                });
+                let views = drawn
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, drawn)| (index, drawn, false))
+                    .chain(casting);
                 for (
                     index,
                     Drawn {
@@ -510,8 +553,14 @@ impl Shot {
                         source,
                         material,
                     },
-                ) in drawn.iter().copied().enumerate()
+                    casts,
+                ) in views
                 {
+                    pipeline.stage.shadow_view(index, casts);
+                    let (view, size) = match (casts, shadow_view) {
+                        (true, Some(shadow_view)) => (shadow_view, (SHADOW_SIZE, SHADOW_SIZE)),
+                        _ => (view, size),
+                    };
                     // What is known of the shape of instances, which the GPU
                     // culls them with.
                     let summary = {
@@ -620,7 +669,7 @@ impl Shot {
                     }
                     // What was counted arrives a few frames later, for every
                     // surface which is drawn.
-                    if drawable.topology == Topology::Surface {
+                    if drawable.topology == Topology::Surface && !casts {
                         counted = counted
                             .zip(pipeline.stage.triangles(index))
                             .map(|(a, b)| a + b);

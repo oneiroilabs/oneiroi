@@ -15,7 +15,13 @@ struct LightingArgs {
     environment: f32,
     // How many mips the glossy cube map has.
     mips: f32,
-    _padding: vec2<f32>,
+    // 1 where the sun casts shadows into `lighting_shadow`, 0 where not.
+    shadowed: f32,
+    // The size of a texel of the shadow map, in world units.
+    shadow_texel: f32,
+    // From the world to the clip space of the sun's shadow map, with
+    // reversed depth.
+    shadow: mat4x4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> lighting: LightingArgs;
@@ -23,6 +29,8 @@ struct LightingArgs {
 @group(1) @binding(1) var<storage, read> lighting_sh: array<vec4<f32>, 9>;
 @group(1) @binding(2) var lighting_glossy: texture_cube<f32>;
 @group(1) @binding(3) var lighting_sampler: sampler;
+@group(1) @binding(4) var lighting_shadow: texture_depth_2d;
+@group(1) @binding(5) var lighting_shadow_sampler: sampler_comparison;
 
 const LIGHTING_PI: f32 = 3.14159265;
 
@@ -43,6 +51,37 @@ fn lighting_irradiance(normal: vec3<f32>) -> vec3<f32> {
     e += lighting_sh[7].rgb * 1.092548 * n.x * n.z * a2;
     e += lighting_sh[8].rgb * 0.546274 * (n.x * n.x - n.y * n.y) * a2;
     return max(e, vec3<f32>(0.0));
+}
+
+// How much of the sun reaches `position`, from 0 in shadow to 1: 3×3
+// filtered taps of the shadow map, from a point moved off the surface
+// along `normal` so that it never shadows itself. By a texel or two of
+// the shadow map, more where the sun is low, and by two pixels of the
+// screen: what is drawn coarser on screen than in the shadow map lies
+// inside what the shadow map holds, by less than a pixel where steps are
+// a few pixels long.
+fn lighting_sunlit(position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32) -> f32 {
+    let pixel = max(length(dpdx(position)), length(dpdy(position)));
+    if (lighting.shadowed == 0.0) {
+        return 1.0;
+    }
+    let texels = lighting.shadow_texel * (1.0 + 2.0 * (1.0 - n_dot_l));
+    let offset = normal * (texels + 2.0 * pixel);
+    let clip = lighting.shadow * vec4<f32>(position + offset, 1.0);
+    let ndc = clip.xyz / clip.w;
+    let uv = vec2<f32>(ndc.x, -ndc.y) * 0.5 + 0.5;
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || ndc.z <= 0.0) {
+        return 1.0;
+    }
+    let texel = 1.0 / vec2<f32>(textureDimensions(lighting_shadow));
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let at = uv + vec2<f32>(f32(x), f32(y)) * texel;
+            lit += textureSampleCompareLevel(lighting_shadow, lighting_shadow_sampler, at, ndc.z);
+        }
+    }
+    return lit / 9.0;
 }
 
 fn lighting_ggx(n_dot_h: f32, roughness: f32) -> f32 {
@@ -99,7 +138,11 @@ fn lighting_shade(surface: MaterialSurface, position: vec3<f32>, normal: vec3<f3
     let specular = lighting_ggx(saturate(dot(n, h)), roughness)
         * lighting_visibility(n_dot_v, n_dot_l, roughness)
         * lighting_fresnel(f0, saturate(dot(view, h)));
-    let sun = (diffuse_color / LIGHTING_PI + specular) * lighting.sun.rgb * n_dot_l;
+    var sun = vec3<f32>(0.0);
+    if (n_dot_l > 0.0) {
+        let sunlit = lighting_sunlit(position, n, n_dot_l);
+        sun = (diffuse_color / LIGHTING_PI + specular) * lighting.sun.rgb * n_dot_l * sunlit;
+    }
 
     // The environment.
     let diffuse = diffuse_color * lighting_irradiance(n) / LIGHTING_PI;
