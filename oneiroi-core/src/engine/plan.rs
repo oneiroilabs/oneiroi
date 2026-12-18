@@ -6,13 +6,22 @@ use crate::{
     engine::{
         Engine, Executor, Instance, Step, Work,
         constant::Statics,
-        join::Join,
+        join::{Join, Run},
         keys::Keys,
         planner::{Planner, Scope},
     },
     key::{ContentKey, KeyMap},
     program::ProgramId,
 };
+
+/// The work of one batch, and what comes between it and the next.
+type Batch = (Vec<Work>, Vec<Between>);
+
+/// What the engine does itself between two batches of work.
+enum Between {
+    Join(Join),
+    Run(Run),
+}
 
 impl<E: Executor> Engine<E> {
     /// Brings every output of every instance into the store.
@@ -241,8 +250,8 @@ impl<E: Executor> Engine<E> {
         // After which batch each value is there. Values from before are
         // there from the start.
         let mut after: KeyMap<usize> = KeyMap::default();
-        let mut batches: Vec<(Vec<Work>, Vec<Join>)> = Vec::new();
-        let batch = |index: Option<&usize>, batches: &mut Vec<(Vec<Work>, Vec<Join>)>| {
+        let mut batches: Vec<Batch> = Vec::new();
+        let batch = |index: Option<&usize>, batches: &mut Vec<Batch>| {
             let index = index.copied().unwrap_or(0);
             if batches.len() <= index {
                 batches.resize_with(index + 1, Default::default);
@@ -268,7 +277,19 @@ impl<E: Executor> Engine<E> {
                     // What it makes is there for the batch after it.
                     after.insert(join.output, index + 1);
                     after.extend(join.offsets.map(|key| (key, index + 1)));
-                    batches[index].1.push(join);
+                    after.extend(join.starts.map(|key| (key, index + 1)));
+                    batches[index].1.push(Between::Join(join));
+                }
+                // A run is a part of what is there already, so it is there
+                // in the same batch.
+                Step::Run(run) => {
+                    let index = [run.value, run.starts]
+                        .iter()
+                        .filter_map(|key| after.get(key))
+                        .max();
+                    let index = batch(index, &mut batches);
+                    after.insert(run.output, index);
+                    batches[index].1.push(Between::Run(run));
                 }
                 Step::ForEach(_) => unreachable!("calls for each element are run apart"),
             }
@@ -279,8 +300,11 @@ impl<E: Executor> Engine<E> {
                 ran += work.len();
                 self.executor.execute(&mut self.store, &work);
             }
-            for join in joins {
-                self.join(join);
+            for between in joins {
+                match between {
+                    Between::Join(join) => self.join(join),
+                    Between::Run(run) => self.cut_run(run),
+                }
             }
         }
         ran

@@ -4,6 +4,7 @@
 use std::{
     fmt,
     hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
     sync::Arc,
 };
 
@@ -11,7 +12,7 @@ use crate::{
     material::{ConstantKind, MaterialDecl, MaterialSettings},
     node::{Card, GenericNode, Groups, Items, NodeDef, NodeRegistry, PortType},
     program::{
-        Op, OpKind, OutputDecl, ParamDecl, Program, ProgramId, ProgramSet, Prototype, Runs, SlotDecl,
+        Op, OpKind, OutputDecl, ParamDecl, Program, ProgramId, ProgramSet, Prototype, SlotDecl,
         SlotId, SlotSource, groups_param, prototype_param, total_param,
     },
     store::ContentKey,
@@ -133,9 +134,6 @@ pub struct ProgramBuilder {
     outputs: Vec<OutputDecl>,
     /// With the slots of their constants, which become hidden outputs.
     materials: Vec<(MaterialDecl, Vec<SlotId>)>,
-    /// The outputs drawn in runs, with the slots of their starts, which
-    /// become hidden outputs.
-    runs: Vec<(usize, SlotId)>,
     hasher: DefaultHasher,
 }
 
@@ -148,7 +146,6 @@ impl ProgramBuilder {
             ops: Vec::new(),
             outputs: Vec::new(),
             materials: Vec::new(),
-            runs: Vec::new(),
             hasher: DefaultHasher::new(),
         }
     }
@@ -715,6 +712,18 @@ impl ProgramBuilder {
         Ok((slots[0], starts))
     }
 
+    /// The elements of the parts `parts` of `value`, where `starts` says,
+    /// the starts of [`ProgramBuilder::join_starts`]: see [`OpKind::Run`].
+    pub fn run(&mut self, value: SlotId, starts: SlotId, parts: Range<u32>) -> SlotId {
+        let ty = self.slot_type(value);
+        let (first, end) = (parts.start, parts.end);
+        ("run", first, end, value, starts).hash(&mut self.hasher);
+        let kind = OpKind::Run { first, end };
+        let slot = self.push_op(kind, vec![value, starts], vec![ty])[0];
+        self.slot_mut(slot).card = Card::Many;
+        slot
+    }
+
     fn check(
         &self,
         target: &str,
@@ -777,36 +786,6 @@ impl ProgramBuilder {
             name: name.into(),
             slot,
             material: None,
-            runs: None,
-            hidden: false,
-        });
-    }
-
-    /// Makes `slot` an output drawn in runs, see [`Runs`]: of `materials`,
-    /// materials of [`ProgramBuilder::material`] or none, from where
-    /// `starts` says, the starts of [`ProgramBuilder::join_starts`]. They
-    /// become a hidden output, behind all others.
-    pub fn output_in_runs(
-        &mut self,
-        name: impl Into<String>,
-        slot: SlotId,
-        starts: SlotId,
-        materials: &[Option<u32>],
-    ) {
-        ("output runs", slot, starts, materials).hash(&mut self.hasher);
-        assert!(materials
-            .iter()
-            .flatten()
-            .all(|material| (*material as usize) < self.materials.len()));
-        self.runs.push((self.outputs.len(), starts));
-        self.outputs.push(OutputDecl {
-            name: name.into(),
-            slot,
-            material: None,
-            runs: Some(Runs {
-                starts: u32::MAX,
-                materials: materials.into(),
-            }),
             hidden: false,
         });
     }
@@ -820,7 +799,6 @@ impl ProgramBuilder {
             name: name.into(),
             slot,
             material: Some(material),
-            runs: None,
             hidden: false,
         });
     }
@@ -866,26 +844,12 @@ impl ProgramBuilder {
                         name: format!("#material{index}.{constant}"),
                         slot,
                         material: None,
-                        runs: None,
                         hidden: true,
                     });
                     self.outputs.len() as u32 - 1
                 })
                 .collect();
             materials.push(material);
-        }
-        for (index, (output, starts)) in std::mem::take(&mut self.runs).into_iter().enumerate() {
-            let at = self.outputs.len() as u32;
-            self.outputs.push(OutputDecl {
-                name: format!("#runs{index}"),
-                slot: starts,
-                material: None,
-                runs: None,
-                hidden: true,
-            });
-            if let Some(runs) = &mut self.outputs[output].runs {
-                runs.starts = at;
-            }
         }
         Program {
             name: self.name,

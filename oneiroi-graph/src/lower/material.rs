@@ -53,7 +53,7 @@ fn shape(ty: &TypeInfo) -> &'static str {
 impl Lowerer<'_> {
     fn arg_type(&self, arg: Arg) -> TypeInfo {
         match arg {
-            Arg::Slot(slot, _) => self.builder.slot_type(slot),
+            Arg::Slot(slot, _) | Arg::Runs(slot, _) => self.builder.slot_type(slot),
             Arg::Shaded(_, shaded) => shaded.info(),
             Arg::Material(_) => MATERIAL,
         }
@@ -67,7 +67,7 @@ impl Lowerer<'_> {
                 Shaded::lifted(&self.builder.slot_type(slot)).is_some()
                     && self.builder.items(slot) == Items::One
             }
-            Arg::Slot(_, Some(_)) | Arg::Shaded(..) | Arg::Material(_) => false,
+            Arg::Slot(_, Some(_)) | Arg::Runs(..) | Arg::Shaded(..) | Arg::Material(_) => false,
         }
     }
 
@@ -87,7 +87,7 @@ impl Lowerer<'_> {
     fn inherited(&self, args: impl IntoIterator<Item = Arg>, made: SlotId) -> Option<MaterialId> {
         args.into_iter().find_map(|arg| match arg {
             Arg::Slot(slot, material) => self.kept(material, &self.builder.slot_type(slot), &made),
-            Arg::Shaded(..) | Arg::Material(_) => None,
+            Arg::Runs(..) | Arg::Shaded(..) | Arg::Material(_) => None,
         })
     }
 
@@ -169,15 +169,23 @@ impl Lowerer<'_> {
             return self.shader(node, op, args);
         }
         let mut slots = Vec::with_capacity(args.len());
-        for (port, arg) in node.inputs.iter().zip(args) {
+        let mut runs = None;
+        for (index, (port, arg)) in node.inputs.iter().zip(args).enumerate() {
             match arg {
                 Arg::Slot(slot, _) => slots.push(*slot),
+                Arg::Runs(slot, _) => {
+                    runs = Some(index);
+                    slots.push(*slot);
+                }
                 Arg::Shaded(..) | Arg::Material(_) => {
                     return Err(self.mismatch(node, port, *arg));
                 }
             }
         }
         let made = self.builder.node(node, &slots).map_err(built)?;
+        if let Some(at) = runs {
+            return Ok(self.kept_runs(node, args, at, &made));
+        }
         Ok(made
             .into_iter()
             .map(|slot| Arg::Slot(slot, self.inherited(args.iter().copied(), slot)))
@@ -199,6 +207,7 @@ impl Lowerer<'_> {
             match arg {
                 None => slots.push(None),
                 Some(Arg::Slot(slot, _)) => slots.push(Some(*slot)),
+                Some(Arg::Runs(..)) => unreachable!("a graph gets the parts of runs"),
                 Some(Arg::Shaded(..) | Arg::Material(_)) => {
                     return Err((Some(param.name.clone()), LowerErrorKind::NotStored));
                 }
@@ -365,7 +374,7 @@ impl Lowerer<'_> {
                 Ok(vec![Arg::Material(self.material(&fields, settings))])
             }
             ShaderOp::Bind => match (args[0], args[1]) {
-                (Arg::Slot(shape, _), Arg::Material(material)) => {
+                (Arg::Slot(shape, _) | Arg::Runs(shape, _), Arg::Material(material)) => {
                     Ok(vec![Arg::Slot(shape, Some(material))])
                 }
                 (Arg::Slot(..), other) => Err(self.mismatch(node, &node.inputs[1], other)),

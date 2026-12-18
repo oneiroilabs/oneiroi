@@ -1,6 +1,7 @@
 //! Measures materials: how long their shaders take to compile, how long a
-//! frame takes while hundreds of them are drawn, and how long an edit of
-//! one takes until it is on screen.
+//! frame takes while hundreds of them are drawn, also when the shapes of
+//! each graph are joined into one, and how long an edit of one takes until
+//! it is on screen.
 //!
 //! Run `cargo run -p oneiroi-bench --release --bin materials`. Graphs and
 //! materials are made from a seed, so every run draws the same.
@@ -21,7 +22,7 @@ use oneiroi_core::{
     shader::LodColors,
     store::Handle,
 };
-use oneiroi_graph::{Context, Graph, NodeId, Value};
+use oneiroi_graph::{Context, Graph, JOINED, NodeId, NodeKind, Value};
 use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 use oneiroi_wgpu::{
     AutoDetail, DrawStage, DrawView, GpuExecutor, PipelineCache, ViewMaterial, light::HDR_FORMAT,
@@ -37,7 +38,7 @@ Usage: materials [options]
   --per-graph <n>   tubes in every graph, each of its own material (default 10)
   --frames <n>      frames measured once everything is compiled (default 60)
   --seed <n>        what the materials are made from (default 1)
-  --only <name>     only this scenario: distinct, standard, edit
+  --only <name>     only this scenario: distinct, standard, joined, edit
   --cache <dir>     keep the pipeline cache here and measure a warm start
                     too (Vulkan only)
 
@@ -248,10 +249,12 @@ fn random_standard(graph: &mut Graph, rng: &mut Rng) -> NodeId {
 }
 
 /// Graph `g` of `per` tubes in a row of the grid, each drawn with a
-/// material of its own, and the nodes which make the materials.
-fn graph(g: u32, per: u32, kind: Kind, rng: &mut Rng) -> (Graph, Vec<NodeId>) {
+/// material of its own, and the nodes which make the materials. With
+/// `joined`, the tubes are joined into one output, drawn in runs.
+fn graph(g: u32, per: u32, kind: Kind, joined: bool, rng: &mut Rng) -> (Graph, Vec<NodeId>) {
     let mut materials = Vec::new();
     let mut graph = Graph::new(format!("graph {g}"));
+    let join = joined.then(|| graph.add_node(NodeKind::Join));
     for i in 0..per {
         let (x, z) = (i as f32 * SPACING, g as f32 * SPACING);
         let points: Vec<f32> = [
@@ -282,9 +285,15 @@ fn graph(g: u32, per: u32, kind: Kind, rng: &mut Rng) -> (Graph, Vec<NodeId>) {
         graph
             .connect(material, "material", set, "material")
             .unwrap();
-        graph
-            .add_output(&format!("surface {i}"), set, "shape")
-            .unwrap();
+        match join {
+            Some(join) => graph.connect(set, "shape", join, "+").unwrap(),
+            None => graph
+                .add_output(&format!("surface {i}"), set, "shape")
+                .unwrap(),
+        }
+    }
+    if let Some(join) = join {
+        graph.add_output("surfaces", join, JOINED).unwrap();
     }
     (graph, materials)
 }
@@ -331,13 +340,14 @@ fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Ve
         let Some(material) = program.material(index) else {
             continue;
         };
-        let key = engine.output_key(&ran.instance, &output.name).unwrap();
+        let key = engine.output_key_at(&ran.instance, index).unwrap();
         let constants = material
             .constants
             .iter()
             .map(|&constant| {
-                let name = &program.outputs[constant as usize].name;
-                let key = engine.output_key(&ran.instance, name).unwrap();
+                let key = engine
+                    .output_key_at(&ran.instance, constant as usize)
+                    .unwrap();
                 engine.store().get(key).unwrap()
             })
             .collect();
@@ -527,12 +537,13 @@ fn scene(
     engine: &mut Engine<GpuExecutor>,
     options: &Options,
     kind: Kind,
+    joined: bool,
 ) -> (Vec<Ran>, Vec<Shown>, Duration) {
     let mut rng = Rng(options.seed.max(1) * 0x9e37_79b9_7f4a_7c15);
     let mut lowered = Duration::ZERO;
     let mut ran = Vec::new();
     for g in 0..options.graphs {
-        let (graph, _) = graph(g, options.per_graph, kind, &mut rng);
+        let (graph, _) = graph(g, options.per_graph, kind, joined, &mut rng);
         let (graph, took) = run(engine, &bench.registry, &graph);
         lowered += took;
         ran.push(graph);
@@ -544,9 +555,9 @@ fn scene(
     (ran, shown, lowered)
 }
 
-fn materials(bench: &Bench, options: &Options, kind: Kind, name: &str) {
+fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &str) {
     let mut engine = Engine::new(GpuExecutor::new(bench.device.clone(), bench.queue.clone()));
-    let (_, shown, lowered) = scene(bench, &mut engine, options, kind);
+    let (_, shown, lowered) = scene(bench, &mut engine, options, kind, joined);
     let structures: HashSet<u64> = shown.iter().map(|shown| shown.structure).collect();
     println!(
         "\n{name}: {} materials in {} graphs, {} shaders",
@@ -554,7 +565,13 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, name: &str) {
         options.graphs,
         structures.len()
     );
-    println!("  lowered and ran graphs   {}", ms(lowered));
+    let stats = engine.executor().stats();
+    println!(
+        "  lowered and ran graphs   {}, {} nodes on the GPU in {} dispatches",
+        ms(lowered),
+        stats.gpu,
+        stats.dispatches
+    );
 
     let runs: &[(&str, Option<&PathBuf>)] = match &options.cache {
         Some(cache) => &[("cold", Some(cache)), ("warm", Some(cache))],
@@ -604,7 +621,7 @@ fn edit(bench: &Bench, options: &Options) {
     let mut rng = Rng(options.seed.max(1) * 0x9e37_79b9_7f4a_7c15);
     let per = options.per_graph;
     let (mut graphs, materials): (Vec<Graph>, Vec<Vec<NodeId>>) = (0..options.graphs)
-        .map(|g| graph(g, per, Kind::Distinct, &mut rng))
+        .map(|g| graph(g, per, Kind::Distinct, false, &mut rng))
         .unzip();
     let mut ran: Vec<Ran> = graphs
         .iter()
@@ -710,10 +727,13 @@ fn main() {
     let wanted =
         |name: &str| options.only.is_empty() || options.only.iter().any(|only| only == name);
     if wanted("distinct") {
-        materials(&bench, &options, Kind::Distinct, "distinct");
+        materials(&bench, &options, Kind::Distinct, false, "distinct");
     }
     if wanted("standard") {
-        materials(&bench, &options, Kind::Standard, "standard");
+        materials(&bench, &options, Kind::Standard, false, "standard");
+    }
+    if wanted("joined") {
+        materials(&bench, &options, Kind::Standard, true, "joined");
     }
     if wanted("edit") {
         edit(&bench, &options);

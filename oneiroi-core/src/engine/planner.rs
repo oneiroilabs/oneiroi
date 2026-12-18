@@ -5,7 +5,7 @@ use crate::{
     engine::{
         Step, Work,
         for_each::Expansion,
-        join::Join,
+        join::{Join, Run},
         keys::Keys,
         link::{Link, followed},
     },
@@ -149,6 +149,21 @@ impl Planner<'_> {
                             output: outputs[0],
                             offsets: grouped.then(|| outputs[1]),
                             starts: starts.then(|| outputs[outputs.len() - 1]),
+                        }));
+                    }
+                    OpKind::Run { first, end } => {
+                        for input in &op.inputs {
+                            self.ensure(scope, *input);
+                        }
+                        let key = |slot: &SlotId| scope.keys.slots[slot.0 as usize];
+                        let output = key(&op.outputs[0]);
+                        self.scheduled.insert(output);
+                        self.work.push(Step::Run(Run {
+                            words: scope.program.slot(op.outputs[0]).ty.words,
+                            value: key(&op.inputs[0]),
+                            starts: key(&op.inputs[1]),
+                            parts: first..end,
+                            output,
                         }));
                     }
                     OpKind::Call(callee) => {

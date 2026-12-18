@@ -1,3 +1,5 @@
+use glam::Vec2;
+
 use super::{groups::SPLIT, *};
 use crate::{
     node::Card,
@@ -92,12 +94,82 @@ fn a_join_says_where_every_part_starts() {
     );
     // Only lengths count: a part of other values starts at the same place.
     engine
-        .set_param_words(&mut instance, "two", bytemuck::cast_slice(&[9f32, 9., 9., 9.]))
+        .set_param_words(
+            &mut instance,
+            "two",
+            bytemuck::cast_slice(&[9f32, 9., 9., 9.]),
+        )
         .unwrap();
     engine.evaluate([&mut instance]);
     assert_eq!(
         engine.read::<u32>(&instance, "starts"),
         Some(&[0, 2, 6, 6, 7][..])
+    );
+}
+
+#[test]
+fn a_run_is_the_part_it_was_joined_of() {
+    // Runs of what a node made of a join, which keeps every element where
+    // it is: each is what that node makes of its part.
+    let mut b = ProgramBuilder::new("runs");
+    let one = b.constant::<f32>(&[1., 2.]);
+    let two = b.param::<f32>("two", &[3., 4., 5.]);
+    let empty = b.constant::<f32>(&[]);
+    let four = b.constant::<f32>(&[6.]);
+    let (joined, starts) = b.join_starts(&[one, two, empty, four]).unwrap();
+    let by = b.constant::<f32>(&[10.]);
+    let shifted = b.node(&OFFSET, &[joined, by]).unwrap()[0];
+    for run in 0..4 {
+        let cut = b.run(shifted, starts, run..run + 1);
+        b.output(format!("run {run}"), cut);
+    }
+
+    let mut engine = Engine::new(Batches::default());
+    let id = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    // Cutting runs out takes no batch of its own.
+    assert_eq!(engine.executor().batches, 1);
+    let runs = |engine: &Engine<Batches>, instance: &Instance| -> Vec<Vec<f32>> {
+        (0..4)
+            .map(|run| {
+                engine
+                    .read::<f32>(instance, &format!("run {run}"))
+                    .unwrap()
+                    .to_vec()
+            })
+            .collect()
+    };
+    assert_eq!(
+        runs(&engine, &instance),
+        [vec![11., 12.], vec![13., 14., 15.], vec![], vec![16.]]
+    );
+    // A part of another length moves the runs behind it.
+    engine.set_param(&mut instance, "two", &[7f32]).unwrap();
+    engine.evaluate([&mut instance]);
+    assert_eq!(
+        runs(&engine, &instance),
+        [vec![11., 12.], vec![17.], vec![], vec![16.]]
+    );
+
+    // Runs count elements, of however many words.
+    let mut b = ProgramBuilder::new("wide runs");
+    let one = b.constant(&[Vec2::new(1., 2.)]);
+    let two = b.constant(&[Vec2::new(3., 4.), Vec2::new(5., 6.)]);
+    let (joined, starts) = b.join_starts(&[one, two]).unwrap();
+    let second = b.run(joined, starts, 1..2);
+    b.output("second", second);
+    // A run of several parts is all of them.
+    let both = b.run(joined, starts, 0..2);
+    b.output("both", both);
+    let (engine, instance) = evaluated(b);
+    assert_eq!(
+        engine.read::<Vec2>(&instance, "both").map(<[_]>::len),
+        Some(3)
+    );
+    assert_eq!(
+        engine.read::<Vec2>(&instance, "second"),
+        Some(&[Vec2::new(3., 4.), Vec2::new(5., 6.)][..])
     );
 }
 

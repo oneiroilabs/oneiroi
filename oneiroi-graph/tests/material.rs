@@ -6,9 +6,9 @@ use oneiroi_core::{
     engine::Engine,
     material::{AlphaMode, Faces, MaterialSettings, standard_material, validate},
     node::NodeRegistry,
-    program::{Program, ProgramId, ProgramSet},
+    program::{Op, OpKind, Program, ProgramId, ProgramSet, SlotId, SlotSource},
 };
-use oneiroi_graph::{Context, Graph, Library, LowerErrorKind, NodeId, Value};
+use oneiroi_graph::{Context, Graph, JOINED, Library, LowerErrorKind, NodeId, NodeKind, Value};
 use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 
 const POINTS: [[f32; 4]; 5] = [
@@ -350,43 +350,247 @@ fn copies_of_a_shape_keep_its_material() {
     assert_eq!(program.materials.len(), 1);
 }
 
-#[test]
-fn shapes_of_two_materials_stay_apart_when_joined() {
-    let (mut graph, nodes) = tube(true);
-    let red = graph.add("material.output");
+/// The node `slot` is an output of, if it is made by one, and its op.
+fn made_by(program: &Program, slot: SlotId) -> Option<&Op> {
+    match program.slot(slot).source {
+        SlotSource::Op { op, .. } => Some(&program.ops[op as usize]),
+        SlotSource::Param(_) | SlotSource::Const { .. } => None,
+    }
+}
+
+/// How many ops of `program` say yes to `which`.
+fn ops(program: &Program, which: impl Fn(&OpKind) -> bool) -> usize {
+    program.ops.iter().filter(|op| which(&op.kind)).count()
+}
+
+fn is_join(kind: &OpKind) -> bool {
+    matches!(kind, OpKind::Join { .. })
+}
+
+/// Of every output called `name`: the parts of the value it is a run of,
+/// and its material.
+fn runs(program: &Program, name: &str) -> Vec<(Option<(u32, u32)>, Option<u32>)> {
+    program
+        .visible_outputs()
+        .filter(|output| output.name == name)
+        .map(|output| {
+            let run = made_by(program, output.slot).and_then(|op| match op.kind {
+                OpKind::Run { first, end } => Some((first, end)),
+                _ => None,
+            });
+            (run, output.material)
+        })
+        .collect()
+}
+
+/// A tube drawn with a material of one color, `set` on it.
+fn colored(graph: &mut Graph, shape: (NodeId, &str), color: [f32; 3]) -> NodeId {
+    let material = graph.add("material.output");
     graph
-        .set(red, "base_color", Value::F32(vec![1.0, 0.0, 0.0]))
+        .set(material, "base_color", Value::F32(color.to_vec()))
         .unwrap();
     let set = graph.add("material.set");
-    graph.connect(nodes.sweep, "surface", set, "shape").unwrap();
-    graph.connect(red, "material", set, "material").unwrap();
-    let join = graph.add_node(oneiroi_graph::NodeKind::Join);
+    graph.connect(shape.0, shape.1, set, "shape").unwrap();
     graph
-        .connect(nodes.set.unwrap(), "shape", join, "+")
+        .connect(material, "material", set, "material")
         .unwrap();
-    graph.connect(set, "shape", join, "+").unwrap();
-    graph.connect(nodes.sweep, "surface", join, "+").unwrap();
-    graph
-        .add_output("together", join, oneiroi_graph::JOINED)
-        .unwrap();
-    let program = lower(&graph, &ProgramSet::default()).unwrap();
-    let together: Vec<_> = program
-        .visible_outputs()
-        .filter(|output| output.name == "together")
-        .map(|output| output.material)
-        .collect();
-    assert_eq!(together.len(), 3, "{together:?}");
-    assert!(together.contains(&None));
-    let materials: Vec<_> = together.iter().flatten().collect();
-    assert_eq!(materials.len(), 2);
-    assert_ne!(materials[0], materials[1]);
-    let (a, b) = (
-        &program.materials[*materials[0] as usize],
-        &program.materials[*materials[1] as usize],
+    set
+}
+
+/// A join of `parts`, the outputs of nodes, in their order.
+fn joined(graph: &mut Graph, parts: &[(NodeId, &str)]) -> NodeId {
+    let join = graph.add_node(NodeKind::Join);
+    for (node, output) in parts {
+        graph.connect(*node, output, join, "+").unwrap();
+    }
+    join
+}
+
+#[test]
+fn shapes_of_several_materials_are_joined_once_and_drawn_in_runs() {
+    let (mut graph, nodes) = tube(true);
+    let red = colored(&mut graph, (nodes.sweep, "surface"), [1., 0., 0.]);
+    let join = joined(
+        &mut graph,
+        &[
+            (nodes.set.unwrap(), "shape"),
+            (red, "shape"),
+            (nodes.sweep, "surface"),
+        ],
     );
-    assert_ne!(a.structure, b.structure);
+    graph.add_output("together", join, JOINED).unwrap();
+    let program = lower(&graph, &ProgramSet::default()).unwrap();
+    // One join for all of them, and a run of it for each material, in the
+    // order of the parts.
+    assert_eq!(ops(&program, is_join), 1);
+    let together = runs(&program, "together");
+    let parts: Vec<_> = together.iter().map(|(run, _)| *run).collect();
+    assert_eq!(parts, [Some((0, 1)), Some((1, 2)), Some((2, 3))]);
+    let materials: Vec<_> = together.iter().map(|(_, material)| *material).collect();
+    assert_eq!(materials[2], None);
+    let (noise, red) = (materials[0].unwrap(), materials[1].unwrap());
+    assert_ne!(noise, red);
+    let (noise, red) = (
+        &program.materials[noise as usize],
+        &program.materials[red as usize],
+    );
+    assert_ne!(noise.structure, red.structure);
     // Red is a constant: its shader reads no noise.
-    assert!(a.wgsl.contains("noise_pixels(") != b.wgsl.contains("noise_pixels("));
+    assert!(noise.wgsl.contains("noise_pixels("));
+    assert!(!red.wgsl.contains("noise_pixels("));
+
+    // Every run is the tube it was joined of.
+    let mut program = program;
+    let mut index = 0;
+    for output in &mut program.outputs {
+        if output.name == "together" {
+            output.name = format!("run {index}");
+            index += 1;
+        }
+    }
+    let mut engine = Engine::default();
+    let id = engine.add_program(program);
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    let tube = engine.read::<u32>(&instance, "surface").unwrap().to_vec();
+    assert!(!tube.is_empty());
+    for run in 0..3 {
+        let run = engine.read::<u32>(&instance, &format!("run {run}"));
+        assert_eq!(run, Some(&tube[..]));
+    }
+}
+
+#[test]
+fn parts_of_one_material_next_to_each_other_are_one_run() {
+    let (mut graph, nodes) = tube(false);
+    let surface = (nodes.sweep, "surface");
+    let red = colored(&mut graph, surface, [1., 0., 0.]);
+    let blue = colored(&mut graph, surface, [0., 0., 1.]);
+    let join = joined(
+        &mut graph,
+        &[
+            (red, "shape"),
+            (red, "shape"),
+            surface,
+            (blue, "shape"),
+            (red, "shape"),
+        ],
+    );
+    graph.add_output("together", join, JOINED).unwrap();
+    let program = lower(&graph, &ProgramSet::default()).unwrap();
+    assert_eq!(ops(&program, is_join), 1);
+    let together = runs(&program, "together");
+    let parts: Vec<_> = together.iter().map(|(run, _)| *run).collect();
+    assert_eq!(
+        parts,
+        [Some((0, 2)), Some((2, 3)), Some((3, 4)), Some((4, 5))]
+    );
+    let materials: Vec<_> = together.iter().map(|(_, material)| *material).collect();
+    assert_eq!(materials[1], None);
+    assert_eq!(materials[0], materials[3]);
+    assert_ne!(materials[0], materials[2]);
+}
+
+#[test]
+fn a_join_in_a_join_keeps_the_order_of_its_runs() {
+    let (mut graph, nodes) = tube(false);
+    let surface = (nodes.sweep, "surface");
+    let red = colored(&mut graph, surface, [1., 0., 0.]);
+    let blue = colored(&mut graph, surface, [0., 0., 1.]);
+    let inner = joined(&mut graph, &[(red, "shape"), (blue, "shape")]);
+    let outer = joined(&mut graph, &[(inner, JOINED), (red, "shape")]);
+    graph.add_output("together", outer, JOINED).unwrap();
+    let program = lower(&graph, &ProgramSet::default()).unwrap();
+    let together = runs(&program, "together");
+    let parts: Vec<_> = together.iter().map(|(run, _)| *run).collect();
+    // The parts of the inner join are parts of the outer one.
+    assert_eq!(parts, [Some((0, 1)), Some((1, 2)), Some((2, 3))]);
+    assert_eq!(together[0].1, together[2].1);
+    assert_ne!(together[0].1, together[1].1);
+}
+
+/// Curves of two materials joined and moved.
+fn moved_curves() -> (Graph, NodeId) {
+    let (mut graph, nodes) = tube(false);
+    let curve = (nodes.curve, "segments");
+    let red = colored(&mut graph, curve, [1., 0., 0.]);
+    let blue = colored(&mut graph, curve, [0., 0., 1.]);
+    let join = joined(&mut graph, &[(red, "shape"), (blue, "shape")]);
+    let moved = graph.add("curve.translate");
+    graph.connect(join, JOINED, moved, "segments").unwrap();
+    graph
+        .set(moved, "offset", Value::F32(vec![0., 1., 0.]))
+        .unwrap();
+    (graph, moved)
+}
+
+/// Whether an op is of the node `id`, or of a version of it.
+fn is_node(id: &'static str) -> impl Fn(&OpKind) -> bool {
+    move |kind| {
+        matches!(kind, OpKind::Node(node)
+            if node.id.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('<')))
+    }
+}
+
+#[test]
+fn a_node_which_keeps_elements_where_they_are_moves_all_materials_at_once() {
+    let (mut graph, moved) = moved_curves();
+    graph.add_output("moved", moved, "segments").unwrap();
+    let program = lower(&graph, &ProgramSet::default()).unwrap();
+    assert_eq!(ops(&program, is_node("curve.translate")), 1);
+    let moved = runs(&program, "moved");
+    let parts: Vec<_> = moved.iter().map(|(run, _)| *run).collect();
+    assert_eq!(parts, [Some((0, 1)), Some((1, 2))]);
+    assert!(moved[0].1.is_some() && moved[1].1.is_some());
+    assert_ne!(moved[0].1, moved[1].1);
+    // The runs are of what the node made.
+    for output in program.visible_outputs().filter(|o| o.name == "moved") {
+        let run = made_by(&program, output.slot).unwrap();
+        let of = made_by(&program, run.inputs[0]).unwrap();
+        assert!(is_node("curve.translate")(&of.kind));
+    }
+}
+
+#[test]
+fn any_other_node_gets_the_parts_of_every_material() {
+    let (mut graph, moved) = moved_curves();
+    let circle = graph.add("curve.circle");
+    let sweep = graph.add("curve.sweep");
+    graph.connect(moved, "segments", sweep, "spine").unwrap();
+    graph.connect(circle, "circle", sweep, "profile").unwrap();
+    graph.add_output("swept", sweep, "surface").unwrap();
+    let program = lower(&graph, &ProgramSet::default()).unwrap();
+    // A sweep for each material, of the curves moved on their own: the
+    // sweep of all of them is not made. The tube is swept too.
+    assert_eq!(ops(&program, is_node("curve.sweep")), 3);
+    let sweeps = program
+        .ops
+        .iter()
+        .filter(|op| is_node("curve.sweep")(&op.kind));
+    for op in sweeps.skip(1) {
+        let spine = made_by(&program, op.inputs[0]).unwrap();
+        assert!(is_node("curve.translate")(&spine.kind));
+        let curve = made_by(&program, spine.inputs[0]).unwrap();
+        assert!(!is_join(&curve.kind), "{:?}", curve.kind);
+    }
+}
+
+#[test]
+fn a_material_set_on_runs_draws_all_of_them() {
+    let (mut graph, nodes) = tube(false);
+    let surface = (nodes.sweep, "surface");
+    let red = colored(&mut graph, surface, [1., 0., 0.]);
+    let blue = colored(&mut graph, surface, [0., 0., 1.]);
+    let join = joined(&mut graph, &[(red, "shape"), (blue, "shape")]);
+    let green = colored(&mut graph, (join, JOINED), [0., 1., 0.]);
+    graph.add_output("green", green, "shape").unwrap();
+    let program = lower(&graph, &ProgramSet::default()).unwrap();
+    assert_eq!(ops(&program, is_join), 1);
+    let green = runs(&program, "green");
+    assert_eq!(green.len(), 1);
+    assert_eq!(green[0].0, None);
+    let material = program.materials[green[0].1.unwrap() as usize].wgsl.clone();
+    assert!(material.contains("material_constant"));
 }
 
 #[test]

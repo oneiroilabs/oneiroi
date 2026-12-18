@@ -357,10 +357,17 @@ fn scene_along(circle: bool, spine: &[[f32; 4]]) -> Option<Scene> {
 }
 
 fn scene_scaled(circle: bool, spine: &[[f32; 4]], scale: &[Vec3]) -> Option<Scene> {
+    scene_of(|registry| program_scaled(registry, circle, spine, scale))
+}
+
+/// A scene of the program `program` makes.
+fn scene_of(
+    program: impl FnOnce(&NodeRegistry) -> oneiroi_core::program::Program,
+) -> Option<Scene> {
     let (device, queue) = device()?;
     let registry = registry();
     let mut engine = Engine::new(GpuExecutor::new(device.clone(), queue.clone()));
-    let id = engine.add_program(program_scaled(&registry, circle, spine, scale));
+    let id = engine.add_program(program(&registry));
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
 
@@ -1626,6 +1633,74 @@ fn a_material_colours_what_it_is_on() {
                     .count();
                 assert_eq!(wrong, 0, "{name}: {:?}", color);
             }
+        }
+    }
+}
+
+/// Two tubes, "a" and "b" behind it, and both joined: "first" and
+/// "second" are their runs of the join, which are parts of it.
+fn joined_tubes(registry: &NodeRegistry) -> oneiroi_core::program::Program {
+    let mut b = ProgramBuilder::new("runs");
+    let tube = |b: &mut ProgramBuilder, by: f32| {
+        let points: Vec<ControlPoint> = BENT
+            .iter()
+            .map(|[x, y, z, w]| ControlPoint::from([*x, y + by, z - by, *w]))
+            .collect();
+        let points = b.constant(&points);
+        let knots = b.constant(&clamped_uniform_knots(BENT.len()));
+        let spine = b.node(&NURBS, &[points, knots]).unwrap()[0];
+        let radius = b.constant::<f32>(&[0.3]);
+        let profile = b.node(&CIRCLE, &[radius]).unwrap()[0];
+        swept(b, registry, spine, profile).unwrap()
+    };
+    let a = tube(&mut b, 0.0);
+    let behind = tube(&mut b, 0.8);
+    let (joined, starts) = b.join_starts(&[a, behind]).unwrap();
+    let first = b.run(joined, starts, 0..1);
+    let second = b.run(joined, starts, 1..2);
+    b.output("first", first);
+    b.output("a", a);
+    b.output("b", behind);
+    b.output("second", second);
+    material_constants(&mut b);
+    b.finish()
+}
+
+/// Runs of a joined value, each drawn with its own material, look like
+/// what they were joined of, drawn the same way: they are parts of the
+/// value, which are drawn where they are.
+#[test]
+fn runs_of_a_join_are_drawn_like_their_parts() {
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let Some(mut scene) = scene_of(joined_tubes) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        for view in [scene.view(8, 8), scene.auto(4.0, LodColors::Shaded)] {
+            let settings = MaterialSettings {
+                lighting: Lighting::Unlit,
+                ..Default::default()
+            };
+            let mut together = Vec::new();
+            for outputs in [["a", "b"], ["first", "second"]] {
+                stage.clear();
+                for (index, (output, color)) in outputs.iter().zip(["red", "green"]).enumerate() {
+                    scene.material_at(&mut stage, index, color, "one", settings);
+                    scene.prepare_at(&mut stage, index, output, (SIZE, SIZE), view);
+                }
+                stage.wait_for_pipelines();
+                // Prepared again once the material is there.
+                for (index, output) in outputs.iter().enumerate() {
+                    scene.prepare_at(&mut stage, index, output, (SIZE, SIZE), view);
+                }
+                together.push(picture(&scene.device, &scene.queue, |encoder, target| {
+                    stage.render_all(encoder, target, None)
+                }));
+            }
+            let count = |color| together[1].iter().filter(|pixel| **pixel == color).count();
+            assert!(count(red) > 300 && count(green) > 100, "{name}");
+            assert_eq!(different(&together[0], &together[1]), 0, "{name}");
         }
     }
 }

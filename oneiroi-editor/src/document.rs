@@ -2400,10 +2400,7 @@ impl Document {
                 let constants = material
                     .constants
                     .iter()
-                    .map(|&output| {
-                        let name = &program.outputs[output as usize].name;
-                        session.engine.output_key(&instance, name)
-                    })
+                    .map(|&output| session.engine.output_key_at(&instance, output as usize))
                     .collect::<Option<Vec<_>>>()?;
                 Some(ShownMaterial {
                     wgsl: material.wgsl.clone(),
@@ -2413,13 +2410,16 @@ impl Document {
                 })
             })
             .collect();
+        // By index: outputs of one name are one value, like the runs of
+        // one drawn with several materials.
         let drawn: Vec<_> = program
             .outputs
             .iter()
-            .filter_map(|output| {
+            .enumerate()
+            .filter_map(|(index, output)| {
                 let drawable = *self.registry.drawable(&program.slot(output.slot).ty)?;
-                let key = session.engine.output_key(&instance, &output.name)?;
-                let shape = session.engine.prototype_keys(&instance, &output.name);
+                let key = session.engine.output_key_at(&instance, index)?;
+                let shape = session.engine.prototype_keys_at(&instance, index);
                 let source = drawable
                     .scatter
                     .and_then(|types| self.registry.drawable(&types.source).copied());
@@ -2793,6 +2793,42 @@ mod tests {
 
         assert!(document.set_input(output, "base_color", "1, 0, 0"));
         assert_eq!(shown(&document), (structure, vec![Vec3::X, Vec3::ZERO]));
+    }
+
+    /// A join of a surface with a material and the same without is drawn
+    /// as the two runs of one value: each is its own part of it, drawn
+    /// with its own material.
+    #[test]
+    fn a_join_of_two_materials_is_shown_in_runs() {
+        let mut document = Document::example();
+        let [_, _, sweep] = nodes(&document);
+        let output = document.add_node("material.output", [540.0, 300.0]);
+        let set = document.add_node("material.set", [700.0, 110.0]);
+        assert!(document.connect(sweep, "surface", set, "shape"));
+        assert!(document.connect(output, "material", set, "material"));
+        let join = document.add(NodeKind::Join, [900.0, 110.0]);
+        assert!(document.connect(set, "shape", join, NEW_PORT));
+        assert!(document.connect(sweep, "surface", join, NEW_PORT));
+        document.set_display(Some(join));
+        assert!(document.error().is_none(), "{:?}", document.error());
+
+        let Shown::Drawn(drawn) = document.shown() else {
+            panic!("surfaces can be drawn");
+        };
+        assert_eq!(drawn.len(), 2);
+        assert!(drawn[0].material.is_some());
+        assert_eq!(drawn[1].material, None);
+        assert_ne!(drawn[0].key, drawn[1].key);
+        let session = document.session();
+        let mut session = session.lock().unwrap();
+        session.run();
+        let engine = session.engine_mut();
+        let runs: Vec<Vec<u32>> = drawn
+            .iter()
+            .map(|drawn| engine.fetch_key::<u32>(drawn.key).unwrap().to_vec())
+            .collect();
+        assert!(!runs[0].is_empty());
+        assert_eq!(runs[0], runs[1]);
     }
 
     #[test]
