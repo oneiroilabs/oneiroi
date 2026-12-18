@@ -83,6 +83,13 @@ impl ContentKey {
         derived(4, "join", &[version as u64, output as u64], inputs)
     }
 
+    /// The key of the parts `first` up to `end` of a value, see
+    /// [`OpKind::Run`](crate::program::OpKind::Run): the value and where
+    /// its parts start are `inputs`.
+    pub fn derive_run(first: u32, end: u32, inputs: &[ContentKey]) -> Self {
+        derived(5, "run", &[first as u64, end as u64], inputs)
+    }
+
     /// The key of the `output`-th result of running the program with the
     /// hash `program` for each element `element` of `inputs`, at most `max`
     /// times.

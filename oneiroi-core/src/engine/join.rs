@@ -1,5 +1,7 @@
 //! Values of one type put one after the other, as one value.
 
+use std::ops::Range;
+
 use crate::{
     engine::{Engine, Executor, Piece},
     store::ContentKey,
@@ -19,7 +21,50 @@ pub(super) struct Join {
     pub(super) starts: Option<ContentKey>,
 }
 
+/// A run of a value to cut out, see [`OpKind::Run`](crate::program::OpKind::Run).
+#[derive(Debug)]
+pub(super) struct Run {
+    /// The words of an element.
+    pub(super) words: u32,
+    pub(super) value: ContentKey,
+    pub(super) starts: ContentKey,
+    pub(super) parts: Range<u32>,
+    pub(super) output: ContentKey,
+}
+
 impl<E: Executor> Engine<E> {
+    /// Makes a run of parts of a value a value of its own, which is a part
+    /// of it. Where the parts start is what a join counted on the CPU, so
+    /// it is at hand: a run of starts which are not is empty, nothing is
+    /// read back for it.
+    pub(super) fn cut_run(&mut self, run: Run) {
+        let Run {
+            words,
+            value,
+            starts,
+            parts,
+            output,
+        } = run;
+        let range = match self.store.is_resident(starts) {
+            true => {
+                let handle = self.store.get(starts).unwrap();
+                let starts = self.store.words(handle);
+                let at = |part: u32| starts.get(part as usize).copied();
+                at(parts.start).zip(at(parts.end))
+            }
+            false => None,
+        };
+        debug_assert!(range.is_some(), "the starts of runs are counted on the CPU");
+        let (from, to) = range.unwrap_or_default();
+        if self
+            .store
+            .alias(output, value, from * words, to.saturating_sub(from) * words)
+            .is_none()
+        {
+            self.store.insert(output, &[]);
+        }
+    }
+
     /// Puts the parts together where they are, without bringing anything
     /// over from the backend: how long each part is, and so where its
     /// groups go, is known from its handle.

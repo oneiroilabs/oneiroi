@@ -6,6 +6,7 @@ use std::{
 };
 
 mod material;
+mod runs;
 
 use oneiroi_core::{
     material::{Expr, Shaded},
@@ -16,6 +17,7 @@ use oneiroi_core::{
 
 use crate::{Graph, Inline, Input, NodeId, NodeKind, Value};
 use material::{Lowered, MaterialId};
+use runs::{Runs, RunsId};
 
 /// What the ids and names inside a graph are looked up in.
 #[derive(Clone, Copy)]
@@ -247,6 +249,9 @@ impl Target<'_> {
 enum Arg {
     /// A value, and the material it is drawn with if one was set on it.
     Slot(SlotId, Option<MaterialId>),
+    /// A value of one type joined of parts with several materials, drawn
+    /// in runs of [`Lowerer::runs`].
+    Runs(SlotId, RunsId),
     /// A value per pixel: an expression of [`Lowerer::exprs`].
     Shaded(u32, Shaded),
     /// A material of [`Lowerer::materials`].
@@ -256,7 +261,7 @@ enum Arg {
 impl Arg {
     fn slot(self) -> Option<SlotId> {
         match self {
-            Self::Slot(slot, _) => Some(slot),
+            Self::Slot(slot, _) | Self::Runs(slot, _) => Some(slot),
             Self::Shaded(..) | Self::Material(_) => None,
         }
     }
@@ -282,6 +287,7 @@ struct Lowerer<'a> {
     materials: Vec<Lowered>,
     /// The materials of the program, by the material they are.
     program_materials: HashMap<MaterialId, u32>,
+    runs: Vec<Runs>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -514,6 +520,18 @@ impl<'a> Lowerer<'a> {
                             };
                             return Err(at(Some(&port.name), kind));
                         }
+                        // Only a node which keeps its elements where they are
+                        // gets a value of several materials as it is, and
+                        // Set Material, which draws all of it with one.
+                        let keeps = members.len() == 1
+                            && match target {
+                                Target::Node(node) => Self::keeps_elements(node, slots.len()),
+                                Target::Generic(generic) => slots.is_empty() && self.binds(generic),
+                                Target::Graph(..) => false,
+                            };
+                        if !keeps {
+                            members = self.split(members);
+                        }
                         let mut realized = Vec::with_capacity(members.len());
                         for arg in members {
                             realized.push(self.realized(arg, port).map_err(|error| {
@@ -635,7 +653,15 @@ impl<'a> Lowerer<'a> {
     ) -> Result<Vec<(String, Arg)>, LowerErrorKind> {
         type Group = (String, TypeInfo, Option<MaterialId>, Vec<SlotId>);
         let mut groups: Vec<Group> = Vec::new();
+        let mut split = Vec::with_capacity(made.len());
         for (name, arg) in made {
+            split.extend(
+                self.split(vec![arg])
+                    .into_iter()
+                    .map(|arg| (name.clone(), arg)),
+            );
+        }
+        for (name, arg) in split {
             let Arg::Slot(slot, material) = arg else {
                 return Err(LowerErrorKind::NotStored);
             };
@@ -707,14 +733,16 @@ impl<'a> Lowerer<'a> {
         }
 
         // One join for each type, in the order the types first come: the
-        // result is a value of several types, a member for each. A port
-        // which takes them all as one type joins the parts in their order
-        // instead, see `Lowerer::unified`.
-        let named = slots
-            .iter()
-            .map(|arg| (crate::JOINED.to_owned(), *arg))
+        // result is a value of several types, a member for each, which is
+        // drawn with the materials of its parts. A port which takes them
+        // all as one type joins the parts in their order instead, see
+        // `Lowerer::unified`.
+        let joined: Vec<(String, Arg)> = self
+            .joined(slots.clone())
+            .map_err(|kind| at(None, kind))?
+            .into_iter()
+            .map(|arg| (crate::JOINED.to_owned(), arg))
             .collect();
-        let joined = self.regrouped(named).map_err(|kind| at(None, kind))?;
         if joined.len() > 1 {
             self.ordered.insert(id, slots);
         }
@@ -793,14 +821,17 @@ impl<'a> Lowerer<'a> {
     /// members, and a graph which uses this one gets them back as one.
     fn output(&mut self, name: &str, node: NodeId, output: &str) -> Result<(), LowerError> {
         for arg in self.output_members(node, output)? {
-            let Arg::Slot(slot, material) = arg else {
-                return Err(LowerError {
-                    node: Some(node),
-                    port: Some(output.into()),
-                    kind: LowerErrorKind::NotStored,
-                });
-            };
-            self.output_slot(name, slot, material);
+            match arg {
+                Arg::Slot(slot, material) => self.output_slot(name, slot, material),
+                Arg::Runs(slot, runs) => self.output_runs(name, slot, runs),
+                Arg::Shaded(..) | Arg::Material(_) => {
+                    return Err(LowerError {
+                        node: Some(node),
+                        port: Some(output.into()),
+                        kind: LowerErrorKind::NotStored,
+                    });
+                }
+            }
         }
         Ok(())
     }
@@ -849,6 +880,7 @@ impl Graph {
             constants: HashMap::new(),
             materials: Vec::new(),
             program_materials: HashMap::new(),
+            runs: Vec::new(),
         }
     }
 
@@ -908,29 +940,54 @@ impl Graph {
             }
         };
         for (name, arg) in shown_outputs {
-            // Values per pixel and materials show on a surface only.
-            let Arg::Slot(slot, material) = arg else {
+            // A value of several materials shows in runs, as it is.
+            if let Arg::Runs(slot, runs) = arg
+                && shown(&lowerer.builder.slot_type(slot))
+            {
+                lowerer.output_runs(&name, slot, runs);
                 continue;
-            };
-            let ty = lowerer.builder.slot_type(slot);
-            let conversion = match shown(&ty) {
-                true => None,
-                false => registry.conversion(&ty, &shown),
-            };
-            let slot = match conversion {
-                Some((conversion, _)) => lowerer
-                    .builder
-                    .generic(registry, conversion, &[slot])
-                    .map_err(|error| LowerError {
-                        node: Some(node),
-                        port: Some(name.clone()),
-                        kind: LowerErrorKind::Build(error),
-                    })?[0],
-                None => slot,
-            };
-            let material = lowerer.kept(material, &ty, &slot);
-            lowerer.output_slot(&name, slot, material);
+            }
+            for arg in lowerer.split(vec![arg]) {
+                lowerer.preview_output(registry, node, &name, arg, &shown)?;
+            }
         }
         Ok(lowerer.builder.finish())
+    }
+}
+
+impl Lowerer<'_> {
+    /// Makes `arg` an output called `name` of a preview of `node`, which
+    /// can only show what `shown` says yes to.
+    fn preview_output(
+        &mut self,
+        registry: &NodeRegistry,
+        node: NodeId,
+        name: &str,
+        arg: Arg,
+        shown: &impl Fn(&TypeInfo) -> bool,
+    ) -> Result<(), LowerError> {
+        // Values per pixel and materials show on a surface only.
+        let Arg::Slot(slot, material) = arg else {
+            return Ok(());
+        };
+        let ty = self.builder.slot_type(slot);
+        let conversion = match shown(&ty) {
+            true => None,
+            false => registry.conversion(&ty, shown),
+        };
+        let slot = match conversion {
+            Some((conversion, _)) => self
+                .builder
+                .generic(registry, conversion, &[slot])
+                .map_err(|error| LowerError {
+                    node: Some(node),
+                    port: Some(name.into()),
+                    kind: LowerErrorKind::Build(error),
+                })?[0],
+            None => slot,
+        };
+        let material = self.kept(material, &ty, &slot);
+        self.output_slot(name, slot, material);
+        Ok(())
     }
 }

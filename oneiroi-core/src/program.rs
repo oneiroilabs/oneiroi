@@ -80,27 +80,9 @@ pub struct OutputDecl {
     /// The material it is drawn with, an index into
     /// [`Program::materials`], if one was set on it.
     pub material: Option<u32>,
-    /// Drawn with several materials, each on a run of its elements, if
-    /// several were joined: then `material` is `None`.
-    pub runs: Option<Runs>,
-    /// Holds a constant of a material, or the starts of runs. Nobody reads
-    /// it by name: it comes along with the outputs which need it.
+    /// Holds a constant of a material. Nobody reads it by name: it comes
+    /// along with the outputs drawn with that material.
     pub hidden: bool,
-}
-
-/// What a value of several materials is drawn with: its elements from
-/// `starts[i]` up to `starts[i + 1]` with material `materials[i]`, or
-/// with none. The starts are what [`OpKind::Join`] counted, a `u32` for
-/// every run and one for the end, in the hidden output `starts`.
-///
-/// Which material a run has is no part of the value: changing it changes
-/// no key of what is drawn.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Runs {
-    /// The output which holds the starts.
-    pub starts: u32,
-    /// An index into [`Program::materials`] for every run.
-    pub materials: Box<[Option<u32>]>,
 }
 
 /// The name of the hidden parameter which holds the groups of `param`.
@@ -153,6 +135,16 @@ pub enum OpKind {
         grouped: bool,
         starts: bool,
     },
+    /// The elements of parts `first` up to `end` of its first input, where
+    /// its second input says they start: the starts of a [`OpKind::Join`]
+    /// of the parts which made the value, or of anything which keeps the
+    /// elements of it where they are. Nothing is copied: the run is a part
+    /// of the value, and only the CPU knows where it starts. Its output is
+    /// a plain list of elements, without groups.
+    Run {
+        first: u32,
+        end: u32,
+    },
 }
 
 #[derive(Debug)]
@@ -201,11 +193,6 @@ impl Program {
     }
 
     /// The material output `index` is drawn with, if one was set on it.
-    /// The runs output `output` is drawn in, if it has several materials.
-    pub fn runs(&self, output: usize) -> Option<&Runs> {
-        self.outputs[output].runs.as_ref()
-    }
-
     pub fn material(&self, output: usize) -> Option<&MaterialDecl> {
         self.outputs[output]
             .material

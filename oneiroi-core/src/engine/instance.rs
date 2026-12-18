@@ -162,10 +162,19 @@ impl<E: Executor> Engine<E> {
         Ok(())
     }
 
-    /// The key of an output, once the instance was evaluated.
+    /// The key of an output, once the instance was evaluated: of the
+    /// first one called `name`.
     pub fn output_key(&self, instance: &Instance, name: &str) -> Option<ContentKey> {
         let program = self.programs.get(instance.program);
-        let slot = program.outputs[program.output_index(name)?].slot;
+        self.output_key_at(instance, program.output_index(name)?)
+    }
+
+    /// The key of output `index`, once the instance was evaluated. Several
+    /// outputs can have one name, like the runs of a value drawn with
+    /// several materials.
+    pub fn output_key_at(&self, instance: &Instance, index: usize) -> Option<ContentKey> {
+        let program = self.programs.get(instance.program);
+        let slot = program.outputs.get(index)?.slot;
         Some(instance.keys.as_ref()?.slots[slot.0 as usize])
     }
 
@@ -198,7 +207,17 @@ impl<E: Executor> Engine<E> {
         name: &str,
     ) -> Option<(ContentKey, ContentKey)> {
         let program = self.programs.get(instance.program);
-        let slot = program.outputs[program.output_index(name)?].slot;
+        self.prototype_keys_at(instance, program.output_index(name)?)
+    }
+
+    /// [`Engine::prototype_keys`] of output `index`.
+    pub fn prototype_keys_at(
+        &self,
+        instance: &Instance,
+        index: usize,
+    ) -> Option<(ContentKey, ContentKey)> {
+        let program = self.programs.get(instance.program);
+        let slot = program.outputs.get(index)?.slot;
         let prototype = program.slot(slot).prototype?;
         let keys = &instance.keys.as_ref()?.slots;
         Some((

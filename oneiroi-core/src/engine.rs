@@ -24,7 +24,11 @@ pub use instance::{Instance, ParamError};
 pub use link::LinkError;
 
 use crate::{
-    engine::{constant::Statics, for_each::Expansion, join::Join},
+    engine::{
+        constant::Statics,
+        for_each::Expansion,
+        join::{Join, Run},
+    },
     program::{Program, ProgramId, ProgramSet},
     store::{KeySet, Store},
 };
@@ -35,6 +39,7 @@ enum Step {
     Work(Work),
     ForEach(Expansion),
     Join(Join),
+    Run(Run),
 }
 
 /// Owns the programs, the store and the backend that fills it.
