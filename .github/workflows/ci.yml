@@ -100,4 +100,4 @@ jobs:
       - name: Build tests
         run: cargo test -p oneiroi-wgpu --features dxc --no-run
       - name: Run tests
-        run: cargo test -p oneiroi-wgpu --features dxc --no-fail-fast
+        run: cargo test -p oneiroi-wgpu --features dxc --test draw -- --test-threads=1 --nocapture

@@ -41,7 +41,8 @@ pub(super) fn compile(
             (shader.wgsl, Some(prepass))
         }),
     }?;
-    try_build(
+    let started = std::time::Instant::now();
+    let built = try_build(
         device,
         format,
         cache,
@@ -49,7 +50,9 @@ pub(super) fn compile(
         kind,
         &wgsl,
         prepass.as_deref(),
-    )
+    );
+    eprintln!("TIMING compile {} {kind:?} {:?}", drawable.ty.name, started.elapsed());
+    built
     .map_err(|message| ShaderError::Invalid {
         node: drawable.ty.name,
         message,
