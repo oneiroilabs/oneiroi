@@ -41,11 +41,15 @@ fn a_required_input_has_no_default_and_an_optional_one_no_elements() {
         .required()
         .with_default(&[1.0f32]);
     assert!(!GIVEN.default.is_none());
-    // A port of a trait only gets a type from a link.
-    assert!(
-        GenericPort::implementing("shape", crate::types::Trait { name: "test.shape" })
-            .is_required()
-    );
+    // A port of a trait only gets a type from a link, or from a default,
+    // which is a value of one type.
+    const SHAPE: crate::types::Trait = crate::types::Trait { name: "test.shape" };
+    assert!(GenericPort::implementing("shape", SHAPE).is_required());
+    let typed = GenericPort::implementing("shape", SHAPE).with_default(&[2.0f32]);
+    assert!(!typed.is_required());
+    assert_eq!(typed.default.type_name(), Some("f32"));
+    assert_eq!(PortDefault::EMPTY.type_name(), None);
+    assert_eq!(PortDefault::NONE.type_name(), None);
     assert!(!GenericPort::exact::<f32>("scale").is_required());
     assert!(GenericPort::exact::<f32>("spine").required().is_required());
 }

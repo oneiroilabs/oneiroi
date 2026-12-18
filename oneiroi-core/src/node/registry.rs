@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use crate::{
+    material::ShaderOp,
     node::{Card, NodeDef, PortDecl},
     types::{DataType, PortDefault, Trait, TypeInfo},
 };
@@ -41,6 +42,18 @@ impl GenericPort {
         }
     }
 
+    /// A port of exactly the type `ty`, which is only known by its
+    /// [`TypeInfo`].
+    pub const fn exact_info(name: &'static str, ty: TypeInfo) -> Self {
+        Self {
+            name,
+            ty: PortType::Exact(ty),
+            default: PortDefault::EMPTY,
+            card: Card::Many,
+            choices: &[],
+        }
+    }
+
     pub const fn implementing(name: &'static str, tr: Trait) -> Self {
         Self {
             name,
@@ -52,7 +65,8 @@ impl GenericPort {
     }
 
     /// See [`PortDecl::with_default`]. A port of a trait takes a default
-    /// of any type, which only versions of that type use.
+    /// of any type: what it has while nothing is linked to it, as a value
+    /// of that type, which picks the version for it.
     pub const fn with_default<T: DataType>(mut self, values: &'static [T]) -> Self {
         self.default = PortDefault::of(values);
         if let PortType::Exact(ty) = &self.ty {
@@ -64,8 +78,8 @@ impl GenericPort {
         self
     }
 
-    /// See [`PortDecl::required`]. A port of a trait is always required,
-    /// as only a link tells its type.
+    /// See [`PortDecl::required`]. A port of a trait without a default
+    /// is always required, as only a link tells its type.
     pub const fn required(mut self) -> Self {
         self.default = PortDefault::NONE;
         self
@@ -73,7 +87,7 @@ impl GenericPort {
 
     /// Whether lowering fails while nothing is linked to the input.
     pub const fn is_required(&self) -> bool {
-        matches!(self.ty, PortType::Trait(_)) || self.default.is_none()
+        self.default.is_none() || (matches!(self.ty, PortType::Trait(_)) && self.default.is_empty())
     }
 
     pub const fn one(mut self) -> Self {
@@ -191,6 +205,9 @@ pub struct NodeRegistry {
     generics: HashMap<&'static str, Generic>,
     /// By the name of the data type.
     drawables: HashMap<&'static str, Drawable>,
+    /// What the versions of material nodes which work per pixel are to
+    /// lowering, by the id of the version.
+    shaders: HashMap<&'static str, ShaderOp>,
     /// Nodes which are never placed by hand, by id.
     hidden: std::collections::HashSet<&'static str>,
     /// What turns a value into one of another type where only that one is
@@ -263,6 +280,36 @@ impl NodeRegistry {
         {
             entry.instances.push(node);
         }
+    }
+
+    /// Registers `node`, a node which works per pixel, as `op`: lowering
+    /// puts it into the shader of a material instead of running it, so its
+    /// kernels are never called. A version of a generic node is registered
+    /// as one with [`NodeRegistry::register_instance`] too.
+    pub fn register_shader(&mut self, node: &'static NodeDef, op: ShaderOp) {
+        self.register(node);
+        self.shaders.insert(node.id, op);
+    }
+
+    /// What `node` is to a material, if it is a version which works per
+    /// pixel.
+    pub fn shader(&self, node: &NodeDef) -> Option<ShaderOp> {
+        self.shaders.get(node.id).copied()
+    }
+
+    /// The version of `generic` whose inputs are of the types `inputs`.
+    pub fn resolve(&self, generic: &GenericNode, inputs: &[TypeInfo]) -> Option<&'static NodeDef> {
+        self.instances(generic)
+            .iter()
+            .find(|node| {
+                node.inputs.len() == inputs.len()
+                    && node
+                        .inputs
+                        .iter()
+                        .zip(inputs)
+                        .all(|(port, ty)| port.ty == *ty)
+            })
+            .copied()
     }
 
     /// Says which generic node copies instances back into their shape: it

@@ -1,0 +1,315 @@
+//! Material nodes: what a pixel knows about itself, Material Output, which
+//! makes a material of values per pixel, and Set Material, which says what
+//! a shape is drawn with.
+//!
+//! Every value node which has a version per pixel, like Math, Mix or
+//! Noise, works in a material too. See [`oneiroi_core::material`].
+
+use glam::Vec3;
+use oneiroi_core::{
+    material::{AlphaMode, Faces, Lighting, MATERIAL, Shaded, ShadedInput, ShaderOp},
+    node::{GenericPort, NodeDef, NodeRegistry, PortDecl},
+};
+
+use crate::{
+    generic::version,
+    value::{NUMBER, VECTOR, per_pixel},
+};
+
+describe_trait! {
+    /// A shape which can be drawn as it is, and so drawn with a material.
+    pub const DRAWABLE = "drawable" { label: "Drawable shape", hue: Lime }
+}
+
+/// What the pixel knows of itself as an output, by the type it gives.
+macro_rules! input_node {
+    (
+        $(#[doc = $doc:literal])*
+        $name:ident = $id:literal, $label:literal, $port:literal: $ty:expr
+    ) => {
+        node! {
+            $(#[doc = $doc])*
+            pub static $name = $id {
+                label: $label,
+                category: "Material",
+                version: 1,
+                inputs {}
+                outputs {
+                    /// What the pixel knows, for every pixel.
+                    port PortDecl::of($port, $ty);
+                }
+                cpu: per_pixel,
+                gpu: &[],
+            }
+        }
+    };
+}
+
+input_node! {
+    /// Which way the surface faces at every pixel, in the world.
+    NORMAL = "material.normal", "Normal", "normal": Shaded::VEC3_INFO
+}
+
+input_node! {
+    /// Where on its patch every pixel is: `u` and `v` between `0` and `1` as `x`
+    /// and `y`, and a `z` of `0`. Each patch of a surface has the whole square.
+    SURFACE_UV = "material.surface_uv", "Surface UV", "uv": Shaded::VEC3_INFO
+}
+
+input_node! {
+    /// Which part of its shape every pixel is on, as a number, like the sides,
+    /// the top and the bottom of a cylinder.
+    PART = "material.part", "Part", "part": Shaded::F32_INFO
+}
+
+input_node! {
+    /// Where the origin of the instance is, for every pixel of it, in the
+    /// world: copies close together get close values.
+    INSTANCE_POSITION = "material.instance_position", "Instance Position", "position": Shaded::VEC3_INFO
+}
+
+/// The names of the spaces [`POSITION`] gives positions in.
+const SPACES: &[&str] = &["world", "rest"];
+
+node! {
+    /// Where every pixel is: in the world (`world`), or on the shape as it was
+    /// when its material was set (`rest`). A pattern of the rest position sticks
+    /// to the shape however it is moved, turned or copied afterwards; one of the
+    /// world position stays where it is while the shape moves through it.
+    pub static POSITION = "material.position" {
+        label: "Position",
+        category: "Material",
+        version: 1,
+        inputs {
+            /// Which position.
+            port PortDecl::new::<u32>("space").choices(SPACES);
+        }
+        outputs {
+            /// The position of every pixel.
+            port PortDecl::of("position", Shaded::VEC3_INFO);
+        }
+        cpu: per_pixel,
+        gpu: &[],
+    }
+}
+
+const POSITION_WGSL: &str = "
+fn material_position(world: vec3<f32>, rest: vec3<f32>, space: u32) -> vec3<f32> {
+    return select(world, rest, space == 1u);
+}
+";
+
+node! {
+    /// A random number between `0` and `1` for every instance, the same for all
+    /// of its pixels: copies of one shape each get another color, say.
+    pub static RANDOM = "material.random" {
+        label: "Random per Instance",
+        category: "Material",
+        version: 1,
+        inputs {
+            /// Other seeds give other numbers to the same instances.
+            port PortDecl::new::<u32>("seed").with_default(&[0u32]).one();
+        }
+        outputs {
+            /// The number of the instance, for every pixel of it.
+            port PortDecl::of("value", Shaded::F32_INFO);
+        }
+        cpu: per_pixel,
+        gpu: &[],
+    }
+}
+
+const RANDOM_WGSL: &str = "
+fn material_random(instance: u32, seed: u32) -> f32 {
+    var h = (instance ^ (seed * 2654435769u)) * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h = (h >> 22u) ^ h;
+    return f32(h >> 8u) / 16777216.0;
+}
+";
+
+generic_node! {
+    /// A material: how a surface looks at every pixel. Link values per pixel,
+    /// like a Mix of two colors by a Noise, or type in single values, which are
+    /// the same everywhere. Set Material draws shapes with it.
+    ///
+    /// Changing a value which is typed in never makes a new shader, only
+    /// linking other nodes does.
+    pub static OUTPUT = "material.output" {
+        label: "Material Output",
+        category: "Material",
+        inputs {
+            /// The color of the surface, red, green and blue from `0` to `1`.
+            port GenericPort::implementing("base_color", VECTOR)
+                .with_default(&[Vec3::new(0.8, 0.8, 0.8)])
+                .one(), "Base Color";
+            /// How much of the surface is there, from `0` to `1`. Only a mask uses it.
+            port GenericPort::implementing("alpha", NUMBER).with_default(&[1.0f32]).one();
+            /// Below which alpha a mask cuts a hole.
+            port GenericPort::exact::<f32>("alpha_cutoff").with_default(&[0.5f32]).one(), "Alpha Cutoff";
+            /// `1` for metal, `0` for everything else.
+            port GenericPort::implementing("metallic", NUMBER).with_default(&[0.0f32]).one();
+            /// How rough the surface is, from `0` for a mirror to `1` for chalk.
+            port GenericPort::implementing("perceptual_roughness", NUMBER)
+                .with_default(&[0.5f32])
+                .one(), "Roughness";
+            /// How much light the surface reflects head on, which is about `0.5`
+            /// for most things which are no metal.
+            port GenericPort::implementing("reflectance", NUMBER).with_default(&[0.5f32]).one();
+            /// Light the surface gives off itself, in the same units as its color.
+            port GenericPort::implementing("emissive", VECTOR).with_default(&[Vec3::ZERO]).one();
+            /// How much of the light from around reaches the surface, from `0` in a
+            /// deep crack to `1` out in the open.
+            port GenericPort::implementing("occlusion", NUMBER).with_default(&[1.0f32]).one();
+            /// Whether alpha cuts holes: not at all (`opaque`), or where it is below
+            /// the cutoff (`mask`).
+            port GenericPort::exact::<u32>("alpha_mode").choices(AlphaMode::CHOICES), "Alpha Mode";
+            /// Which sides are drawn: the `front` only, or `both`, like a leaf.
+            port GenericPort::exact::<u32>("faces").choices(Faces::CHOICES);
+            /// Whether light changes how it looks: `lit`, or `unlit`, its color
+            /// everywhere.
+            port GenericPort::exact::<u32>("lighting").choices(Lighting::CHOICES);
+        }
+        outputs {
+            /// The material.
+            port GenericPort::exact_info("material", MATERIAL);
+        }
+    }
+}
+
+/// The only version of [`OUTPUT`]: single values are values per pixel
+/// which are the same everywhere.
+pub static OUTPUT_PIXELS: NodeDef = NodeDef {
+    id: "material.output<shaded>",
+    version: 1,
+    inputs: &[
+        PortDecl::of("base_color", Shaded::VEC3_INFO).one(),
+        PortDecl::of("alpha", Shaded::F32_INFO).one(),
+        PortDecl::new::<f32>("alpha_cutoff")
+            .with_default(&[0.5f32])
+            .one(),
+        PortDecl::of("metallic", Shaded::F32_INFO).one(),
+        PortDecl::of("perceptual_roughness", Shaded::F32_INFO).one(),
+        PortDecl::of("reflectance", Shaded::F32_INFO).one(),
+        PortDecl::of("emissive", Shaded::VEC3_INFO).one(),
+        PortDecl::of("occlusion", Shaded::F32_INFO).one(),
+        PortDecl::new::<u32>("alpha_mode").choices(AlphaMode::CHOICES),
+        PortDecl::new::<u32>("faces").choices(Faces::CHOICES),
+        PortDecl::new::<u32>("lighting").choices(Lighting::CHOICES),
+    ],
+    outputs: &[PortDecl::of("material", MATERIAL)],
+    cpu: per_pixel,
+    gpu: &[],
+};
+
+generic_node! {
+    /// Draws shapes with a material, and everything made of them: copies,
+    /// instances and shapes moved somewhere else keep it, until another one
+    /// is set.
+    ///
+    /// Nothing of the shapes is copied or changed, and changing the material
+    /// never makes them again.
+    pub static SET = "material.set" {
+        label: "Set Material",
+        category: "Material",
+        inputs {
+            /// The shapes.
+            port GenericPort::implementing("shape", DRAWABLE).required();
+            /// What they are drawn with, from a Material Output.
+            port GenericPort::exact_info("material", MATERIAL).required();
+        }
+        outputs {
+            /// The same shapes, drawn with the material.
+            port GenericPort::implementing("shape", DRAWABLE);
+        }
+    }
+}
+
+/// Registers every material node, and Set Material for every type which
+/// can be drawn as it is now: call it after all of them are registered.
+pub fn register(registry: &mut NodeRegistry) {
+    use ShadedInput::*;
+    for (node, op) in [
+        (&NORMAL, ShaderOp::Input(Normal)),
+        (&SURFACE_UV, ShaderOp::Input(SurfaceUv)),
+        (&PART, ShaderOp::Input(Part)),
+        (&INSTANCE_POSITION, ShaderOp::Input(InstancePosition)),
+        (
+            &POSITION,
+            ShaderOp::Function {
+                name: "material_position",
+                library: &[POSITION_WGSL],
+                inputs: &[WorldPosition, RestPosition],
+            },
+        ),
+        (
+            &RANDOM,
+            ShaderOp::Function {
+                name: "material_random",
+                library: &[RANDOM_WGSL],
+                inputs: &[Instance],
+            },
+        ),
+    ] {
+        registry.register_shader(node, op);
+    }
+    registry.register_instance(&OUTPUT, &OUTPUT_PIXELS);
+    registry.register_shader(&OUTPUT_PIXELS, ShaderOp::Output);
+
+    let mut types: Vec<_> = registry.drawables().map(|drawable| drawable.ty).collect();
+    types.sort_unstable_by_key(|ty| ty.name);
+    for ty in types {
+        let node = version(&SET, ty.name, |id| NodeDef {
+            id,
+            version: 1,
+            inputs: Box::leak(Box::new([
+                PortDecl::of("shape", ty).required(),
+                PortDecl::of("material", MATERIAL).required(),
+            ])),
+            outputs: Box::leak(Box::new([PortDecl::of("shape", ty).follows(&[0])])),
+            cpu: per_pixel,
+            gpu: &[],
+        });
+        registry.register_instance(&SET, node);
+        registry.register_shader(node, ShaderOp::Bind);
+    }
+}
+
+/// What people see of the types of materials and of values per pixel.
+#[cfg(feature = "meta")]
+pub fn describe(meta: &mut crate::meta::MetaRegistry) {
+    use crate::meta::{Hue, TypeMeta};
+    for node in [
+        &NORMAL_META,
+        &SURFACE_UV_META,
+        &PART_META,
+        &INSTANCE_POSITION_META,
+        &POSITION_META,
+        &RANDOM_META,
+        &OUTPUT_META,
+        &SET_META,
+    ] {
+        meta.add_node(*node);
+    }
+    meta.add_trait(DRAWABLE_META);
+    meta.add_type(TypeMeta {
+        name: Shaded::F32_INFO.name,
+        label: "Number per pixel",
+        hue: Hue::Sky,
+        doc: "A number for every pixel of a surface, which its material works out \
+              where it is drawn, like a Noise of its position.",
+    });
+    meta.add_type(TypeMeta {
+        name: Shaded::VEC3_INFO.name,
+        label: "Vector per pixel",
+        hue: Hue::Violet,
+        doc: "A vector for every pixel of a surface, which its material works out \
+              where it is drawn, like its position or a color.",
+    });
+    meta.add_type(TypeMeta {
+        name: MATERIAL.name,
+        label: "Material",
+        hue: Hue::Pink,
+        doc: "How a surface looks at every pixel, made by Material Output.",
+    });
+}

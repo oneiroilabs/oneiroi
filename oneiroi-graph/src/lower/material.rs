@@ -1,0 +1,419 @@
+//! Lowering what has to do with materials: nodes which work per pixel
+//! become expressions instead of operations, Material Output writes the
+//! shader of a material, and Set Material binds one to shapes, which
+//! adds nothing to the program. See [`oneiroi_core::material`].
+
+use std::sync::Arc;
+
+use oneiroi_core::{
+    material::{
+        AlphaMode, ConstantKind, Expr, Faces, Lighting, MATERIAL, MaterialDecl, MaterialSettings,
+        OutputInput, SURFACE_FIELDS, Shaded, ShaderOp, generate,
+    },
+    node::{GenericNode, Items, NodeDef, PortDecl},
+    program::{BuildError, Program, ProgramId, SlotId, SlotSource},
+    types::TypeInfo,
+};
+
+use super::{Arg, LowerErrorKind, Lowerer};
+
+/// An index into [`Lowerer::materials`].
+pub(super) type MaterialId = usize;
+
+/// A material, with the slots of its constants.
+pub(super) struct Lowered {
+    wgsl: Arc<str>,
+    structure: u64,
+    settings: MaterialSettings,
+    /// The values the shader reads, by the index it reads them at.
+    constants: Vec<SlotId>,
+}
+
+/// What went wrong, and at which input if at one.
+pub(super) type Failed = (Option<String>, LowerErrorKind);
+
+/// `error` of the builder, at the input it names if it names one.
+fn built(error: BuildError) -> Failed {
+    let port = match &error {
+        BuildError::Type { port, .. }
+        | BuildError::Trait { port, .. }
+        | BuildError::Card { port, .. } => Some(port.clone()),
+        _ => None,
+    };
+    (port, LowerErrorKind::Build(error))
+}
+
+/// The shape a value is of: its own type, or for instances the type of
+/// the shape they refer to. A material set on a shape stays with
+/// everything of the same shape made of it.
+fn shape(ty: &TypeInfo) -> &'static str {
+    ty.prototype.map_or(ty.name, |prototype| prototype.name)
+}
+
+impl Lowerer<'_> {
+    fn arg_type(&self, arg: Arg) -> TypeInfo {
+        match arg {
+            Arg::Slot(slot, _) => self.builder.slot_type(slot),
+            Arg::Shaded(_, shaded) => shaded.info(),
+            Arg::Material(_) => MATERIAL,
+        }
+    }
+
+    /// Whether `arg` is a single value which is the same for every pixel
+    /// where a value per pixel of its type is taken.
+    fn liftable(&self, arg: Arg) -> bool {
+        match arg {
+            Arg::Slot(slot, None) => {
+                Shaded::lifted(&self.builder.slot_type(slot)).is_some()
+                    && self.builder.items(slot) == Items::One
+            }
+            Arg::Slot(_, Some(_)) | Arg::Shaded(..) | Arg::Material(_) => false,
+        }
+    }
+
+    /// `material` if a value made of one of type `from` is still of the
+    /// same shape, like instances of it or the shape copied out of them.
+    pub(super) fn kept(
+        &self,
+        material: Option<MaterialId>,
+        from: &TypeInfo,
+        made: &SlotId,
+    ) -> Option<MaterialId> {
+        material.filter(|_| shape(from) == shape(&self.builder.slot_type(*made)))
+    }
+
+    /// The material `made` keeps of the first of `args` of its shape
+    /// which has one.
+    fn inherited(&self, args: impl IntoIterator<Item = Arg>, made: SlotId) -> Option<MaterialId> {
+        args.into_iter().find_map(|arg| match arg {
+            Arg::Slot(slot, material) => self.kept(material, &self.builder.slot_type(slot), &made),
+            Arg::Shaded(..) | Arg::Material(_) => None,
+        })
+    }
+
+    /// The version of `generic` which takes `args`: one of their types,
+    /// or else one which takes values per pixel where single values are
+    /// given, which are the same for every pixel then.
+    pub(super) fn generic(
+        &mut self,
+        generic: &'static GenericNode,
+        args: &[Arg],
+    ) -> Result<Vec<Arg>, Failed> {
+        let registry = self.context.registry;
+        let fits = |node: &NodeDef, lift: bool| {
+            node.inputs.len() == args.len()
+                && node.inputs.iter().zip(args).all(|(port, arg)| {
+                    let ty = self.arg_type(*arg);
+                    port.ty == ty
+                        || (lift
+                            && self.liftable(*arg)
+                            && Shaded::of(&port.ty).is_some_and(|shaded| shaded.uniform() == ty))
+                })
+        };
+        let versions = registry.instances(generic);
+        let version = versions.iter().find(|node| fits(node, false)).or_else(|| {
+            versions
+                .iter()
+                .find(|node| registry.shader(node).is_some() && fits(node, true))
+        });
+        if let Some(node) = version {
+            return self.apply(node, args);
+        }
+
+        // A value per pixel or a material where neither is taken.
+        if !versions.iter().any(|node| registry.shader(node).is_some())
+            && let Some((port, _)) = generic
+                .inputs
+                .iter()
+                .zip(args)
+                .find(|(_, arg)| arg.slot().is_none())
+        {
+            return Err((Some(port.name.into()), LowerErrorKind::NotStored));
+        }
+        // A list given with values per pixel: that list is what is wrong.
+        if args.iter().any(|arg| matches!(arg, Arg::Shaded(..))) {
+            for (port, arg) in generic.inputs.iter().zip(args) {
+                if let Arg::Slot(slot, _) = arg
+                    && Shaded::lifted(&self.builder.slot_type(*slot)).is_some()
+                    && self.builder.items(*slot) != Items::One
+                {
+                    return Err((Some(port.name.into()), LowerErrorKind::ListPerPixel));
+                }
+            }
+        }
+        // Else the builder says best which input does not fit.
+        let slots: Option<Vec<SlotId>> = args.iter().map(|arg| arg.slot()).collect();
+        match slots {
+            Some(slots) => self
+                .builder
+                .generic(registry, generic, &slots)
+                .map_err(built)
+                .map(|_| unreachable!("no version fits, so the builder finds none")),
+            None => Err((
+                None,
+                LowerErrorKind::Build(BuildError::Unresolved {
+                    target: generic.id.into(),
+                }),
+            )),
+        }
+    }
+
+    /// `node` of `args`: an operation, or for a node which works per pixel
+    /// what it is to a material.
+    pub(super) fn apply(
+        &mut self,
+        node: &'static NodeDef,
+        args: &[Arg],
+    ) -> Result<Vec<Arg>, Failed> {
+        if let Some(op) = self.context.registry.shader(node) {
+            return self.shader(node, op, args);
+        }
+        let mut slots = Vec::with_capacity(args.len());
+        for (port, arg) in node.inputs.iter().zip(args) {
+            match arg {
+                Arg::Slot(slot, _) => slots.push(*slot),
+                Arg::Shaded(..) | Arg::Material(_) => {
+                    return Err(self.mismatch(node, port, *arg));
+                }
+            }
+        }
+        let made = self.builder.node(node, &slots).map_err(built)?;
+        Ok(made
+            .into_iter()
+            .map(|slot| Arg::Slot(slot, self.inherited(args.iter().copied(), slot)))
+            .collect())
+    }
+
+    /// A call of the graph `program`, which runs for each element of
+    /// input `each` if it is given. Its outputs are drawn with the
+    /// materials it sets, or else keep those of what goes in.
+    pub(super) fn call(
+        &mut self,
+        callee: ProgramId,
+        program: &Program,
+        args: &[Option<Arg>],
+        each: Option<usize>,
+    ) -> Result<Vec<Arg>, Failed> {
+        let mut slots = Vec::with_capacity(args.len());
+        for (param, arg) in program.visible_params().zip(args) {
+            match arg {
+                None => slots.push(None),
+                Some(Arg::Slot(slot, _)) => slots.push(Some(*slot)),
+                Some(Arg::Shaded(..) | Arg::Material(_)) => {
+                    return Err((Some(param.name.clone()), LowerErrorKind::NotStored));
+                }
+            }
+        }
+        let programs = self.context.programs;
+        let outputs = match each {
+            Some(element) => {
+                self.builder
+                    .for_each(programs, callee, &slots, element, crate::MAX_ELEMENTS)
+            }
+            None => self.builder.call(programs, callee, &slots),
+        }
+        .map_err(built)?;
+
+        let mut made = Vec::new();
+        for (index, output) in program.outputs.iter().enumerate() {
+            if output.hidden {
+                continue;
+            }
+            let slot = outputs[index];
+            let material = match program.material(index) {
+                Some(_) if each.is_some() => return Err((None, LowerErrorKind::MaterialForEach)),
+                Some(material) => Some(self.imported(material, &outputs)),
+                None => self.inherited(args.iter().flatten().copied(), slot),
+            };
+            made.push(Arg::Slot(slot, material));
+        }
+        Ok(made)
+    }
+
+    /// A material of a graph this one calls, with its constants out of
+    /// `outputs`, what the call gives.
+    fn imported(&mut self, material: &MaterialDecl, outputs: &[SlotId]) -> MaterialId {
+        self.materials.push(Lowered {
+            wgsl: material.wgsl.clone(),
+            structure: material.structure,
+            settings: material.settings,
+            constants: material
+                .constants
+                .iter()
+                .map(|output| outputs[*output as usize])
+                .collect(),
+        });
+        self.materials.len() - 1
+    }
+
+    /// The index of `material` among the materials of the program.
+    pub(super) fn program_material(&mut self, material: MaterialId) -> u32 {
+        if let Some(index) = self.program_materials.get(&material) {
+            return *index;
+        }
+        let lowered = &self.materials[material];
+        let index = self.builder.material(
+            lowered.wgsl.clone(),
+            lowered.structure,
+            lowered.settings,
+            &lowered.constants.clone(),
+        );
+        self.program_materials.insert(material, index);
+        index
+    }
+
+    fn push(&mut self, expr: Expr) -> u32 {
+        self.exprs.push(expr);
+        self.exprs.len() as u32 - 1
+    }
+
+    fn mismatch(&self, node: &NodeDef, port: &PortDecl, arg: Arg) -> Failed {
+        built(BuildError::Type {
+            target: node.id.into(),
+            port: port.name.into(),
+            expected: port.ty.name,
+            found: self.arg_type(arg).name,
+        })
+    }
+
+    /// What `node`, which works per pixel, makes of `args`.
+    fn shader(
+        &mut self,
+        node: &'static NodeDef,
+        op: ShaderOp,
+        args: &[Arg],
+    ) -> Result<Vec<Arg>, Failed> {
+        let per_pixel = |port: &PortDecl| {
+            Shaded::of(&port.ty).expect("a node which works per pixel gives values per pixel")
+        };
+        match op {
+            ShaderOp::Input(input) => {
+                let expr = self.push(Expr::Input(input));
+                Ok(vec![Arg::Shaded(expr, per_pixel(&node.outputs[0]))])
+            }
+            ShaderOp::Function {
+                name,
+                library,
+                inputs,
+            } => {
+                let mut call: Vec<u32> = inputs
+                    .iter()
+                    .map(|input| self.push(Expr::Input(*input)))
+                    .collect();
+                for (port, arg) in node.inputs.iter().zip(args) {
+                    call.push(self.expr(node, port, *arg)?);
+                }
+                let call = self.push(Expr::Call {
+                    name,
+                    library,
+                    args: call.into(),
+                });
+                Ok(match node.outputs {
+                    [one] => vec![Arg::Shaded(call, per_pixel(one))],
+                    several => several
+                        .iter()
+                        .map(|port| {
+                            let field = self.push(Expr::Field {
+                                of: call,
+                                field: port.name,
+                            });
+                            Arg::Shaded(field, per_pixel(port))
+                        })
+                        .collect(),
+                })
+            }
+            ShaderOp::Output => {
+                let mut fields = Vec::with_capacity(SURFACE_FIELDS.len());
+                for (port, arg) in node.inputs.iter().zip(args).take(SURFACE_FIELDS.len()) {
+                    fields.push(self.expr(node, port, *arg)?);
+                }
+                let choice = |input: OutputInput| {
+                    let index = input as usize;
+                    self.literal(&node.inputs[index], args[index])
+                };
+                let settings = MaterialSettings {
+                    alpha_mode: AlphaMode::of_choice(choice(OutputInput::AlphaMode)?),
+                    faces: Faces::of_choice(choice(OutputInput::Faces)?),
+                    lighting: Lighting::of_choice(choice(OutputInput::Lighting)?),
+                };
+                let generated = generate(&self.exprs, &fields, &settings);
+                let constants = generated
+                    .constants
+                    .iter()
+                    .map(|expr| self.constants[expr])
+                    .collect();
+                self.materials.push(Lowered {
+                    wgsl: generated.wgsl,
+                    structure: generated.structure,
+                    settings,
+                    constants,
+                });
+                Ok(vec![Arg::Material(self.materials.len() - 1)])
+            }
+            ShaderOp::Bind => match (args[0], args[1]) {
+                (Arg::Slot(shape, _), Arg::Material(material)) => {
+                    Ok(vec![Arg::Slot(shape, Some(material))])
+                }
+                (Arg::Slot(..), other) => Err(self.mismatch(node, &node.inputs[1], other)),
+                (other, _) => Err(self.mismatch(node, &node.inputs[0], other)),
+            },
+        }
+    }
+
+    /// The expression `arg` is at input `port` of `node`, which works per
+    /// pixel: a value per pixel as it is, a choice as its number, and any
+    /// other single value as a constant.
+    fn expr(&mut self, node: &NodeDef, port: &PortDecl, arg: Arg) -> Result<u32, Failed> {
+        let at = |kind| (Some(port.name.to_string()), kind);
+        if let Some(shaded) = Shaded::of(&port.ty) {
+            return match arg {
+                Arg::Shaded(expr, given) if given == shaded => Ok(expr),
+                Arg::Slot(slot, None) if self.builder.slot_type(slot) == shaded.uniform() => {
+                    match self.builder.items(slot) {
+                        Items::One => Ok(self.constant(slot)),
+                        Items::Many | Items::Nested => Err(at(LowerErrorKind::ListPerPixel)),
+                    }
+                }
+                _ => Err(self.mismatch(node, port, arg)),
+            };
+        }
+        if !port.choices.is_empty() {
+            let value = self.literal(port, arg)?;
+            return Ok(self.push(Expr::Literal(value)));
+        }
+        match arg {
+            Arg::Slot(slot, None)
+                if ConstantKind::of(&self.builder.slot_type(slot)).is_some()
+                    && self.builder.slot_type(slot) == port.ty =>
+            {
+                match self.builder.items(slot) {
+                    Items::One => Ok(self.constant(slot)),
+                    Items::Many | Items::Nested => Err(at(LowerErrorKind::ListPerPixel)),
+                }
+            }
+            _ => Err(self.mismatch(node, port, arg)),
+        }
+    }
+
+    /// A constant of a material, whose value is in `slot`. Every one is an
+    /// expression of its own, so that the shader is the same whatever the
+    /// values are.
+    fn constant(&mut self, slot: SlotId) -> u32 {
+        let kind = ConstantKind::of(&self.builder.slot_type(slot))
+            .expect("only single numbers and vectors are constants");
+        let expr = self.push(Expr::Constant(kind));
+        self.constants.insert(expr, slot);
+        expr
+    }
+
+    /// The number picked at `port`, a choice which is part of a shader.
+    fn literal(&self, port: &PortDecl, arg: Arg) -> Result<u32, Failed> {
+        let picked = arg
+            .slot()
+            .and_then(|slot| match &self.builder.slot(slot).source {
+                SlotSource::Const { words, .. } => words.first().copied(),
+                SlotSource::Param(_) | SlotSource::Op { .. } => None,
+            });
+        picked.ok_or_else(|| (Some(port.name.to_string()), LowerErrorKind::LinkedChoice))
+    }
+}

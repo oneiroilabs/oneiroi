@@ -141,8 +141,11 @@ impl Program {
                 .map(|output| OutputDecl {
                     name: output.name.clone(),
                     slot: map(output.slot),
+                    material: output.material,
+                    hidden: output.hidden,
                 })
                 .collect(),
+            materials: self.materials.clone(),
         }
     }
 }

@@ -17,6 +17,7 @@ pub use set::ProgramSet;
 use std::hash::Hash;
 
 use crate::{
+    material::MaterialDecl,
     node::{Card, Items, NodeDef},
     store::ContentKey,
     types::TypeInfo,
@@ -76,6 +77,12 @@ pub struct ParamDecl {
 pub struct OutputDecl {
     pub name: String,
     pub slot: SlotId,
+    /// The material it is drawn with, an index into
+    /// [`Program::materials`], if one was set on it.
+    pub material: Option<u32>,
+    /// Holds a constant of a material. Nobody reads it by name: it comes
+    /// along with the outputs drawn with that material.
+    pub hidden: bool,
 }
 
 /// The name of the hidden parameter which holds the groups of `param`.
@@ -144,6 +151,8 @@ pub struct Program {
     /// In dependency order: an operation only reads earlier slots.
     pub ops: Box<[Op]>,
     pub outputs: Box<[OutputDecl]>,
+    /// The materials outputs are drawn with.
+    pub materials: Box<[MaterialDecl]>,
 }
 
 impl Program {
@@ -163,6 +172,18 @@ impl Program {
     pub fn items(&self, slot: SlotId) -> Items {
         let slot = self.slot(slot);
         slot.card.items(&slot.ty)
+    }
+
+    /// The outputs somebody reads, without the hidden ones.
+    pub fn visible_outputs(&self) -> impl Iterator<Item = &OutputDecl> {
+        self.outputs.iter().filter(|output| !output.hidden)
+    }
+
+    /// The material output `index` is drawn with, if one was set on it.
+    pub fn material(&self, output: usize) -> Option<&MaterialDecl> {
+        self.outputs[output]
+            .material
+            .map(|material| &self.materials[material as usize])
     }
 
     /// The parameters somebody sets, without the hidden ones.

@@ -21,6 +21,7 @@ pub use generic::with_defaults;
 #[cfg(feature = "meta")]
 pub mod gizmo;
 pub mod instance;
+pub mod material;
 pub mod nurbs_surface;
 mod parallel;
 pub mod primitive;
@@ -36,6 +37,8 @@ pub fn register(registry: &mut NodeRegistry) {
     nurbs_surface::register(registry);
     primitive::dim3::register(registry);
     distribute::register(registry);
+    // Last, as Set Material is made for every type which can be drawn.
+    material::register(registry);
 }
 
 /// A data type with what people see of it, see [`describe_type!`].
@@ -56,6 +59,9 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &value::VEC3_META,
         &value::MATH_META,
         &value::COMBINE_XYZ_META,
+        &value::SEPARATE_XYZ_META,
+        &value::MIX_META,
+        &value::NOISE_META,
         &curve::NURBS_META,
         &curve::SAMPLE_CURVE_META,
         &curve::TRANSLATE_META,
@@ -106,6 +112,8 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
     ] {
         meta.add_type(ty);
     }
+    meta.add_trait(value::NUMBER_META);
+    meta.add_trait(value::VECTOR_META);
     meta.add_trait(curve::PROFILE_META);
     meta.add_trait(curve::OUTLINE_META);
     meta.add_trait(surface::SURFACE_META);
@@ -114,6 +122,7 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
     meta.add_trait(distribute::DISTRIBUTABLE_META);
     meta.add_trait(primitive::dim3::PRIMITIVE_META);
     instance::describe(meta);
+    material::describe(meta);
     distribute::describe(meta);
     gizmo::describe(meta);
 }

@@ -1,10 +1,20 @@
 //! Values as nodes, so a list typed in once can be linked to many places.
 
+mod noise;
+
 use glam::Vec3;
 use oneiroi_core::{
-    node::{Caps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
-    types::DataType,
+    material::{Shaded, ShaderOp},
+    node::{
+        Caps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
+        Outputs, PortDecl,
+    },
+    types::{DataType, TypeInfo},
 };
+
+#[cfg(feature = "meta")]
+pub use noise::NOISE_META;
+pub use noise::{NOISE, NOISE_PIXELS, NOISE_VALUES, noise};
 
 fn pass<T: DataType>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     outputs.set(0, inputs.get::<T>(0));
@@ -67,34 +77,12 @@ const OPERATIONS: &[&str] = &[
     "add", "subtract", "multiply", "divide", "minimum", "maximum",
 ];
 
-node! {
-    /// Numbers worked out of two lists of them, element by element: `a` plus,
-    /// minus, times or divided by `b`, or the smaller or the larger of both.
-    /// The shorter list repeats its last number.
-    pub static MATH = "value.math" {
-        label: "Math",
-        category: "Value",
-        version: 1,
-        inputs {
-            /// The numbers on the left.
-            port PortDecl::new::<f32>("a").with_default(&[0.0f32]);
-            /// The numbers on the right.
-            port PortDecl::new::<f32>("b").with_default(&[0.0f32]);
-            /// What is done with each pair.
-            port PortDecl::new::<u32>("operation").choices(OPERATIONS);
-        }
-        outputs {
-            /// What came out, as many as the longer list has: a single number of
-            /// two single ones.
-            port PortDecl::new::<f32>("values").follows(&[0, 1]);
-        }
-        cpu: math,
-        gpu: &[GpuKernel {
-            wgsl: "
-fn math(index: u32) -> f32 {
-    let a = in_a(min(index, in_a_len() - 1u));
-    let b = in_b(min(index, in_b_len() - 1u));
-    switch (min(in_operation(0u), 5u)) {
+/// What both versions of [`MATH`] compute of a pair.
+macro_rules! math_wgsl {
+    () => {
+        "
+fn value_math(a: f32, b: f32, operation: u32) -> f32 {
+    switch (min(operation, 5u)) {
         case 0u: { return a + b; }
         case 1u: { return a - b; }
         case 2u: { return a * b; }
@@ -103,28 +91,126 @@ fn math(index: u32) -> f32 {
         default: { return max(a, b); }
     }
 }
-",
-            outputs: &[GpuOutput {
-                entry: "math",
-                len: |inputs| paired(&[inputs.len(0), inputs.len(1)]),
-                words: None,
-            }],
-            requires: Caps::NONE,
-            reads: &[],
-            accepts: None,
-            examples: &[
-                || vec![words(&[1.0f32, 2.0, 3.0]), words(&[0.5f32]), vec![0]],
-                || vec![words(&[1.0f32, -2.0]), words(&[4.0f32, 8.0, 16.0]), vec![1]],
-                || vec![words(&[1.5f32]), words(&[2.0f32, -3.0]), vec![2]],
-                || vec![words(&[3.0f32, 9.0]), words(&[2.0f32, 4.0]), vec![3]],
-                || vec![words(&[3.0f32, -9.0]), words(&[2.0f32]), vec![4]],
-                || vec![words(&[3.0f32, -9.0]), words(&[2.0f32]), vec![5]],
-                || vec![Vec::new(), words(&[2.0f32]), vec![0]],
-            ],
-            stages: &[],
-        }],
+"
+    };
+}
+const MATH_WGSL: &str = math_wgsl!();
+
+/// What both versions of [`MIX`] compute, the way WGSL's `mix` does.
+macro_rules! mix_wgsl {
+    () => {
+        "
+fn value_mix(factor: f32, a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+    return a * (1.0 - factor) + b * factor;
+}
+"
+    };
+}
+const MIX_WGSL: &str = mix_wgsl!();
+
+describe_trait! {
+    /// A number, or a number for every pixel of a surface, which a material
+    /// works out where it is drawn.
+    pub const NUMBER = "number" { label: "Number", hue: Sky }
+}
+
+describe_trait! {
+    /// A vector, or a vector for every pixel of a surface, which a material
+    /// works out where it is drawn.
+    pub const VECTOR = "vector" { label: "Vector", hue: Violet }
+}
+
+/// The CPU kernel of a node which works per pixel: lowering puts such a
+/// node into the shader of a material, so it never runs.
+pub(crate) fn per_pixel(_: &Inputs<'_>, _: &mut Outputs) {
+    unreachable!("a node which works per pixel is part of a shader and never runs")
+}
+
+const NUMBER_PIXELS: TypeInfo = Shaded::F32_INFO;
+const VECTOR_PIXELS: TypeInfo = Shaded::VEC3_INFO;
+
+generic_node! {
+    /// Numbers worked out of two lists of them, element by element: `a` plus,
+    /// minus, times or divided by `b`, or the smaller or the larger of both.
+    /// The shorter list repeats its last number.
+    ///
+    /// Given a number per pixel, like a Noise of the position of a surface,
+    /// it works out a number for every pixel, in the material it ends up in.
+    pub static MATH = "value.math" {
+        label: "Math",
+        category: "Value",
+        inputs {
+            /// The numbers on the left.
+            port GenericPort::implementing("a", NUMBER).with_default(&[0.0f32]);
+            /// The numbers on the right.
+            port GenericPort::implementing("b", NUMBER).with_default(&[0.0f32]);
+            /// What is done with each pair.
+            port GenericPort::exact::<u32>("operation").choices(OPERATIONS);
+        }
+        outputs {
+            /// What came out, as many as the longer list has: a single number of
+            /// two single ones.
+            port GenericPort::implementing("values", NUMBER);
+        }
     }
 }
+
+/// [`MATH`] of lists of numbers.
+pub static MATH_VALUES: NodeDef = NodeDef {
+    id: "value.math<f32>",
+    version: 1,
+    inputs: &[
+        PortDecl::new::<f32>("a").with_default(&[0.0f32]),
+        PortDecl::new::<f32>("b").with_default(&[0.0f32]),
+        PortDecl::new::<u32>("operation").choices(OPERATIONS),
+    ],
+    outputs: &[PortDecl::new::<f32>("values").follows(&[0, 1])],
+    cpu: math,
+    gpu: &[GpuKernel {
+        wgsl: concat!(
+            math_wgsl!(),
+            "
+fn math(index: u32) -> f32 {
+    let a = in_a(min(index, in_a_len() - 1u));
+    let b = in_b(min(index, in_b_len() - 1u));
+    return value_math(a, b, in_operation(0u));
+}
+"
+        ),
+        outputs: &[GpuOutput {
+            entry: "math",
+            len: |inputs| paired(&[inputs.len(0), inputs.len(1)]),
+            words: None,
+        }],
+        requires: Caps::NONE,
+        reads: &[],
+        accepts: None,
+        examples: &[
+            || vec![words(&[1.0f32, 2.0, 3.0]), words(&[0.5f32]), vec![0]],
+            || vec![words(&[1.0f32, -2.0]), words(&[4.0f32, 8.0, 16.0]), vec![1]],
+            || vec![words(&[1.5f32]), words(&[2.0f32, -3.0]), vec![2]],
+            || vec![words(&[3.0f32, 9.0]), words(&[2.0f32, 4.0]), vec![3]],
+            || vec![words(&[3.0f32, -9.0]), words(&[2.0f32]), vec![4]],
+            || vec![words(&[3.0f32, -9.0]), words(&[2.0f32]), vec![5]],
+            || vec![Vec::new(), words(&[2.0f32]), vec![0]],
+        ],
+        stages: &[],
+    }],
+};
+
+/// [`MATH`] of numbers per pixel.
+pub static MATH_PIXELS: NodeDef = NodeDef {
+    id: "value.math<shaded<f32>>",
+    version: 1,
+    inputs: &[
+        PortDecl::of("a", NUMBER_PIXELS),
+        PortDecl::of("b", NUMBER_PIXELS),
+        PortDecl::new::<u32>("operation").choices(OPERATIONS),
+    ],
+    outputs: &[PortDecl::of("values", NUMBER_PIXELS)],
+    cpu: per_pixel,
+    gpu: &[],
+};
 
 fn math(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (a, b) = (inputs.get::<f32>(0), inputs.get::<f32>(1));
@@ -142,29 +228,41 @@ fn math(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     outputs.set(0, &values);
 }
 
-node! {
+generic_node! {
     /// Vectors made of their `x`, `y` and `z`, element by element. A shorter list
-    /// repeats its last number.
+    /// repeats its last number. Of numbers per pixel, a vector per pixel.
     pub static COMBINE_XYZ = "value.combine_xyz" {
         label: "Combine XYZ",
         category: "Value",
-        version: 1,
         inputs {
             /// How far along `x`.
-            port PortDecl::new::<f32>("x").with_default(&[0.0f32]);
+            port GenericPort::implementing("x", NUMBER).with_default(&[0.0f32]);
             /// How far along `y`, which is up.
-            port PortDecl::new::<f32>("y").with_default(&[0.0f32]);
+            port GenericPort::implementing("y", NUMBER).with_default(&[0.0f32]);
             /// How far along `z`.
-            port PortDecl::new::<f32>("z").with_default(&[0.0f32]);
+            port GenericPort::implementing("z", NUMBER).with_default(&[0.0f32]);
         }
         outputs {
             /// The vectors, as many as the longest list has: a single vector of
             /// single numbers.
-            port PortDecl::new::<Vec3>("vectors").follows(&[0, 1, 2]);
+            port GenericPort::implementing("vectors", VECTOR);
         }
-        cpu: combine_xyz,
-        gpu: &[GpuKernel {
-            wgsl: "
+    }
+}
+
+/// [`COMBINE_XYZ`] of lists of numbers.
+pub static COMBINE_XYZ_VALUES: NodeDef = NodeDef {
+    id: "value.combine_xyz<f32>",
+    version: 1,
+    inputs: &[
+        PortDecl::new::<f32>("x").with_default(&[0.0f32]),
+        PortDecl::new::<f32>("y").with_default(&[0.0f32]),
+        PortDecl::new::<f32>("z").with_default(&[0.0f32]),
+    ],
+    outputs: &[PortDecl::new::<Vec3>("vectors").follows(&[0, 1, 2])],
+    cpu: combine_xyz,
+    gpu: &[GpuKernel {
+        wgsl: "
 fn combine(index: u32) -> vec3<f32> {
     return vec3<f32>(
         in_x(min(index, in_x_len() - 1u)),
@@ -173,22 +271,47 @@ fn combine(index: u32) -> vec3<f32> {
     );
 }
 ",
-            outputs: &[GpuOutput {
-                entry: "combine",
-                len: |inputs| paired(&[inputs.len(0), inputs.len(1), inputs.len(2)]),
-                words: None,
-            }],
-            requires: Caps::NONE,
-            reads: &[],
-            accepts: None,
-            examples: &[
-                || vec![words(&[1.0f32, 2.0, 3.0]), words(&[0.5f32]), words(&[-1.0f32, -2.0])],
-                || vec![words(&[1.0f32]), Vec::new(), words(&[2.0f32])],
-            ],
-            stages: &[],
+        outputs: &[GpuOutput {
+            entry: "combine",
+            len: |inputs| paired(&[inputs.len(0), inputs.len(1), inputs.len(2)]),
+            words: None,
         }],
-    }
+        requires: Caps::NONE,
+        reads: &[],
+        accepts: None,
+        examples: &[
+            || {
+                vec![
+                    words(&[1.0f32, 2.0, 3.0]),
+                    words(&[0.5f32]),
+                    words(&[-1.0f32, -2.0]),
+                ]
+            },
+            || vec![words(&[1.0f32]), Vec::new(), words(&[2.0f32])],
+        ],
+        stages: &[],
+    }],
+};
+
+/// [`COMBINE_XYZ`] of numbers per pixel.
+pub static COMBINE_XYZ_PIXELS: NodeDef = NodeDef {
+    id: "value.combine_xyz<shaded<f32>>",
+    version: 1,
+    inputs: &[
+        PortDecl::of("x", NUMBER_PIXELS),
+        PortDecl::of("y", NUMBER_PIXELS),
+        PortDecl::of("z", NUMBER_PIXELS),
+    ],
+    outputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
+    cpu: per_pixel,
+    gpu: &[],
+};
+
+const COMBINE_XYZ_WGSL: &str = "
+fn value_combine_xyz(x: f32, y: f32, z: f32) -> vec3<f32> {
+    return vec3<f32>(x, y, z);
 }
+";
 
 fn combine_xyz(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (x, y, z) = (
@@ -198,6 +321,201 @@ fn combine_xyz(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     );
     let vectors: Vec<Vec3> = (0..paired(&[x.len(), y.len(), z.len()]))
         .map(|index| Vec3::new(at(x, index), at(y, index), at(z, index)))
+        .collect();
+    outputs.set(0, &vectors);
+}
+
+generic_node! {
+    /// The `x`, `y` and `z` of vectors, each as numbers. Of a vector per pixel,
+    /// like the position of a surface, a number per pixel each: its height is
+    /// `y`.
+    pub static SEPARATE_XYZ = "value.separate_xyz" {
+        label: "Separate XYZ",
+        category: "Value",
+        inputs {
+            /// The vectors.
+            port GenericPort::implementing("vectors", VECTOR).required();
+        }
+        outputs {
+            /// How far along `x` each is.
+            port GenericPort::implementing("x", NUMBER);
+            /// How far along `y`, which is up.
+            port GenericPort::implementing("y", NUMBER);
+            /// How far along `z`.
+            port GenericPort::implementing("z", NUMBER);
+        }
+    }
+}
+
+/// [`SEPARATE_XYZ`] of lists of vectors.
+pub static SEPARATE_XYZ_VALUES: NodeDef = NodeDef {
+    id: "value.separate_xyz<vec3>",
+    version: 1,
+    inputs: &[PortDecl::new::<Vec3>("vectors").required()],
+    outputs: &[
+        PortDecl::new::<f32>("x").follows(&[0]),
+        PortDecl::new::<f32>("y").follows(&[0]),
+        PortDecl::new::<f32>("z").follows(&[0]),
+    ],
+    cpu: separate_xyz,
+    gpu: &[GpuKernel {
+        wgsl: "
+fn separate_x(index: u32) -> f32 { return in_vectors(index).x; }
+fn separate_y(index: u32) -> f32 { return in_vectors(index).y; }
+fn separate_z(index: u32) -> f32 { return in_vectors(index).z; }
+",
+        outputs: &[
+            GpuOutput {
+                entry: "separate_x",
+                len: |inputs| inputs.len(0),
+                words: None,
+            },
+            GpuOutput {
+                entry: "separate_y",
+                len: |inputs| inputs.len(0),
+                words: None,
+            },
+            GpuOutput {
+                entry: "separate_z",
+                len: |inputs| inputs.len(0),
+                words: None,
+            },
+        ],
+        requires: Caps::NONE,
+        reads: &[],
+        accepts: None,
+        examples: &[|| {
+            vec![words(&[
+                Vec3::new(1.0, 2.0, 3.0),
+                Vec3::new(-4.0, 5.5, 0.0),
+            ])]
+        }],
+        stages: &[],
+    }],
+};
+
+/// [`SEPARATE_XYZ`] of vectors per pixel: a vector, whose fields are the
+/// outputs.
+pub static SEPARATE_XYZ_PIXELS: NodeDef = NodeDef {
+    id: "value.separate_xyz<shaded<vec3>>",
+    version: 1,
+    inputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
+    outputs: &[
+        PortDecl::of("x", NUMBER_PIXELS),
+        PortDecl::of("y", NUMBER_PIXELS),
+        PortDecl::of("z", NUMBER_PIXELS),
+    ],
+    cpu: per_pixel,
+    gpu: &[],
+};
+
+const SEPARATE_XYZ_WGSL: &str = "
+fn value_separate_xyz(vectors: vec3<f32>) -> vec3<f32> {
+    return vectors;
+}
+";
+
+fn separate_xyz(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+    let vectors = inputs.get::<Vec3>(0);
+    for (output, axis) in [0, 1, 2].into_iter().enumerate() {
+        let values: Vec<f32> = vectors.iter().map(|vector| vector[axis]).collect();
+        outputs.set(output, &values);
+    }
+}
+
+generic_node! {
+    /// Vectors between `a` and `b`, element by element: `a` where the factor is
+    /// `0`, `b` where it is `1`. A shorter list repeats its last element. With a
+    /// factor per pixel, like a Noise, it blends two colors over a surface.
+    pub static MIX = "value.mix" {
+        label: "Mix",
+        category: "Value",
+        inputs {
+            /// How far from `a` towards `b`.
+            port GenericPort::implementing("factor", NUMBER).with_default(&[0.5f32]);
+            /// What a factor of `0` gives.
+            port GenericPort::implementing("a", VECTOR).with_default(&[Vec3::ZERO]);
+            /// What a factor of `1` gives.
+            port GenericPort::implementing("b", VECTOR).with_default(&[Vec3::ONE]);
+        }
+        outputs {
+            /// The vectors in between, as many as the longest list has.
+            port GenericPort::implementing("vectors", VECTOR);
+        }
+    }
+}
+
+/// [`MIX`] of lists.
+pub static MIX_VALUES: NodeDef = NodeDef {
+    id: "value.mix<f32>",
+    version: 1,
+    inputs: &[
+        PortDecl::new::<f32>("factor").with_default(&[0.5f32]),
+        PortDecl::new::<Vec3>("a").with_default(&[Vec3::ZERO]),
+        PortDecl::new::<Vec3>("b").with_default(&[Vec3::ONE]),
+    ],
+    outputs: &[PortDecl::new::<Vec3>("vectors").follows(&[0, 1, 2])],
+    cpu: mix,
+    gpu: &[GpuKernel {
+        wgsl: concat!(
+            mix_wgsl!(),
+            "
+fn mix_vectors(index: u32) -> vec3<f32> {
+    return value_mix(
+        in_factor(min(index, in_factor_len() - 1u)),
+        in_a(min(index, in_a_len() - 1u)),
+        in_b(min(index, in_b_len() - 1u)),
+    );
+}
+"
+        ),
+        outputs: &[GpuOutput {
+            entry: "mix_vectors",
+            len: |inputs| paired(&[inputs.len(0), inputs.len(1), inputs.len(2)]),
+            words: None,
+        }],
+        requires: Caps::NONE,
+        reads: &[],
+        accepts: None,
+        examples: &[
+            || {
+                vec![
+                    words(&[0.0f32, 0.25, 1.0, 2.0]),
+                    words(&[Vec3::new(1.0, 2.0, 3.0)]),
+                    words(&[Vec3::new(-1.0, 0.0, 7.0), Vec3::ONE]),
+                ]
+            },
+            || vec![Vec::new(), words(&[Vec3::ONE]), words(&[Vec3::ZERO])],
+        ],
+        stages: &[],
+    }],
+};
+
+/// [`MIX`] with anything per pixel.
+pub static MIX_PIXELS: NodeDef = NodeDef {
+    id: "value.mix<shaded<f32>>",
+    version: 1,
+    inputs: &[
+        PortDecl::of("factor", NUMBER_PIXELS),
+        PortDecl::of("a", VECTOR_PIXELS),
+        PortDecl::of("b", VECTOR_PIXELS),
+    ],
+    outputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
+    cpu: per_pixel,
+    gpu: &[],
+};
+
+fn mix(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+    let (factor, a, b) = (
+        inputs.get::<f32>(0),
+        inputs.get::<Vec3>(1),
+        inputs.get::<Vec3>(2),
+    );
+    let vectors: Vec<Vec3> = (0..paired(&[factor.len(), a.len(), b.len()]))
+        .map(|index| {
+            let t = at(factor, index);
+            at(a, index) * (1.0 - t) + at(b, index) * t
+        })
         .collect();
     outputs.set(0, &vectors);
 }
@@ -226,11 +544,63 @@ describe_type! {
     Vec3 { label: "Vector", hue: Violet }
 }
 
+/// A function of a library, which the version per pixel calls.
+const fn call(name: &'static str, library: &'static [&'static str]) -> ShaderOp {
+    ShaderOp::Function {
+        name,
+        library,
+        inputs: &[],
+    }
+}
+
 pub fn register(registry: &mut NodeRegistry) {
     registry.register(&F32);
     registry.register(&VEC3);
-    registry.register(&MATH);
-    registry.register(&COMBINE_XYZ);
+    let versions: [(
+        &'static GenericNode,
+        &'static NodeDef,
+        &'static NodeDef,
+        ShaderOp,
+    ); 5] = [
+        (
+            &MATH,
+            &MATH_VALUES,
+            &MATH_PIXELS,
+            call("value_math", &[MATH_WGSL]),
+        ),
+        (
+            &COMBINE_XYZ,
+            &COMBINE_XYZ_VALUES,
+            &COMBINE_XYZ_PIXELS,
+            call("value_combine_xyz", &[COMBINE_XYZ_WGSL]),
+        ),
+        (
+            &SEPARATE_XYZ,
+            &SEPARATE_XYZ_VALUES,
+            &SEPARATE_XYZ_PIXELS,
+            call("value_separate_xyz", &[SEPARATE_XYZ_WGSL]),
+        ),
+        (
+            &MIX,
+            &MIX_VALUES,
+            &MIX_PIXELS,
+            call("value_mix", &[MIX_WGSL]),
+        ),
+        (
+            &noise::NOISE,
+            &noise::NOISE_VALUES,
+            &noise::NOISE_PIXELS,
+            call(
+                "noise_pixels",
+                &[noise::NOISE_WGSL, noise::NOISE_PIXELS_WGSL],
+            ),
+        ),
+    ];
+    for (generic, values, pixels, op) in versions {
+        registry.register_instance(generic, values);
+        registry.register_instance(generic, pixels);
+        registry.register_shader(pixels, op);
+    }
 }
 
 #[cfg(test)]
@@ -242,7 +612,7 @@ mod tests {
     fn math_of(a: &[f32], b: &[f32], operation: u32) -> Vec<f32> {
         let mut b_ = ProgramBuilder::new("math");
         let (a, b, operation) = (b_.constant(a), b_.constant(b), b_.constant(&[operation]));
-        let values = b_.node(&MATH, &[a, b, operation]).unwrap()[0];
+        let values = b_.node(&MATH_VALUES, &[a, b, operation]).unwrap()[0];
         b_.output("values", values);
         let mut engine = Engine::default();
         let id = engine.add_program(b_.finish());
@@ -272,7 +642,7 @@ mod tests {
             b.constant(&[5.0f32]),
             b.constant(&[-1.0f32, -2.0, -3.0]),
         );
-        let vectors = b.node(&COMBINE_XYZ, &[x, y, z]).unwrap()[0];
+        let vectors = b.node(&COMBINE_XYZ_VALUES, &[x, y, z]).unwrap()[0];
         b.output("vectors", vectors);
         let mut engine = Engine::default();
         let id = engine.add_program(b.finish());
