@@ -15,7 +15,7 @@ use super::{
     instanced::{Instanced, instanced_bindings},
     lod::{LOD_EXTRA_RECORDS, LodBuffers, ViewPrepass},
     material::UsedMaterial,
-    pipelines::{Job, Kind, bucket_vertices},
+    pipelines::{Job, Kind, Pass, bucket_vertices},
     scatter::{ROW_WORDS, Scattered, Scattering, reach, scattered_words},
     view::{BindKey, Draw, Prepared, ScatterWork, View, Work},
 };
@@ -151,14 +151,25 @@ impl DrawStage {
         self.counts.receive();
         self.counts.fit(device, index + 1);
         let size = (target_size.0.max(1), target_size.1.max(1));
+        // A view of the shadow map draws into it, with no depth of its own.
+        let casting = self.is_shadow_view(index);
+        let shadow_map = casting.then(|| self.lighting(device, queue).shadow_map().clone());
         while self.views.len() <= index {
-            let depth = self.depth(device, size);
+            let depth = match &shadow_map {
+                Some(_) if self.views.len() == index => shadow_map.clone().expect("matched"),
+                _ => self.depth(device, size),
+            };
             self.views.push(View::new(device, depth));
         }
         self.views[index].prepared = None;
-        let texture = self.views[index].depth.texture();
-        if (texture.width(), texture.height()) != size {
-            self.views[index].depth = self.depth(device, size);
+        match shadow_map {
+            Some(shadow_map) => self.views[index].depth = shadow_map,
+            None => {
+                let texture = self.views[index].depth.texture();
+                if (texture.width(), texture.height()) != size {
+                    self.views[index].depth = self.depth(device, size);
+                }
+            }
         }
 
         // A surface picks its own detail if it is asked to, with mesh
@@ -234,13 +245,16 @@ impl DrawStage {
             return;
         }
         // A material is drawn with its own pipeline once it is ready, but
-        // only in its own colours: the colours of LOD are of the type.
+        // only in its own colours: the colours of LOD are of the type. A
+        // view of the shadow map draws only depth, which it needs a
+        // pipeline of its own for.
         let in_colors = auto.is_none_or(|auto| auto.colors == LodColors::Shaded);
-        let material = match in_colors {
-            true => self.material_pipeline(index, device, drawable, kind),
-            false => None,
+        let material = match (casting, in_colors) {
+            (true, _) => self.material_pipeline(index, device, drawable, kind, Pass::Depth),
+            (false, true) => self.material_pipeline(index, device, drawable, kind, Pass::Color),
+            (false, false) => None,
         };
-        if material.is_some() {
+        if material.is_some() && !casting {
             self.environment(device, queue, eye_of(view.view_projection));
         }
         let one_sided = UsedMaterial::one_sided(self.used(index));
@@ -606,7 +620,7 @@ impl DrawStage {
                 buffers: bound,
             }
         });
-        let count = prepass.is_some() && count && self.counts.mark(index);
+        let count = prepass.is_some() && count && !casting && self.counts.mark(index);
         self.views[index].prepared = Some(Prepared {
             key,
             bind_group,

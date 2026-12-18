@@ -31,6 +31,20 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared)
     record(pass, prepared);
 }
 
+/// Draws the depth of what was prepared for a view of the shadow map, if
+/// its pipeline is ready: until then it casts no shadow.
+fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
+    let Some(material) = &prepared.material else {
+        return;
+    };
+    let Some(Some(pipeline)) = stage.materials.get(&material.key) else {
+        return;
+    };
+    pass.set_pipeline(&pipeline.pipeline);
+    pass.set_bind_group(0, &material.bind_group, &[]);
+    record(pass, prepared);
+}
+
 /// The draw call of what was prepared, its pipeline and bind groups set.
 fn record(pass: &mut wgpu::RenderPass<'_>, prepared: &Prepared) {
     match &prepared.draw {
@@ -112,17 +126,29 @@ impl DrawStage {
 
     /// Draws what was prepared for every view into `bounds` of `target`,
     /// in one pass with the depth of the first view: values seen from the
-    /// same camera, which hide each other where they should.
+    /// same camera, which hide each other where they should. The views of
+    /// the shadow map, see [`DrawStage::shadow_view`], are drawn into it
+    /// before, in a pass of their own.
     pub fn render_all(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         bounds: Option<(f32, f32, f32, f32)>,
     ) {
-        let Some(first) = self.views.first() else {
+        let seen = || {
+            self.views
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !self.is_shadow_view(*index))
+                .map(|(_, view)| view)
+        };
+        let Some(first) = seen().next() else {
             return;
         };
+        // The work of all views at once, of the shadow map too: views of
+        // the same type go through each step of the prepass together.
         self.record_work(encoder, self.views.iter().enumerate());
+        self.render_shadows(encoder);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw All Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -149,11 +175,43 @@ impl DrawStage {
         if !restrict(&mut pass, &first.depth, bounds) {
             return;
         }
-        for view in &self.views {
+        for view in seen() {
             let Some(prepared) = &view.prepared else {
                 continue;
             };
             draw(&mut pass, self, prepared);
+        }
+    }
+
+    /// Draws the views of the shadow map into it, while the sun casts
+    /// shadows. It is cleared even when there are none yet, so that
+    /// nothing is shadowed by what was drawn before.
+    fn render_shadows(&self, encoder: &mut wgpu::CommandEncoder) {
+        let (Some(_), Some(environment)) = (self.shadow, &self.environment) else {
+            return;
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Oneiroi Shadow Pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: environment.shadow_map(),
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: self.render_times("Oneiroi Shadow Pass"),
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        for (index, view) in self.views.iter().enumerate() {
+            if !self.is_shadow_view(index) {
+                continue;
+            }
+            if let Some(prepared) = &view.prepared {
+                draw_depth(&mut pass, self, prepared);
+            }
         }
     }
 }

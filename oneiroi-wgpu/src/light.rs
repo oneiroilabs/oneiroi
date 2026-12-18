@@ -7,7 +7,7 @@ mod tonemap;
 
 use std::fmt::Write;
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use oneiroi_core::shader::LightingArgs;
 
 pub use hdr::{Equirect, HdrError, read_hdr, to_rgbe};
@@ -125,6 +125,9 @@ pub struct Environment {
     sh: wgpu::Buffer,
     glossy: wgpu::TextureView,
     sampler: wgpu::Sampler,
+    /// The shadow map of the sun, which [`DrawStage`](crate::DrawStage)
+    /// draws into.
+    shadow: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
 }
 
@@ -172,8 +175,59 @@ pub fn lighting_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: fragment,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: fragment,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
         ],
     })
+}
+
+/// The texels along a side of the shadow map of the sun.
+pub const SHADOW_SIZE: u32 = 2048;
+
+/// Where the sun casts shadows from, see [`Environment::look_from`]: what
+/// its shadow map sees, and how large one of its texels is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SunShadow {
+    /// From the world to the clip space of the shadow map, reversed depth.
+    pub view_projection: Mat4,
+    /// The size of a texel of the shadow map, in world units.
+    pub texel: f32,
+}
+
+impl SunShadow {
+    /// A shadow map of the sun of `sky` which covers the sphere of
+    /// `center` and `radius`, all of what is drawn.
+    pub fn around(sky: &Sky, center: Vec3, radius: f32) -> Self {
+        let radius = radius.max(1e-3);
+        let toward = sky.sun_direction.normalize_or(Vec3::Y);
+        // Any up which is not along the sun.
+        let up = match toward.y.abs() > 0.99 {
+            true => Vec3::Z,
+            false => Vec3::Y,
+        };
+        let view = Mat4::look_at_lh(center + toward * radius * 2.0, center, up);
+        // Reversed depth: the far end maps to 0, the near one to 1.
+        let projection =
+            Mat4::orthographic_lh(-radius, radius, -radius, radius, radius * 3.0, radius);
+        Self {
+            view_projection: projection * view,
+            texel: 2.0 * radius / SHADOW_SIZE as f32,
+        }
+    }
 }
 
 impl Environment {
@@ -266,6 +320,18 @@ impl Environment {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let shadow = crate::mesh::depth_texture_for(
+            device,
+            (SHADOW_SIZE, SHADOW_SIZE),
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Oneiroi Shadow"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::GreaterEqual),
+            ..Default::default()
+        });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Oneiroi Lighting"),
             layout: &lighting_layout(device),
@@ -286,6 +352,14 @@ impl Environment {
                     binding: 3,
                     resource: wgpu::BindingResource::Sampler(&sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&shadow),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
             ],
         });
         let environment = Self {
@@ -295,9 +369,10 @@ impl Environment {
             sh,
             glossy,
             sampler,
+            shadow,
             bind_group,
         };
-        environment.look_from(queue, [0.0, 0.0, 1.0, 0.0]);
+        environment.look_from(queue, [0.0, 0.0, 1.0, 0.0], None);
         environment
     }
 
@@ -503,8 +578,9 @@ impl Environment {
     }
 
     /// Lights what is drawn with it next as seen from `eye`, see
-    /// [`eye_of`](oneiroi_core::shader::eye_of).
-    pub fn look_from(&self, queue: &wgpu::Queue, eye: [f32; 4]) {
+    /// [`eye_of`](oneiroi_core::shader::eye_of), in the shadows the sun
+    /// casts into [`Environment::shadow_map`] from `shadow`, if any.
+    pub fn look_from(&self, queue: &wgpu::Queue, eye: [f32; 4], shadow: Option<SunShadow>) {
         let sky = &self.sky;
         let exposure = sky.exposure();
         let sun = sky.sun_color * sky.sun_illuminance * exposure;
@@ -519,9 +595,18 @@ impl Environment {
             sun: sun.extend(0.0).to_array(),
             environment,
             mips: GLOSSY_MIPS as f32,
-            _padding: [0.0; 2],
+            shadowed: f32::from(u8::from(shadow.is_some())),
+            shadow_texel: shadow.map_or(0.0, |shadow| shadow.texel),
+            shadow: shadow
+                .map_or(Mat4::IDENTITY, |shadow| shadow.view_projection)
+                .to_cols_array_2d(),
         };
         queue.write_buffer(&self.args, 0, bytemuck::bytes_of(&args));
+    }
+
+    /// The shadow map of the sun, [`SHADOW_SIZE`] square, reversed depth.
+    pub fn shadow_map(&self) -> &wgpu::TextureView {
+        &self.shadow
     }
 
     /// The bind group of group [`LIGHTING_GROUP`](oneiroi_core::shader::LIGHTING_GROUP).

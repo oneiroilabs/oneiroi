@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use oneiroi_core::{
-    material::{Faces, MaterialSettings},
+    material::{AlphaMode, Faces, MaterialSettings},
     node::{Drawable, Topology},
     shader::MATERIAL_BINDING,
     store::Handle,
@@ -13,11 +13,11 @@ use oneiroi_core::{
 
 use super::{
     DrawStage,
-    pipelines::{Kind, MaterialJob, MaterialKey, Source},
+    pipelines::{Kind, MaterialJob, MaterialKey, OPAQUE_DEPTH, Pass, Source},
 };
 use crate::{
     background::Background,
-    light::{Environment, Sky},
+    light::{Environment, Sky, SunShadow},
 };
 
 /// The material a view draws its value with, see
@@ -122,18 +122,47 @@ impl DrawStage {
         self.environment = Some(environment);
     }
 
-    /// What lit materials are lit with, made with the default [`Sky`] the
-    /// first time it is needed, looking from `eye`.
+    /// Lets the sun cast shadows with `shadow`, or none with `None`: the
+    /// views marked with [`DrawStage::shadow_view`] are drawn into its
+    /// shadow map by [`DrawStage::render_all`], before the others.
+    pub fn cast_shadows(&mut self, shadow: Option<SunShadow>) {
+        self.shadow = shadow;
+    }
+
+    /// Marks view `index` as one of the sun's shadow map, or not: it is
+    /// then prepared with the [`SunShadow::view_projection`] of
+    /// [`DrawStage::cast_shadows`] and its size,
+    /// [`SHADOW_SIZE`](crate::light::SHADOW_SIZE), and only its depth is
+    /// drawn, into the shadow map. A material which is a mask casts the
+    /// shadow of its holes.
+    pub fn shadow_view(&mut self, index: usize, shadow: bool) {
+        if self.shadow_views.len() <= index {
+            self.shadow_views.resize(index + 1, false);
+        }
+        self.shadow_views[index] = shadow;
+    }
+
+    pub(super) fn is_shadow_view(&self, index: usize) -> bool {
+        self.shadow_views.get(index).copied().unwrap_or(false)
+    }
+
+    /// What lit materials are lit with and the sun's shadow map is in,
+    /// made with the default [`Sky`] the first time it is needed.
+    pub(super) fn lighting(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> &Environment {
+        self.environment
+            .get_or_insert_with(|| Environment::new(device, queue, &Sky::default()))
+    }
+
+    /// [`DrawStage::lighting`], looking from `eye`.
     pub(super) fn environment(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         eye: [f32; 4],
     ) -> &Environment {
-        let environment = self
-            .environment
-            .get_or_insert_with(|| Environment::new(device, queue, &Sky::default()));
-        environment.look_from(queue, eye);
+        let shadow = self.shadow;
+        let environment = self.lighting(device, queue);
+        environment.look_from(queue, eye, shadow);
         environment
     }
 
@@ -142,28 +171,39 @@ impl DrawStage {
     }
 
     /// The pipeline of the material of view `index` for `drawable` drawn
-    /// with `kind`, if it is ready. If it is not, it is compiled on another
-    /// thread.
+    /// with `kind` in `pass`, if it is ready. If it is not, it is compiled
+    /// on another thread. The depth of what has no material, or one which
+    /// is no mask, is drawn without one.
     pub(super) fn material_pipeline(
         &mut self,
         index: usize,
         device: &wgpu::Device,
         drawable: &Drawable,
         kind: Kind,
+        pass: Pass,
     ) -> Option<MaterialKey> {
         if drawable.topology != Topology::Surface {
             return None;
         }
-        let used = self.used.get(index)?.as_ref()?;
-        let key = (drawable.ty.name, kind, used.structure);
+        let used = self.used(index);
+        let structure = match (pass, used) {
+            (Pass::Color, None) => return None,
+            (Pass::Color, Some(used)) => used.structure,
+            (Pass::Depth, Some(used)) => match used.settings.alpha_mode {
+                AlphaMode::Mask => used.structure,
+                AlphaMode::Opaque => OPAQUE_DEPTH,
+            },
+            (Pass::Depth, None) => OPAQUE_DEPTH,
+        };
+        let key = (drawable.ty.name, kind, structure, pass);
         if let Some(pipeline) = self.materials.get(&key) {
             return pipeline.as_ref().map(|_| key);
         }
         let job = MaterialJob {
             key,
             drawable: *drawable,
-            wgsl: used.wgsl.clone(),
-            settings: used.settings,
+            wgsl: used.map_or_else(|| Arc::from(""), |used| used.wgsl.clone()),
+            settings: used.map(|used| used.settings).unwrap_or_default(),
         };
         let job = match &mut self.material_background {
             Some(background) if background.is_pending(&job) => return None,
@@ -232,8 +272,33 @@ impl DrawStage {
         base: &super::view::BindKey,
     ) -> Option<MaterialDraw> {
         let pipeline = self.materials.get(&key)?.as_ref()?;
-        let used = self.used.get(index)?.as_ref()?;
         let slot = &mut self.views[index];
+        // The shared depth of what is no mask reads no constants.
+        let used = match key {
+            (_, _, OPAQUE_DEPTH, Pass::Depth) => {
+                let bind_group = match &slot.material_bound {
+                    Some(((bound, of, None), bind_group)) if bound == base && *of == key => {
+                        bind_group.clone()
+                    }
+                    _ => {
+                        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Oneiroi Depth"),
+                            layout: &pipeline.layout,
+                            entries,
+                        });
+                        self.bind_groups += 1;
+                        slot.material_bound = Some(((base.clone(), key, None), bind_group.clone()));
+                        bind_group
+                    }
+                };
+                return Some(MaterialDraw {
+                    key,
+                    bind_group,
+                    copies: Vec::new(),
+                });
+            }
+            _ => self.used.get(index)?.as_ref()?,
+        };
         let needed = (used.constants.len() as u64).max(1) * CONSTANT_BYTES;
         let constants = match &slot.constants {
             Some(buffer) if buffer.size() >= needed => buffer.clone(),
@@ -248,7 +313,7 @@ impl DrawStage {
                 buffer
             }
         };
-        let bound_key = (base.clone(), key, constants.clone());
+        let bound_key = (base.clone(), key, Some(constants.clone()));
         let bind_group = match &slot.material_bound {
             Some((bound, bind_group)) if *bound == bound_key => bind_group.clone(),
             _ => {

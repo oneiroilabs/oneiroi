@@ -64,10 +64,24 @@ pub(super) fn compile(
     })
 }
 
-/// A material a type is drawn with, by the type, the kind of shader and the
-/// structure of the material: materials of the same structure share their
-/// pipeline, whatever their constants.
-pub(super) type MaterialKey = (&'static str, Kind, u64);
+/// A material a type is drawn with, by the type, the kind of shader, the
+/// structure of the material and what is drawn: materials of the same
+/// structure share their pipeline, whatever their constants. All which
+/// need no material for their depth share [`OPAQUE_DEPTH`].
+pub(super) type MaterialKey = (&'static str, Kind, u64, Pass);
+
+/// The structure of the depth pipeline every opaque material of a type
+/// shares: it draws the type without a material.
+pub(super) const OPAQUE_DEPTH: u64 = 0;
+
+/// What a pipeline of a material draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Pass {
+    /// Its colour, lit.
+    Color,
+    /// Only its depth, for a shadow map: with holes for a mask.
+    Depth,
+}
 
 /// What a pipeline of a material is compiled from.
 #[derive(Clone)]
@@ -101,27 +115,33 @@ pub(super) fn compile_material(
     cache: Option<&PipelineCache>,
     job: &MaterialJob,
 ) -> Result<Pipeline, ShaderError> {
-    let (_, kind, _) = job.key;
+    let (_, kind, structure, pass) = job.key;
     let material = DrawMaterial {
         wgsl: &job.wgsl,
         settings: job.settings,
     };
-    let wgsl = match kind {
-        Kind::Fixed => shader::draw_with(&job.drawable, Some(material)).map(|shader| shader.wgsl),
-        Kind::Lod(method) => shader::draw_lod_with(&job.drawable, method, material),
+    let variant = match (pass, structure) {
+        (Pass::Color, _) => Variant::Material,
+        (Pass::Depth, OPAQUE_DEPTH) => Variant::OpaqueDepth,
+        (Pass::Depth, _) => Variant::MaskDepth,
+    };
+    let wgsl = match (kind, variant) {
+        (Kind::Fixed, Variant::OpaqueDepth) => {
+            shader::draw(&job.drawable).map(|shader| shader.wgsl)
+        }
+        (Kind::Lod(method), Variant::OpaqueDepth) => {
+            shader::draw_lod(&job.drawable, method).map(|shader| shader.wgsl)
+        }
+        (Kind::Fixed, _) => {
+            shader::draw_with(&job.drawable, Some(material)).map(|shader| shader.wgsl)
+        }
+        (Kind::Lod(method), _) => shader::draw_lod_with(&job.drawable, method, material),
     }?;
-    try_build(
-        device,
-        format,
-        cache,
-        &job.drawable,
-        kind,
-        &wgsl,
-        Variant::Material,
-    )
-    .map_err(|message| ShaderError::Invalid {
-        node: job.drawable.ty.name,
-        message,
+    try_build(device, format, cache, &job.drawable, kind, &wgsl, variant).map_err(|message| {
+        ShaderError::Invalid {
+            node: job.drawable.ty.name,
+            message,
+        }
     })
 }
 
@@ -253,6 +273,11 @@ enum Variant<'a> {
     Default(Option<&'a str>),
     /// One of a material, with its constants besides.
     Material,
+    /// Only the depth of a type, for every material which is no mask.
+    OpaqueDepth,
+    /// Only the depth of a mask, with its holes: its constants and
+    /// `fs_depth`.
+    MaskDepth,
 }
 
 /// [`build`], or what the backend said when it refused the
@@ -316,7 +341,7 @@ fn build(
         entries.extend(lod_entries(buffer, true));
     }
     // The constants of the material, only for its fragments.
-    if let Variant::Material = variant {
+    if let Variant::Material | Variant::MaskDepth = variant {
         entries.push(wgpu::BindGroupLayoutEntry {
             visibility: wgpu::ShaderStages::FRAGMENT,
             ..buffer(
@@ -332,7 +357,7 @@ fn build(
     // A material is lit by an environment besides.
     let lighting = match variant {
         Variant::Material => Some(lighting_layout(device)),
-        Variant::Default(_) => None,
+        Variant::Default(_) | Variant::OpaqueDepth | Variant::MaskDepth => None,
     };
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(drawable.ty.name),
@@ -348,12 +373,31 @@ fn build(
         blend: None,
         write_mask: wgpu::ColorWrites::ALL,
     })];
-    let fragment = Some(wgpu::FragmentState {
+    let (entry, targets): (_, &[_]) = match variant {
+        Variant::Default(_) | Variant::Material => (Some("fs_main"), &targets),
+        Variant::OpaqueDepth => (None, &[]),
+        Variant::MaskDepth => (Some("fs_depth"), &[]),
+    };
+    let fragment = entry.map(|entry| wgpu::FragmentState {
         module: &module,
-        entry_point: Some("fs_main"),
-        targets: &targets,
+        entry_point: Some(entry),
+        targets,
         compilation_options: Default::default(),
     });
+    // What only draws depth draws it for a shadow map: pushed a little
+    // farther from the sun, more so where the surface is steep to it, so
+    // that a surface does not shadow itself.
+    let (bias, tag) = match variant {
+        Variant::Default(_) | Variant::Material => (wgpu::DepthBiasState::default(), "color"),
+        Variant::OpaqueDepth | Variant::MaskDepth => (
+            wgpu::DepthBiasState {
+                constant: -2,
+                slope_scale: -2.0,
+                clamp: 0.0,
+            },
+            "depth",
+        ),
+    };
     let primitive = wgpu::PrimitiveState {
         topology: match drawable.topology {
             Topology::Surface => wgpu::PrimitiveTopology::TriangleList,
@@ -367,7 +411,7 @@ fn build(
         depth_write_enabled: Some(true),
         depth_compare: Some(wgpu::CompareFunction::Greater),
         stencil: wgpu::StencilState::default(),
-        bias: wgpu::DepthBiasState::default(),
+        bias,
     });
 
     // naga zeroes workgroup memory with an index of the invocation of
@@ -396,7 +440,7 @@ fn build(
             depth_stencil,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
-            cache: cache.map(|cache| cache.get((wgsl, format, "ms_main"))),
+            cache: cache.map(|cache| cache.get((wgsl, format, "ms_main", tag))),
         })
     } else {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -416,14 +460,16 @@ fn build(
             depth_stencil,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: cache.map(|cache| cache.get((wgsl, format, "vs_main"))),
+            cache: cache.map(|cache| cache.get((wgsl, format, "vs_main", tag))),
         })
     };
     let lod = match variant {
         Variant::Default(Some(prepass)) => Some(LodPipelines {
             prepass: Prepass::new(device, cache, drawable, prepass),
         }),
-        Variant::Default(None) | Variant::Material => None,
+        Variant::Default(None) | Variant::Material | Variant::OpaqueDepth | Variant::MaskDepth => {
+            None
+        }
     };
     Pipeline {
         pipeline,
