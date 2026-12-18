@@ -7,7 +7,7 @@
 
 use glam::Vec3;
 use oneiroi_core::{
-    material::{AlphaMode, Faces, Lighting, MATERIAL, Shaded, ShadedInput, ShaderOp},
+    material::{AlphaMode, Faces, LayerMask, Lighting, MATERIAL, Shaded, ShadedInput, ShaderOp},
     node::{GenericPort, NodeDef, NodeRegistry, PortDecl},
 };
 
@@ -202,6 +202,74 @@ pub static OUTPUT_PIXELS: NodeDef = NodeDef {
     gpu: &[],
 };
 
+node! {
+    /// A material of single values, with what most surfaces of buildings and
+    /// of scattered things need besides: copies of slightly different color,
+    /// and a second layer on top, like moss where the surface faces up.
+    ///
+    /// Every Standard Material with the same alpha mode, faces and lighting
+    /// shares one shader, made when the editor starts, so none ever waits for
+    /// one, however many there are and whatever their values. Use Material
+    /// Output for anything which changes from pixel to pixel otherwise, like
+    /// a Noise.
+    pub static STANDARD = "material.standard" {
+        label: "Standard Material",
+        category: "Material",
+        version: 1,
+        inputs {
+            /// The color of the surface, red, green and blue from `0` to `1`.
+            port PortDecl::new::<Vec3>("base_color").with_default(&[Vec3::new(0.8, 0.8, 0.8)]).one();
+            /// How much of the surface is there, from `0` to `1`. Only a mask uses it.
+            port PortDecl::new::<f32>("alpha").with_default(&[1.0f32]).one();
+            /// Below which alpha a mask cuts a hole.
+            port PortDecl::new::<f32>("alpha_cutoff").with_default(&[0.5f32]).one();
+            /// `1` for metal, `0` for everything else.
+            port PortDecl::new::<f32>("metallic").with_default(&[0.0f32]).one();
+            /// How rough the surface is, from `0` for a mirror to `1` for chalk.
+            port PortDecl::new::<f32>("perceptual_roughness").with_default(&[0.5f32]).one();
+            /// How much light the surface reflects head on, about `0.5` for most
+            /// things which are no metal.
+            port PortDecl::new::<f32>("reflectance").with_default(&[0.5f32]).one();
+            /// Light the surface gives off itself.
+            port PortDecl::new::<Vec3>("emissive").with_default(&[Vec3::ZERO]).one();
+            /// How much of the light from around reaches the surface.
+            port PortDecl::new::<f32>("occlusion").with_default(&[1.0f32]).one();
+            /// How far every copy strays from the color, at most: its hue in turns,
+            /// its saturation and its value as parts of what they are. Each copy
+            /// strays by a random amount of its own.
+            port PortDecl::new::<Vec3>("tint").with_default(&[Vec3::ZERO]).one();
+            /// The color of the second layer.
+            port PortDecl::new::<Vec3>("layer_color").with_default(&[Vec3::new(0.25, 0.4, 0.15)]).one();
+            /// How metallic the second layer is.
+            port PortDecl::new::<f32>("layer_metallic").with_default(&[0.0f32]).one();
+            /// How rough the second layer is.
+            port PortDecl::new::<f32>("layer_roughness").with_default(&[0.9f32]).one();
+            /// Where the second layer is: `none`, where the surface faces up
+            /// (`facing`, by how much, from `-1` to `1`), where it is high
+            /// (`height`, in meters), or on one `part`.
+            port PortDecl::new::<u32>("mask").choices(LayerMask::CHOICES);
+            /// Where the layer starts: how much the surface faces up, how high it
+            /// is, or the number of the part.
+            port PortDecl::new::<f32>("threshold").with_default(&[0.7f32]).one();
+            /// How gradually the layer starts, around the threshold.
+            port PortDecl::new::<f32>("softness").with_default(&[0.1f32]).one();
+            /// Whether alpha cuts holes: not at all (`opaque`), or where it is below
+            /// the cutoff (`mask`).
+            port PortDecl::new::<u32>("alpha_mode").choices(AlphaMode::CHOICES);
+            /// Which sides are drawn: the `front` only, or `both`, like a leaf.
+            port PortDecl::new::<u32>("faces").choices(Faces::CHOICES);
+            /// Whether light changes how it looks: `lit`, or `unlit`.
+            port PortDecl::new::<u32>("lighting").choices(Lighting::CHOICES);
+        }
+        outputs {
+            /// The material.
+            port PortDecl::of("material", MATERIAL);
+        }
+        cpu: per_pixel,
+        gpu: &[],
+    }
+}
+
 generic_node! {
     /// Draws shapes with a material, and everything made of them: copies,
     /// instances and shapes moved somewhere else keep it, until another one
@@ -255,6 +323,7 @@ pub fn register(registry: &mut NodeRegistry) {
     }
     registry.register_instance(&OUTPUT, &OUTPUT_PIXELS);
     registry.register_shader(&OUTPUT_PIXELS, ShaderOp::Output);
+    registry.register_shader(&STANDARD, ShaderOp::Standard);
 
     let mut types: Vec<_> = registry.drawables().map(|drawable| drawable.ty).collect();
     types.sort_unstable_by_key(|ty| ty.name);
@@ -287,6 +356,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
         &POSITION_META,
         &RANDOM_META,
         &OUTPUT_META,
+        &STANDARD_META,
         &SET_META,
     ] {
         meta.add_node(*node);

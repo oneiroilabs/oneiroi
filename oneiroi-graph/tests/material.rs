@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use oneiroi_core::{
     engine::Engine,
-    material::{AlphaMode, Faces, validate},
+    material::{AlphaMode, Faces, MaterialSettings, standard_material, validate},
     node::NodeRegistry,
     program::{Program, ProgramId, ProgramSet},
 };
@@ -425,4 +425,82 @@ fn a_material_set_in_a_graph_comes_out_of_it() {
     let program = engine.programs().get(outer);
     let scale = &program.outputs[constants[0] as usize].name;
     assert_eq!(engine.read::<f32>(&instance, scale).unwrap(), [7.0]);
+}
+
+/// A tube drawn with a Standard Material of `base_color`, and the node.
+fn standard_tube(base_color: [f32; 3]) -> (Graph, NodeId) {
+    let (mut graph, nodes) = tube(false);
+    let standard = graph.add("material.standard");
+    graph
+        .set(standard, "base_color", Value::F32(base_color.to_vec()))
+        .unwrap();
+    let set = graph.add("material.set");
+    graph.connect(nodes.sweep, "surface", set, "shape").unwrap();
+    graph
+        .connect(standard, "material", set, "material")
+        .unwrap();
+    graph.remove_output("surface");
+    graph.add_output("surface", set, "shape").unwrap();
+    (graph, standard)
+}
+
+#[test]
+fn every_standard_material_of_the_same_settings_shares_its_shader() {
+    let mut engine = Engine::default();
+    let (graph, standard) = standard_tube([0.2, 0.4, 0.6]);
+    let (id, constants) = run(&mut engine, &graph);
+    let material = engine.programs().get(id).material(0).unwrap().clone();
+    validate(&material.wgsl).unwrap();
+    // The shader compiled up front.
+    let settings = MaterialSettings::default();
+    assert_eq!(material.settings, settings);
+    assert_eq!(material.wgsl, standard_material(&settings).wgsl);
+    assert_eq!(material.structure, standard_material(&settings).structure);
+    // Every input but the settings is a constant, the choice of the mask too.
+    assert_eq!(constants[0].len(), 15);
+    let words = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!(constants[0][0], words(&[0.2, 0.4, 0.6]));
+    assert_eq!(constants[0][12], vec![0]);
+
+    // Other values, a mask among them, the same shader.
+    let (mut other, standard_other) = standard_tube([1.0, 0.0, 0.0]);
+    other.set(standard_other, "mask", 2u32).unwrap();
+    other
+        .set(standard_other, "tint", Value::F32(vec![0.1, 0.2, 0.3]))
+        .unwrap();
+    let (other_id, other_constants) = run(&mut engine, &other);
+    let other = engine.programs().get(other_id).material(0).unwrap();
+    assert_eq!(other.structure, material.structure);
+    assert_eq!(other_constants[0][12], vec![2]);
+    assert_eq!(other_constants[0][8], words(&[0.1, 0.2, 0.3]));
+
+    // A setting makes another one.
+    let mut masked = graph.clone();
+    masked.set(standard, "alpha_mode", 1u32).unwrap();
+    let masked = lower(&masked, engine.programs()).unwrap();
+    assert_ne!(masked.materials[0].structure, material.structure);
+    assert_eq!(masked.materials[0].settings.alpha_mode, AlphaMode::Mask);
+}
+
+#[test]
+fn a_standard_material_takes_no_values_per_pixel() {
+    let (mut graph, standard) = standard_tube([0.2, 0.4, 0.6]);
+    let normal = graph.add("material.normal");
+    graph
+        .connect(normal, "normal", standard, "base_color")
+        .unwrap();
+    let (node, port, _) = lower(&graph, &ProgramSet::default()).unwrap_err();
+    assert_eq!(
+        (node, port.as_deref()),
+        (Some(standard), Some("base_color"))
+    );
+    // A value worked out on the graph is a constant like one typed in.
+    let (mut graph, standard) = standard_tube([0.2, 0.4, 0.6]);
+    let combine = graph.add("value.combine_xyz");
+    graph.set(combine, "x", 0.5f32).unwrap();
+    graph
+        .connect(combine, "vectors", standard, "base_color")
+        .unwrap();
+    let program = lower(&graph, &ProgramSet::default()).unwrap();
+    assert_eq!(program.materials.len(), 1);
 }

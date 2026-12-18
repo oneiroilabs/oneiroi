@@ -3032,6 +3032,7 @@ mod tests {
                 "Material / Position",
                 "Material / Random per Instance",
                 "Material / Set Material",
+                "Material / Standard Material",
                 "Material / Surface UV",
                 "Surface / Cone",
                 "Surface / Cylinder",

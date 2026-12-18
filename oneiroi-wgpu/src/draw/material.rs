@@ -142,6 +142,12 @@ impl DrawStage {
         self.shadow_views[index] = shadow;
     }
 
+    /// How many pipelines of materials there are, in colour and in depth,
+    /// broken ones too: for benchmarks.
+    pub fn material_pipelines(&self) -> usize {
+        self.materials.len()
+    }
+
     pub(super) fn is_shadow_view(&self, index: usize) -> bool {
         self.shadow_views.get(index).copied().unwrap_or(false)
     }
@@ -205,14 +211,74 @@ impl DrawStage {
             wgsl: used.map_or_else(|| Arc::from(""), |used| used.wgsl.clone()),
             settings: used.map(|used| used.settings).unwrap_or_default(),
         };
-        let job = match &mut self.material_background {
-            Some(background) if background.is_pending(&job) => return None,
-            Some(background) => match background.push(job) {
-                Ok(()) => return None,
-                Err(job) => job,
-            },
-            None => job,
-        };
+        self.queue_materials(device, vec![job]);
+        None
+    }
+
+    /// Compiles the pipelines of `materials` for every surface among
+    /// `drawables` on another thread, in colour and depth: the ones many
+    /// surfaces are drawn with, like the default and the standard
+    /// materials, so that none of them waits for its shader. Each is
+    /// `(wgsl, structure, settings)`, see [`ViewMaterial`].
+    pub fn compile_materials_in_background<'a>(
+        &mut self,
+        device: &wgpu::Device,
+        drawables: impl IntoIterator<Item = &'a Drawable>,
+        materials: &[(Arc<str>, u64, MaterialSettings)],
+    ) {
+        let lod = Kind::Lod(match self.mesh_shaders {
+            true => oneiroi_core::shader::LodMethod::MeshShader,
+            false => oneiroi_core::shader::LodMethod::VertexPulling,
+        });
+        let mut jobs = Vec::new();
+        for drawable in drawables {
+            if drawable.topology != Topology::Surface || drawable.scatter.is_some() {
+                continue;
+            }
+            for kind in [lod, Kind::Fixed] {
+                for (wgsl, structure, settings) in materials {
+                    let depth = match settings.alpha_mode {
+                        AlphaMode::Mask => *structure,
+                        AlphaMode::Opaque => OPAQUE_DEPTH,
+                    };
+                    for (structure, pass) in [(*structure, Pass::Color), (depth, Pass::Depth)] {
+                        let key = (drawable.ty.name, kind, structure, pass);
+                        if self.materials.contains_key(&key)
+                            || jobs.iter().any(|job: &MaterialJob| job.key == key)
+                        {
+                            continue;
+                        }
+                        jobs.push(MaterialJob {
+                            key,
+                            drawable: *drawable,
+                            wgsl: wgsl.clone(),
+                            settings: *settings,
+                        });
+                    }
+                }
+            }
+        }
+        self.queue_materials(device, jobs);
+    }
+
+    /// Compiles `jobs` on the thread of materials, started anew if it has
+    /// finished.
+    fn queue_materials(&mut self, device: &wgpu::Device, jobs: Vec<MaterialJob>) {
+        let mut rest = Vec::new();
+        for job in jobs {
+            match &mut self.material_background {
+                Some(background) if background.is_pending(&job) => {}
+                Some(background) => {
+                    if let Err(job) = background.push(job) {
+                        rest.push(job);
+                    }
+                }
+                None => rest.push(job),
+            }
+        }
+        if rest.is_empty() {
+            return;
+        }
         // Everything the last thread compiled is taken before it is
         // replaced: it is gone, so nothing more comes from it.
         self.receive_materials();
@@ -221,7 +287,7 @@ impl DrawStage {
         let saved = self.cache.clone();
         self.material_background = Some(Background::spawn(
             "oneiroi materials",
-            vec![job],
+            rest,
             move |job| {
                 let source = Source {
                     format,
@@ -236,7 +302,6 @@ impl DrawStage {
                 }
             },
         ));
-        None
     }
 
     /// Takes the pipelines of materials which are ready.

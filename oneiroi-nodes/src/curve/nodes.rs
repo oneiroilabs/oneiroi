@@ -1079,8 +1079,8 @@ mod tests {
         // surfaces Distribute Points, and Instance on Points of each of the
         // 11 shapes on its points. Math, Combine XYZ, Separate XYZ, Mix and
         // Noise come of lists and per pixel, which adds 8 values, and there
-        // are 6 inputs of materials, Material Output and Set Material for
-        // each of the 121 types which can be drawn.
+        // are 6 inputs of materials, Material Output, Standard Material and
+        // Set Material for each of the 121 types which can be drawn.
         assert_eq!(
             registry.iter().count(),
             22 + 4 * 4
@@ -1093,6 +1093,7 @@ mod tests {
                 + 9 * (1 + 11)
                 + 8
                 + 6
+                + 1
                 + 1
                 + (10 + 12 + 9 * 11)
         );

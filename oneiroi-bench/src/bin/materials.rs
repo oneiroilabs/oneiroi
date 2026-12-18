@@ -1,0 +1,718 @@
+//! Measures materials: how long their shaders take to compile, how long a
+//! frame takes while hundreds of them are drawn, and how long an edit of
+//! one takes until it is on screen.
+//!
+//! Run `cargo run -p oneiroi-bench --release --bin materials`. Graphs and
+//! materials are made from a seed, so every run draws the same.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use glam::Vec3;
+use oneiroi_bench::machine::{Machine, gpu_device};
+use oneiroi_core::{
+    engine::{Engine, Instance},
+    material::{MaterialSettings, default_material, standard_material},
+    node::{Drawable, NodeRegistry},
+    program::ProgramId,
+    shader::LodColors,
+    store::Handle,
+};
+use oneiroi_graph::{Context, Graph, NodeId, Value};
+use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
+use oneiroi_wgpu::{
+    AutoDetail, DrawStage, DrawView, GpuExecutor, PipelineCache, ViewMaterial, light::HDR_FORMAT,
+    orbit::OrbitCamera,
+};
+
+const USAGE: &str = "\
+Measures how materials compile and draw.
+
+Usage: materials [options]
+
+  --graphs <n>      graphs, each of its own materials (default 50)
+  --per-graph <n>   tubes in every graph, each of its own material (default 10)
+  --frames <n>      frames measured once everything is compiled (default 60)
+  --seed <n>        what the materials are made from (default 1)
+  --only <name>     only this scenario: distinct, standard, edit
+  --cache <dir>     keep the pipeline cache here and measure a warm start
+                    too (Vulkan only)
+
+WGPU_BACKEND picks the backend.";
+
+/// The size of what is drawn into, in pixels.
+const SIZE: (u32, u32) = (1280, 720);
+/// How far tubes are apart.
+const SPACING: f32 = 3.0;
+
+struct Options {
+    graphs: u32,
+    per_graph: u32,
+    frames: u32,
+    seed: u64,
+    only: Vec<String>,
+    cache: Option<PathBuf>,
+}
+
+fn options() -> Options {
+    let mut options = Options {
+        graphs: 50,
+        per_graph: 10,
+        frames: 60,
+        seed: 1,
+        only: Vec::new(),
+        cache: None,
+    };
+    let mut args = std::env::args().skip(1);
+    let number = |args: &mut dyn Iterator<Item = String>, what: &str| -> u64 {
+        args.next()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| panic!("{what} needs a number"))
+    };
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--graphs" => options.graphs = number(&mut args, "--graphs") as u32,
+            "--per-graph" => options.per_graph = number(&mut args, "--per-graph") as u32,
+            "--frames" => options.frames = number(&mut args, "--frames") as u32,
+            "--seed" => options.seed = number(&mut args, "--seed"),
+            "--only" => options
+                .only
+                .push(args.next().expect("--only needs a scenario")),
+            "--cache" => options.cache = Some(args.next().expect("--cache needs a folder").into()),
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            "--bench" => {}
+            other => panic!("unknown option `{other}`\n\n{USAGE}"),
+        }
+    }
+    options
+}
+
+/// The same numbers from the same seed, on every machine.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn color(&mut self) -> Value {
+        Value::F32(vec![self.unit(), self.unit(), self.unit()])
+    }
+}
+
+/// What materials are made of.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Material Outputs of random nodes, nearly every one its own shader.
+    Distinct,
+    /// Standard Materials of random values, all one shader.
+    Standard,
+}
+
+/// A material of 5 to 40 random nodes per pixel into a Material Output.
+fn random_material(graph: &mut Graph, rng: &mut Rng) -> NodeId {
+    let mut vectors: Vec<(NodeId, &'static str)> = Vec::new();
+    let mut numbers: Vec<(NodeId, &'static str)> = Vec::new();
+    let position = graph.add("material.position");
+    graph.set(position, "space", rng.below(2) as u32).unwrap();
+    vectors.push((position, "position"));
+    vectors.push((graph.add("material.normal"), "normal"));
+    vectors.push((graph.add("material.surface_uv"), "uv"));
+    let nodes = 5 + rng.below(36);
+    for _ in 0..nodes {
+        let pick = |list: &[(NodeId, &'static str)], rng: &mut Rng| {
+            list[rng.below(list.len() as u64) as usize]
+        };
+        let op = match numbers.is_empty() {
+            true => 0,
+            false => rng.below(5),
+        };
+        match op {
+            0 => {
+                let noise = graph.add("value.noise");
+                let (from, port) = pick(&vectors, rng);
+                graph.connect(from, port, noise, "vectors").unwrap();
+                graph.set(noise, "scale", 0.5 + rng.unit() * 8.0).unwrap();
+                graph
+                    .set(noise, "detail", (1 + rng.below(4)) as f32)
+                    .unwrap();
+                numbers.push((noise, "values"));
+            }
+            1 => {
+                let math = graph.add("value.math");
+                let (from, port) = pick(&numbers, rng);
+                graph.connect(from, port, math, "a").unwrap();
+                match rng.below(2) {
+                    0 => {
+                        let (from, port) = pick(&numbers, rng);
+                        graph.connect(from, port, math, "b").unwrap();
+                    }
+                    _ => graph.set(math, "b", rng.unit() * 2.0).unwrap(),
+                }
+                // Not divide, which a noise of 0 would make infinite.
+                let operation = [0u32, 1, 2, 4, 5][rng.below(5) as usize];
+                graph.set(math, "operation", operation).unwrap();
+                numbers.push((math, "values"));
+            }
+            2 => {
+                let mix = graph.add("value.mix");
+                let (from, port) = pick(&numbers, rng);
+                graph.connect(from, port, mix, "factor").unwrap();
+                graph.set(mix, "a", rng.color()).unwrap();
+                match rng.below(2) {
+                    0 => {
+                        let (from, port) = pick(&vectors, rng);
+                        graph.connect(from, port, mix, "b").unwrap();
+                    }
+                    _ => graph.set(mix, "b", rng.color()).unwrap(),
+                }
+                vectors.push((mix, "vectors"));
+            }
+            3 => {
+                let separate = graph.add("value.separate_xyz");
+                let (from, port) = pick(&vectors, rng);
+                graph.connect(from, port, separate, "vectors").unwrap();
+                numbers.push((separate, ["x", "y", "z"][rng.below(3) as usize]));
+            }
+            _ => {
+                let combine = graph.add("value.combine_xyz");
+                for axis in ["x", "y", "z"] {
+                    let (from, port) = pick(&numbers, rng);
+                    graph.connect(from, port, combine, axis).unwrap();
+                }
+                vectors.push((combine, "vectors"));
+            }
+        }
+    }
+    let output = graph.add("material.output");
+    // The last vector made, or a mix of the last number.
+    let made = vectors.len() > 3;
+    match made {
+        true => {
+            let (from, port) = vectors[vectors.len() - 1];
+            graph.connect(from, port, output, "base_color").unwrap();
+        }
+        false => {
+            let mix = graph.add("value.mix");
+            let (from, port) = numbers[numbers.len() - 1];
+            graph.connect(from, port, mix, "factor").unwrap();
+            graph.set(mix, "a", rng.color()).unwrap();
+            graph.set(mix, "b", rng.color()).unwrap();
+            graph.connect(mix, "vectors", output, "base_color").unwrap();
+        }
+    }
+    let (from, port) = numbers[numbers.len() - 1];
+    graph
+        .connect(from, port, output, "perceptual_roughness")
+        .unwrap();
+    output
+}
+
+/// A Standard Material of random values.
+fn random_standard(graph: &mut Graph, rng: &mut Rng) -> NodeId {
+    let standard = graph.add("material.standard");
+    graph.set(standard, "base_color", rng.color()).unwrap();
+    graph
+        .set(standard, "perceptual_roughness", rng.unit())
+        .unwrap();
+    graph
+        .set(standard, "metallic", rng.below(2) as f32)
+        .unwrap();
+    graph
+        .set(
+            standard,
+            "tint",
+            Value::F32(vec![rng.unit() * 0.1, rng.unit() * 0.3, rng.unit() * 0.3]),
+        )
+        .unwrap();
+    graph.set(standard, "mask", rng.below(3) as u32).unwrap();
+    graph.set(standard, "layer_color", rng.color()).unwrap();
+    standard
+}
+
+/// Graph `g` of `per` tubes in a row of the grid, each drawn with a
+/// material of its own, and the nodes which make the materials.
+fn graph(g: u32, per: u32, kind: Kind, rng: &mut Rng) -> (Graph, Vec<NodeId>) {
+    let mut materials = Vec::new();
+    let mut graph = Graph::new(format!("graph {g}"));
+    for i in 0..per {
+        let (x, z) = (i as f32 * SPACING, g as f32 * SPACING);
+        let points: Vec<f32> = [
+            [x - 1.0, 0.0, z, 1.0],
+            [x - 0.3, 1.0, z + 0.5, 1.0],
+            [x + 0.3, -0.5, z - 0.5, 1.0],
+            [x + 1.0, 0.5, z, 1.0],
+        ]
+        .as_flattened()
+        .to_vec();
+        let curve = graph.add("curve.nurbs");
+        graph.set(curve, "points", Value::F32(points)).unwrap();
+        graph
+            .set(curve, "knots", Value::F32(clamped_uniform_knots(4)))
+            .unwrap();
+        let circle = graph.add("curve.circle");
+        graph.set(circle, "radius", 0.4f32).unwrap();
+        let sweep = graph.add("curve.sweep");
+        graph.connect(curve, "segments", sweep, "spine").unwrap();
+        graph.connect(circle, "circle", sweep, "profile").unwrap();
+        let material = match kind {
+            Kind::Distinct => random_material(&mut graph, rng),
+            Kind::Standard => random_standard(&mut graph, rng),
+        };
+        materials.push(material);
+        let set = graph.add("material.set");
+        graph.connect(sweep, "surface", set, "shape").unwrap();
+        graph
+            .connect(material, "material", set, "material")
+            .unwrap();
+        graph
+            .add_output(&format!("surface {i}"), set, "shape")
+            .unwrap();
+    }
+    (graph, materials)
+}
+
+/// A graph lowered, added and run.
+struct Ran {
+    program: ProgramId,
+    instance: Instance,
+}
+
+fn run(
+    engine: &mut Engine<GpuExecutor>,
+    registry: &NodeRegistry,
+    graph: &Graph,
+) -> (Ran, Duration) {
+    let start = Instant::now();
+    let program = graph
+        .lower(Context {
+            registry,
+            programs: engine.programs(),
+            graphs: &HashMap::new(),
+        })
+        .unwrap_or_else(|error| panic!("{}: {error:?}", graph.name));
+    let program = engine.add_program(program);
+    let mut instance = engine.instantiate(program);
+    engine.evaluate([&mut instance]);
+    (Ran { program, instance }, start.elapsed())
+}
+
+/// One surface and its material, as a view draws them.
+struct Shown {
+    drawable: Drawable,
+    handle: Handle,
+    wgsl: std::sync::Arc<str>,
+    structure: u64,
+    settings: MaterialSettings,
+    constants: Vec<Handle>,
+}
+
+fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Vec<Shown> {
+    let program = engine.programs().get(ran.program);
+    let mut shown = Vec::new();
+    for (index, output) in program.outputs.iter().enumerate() {
+        let Some(material) = program.material(index) else {
+            continue;
+        };
+        let key = engine.output_key(&ran.instance, &output.name).unwrap();
+        let constants = material
+            .constants
+            .iter()
+            .map(|&constant| {
+                let name = &program.outputs[constant as usize].name;
+                let key = engine.output_key(&ran.instance, name).unwrap();
+                engine.store().get(key).unwrap()
+            })
+            .collect();
+        shown.push(Shown {
+            drawable: *registry
+                .drawable(&program.slot(output.slot).ty)
+                .expect("a surface"),
+            handle: engine.store().get(key).unwrap(),
+            wgsl: material.wgsl.clone(),
+            structure: material.structure,
+            settings: material.settings,
+            constants,
+        });
+    }
+    shown
+}
+
+/// The device and everything frames are drawn with.
+struct Bench {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    registry: NodeRegistry,
+    target: wgpu::TextureView,
+    view: DrawView,
+}
+
+/// What one frame cost.
+#[derive(Default, Clone, Copy)]
+struct Frame {
+    prepare: Duration,
+    record: Duration,
+    gpu: Duration,
+    wall: Duration,
+}
+
+impl Bench {
+    fn stage(&self, cache: Option<&PathBuf>) -> DrawStage {
+        let mut stage = DrawStage::new(&self.device, HDR_FORMAT);
+        if let Some(cache) = cache.and_then(|dir| PipelineCache::open(&self.device, dir)) {
+            stage.use_pipeline_cache(cache);
+        }
+        stage
+    }
+
+    /// What the editor compiles when it starts: the shaders of the types,
+    /// and the default and standard materials. Returns how long it took.
+    fn start(&self, stage: &mut DrawStage) -> Duration {
+        let start = Instant::now();
+        stage.compile_in_background(&self.device, self.registry.drawables());
+        let default = default_material();
+        let standard = standard_material(&MaterialSettings::default());
+        stage.compile_materials_in_background(
+            &self.device,
+            self.registry.drawables(),
+            &[
+                (default.wgsl.clone(), default.structure, default.settings),
+                (
+                    standard.wgsl,
+                    standard.structure,
+                    MaterialSettings::default(),
+                ),
+            ],
+        );
+        stage.wait_for_pipelines();
+        start.elapsed()
+    }
+
+    /// Draws `shown`, every one in a view of its own, and waits for the
+    /// device.
+    fn frame(
+        &self,
+        stage: &mut DrawStage,
+        engine: &mut Engine<GpuExecutor>,
+        shown: &[Shown],
+    ) -> Frame {
+        let start = Instant::now();
+        let (store, executor) = engine.parts_mut();
+        executor.sync(store);
+        let executor = &*executor;
+        stage.clear();
+        for (index, shown) in shown.iter().enumerate() {
+            let constants: Vec<_> = shown
+                .constants
+                .iter()
+                .map(|handle| (executor.page(handle.page).unwrap(), *handle))
+                .collect();
+            stage.use_material(
+                index,
+                Some(ViewMaterial {
+                    wgsl: &shown.wgsl,
+                    structure: shown.structure,
+                    settings: shown.settings,
+                    constants: &constants,
+                }),
+            );
+            let page = executor.page(shown.handle.page).unwrap();
+            stage.prepare_view(
+                index,
+                &self.device,
+                &self.queue,
+                SIZE,
+                &shown.drawable,
+                page,
+                shown.handle,
+                &self.view,
+            );
+        }
+        let prepared = Instant::now();
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        stage.render_all(&mut encoder, &self.target, None);
+        stage.resolve_pass_times(&mut encoder);
+        let recorded = Instant::now();
+        self.queue.submit([encoder.finish()]);
+        let gpu = stage
+            .take_pass_times(&self.device)
+            .iter()
+            .map(|pass| pass.length())
+            .sum();
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        Frame {
+            prepare: prepared - start,
+            record: recorded - prepared,
+            gpu,
+            wall: start.elapsed(),
+        }
+    }
+
+    /// Draws frames until no shader is compiling anymore: how long that
+    /// took and how many frames it was.
+    fn until_compiled(
+        &self,
+        stage: &mut DrawStage,
+        engine: &mut Engine<GpuExecutor>,
+        shown: &[Shown],
+    ) -> (Duration, u32) {
+        let start = Instant::now();
+        let mut frames = 0;
+        loop {
+            self.frame(stage, engine, shown);
+            frames += 1;
+            if !stage.compiling() {
+                // The frame which draws them all.
+                self.frame(stage, engine, shown);
+                return (start.elapsed(), frames + 1);
+            }
+        }
+    }
+
+    /// The mean of `frames` frames.
+    fn steady(
+        &self,
+        stage: &mut DrawStage,
+        engine: &mut Engine<GpuExecutor>,
+        shown: &[Shown],
+        frames: u32,
+    ) -> Frame {
+        // One frame to settle.
+        self.frame(stage, engine, shown);
+        stage.time_passes(&self.device, &self.queue);
+        let mut sum = Frame::default();
+        for _ in 0..frames {
+            let frame = self.frame(stage, engine, shown);
+            sum.prepare += frame.prepare;
+            sum.record += frame.record;
+            sum.gpu += frame.gpu;
+            sum.wall += frame.wall;
+        }
+        stage.stop_timing_passes();
+        Frame {
+            prepare: sum.prepare / frames,
+            record: sum.record / frames,
+            gpu: sum.gpu / frames,
+            wall: sum.wall / frames,
+        }
+    }
+}
+
+fn ms(duration: Duration) -> String {
+    format!("{:.2} ms", duration.as_secs_f64() * 1000.0)
+}
+
+/// Every graph of `kind` lowered and run.
+fn scene(
+    bench: &Bench,
+    engine: &mut Engine<GpuExecutor>,
+    options: &Options,
+    kind: Kind,
+) -> (Vec<Ran>, Vec<Shown>, Duration) {
+    let mut rng = Rng(options.seed.max(1) * 0x9e37_79b9_7f4a_7c15);
+    let mut lowered = Duration::ZERO;
+    let mut ran = Vec::new();
+    for g in 0..options.graphs {
+        let (graph, _) = graph(g, options.per_graph, kind, &mut rng);
+        let (graph, took) = run(engine, &bench.registry, &graph);
+        lowered += took;
+        ran.push(graph);
+    }
+    let shown = ran
+        .iter()
+        .flat_map(|ran| shown(engine, &bench.registry, ran))
+        .collect();
+    (ran, shown, lowered)
+}
+
+fn materials(bench: &Bench, options: &Options, kind: Kind, name: &str) {
+    let mut engine = Engine::new(GpuExecutor::new(bench.device.clone(), bench.queue.clone()));
+    let (_, shown, lowered) = scene(bench, &mut engine, options, kind);
+    let structures: HashSet<u64> = shown.iter().map(|shown| shown.structure).collect();
+    println!(
+        "\n{name}: {} materials in {} graphs, {} shaders",
+        shown.len(),
+        options.graphs,
+        structures.len()
+    );
+    println!("  lowered and ran graphs   {}", ms(lowered));
+
+    let runs: &[(&str, Option<&PathBuf>)] = match &options.cache {
+        Some(cache) => &[("cold", Some(cache)), ("warm", Some(cache))],
+        None => &[("cold", None)],
+    };
+    for (run, cache) in runs {
+        if *run == "cold"
+            && let Some(cache) = cache
+        {
+            let _ = std::fs::remove_dir_all(cache);
+            std::fs::create_dir_all(cache).unwrap();
+        }
+        let mut stage = bench.stage(*cache);
+        let started = bench.start(&mut stage);
+        let before = stage.material_pipelines();
+        let (compiled, frames) = bench.until_compiled(&mut stage, &mut engine, &shown);
+        let pipelines = stage.material_pipelines() - before;
+        println!(
+            "  {run}: start {}, then all drawn after {} ({frames} frames), {pipelines} pipelines{}",
+            ms(started),
+            ms(compiled),
+            match pipelines {
+                0 => String::new(),
+                n => format!(", {} each", ms(compiled / n as u32)),
+            }
+        );
+        if !stage.errors().is_empty() {
+            println!("  errors: {:?}", stage.errors());
+        }
+        if *run == "cold" {
+            let frame = bench.steady(&mut stage, &mut engine, &shown, options.frames);
+            println!(
+                "  frame: prepare {}, record {}, gpu {}, wall {}",
+                ms(frame.prepare),
+                ms(frame.record),
+                ms(frame.gpu),
+                ms(frame.wall)
+            );
+        }
+    }
+}
+
+/// How long an edit of one material takes until it is on screen: a value
+/// typed in, and a node linked in.
+fn edit(bench: &Bench, options: &Options) {
+    let mut engine = Engine::new(GpuExecutor::new(bench.device.clone(), bench.queue.clone()));
+    let mut rng = Rng(options.seed.max(1) * 0x9e37_79b9_7f4a_7c15);
+    let per = options.per_graph;
+    let (mut graphs, materials): (Vec<Graph>, Vec<Vec<NodeId>>) = (0..options.graphs)
+        .map(|g| graph(g, per, Kind::Distinct, &mut rng))
+        .unzip();
+    let mut ran: Vec<Ran> = graphs
+        .iter()
+        .map(|graph| run(&mut engine, &bench.registry, graph).0)
+        .collect();
+    let mut stage = bench.stage(None);
+    bench.start(&mut stage);
+    let all = |engine: &Engine<GpuExecutor>, ran: &[Ran]| -> Vec<Shown> {
+        ran.iter()
+            .flat_map(|ran| shown(engine, &bench.registry, ran))
+            .collect()
+    };
+    let shown = all(&engine, &ran);
+    bench.until_compiled(&mut stage, &mut engine, &shown);
+    println!("\nedit: one material among {}", shown.len());
+
+    // The first Material Output of the first graph.
+    let output = materials[0][0];
+    for (what, change) in [("value typed in", false), ("node linked in", true)] {
+        let graph = &mut graphs[0];
+        match change {
+            false => graph.set(output, "metallic", 1.0f32).unwrap(),
+            true => {
+                let normal = graph.add("material.normal");
+                let separate = graph.add("value.separate_xyz");
+                graph
+                    .connect(normal, "normal", separate, "vectors")
+                    .unwrap();
+                graph.connect(separate, "y", output, "metallic").unwrap();
+            }
+        }
+        let start = Instant::now();
+        let (edited, _) = run(&mut engine, &bench.registry, &graphs[0]);
+        ran[0] = edited;
+        let shown = all(&engine, &ran);
+        let before = stage.material_pipelines();
+        let (_, frames) = bench.until_compiled(&mut stage, &mut engine, &shown);
+        println!(
+            "  {what}: on screen after {} ({frames} frames), {} new pipelines",
+            ms(start.elapsed()),
+            stage.material_pipelines() - before
+        );
+    }
+}
+
+fn main() {
+    let options = options();
+    let Some((device, queue, adapter)) = gpu_device() else {
+        eprintln!("no graphics adapter to measure on");
+        std::process::exit(1);
+    };
+    let machine = Machine::new(Some(&adapter));
+    println!("{} ({})", machine.id(), adapter.driver_info);
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Oneiroi Material Bench"),
+        size: wgpu::Extent3d {
+            width: SIZE.0,
+            height: SIZE.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    // Every tube in sight.
+    let width = options.per_graph as f32 * SPACING;
+    let depth = options.graphs as f32 * SPACING;
+    let mut camera = OrbitCamera::default();
+    camera.yaw_pitch_delta(0.3, -0.5);
+    camera.frame(
+        Vec3::new(width / 2.0, 0.0, depth / 2.0),
+        Vec3::new(width, 2.0, depth).length() * 0.6,
+    );
+    let view = DrawView {
+        view_projection: camera.view_projection(SIZE.0 as f32 / SIZE.1 as f32),
+        light: Vec3::Y,
+        color: Vec3::ONE,
+        rings: 8,
+        sides: 1,
+        auto: Some(AutoDetail {
+            pixels: 4.0,
+            max_level: 6,
+            viewport: (SIZE.0 as f32, SIZE.1 as f32),
+            colors: LodColors::Shaded,
+            count: false,
+        }),
+    };
+    let bench = Bench {
+        target: texture.create_view(&Default::default()),
+        device,
+        queue,
+        registry,
+        view,
+    };
+    let wanted =
+        |name: &str| options.only.is_empty() || options.only.iter().any(|only| only == name);
+    if wanted("distinct") {
+        materials(&bench, &options, Kind::Distinct, "distinct");
+    }
+    if wanted("standard") {
+        materials(&bench, &options, Kind::Standard, "standard");
+    }
+    if wanted("edit") {
+        edit(&bench, &options);
+    }
+}

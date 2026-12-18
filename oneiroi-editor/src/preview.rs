@@ -15,7 +15,7 @@ use iced::{
     widget::shader::{self, Action, Pipeline, Primitive},
 };
 use oneiroi_core::{
-    material::default_material,
+    material::{MaterialSettings, default_material, standard_material},
     node::{NodeRegistry, Topology},
     shader::LodColors,
 };
@@ -410,6 +410,22 @@ impl Shot {
             pipeline
                 .stage
                 .compile_in_background(device, registry.drawables());
+            // The materials most surfaces are drawn with: the default one and
+            // every Standard Material of the usual settings.
+            let default = default_material();
+            let standard = standard_material(&MaterialSettings::default());
+            pipeline.stage.compile_materials_in_background(
+                device,
+                registry.drawables(),
+                &[
+                    (default.wgsl.clone(), default.structure, default.settings),
+                    (
+                        standard.wgsl,
+                        standard.structure,
+                        MaterialSettings::default(),
+                    ),
+                ],
+            );
         }
         compiled(session, &pipeline.stage);
         {
