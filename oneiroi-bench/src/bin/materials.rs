@@ -38,7 +38,8 @@ Usage: materials [options]
   --per-graph <n>   tubes in every graph, each of its own material (default 10)
   --frames <n>      frames measured once everything is compiled (default 60)
   --seed <n>        what the materials are made from (default 1)
-  --only <name>     only this scenario: distinct, standard, joined, edit
+  --only <name>     only this scenario: distinct, standard, joined, edit,
+                    bake
   --cache <dir>     keep the pipeline cache here and measure a warm start
                     too (Vulkan only)
 
@@ -669,6 +670,133 @@ fn edit(bench: &Bench, options: &Options) {
     }
 }
 
+/// How long a bake of noise takes, at the sizes how fine the noise is
+/// picks: once, with its shader made, and again, as every edit of a
+/// value does while it is dragged.
+fn bake(bench: &Bench) {
+    use oneiroi_core::material::{
+        ConstantKind, Expr, ExprId, Generated, ShadedInput, ShaderOp, bake_plan, generate,
+    };
+    use oneiroi_nodes::value::{COMBINE_XYZ_PIXELS, NOISE_PIXELS};
+    use oneiroi_wgpu::{
+        bake::{BakeMaterial, Baker},
+        images::{Images, image_access},
+    };
+    println!("bake: noise of the surface UV, 4 octaves, into all three images");
+    let call = |node| match bench.registry.shader(node) {
+        Some(ShaderOp::Function {
+            name,
+            library,
+            fineness,
+            ..
+        }) => (name, library, fineness),
+        _ => panic!("{} works per pixel", node.id),
+    };
+    let (noise, noise_library, noise_fineness) = call(&NOISE_PIXELS);
+    let (combine, combine_library, combine_fineness) = call(&COMBINE_XYZ_PIXELS);
+    let (device, queue) = (&bench.device, &bench.queue);
+    let mut images = Images::with_access(device, queue, image_access(device));
+    let mut baker = Baker::with_budget(device, u64::MAX);
+    // Scales whose finest octave takes about a quarter of the texels of
+    // each size.
+    for (key, scale) in [(1u64, 0.6f32), (2, 2.5), (3, 10.0), (4, 40.0)] {
+        // uv, scale, detail, roughness, tile, noise, colour, constants of
+        // the other fields.
+        let mut exprs = vec![Expr::Input(ShadedInput::SurfaceUv)];
+        exprs.extend((0..4).map(|_| Expr::Constant(ConstantKind::F32)));
+        exprs.push(Expr::Call {
+            name: noise,
+            library: noise_library,
+            args: [0, 1, 2, 3, 4].into(),
+            fineness: noise_fineness,
+        });
+        exprs.push(Expr::Call {
+            name: combine,
+            library: combine_library,
+            args: [5, 5, 5].into(),
+            fineness: combine_fineness,
+        });
+        exprs.push(Expr::Constant(ConstantKind::F32));
+        exprs.push(Expr::Constant(ConstantKind::Vec3));
+        let one: ExprId = 7;
+        let fields = [6, one, one, 5, 5, one, 8, one];
+        let values = |expr: ExprId| match expr {
+            1 => Some(Vec3::splat(scale)),
+            2 => Some(Vec3::splat(4.0)),
+            3 => Some(Vec3::splat(0.5)),
+            4 => Some(Vec3::ZERO),
+            7 => Some(Vec3::ONE),
+            8 => Some(Vec3::ZERO),
+            _ => None,
+        };
+        let plan = bake_plan(&exprs, &fields, values).expect("noise of the uv bakes");
+        let generated: Generated = generate(&exprs, &fields, &MaterialSettings::default());
+        let words: Vec<f32> = generated
+            .constants
+            .iter()
+            .flat_map(|expr| {
+                let value = values(*expr).unwrap_or(Vec3::ZERO);
+                [value.x, value.y, value.z, 0.0]
+            })
+            .collect();
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Oneiroi Bake Bench"),
+            size: (words.len() as u64 * 4).max(16),
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&words));
+        let constants: Vec<(&wgpu::Buffer, Handle)> = (0..generated.constants.len() as u32)
+            .map(|at| {
+                let handle = Handle {
+                    page: 0,
+                    offset: at * 4,
+                    len: 4,
+                };
+                (&buffer, handle)
+            })
+            .collect();
+        let material = BakeMaterial {
+            key,
+            wgsl: &generated.wgsl,
+            structure: generated.structure,
+            plan,
+            constants: &constants,
+            images: &[],
+        };
+        assert!(baker.admit(&mut images, &[(key, plan)])[0]);
+        let start = Instant::now();
+        let mut baked = baker.bake(device, queue, &mut images, std::slice::from_ref(&material));
+        if baked[0].is_none() {
+            baker.wait_for_pipelines();
+            baked = baker.bake(device, queue, &mut images, std::slice::from_ref(&material));
+        }
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let first = start.elapsed();
+        assert!(baked[0].is_some(), "{:?}", baker.take_errors());
+        let times: Vec<Duration> = (0..10)
+            .map(|_| {
+                let start = Instant::now();
+                baker.bake(device, queue, &mut images, std::slice::from_ref(&material));
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                start.elapsed()
+            })
+            .collect();
+        let mut sorted = times.clone();
+        sorted.sort();
+        println!(
+            "  scale {scale:>5}: {:>4}² colour, {:>4}² surface, {:.1} MB: first {} (with its shader), again median {} (min {}, max {})",
+            plan.sizes[0],
+            plan.sizes[1],
+            plan.bytes() as f64 / 1e6,
+            ms(first),
+            ms(sorted[sorted.len() / 2]),
+            ms(sorted[0]),
+            ms(sorted[sorted.len() - 1]),
+        );
+    }
+}
+
 fn main() {
     let options = options();
     let (device, queue, adapter) = gpu_device_or_why().unwrap_or_else(|why| {
@@ -739,5 +867,8 @@ fn main() {
     }
     if wanted("edit") {
         edit(&bench, &options);
+    }
+    if wanted("bake") {
+        bake(&bench);
     }
 }
