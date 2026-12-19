@@ -1,7 +1,5 @@
 //! What is drawn into one view.
 
-use oneiroi_core::shader::{DrawArgs, InstanceArgs, LodArgs};
-
 use super::{
     DrawStage,
     cull::Culling,
@@ -9,6 +7,7 @@ use super::{
     material::MaterialDraw,
     pipelines::{Kind, MaterialKey},
     scatter::Scattering,
+    uniforms::Slice,
 };
 use crate::mesh::depth_texture;
 
@@ -73,25 +72,22 @@ pub(super) struct ScatterWork {
 
 /// What is drawn into one view.
 pub(super) struct View {
-    pub(super) uniform: wgpu::Buffer,
-    pub(super) lod_uniform: wgpu::Buffer,
     /// Shared with every view of the same size: each pass clears it first.
     pub(super) depth: wgpu::TextureView,
     pub(super) prepared: Option<Prepared>,
     /// The bind group of the culling of the last frame, and the buffers
     /// it was made for: the page of the rows, the spheres and where the
     /// visible ones go.
-    pub(super) cull_bound: Option<([wgpu::Buffer; 3], wgpu::BindGroup)>,
+    pub(super) cull_bound: Option<(([wgpu::Buffer; 3], Slice), wgpu::BindGroup)>,
     /// The bind group of the last frame, and what it was made for. Pages
     /// and uniforms stay, so it can almost always be used again.
     pub(super) bound: Option<(BindKey, wgpu::BindGroup)>,
-    pub(super) instance_uniform: wgpu::Buffer,
     pub(super) culling: Option<Culling>,
     pub(super) lod: Option<LodBuffers>,
     /// What makes copies on points, and the bind group of it of the last
     /// frame with what it was made for.
     pub(super) scattering: Option<Scattering>,
-    pub(super) scatter_bound: Option<([wgpu::Buffer; 5], wgpu::BindGroup)>,
+    pub(super) scatter_bound: Option<(([wgpu::Buffer; 5], Slice), wgpu::BindGroup)>,
     /// The constants of the material, a `vec4<f32>` each.
     pub(super) constants: Option<wgpu::Buffer>,
     /// What was last copied into `constants`.
@@ -110,38 +106,23 @@ pub(super) struct View {
 }
 
 /// What a bind group of a view is made of: the pipeline it is for, the
-/// page it reads, and which of the two uniforms.
+/// page it reads, and where its arguments are.
 #[derive(Clone, PartialEq)]
 pub(super) struct BindKey {
     pub(super) pipeline: (&'static str, Kind),
     pub(super) page: wgpu::Buffer,
-    pub(super) lod: bool,
+    pub(super) args: Slice,
     /// The pages of the rows and of the offsets of instances, and where
     /// the visible ones are.
-    pub(super) instanced: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Buffer)>,
+    pub(super) instanced: Option<(wgpu::Buffer, wgpu::Buffer, Slice, wgpu::Buffer)>,
     /// The records of the prepass, which are made anew with the sorted
     /// list when they grow.
     pub(super) records: Option<wgpu::Buffer>,
 }
 
 impl View {
-    pub(super) fn new(device: &wgpu::Device, depth: wgpu::TextureView) -> Self {
-        // The LOD prepass reads the uniforms as storage buffers, out of a
-        // binding array of all views, see [`LodShader`].
-        let uniform = |label, size| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: wgpu::BufferUsages::UNIFORM
-                    | wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
+    pub(super) fn new(depth: wgpu::TextureView) -> Self {
         Self {
-            uniform: uniform("Oneiroi Draw Args", size_of::<DrawArgs>() as u64),
-            lod_uniform: uniform("Oneiroi Lod Args", size_of::<LodArgs>() as u64),
-            instance_uniform: uniform("Oneiroi Instance Args", size_of::<InstanceArgs>() as u64),
             depth,
             prepared: None,
             cull_bound: None,

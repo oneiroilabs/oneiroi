@@ -1517,6 +1517,85 @@ fn several_views_draw_the_same_patches() {
     }
 }
 
+/// The arguments of all views are written together, once before their
+/// work, and only what changed: views drawn one after the other still
+/// draw what they were prepared with, and a view prepared anew changes
+/// its own picture alone.
+#[test]
+fn the_arguments_of_views_are_written_once_and_only_when_they_change() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        let front = scene.camera;
+        let front_view = scene.auto(6.0, LodColors::Shaded);
+        let alone_front = scene.drawn(&mut stage, front_view);
+        scene.camera.yaw_pitch_delta(1.4, 0.6);
+        let side_view = scene.auto(6.0, LodColors::Shaded);
+        let alone_side = scene.drawn(&mut stage, side_view);
+        scene.camera = front;
+        assert!(different(&alone_front, &alone_side) > 200, "{name}");
+
+        let key = scene.engine.output_key(&scene.instance, "surface").unwrap();
+        let program = scene.engine.programs().get(scene.instance.program());
+        let drawable = *scene
+            .registry
+            .drawable(&program.slot(program.outputs[0].slot).ty)
+            .unwrap();
+        let (store, executor) = scene.engine.parts_mut();
+        executor.sync(store);
+        let handle = store.get(key).unwrap();
+        let page = executor.page(handle.page).unwrap();
+        let frame = |stage: &mut DrawStage, views: &[(usize, &DrawView)]| {
+            for (index, view) in views {
+                stage.prepare_view(
+                    *index,
+                    &scene.device,
+                    &scene.queue,
+                    (SIZE, SIZE),
+                    &drawable,
+                    page,
+                    handle,
+                    view,
+                );
+            }
+            let before = stage.uniform_uploads();
+            let pictures: Vec<_> = (0..2)
+                .map(|index| {
+                    picture(&scene.device, &scene.queue, |encoder, target| {
+                        stage.render_view(index, encoder, target, None)
+                    })
+                })
+                .collect();
+            let after = stage.uniform_uploads();
+            (pictures, after.0 - before.0, after.1 - before.1)
+        };
+
+        // Both views new: one write for both, before the first is drawn.
+        // View 0 looked from the side before, so only view 1 is written.
+        let (both, writes, first) = frame(&mut stage, &[(0, &side_view), (1, &front_view)]);
+        assert_eq!(writes, 1, "{name}");
+        assert_eq!(different(&both[0], &alone_side), 0, "{name}");
+        assert_eq!(different(&both[1], &alone_front), 0, "{name}");
+
+        // Prepared the same again: nothing to write.
+        let (same, writes, _) = frame(&mut stage, &[(0, &side_view), (1, &front_view)]);
+        assert_eq!(writes, 0, "{name}");
+        assert_eq!(different(&same[0], &alone_side), 0, "{name}");
+        assert_eq!(different(&same[1], &alone_front), 0, "{name}");
+
+        // One view turned: only its arguments are written, and the other
+        // view still draws what it did.
+        let (turned, writes, bytes) = frame(&mut stage, &[(1, &side_view)]);
+        assert_eq!(writes, 1, "{name}");
+        // One slot each time, of at most the largest offset alignment
+        // wgpu allows, 256 bytes; not the blocks of both views.
+        assert!(bytes <= 256 && bytes == first, "{name}: {bytes} {first}");
+        assert_eq!(different(&turned[0], &alone_side), 0, "{name}");
+        assert_eq!(different(&turned[1], &alone_side), 0, "{name}");
+    }
+}
+
 /// Views drawn together count into one buffer, each at its own place:
 /// every one gets what it counts when it is drawn alone.
 #[test]

@@ -1,6 +1,6 @@
 //! Finding the instances worth drawing.
 
-use oneiroi_core::shader::{self, CULL_WORDS, CullArgs};
+use oneiroi_core::shader::{self, CULL_WORDS};
 
 use crate::background::PipelineCache;
 
@@ -14,9 +14,9 @@ pub(super) struct CullPipelines {
 }
 
 /// What a view needs to cull instances: where the visible ones go, the
-/// arguments of the draw after it, and the spheres around the shape.
+/// arguments of the draw after it, and the spheres around the shape. Its
+/// own arguments are a slot of [`Uniforms`](super::uniforms::Uniforms).
 pub(super) struct Culling {
-    pub(super) uniform: wgpu::Buffer,
     pub(super) spheres: wgpu::Buffer,
     /// What `spheres` holds, so they are only uploaded when they change.
     pub(super) uploaded: Vec<[f32; 4]>,
@@ -77,12 +77,6 @@ impl CullPipelines {
 impl Culling {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         Self {
-            uniform: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Oneiroi Cull Args"),
-                size: size_of::<CullArgs>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
             spheres: Self::storage(device, "Oneiroi Spheres", 16),
             uploaded: Vec::new(),
             visible: Self::storage(device, "Oneiroi Visible", 4),

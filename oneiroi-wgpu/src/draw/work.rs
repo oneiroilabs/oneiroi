@@ -41,6 +41,12 @@ impl DrawStage {
         encoder: &mut wgpu::CommandEncoder,
         views: impl Iterator<Item = (usize, &'a View)> + Clone,
     ) -> bool {
+        // The arguments of every view, in one write before the work which
+        // reads them: per view and kind of arguments, the writes took
+        // 6 ms of an RX 7800 XT's frame of 2000 tubes before.
+        if let Some(queue) = &self.queue {
+            self.uniforms.lock().expect("never poisoned").upload(queue);
+        }
         let work = views.filter_map(|(index, view)| {
             let prepared = view.prepared.as_ref()?;
             let pipeline = self.pipelines.get(&prepared.key)?.as_ref()?;

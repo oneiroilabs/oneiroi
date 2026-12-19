@@ -5,7 +5,10 @@
 mod hdr;
 mod tonemap;
 
-use std::fmt::Write;
+use std::{
+    fmt::Write,
+    sync::{Arc, Mutex},
+};
 
 use glam::{Mat4, Vec3};
 use oneiroi_core::shader::{Images as Access, LightingArgs};
@@ -122,6 +125,10 @@ pub struct Environment {
     /// before the exposure.
     intensity: f32,
     args: wgpu::Buffer,
+    /// What `args` was last written with, shared by clones like the
+    /// buffer: every view of a frame looks from the same eye, so most
+    /// writes would write the same again.
+    written: Arc<Mutex<Option<LightingArgs>>>,
     sh: wgpu::Buffer,
     glossy: wgpu::TextureView,
     sampler: wgpu::Sampler,
@@ -351,6 +358,7 @@ impl Environment {
             sky,
             intensity,
             args,
+            written: Arc::new(Mutex::new(None)),
             sh,
             glossy,
             sampler,
@@ -588,7 +596,11 @@ impl Environment {
                 .map_or(Mat4::IDENTITY, |shadow| shadow.view_projection)
                 .to_cols_array_2d(),
         };
-        queue.write_buffer(&self.args, 0, bytemuck::bytes_of(&args));
+        let mut written = self.written.lock().expect("never poisoned");
+        if *written != Some(args) {
+            queue.write_buffer(&self.args, 0, bytemuck::bytes_of(&args));
+            *written = Some(args);
+        }
     }
 
     /// The shadow map of the sun, [`SHADOW_SIZE`] square, reversed depth.
