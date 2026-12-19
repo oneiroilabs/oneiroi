@@ -77,12 +77,19 @@ fn editor_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let descriptor = wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
         required_limits: {
+            // The fork takes the elements of binding arrays only where it
+            // gets arrays of buffers (not on DX12).
+            let arrays = adapter
+                .features()
+                .contains(wgpu::Features::BUFFER_BINDING_ARRAY);
             let adapter = adapter.limits();
             wgpu::Limits {
                 max_bind_groups: 2,
                 max_non_sampler_bindings: 2048,
-                max_binding_array_elements_per_shader_stage: adapter
-                    .max_binding_array_elements_per_shader_stage,
+                max_binding_array_elements_per_shader_stage: match arrays {
+                    true => adapter.max_binding_array_elements_per_shader_stage,
+                    false => 0,
+                },
                 max_task_workgroup_total_count: adapter.max_task_workgroup_total_count,
                 max_task_workgroups_per_dimension: adapter.max_task_workgroups_per_dimension,
                 max_mesh_workgroup_total_count: adapter.max_mesh_workgroup_total_count,
