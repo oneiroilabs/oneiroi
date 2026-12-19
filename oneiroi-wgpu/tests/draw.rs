@@ -2820,7 +2820,11 @@ const ABOVE: [[f32; 4]; 4] = [
 
 /// The tube along [`ABOVE`], wide enough to shadow all of the one below.
 fn above() -> Option<Scene> {
-    scene_scaled(true, &ABOVE, &[Vec3::splat(4.0), Vec3::splat(4.0)])
+    scene_scaled(
+        true,
+        &ABOVE,
+        &[Vec3::new(0.0, 4.0, 0.0), Vec3::new(1.0, 4.0, 0.0)],
+    )
 }
 
 /// A surface in the sun does not shadow what the sun sees of it: with
@@ -2859,7 +2863,7 @@ fn what_is_in_the_way_of_the_sun_shadows_what_is_behind_it() {
         let (_, lit) = shadowed(&mut scene, &mut stage, &sky, true, None);
         let (_, under) = shadowed(&mut scene, &mut stage, &sky, true, Some(&mut above));
         assert!(lit > 300, "{name}: {lit}");
-        assert!(under * 3 < lit, "{name}: {under} of {lit} still lit");
+        assert!(under * 50 < lit, "{name}: {under} of {lit} still lit");
     }
 }
 
@@ -2886,7 +2890,7 @@ fn a_mask_casts_no_shadow_where_it_has_holes() {
             lit.push(count);
         }
         let (_, unshadowed) = shadowed(&mut scene, &mut stage, &sky, false, None);
-        assert!(lit[0] * 3 < unshadowed, "{name}: {lit:?} of {unshadowed}");
+        assert!(lit[0] * 50 < unshadowed, "{name}: {lit:?} of {unshadowed}");
         assert_eq!(lit[1], unshadowed, "{name}");
     }
 }
