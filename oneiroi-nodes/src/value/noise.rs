@@ -40,21 +40,32 @@ fn noise_blend(a: f32, b: f32, t: f32) -> f32 {
     return a * (1.0 - t) + b * t;
 }
 
-fn noise_value(point: vec3<f32>) -> f32 {
+// The corner `corner` of a lattice which repeats every `wrap` cells, or
+// never where `wrap` is 0.
+fn noise_wrapped(corner: vec3<i32>, wrap: i32) -> f32 {
+    if (wrap <= 0) {
+        return noise_corner(corner);
+    }
+    return noise_corner(((corner % wrap) + wrap) % wrap);
+}
+
+fn noise_value(point: vec3<f32>, wrap: i32) -> f32 {
     let cell = floor(point);
     let f = point - cell;
     let c = vec3<i32>(cell);
     let s = f * f * (3.0 - 2.0 * f);
-    let x00 = noise_blend(noise_corner(c), noise_corner(c + vec3<i32>(1, 0, 0)), s.x);
-    let x10 = noise_blend(noise_corner(c + vec3<i32>(0, 1, 0)), noise_corner(c + vec3<i32>(1, 1, 0)), s.x);
-    let x01 = noise_blend(noise_corner(c + vec3<i32>(0, 0, 1)), noise_corner(c + vec3<i32>(1, 0, 1)), s.x);
-    let x11 = noise_blend(noise_corner(c + vec3<i32>(0, 1, 1)), noise_corner(c + vec3<i32>(1, 1, 1)), s.x);
+    let x00 = noise_blend(noise_wrapped(c, wrap), noise_wrapped(c + vec3<i32>(1, 0, 0), wrap), s.x);
+    let x10 = noise_blend(noise_wrapped(c + vec3<i32>(0, 1, 0), wrap), noise_wrapped(c + vec3<i32>(1, 1, 0), wrap), s.x);
+    let x01 = noise_blend(noise_wrapped(c + vec3<i32>(0, 0, 1), wrap), noise_wrapped(c + vec3<i32>(1, 0, 1), wrap), s.x);
+    let x11 = noise_blend(noise_wrapped(c + vec3<i32>(0, 1, 1), wrap), noise_wrapped(c + vec3<i32>(1, 1, 1), wrap), s.x);
     return noise_blend(noise_blend(x00, x10, s.y), noise_blend(x01, x11, s.y), s.z);
 }
 
 // Between 0 and 1. `footprint` is how far apart pixels are, in units of
-// `point`, or 0 for no pixels at all.
-fn noise_octaves(point: vec3<f32>, detail: f32, roughness: f32, footprint: f32) -> f32 {
+// `point`, or 0 for no pixels at all. It repeats every `tile` units of
+// `point` along each axis, the whole part of it, or never below 1.
+fn noise_octaves(point: vec3<f32>, detail: f32, roughness: f32, footprint: f32, tile: f32) -> f32 {
+    let cells = i32(clamp(floor(tile), 0.0, 65536.0));
     let octaves = clamp(detail, 0.0, 15.0);
     var sum = 0.0;
     var total = 0.0;
@@ -69,7 +80,7 @@ fn noise_octaves(point: vec3<f32>, detail: f32, roughness: f32, footprint: f32) 
         total = total + amplitude * wanted;
         if (seen > 0.0) {
             let shifted = point * frequency + f32(octave) * vec3<f32>(17.31, 23.17, 31.73);
-            sum = sum + amplitude * wanted * seen * noise_value(shifted);
+            sum = sum + amplitude * wanted * seen * noise_value(shifted, cells << octave);
         }
         amplitude = amplitude * roughness;
         frequency = frequency * 2.0;
@@ -86,9 +97,9 @@ pub(super) const NOISE_WGSL: &str = noise_wgsl!();
 /// The version per pixel: the footprint is how far the point moves from
 /// one pixel to the next.
 pub(super) const NOISE_PIXELS_WGSL: &str = "
-fn noise_pixels(vectors: vec3<f32>, scale: f32, detail: f32, roughness: f32) -> f32 {
+fn noise_pixels(vectors: vec3<f32>, scale: f32, detail: f32, roughness: f32, tile: f32) -> f32 {
     let point = vectors * scale;
-    return noise_octaves(point, detail, roughness, length(fwidth(point)));
+    return noise_octaves(point, detail, roughness, length(fwidth(point)), tile);
 }
 ";
 
@@ -115,6 +126,10 @@ generic_node! {
             /// How strong each octave is against the one before: `0` adds
             /// nothing, `1` as much.
             port GenericPort::implementing("roughness", NUMBER).with_default(&[0.5f32]).one();
+            /// After how many bumps it repeats, along every axis: `0` never.
+            /// Noise which repeats can be baked into an image of one repeat
+            /// where a material reads it at its UV in meters.
+            port GenericPort::implementing("tile", NUMBER).with_default(&[0.0f32]).one();
         }
         outputs {
             /// The numbers, one for every point.
@@ -126,7 +141,7 @@ generic_node! {
 /// [`NOISE`] of lists of points.
 pub static NOISE_VALUES: NodeDef = NodeDef {
     id: "value.noise<vec3>",
-    version: 1,
+    version: 2,
     inputs: &[
         PortDecl::new::<Vec3>("vectors").required(),
         PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
@@ -134,6 +149,7 @@ pub static NOISE_VALUES: NodeDef = NodeDef {
         PortDecl::new::<f32>("roughness")
             .with_default(&[0.5f32])
             .one(),
+        PortDecl::new::<f32>("tile").with_default(&[0.0f32]).one(),
     ],
     outputs: &[PortDecl::new::<f32>("values").follows(&[0])],
     cpu: noise_kernel,
@@ -142,7 +158,7 @@ pub static NOISE_VALUES: NodeDef = NodeDef {
             noise_wgsl!(),
             "
 fn noise(index: u32) -> f32 {
-    return noise_octaves(in_vectors(index) * in_scale(0u), in_detail(0u), in_roughness(0u), 0.0);
+    return noise_octaves(in_vectors(index) * in_scale(0u), in_detail(0u), in_roughness(0u), 0.0, in_tile(0u));
 }
 "
         ),
@@ -161,6 +177,7 @@ fn noise(index: u32) -> f32 {
                     words(&[1.7f32]),
                     words(&[3.5f32]),
                     words(&[0.6f32]),
+                    words(&[0.0f32]),
                 ]
             },
             || {
@@ -169,6 +186,16 @@ fn noise(index: u32) -> f32 {
                     words(&[0.25f32]),
                     words(&[0.0f32]),
                     words(&[0.5f32]),
+                    words(&[0.0f32]),
+                ]
+            },
+            || {
+                vec![
+                    words(&example_points()),
+                    words(&[2.5f32]),
+                    words(&[4.0f32]),
+                    words(&[0.5f32]),
+                    words(&[3.0f32]),
                 ]
             },
         ],
@@ -179,12 +206,13 @@ fn noise(index: u32) -> f32 {
 /// [`NOISE`] of a point per pixel.
 pub static NOISE_PIXELS: NodeDef = NodeDef {
     id: "value.noise<shaded<vec3>>",
-    version: 1,
+    version: 2,
     inputs: &[
         PortDecl::of("vectors", Shaded::VEC3_INFO),
         PortDecl::of("scale", Shaded::F32_INFO).one(),
         PortDecl::of("detail", Shaded::F32_INFO).one(),
         PortDecl::of("roughness", Shaded::F32_INFO).one(),
+        PortDecl::of("tile", Shaded::F32_INFO).one(),
     ],
     outputs: &[PortDecl::of("values", Shaded::F32_INFO)],
     cpu: per_pixel,
@@ -223,12 +251,19 @@ fn blend(a: f32, b: f32, t: f32) -> f32 {
     a * (1.0 - t) + b * t
 }
 
-fn value(point: Vec3) -> f32 {
+fn value(point: Vec3, wrap: i32) -> f32 {
     let cell = point.floor();
     let f = point - cell;
     let c = cell.as_ivec3();
     let s = f * f * (3.0 - 2.0 * f);
-    let at = |x, y, z| corner(c + IVec3::new(x, y, z));
+    let at = |x, y, z| {
+        let at = c + IVec3::new(x, y, z);
+        corner(if wrap > 0 {
+            at.rem_euclid(IVec3::splat(wrap))
+        } else {
+            at
+        })
+    };
     let x00 = blend(at(0, 0, 0), at(1, 0, 0), s.x);
     let x10 = blend(at(0, 1, 0), at(1, 1, 0), s.x);
     let x01 = blend(at(0, 0, 1), at(1, 0, 1), s.x);
@@ -240,6 +275,13 @@ fn value(point: Vec3) -> f32 {
 /// `footprint` is how far apart the pixels it is seen at are, in units of
 /// `point`: octaves finer than that fade out. `0` keeps them all.
 pub fn noise(point: Vec3, detail: f32, roughness: f32, footprint: f32) -> f32 {
+    tiled_noise(point, detail, roughness, footprint, 0.0)
+}
+
+/// [`noise`] which repeats every `tile` units of `point` along each axis,
+/// the whole part of it, or never below `1`.
+pub fn tiled_noise(point: Vec3, detail: f32, roughness: f32, footprint: f32, tile: f32) -> f32 {
+    let cells = tile.floor().clamp(0.0, 65536.0) as i32;
     let octaves = detail.clamp(0.0, 15.0);
     let (mut sum, mut total, mut amplitude, mut frequency) = (0.0f32, 0.0f32, 1.0f32, 1.0f32);
     for octave in 0..MAX_OCTAVES {
@@ -251,7 +293,7 @@ pub fn noise(point: Vec3, detail: f32, roughness: f32, footprint: f32) -> f32 {
         total += amplitude * wanted;
         if seen > 0.0 {
             let shifted = point * frequency + octave as f32 * Vec3::new(17.31, 23.17, 31.73);
-            sum += amplitude * wanted * seen * value(shifted);
+            sum += amplitude * wanted * seen * value(shifted, cells << octave);
         }
         amplitude *= roughness;
         frequency *= 2.0;
@@ -263,9 +305,11 @@ pub fn noise(point: Vec3, detail: f32, roughness: f32, footprint: f32) -> f32 {
 /// cells per unit of the point, and a bake keeps an octave whole only
 /// where a texel is at most a quarter of its cells wide (see `seen` in
 /// [`noise`]), measured the way `fwidth` measures it, which is up to `√2`
-/// times wider than the point moves.
+/// times wider than the point moves. It repeats where its point does, or
+/// where it tiles and its point is whole steps of the coordinate: then a
+/// tile is a whole number of steps of its scaled point.
 pub(super) fn noise_fineness(args: &[Fineness]) -> Fineness {
-    let [vectors, scale, detail, _roughness] = args else {
+    let [vectors, scale, detail, _roughness, tile] = args else {
         return Fineness::UNKNOWN;
     };
     if vectors.rate == 0.0 {
@@ -276,25 +320,37 @@ pub(super) fn noise_fineness(args: &[Fineness]) -> Fineness {
     };
     let finest = detail.x.clamp(0.0, 15.0).ceil();
     let cells = vectors.rate * scale.x.abs() * finest.exp2();
+    let tile = tile.value().map_or(0.0, |tile| tile.x.floor());
+    let step = vectors.step * scale.x.abs();
+    let period = if vectors.period.is_finite() {
+        vectors.period
+    } else if tile >= 1.0 && step > 0.0 && step.is_finite() {
+        tile / step
+    } else {
+        f32::INFINITY
+    };
     Fineness {
         // A cell blends its corners smoothly: it changes by at most
         // about one and a half per cell.
         rate: 1.5 * cells,
         texels: vectors.texels.max(4.0 * std::f32::consts::SQRT_2 * cells),
         known: Known::No,
+        period,
+        step: f32::INFINITY,
     }
 }
 
 fn noise_kernel(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<Vec3>(0);
-    let (scale, detail, roughness) = (
+    let (scale, detail, roughness, tile) = (
         inputs.value::<f32>(1),
         inputs.value::<f32>(2),
         inputs.value::<f32>(3),
+        inputs.value::<f32>(4),
     );
     let values: Vec<f32> = points
         .iter()
-        .map(|point| noise(*point * scale, detail, roughness, 0.0))
+        .map(|point| tiled_noise(*point * scale, detail, roughness, 0.0, tile))
         .collect();
     outputs.set(0, &values);
 }
@@ -356,10 +412,11 @@ mod tests {
         let number = |x: f32| Fineness::single(Known::Value(Vec3::new(x, 0.0, 0.0)));
         for (scale, detail) in [(5.0, 2.0), (3.0, 0.5), (40.0, 3.0), (12.0, 0.0)] {
             let fine = noise_fineness(&[
-                Fineness::SURFACE_UV,
+                Fineness::COORDINATE,
                 number(scale),
                 number(detail),
                 number(0.5),
+                number(0.0),
             ]);
             let size = fine.size();
             let bake = |size: u32| {
@@ -384,10 +441,11 @@ mod tests {
         }
         // Where its scale is worked out on the GPU, it cannot tell.
         let unknown = noise_fineness(&[
-            Fineness::SURFACE_UV,
+            Fineness::COORDINATE,
             Fineness::single(Known::No),
             number(2.0),
             number(0.5),
+            number(0.0),
         ]);
         assert_eq!(unknown.size(), oneiroi_core::material::BAKE_SIZE);
         // Noise of a single point is a single value.
@@ -396,8 +454,69 @@ mod tests {
             number(5.0),
             number(2.0),
             number(0.5),
+            number(0.0),
         ]);
         assert_eq!((single.rate, single.texels), (0.0, 0.0));
+    }
+
+    /// Noise which tiles is the same a whole tile further along any
+    /// axis, with every octave, wherever the octaves are shifted to, and
+    /// on both sides of zero; a fraction of a tile is left out, and below
+    /// one it never repeats, like the noise that does not tile.
+    #[test]
+    fn tiled_noise_repeats_after_a_tile_along_every_axis() {
+        for point in example_points().into_iter().take(24) {
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let here = tiled_noise(point, 4.5, 0.6, 0.0, 3.7);
+                let there = tiled_noise(point + 3.0 * axis, 4.5, 0.6, 0.0, 3.7);
+                let back = tiled_noise(point - 6.0 * axis, 4.5, 0.6, 0.0, 3.7);
+                assert!(
+                    (here - there).abs() < 1e-5,
+                    "{point} {axis}: {here} {there}"
+                );
+                assert!((here - back).abs() < 1e-5, "{point} {axis}: {here} {back}");
+            }
+            assert_eq!(
+                tiled_noise(point, 4.5, 0.6, 0.0, 0.5),
+                noise(point, 4.5, 0.6, 0.0)
+            );
+        }
+        // Without tiling it does not repeat after three.
+        let point = Vec3::new(0.3, 0.6, 0.1);
+        assert_ne!(
+            noise(point, 4.5, 0.6, 0.0),
+            noise(point + 3.0 * Vec3::X, 4.5, 0.6, 0.0)
+        );
+    }
+
+    /// Noise of a point a whole step of the coordinate apart repeats once
+    /// its tile fits: tile 4 of a point scaled by 2 x 3 is 4/6 long. Where
+    /// it does not tile, or reads a point which bends, it never repeats.
+    #[test]
+    fn noise_of_whole_steps_repeats_after_its_tile() {
+        let number = |x: f32| Fineness::single(Known::Value(Vec3::new(x, 0.0, 0.0)));
+        let point = Fineness {
+            rate: 3.0,
+            step: 3.0,
+            ..Fineness::COORDINATE
+        };
+        let of = |point, tile| {
+            noise_fineness(&[point, number(2.0), number(1.0), number(0.5), number(tile)]).period
+        };
+        assert_eq!(of(point, 4.0), 4.0 / 6.0);
+        assert_eq!(of(point, 4.9), 4.0 / 6.0);
+        assert!(of(point, 0.0).is_infinite());
+        let bent = Fineness {
+            step: f32::INFINITY,
+            ..point
+        };
+        assert!(of(bent, 4.0).is_infinite());
+        // Of a point which repeats itself, it repeats with it.
+        let repeating = Fineness {
+            period: 0.5,
+            ..bent
+        };
+        assert_eq!(of(repeating, 0.0), 0.5);
     }
 
     #[test]

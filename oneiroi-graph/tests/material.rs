@@ -181,15 +181,16 @@ fn the_shader_is_valid_and_reads_what_was_linked() {
     // Nothing per pixel reads the world position or the normal.
     assert!(!material.wgsl.contains("input.normal"));
     assert_eq!(material.settings.alpha_mode, AlphaMode::Opaque);
-    // Scale, detail and roughness of the noise, the two colors, and then
+    // Scale, detail, roughness and tile of the noise, the two colors, and then
     // the alpha, cutoff, metallic, roughness, reflectance, emissive and
     // occlusion typed in or left at their defaults.
     let words = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    assert_eq!(constants[0].len(), 12);
+    assert_eq!(constants[0].len(), 13);
     assert_eq!(constants[0][0], words(&[4.0]));
-    assert_eq!(constants[0][3], words(&[0.1, 0.2, 0.3]));
-    assert_eq!(constants[0][4], words(&[0.9, 0.8, 0.7]));
-    assert_eq!(constants[0][8], words(&[0.75]));
+    assert_eq!(constants[0][3], words(&[0.0]));
+    assert_eq!(constants[0][4], words(&[0.1, 0.2, 0.3]));
+    assert_eq!(constants[0][5], words(&[0.9, 0.8, 0.7]));
+    assert_eq!(constants[0][9], words(&[0.75]));
 }
 
 #[test]

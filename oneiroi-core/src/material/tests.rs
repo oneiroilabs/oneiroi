@@ -202,6 +202,8 @@ fn as_fine_as_its_scale(args: &[Fineness]) -> Fineness {
             rate: args[0].rate * scale.x,
             texels: args[0].rate * scale.x,
             known: Known::No,
+            period: f32::INFINITY,
+            step: f32::INFINITY,
         },
         None => Fineness::UNKNOWN,
     }
@@ -242,13 +244,87 @@ fn a_bake_is_as_large_as_its_finest_field_needs() {
     assert_eq!(scaled(&fields, Some(300.0)), [512, BAKE_MIN_SIZE, 1]);
 }
 
+/// A pattern which repeats every `x` of the first constant, at 4000
+/// texels per unit.
+fn repeating(args: &[Fineness]) -> Fineness {
+    match args[1].value() {
+        Some(period) => Fineness {
+            rate: 1.0,
+            texels: 4000.0,
+            known: Known::No,
+            period: period.x,
+            step: f32::INFINITY,
+        },
+        None => Fineness::UNKNOWN,
+    }
+}
+
+/// A material of its UV in meters is baked where every field repeats, as
+/// one tile of the period all of them fit whole, its images as large as
+/// the tile needs; one of the meters which never repeats, or of meters
+/// and surface UV together, or of periods which never meet, is not.
+#[test]
+fn a_material_of_meters_is_baked_as_one_tile() {
+    const REPEAT: &str = "fn repeat_it(v: vec3<f32>, p: f32) -> f32 { return fract(v.x / p); }";
+    let exprs = vec![
+        Expr::Input(ShadedInput::UvMeters),
+        Expr::Constant(ConstantKind::F32),
+        Expr::Call {
+            name: "repeat_it",
+            library: &[REPEAT],
+            args: [0, 1].into(),
+            fineness: repeating,
+        },
+        Expr::Constant(ConstantKind::F32),
+        Expr::Call {
+            name: "repeat_it",
+            library: &[REPEAT],
+            args: [0, 3].into(),
+            fineness: repeating,
+        },
+        Expr::Input(ShadedInput::SurfaceUv),
+        Expr::Constant(ConstantKind::Vec3),
+    ];
+    let plan = |fields: &[ExprId], periods: [Option<f32>; 2]| {
+        bake_plan(&exprs, fields, |expr| match expr {
+            1 => periods[0].map(glam::Vec3::splat),
+            3 => periods[1].map(glam::Vec3::splat),
+            _ => None,
+        })
+    };
+    // The roughness repeats every quarter meter: 1000 texels a tile.
+    let mut fields = [6, 1, 1, 1, 2, 1, 6, 1];
+    let tile = plan(&fields, [Some(0.25), None]).unwrap();
+    assert_eq!(tile.domain, BakeDomain::Meters);
+    assert_eq!(tile.period, 0.25);
+    assert_eq!(tile.sizes, [1, 1024, 1]);
+    // The colour repeats every half meter: a tile of half a meter holds
+    // both, at 2000 texels.
+    fields[0] = 4;
+    let both = plan(&fields, [Some(0.25), Some(0.5)]).unwrap();
+    assert_eq!(both.period, 0.5);
+    assert_eq!(both.sizes, [2048, 2048, 1]);
+    assert_eq!(plan(&fields, [Some(0.25), Some(0.3)]), None);
+    assert_eq!(plan(&fields, [Some(0.25), None]), None);
+    // The meters themselves never repeat.
+    fields[0] = 0;
+    assert_eq!(plan(&fields, [Some(0.25), None]), None);
+    // Nor are meters and surface UV baked together.
+    fields[0] = 5;
+    assert_eq!(plan(&fields, [Some(0.25), None]), None);
+    // Of the surface UV alone, the bake covers the patch once.
+    fields[4] = 5;
+    let uv = plan(&fields, [None, None]).unwrap();
+    assert_eq!((uv.domain, uv.period), (BakeDomain::SurfaceUv, 1.0));
+}
+
 /// Every baked material of the same settings shares one shader whatever
 /// it was made of, which reads its three images; the shader a material is
 /// baked with is valid WGSL around it.
 #[test]
 fn baked_materials_share_a_shader_and_bake_shaders_are_valid() {
     let settings = MaterialSettings::default();
-    let baked = baked_material(&settings);
+    let baked = baked_material(&settings, BakeDomain::SurfaceUv);
     assert_eq!(baked.textures.len(), 3);
     assert!(baked.constants.is_empty());
     assert_eq!(baked, *default_baked_material());
@@ -257,7 +333,10 @@ fn baked_materials_share_a_shader_and_bake_shaders_are_valid() {
         alpha_mode: AlphaMode::Mask,
         ..settings
     };
-    assert_ne!(baked_material(&masked).structure, baked.structure);
+    assert_ne!(
+        baked_material(&masked, BakeDomain::SurfaceUv).structure,
+        baked.structure
+    );
 
     let (exprs, fields) = exprs();
     let generated = generate(&exprs, &fields, &settings);
@@ -280,7 +359,7 @@ fn baked_materials_share_a_shader_and_bake_shaders_are_valid() {
 /// The host gives a baked material its images in the order it reads them.
 #[test]
 fn a_baked_material_reads_its_images_in_their_order() {
-    let baked = baked_material(&MaterialSettings::default());
+    let baked = baked_material(&MaterialSettings::default(), BakeDomain::SurfaceUv);
     let names = baked_textures();
     let order: Vec<_> = baked
         .textures

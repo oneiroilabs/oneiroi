@@ -2905,6 +2905,46 @@ mod tests {
         assert_eq!(bake(&document), None);
     }
 
+    /// Noise of the UV in meters which tiles is baked as one tile: a tile
+    /// of 4 cells of noise of scale 2 is 2 meters wide, 2 x 2 x 2^2 cells
+    /// of its finest octave, at a bit over 4 texels each: 91, rounded up.
+    /// Noise which does not tile stays live.
+    #[test]
+    fn noise_of_meters_which_tiles_is_baked_as_a_tile() {
+        use oneiroi_core::material::BakeDomain;
+        let mut document = Document::example();
+        let [_, _, sweep] = nodes(&document);
+        let output = document.add_node("material.output", [540.0, 300.0]);
+        let set = document.add_node("material.set", [700.0, 110.0]);
+        assert!(document.connect(sweep, "surface", set, "shape"));
+        assert!(document.connect(output, "material", set, "material"));
+        let meters = document.add_node("material.uv_meters", [100.0, 300.0]);
+        let noise = document.add_node("value.noise", [300.0, 200.0]);
+        assert!(document.connect(meters, "uv", noise, "vectors"));
+        assert!(document.connect(noise, "values", output, "perceptual_roughness"));
+        assert!(document.set_input(noise, "scale", "2"));
+        document.set_display(Some(set));
+        let bake = |document: &Document| {
+            let Shown::Drawn(drawn) = document.shown() else {
+                panic!("a surface can be drawn");
+            };
+            let session = document.session();
+            let mut session = session.lock().unwrap();
+            session.run();
+            session.materials[drawn[0].material.unwrap() as usize]
+                .clone()
+                .unwrap()
+                .bake
+                .map(|plan| (plan.domain, plan.period, plan.sizes))
+        };
+        assert_eq!(bake(&document), None);
+        assert!(document.set_input(noise, "tile", "4"));
+        assert_eq!(
+            bake(&document),
+            Some((BakeDomain::Meters, 2.0, [1, 128, 1]))
+        );
+    }
+
     /// A join of a surface with a material and the same without is drawn
     /// as the two runs of one value: each is its own part of it, drawn
     /// with its own material.

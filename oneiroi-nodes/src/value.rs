@@ -558,18 +558,22 @@ const fn call(
     }
 }
 
-/// `rate` scaled by `by`, which is `0` where `rate` is whatever `by` is,
+/// `rate` scaled by `by`: `0` where either is, whatever the other is,
 /// and unknown where `by` is.
 fn times(rate: f32, by: Option<f32>) -> f32 {
-    if rate == 0.0 {
-        return 0.0;
+    match by {
+        _ if rate == 0.0 => 0.0,
+        Some(0.0) => 0.0,
+        Some(by) => rate * by.abs(),
+        None => f32::INFINITY,
     }
-    by.map_or(f32::INFINITY, |by| rate * by.abs())
 }
 
 /// How fine what Math gives is: sums are as fast as both, products as
 /// fast as one times the size of the other, and a quotient is only known
-/// by a known number.
+/// by a known number. What both of its numbers repeat after, it repeats
+/// after too; sums and products by known numbers keep a step of the
+/// coordinate.
 fn math_fineness(args: &[Fineness]) -> Fineness {
     let [a, b, operation] = args else {
         return Fineness::UNKNOWN;
@@ -583,17 +587,28 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
         _ => Known::No,
     };
     let texels = a.texels.max(b.texels);
+    let period = Fineness::common_period(a.period, b.period);
+    let sum = |known| Fineness {
+        rate: a.rate + b.rate,
+        texels,
+        known,
+        period,
+        step: Fineness::common_step(a.step, b.step),
+    };
+    let bent = |known| Fineness {
+        rate: a.rate.max(b.rate),
+        texels,
+        known,
+        period,
+        step: if a.step == 0.0 && b.step == 0.0 {
+            0.0
+        } else {
+            f32::INFINITY
+        },
+    };
     match operation.min(5) {
-        0 => Fineness {
-            rate: a.rate + b.rate,
-            texels,
-            known: fold(|x, y| x + y),
-        },
-        1 => Fineness {
-            rate: a.rate + b.rate,
-            texels,
-            known: fold(|x, y| x - y),
-        },
+        0 => sum(fold(|x, y| x + y)),
+        1 => sum(fold(|x, y| x - y)),
         2 => Fineness {
             rate: times(a.rate, y) + times(b.rate, x),
             // Where both change, their patterns beat against each other.
@@ -603,25 +618,21 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
                 a.texels + b.texels
             },
             known: fold(|x, y| x * y),
+            period,
+            step: Fineness::common_step(times(a.step, y), times(b.step, x)),
         },
         3 => match y {
             Some(y) if y != 0.0 => Fineness {
                 rate: a.rate / y.abs(),
                 texels: a.texels,
                 known: fold(|x, y| x / y),
+                period: a.period,
+                step: a.step / y.abs(),
             },
             _ => Fineness::UNKNOWN,
         },
-        4 => Fineness {
-            rate: a.rate.max(b.rate),
-            texels,
-            known: fold(f32::min),
-        },
-        _ => Fineness {
-            rate: a.rate.max(b.rate),
-            texels,
-            known: fold(f32::max),
-        },
+        4 => bent(fold(f32::min)),
+        _ => bent(fold(f32::max)),
     }
 }
 
@@ -639,11 +650,13 @@ fn combine_xyz_fineness(args: &[Fineness]) -> Fineness {
         rate: Vec3::new(x.rate, y.rate, z.rate).length(),
         texels: x.texels.max(y.texels).max(z.texels),
         known,
+        period: Fineness::common_period(Fineness::common_period(x.period, y.period), z.period),
+        step: Fineness::common_step(Fineness::common_step(x.step, y.step), z.step),
     }
 }
 
 /// How fine what Separate XYZ gives is: no number of a vector changes
-/// faster than the vector.
+/// faster than the vector, or repeats after anything else.
 fn separate_xyz_fineness(args: &[Fineness]) -> Fineness {
     let [vectors] = args else {
         return Fineness::UNKNOWN;
@@ -671,10 +684,17 @@ fn mix_fineness(args: &[Fineness]) -> Fineness {
         (Some(f), Some(a), Some(b)) => Known::Value(a * (1.0 - f) + b * f),
         _ => Known::No,
     };
+    let step = match f {
+        Some(f) => Fineness::common_step(times(a.step, Some(1.0 - f)), times(b.step, Some(f))),
+        None if factor.step == 0.0 => 0.0,
+        None => f32::INFINITY,
+    };
     Fineness {
         rate,
         texels,
         known,
+        period: Fineness::common_period(Fineness::common_period(factor.period, a.period), b.period),
+        step,
     }
 }
 
@@ -753,9 +773,10 @@ mod tests {
     /// it cannot tell.
     #[test]
     fn math_on_the_point_makes_noise_as_fine_as_it_does() {
-        let uv = Fineness::SURFACE_UV;
+        let uv = Fineness::COORDINATE;
         let noise = |point: Fineness, scale: f32| {
-            noise::noise_fineness(&[point, number(scale), number(2.0), number(0.5)]).texels
+            noise::noise_fineness(&[point, number(scale), number(2.0), number(0.5), number(0.0)])
+                .texels
         };
         let choice = |operation: u32| Fineness::single(Known::Choice(operation));
         let u = separate_xyz_fineness(&[uv]);
@@ -783,7 +804,8 @@ mod tests {
         assert_eq!(noise(point, 1.0), noise(u, 3.0 * std::f32::consts::SQRT_2));
         // Mixing two colours by noise is as fine as the noise.
         let red = Fineness::single(Known::Value(Vec3::X));
-        let pattern = noise::noise_fineness(&[uv, number(5.0), number(2.0), number(0.5)]);
+        let pattern =
+            noise::noise_fineness(&[uv, number(5.0), number(2.0), number(0.5), number(0.0)]);
         let mixed = mix_fineness(&[pattern, red, Fineness::single(Known::Value(Vec3::Y))]);
         assert_eq!(mixed.texels, pattern.texels);
     }
