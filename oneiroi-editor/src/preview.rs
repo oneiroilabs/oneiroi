@@ -25,7 +25,7 @@ use oneiroi_core::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
-    Scattered, ViewMaterial,
+    Scattered, ViewMaterial, ViewRun,
     bake::{BakeMaterial, Baker},
     images::ImageId,
     light::{Environment, Equirect, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper, read_hdr},
@@ -726,36 +726,35 @@ impl Shot {
                     }),
                     ..view
                 });
-                let shown = drawn.len();
+                // Runs of a joined value, next to each other in the same
+                // page, are drawn in one view: a draw for every shader of
+                // their materials.
+                let spans = {
+                    let store = session.engine_mut().parts_mut().0;
+                    runs_of(&drawn, |key| store.get(key))
+                };
+                let shown = spans.len();
                 let casting = shadow_view.iter().flat_map(|_| {
-                    drawn
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .filter_map(|(index, drawn)| {
-                            let casts = drawn.drawable.topology == Topology::Surface
-                                && drawn.source.is_none();
-                            casts.then_some((shown + index, drawn, true))
-                        })
+                    spans.iter().enumerate().filter_map(|(index, span)| {
+                        let drawn = drawn[span.start];
+                        let casts =
+                            drawn.drawable.topology == Topology::Surface && drawn.source.is_none();
+                        casts.then_some((shown + index, span.clone(), true))
+                    })
                 });
-                let views = drawn
+                let views = spans
                     .iter()
-                    .copied()
                     .enumerate()
-                    .map(|(index, drawn)| (index, drawn, false))
+                    .map(|(index, span)| (index, span.clone(), false))
                     .chain(casting);
-                for (
-                    index,
-                    Drawn {
+                for (index, span, casts) in views {
+                    let Drawn {
                         key,
                         drawable,
                         shape,
                         source,
-                        material,
-                    },
-                    casts,
-                ) in views
-                {
+                        ..
+                    } = drawn[span.start];
                     pipeline.stage.shadow_view(index, casts);
                     let (view, size) = match (casts, shadow_view) {
                         (true, Some(shadow_view)) => (shadow_view, (SHADOW_SIZE, SHADOW_SIZE)),
@@ -771,88 +770,60 @@ impl Shot {
                             })
                             .cloned()
                     };
-                    // The constants of the material, wherever they are.
-                    // A surface without a material of its own is lit with the
-                    // default one, like everything else.
-                    let material_index = material;
-                    let bake = material
-                        .and_then(|material| pipeline.bakes.states.get(material as usize))
-                        .copied()
-                        .unwrap_or(BakeState::Live);
-                    let material = material.and_then(|material| session.material(material));
-                    let default = default_material();
-                    let images = match (&material, bake) {
-                        (_, BakeState::Baked { ids, .. }) => ids.to_vec(),
-                        (Some((material, _)), _) => pipeline.textures.ids(&material.textures),
-                        (None, _) => Vec::new(),
-                    };
-                    let baked = match (&material, bake) {
-                        (Some((material, _)), BakeState::Baked { .. }) => {
-                            let domain = material
-                                .bake
-                                .map_or(BakeDomain::SurfaceUv, |plan| plan.domain);
-                            Some(pipeline.bakes.shader(material.settings, domain).clone())
-                        }
-                        _ => None,
-                    };
-                    // A baked tile reads one constant, the period of its
-                    // tile, which the baker keeps.
-                    let period = match (&baked, material_index) {
-                        (Some(baked), Some(key)) if !baked.constants.is_empty() => pipeline
-                            .bakes
-                            .baker
-                            .as_ref()
-                            .and_then(|baker| baker.period(u64::from(key))),
-                        _ => None,
-                    };
-                    let period: Vec<(&iced::wgpu::Buffer, oneiroi_core::store::Handle)> = period
+                    // The materials of the runs, each with its constants
+                    // wherever they are.
+                    let materials: Vec<Option<RunMaterial>> = drawn[span.clone()]
                         .iter()
-                        .map(|(buffer, handle)| (buffer, *handle))
+                        .map(|drawn| {
+                            run_material(
+                                &mut pipeline.bakes,
+                                &mut pipeline.textures,
+                                session,
+                                drawn,
+                            )
+                        })
                         .collect();
-                    let view_material = match (&material, bake) {
-                        (Some((material, _)), BakeState::Baked { print, .. }) => {
-                            let baked = baked.as_ref().expect("made above");
-                            Some(ViewMaterial {
-                                wgsl: &baked.wgsl,
-                                structure: baked.structure,
-                                settings: material.settings,
-                                constants: &period,
-                                // A bake again may write another period.
-                                print,
-                                images: &images,
+                    let constants: Vec<Vec<_>> = materials
+                        .iter()
+                        .map(|material| {
+                            material.as_ref().map_or_else(Vec::new, |material| {
+                                material
+                                    .constants
+                                    .iter()
+                                    .map(|(buffer, handle)| (buffer, *handle))
+                                    .collect()
                             })
+                        })
+                        .collect();
+                    match &materials[..] {
+                        [material] => pipeline.stage.use_material(
+                            index,
+                            material.as_ref().map(|material| ViewMaterial {
+                                constants: &constants[0],
+                                ..material.view()
+                            }),
+                        ),
+                        _ => {
+                            let store = session.engine_mut().parts_mut().0;
+                            let start = store.get(key).map_or(0, |handle| handle.offset);
+                            let runs: Vec<ViewRun> = drawn[span.clone()]
+                                .iter()
+                                .zip(&materials)
+                                .zip(&constants)
+                                .map(|((run, material), constants)| ViewRun {
+                                    first: store.get(run.key).map_or(0, |handle| {
+                                        (handle.offset - start) / drawable.ty.words
+                                    }),
+                                    material: material.as_ref().map(|material| ViewMaterial {
+                                        constants,
+                                        ..material.view()
+                                    }),
+                                })
+                                .collect();
+                            pipeline.stage.use_runs(index, &runs);
                         }
-                        (Some(_), BakeState::Waiting) => Some(ViewMaterial {
-                            wgsl: &default.wgsl,
-                            structure: default.structure,
-                            settings: default.settings,
-                            constants: &[],
-                            print: 0,
-                            images: &[],
-                        }),
-                        (Some((material, constants)), BakeState::Live) => {
-                            let mut hasher = DefaultHasher::new();
-                            material.constants.hash(&mut hasher);
-                            Some(ViewMaterial {
-                                wgsl: &material.wgsl,
-                                structure: material.structure,
-                                settings: material.settings,
-                                constants,
-                                print: hasher.finish(),
-                                images: &images,
-                            })
-                        }
-                        (None, _) if drawable.topology == Topology::Surface => Some(ViewMaterial {
-                            wgsl: &default.wgsl,
-                            structure: default.structure,
-                            settings: default.settings,
-                            constants: &[],
-                            print: 0,
-                            images: &[],
-                        }),
-                        (None, _) => None,
-                    };
-                    pipeline.stage.use_material(index, view_material);
+                    }
+
                     let (store, executor) = session.engine_mut().parts_mut();
                     let Some(gpu) = executor.gpu() else {
                         return;
@@ -864,7 +835,16 @@ impl Shot {
                     }
                     match shape {
                         None => {
-                            if let Some(handle) = store.get(key)
+                            // All runs of the span, from the first to the end
+                            // of the last.
+                            let handle = store.get(key).map(|handle| {
+                                let last = store.get(drawn[span.end - 1].key).unwrap_or(handle);
+                                oneiroi_core::store::Handle {
+                                    len: last.offset + last.len - handle.offset,
+                                    ..handle
+                                }
+                            });
+                            if let Some(handle) = handle
                                 && let Some(page) = gpu.page(handle.page)
                             {
                                 pipeline.stage.prepare_view(
@@ -976,6 +956,137 @@ impl Shot {
             }
         }
     }
+}
+
+/// The material of a run, owned, for [`ViewMaterial`].
+struct RunMaterial {
+    wgsl: Arc<str>,
+    structure: u64,
+    settings: MaterialSettings,
+    constants: Vec<(iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
+    print: u64,
+    images: Vec<ImageId>,
+}
+
+impl RunMaterial {
+    fn view(&self) -> ViewMaterial<'_> {
+        ViewMaterial {
+            wgsl: &self.wgsl,
+            structure: self.structure,
+            settings: self.settings,
+            constants: &[],
+            print: self.print,
+            images: &self.images,
+        }
+    }
+}
+
+/// What `drawn` is drawn with: its material, baked if it is, the default
+/// one while its bake is waiting, and for a surface without a material of
+/// its own the default one, like everything else.
+fn run_material(
+    bakes: &mut Bakes,
+    textures: &mut Textures,
+    session: &Session,
+    drawn: &Drawn,
+) -> Option<RunMaterial> {
+    let material_index = drawn.material;
+    let bake = material_index
+        .and_then(|material| bakes.states.get(material as usize))
+        .copied()
+        .unwrap_or(BakeState::Live);
+    let material = material_index.and_then(|material| session.material(material));
+    let default = default_material();
+    let images = match (&material, bake) {
+        (_, BakeState::Baked { ids, .. }) => ids.to_vec(),
+        (Some((material, _)), _) => textures.ids(&material.textures),
+        (None, _) => Vec::new(),
+    };
+    let plain = |images: Vec<ImageId>| RunMaterial {
+        wgsl: default.wgsl.clone(),
+        structure: default.structure,
+        settings: default.settings,
+        constants: Vec::new(),
+        print: 0,
+        images,
+    };
+    match (material, bake) {
+        (Some((material, _)), BakeState::Baked { print, .. }) => {
+            let domain = material
+                .bake
+                .map_or(BakeDomain::SurfaceUv, |plan| plan.domain);
+            let baked = bakes.shader(material.settings, domain).clone();
+            // A baked tile reads one constant, the period of its tile,
+            // which the baker keeps.
+            let period = match material_index {
+                Some(key) if !baked.constants.is_empty() => bakes
+                    .baker
+                    .as_ref()
+                    .and_then(|baker| baker.period(u64::from(key))),
+                _ => None,
+            };
+            Some(RunMaterial {
+                wgsl: baked.wgsl.clone(),
+                structure: baked.structure,
+                settings: material.settings,
+                constants: period.into_iter().collect(),
+                // A bake again may write another period.
+                print,
+                images,
+            })
+        }
+        (Some(_), BakeState::Waiting) => Some(plain(Vec::new())),
+        (Some((material, constants)), BakeState::Live) => {
+            let mut hasher = DefaultHasher::new();
+            material.constants.hash(&mut hasher);
+            Some(RunMaterial {
+                wgsl: material.wgsl.clone(),
+                structure: material.structure,
+                settings: material.settings,
+                constants: constants
+                    .into_iter()
+                    .map(|(buffer, handle)| (buffer.clone(), handle))
+                    .collect(),
+                print: hasher.finish(),
+                images,
+            })
+        }
+        (None, _) if drawn.drawable.topology == Topology::Surface => Some(plain(Vec::new())),
+        (None, _) => None,
+    }
+}
+
+/// The views `drawn` is drawn in: runs of a surface next to each other in
+/// the same page, of one value which was joined, share a view; anything
+/// else has a view of its own. `handle` says where a value is.
+pub(crate) fn runs_of(
+    drawn: &[Drawn],
+    handle: impl Fn(oneiroi_core::store::ContentKey) -> Option<oneiroi_core::store::Handle>,
+) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for at in 1..=drawn.len() {
+        let joins = at < drawn.len() && {
+            let (before, next) = (&drawn[at - 1], &drawn[at]);
+            let alone = |drawn: &Drawn| {
+                drawn.shape.is_some()
+                    || drawn.source.is_some()
+                    || drawn.drawable.topology != Topology::Surface
+            };
+            !alone(before)
+                && !alone(next)
+                && before.drawable.ty.name == next.drawable.ty.name
+                && match (handle(before.key), handle(next.key)) {
+                    (Some(a), Some(b)) => a.page == b.page && a.offset + a.len == b.offset,
+                    _ => false,
+                }
+        };
+        if !joins {
+            spans.push(start..at);
+            start = at;
+        }
+    }
+    spans
 }
 
 /// Records the time between two frames of the preview.

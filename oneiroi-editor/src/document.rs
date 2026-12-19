@@ -3016,6 +3016,13 @@ mod tests {
             .collect();
         assert!(!runs[0].is_empty());
         assert_eq!(runs[0], runs[1]);
+        // One after the other in one page: the preview draws both in one
+        // view, a draw for each shader.
+        let store = engine.parts_mut().0;
+        assert_eq!(
+            crate::preview::runs_of(&drawn, |key| store.get(key)),
+            [0..2]
+        );
     }
 
     #[test]
