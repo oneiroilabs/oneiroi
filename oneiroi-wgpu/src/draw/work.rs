@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use oneiroi_core::shader::{
-    FOLD, LOD_CLEARED, LOD_LOOK_ARGS, LOD_SCATTER_ARGS, LOD_SPLIT_ARGS, LOD_TRIANGLES,
-    LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS,
+    FOLD, LOD_CLEARED, LOD_GROUP_WORDS, LOD_LOOK_ARGS, LOD_SCATTER_ARGS, LOD_SPLIT_ARGS,
+    LOD_TRIANGLES, LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS,
 };
 
 use super::{
@@ -59,11 +59,18 @@ impl DrawStage {
         let mut recorded = false;
         // The constants of materials, where they were computed or uploaded.
         for (_, _, prepared, _) in work.clone() {
-            let Some(material) = &prepared.material else {
-                continue;
+            let copies = match (&prepared.material, &prepared.groups) {
+                (Some(material), _) => {
+                    material.recorded.store(true, Ordering::Relaxed);
+                    &material.copies
+                }
+                (None, Some(groups)) => {
+                    groups.recorded.store(true, Ordering::Relaxed);
+                    &groups.copies
+                }
+                (None, None) => continue,
             };
-            material.recorded.store(true, Ordering::Relaxed);
-            for copy in &material.copies {
+            for copy in copies {
                 encoder.copy_buffer_to_buffer(
                     &copy.from,
                     copy.from_offset,
@@ -179,15 +186,21 @@ impl DrawStage {
         }
         // The views of a type which read the same page go through each
         // step together, as many as the binding arrays hold at a time.
-        let mut together: Vec<((&'static str, Kind), &Prepass, Vec<&ViewPrepass>)> = Vec::new();
+        // Each also with the most groups any of them has.
+        type Together<'a> = ((&'static str, Kind), &'a Prepass, Vec<&'a ViewPrepass>, u32);
+        let mut together: Vec<Together> = Vec::new();
         for (_, prepared, prepass, _, bound) in prepasses.clone() {
-            match together.iter_mut().find(|(key, prepass, views)| {
+            let groups = prepared.work.groups;
+            match together.iter_mut().find(|(key, prepass, views, _)| {
                 *key == prepared.key
                     && views[0].page == bound.page
                     && (views.len() as u32) < prepass.views.unwrap_or(1)
             }) {
-                Some((_, _, views)) => views.push(bound),
-                None => together.push((prepared.key, prepass, vec![bound])),
+                Some((_, _, views, most)) => {
+                    views.push(bound);
+                    *most = (*most).max(groups);
+                }
+                None => together.push((prepared.key, prepass, vec![bound], groups)),
             }
         }
         let groups = {
@@ -199,7 +212,7 @@ impl DrawStage {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut kept = Vec::with_capacity(together.len());
-            for (key, prepass, views) in &together {
+            for (key, prepass, views, most) in &together {
                 let page = &views[0].page;
                 let group = match cached
                     .iter()
@@ -210,7 +223,7 @@ impl DrawStage {
                 };
                 kept.push((
                     *prepass,
-                    views.len() as u32,
+                    (views.len() as u32, *most),
                     group.bind_group.clone(),
                     group.args.clone(),
                     group.dispatch.clone(),
@@ -223,12 +236,20 @@ impl DrawStage {
             kept
         };
 
-        for (_, _, _, buffers, _) in prepasses.clone() {
-            encoder.clear_buffer(
-                &buffers.state,
-                LOD_CLEARED.start * 4,
-                Some((LOD_CLEARED.end - LOD_CLEARED.start) * 4),
-            );
+        for (_, prepared, _, buffers, _) in prepasses.clone() {
+            match prepared.work.groups {
+                1 => encoder.clear_buffer(
+                    &buffers.state,
+                    LOD_CLEARED.start * 4,
+                    Some((LOD_CLEARED.end - LOD_CLEARED.start) * 4),
+                ),
+                // What all groups count, the counts and cursors of each.
+                groups => encoder.clear_buffer(
+                    &buffers.state,
+                    0,
+                    Some(u64::from(groups) * LOD_GROUP_WORDS * 4),
+                ),
+            }
         }
         for (_, _, _, args, _) in &groups {
             encoder.clear_buffer(args, 0, None);
@@ -243,7 +264,7 @@ impl DrawStage {
                 label: Some("Oneiroi Lod Split Args"),
                 timestamp_writes: self.compute_times("Oneiroi Lod Split Args"),
             });
-            for (prepass, views, bind_group, _, _) in &groups {
+            for (prepass, (views, _), bind_group, _, _) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.split_args);
                 pass.dispatch_workgroups(1, 1, *views);
@@ -255,7 +276,7 @@ impl DrawStage {
                 label: Some("Oneiroi Lod Split"),
                 timestamp_writes: self.compute_times("Oneiroi Lod Split"),
             });
-            for (prepass, views, bind_group, _, dispatch) in &groups {
+            for (prepass, (views, _), bind_group, _, dispatch) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.split);
                 pass.dispatch_workgroups_indirect(dispatch, LOD_SPLIT_ARGS * 4);
@@ -280,10 +301,10 @@ impl DrawStage {
                 label: Some("Oneiroi Lod Sort"),
                 timestamp_writes: self.compute_times("Oneiroi Lod Sort"),
             });
-            for (prepass, views, bind_group, _, dispatch) in &groups {
+            for (prepass, (views, most), bind_group, _, dispatch) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.buckets);
-                pass.dispatch_workgroups(1, 1, *views);
+                pass.dispatch_workgroups(*most, 1, *views);
                 pass.set_pipeline(&prepass.scatter);
                 pass.dispatch_workgroups_indirect(dispatch, LOD_SCATTER_ARGS * 4);
             }

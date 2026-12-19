@@ -8,6 +8,7 @@ mod material;
 mod pipelines;
 mod prepare;
 mod render;
+mod runs;
 mod scatter;
 mod times;
 mod uniforms;
@@ -17,6 +18,7 @@ mod work;
 pub use instanced::Instanced;
 pub use material::ViewMaterial;
 pub use pipelines::SharedPipelines;
+pub use runs::ViewRun;
 pub use scatter::Scattered;
 pub use times::PassTime;
 
@@ -101,6 +103,9 @@ pub struct DrawStage {
     material_background: Option<Background<MaterialJob, Result<Pipeline, ShaderError>>>,
     /// What every view is drawn with, see [`DrawStage::use_material`].
     used: Vec<Option<UsedMaterial>>,
+    /// What every view drawn in runs is drawn with, see
+    /// [`DrawStage::use_runs`].
+    runs: Vec<Vec<runs::UsedRun>>,
     /// What lit materials are lit with, see [`DrawStage::use_environment`].
     environment: Option<Environment>,
     /// The images materials read, made the first time they are needed.
@@ -158,6 +163,7 @@ impl DrawStage {
             materials: HashMap::new(),
             material_background: None,
             used: Vec::new(),
+            runs: Vec::new(),
             environment: None,
             images: None,
             lighting_bound: None,
@@ -200,6 +206,22 @@ impl DrawStage {
     /// this does not grow.
     pub fn constant_copies(&self) -> usize {
         self.constant_copies
+    }
+
+    /// How many draws view `index` makes: one for each pipeline of its
+    /// runs, see [`DrawStage::use_runs`], and one else.
+    pub fn draws(&self, index: usize) -> usize {
+        let Some(prepared) = self
+            .views
+            .get(index)
+            .and_then(|view| view.prepared.as_ref())
+        else {
+            return 0;
+        };
+        prepared
+            .groups
+            .as_ref()
+            .map_or(1, |groups| groups.draws.len())
     }
 
     /// How many writes of the arguments of views there were, and how many

@@ -17,6 +17,8 @@ struct LodArgs {
     capacity: u32,
     extra: u32,
     max_split: u32,
+    runs: u32,
+    groups: u32,
 }
 
 @group(0) @binding(0) var<storage, read> page: array<u32>;

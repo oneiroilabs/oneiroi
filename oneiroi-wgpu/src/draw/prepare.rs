@@ -3,8 +3,8 @@
 use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{
-        CullArgs, DrawArgs, InstanceArgs, LodArgs, LodColors, LodMethod, LodShader, MAX_LOD_LEVEL,
-        ScatterArgs, eye_of,
+        CullArgs, DrawArgs, InstanceArgs, LOD_RECORD_WORDS, LodArgs, LodColors, LodMethod,
+        LodShader, MAX_LOD_LEVEL, ScatterArgs, eye_of,
     },
     store::Handle,
 };
@@ -171,13 +171,21 @@ impl DrawStage {
             .expect("never poisoned")
             .fit(device, views);
         let slot = &mut self.views[index];
-        if let Some(prepared) = slot.prepared.take()
-            && prepared
+        if let Some(prepared) = slot.prepared.take() {
+            if prepared
                 .material
                 .as_ref()
                 .is_some_and(|material| material.copies_pending())
-        {
-            slot.copied = None;
+            {
+                slot.copied = None;
+            }
+            if prepared
+                .groups
+                .as_ref()
+                .is_some_and(|groups| groups.copies_pending())
+            {
+                slot.runs_copied = None;
+            }
         }
         match shadow_map {
             Some(shadow_map) => self.views[index].depth = shadow_map,
@@ -266,22 +274,41 @@ impl DrawStage {
         // view of the shadow map draws only depth, which it needs a
         // pipeline of its own for.
         let in_colors = auto.is_none_or(|auto| auto.colors == LodColors::Shaded);
-        let material = match (casting, in_colors) {
-            (true, _) => self.material_pipeline(index, device, drawable, kind, Pass::Depth),
-            (false, true) => self.material_pipeline(index, device, drawable, kind, Pass::Color),
+        let pass = match (casting, in_colors) {
+            (true, _) => Some(Pass::Depth),
+            (false, true) => Some(Pass::Color),
             (false, false) => None,
         };
-        match (material, casting) {
-            (Some(_), false) => {
+        // Runs are sorted into the groups of their pipelines by the LOD
+        // prepass. Anything else is drawn without their materials.
+        let grouping = match (pass, kind, &instanced, &scattered) {
+            (Some(pass), Kind::Lod(_), None, None) if self.has_runs(index) => {
+                Some(self.grouping(index, device, drawable, kind, pass))
+            }
+            _ => None,
+        };
+        let material = match (pass, &grouping) {
+            (Some(pass), None) => self.material_pipeline(index, device, drawable, kind, pass),
+            _ => None,
+        };
+        let with_material = material.is_some()
+            || grouping
+                .as_ref()
+                .is_some_and(|grouping| grouping.has_material());
+        match (with_material, casting) {
+            (true, false) => {
                 self.environment(device, queue, eye_of(view.view_projection));
             }
             // A mask reads its images for its holes too.
-            (Some(_), true) => {
+            (true, true) => {
                 self.bind_lighting(device, queue);
             }
-            (None, _) => {}
+            (false, _) => {}
         }
-        let one_sided = UsedMaterial::one_sided(self.used(index));
+        let one_sided = match self.has_runs(index) {
+            true => self.runs_one_sided(index),
+            false => UsedMaterial::one_sided(self.used(index)),
+        };
         let Some(pipeline) = &self.pipelines[&key] else {
             return;
         };
@@ -390,7 +417,8 @@ impl DrawStage {
                     capacity,
                     extra,
                     max_split,
-                    _padding: [0; 2],
+                    runs: grouping.as_ref().map_or(0, |grouping| grouping.runs()),
+                    groups: grouping.as_ref().map_or(1, |grouping| grouping.groups()),
                 };
                 let args = self.uniforms.get_mut().expect("never poisoned").set(
                     index,
@@ -398,7 +426,27 @@ impl DrawStage {
                     &args,
                 );
                 let buffers = slot.lod.get_or_insert_with(|| LodBuffers::new(device));
-                buffers.fit(device, capacity + extra);
+                let table = grouping
+                    .as_ref()
+                    .map_or(&[][..], |grouping| &grouping.table[..]);
+                buffers.fit(
+                    device,
+                    capacity + extra,
+                    table.len() as u32,
+                    grouping.as_ref().map_or(1, |grouping| grouping.groups()),
+                );
+                // The run table behind the records, written again only when
+                // it or where it goes changes.
+                if !table.is_empty() {
+                    let at = u64::from(capacity + extra) * LOD_RECORD_WORDS;
+                    let written = slot.run_table.as_ref().is_some_and(|(records, of, words)| {
+                        *records == buffers.records && *of == at && words[..] == *table
+                    });
+                    if !written {
+                        queue.write_buffer(&buffers.records, at * 4, bytemuck::cast_slice(table));
+                        slot.run_table = Some((buffers.records.clone(), at, table.to_vec()));
+                    }
+                }
                 let state = buffers.state.clone();
                 let draw = match method {
                     LodMethod::MeshShader => Draw::Tasks { state },
@@ -617,7 +665,9 @@ impl DrawStage {
             page: page.clone(),
             args: uniform.clone(),
             instanced: extra.clone(),
-            records: lod_buffers.as_ref().map(|buffers| buffers.records.clone()),
+            records: lod_buffers
+                .as_ref()
+                .map(|buffers| (buffers.records.clone(), buffers.state.clone())),
         };
         let mut entries = vec![
             wgpu::BindGroupEntry {
@@ -651,6 +701,18 @@ impl DrawStage {
         let material = material.and_then(|material| {
             self.material_draw(index, device, queue, material, &entries, &bind_key)
         });
+        let groups = match (&grouping, &lod_buffers) {
+            (Some(grouping), Some(buffers)) => Some(self.group_draws(
+                index,
+                device,
+                queue,
+                grouping,
+                &entries,
+                &bind_key,
+                &buffers.state,
+            )),
+            _ => None,
+        };
 
         // Which pieces every patch is cut into, how fine each is drawn and
         // which are seen, sorted into buckets: recorded with the draw.
@@ -675,12 +737,14 @@ impl DrawStage {
             key,
             bind_group,
             material,
+            groups,
             draw,
             work: Work {
                 cull,
                 scatter,
                 prepass,
                 count,
+                groups: grouping.as_ref().map_or(1, |grouping| grouping.groups()),
             },
         });
     }

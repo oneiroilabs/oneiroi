@@ -29,7 +29,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
-    MeshPreview, SharedPipelines, ViewMaterial,
+    MeshPreview, SharedPipelines, ViewMaterial, ViewRun,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
     light::{
@@ -506,6 +506,36 @@ impl Scene {
         alpha: &str,
         settings: MaterialSettings,
     ) {
+        let (generated, constants, print) = self.material_of(color, alpha, settings);
+        let constants: Vec<_> = constants
+            .iter()
+            .map(|(page, handle)| (page, *handle))
+            .collect();
+        stage.use_material(
+            index,
+            Some(ViewMaterial {
+                wgsl: &generated.wgsl,
+                structure: generated.structure,
+                settings,
+                constants: &constants,
+                print,
+                images: &[],
+            }),
+        );
+    }
+
+    /// What [`Scene::material_at`] draws with: the material, where its
+    /// constants are, and their print.
+    fn material_of(
+        &mut self,
+        color: &str,
+        alpha: &str,
+        settings: MaterialSettings,
+    ) -> (
+        oneiroi_core::material::Generated,
+        Vec<(wgpu::Buffer, oneiroi_core::store::Handle)>,
+        u64,
+    ) {
         let exprs = [
             Expr::Constant(ConstantKind::Vec3),
             Expr::Constant(ConstantKind::F32),
@@ -534,21 +564,11 @@ impl Scene {
             })
             .collect();
         let print = print_of(constants.iter().map(|(_, _, key)| key));
-        let constants: Vec<_> = constants
-            .iter()
-            .map(|(page, handle, _)| (page, *handle))
+        let constants = constants
+            .into_iter()
+            .map(|(page, handle, _)| (page, handle))
             .collect();
-        stage.use_material(
-            index,
-            Some(ViewMaterial {
-                wgsl: &generated.wgsl,
-                structure: generated.structure,
-                settings,
-                constants: &constants,
-                print,
-                images: &[],
-            }),
-        );
+        (generated, constants, print)
     }
 
     /// Draws the surface with what its pixels know of `input` as their
@@ -2095,6 +2115,7 @@ fn joined_tubes(registry: &NodeRegistry) -> oneiroi_core::program::Program {
     b.output("a", a);
     b.output("b", behind);
     b.output("second", second);
+    b.output("joined", joined);
     material_constants(&mut b);
     b.finish()
 }
@@ -2134,6 +2155,104 @@ fn runs_of_a_join_are_drawn_like_their_parts() {
             let count = |color| together[1].iter().filter(|pixel| **pixel == color).count();
             assert!(count(red) > 300 && count(green) > 100, "{name}");
             assert_eq!(different(&together[0], &together[1]), 0, "{name}");
+        }
+    }
+}
+
+/// Runs of a joined value drawn in one view, each with its material, look
+/// like what they were joined of, each drawn on its own: the prepass finds
+/// the run of every patch, and draws each pipeline once, so runs whose
+/// materials share a structure are one draw.
+#[test]
+fn runs_drawn_in_one_view_look_like_their_parts() {
+    let Some(mut scene) = scene_of(joined_tubes) else {
+        return;
+    };
+    let unlit = MaterialSettings {
+        lighting: Lighting::Unlit,
+        ..Default::default()
+    };
+    // A mask with an alpha of one has no holes: the same colour, but a
+    // shader of its own.
+    let mask = MaterialSettings {
+        alpha_mode: AlphaMode::Mask,
+        ..unlit
+    };
+    let joined = scene.engine.output_key(&scene.instance, "joined").unwrap();
+    let second = scene.engine.output_key(&scene.instance, "second").unwrap();
+    let program = scene.engine.programs().get(scene.instance.program());
+    let words = program
+        .slot(program.outputs[program.output_index("joined").unwrap()].slot)
+        .ty
+        .words;
+    let (store, _) = scene.engine.parts_mut();
+    let (joined, second) = (store.get(joined).unwrap(), store.get(second).unwrap());
+    let split = (second.offset - joined.offset) / words;
+    assert!(split > 0);
+    for (name, mut stage) in stages(&scene) {
+        let view = scene.auto(4.0, LodColors::Shaded);
+        // Apart, as a reference.
+        stage.clear();
+        for (index, (output, color)) in ["a", "b"].iter().zip(["red", "green"]).enumerate() {
+            scene.material_at(&mut stage, index, color, "one", unlit);
+            scene.prepare_at(&mut stage, index, output, (SIZE, SIZE), view);
+        }
+        stage.wait_for_pipelines();
+        for (index, output) in ["a", "b"].iter().enumerate() {
+            scene.prepare_at(&mut stage, index, output, (SIZE, SIZE), view);
+        }
+        let apart = picture(&scene.device, &scene.queue, |encoder, target| {
+            stage.render_all(encoder, target, None)
+        });
+        let count = |pixels: &[[u8; 4]], color: [u8; 4]| {
+            pixels.iter().filter(|pixel| **pixel == color).count()
+        };
+        assert!(count(&apart, [255, 0, 0, 255]) > 300, "{name}");
+        assert!(count(&apart, [0, 255, 0, 255]) > 100, "{name}");
+
+        for (second_settings, draws) in [(unlit, 1), (mask, 2)] {
+            let red = scene.material_of("red", "one", unlit);
+            let green = scene.material_of("green", "one", second_settings);
+            fn constants(
+                of: &[(wgpu::Buffer, oneiroi_core::store::Handle)],
+            ) -> Vec<(&wgpu::Buffer, oneiroi_core::store::Handle)> {
+                of.iter().map(|(page, handle)| (page, *handle)).collect()
+            }
+            let (red_constants, green_constants) = (constants(&red.1), constants(&green.1));
+            let runs = [
+                ViewRun {
+                    first: 0,
+                    material: Some(ViewMaterial {
+                        wgsl: &red.0.wgsl,
+                        structure: red.0.structure,
+                        settings: unlit,
+                        constants: &red_constants,
+                        print: red.2,
+                        images: &[],
+                    }),
+                },
+                ViewRun {
+                    first: split,
+                    material: Some(ViewMaterial {
+                        wgsl: &green.0.wgsl,
+                        structure: green.0.structure,
+                        settings: second_settings,
+                        constants: &green_constants,
+                        print: green.2,
+                        images: &[],
+                    }),
+                },
+            ];
+            stage.clear();
+            stage.use_runs(0, &runs);
+            scene.prepare_at(&mut stage, 0, "joined", (SIZE, SIZE), view);
+            stage.wait_for_pipelines();
+            scene.prepare_at(&mut stage, 0, "joined", (SIZE, SIZE), view);
+            let together = picture(&scene.device, &scene.queue, |encoder, target| {
+                stage.render_all(encoder, target, None)
+            });
+            assert_eq!(different(&together, &apart), 0, "{name}: {draws} draws");
+            assert_eq!(stage.draws(0), draws, "{name}");
         }
     }
 }

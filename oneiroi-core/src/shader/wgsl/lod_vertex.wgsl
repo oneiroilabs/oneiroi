@@ -30,5 +30,6 @@ fn vs_main(@location(0) bucket_and_vertex: u32, @builtin(instance_index) instanc
     // own, and is what is coloured.
     out.group = record;
     material_vertex(&out, sub.piece, sub_uv(sub, uv), point);
+    material_record(&out, record);
     return out;
 }

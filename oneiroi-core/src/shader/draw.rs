@@ -491,6 +491,12 @@ pub(super) fn vertex_output(
 fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f32>, point: SurfacePoint) {{}}
 "
         );
+        if lod {
+            let _ = writeln!(
+                out,
+                "fn material_record(out: ptr<function, VertexOutput>, record: u32) {{}}\n"
+            );
+        }
         return;
     }
     let instanced = piece == "Placed";
@@ -503,10 +509,13 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
     @location(7) @interpolate(flat) origin: vec3<f32>,
     @location(8) rest_normal: vec3<f32>,
     @location(9) meters: vec2<f32>,
+    // Where the constants of its material start: the material of its run.
+    @location(10) @interpolate(flat) material_base: u32,
 }}
 
 fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f32>, point: SurfacePoint) {{
     (*out).world = point.position;
+    (*out).material_base = 0u;
     (*out).uv = uv;
     (*out).meters = surface_meters(piece, uv);"
     );
@@ -535,6 +544,17 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
 ",
         }
     );
+    if lod {
+        // Where the constants of the material of the record start, which
+        // the prepass found in the run table.
+        let _ = writeln!(
+            out,
+            "fn material_record(out: ptr<function, VertexOutput>, record: u32) {{
+    (*out).material_base = lod_records[record * LOD_RECORD_WORDS + 9u];
+}}
+"
+        );
+    }
 }
 
 /// The fragment stage of a draw with a material: its constants, the
@@ -558,8 +578,11 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
         out,
         "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_constants: array<vec4<f32>>;
 
+// Where the constants of the material of this pixel start.
+var<private> material_base: u32;
+
 fn material_constant(index: u32) -> vec4<f32> {{
-    return material_constants[index];
+    return material_constants[material_base + index];
 }}
 {images}
 {MATERIAL_INTERFACE}
@@ -567,6 +590,7 @@ fn material_constant(index: u32) -> vec4<f32> {{
 {wgsl}
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
+    material_base = input.material_base;
     var pixel: MaterialInput;
     pixel.world_position = input.world;
     pixel.rest_position = input.rest;
@@ -591,6 +615,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
             "
 @fragment
 fn fs_depth(input: VertexOutput) {{
+    material_base = input.material_base;
     var pixel: MaterialInput;
     pixel.world_position = input.world;
     pixel.rest_position = input.rest;
@@ -676,7 +701,7 @@ fn material_images(material: DrawMaterial<'_>) -> String {
 fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
     let dx = dpdx(uv);
     let dy = dpdy(uv);
-    let at = bitcast<u32>(material_constants[{constants}u + image].x);
+    let at = bitcast<u32>(material_constant({constants}u + image).x);
 {read}}}",
                 constants = material.constants,
                 read = read("material_images[at]"),

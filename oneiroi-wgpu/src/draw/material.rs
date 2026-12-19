@@ -52,12 +52,21 @@ pub struct ViewMaterial<'a> {
 }
 
 pub(super) struct UsedMaterial {
+    pub(super) wgsl: Arc<str>,
+    pub(super) structure: u64,
+    pub(super) settings: MaterialSettings,
+    pub(super) constants: Vec<(wgpu::Buffer, Handle)>,
+    pub(super) print: u64,
+    pub(super) images: Vec<ImageId>,
+}
+
+/// What a pipeline of a material is made from, see [`UsedMaterial`].
+pub(super) struct MaterialShape {
     wgsl: Arc<str>,
     structure: u64,
     settings: MaterialSettings,
-    constants: Vec<(wgpu::Buffer, Handle)>,
-    print: u64,
-    images: Vec<ImageId>,
+    constants: u32,
+    textures: u32,
 }
 
 /// What the constants of a view were last copied from and into, see
@@ -73,6 +82,48 @@ pub(super) struct Copied {
 }
 
 impl UsedMaterial {
+    pub(super) fn shape(&self) -> MaterialShape {
+        MaterialShape {
+            wgsl: self.wgsl.clone(),
+            structure: self.structure,
+            settings: self.settings,
+            constants: self.constants.len() as u32,
+            textures: self.images.len() as u32,
+        }
+    }
+
+    /// Fills `self` with `material`, keeping its vectors.
+    pub(super) fn set(&mut self, material: &ViewMaterial<'_>) {
+        if self.structure != material.structure {
+            self.wgsl = material.wgsl.clone();
+            self.structure = material.structure;
+        }
+        self.settings = material.settings;
+        self.print = material.print;
+        self.constants.clear();
+        self.constants.extend(
+            material
+                .constants
+                .iter()
+                .map(|(buffer, handle)| ((*buffer).clone(), *handle)),
+        );
+        self.images.clear();
+        self.images.extend_from_slice(material.images);
+    }
+
+    pub(super) fn new(material: &ViewMaterial<'_>) -> Self {
+        let mut used = Self {
+            wgsl: material.wgsl.clone(),
+            structure: material.structure,
+            settings: material.settings,
+            constants: Vec::new(),
+            print: material.print,
+            images: Vec::new(),
+        };
+        used.set(material);
+        used
+    }
+
     /// Whether the camera may skip what faces away from it.
     pub(super) fn one_sided(used: Option<&Self>) -> bool {
         match used.map(|used| used.settings.faces) {
@@ -112,7 +163,7 @@ impl MaterialDraw {
 }
 
 /// Bytes of one constant in the buffer of a view, a `vec4<f32>`.
-const CONSTANT_BYTES: u64 = 16;
+pub(super) const CONSTANT_BYTES: u64 = 16;
 
 impl DrawStage {
     /// Draws the value of view `index` with `material` from the next time
@@ -128,35 +179,20 @@ impl DrawStage {
         if self.used.len() <= index {
             self.used.resize_with(index + 1, || None);
         }
+        // One material for all of the value: no runs.
+        if let Some(runs) = self.runs.get_mut(index) {
+            runs.clear();
+        }
         let Some(material) = material else {
             self.used[index] = None;
             return;
         };
-        // The vector of the last frame is used again: most frames draw the
-        // same material.
-        let used = self.used[index].get_or_insert_with(|| UsedMaterial {
-            wgsl: material.wgsl.clone(),
-            structure: material.structure,
-            settings: material.settings,
-            constants: Vec::new(),
-            print: material.print,
-            images: Vec::new(),
-        });
-        if used.structure != material.structure {
-            used.wgsl = material.wgsl.clone();
-            used.structure = material.structure;
+        // The vectors of the last frame are used again: most frames draw
+        // the same material.
+        match &mut self.used[index] {
+            Some(used) => used.set(&material),
+            None => self.used[index] = Some(UsedMaterial::new(&material)),
         }
-        used.settings = material.settings;
-        used.print = material.print;
-        used.constants.clear();
-        used.constants.extend(
-            material
-                .constants
-                .iter()
-                .map(|(buffer, handle)| ((*buffer).clone(), *handle)),
-        );
-        used.images.clear();
-        used.images.extend_from_slice(material.images);
     }
 
     /// The images materials read, made with the [checker](ImageId::CHECKER)
@@ -177,7 +213,7 @@ impl DrawStage {
 
     /// How shaders get at images: the way of [`DrawStage::images`] once
     /// there are some, the best of `device` until then.
-    fn image_access(&self, device: &wgpu::Device) -> Access {
+    pub(super) fn image_access(&self, device: &wgpu::Device) -> Access {
         self.images
             .as_ref()
             .map_or_else(|| image_access(device), Images::access)
@@ -290,15 +326,28 @@ impl DrawStage {
         kind: Kind,
         pass: Pass,
     ) -> Option<MaterialKey> {
+        let shape = self.used(index).map(UsedMaterial::shape);
+        self.material_key(device, drawable, kind, pass, shape)
+    }
+
+    /// [`DrawStage::material_pipeline`] of a material of `shape`, or of
+    /// none.
+    pub(super) fn material_key(
+        &mut self,
+        device: &wgpu::Device,
+        drawable: &Drawable,
+        kind: Kind,
+        pass: Pass,
+        shape: Option<MaterialShape>,
+    ) -> Option<MaterialKey> {
         if drawable.topology != Topology::Surface {
             return None;
         }
-        let used = self.used(index);
-        let structure = match (pass, used) {
+        let structure = match (pass, &shape) {
             (Pass::Color, None) => return None,
-            (Pass::Color, Some(used)) => used.structure,
-            (Pass::Depth, Some(used)) => match used.settings.alpha_mode {
-                AlphaMode::Mask => used.structure,
+            (Pass::Color, Some(shape)) => shape.structure,
+            (Pass::Depth, Some(shape)) => match shape.settings.alpha_mode {
+                AlphaMode::Mask => shape.structure,
                 AlphaMode::Opaque => OPAQUE_DEPTH,
             },
             (Pass::Depth, None) => OPAQUE_DEPTH,
@@ -311,10 +360,15 @@ impl DrawStage {
         let job = MaterialJob {
             key,
             drawable: *drawable,
-            wgsl: used.map_or_else(|| Arc::from(""), |used| used.wgsl.clone()),
-            settings: used.map(|used| used.settings).unwrap_or_default(),
-            constants: used.map_or(0, |used| used.constants.len() as u32),
-            textures: used.map_or(0, |used| used.images.len() as u32),
+            wgsl: shape
+                .as_ref()
+                .map_or_else(|| Arc::from(""), |shape| shape.wgsl.clone()),
+            settings: shape
+                .as_ref()
+                .map(|shape| shape.settings)
+                .unwrap_or_default(),
+            constants: shape.as_ref().map_or(0, |shape| shape.constants),
+            textures: shape.as_ref().map_or(0, |shape| shape.textures),
             images: access,
         };
         self.queue_materials(device, vec![job]);
