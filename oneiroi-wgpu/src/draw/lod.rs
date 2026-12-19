@@ -7,7 +7,7 @@ use oneiroi_core::{
     shader::{LOD_RECORD_WORDS, LOD_STATE_WORDS, LOD_VIEWS_WORDS},
 };
 
-use super::pipelines::Kind;
+use super::{pipelines::Kind, uniforms::Slice};
 use crate::background::PipelineCache;
 
 /// How many records the LOD prepass has for the pieces of patches which
@@ -72,7 +72,7 @@ pub(super) struct LodBuffers {
 /// state.
 pub(super) struct ViewPrepass {
     pub(super) page: wgpu::Buffer,
-    pub(super) buffers: Vec<wgpu::Buffer>,
+    pub(super) buffers: Vec<Slice>,
 }
 
 /// The views of a type which go through the LOD prepass together, each
@@ -82,7 +82,7 @@ pub(super) struct PrepassGroup {
     key: (&'static str, Kind),
     page: wgpu::Buffer,
     /// What each of the views binds, see [`ViewPrepass`].
-    views: Vec<Vec<wgpu::Buffer>>,
+    views: Vec<Vec<Slice>>,
     pub(super) bind_group: wgpu::BindGroup,
     /// How many workgroups each step takes, [`LOD_VIEWS_WORDS`].
     pub(super) args: wgpu::Buffer,
@@ -261,7 +261,7 @@ impl PrepassGroup {
             .map(|at| {
                 views
                     .iter()
-                    .map(|view| view.buffers[at].as_entire_buffer_binding())
+                    .map(|view| view.buffers[at].binding())
                     .collect()
             })
             .collect();

@@ -23,7 +23,7 @@ pub struct Instanced<'a> {
 pub(super) fn instanced_bindings<'a>(
     rows: &'a wgpu::Buffer,
     groups: &'a wgpu::Buffer,
-    args: &'a wgpu::Buffer,
+    args: &'a super::uniforms::Slice,
     visible: &'a wgpu::Buffer,
 ) -> [wgpu::BindGroupEntry<'a>; 4] {
     [
@@ -41,7 +41,7 @@ pub(super) fn instanced_bindings<'a>(
         },
         wgpu::BindGroupEntry {
             binding: 5,
-            resource: args.as_entire_binding(),
+            resource: args.resource(),
         },
     ]
 }

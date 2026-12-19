@@ -5,7 +5,7 @@ use oneiroi_core::{
     node::Drawable,
     shader::{
         self, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
-        SCATTER_TILES_ARGS, ScatterArgs, ShaderError,
+        SCATTER_TILES_ARGS, ShaderError,
     },
     store::Handle,
     types::{DataType, DistributeRecipe, InstanceRow},
@@ -135,7 +135,6 @@ impl ScatterPipelines {
 /// What a view needs to make copies on points: the rows it makes, its
 /// work, and where the arguments of its indirect passes are copied to.
 pub(super) struct Scattering {
-    pub(super) uniform: wgpu::Buffer,
     pub(super) work: wgpu::Buffer,
     pub(super) dispatch: wgpu::Buffer,
     pub(super) rows: wgpu::Buffer,
@@ -147,12 +146,6 @@ pub(super) struct Scattering {
 impl Scattering {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         Self {
-            uniform: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Oneiroi Scatter Args"),
-                size: size_of::<ScatterArgs>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
             work: Self::work(device, (0, 0)),
             dispatch: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Oneiroi Scatter Dispatch"),

@@ -10,6 +10,7 @@ mod prepare;
 mod render;
 mod scatter;
 mod times;
+mod uniforms;
 mod view;
 mod work;
 
@@ -138,6 +139,11 @@ pub struct DrawStage {
     /// The device views are prepared with, which the groups of their LOD
     /// prepass are made on.
     device: Option<wgpu::Device>,
+    /// The queue views are prepared with, which writes their uniforms once
+    /// a frame before their work is recorded.
+    queue: Option<wgpu::Queue>,
+    /// The arguments of every view, uploaded together.
+    uniforms: Mutex<uniforms::Uniforms>,
     /// The views which went through the LOD prepass together last time.
     prepass_groups: Mutex<Vec<PrepassGroup>>,
     /// How long each pass takes, while benchmarks measure it.
@@ -176,6 +182,8 @@ impl DrawStage {
             shared: None,
             bucket_vertices: None,
             device: None,
+            queue: None,
+            uniforms: Mutex::new(uniforms::Uniforms::new()),
             prepass_groups: Mutex::new(Vec::new()),
             times: None,
         }
@@ -192,6 +200,13 @@ impl DrawStage {
     /// this does not grow.
     pub fn constant_copies(&self) -> usize {
         self.constant_copies
+    }
+
+    /// How many writes of the arguments of views there were, and how many
+    /// bytes they took. One at most for each recording of their work, none
+    /// while no view's arguments change.
+    pub fn uniform_uploads(&self) -> (usize, u64) {
+        self.uniforms.lock().expect("never poisoned").uploads()
     }
 
     /// The types whose shader did not compile. They are not drawn.

@@ -17,6 +17,7 @@ use super::{
     material::UsedMaterial,
     pipelines::{Job, Kind, Pass, bucket_vertices},
     scatter::{ROW_WORDS, Scattered, Scattering, reach, scattered_words},
+    uniforms::{Slice, UniformSlot},
     view::{BindKey, Draw, Prepared, ScatterWork, View, Work},
 };
 
@@ -148,6 +149,9 @@ impl DrawStage {
         if self.device.is_none() {
             self.device = Some(device.clone());
         }
+        if self.queue.is_none() {
+            self.queue = Some(queue.clone());
+        }
         self.counts.receive();
         self.counts.fit(device, index + 1);
         let size = (target_size.0.max(1), target_size.1.max(1));
@@ -159,8 +163,13 @@ impl DrawStage {
                 Some(_) if self.views.len() == index => shadow_map.clone().expect("matched"),
                 _ => self.depth(device, size),
             };
-            self.views.push(View::new(device, depth));
+            self.views.push(View::new(depth));
         }
+        let views = self.views.len();
+        self.uniforms
+            .get_mut()
+            .expect("never poisoned")
+            .fit(device, views);
         let slot = &mut self.views[index];
         if let Some(prepared) = slot.prepared.take()
             && prepared
@@ -331,12 +340,17 @@ impl DrawStage {
                 slots: instanced.slots,
                 _padding: [0; 2],
             };
-            queue.write_buffer(&slot.instance_uniform, 0, bytemuck::bytes_of(&args));
+            let args = self.uniforms.get_mut().expect("never poisoned").set(
+                index,
+                UniformSlot::Instance,
+                &args,
+            );
             let culling = slot.culling.get_or_insert_with(|| Culling::new(device));
             culling.fit(device, instances, instanced.spheres.len());
             (
                 instanced.rows.0.clone(),
                 instanced.groups.0.clone(),
+                args,
                 culling.visible.clone(),
             )
         });
@@ -378,7 +392,11 @@ impl DrawStage {
                     max_split,
                     _padding: [0; 2],
                 };
-                queue.write_buffer(&slot.lod_uniform, 0, bytemuck::bytes_of(&args));
+                let args = self.uniforms.get_mut().expect("never poisoned").set(
+                    index,
+                    UniformSlot::Args,
+                    &args,
+                );
                 let buffers = slot.lod.get_or_insert_with(|| LodBuffers::new(device));
                 buffers.fit(device, capacity + extra);
                 let state = buffers.state.clone();
@@ -392,7 +410,7 @@ impl DrawStage {
                             .clone(),
                     },
                 };
-                (&slot.lod_uniform, draw, 0, auto.count)
+                (args, draw, 0, auto.count)
             }
             _ => {
                 let (rings, sides) = (view.rings.max(1), view.sides.max(1));
@@ -405,13 +423,17 @@ impl DrawStage {
                     sides,
                     _padding: 0,
                 };
-                queue.write_buffer(&slot.uniform, 0, bytemuck::bytes_of(&args));
+                let args = self.uniforms.get_mut().expect("never poisoned").set(
+                    index,
+                    UniformSlot::Args,
+                    &args,
+                );
                 let vertices = match drawable.topology {
                     Topology::Surface => rings * sides * 6,
                     Topology::Line => rings * 2,
                 };
                 (
-                    &slot.uniform,
+                    args,
                     Draw::Vertices {
                         vertices,
                         instances,
@@ -458,17 +480,24 @@ impl DrawStage {
                         tiles_capacity: scattering.lists.1,
                         _padding: [0; 3],
                     };
-                    queue.write_buffer(&scattering.uniform, 0, bytemuck::bytes_of(&args));
+                    let args = self.uniforms.get_mut().expect("never poisoned").set(
+                        index,
+                        UniformSlot::Cull,
+                        &args,
+                    );
                     let pipelines = self.scatter[scattered.source.ty.name]
                         .as_ref()
                         .expect("only made with its pipelines");
-                    let key = [
-                        scattered.elements.0.clone(),
-                        culling.spheres.clone(),
-                        scattering.work.clone(),
-                        scattering.rows.clone(),
-                        culling.visible.clone(),
-                    ];
+                    let key = (
+                        [
+                            scattered.elements.0.clone(),
+                            culling.spheres.clone(),
+                            scattering.work.clone(),
+                            scattering.rows.clone(),
+                            culling.visible.clone(),
+                        ],
+                        args,
+                    );
                     let bind_group = match &slot.scatter_bound {
                         Some((bound, bind_group)) if *bound == key => bind_group.clone(),
                         _ => {
@@ -486,7 +515,10 @@ impl DrawStage {
                                 layout: &pipelines.layout,
                                 entries: &[
                                     entry(0, scattered.elements.0),
-                                    entry(1, &scattering.uniform),
+                                    wgpu::BindGroupEntry {
+                                        binding: 1,
+                                        resource: key.1.resource(),
+                                    },
                                     entry(2, &culling.spheres),
                                     entry(3, &scattering.work),
                                     entry(4, &scattering.rows),
@@ -522,12 +554,19 @@ impl DrawStage {
                         vertices,
                         _padding: 0,
                     };
-                    queue.write_buffer(&culling.uniform, 0, bytemuck::bytes_of(&args));
-                    let key = [
-                        instanced.rows.0.clone(),
-                        culling.spheres.clone(),
-                        culling.visible.clone(),
-                    ];
+                    let args = self.uniforms.get_mut().expect("never poisoned").set(
+                        index,
+                        UniformSlot::Cull,
+                        &args,
+                    );
+                    let key = (
+                        [
+                            instanced.rows.0.clone(),
+                            culling.spheres.clone(),
+                            culling.visible.clone(),
+                        ],
+                        args,
+                    );
                     let bind_group = match &slot.cull_bound {
                         Some((bound, bind_group)) if *bound == key => bind_group.clone(),
                         _ => {
@@ -541,7 +580,7 @@ impl DrawStage {
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 1,
-                                        resource: culling.uniform.as_entire_binding(),
+                                        resource: key.1.resource(),
                                     },
                                     wgpu::BindGroupEntry {
                                         binding: 2,
@@ -572,15 +611,11 @@ impl DrawStage {
             }
         }
 
-        // Owned, so that the material can be bound with the same entries
-        // while the view changes.
-        let uniform = uniform.clone();
-        let instance_uniform = slot.instance_uniform.clone();
         let lod_buffers = pipeline.lod.as_ref().and(slot.lod.clone());
         let bind_key = BindKey {
             pipeline: key,
             page: page.clone(),
-            lod: uniform == slot.lod_uniform,
+            args: uniform.clone(),
             instanced: extra.clone(),
             records: lod_buffers.as_ref().map(|buffers| buffers.records.clone()),
         };
@@ -591,11 +626,11 @@ impl DrawStage {
             },
             wgpu::BindGroupEntry {
                 binding: 1,
-                resource: uniform.as_entire_binding(),
+                resource: uniform.resource(),
             },
         ];
-        if let Some((rows, groups, visible)) = &extra {
-            entries.extend(instanced_bindings(rows, groups, &instance_uniform, visible));
+        if let Some((rows, groups, args, visible)) = &extra {
+            entries.extend(instanced_bindings(rows, groups, args, visible));
         }
         if let Some(buffers) = &lod_buffers {
             entries.extend(buffers.entries());
@@ -616,21 +651,20 @@ impl DrawStage {
         let material = material.and_then(|material| {
             self.material_draw(index, device, queue, material, &entries, &bind_key)
         });
-        let slot = &mut self.views[index];
 
         // Which pieces every patch is cut into, how fine each is drawn and
         // which are seen, sorted into buckets: recorded with the draw.
         let prepass = lod_buffers.map(|buffers| {
-            let mut bound = vec![slot.lod_uniform.clone()];
-            if let Some((rows, groups, visible)) = &extra {
+            let mut bound = vec![uniform.clone()];
+            if let Some((rows, groups, args, visible)) = &extra {
                 bound.extend([
-                    rows.clone(),
-                    groups.clone(),
-                    slot.instance_uniform.clone(),
-                    visible.clone(),
+                    Slice::whole(rows),
+                    Slice::whole(groups),
+                    args.clone(),
+                    Slice::whole(visible),
                 ]);
             }
-            bound.extend(buffers.buffers().map(Clone::clone));
+            bound.extend(buffers.buffers().map(Slice::whole));
             ViewPrepass {
                 page: page.clone(),
                 buffers: bound,
