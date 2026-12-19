@@ -53,7 +53,7 @@ fn required(variable: &str) -> bool {
 /// `WGPU_BACKEND` picks the backend.
 pub fn instance() -> wgpu::Instance {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::from_env().unwrap_or(descriptor.backends);
+    descriptor.backends = oneiroi_wgpu::instance_backends();
     descriptor.flags = oneiroi_wgpu::instance_flags();
     wgpu::Instance::new(descriptor)
 }

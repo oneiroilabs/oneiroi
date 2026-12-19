@@ -75,7 +75,7 @@ fn cpu_name() -> String {
 /// `WGPU_DEBUG=1`.
 pub fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::from_env().unwrap_or(descriptor.backends);
+    descriptor.backends = oneiroi_wgpu::instance_backends();
     descriptor.flags = oneiroi_wgpu::instance_flags();
     let instance = wgpu::Instance::new(descriptor);
     let adapter =
