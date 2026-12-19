@@ -20,3 +20,16 @@ fn surface_at(piece: TubePatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
     let normal = sweep_leaning(outwards, outwards * piece.radius, frame.tangent, row.speed, row.growth);
     return SurfacePoint(frame.position + offset + frame.tangent * along, normal);
 }
+
+// The same as `TubePatch::meters`.
+fn surface_meters(piece: TubePatch, uv: vec2<f32>) -> vec2<f32> {
+    let scale = sweep_row_scale(piece.kind, piece.scale, uv.x);
+    if (piece.kind != 0u) {
+        let angle = uv.y * 6.2831855;
+        return vec2<f32>(cos(angle), sin(angle)) * abs(piece.radius) * scale * piece.scale.x;
+    }
+    return vec2<f32>(
+        6.2831855 * uv.y * abs(piece.radius * scale),
+        sweep_spine_meters(piece.segment, piece.span, uv.x),
+    );
+}

@@ -383,3 +383,35 @@ fn tessellate<S: Surface>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         first += count * per_patch;
     }
 }
+
+#[cfg(test)]
+/// How far apart two points close to each other are in meters, for every
+/// step of `step` (in `u` and `v`) over a patch, against how far apart
+/// they are on it: the worst ratio, which is `1` for an exact length. Only
+/// where `keep` says the length is meant to be exact.
+pub(crate) fn stretch<S: Surface>(patch: &S, step: Vec2, keep: impl Fn(f32, f32) -> bool) -> f32 {
+    let mut worst: f32 = 1.0;
+    let steps = 16;
+    for i in 0..steps {
+        for j in 0..steps {
+            let (u, v) = (
+                (i as f32 + 0.5) / steps as f32,
+                (j as f32 + 0.5) / steps as f32,
+            );
+            if !keep(u, v) {
+                continue;
+            }
+            let (a, b) = (patch.point(u, v).0, patch.point(u + step.x, v + step.y).0);
+            let meters = patch
+                .meters(u, v)
+                .distance(patch.meters(u + step.x, v + step.y));
+            let ratio = meters / a.distance(b);
+            worst = if (ratio - 1.0).abs() > (worst - 1.0).abs() {
+                ratio
+            } else {
+                worst
+            };
+        }
+    }
+    worst
+}

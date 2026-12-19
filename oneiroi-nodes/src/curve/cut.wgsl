@@ -77,3 +77,24 @@ fn sweep_row(spine: CubicNurbsSegmentCache, kind: u32, span: vec2<f32>, scale: v
         vec3<f32>(0.0),
     );
 }
+
+// How far the spine runs from the start of its curve to `u` of a patch
+// which covers `span` of `spine`, the same as `spine_meters` on the CPU.
+fn sweep_spine_meters(spine: CubicNurbsSegmentCache, span: vec2<f32>, u: f32) -> f32 {
+    return spine.cumulative_length - spine.length + curve_length_until(spine, mix(span.x, span.y, u));
+}
+
+// The scale of `sweep_row` alone, without the frame of the spine: how
+// large the profile is at `u` of a side, how far out a ring of a cap is.
+fn sweep_row_scale(kind: u32, scale: vec4<f32>, u: f32) -> f32 {
+    if (kind == 1u) {
+        return u;
+    }
+    if (kind == 2u) {
+        return 1.0 - u;
+    }
+    if (kind != 0u) {
+        return 0.0;
+    }
+    return sweep_scale(scale, u).x;
+}

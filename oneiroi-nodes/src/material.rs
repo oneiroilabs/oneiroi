@@ -60,7 +60,9 @@ input_node! {
     /// sphere and a large one, and on every face of a cone. Plane, disk,
     /// cylinder and cone are rolled out exactly; a sphere is exact along its
     /// equator and from pole to pole, a torus around its tube and along the
-    /// ring through it. Curves, sweeps and NURBS give their surface UV.
+    /// ring through it. Tubes and sweeps run along their curve as far as it
+    /// is long and around their profile; NURBS surfaces give their surface
+    /// UV.
     UV_METERS = "material.uv_meters", "UV in Meters", "uv": Shaded::VEC3_INFO
 }
 
