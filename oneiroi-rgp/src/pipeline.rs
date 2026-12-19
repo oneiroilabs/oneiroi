@@ -31,11 +31,13 @@ pub struct Pipeline {
 impl Pipeline {
     /// The GPU the code is for, such as `gfx1101`.
     pub fn target(&self) -> Option<String> {
+        // `amdgcn-amd-amdpal--gfx1101`, or `amdgcn-unknown-amdpal-unknown-gfx1101`
+        // from newer drivers.
         let at = self
             .elf
-            .windows(6)
-            .position(|w| w == b"--gfx1" || w == b"--gfx9")?
-            + 2;
+            .windows(5)
+            .position(|w| w == b"-gfx1" || w == b"-gfx9")?
+            + 1;
         let tail = &self.elf[at..];
         let end = tail.iter().position(|b| !b.is_ascii_alphanumeric())?;
         Some(String::from_utf8_lossy(&tail[..end]).into_owned())
@@ -482,5 +484,40 @@ pub mod msgpack {
             // Extensions aren't used by PAL.
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pipeline;
+
+    fn with_triple(triple: &[u8]) -> Pipeline {
+        let mut elf = b"\x7fELF....".to_vec();
+        elf.extend_from_slice(triple);
+        elf.push(0);
+        Pipeline {
+            api_hash: 0,
+            stages: Vec::new(),
+            entries: Vec::new(),
+            text: Vec::new(),
+            elf,
+        }
+    }
+
+    /// The GPU is found in the target triple of older and newer drivers.
+    #[test]
+    fn the_target_is_found_in_either_triple() {
+        for triple in [
+            &b"amdgcn-amd-amdpal--gfx1101"[..],
+            b"amdgcn-unknown-amdpal-unknown-gfx1101",
+        ] {
+            assert_eq!(with_triple(triple).target().as_deref(), Some("gfx1101"));
+        }
+        assert_eq!(
+            with_triple(b"amdgcn-amd-amdpal--gfx90a")
+                .target()
+                .as_deref(),
+            Some("gfx90a")
+        );
     }
 }
