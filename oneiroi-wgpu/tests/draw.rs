@@ -3297,6 +3297,13 @@ fn instances_with_a_material_fit_the_limits_of_the_editor() {
         common::unchecked("no device of the default limits");
         return;
     };
+    // The limits are checked by wgpu when a layout is made, the same on
+    // every backend. WARP compiles every pipeline of this second device
+    // anew, for minutes: the job of DX12 leaves it to the others.
+    if scene.device.adapter_info().backend == wgpu::Backend::Dx12 {
+        eprintln!("limits of the editor are checked on the other backends");
+        return;
+    }
     // Pipelines of its own: those shared by the other tests are of another
     // device.
     let mut stages = vec![(
