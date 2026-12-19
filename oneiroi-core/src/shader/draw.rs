@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use crate::{
-    material::{AlphaMode, Lighting, MATERIAL_INTERFACE, MaterialSettings, SAMPLERS},
+    material::{AlphaMode, BAKE_ENTRIES, Lighting, MATERIAL_INTERFACE, MaterialSettings, SAMPLERS},
     node::{Drawable, Topology},
     shader::{
         CULL_COUNT, CULL_DRAW, CULL_TASKS, FOLD, LodShader, ShaderError, declare, read_element,
@@ -605,6 +605,33 @@ fn fs_depth(input: VertexOutput) {{
 {discard}}}"
         );
     }
+}
+
+/// The shader a material is baked with, see
+/// [`BAKE_ENTRIES`](crate::material::BAKE_ENTRIES): its `constants` in group
+/// 0 at [`MATERIAL_BINDING`], its `textures` images bound one each from
+/// [`IMAGE_SLOTS_BINDING`] on, since the images it bakes into are among
+/// all the others, and the samplers in group [`LIGHTING_GROUP`] from
+/// [`SAMPLERS_BINDING`] on, the same as for drawing.
+pub fn bake(wgsl: &str, constants: u32, textures: u32) -> String {
+    let images = material_images(DrawMaterial {
+        wgsl,
+        settings: Default::default(),
+        constants,
+        textures,
+        images: Images::Slots,
+    });
+    format!(
+        "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_constants: array<vec4<f32>>;
+
+fn material_constant(index: u32) -> vec4<f32> {{
+    return material_constants[index];
+}}
+{images}
+{MATERIAL_INTERFACE}
+{wgsl}
+{BAKE_ENTRIES}"
+    )
 }
 
 /// The samplers and images of a material, and

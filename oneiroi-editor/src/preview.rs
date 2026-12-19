@@ -5,6 +5,7 @@
 //! executed here, on that device, right before it is shown.
 
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex},
     thread::JoinHandle,
 };
@@ -15,13 +16,18 @@ use iced::{
     widget::shader::{self, Action, Pipeline, Primitive},
 };
 use oneiroi_core::{
-    material::{MaterialSettings, default_material, standard_material},
+    material::{
+        BAKED_ORDER, BakePlan, Generated, MaterialSettings, baked_material, default_baked_material,
+        default_material, standard_material,
+    },
     node::{NodeRegistry, Topology},
     shader::LodColors,
 };
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
     Scattered, ViewMaterial,
+    bake::{BakeMaterial, Baker},
+    images::ImageId,
     light::{Environment, Equirect, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper, read_hdr},
     orbit::OrbitCamera,
 };
@@ -136,6 +142,9 @@ impl<Message> shader::Program<Message> for Preview {
             // Draw again while the detail of a budget is not found yet.
             if budget && session.settling > 0 {
                 session.settling -= 1;
+                return Some(Action::request_redraw());
+            }
+            if session.baking {
                 return Some(Action::request_redraw());
             }
             return None;
@@ -310,6 +319,135 @@ pub struct PreviewPipeline {
     budget: DetailBudget,
     /// The images materials read.
     textures: Textures,
+    /// Bakes materials which can be, see [`Bakes`].
+    bakes: Bakes,
+}
+
+/// What became of the materials of the session which can be baked.
+#[derive(Default)]
+struct Bakes {
+    baker: Option<Baker>,
+    /// By the index of the material in the session.
+    states: Vec<BakeState>,
+    /// The shader of baked materials, by settings.
+    shaders: Vec<(MaterialSettings, Generated)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum BakeState {
+    /// Drawn with a shader of its own: it can not be baked, or there is no
+    /// room for it.
+    Live,
+    /// Drawn with the default material until it is baked.
+    Waiting,
+    /// Baked from what `print` says: its constants and images.
+    Baked { ids: [ImageId; 3], print: u64 },
+}
+
+impl Bakes {
+    /// Bakes every material of `session` which can be and has room, again
+    /// where what it is made from changed, or everything where `images`
+    /// changed.
+    fn update(
+        &mut self,
+        device: &iced::wgpu::Device,
+        queue: &iced::wgpu::Queue,
+        stage: &mut DrawStage,
+        textures: &mut Textures,
+        session: &mut Session,
+        images_changed: bool,
+    ) {
+        let baker = self.baker.get_or_insert_with(|| Baker::new(device));
+        let wanted: Vec<(u64, BakePlan)> = session
+            .materials
+            .iter()
+            .enumerate()
+            .filter_map(|(index, material)| Some((index as u64, material.as_ref()?.bake?)))
+            .collect();
+        let images = stage.images(device, queue);
+        let room = baker.admit(images, &wanted);
+        self.states.resize(session.materials.len(), BakeState::Live);
+        self.states.truncate(session.materials.len());
+        for (index, material) in session.materials.iter().enumerate() {
+            if material
+                .as_ref()
+                .is_none_or(|material| material.bake.is_none())
+            {
+                self.states[index] = BakeState::Live;
+            }
+        }
+        let mut todo = Vec::new();
+        for ((key, _), room) in wanted.iter().zip(room) {
+            let index = *key as usize;
+            if !room {
+                self.states[index] = BakeState::Live;
+                continue;
+            }
+            let Some((material, constants)) = session.material(index as u32) else {
+                continue;
+            };
+            if baker.is_broken(material.structure) {
+                self.states[index] = BakeState::Live;
+                continue;
+            }
+            let ids = textures.ids(&material.textures);
+            let mut hasher = DefaultHasher::new();
+            (material.structure, &material.constants, &ids).hash(&mut hasher);
+            let print = hasher.finish();
+            match self.states[index] {
+                BakeState::Baked { print: baked, .. } if baked == print && !images_changed => {}
+                BakeState::Baked { .. } => todo.push((index, print, material, constants, ids)),
+                BakeState::Live | BakeState::Waiting => {
+                    self.states[index] = BakeState::Waiting;
+                    todo.push((index, print, material, constants, ids));
+                }
+            }
+        }
+        if todo.is_empty() {
+            session.baking = false;
+            return;
+        }
+        let bakes: Vec<BakeMaterial<'_>> = todo
+            .iter()
+            .map(|(index, _, material, constants, ids)| BakeMaterial {
+                key: *index as u64,
+                wgsl: &material.wgsl,
+                structure: material.structure,
+                plan: material.bake.expect("only those which can be"),
+                constants,
+                images: ids,
+            })
+            .collect();
+        let images = stage.images(device, queue);
+        let baked = baker.bake(device, queue, images, &bakes);
+        for ((index, print, material, ..), baked) in todo.iter().zip(baked) {
+            self.states[*index] = match baked {
+                Some(ids) => BakeState::Baked {
+                    ids: BAKED_ORDER.map(|image| ids[image as usize]),
+                    print: *print,
+                },
+                None if baker.is_broken(material.structure) => BakeState::Live,
+                None => self.states[*index],
+            };
+        }
+        let errors = baker.take_errors();
+        drop(bakes);
+        drop(todo);
+        session.image_errors.extend(errors);
+        session.baking = self.states.contains(&BakeState::Waiting);
+    }
+
+    /// The shader of baked materials of `settings`.
+    fn shader(&mut self, settings: MaterialSettings) -> &Generated {
+        let at = match self.shaders.iter().position(|(of, _)| *of == settings) {
+            Some(at) => at,
+            None => {
+                self.shaders.push((settings, baked_material(&settings)));
+                self.shaders.len() - 1
+            }
+        };
+        &self.shaders[at].1
+    }
 }
 
 impl Pipeline for PreviewPipeline {
@@ -333,6 +471,7 @@ impl Pipeline for PreviewPipeline {
             hdr: None,
             budget: DetailBudget::new(0, 8.0),
             textures: Textures::new(),
+            bakes: Bakes::default(),
         }
     }
 }
@@ -422,11 +561,18 @@ impl Shot {
                 device,
                 registry.drawables(),
                 &[
-                    (default.wgsl.clone(), default.structure, default.settings),
+                    (default.wgsl.clone(), default.structure, default.settings, 0),
                     (
                         standard.wgsl,
                         standard.structure,
                         MaterialSettings::default(),
+                        0,
+                    ),
+                    (
+                        default_baked_material().wgsl.clone(),
+                        default_baked_material().structure,
+                        MaterialSettings::default(),
+                        default_baked_material().textures.len() as u32,
                     ),
                 ],
             );
@@ -509,7 +655,8 @@ impl Shot {
         // Images decoded since the last frame, in place of their checker
         // or of what their file was before it was saved again.
         let images = pipeline.stage.images(device, queue);
-        if pipeline.textures.update(images, device, queue) {
+        let images_changed = pipeline.textures.update(images, device, queue);
+        if images_changed {
             session.image_errors = pipeline.textures.errors().map(Into::into).collect();
         }
 
@@ -529,6 +676,19 @@ impl Shot {
                     };
                     let _span = crate::profile::span("views.sync");
                     gpu.sync(store);
+                }
+                // Materials which can be baked are, before anything is drawn
+                // with them: again whenever their values or images changed.
+                {
+                    let _span = crate::profile::span("views.bake");
+                    pipeline.bakes.update(
+                        device,
+                        queue,
+                        &mut pipeline.stage,
+                        &mut pipeline.textures,
+                        session,
+                        images_changed,
+                    );
                 }
                 let mut counted = Some(0);
                 let mut turned_away = Some(0);
@@ -601,28 +761,56 @@ impl Shot {
                     // The constants of the material, wherever they are.
                     // A surface without a material of its own is lit with the
                     // default one, like everything else.
+                    let bake = material
+                        .and_then(|material| pipeline.bakes.states.get(material as usize))
+                        .copied()
+                        .unwrap_or(BakeState::Live);
                     let material = material.and_then(|material| session.material(material));
                     let default = default_material();
-                    let images = match &material {
-                        Some((material, _)) => pipeline.textures.ids(&material.textures),
-                        None => Vec::new(),
+                    let images = match (&material, bake) {
+                        (_, BakeState::Baked { ids, .. }) => ids.to_vec(),
+                        (Some((material, _)), _) => pipeline.textures.ids(&material.textures),
+                        (None, _) => Vec::new(),
                     };
-                    let view_material = match &material {
-                        Some((material, constants)) => Some(ViewMaterial {
-                            wgsl: &material.wgsl,
-                            structure: material.structure,
-                            settings: material.settings,
-                            constants,
-                            images: &images,
-                        }),
-                        None if drawable.topology == Topology::Surface => Some(ViewMaterial {
+                    let baked = match (&material, bake) {
+                        (Some((material, _)), BakeState::Baked { .. }) => {
+                            Some(pipeline.bakes.shader(material.settings).clone())
+                        }
+                        _ => None,
+                    };
+                    let view_material = match (&material, bake) {
+                        (Some((material, _)), BakeState::Baked { .. }) => {
+                            let baked = baked.as_ref().expect("made above");
+                            Some(ViewMaterial {
+                                wgsl: &baked.wgsl,
+                                structure: baked.structure,
+                                settings: material.settings,
+                                constants: &[],
+                                images: &images,
+                            })
+                        }
+                        (Some(_), BakeState::Waiting) => Some(ViewMaterial {
                             wgsl: &default.wgsl,
                             structure: default.structure,
                             settings: default.settings,
                             constants: &[],
                             images: &[],
                         }),
-                        None => None,
+                        (Some((material, constants)), BakeState::Live) => Some(ViewMaterial {
+                            wgsl: &material.wgsl,
+                            structure: material.structure,
+                            settings: material.settings,
+                            constants,
+                            images: &images,
+                        }),
+                        (None, _) if drawable.topology == Topology::Surface => Some(ViewMaterial {
+                            wgsl: &default.wgsl,
+                            structure: default.structure,
+                            settings: default.settings,
+                            constants: &[],
+                            images: &[],
+                        }),
+                        (None, _) => None,
                     };
                     pipeline.stage.use_material(index, view_material);
                     let (store, executor) = session.engine_mut().parts_mut();

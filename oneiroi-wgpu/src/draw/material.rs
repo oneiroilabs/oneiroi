@@ -292,13 +292,14 @@ impl DrawStage {
     /// `drawables` on another thread, in colour and depth: the ones many
     /// surfaces are drawn with, like the default and the standard
     /// materials, so that none of them waits for its shader. Each is
-    /// `(wgsl, structure, settings)`, see [`ViewMaterial`], of a material
-    /// which reads no images.
+    /// `(wgsl, structure, settings, textures)`, see [`ViewMaterial`], of a
+    /// material which reads no constants and `textures` images, like a
+    /// baked one.
     pub fn compile_materials_in_background<'a>(
         &mut self,
         device: &wgpu::Device,
         drawables: impl IntoIterator<Item = &'a Drawable>,
-        materials: &[(Arc<str>, u64, MaterialSettings)],
+        materials: &[(Arc<str>, u64, MaterialSettings, u32)],
     ) {
         let lod = Kind::Lod(match self.mesh_shaders {
             true => oneiroi_core::shader::LodMethod::MeshShader,
@@ -311,7 +312,7 @@ impl DrawStage {
                 continue;
             }
             for kind in [lod, Kind::Fixed] {
-                for (wgsl, structure, settings) in materials {
+                for (wgsl, structure, settings, textures) in materials {
                     let depth = match settings.alpha_mode {
                         AlphaMode::Mask => *structure,
                         AlphaMode::Opaque => OPAQUE_DEPTH,
@@ -329,7 +330,7 @@ impl DrawStage {
                             wgsl: wgsl.clone(),
                             settings: *settings,
                             constants: 0,
-                            textures: 0,
+                            textures: *textures,
                             images: access,
                         });
                     }

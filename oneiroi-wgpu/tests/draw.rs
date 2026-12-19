@@ -13,9 +13,9 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
     material::{
-        AlphaMode, ColorSpace, ConstantKind, Expr, Faces, LayerMask, Lighting, MaterialSettings,
-        STANDARD_INPUTS, ShadedInput, TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureWrap,
-        generate, sampler, standard_material,
+        AlphaMode, BAKED_ORDER, ColorSpace, ConstantKind, Expr, Faces, LayerMask, Lighting,
+        MaterialSettings, STANDARD_INPUTS, ShadedInput, TRIPLANAR_WGSL, TextureDecl, TextureFilter,
+        TextureWrap, bake_plan, baked_material, generate, sampler, standard_material,
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
@@ -29,6 +29,7 @@ use oneiroi_nodes::{
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
     MeshPreview, SharedPipelines, ViewMaterial,
+    bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
     light::{
         Environment, Equirect, SHADOW_SIZE, Sky, SunShadow, Tonemapper, read_hdr, to_rgbe,
@@ -648,6 +649,87 @@ impl Scene {
                 images,
             }),
         );
+    }
+
+    /// Bakes the material [`Scene::colored_by`] makes of the same, with
+    /// `baker`, and draws the surface with what it is baked into from now
+    /// on: `false` if it can not be baked or there is no room for it.
+    fn baked_by(
+        &mut self,
+        stage: &mut DrawStage,
+        baker: &mut Baker,
+        mut exprs: Vec<Expr>,
+        named: &[(u32, &str)],
+        color: u32,
+        images: &[ImageId],
+    ) -> bool {
+        let first = exprs.len() as u32;
+        exprs.extend([
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::F32),
+            Expr::Constant(ConstantKind::Vec3),
+        ]);
+        let mut names: Vec<(u32, &str)> = named.to_vec();
+        names.extend([(first, "one"), (first + 1, "nil"), (first + 2, "zero")]);
+        let settings = MaterialSettings {
+            lighting: Lighting::Unlit,
+            ..Default::default()
+        };
+        let (one, nil, zero) = (first, first + 1, first + 2);
+        let fields = [color, one, one, nil, one, nil, zero, one];
+        let Some(plan) = bake_plan(&exprs, &fields) else {
+            return false;
+        };
+        let generated = generate(&exprs, &fields, &settings);
+        let (store, executor) = self.engine.parts_mut();
+        executor.sync(store);
+        let pages: Vec<_> = generated
+            .constants
+            .iter()
+            .map(|&expr| {
+                let name = names.iter().find(|(at, _)| *at == expr).unwrap().1;
+                let key = self.engine.output_key(&self.instance, name).unwrap();
+                let (store, executor) = self.engine.parts_mut();
+                let handle = store.get(key).unwrap();
+                (executor.page(handle.page).unwrap().clone(), handle)
+            })
+            .collect();
+        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        let (device, queue) = (self.device.clone(), self.queue.clone());
+        let all = stage.images(&device, &queue);
+        if !baker.admit(all, &[(7, plan)])[0] {
+            return false;
+        }
+        let material = BakeMaterial {
+            key: 7,
+            wgsl: &generated.wgsl,
+            structure: generated.structure,
+            plan,
+            constants: &pages,
+            images,
+        };
+        let mut baked = baker.bake(&device, &queue, all, std::slice::from_ref(&material));
+        if baked[0].is_none() {
+            baker.wait_for_pipelines();
+            baked = baker.bake(&device, &queue, all, std::slice::from_ref(&material));
+        }
+        assert!(baker.take_errors().is_empty());
+        let Some(ids) = baked[0] else {
+            return false;
+        };
+        let drawn = baked_material(&settings);
+        let ids = BAKED_ORDER.map(|image| ids[image as usize]);
+        stage.use_material(
+            0,
+            Some(ViewMaterial {
+                wgsl: &drawn.wgsl,
+                structure: drawn.structure,
+                settings,
+                constants: &[],
+                images: &ids,
+            }),
+        );
+        true
     }
 
     /// Draws the surface with the colour of the first of `images` laid on
@@ -2018,7 +2100,7 @@ fn a_material_compiled_up_front_draws_at_once() {
         stage.compile_materials_in_background(
             &scene.device,
             &drawables,
-            &[(shader.wgsl, shader.structure, settings)],
+            &[(shader.wgsl, shader.structure, settings, 0)],
         );
         // The shaders of the types, which compile_in_background makes.
         scene.drawn(&mut stage, view);
@@ -2816,6 +2898,120 @@ fn swapped(uv: vec3<f32>) -> vec3<f32> {
         assert!(off * 20 < lit, "{way}: {off} of {lit} pixels differ");
         let off = different(&meters, &swapped);
         assert!(off * 3 > lit, "{way}: only {off} of {lit} pixels differ");
+    }
+}
+
+/// A material of its surface UV baked looks like it does live, an image
+/// it reads included, on both ways images are bound; one with no room in
+/// the budget is not baked, and one which reads more of the pixel never.
+#[test]
+fn a_baked_material_looks_like_it_does_live() {
+    use oneiroi_nodes::primitive::dim3::PLANE;
+    let Some(mut scene) = primitive_scene_of(&PLANE, &[("width", 3.0), ("depth", 2.0)]) else {
+        return;
+    };
+    const SMOOTH: &str = "
+fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
+    return vec3<f32>(uv.x, 0.5 + 0.5 * sin(uv.y * 6.0), 0.25) * 0.6 + image.rgb * 0.4;
+}";
+    let exprs = |input| {
+        vec![
+            Expr::Input(input),
+            Expr::Texture {
+                texture: TextureDecl {
+                    path: "halves.png".into(),
+                    color: ColorSpace::Linear,
+                },
+                sampler: sampler(TextureWrap::Clamp, TextureFilter::Linear),
+                uv: 0,
+            },
+            Expr::Call {
+                name: "smooth_colour",
+                library: &[SMOOTH],
+                args: [0, 1].into(),
+            },
+        ]
+    };
+    let (device, queue) = (scene.device.clone(), scene.queue.clone());
+    for access in [Access::Bindless, Access::Slots] {
+        if access == Access::Bindless && image_access(&device) != Access::Bindless {
+            continue;
+        }
+        for (way, mut stage) in stages(&scene) {
+            stage.use_images(Images::with_access(&device, &queue, access));
+            let images = stage.images(&device, &queue);
+            let image = images.add(
+                &device,
+                &queue,
+                &halves([200, 40, 40, 255], [40, 40, 200, 255]),
+            );
+            let view = scene.auto(4.0, LodColors::Shaded);
+            let picture = |scene: &mut Scene, stage: &mut DrawStage| {
+                scene.drawn(stage, view);
+                stage.wait_for_pipelines();
+                let picture = scene.drawn(stage, view);
+                assert!(stage.errors().is_empty(), "{way}: {:?}", stage.errors());
+                picture
+            };
+            scene.colored_by(&mut stage, exprs(ShadedInput::SurfaceUv), &[], 2, &[image]);
+            let live = picture(&mut scene, &mut stage);
+            // Made up front, like the editor does: with its images.
+            let settings = MaterialSettings {
+                lighting: Lighting::Unlit,
+                ..Default::default()
+            };
+            let shared = baked_material(&settings);
+            let drawables: Vec<_> = scene.registry.drawables().copied().collect();
+            stage.compile_materials_in_background(
+                &device,
+                &drawables,
+                &[(
+                    shared.wgsl,
+                    shared.structure,
+                    settings,
+                    shared.textures.len() as u32,
+                )],
+            );
+            let mut baker = Baker::new(&device);
+            assert!(scene.baked_by(
+                &mut stage,
+                &mut baker,
+                exprs(ShadedInput::SurfaceUv),
+                &[],
+                2,
+                &[image],
+            ));
+            let baked = picture(&mut scene, &mut stage);
+            let lit = covered(&live);
+            assert!(lit > 500, "{way}: {lit}");
+            let off = different(&live, &baked);
+            assert!(
+                off * 100 < lit,
+                "{access:?} {way}: {off} of {lit} pixels differ"
+            );
+            // Something to tell apart: the image is on both.
+            scene.colored_by(&mut stage, exprs(ShadedInput::SurfaceUv), &[], 0, &[image]);
+            let uv = picture(&mut scene, &mut stage);
+            assert!(different(&uv, &baked) * 2 > lit, "{way}");
+
+            let mut tight = oneiroi_wgpu::bake::Baker::with_budget(&device, 1 << 20);
+            assert!(!scene.baked_by(
+                &mut stage,
+                &mut tight,
+                exprs(ShadedInput::SurfaceUv),
+                &[],
+                2,
+                &[image],
+            ));
+            assert!(!scene.baked_by(
+                &mut stage,
+                &mut baker,
+                exprs(ShadedInput::WorldPosition),
+                &[],
+                2,
+                &[image],
+            ));
+        }
     }
 }
 

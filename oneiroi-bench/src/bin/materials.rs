@@ -403,11 +403,12 @@ impl Bench {
             &self.device,
             self.registry.drawables(),
             &[
-                (default.wgsl.clone(), default.structure, default.settings),
+                (default.wgsl.clone(), default.structure, default.settings, 0),
                 (
                     standard.wgsl,
                     standard.structure,
                     MaterialSettings::default(),
+                    0,
                 ),
             ],
         );

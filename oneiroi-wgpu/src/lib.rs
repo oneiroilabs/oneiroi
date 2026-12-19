@@ -1,4 +1,5 @@
 pub mod background;
+pub mod bake;
 pub mod budget;
 pub mod draw;
 pub mod executor;
