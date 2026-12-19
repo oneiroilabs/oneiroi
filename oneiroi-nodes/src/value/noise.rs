@@ -9,7 +9,7 @@
 
 use glam::{IVec3, Vec3};
 use oneiroi_core::{
-    material::Shaded,
+    material::{Fineness, Known, Shaded},
     node::{Caps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
 };
 
@@ -259,6 +259,32 @@ pub fn noise(point: Vec3, detail: f32, roughness: f32, footprint: f32) -> f32 {
     0.5 + 0.5 * sum / total.max(1e-6)
 }
 
+/// How fine the version per pixel is: its finest octave is `2^detail`
+/// cells per unit of the point, and a bake keeps an octave whole only
+/// where a texel is at most a quarter of its cells wide (see `seen` in
+/// [`noise`]), measured the way `fwidth` measures it, which is up to `√2`
+/// times wider than the point moves.
+pub(super) fn noise_fineness(args: &[Fineness]) -> Fineness {
+    let [vectors, scale, detail, _roughness] = args else {
+        return Fineness::UNKNOWN;
+    };
+    if vectors.rate == 0.0 {
+        return Fineness::single(Known::No);
+    }
+    let (Some(scale), Some(detail)) = (scale.value(), detail.value()) else {
+        return Fineness::UNKNOWN;
+    };
+    let finest = detail.x.clamp(0.0, 15.0).ceil();
+    let cells = vectors.rate * scale.x.abs() * finest.exp2();
+    Fineness {
+        // A cell blends its corners smoothly: it changes by at most
+        // about one and a half per cell.
+        rate: 1.5 * cells,
+        texels: vectors.texels.max(4.0 * std::f32::consts::SQRT_2 * cells),
+        known: Known::No,
+    }
+}
+
 fn noise_kernel(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<Vec3>(0);
     let (scale, detail, roughness) = (
@@ -317,6 +343,61 @@ mod tests {
         let expected = 0.5 + (coarse - 0.5) * total_coarse / total_all;
         assert!((seen - expected).abs() < 1e-6, "{seen} {expected}");
         assert_ne!(seen, all);
+    }
+
+    /// A bake of noise of the surface UV is just large enough to keep
+    /// every octave it is asked for whole: drawn into an image of the
+    /// size its fineness picks, each texel is what the noise is without
+    /// any footprint, and in one half as wide the finest octave fades.
+    /// The footprint is what `fwidth` gives where the UV runs over the
+    /// image once.
+    #[test]
+    fn a_bake_of_noise_keeps_every_octave_and_no_more() {
+        let number = |x: f32| Fineness::single(Known::Value(Vec3::new(x, 0.0, 0.0)));
+        for (scale, detail) in [(5.0, 2.0), (3.0, 0.5), (40.0, 3.0), (12.0, 0.0)] {
+            let fine = noise_fineness(&[
+                Fineness::SURFACE_UV,
+                number(scale),
+                number(detail),
+                number(0.5),
+            ]);
+            let size = fine.size();
+            let bake = |size: u32| {
+                let footprint = std::f32::consts::SQRT_2 * scale / size as f32;
+                (0..64).map(move |at| {
+                    let uv = Vec3::new(at as f32 / 64.0 + 0.003, (at * 7 % 64) as f32 / 64.0, 0.0);
+                    let point = uv * scale;
+                    (
+                        noise(point, detail, 0.5, footprint),
+                        noise(point, detail, 0.5, 0.0),
+                    )
+                })
+            };
+            assert!(
+                bake(size).all(|(baked, live)| baked == live),
+                "{scale} {detail}: {size}"
+            );
+            assert!(
+                bake(size / 2).any(|(baked, live)| baked != live),
+                "{scale} {detail}: {size} is larger than it needs"
+            );
+        }
+        // Where its scale is worked out on the GPU, it cannot tell.
+        let unknown = noise_fineness(&[
+            Fineness::SURFACE_UV,
+            Fineness::single(Known::No),
+            number(2.0),
+            number(0.5),
+        ]);
+        assert_eq!(unknown.size(), oneiroi_core::material::BAKE_SIZE);
+        // Noise of a single point is a single value.
+        let single = noise_fineness(&[
+            Fineness::single(Known::No),
+            number(5.0),
+            number(2.0),
+            number(0.5),
+        ]);
+        assert_eq!((single.rate, single.texels), (0.0, 0.0));
     }
 
     #[test]

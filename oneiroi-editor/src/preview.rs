@@ -392,7 +392,7 @@ impl Bakes {
             }
             let ids = textures.ids(&material.textures);
             let mut hasher = DefaultHasher::new();
-            (material.structure, &material.constants, &ids).hash(&mut hasher);
+            (material.structure, &material.constants, &ids, material.bake).hash(&mut hasher);
             let print = hasher.finish();
             match self.states[index] {
                 BakeState::Baked { print: baked, .. } if baked == print && !images_changed => {}

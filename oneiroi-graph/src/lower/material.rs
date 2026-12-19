@@ -5,9 +5,11 @@
 
 use std::sync::Arc;
 
+use glam::Vec3;
+
 use oneiroi_core::{
     material::{
-        AlphaMode, BakePlan, ColorSpace, ConstantKind, Expr, Faces, Lighting, MATERIAL,
+        AlphaMode, BakePlan, ColorSpace, ConstantKind, Expr, Faces, Fineness, Lighting, MATERIAL,
         MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput, STANDARD_INPUTS,
         STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, TRIPLANAR_WGSL, TextureDecl,
         TextureFilter, TextureInput, TextureWrap, TriplanarInput, bake_plan, generate, sampler,
@@ -315,6 +317,7 @@ impl Lowerer<'_> {
                 name,
                 library,
                 inputs,
+                fineness,
             } => {
                 let mut call: Vec<u32> = inputs
                     .iter()
@@ -327,6 +330,7 @@ impl Lowerer<'_> {
                     name,
                     library,
                     args: call.into(),
+                    fineness,
                 });
                 Ok(match node.outputs {
                     [one] => vec![Arg::Shaded(call, per_pixel(one))],
@@ -371,6 +375,7 @@ impl Lowerer<'_> {
                     name: "standard_material",
                     library: &[STANDARD_WGSL],
                     args: call.into(),
+                    fineness: Fineness::unknown,
                 });
                 let fields: Vec<u32> = SURFACE_FIELDS
                     .iter()
@@ -439,6 +444,7 @@ impl Lowerer<'_> {
                         name,
                         library: &[TRIPLANAR_WGSL],
                         args: args.into(),
+                        fineness: Fineness::unknown,
                     })
                 };
                 let world = self.push(Expr::Input(ShadedInput::WorldPosition));
@@ -509,7 +515,7 @@ impl Lowerer<'_> {
             settings,
             constants,
             textures: generated.textures.into(),
-            bake: bake_plan(&self.exprs, fields),
+            bake: bake_plan(&self.exprs, fields, |expr| self.known(expr)),
         });
         Ok(self.materials.len() - 1)
     }
@@ -583,6 +589,21 @@ impl Lowerer<'_> {
         let expr = self.push(Expr::Constant(kind));
         self.constants.insert(expr, slot);
         expr
+    }
+
+    /// The value of the constant expression `expr` where it is baked into
+    /// the program, as a vector: a number in `x`.
+    fn known(&self, expr: u32) -> Option<Vec3> {
+        let slot = *self.constants.get(&expr)?;
+        let SlotSource::Const { words, .. } = &self.builder.slot(slot).source else {
+            return None;
+        };
+        let word = |at: usize| words.get(at).map(|word| f32::from_bits(*word));
+        match ConstantKind::of(&self.builder.slot_type(slot))? {
+            ConstantKind::F32 => Some(Vec3::new(word(0)?, 0.0, 0.0)),
+            ConstantKind::Vec3 => Some(Vec3::new(word(0)?, word(1)?, word(2)?)),
+            ConstantKind::U32 => Some(Vec3::new(*words.first()? as f32, 0.0, 0.0)),
+        }
     }
 
     /// The path of the image named at `port`: an empty one where none is

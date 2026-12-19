@@ -8,8 +8,8 @@
 use glam::Vec3;
 use oneiroi_core::{
     material::{
-        AlphaMode, ColorSpace, Faces, IMAGE, LayerMask, Lighting, MATERIAL, Shaded, ShadedInput,
-        ShaderOp, TextureFilter, TextureWrap,
+        AlphaMode, ColorSpace, Faces, Fineness, IMAGE, LayerMask, Lighting, MATERIAL, Shaded,
+        ShadedInput, ShaderOp, TextureFilter, TextureWrap,
     },
     node::{GenericPort, NodeDef, NodeRegistry, PortDecl},
 };
@@ -414,6 +414,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 name: "material_position",
                 library: &[POSITION_WGSL],
                 inputs: &[Normal, RestNormal],
+                fineness: Fineness::unknown,
             },
         ),
         (&SURFACE_UV, ShaderOp::Input(SurfaceUv)),
@@ -426,6 +427,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 name: "material_position",
                 library: &[POSITION_WGSL],
                 inputs: &[WorldPosition, RestPosition],
+                fineness: Fineness::unknown,
             },
         ),
         (
@@ -434,6 +436,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 name: "material_random",
                 library: &[RANDOM_WGSL],
                 inputs: &[Instance],
+                fineness: Fineness::unknown,
             },
         ),
     ] {
@@ -539,6 +542,7 @@ mod tests {
                 name: "material_random",
                 library: &[RANDOM_WGSL],
                 args: [2, 3].into(),
+                fineness: Fineness::unknown,
             },
             Expr::Input(SurfaceUv),
             Expr::Field { of: 5, field: "x" },
@@ -551,6 +555,7 @@ mod tests {
                 name: "material_position",
                 library: &[POSITION_WGSL],
                 args: [10, 0, 3].into(),
+                fineness: Fineness::unknown,
             },
             Expr::Texture {
                 texture: TextureDecl {
@@ -566,6 +571,7 @@ mod tests {
                 name: "material_position",
                 library: &[POSITION_WGSL],
                 args: [9, 15, 3].into(),
+                fineness: Fineness::unknown,
             },
         ];
         // base color, alpha, cutoff, metallic, roughness, reflectance,

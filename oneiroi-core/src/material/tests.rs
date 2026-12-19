@@ -14,11 +14,13 @@ fn exprs() -> (Vec<Expr>, Vec<ExprId>) {
             name: "scale_it",
             library: &[SCALE],
             args: [0, 1].into(),
+            fineness: Fineness::unknown,
         },
         Expr::Call {
             name: "length_of",
             library: &[LENGTH, SCALE],
             args: [2].into(),
+            fineness: Fineness::unknown,
         },
         Expr::Constant(ConstantKind::F32),
         Expr::Constant(ConstantKind::F32),
@@ -91,6 +93,7 @@ fn the_structure_changes_with_the_shader_and_the_settings_only() {
         name: "length_of",
         library: &[LENGTH],
         args: [9].into(),
+        fineness: Fineness::unknown,
     });
     let mut changed = fields.clone();
     changed[4] = 10;
@@ -147,19 +150,22 @@ fn the_default_material_is_valid() {
 #[test]
 fn only_a_material_of_its_surface_uv_is_baked() {
     let (exprs, fields) = exprs();
-    let plan = bake_plan(&exprs, &fields).unwrap();
+    let plan = bake_plan(&exprs, &fields, |_| None).unwrap();
     // The base colour and the roughness read the uv, the glow does not.
     assert_eq!(plan.sizes, [BAKE_SIZE, BAKE_SIZE, 1]);
     assert_eq!(plan.cost, exprs.len() as u32);
 
     let constant = vec![1, 4, 5, 5, 7, 7, 6, 8];
-    assert_eq!(bake_plan(&exprs, &constant).unwrap().sizes, [1, 1, 1]);
+    assert_eq!(
+        bake_plan(&exprs, &constant, |_| None).unwrap().sizes,
+        [1, 1, 1]
+    );
 
     let mut normal = exprs.clone();
     normal.push(Expr::Field { of: 9, field: "x" });
     let mut reads = fields.clone();
     reads[7] = 10;
-    assert_eq!(bake_plan(&normal, &reads), None);
+    assert_eq!(bake_plan(&normal, &reads, |_| None), None);
 
     // Through an image read at a place made of the normal too.
     let mut image = exprs.clone();
@@ -177,12 +183,63 @@ fn only_a_material_of_its_surface_uv_is_baked() {
     });
     let mut reads = fields.clone();
     reads[6] = 11;
-    assert_eq!(bake_plan(&image, &reads), None);
+    assert_eq!(bake_plan(&image, &reads, |_| None), None);
     let mut uv = image.clone();
     if let Expr::Texture { uv, .. } = &mut uv[10] {
         *uv = 0;
     }
-    assert_eq!(bake_plan(&uv, &reads).unwrap().sizes, [BAKE_SIZE; 3]);
+    assert_eq!(
+        bake_plan(&uv, &reads, |_| None).unwrap().sizes,
+        [BAKE_SIZE; 3]
+    );
+}
+
+/// A pattern of the uv as many texels fine as the constant it is
+/// scaled by, where that is known.
+fn as_fine_as_its_scale(args: &[Fineness]) -> Fineness {
+    match args[1].value() {
+        Some(scale) => Fineness {
+            rate: args[0].rate * scale.x,
+            texels: args[0].rate * scale.x,
+            known: Known::No,
+        },
+        None => Fineness::UNKNOWN,
+    }
+}
+
+/// Each image of a bake is as large as the finest of its fields needs,
+/// rounded up to a power of two between the smallest and the largest
+/// bake; where lowering does not know how fine a field is, as large as a
+/// bake is by default. The uv itself is drawn by the filter as it is.
+#[test]
+fn a_bake_is_as_large_as_its_finest_field_needs() {
+    let (mut exprs, mut fields) = exprs();
+    if let Expr::Call { fineness, .. } = &mut exprs[2] {
+        *fineness = as_fine_as_its_scale;
+    }
+    // The roughness is the uv, the base colour the scaled pattern.
+    fields[4] = 0;
+    let scaled = |fields: &[ExprId], scale: Option<f32>| {
+        bake_plan(&exprs, fields, |expr| {
+            (expr == 1).then_some(glam::Vec3::splat(scale?))
+        })
+        .unwrap()
+        .sizes
+    };
+    assert_eq!(scaled(&fields, Some(300.0)), [512, BAKE_MIN_SIZE, 1]);
+    assert_eq!(
+        scaled(&fields, Some(0.5)),
+        [BAKE_MIN_SIZE, BAKE_MIN_SIZE, 1]
+    );
+    assert_eq!(
+        scaled(&fields, Some(1e6)),
+        [BAKE_MAX_SIZE, BAKE_MIN_SIZE, 1]
+    );
+    assert_eq!(scaled(&fields, None), [BAKE_SIZE, BAKE_MIN_SIZE, 1]);
+    // The alpha shares the image of the base colour: the finer one wins.
+    fields[1] = 2;
+    fields[0] = 0;
+    assert_eq!(scaled(&fields, Some(300.0)), [512, BAKE_MIN_SIZE, 1]);
 }
 
 /// Every baked material of the same settings shares one shader whatever

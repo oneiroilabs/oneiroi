@@ -2856,11 +2856,11 @@ mod tests {
     }
 
     /// A material of single values or of where on its patch a pixel is is
-    /// baked, with large images only where it needs them; one of where in
-    /// the world a pixel is never.
+    /// baked, each image as large as the pattern in it is fine; one of
+    /// where in the world a pixel is never.
     #[test]
     fn a_material_of_its_surface_uv_is_baked() {
-        use oneiroi_core::material::BAKE_SIZE;
+        use oneiroi_core::material::{BAKE_MAX_SIZE, BAKE_MIN_SIZE, BAKE_SIZE};
         let mut document = Document::example();
         let [_, _, sweep] = nodes(&document);
         let output = document.add_node("material.output", [540.0, 300.0]);
@@ -2884,7 +2884,22 @@ mod tests {
         assert_eq!(bake(&document), Some([1, 1, 1]));
         let uv = document.add_node("material.surface_uv", [300.0, 300.0]);
         assert!(document.connect(uv, "uv", output, "base_color"));
-        assert_eq!(bake(&document), Some([BAKE_SIZE, 1, 1]));
+        assert_eq!(bake(&document), Some([BAKE_MIN_SIZE, 1, 1]));
+        // Noise of the uv: four texels and a bit to a cell of its finest
+        // octave, 5 x 2^2 cells, so 113 rounded up.
+        let noise = document.add_node("value.noise", [300.0, 200.0]);
+        assert!(document.connect(uv, "uv", noise, "vectors"));
+        assert!(document.connect(noise, "values", output, "perceptual_roughness"));
+        assert!(document.set_input(noise, "scale", "5"));
+        assert_eq!(bake(&document), Some([BAKE_MIN_SIZE, 128, 1]));
+        assert!(document.set_input(noise, "scale", "40"));
+        assert_eq!(bake(&document), Some([BAKE_MIN_SIZE, 1024, 1]));
+        assert!(document.set_input(noise, "detail", "6"));
+        assert_eq!(bake(&document), Some([BAKE_MIN_SIZE, BAKE_MAX_SIZE, 1]));
+        // A scale worked out by the graph is only known on the GPU.
+        let math = document.add_node("value.math", [100.0, 200.0]);
+        assert!(document.connect(math, "values", noise, "scale"));
+        assert_eq!(bake(&document), Some([BAKE_MIN_SIZE, BAKE_SIZE, 1]));
         let position = document.add_node("material.position", [300.0, 400.0]);
         assert!(document.connect(position, "position", output, "emissive"));
         assert_eq!(bake(&document), None);
