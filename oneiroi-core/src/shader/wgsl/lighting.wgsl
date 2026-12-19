@@ -62,8 +62,8 @@ fn lighting_irradiance(normal: vec3<f32>) -> vec3<f32> {
 // screen: what is drawn coarser on screen than in the shadow map lies
 // inside what the shadow map holds, by less than a pixel where steps are
 // a few pixels long.
-fn lighting_sunlit(position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32) -> f32 {
-    let pixel = max(length(dpdx(position)), length(dpdy(position)));
+// `pixel` is the footprint of a pixel there, see `lighting_footprint`.
+fn lighting_sunlit(position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, pixel: f32) -> f32 {
     if (lighting.shadowed == 0.0) {
         return 1.0;
     }
@@ -116,10 +116,18 @@ fn lighting_environment_brdf(f0: vec3<f32>, perceptual_roughness: f32, n_dot_v: 
     return f0 * ab.x + ab.y;
 }
 
+// How far apart neighbouring pixels are at `position` on the surface. Call
+// it where all of the quad still runs, before any branch or discard: in
+// control flow that differs within a quad, derivatives are undefined, and
+// some GPUs then give garbage.
+fn lighting_footprint(position: vec3<f32>) -> f32 {
+    return max(length(dpdx(position)), length(dpdy(position)));
+}
+
 // The colour of a lit pixel at `position` with `surface`, before the
-// tonemapper. Both sides are lit alike: a surface which faces the wrong way
+// tonemapper, `pixel` its footprint, see `lighting_footprint`. Both sides are lit alike: a surface which faces the wrong way
 // is lit on the side the camera sees.
-fn lighting_shade(surface: MaterialSurface, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+fn lighting_shade(surface: MaterialSurface, position: vec3<f32>, normal: vec3<f32>, pixel: f32) -> vec3<f32> {
     let view = normalize(lighting.eye.xyz - position * lighting.eye.w);
     var n = normalize(normal);
     if (dot(n, view) < 0.0) {
@@ -142,7 +150,7 @@ fn lighting_shade(surface: MaterialSurface, position: vec3<f32>, normal: vec3<f3
         * lighting_fresnel(f0, saturate(dot(view, h)));
     var sun = vec3<f32>(0.0);
     if (n_dot_l > 0.0) {
-        let sunlit = lighting_sunlit(position, n, n_dot_l);
+        let sunlit = lighting_sunlit(position, n, n_dot_l, pixel);
         sun = (diffuse_color / LIGHTING_PI + specular) * lighting.sun.rgb * n_dot_l * sunlit;
     }
 
