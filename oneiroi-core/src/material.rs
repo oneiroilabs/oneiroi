@@ -19,8 +19,9 @@ mod bake;
 mod tests;
 
 pub use bake::{
-    BAKE_ENTRIES, BAKE_MAX_SIZE, BAKE_MIN_SIZE, BAKE_SIZE, BAKED_ORDER, BakeImage, BakePlan,
-    Fineness, FinenessOf, Known, bake_plan, baked_material, baked_textures, default_baked_material,
+    BAKE_ENTRIES, BAKE_MAX_SIZE, BAKE_MIN_SIZE, BAKE_SIZE, BAKED_ORDER, BakeDomain, BakeImage,
+    BakePlan, Fineness, FinenessOf, Known, bake_plan, baked_material, baked_textures,
+    default_baked_material,
 };
 
 use std::{
@@ -34,7 +35,7 @@ use crate::types::{FieldType, Layout, Scalar, TypeInfo};
 /// interface, or a function every material uses. It is part of every
 /// [structure](Generated::structure), so a shader of an older version is
 /// never used for a newer material.
-pub const LIBRARY_VERSION: u32 = 4;
+pub const LIBRARY_VERSION: u32 = 5;
 
 /// The type of a value which is worked out for every pixel a surface is
 /// drawn at. Lowering never stores one: it becomes part of the shader of

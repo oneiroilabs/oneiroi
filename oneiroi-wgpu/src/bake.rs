@@ -76,6 +76,8 @@ struct Baked {
     /// Made the first time it is baked, by [`BakeImage`].
     images: Option<([wgpu::Texture; 3], [ImageId; 3])>,
     constants: Option<wgpu::Buffer>,
+    /// Where in `constants` the period of its tile is, by constant.
+    period_at: u32,
 }
 
 /// Bakes materials, and keeps what they were baked into.
@@ -123,6 +125,21 @@ impl Baker {
     }
 
     /// The bytes the images of all bakes take.
+    /// Where the period of the tile of bake `key` is once it is baked:
+    /// the one constant a baked material of
+    /// [`BakeDomain::Meters`](oneiroi_core::material::BakeDomain::Meters)
+    /// reads, see [`baked_material`](oneiroi_core::material::baked_material).
+    pub fn period(&self, key: u64) -> Option<(wgpu::Buffer, Handle)> {
+        let baked = self.baked.get(&key)?;
+        let buffer = baked.constants.clone()?;
+        let handle = Handle {
+            page: 0,
+            offset: baked.period_at * (CONSTANT_BYTES / 4) as u32,
+            len: 1,
+        };
+        Some((buffer, handle))
+    }
+
     pub fn used(&self) -> u64 {
         self.used
     }
@@ -180,6 +197,7 @@ impl Baker {
                 plan,
                 images: None,
                 constants: None,
+                period_at: 0,
             });
         }
         self.used = used;
@@ -244,14 +262,17 @@ impl Baker {
                 baked.images = Some((textures, ids));
             }
             let (textures, ids) = baked.images.clone().expect("made above");
-            let needed = (material.constants.len() as u64).max(1) * CONSTANT_BYTES;
+            // Its constants, and behind them the period of its tile.
+            let needed = (material.constants.len() as u64 + 1) * CONSTANT_BYTES;
             let constants = match &baked.constants {
                 Some(buffer) if buffer.size() >= needed => buffer.clone(),
                 _ => {
                     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("Oneiroi Bake Constants"),
                         size: needed.next_power_of_two(),
-                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                        usage: wgpu::BufferUsages::STORAGE
+                            | wgpu::BufferUsages::COPY_DST
+                            | wgpu::BufferUsages::COPY_SRC,
                         mapped_at_creation: false,
                     });
                     baked.constants = Some(buffer.clone());
@@ -270,6 +291,12 @@ impl Baker {
                     );
                 }
             }
+            baked.period_at = material.constants.len() as u32;
+            queue.write_buffer(
+                &constants,
+                u64::from(baked.period_at) * CONSTANT_BYTES,
+                bytemuck::cast_slice(&[baked.plan.period, 0.0, 0.0, 0.0]),
+            );
             let mut entries = vec![wgpu::BindGroupEntry {
                 binding: MATERIAL_BINDING,
                 resource: constants.as_entire_binding(),

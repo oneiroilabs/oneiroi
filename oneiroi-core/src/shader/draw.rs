@@ -612,7 +612,9 @@ fn fs_depth(input: VertexOutput) {{
 /// 0 at [`MATERIAL_BINDING`], its `textures` images bound one each from
 /// [`IMAGE_SLOTS_BINDING`] on, since the images it bakes into are among
 /// all the others, and the samplers in group [`LIGHTING_GROUP`] from
-/// [`SAMPLERS_BINDING`] on, the same as for drawing.
+/// [`SAMPLERS_BINDING`] on, the same as for drawing. Behind its constants
+/// is one more, the period of its tile in `x`, see
+/// [`BakePlan::period`](crate::material::BakePlan::period).
 pub fn bake(wgsl: &str, constants: u32, textures: u32) -> String {
     let images = material_images(DrawMaterial {
         wgsl,
@@ -626,6 +628,10 @@ pub fn bake(wgsl: &str, constants: u32, textures: u32) -> String {
 
 fn material_constant(index: u32) -> vec4<f32> {{
     return material_constants[index];
+}}
+
+fn bake_period() -> f32 {{
+    return material_constants[{constants}u].x;
 }}
 {images}
 {MATERIAL_INTERFACE}

@@ -17,8 +17,8 @@ use iced::{
 };
 use oneiroi_core::{
     material::{
-        BAKED_ORDER, BakePlan, Generated, MaterialSettings, baked_material, default_baked_material,
-        default_material, standard_material,
+        BAKED_ORDER, BakeDomain, BakePlan, Generated, MaterialSettings, baked_material,
+        default_baked_material, default_material, standard_material,
     },
     node::{NodeRegistry, Topology},
     shader::LodColors,
@@ -329,8 +329,9 @@ struct Bakes {
     baker: Option<Baker>,
     /// By the index of the material in the session.
     states: Vec<BakeState>,
-    /// The shader of baked materials, by settings.
-    shaders: Vec<(MaterialSettings, Generated)>,
+    /// The shader of baked materials, by settings and what they are drawn
+    /// by.
+    shaders: Vec<((MaterialSettings, BakeDomain), Generated)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -437,12 +438,17 @@ impl Bakes {
         session.baking = self.states.contains(&BakeState::Waiting);
     }
 
-    /// The shader of baked materials of `settings`.
-    fn shader(&mut self, settings: MaterialSettings) -> &Generated {
-        let at = match self.shaders.iter().position(|(of, _)| *of == settings) {
+    /// The shader of baked materials of `settings` drawn by `domain`.
+    fn shader(&mut self, settings: MaterialSettings, domain: BakeDomain) -> &Generated {
+        let at = match self
+            .shaders
+            .iter()
+            .position(|(of, _)| *of == (settings, domain))
+        {
             Some(at) => at,
             None => {
-                self.shaders.push((settings, baked_material(&settings)));
+                self.shaders
+                    .push(((settings, domain), baked_material(&settings, domain)));
                 self.shaders.len() - 1
             }
         };
@@ -557,6 +563,7 @@ impl Shot {
             // every Standard Material of the usual settings.
             let default = default_material();
             let standard = standard_material(&MaterialSettings::default());
+            let tiled = baked_material(&MaterialSettings::default(), BakeDomain::Meters);
             pipeline.stage.compile_materials_in_background(
                 device,
                 registry.drawables(),
@@ -573,6 +580,12 @@ impl Shot {
                         default_baked_material().structure,
                         MaterialSettings::default(),
                         default_baked_material().textures.len() as u32,
+                    ),
+                    (
+                        tiled.wgsl,
+                        tiled.structure,
+                        MaterialSettings::default(),
+                        tiled.textures.len() as u32,
                     ),
                 ],
             );
@@ -761,6 +774,7 @@ impl Shot {
                     // The constants of the material, wherever they are.
                     // A surface without a material of its own is lit with the
                     // default one, like everything else.
+                    let material_index = material;
                     let bake = material
                         .and_then(|material| pipeline.bakes.states.get(material as usize))
                         .copied()
@@ -774,10 +788,27 @@ impl Shot {
                     };
                     let baked = match (&material, bake) {
                         (Some((material, _)), BakeState::Baked { .. }) => {
-                            Some(pipeline.bakes.shader(material.settings).clone())
+                            let domain = material
+                                .bake
+                                .map_or(BakeDomain::SurfaceUv, |plan| plan.domain);
+                            Some(pipeline.bakes.shader(material.settings, domain).clone())
                         }
                         _ => None,
                     };
+                    // A baked tile reads one constant, the period of its
+                    // tile, which the baker keeps.
+                    let period = match (&baked, material_index) {
+                        (Some(baked), Some(key)) if !baked.constants.is_empty() => pipeline
+                            .bakes
+                            .baker
+                            .as_ref()
+                            .and_then(|baker| baker.period(u64::from(key))),
+                        _ => None,
+                    };
+                    let period: Vec<(&iced::wgpu::Buffer, oneiroi_core::store::Handle)> = period
+                        .iter()
+                        .map(|(buffer, handle)| (buffer, *handle))
+                        .collect();
                     let view_material = match (&material, bake) {
                         (Some((material, _)), BakeState::Baked { .. }) => {
                             let baked = baked.as_ref().expect("made above");
@@ -785,7 +816,7 @@ impl Shot {
                                 wgsl: &baked.wgsl,
                                 structure: baked.structure,
                                 settings: material.settings,
-                                constants: &[],
+                                constants: &period,
                                 images: &images,
                             })
                         }

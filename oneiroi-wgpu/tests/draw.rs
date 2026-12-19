@@ -13,9 +13,9 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
     material::{
-        AlphaMode, BAKED_ORDER, ColorSpace, ConstantKind, Expr, Faces, Fineness, LayerMask,
-        Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput, TRIPLANAR_WGSL, TextureDecl,
-        TextureFilter, TextureWrap, bake_plan, baked_material, generate, sampler,
+        AlphaMode, BAKED_ORDER, BakeDomain, ColorSpace, ConstantKind, Expr, Faces, Fineness,
+        LayerMask, Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput, TRIPLANAR_WGSL,
+        TextureDecl, TextureFilter, TextureWrap, bake_plan, baked_material, generate, sampler,
         standard_material,
     },
     node::NodeRegistry,
@@ -769,15 +769,21 @@ impl Scene {
         let Some(ids) = baked[0] else {
             return false;
         };
-        let drawn = baked_material(&settings);
+        let drawn = baked_material(&settings, plan.domain);
         let ids = BAKED_ORDER.map(|image| ids[image as usize]);
+        // A tile reads the period the baker keeps.
+        let period = baker.period(7).filter(|_| !drawn.constants.is_empty());
+        let period: Vec<_> = period
+            .iter()
+            .map(|(buffer, handle)| (buffer, *handle))
+            .collect();
         stage.use_material(
             0,
             Some(ViewMaterial {
                 wgsl: &drawn.wgsl,
                 structure: drawn.structure,
                 settings,
-                constants: &[],
+                constants: &period,
                 images: &ids,
             }),
         );
@@ -3019,7 +3025,7 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
                 lighting: Lighting::Unlit,
                 ..Default::default()
             };
-            let shared = baked_material(&settings);
+            let shared = baked_material(&settings, BakeDomain::SurfaceUv);
             let drawables: Vec<_> = scene.registry.drawables().copied().collect();
             stage.compile_materials_in_background(
                 &device,
@@ -3071,6 +3077,118 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
                 &[image],
             ));
         }
+    }
+}
+
+/// Twice the UV in meters, whole steps of it: an image which repeats
+/// read there repeats every half meter.
+fn doubled(args: &[Fineness]) -> Fineness {
+    Fineness {
+        rate: 2.0 * args[0].rate,
+        step: 2.0 * args[0].step,
+        ..args[0]
+    }
+}
+
+/// As fine as what it reads, and repeating with it.
+fn as_it_reads(args: &[Fineness]) -> Fineness {
+    args[0]
+}
+
+/// A material of an image which repeats, read at the UV in meters, is
+/// baked as one tile of its repeat and drawn repeating, and looks like it
+/// does live; without the repeat it is not baked.
+#[test]
+fn a_baked_tile_looks_like_it_does_live() {
+    use oneiroi_nodes::primitive::dim3::PLANE;
+    let Some(mut scene) = primitive_scene_of(&PLANE, &[("width", 3.0), ("depth", 2.0)]) else {
+        return;
+    };
+    const TILE: &str = "
+fn tile_double(meters: vec3<f32>) -> vec3<f32> {
+    return meters * 2.0;
+}
+fn tile_tint(image: vec4<f32>) -> vec3<f32> {
+    return image.rgb * vec3<f32>(0.9, 0.7, 1.0) + vec3<f32>(0.05);
+}";
+    let exprs = |wrap| {
+        vec![
+            Expr::Input(ShadedInput::UvMeters),
+            Expr::Call {
+                name: "tile_double",
+                library: &[TILE],
+                args: [0].into(),
+                fineness: doubled,
+            },
+            Expr::Texture {
+                texture: TextureDecl {
+                    path: "halves.png".into(),
+                    color: ColorSpace::Linear,
+                },
+                sampler: sampler(wrap, TextureFilter::Linear),
+                uv: 1,
+            },
+            Expr::Call {
+                name: "tile_tint",
+                library: &[TILE],
+                args: [2].into(),
+                fineness: as_it_reads,
+            },
+        ]
+    };
+    let (device, queue) = (scene.device.clone(), scene.queue.clone());
+    let mut planned = exprs(TextureWrap::Repeat);
+    planned.push(Expr::Constant(ConstantKind::F32));
+    let plan = bake_plan(&planned, &[3, 4, 4, 4, 4, 4, 4, 4], |_| None);
+    let plan = plan.expect("an image which repeats is baked");
+    assert_eq!((plan.domain, plan.period), (BakeDomain::Meters, 0.5));
+    for (way, mut stage) in stages(&scene) {
+        let images = stage.images(&device, &queue);
+        let image = images.add(
+            &device,
+            &queue,
+            &halves([200, 40, 40, 255], [40, 40, 200, 255]),
+        );
+        let view = scene.auto(4.0, LodColors::Shaded);
+        let picture = |scene: &mut Scene, stage: &mut DrawStage| {
+            scene.drawn(stage, view);
+            stage.wait_for_pipelines();
+            let picture = scene.drawn(stage, view);
+            assert!(stage.errors().is_empty(), "{way}: {:?}", stage.errors());
+            picture
+        };
+        scene.colored_by(&mut stage, exprs(TextureWrap::Repeat), &[], 3, &[image]);
+        let live = picture(&mut scene, &mut stage);
+        let mut baker = Baker::new(&device);
+        assert!(scene.baked_by(
+            &mut stage,
+            &mut baker,
+            exprs(TextureWrap::Repeat),
+            &[],
+            3,
+            &[image],
+        ));
+        let baked = picture(&mut scene, &mut stage);
+        let lit = covered(&live);
+        assert!(lit > 500, "{way}: {lit}");
+        let off = different(&live, &baked);
+        // Far away the bake is smoother than the image of two texels read
+        // live: its mips are of the whole pattern, so a few far pixels
+        // differ.
+        assert!(off * 20 < lit, "{way}: {off} of {lit} pixels differ");
+        // Something to tell apart: the tile stretched over the whole
+        // plane once is another picture.
+        scene.colored_by(&mut stage, exprs(TextureWrap::Clamp), &[], 3, &[image]);
+        let once = picture(&mut scene, &mut stage);
+        assert!(different(&once, &baked) * 4 > lit, "{way}");
+        assert!(!scene.baked_by(
+            &mut stage,
+            &mut baker,
+            exprs(TextureWrap::Clamp),
+            &[],
+            3,
+            &[image],
+        ));
     }
 }
 
