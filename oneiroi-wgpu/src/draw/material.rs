@@ -36,6 +36,11 @@ pub struct ViewMaterial<'a> {
     /// them: the buffer of its page and where in that page it is. Each is
     /// at most four words.
     pub constants: &'a [(&'a wgpu::Buffer, Handle)],
+    /// Different whenever a constant may hold something else in the same
+    /// place, like a hash of the content keys of the constants: the
+    /// constants are copied into the view only when this, where they are
+    /// or what they are copied into changes, not every frame.
+    pub print: u64,
     /// The images it reads, in the order of its
     /// [textures](oneiroi_core::material::Generated::textures), of
     /// [`DrawStage::images`]. [`ImageId::CHECKER`] stands in for one which
@@ -48,7 +53,20 @@ pub(super) struct UsedMaterial {
     structure: u64,
     settings: MaterialSettings,
     constants: Vec<(wgpu::Buffer, Handle)>,
+    print: u64,
     images: Vec<ImageId>,
+}
+
+/// What the constants of a view were last copied from and into, see
+/// [`ViewMaterial::print`]: its print, where they were, the buffer they
+/// went to, and the images and the version of all images behind them.
+#[derive(PartialEq)]
+pub(super) struct Copied {
+    print: u64,
+    from: Vec<(wgpu::Buffer, Handle)>,
+    to: wgpu::Buffer,
+    images: Vec<ImageId>,
+    version: u64,
 }
 
 impl UsedMaterial {
@@ -108,6 +126,7 @@ impl DrawStage {
             structure: material.structure,
             settings: material.settings,
             constants: Vec::new(),
+            print: material.print,
             images: Vec::new(),
         });
         if used.structure != material.structure {
@@ -115,6 +134,7 @@ impl DrawStage {
             used.structure = material.structure;
         }
         used.settings = material.settings;
+        used.print = material.print;
         used.constants.clear();
         used.constants.extend(
             material
@@ -466,9 +486,19 @@ impl DrawStage {
                 buffer
             }
         };
+        // Copied once, and again only when something they come from
+        // changed: most frames draw the same constants.
+        let copied = Copied {
+            print: used.print,
+            from: used.constants.clone(),
+            to: constants.clone(),
+            images: used.images.clone(),
+            version: images.version(),
+        };
+        let changed = slot.copied.as_ref() != Some(&copied);
         // Where its images are in the array goes behind its constants, the
         // bits of a `vec4` each.
-        if bindless > 0 {
+        if bindless > 0 && changed {
             let at: Vec<[u32; 4]> = used
                 .images
                 .iter()
@@ -515,7 +545,15 @@ impl DrawStage {
                 }
             };
         // Constants next to each other in the same page are copied at once.
-        let mut copies: Vec<ConstantCopy> = Vec::with_capacity(used.constants.len());
+        let mut copies: Vec<ConstantCopy> = Vec::new();
+        if !changed {
+            return Some(MaterialDraw {
+                key,
+                bind_group,
+                copies,
+            });
+        }
+        slot.copied = Some(copied);
         for (i, (page, handle)) in used.constants.iter().enumerate() {
             let size = u64::from(handle.len.min(4)) * 4;
             let (from_offset, to_offset) =
@@ -538,6 +576,7 @@ impl DrawStage {
                 });
             }
         }
+        self.constant_copies += copies.len();
         Some(MaterialDraw {
             key,
             bind_group,
