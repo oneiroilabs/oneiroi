@@ -47,7 +47,7 @@ const FRAMES: usize = 100;
 
 fn main() {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::from_env().unwrap_or(descriptor.backends);
+    descriptor.backends = oneiroi_wgpu::instance_backends();
     descriptor.flags = oneiroi_wgpu::instance_flags();
     let instance = wgpu::Instance::new(descriptor);
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
