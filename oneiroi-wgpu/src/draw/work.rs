@@ -57,30 +57,6 @@ impl DrawStage {
             Some((view.culling.as_ref()?, bind_group, *instances))
         });
         let mut recorded = false;
-        // The constants of materials, where they were computed or uploaded.
-        for (_, _, prepared, _) in work.clone() {
-            let copies = match (&prepared.material, &prepared.groups) {
-                (Some(material), _) => {
-                    material.recorded.store(true, Ordering::Relaxed);
-                    &material.copies
-                }
-                (None, Some(groups)) => {
-                    groups.recorded.store(true, Ordering::Relaxed);
-                    &groups.copies
-                }
-                (None, None) => continue,
-            };
-            for copy in copies {
-                encoder.copy_buffer_to_buffer(
-                    &copy.from,
-                    copy.from_offset,
-                    &copy.to,
-                    copy.to_offset,
-                    copy.size,
-                );
-                recorded = true;
-            }
-        }
         if let Some(pipelines) = &self.cull
             && culled.clone().next().is_some()
         {

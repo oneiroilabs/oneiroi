@@ -4,26 +4,23 @@
 //! every patch in a table behind its records, sorts it into the group of
 //! the pipeline of its material, and every group is one draw. Materials
 //! of the same structure share a pipeline, so they share a group: each
-//! pixel reads the constants of its own material, which start where the
-//! prepass wrote into its record.
-
-use std::sync::atomic::{AtomicBool, Ordering};
+//! pixel reads the constants of its own material, whose entries start
+//! where the prepass wrote into its record.
 
 use oneiroi_core::{
     node::Drawable,
     shader::{
         IMAGE_SLOTS_BINDING, Images as Access, LOD_GROUP_WORDS, LOD_MAX_GROUPS, MATERIAL_BINDING,
     },
-    store::Handle,
 };
 
 use super::{
     DrawStage,
-    material::{CONSTANT_BYTES, ConstantCopy, UsedMaterial, ViewMaterial},
+    material::{Entry, Pages, UsedMaterial, ViewMaterial, page_slots},
     pipelines::{Kind, MaterialKey, OPAQUE_DEPTH, Pass},
     view::BindKey,
 };
-use crate::images::{ImageId, Images};
+use crate::images::{ImageId, Images, page_count};
 
 /// A run of the patches of a view, see [`DrawStage::use_runs`]: from
 /// patch `first` on up to where the next run starts, drawn with
@@ -39,19 +36,26 @@ pub(super) struct UsedRun {
     material: Option<UsedMaterial>,
 }
 
+/// A group of the runs of a view: the pipeline of its material, or `None`
+/// for the type's own, where images are bound with every draw the ones
+/// its draw binds, and the pages the constants of its runs are in.
+struct Group {
+    key: Option<MaterialKey>,
+    images: Vec<ImageId>,
+    pages: Vec<wgpu::Buffer>,
+}
+
 /// How the runs of a view are drawn this frame: the groups and the run
 /// table the prepass sorts the patches with.
 pub(super) struct Grouping {
-    /// For every group, the pipeline of its material, or `None` for the
-    /// type's own, and where images are bound with every draw, the ones
-    /// its draw binds.
-    groups: Vec<(Option<MaterialKey>, Vec<ImageId>)>,
+    groups: Vec<Group>,
     /// The run table, see [`LOD_RUN_WORDS`](oneiroi_core::shader::LOD_RUN_WORDS).
     pub(super) table: Vec<u32>,
-    /// Where the constants of every run start, in `vec4`s, and how many
-    /// there are in all.
-    bases: Vec<u64>,
-    constants: u64,
+    /// How many runs there are.
+    runs: u32,
+    /// The entries of the constants of all runs, see
+    /// [`MATERIAL_BINDING`]: a run's start where the run table says.
+    entries: Vec<Entry>,
 }
 
 impl Grouping {
@@ -60,24 +64,13 @@ impl Grouping {
     }
 
     pub(super) fn runs(&self) -> u32 {
-        self.bases.len() as u32
+        self.runs
     }
 
     /// Whether any group is drawn with a material.
     pub(super) fn has_material(&self) -> bool {
-        self.groups.iter().any(|(key, _)| key.is_some())
+        self.groups.iter().any(|group| group.key.is_some())
     }
-}
-
-/// What the constants of the runs of a view were last copied from and
-/// into: for every run its print, where they were and its images, the
-/// buffer they went to, and the version of all images.
-#[derive(PartialEq)]
-pub(super) struct RunsCopied {
-    runs: Vec<(u64, Vec<(wgpu::Buffer, Handle)>, Vec<ImageId>)>,
-    bases: Vec<u64>,
-    to: wgpu::Buffer,
-    version: u64,
 }
 
 /// The draw of a group: the pipeline of its material, or the type's own,
@@ -92,25 +85,15 @@ pub(super) struct GroupDraw {
 /// What a view draws its runs with this frame.
 pub(super) struct Groups {
     pub(super) draws: Vec<GroupDraw>,
-    pub(super) copies: Vec<ConstantCopy>,
-    /// Whether `copies` were recorded, see
-    /// [`MaterialDraw::recorded`](super::material::MaterialDraw::recorded).
-    pub(super) recorded: AtomicBool,
-}
-
-impl Groups {
-    pub(super) fn copies_pending(&self) -> bool {
-        !self.copies.is_empty() && !self.recorded.load(Ordering::Relaxed)
-    }
 }
 
 /// What a bind group of a group was made for: the bind group of the view
-/// without a material, the pipeline, the constants, the images it binds
-/// and their version, and the group.
+/// without a material, the pipeline, the table and pages of the constants,
+/// the images it binds and their version, and the group.
 type GroupBindKey = (
     BindKey,
     Option<MaterialKey>,
-    Option<wgpu::Buffer>,
+    Option<(wgpu::Buffer, Vec<wgpu::Buffer>)>,
     Vec<ImageId>,
     u64,
     u32,
@@ -188,57 +171,69 @@ impl DrawStage {
             .map(|shape| self.material_key(device, drawable, kind, pass, shape))
             .collect();
         let access = self.image_access(device);
+        self.pages.room = page_count(device);
+        let all = &mut self.pages;
         let mut grouping = Grouping {
             groups: Vec::new(),
             table: Vec::with_capacity(keys.len() * 3),
-            bases: Vec::with_capacity(keys.len()),
-            constants: 0,
+            runs: keys.len() as u32,
+            entries: Vec::new(),
         };
         for (run, key) in self.runs[index].iter().zip(keys) {
             let material = run.material.as_ref();
+            // What reads no constants: the type's own pipeline, and the
+            // depth every opaque material shares.
+            let reads = key.is_some_and(|key| key.2 != OPAQUE_DEPTH);
             let images = match (access, material) {
-                (Access::Slots, Some(material)) if key.is_some_and(|key| key.2 != OPAQUE_DEPTH) => {
-                    material.images.clone()
-                }
+                (Access::Slots, Some(material)) if reads => material.images.clone(),
                 _ => Vec::new(),
             };
-            let group = match grouping
+            let base = grouping.entries.len() as u32;
+            // The first group of its pipeline with room for the pages of
+            // its constants, else a group of its own.
+            let fits = |group: &mut Group, all: &mut Pages, entries: &mut Vec<Entry>| {
+                group.key == key
+                    && group.images == images
+                    && match (reads, material) {
+                        (true, Some(material)) => {
+                            material.entries(access, all, &mut group.pages, entries)
+                        }
+                        _ => true,
+                    }
+            };
+            let found = grouping
                 .groups
-                .iter()
-                .position(|(of, bound)| *of == key && *bound == images)
-            {
+                .iter_mut()
+                .position(|group| fits(group, all, &mut grouping.entries));
+            let group = match found {
                 Some(group) => group,
+                None if (grouping.groups.len() as u32) < LOD_MAX_GROUPS => {
+                    let mut group = Group {
+                        key,
+                        images: images.clone(),
+                        pages: Vec::new(),
+                    };
+                    match fits(&mut group, all, &mut grouping.entries) {
+                        true => {
+                            grouping.groups.push(group);
+                            grouping.groups.len() - 1
+                        }
+                        // Constants in more pages than a draw binds.
+                        false => own_group(&mut grouping.groups),
+                    }
+                }
                 // More pipelines than groups: the rest is drawn without
                 // its material.
-                None if grouping.groups.len() as u32 == LOD_MAX_GROUPS => grouping
-                    .groups
-                    .iter()
-                    .position(|(of, _)| of.is_none())
-                    .unwrap_or(0),
-                None => {
-                    grouping.groups.push((key, images));
-                    grouping.groups.len() - 1
-                }
+                None => own_group(&mut grouping.groups),
             };
-            let base = grouping.constants;
-            grouping
-                .table
-                .extend([run.first, group as u32, base as u32]);
-            grouping.bases.push(base);
-            if let Some(material) = material {
-                let bindless = match access {
-                    Access::Bindless => material.images.len() as u64,
-                    Access::Slots => 0,
-                };
-                grouping.constants += material.constants.len() as u64 + bindless;
-            }
+            grouping.table.extend([run.first, group as u32, base]);
         }
         grouping
     }
 
     /// The draws of the groups of view `index`, `entries` the bindings it
-    /// has without a material, `base` what they were made for, and the
-    /// copies of the constants of its runs.
+    /// has without a material and `base` what they were made for. Where
+    /// the constants of its runs are is written into its table.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn group_draws(
         &mut self,
@@ -250,101 +245,24 @@ impl DrawStage {
         base: &BindKey,
         state: &wgpu::Buffer,
     ) -> Groups {
-        let images = self
+        let access = self
             .images
-            .get_or_insert_with(|| Images::new(device, queue));
-        let access = images.access();
-        let runs = &self.runs[index];
+            .get_or_insert_with(|| Images::new(device, queue))
+            .access();
+        let table = self.write_table(index, device, queue, grouping.entries.clone());
+        let images = self.images.as_ref().expect("made above");
         let slot = &mut self.views[index];
-        let needed = grouping.constants.max(1) * CONSTANT_BYTES;
-        let constants = match &slot.constants {
-            Some(buffer) if buffer.size() >= needed => buffer.clone(),
-            _ => {
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Oneiroi Material Constants"),
-                    size: needed.next_power_of_two(),
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                slot.constants = Some(buffer.clone());
-                buffer
-            }
-        };
-
-        // Copied once, and again only when something they come from
-        // changed: most frames draw the same constants.
-        let copied = RunsCopied {
-            runs: runs
-                .iter()
-                .map(|run| match &run.material {
-                    Some(used) => (used.print, used.constants.clone(), used.images.clone()),
-                    None => (0, Vec::new(), Vec::new()),
-                })
-                .collect(),
-            bases: grouping.bases.clone(),
-            to: constants.clone(),
-            version: images.version(),
-        };
-        let mut copies: Vec<ConstantCopy> = Vec::new();
-        if slot.runs_copied.as_ref() != Some(&copied) {
-            for (run, base) in runs.iter().zip(&grouping.bases) {
-                let Some(used) = &run.material else {
-                    continue;
-                };
-                let start = base * CONSTANT_BYTES;
-                // Where its images are in the array goes behind its
-                // constants, the bits of a `vec4` each.
-                if access == Access::Bindless && !used.images.is_empty() {
-                    let at: Vec<[u32; 4]> = used
-                        .images
-                        .iter()
-                        .map(|image| [image.index(), 0, 0, 0])
-                        .collect();
-                    queue.write_buffer(
-                        &constants,
-                        start + used.constants.len() as u64 * CONSTANT_BYTES,
-                        bytemuck::cast_slice(&at),
-                    );
-                }
-                // Constants next to each other in the same page are copied
-                // at once.
-                for (i, (page, handle)) in used.constants.iter().enumerate() {
-                    let size = u64::from(handle.len.min(4)) * 4;
-                    let (from_offset, to_offset) = (
-                        u64::from(handle.offset) * 4,
-                        start + i as u64 * CONSTANT_BYTES,
-                    );
-                    if let Some(last) = copies.last_mut()
-                        && last.from == *page
-                        && last.from_offset + last.size == from_offset
-                        && last.to_offset + last.size == to_offset
-                    {
-                        last.size += size;
-                        continue;
-                    }
-                    if size > 0 {
-                        copies.push(ConstantCopy {
-                            from: page.clone(),
-                            from_offset,
-                            to: constants.clone(),
-                            to_offset,
-                            size,
-                        });
-                    }
-                }
-            }
-            slot.runs_copied = Some(copied);
-            self.constant_copies += copies.len();
-        }
-
         let own = base.pipeline;
         let mut bound = std::mem::take(&mut slot.groups_bound);
         let mut kept = Vec::with_capacity(grouping.groups.len());
         let mut draws = Vec::with_capacity(grouping.groups.len());
-        for (group, (key, slots)) in grouping.groups.iter().enumerate() {
-            let block = group as u64 * LOD_GROUP_WORDS * 4;
-            // What reads no constants: the type's own pipeline, and the
-            // depth every opaque material shares.
+        for (at, group) in grouping.groups.iter().enumerate() {
+            let Group {
+                key,
+                images: slots,
+                pages,
+            } = group;
+            let block = at as u64 * LOD_GROUP_WORDS * 4;
             let reads = key.is_some_and(|key| key.2 != OPAQUE_DEPTH);
             let layout = match key {
                 Some(key) => match self.materials.get(key) {
@@ -359,10 +277,10 @@ impl DrawStage {
             let bind_key: GroupBindKey = (
                 base.clone(),
                 *key,
-                reads.then(|| constants.clone()),
+                reads.then(|| (table.clone(), pages.clone())),
                 slots.clone(),
                 images.version(),
-                group as u32,
+                at as u32,
             );
             let bind_group = match bound.iter().position(|(of, _)| *of == bind_key) {
                 Some(at) => bound.swap_remove(at).1,
@@ -385,8 +303,11 @@ impl DrawStage {
                     if reads {
                         entries.push(wgpu::BindGroupEntry {
                             binding: MATERIAL_BINDING,
-                            resource: constants.as_entire_binding(),
+                            resource: table.as_entire_binding(),
                         });
+                        if access == Access::Slots {
+                            entries.extend(page_slots(pages, &table));
+                        }
                         entries.extend(slots.iter().enumerate().map(|(at, image)| {
                             wgpu::BindGroupEntry {
                                 binding: IMAGE_SLOTS_BINDING + at as u32,
@@ -410,10 +331,23 @@ impl DrawStage {
             });
         }
         slot.groups_bound = kept;
-        Groups {
-            draws,
-            copies,
-            recorded: AtomicBool::new(false),
+        Groups { draws }
+    }
+}
+
+/// The group of the type's own pipeline among `groups`, made if there is
+/// none, or the first if there is no room for it.
+fn own_group(groups: &mut Vec<Group>) -> usize {
+    match groups.iter().position(|group| group.key.is_none()) {
+        Some(group) => group,
+        None if (groups.len() as u32) < LOD_MAX_GROUPS => {
+            groups.push(Group {
+                key: None,
+                images: Vec::new(),
+                pages: Vec::new(),
+            });
+            groups.len() - 1
         }
+        None => 0,
     }
 }

@@ -344,8 +344,6 @@ struct Shown {
     structure: u64,
     settings: MaterialSettings,
     constants: Vec<Handle>,
-    /// A hash of the content keys of the constants.
-    print: u64,
 }
 
 fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Vec<Shown> {
@@ -369,12 +367,6 @@ fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Ve
             .iter()
             .map(|key| engine.store().get(*key).unwrap())
             .collect();
-        let print = {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::hash::DefaultHasher::new();
-            keys.hash(&mut hasher);
-            hasher.finish()
-        };
         shown.push(Shown {
             drawable: *registry
                 .drawable(&program.slot(output.slot).ty)
@@ -384,7 +376,6 @@ fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Ve
             structure: material.structure,
             settings: material.settings,
             constants,
-            print,
         });
     }
     shown
@@ -497,7 +488,6 @@ impl Bench {
                         structure: shown.structure,
                         settings: shown.settings,
                         constants,
-                        print: shown.print,
                         images: &[],
                     }),
                 })
@@ -610,7 +600,6 @@ fn moved(shown: &[Shown]) -> (Vec<Shown>, usize) {
         for (i, &at) in ats.iter().enumerate() {
             let from = &shown[ats[(i + 1) % ats.len()]];
             moved[at].constants = from.constants.clone();
-            moved[at].print = from.print;
             moving += 1;
         }
     }

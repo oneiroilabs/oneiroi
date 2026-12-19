@@ -389,6 +389,11 @@ fn picture_in(
     pixels
 }
 
+/// How many of `pixels` are `color`.
+fn covered_by(pixels: &[[u8; 4]], color: [u8; 4]) -> usize {
+    pixels.iter().filter(|&&pixel| pixel == color).count()
+}
+
 fn covered(pixels: &[[u8; 4]]) -> usize {
     pixels.iter().filter(|pixel| **pixel != BACKGROUND).count()
 }
@@ -506,7 +511,7 @@ impl Scene {
         alpha: &str,
         settings: MaterialSettings,
     ) {
-        let (generated, constants, print) = self.material_of(color, alpha, settings);
+        let (generated, constants) = self.material_of(color, alpha, settings);
         let constants: Vec<_> = constants
             .iter()
             .map(|(page, handle)| (page, *handle))
@@ -518,14 +523,13 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &constants,
-                print,
                 images: &[],
             }),
         );
     }
 
-    /// What [`Scene::material_at`] draws with: the material, where its
-    /// constants are, and their print.
+    /// What [`Scene::material_at`] draws with: the material, and where its
+    /// constants are.
     fn material_of(
         &mut self,
         color: &str,
@@ -534,7 +538,6 @@ impl Scene {
     ) -> (
         oneiroi_core::material::Generated,
         Vec<(wgpu::Buffer, oneiroi_core::store::Handle)>,
-        u64,
     ) {
         let exprs = [
             Expr::Constant(ConstantKind::Vec3),
@@ -563,12 +566,11 @@ impl Scene {
                 (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let print = print_of(constants.iter().map(|(_, _, key)| key));
         let constants = constants
             .into_iter()
             .map(|(page, handle, _)| (page, handle))
             .collect();
-        (generated, constants, print)
+        (generated, constants)
     }
 
     /// Draws the surface with what its pixels know of `input` as their
@@ -601,7 +603,6 @@ impl Scene {
                 (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let print = print_of(pages.iter().map(|(_, _, key)| key));
         let pages: Vec<_> = pages
             .iter()
             .map(|(page, handle, _)| (page, *handle))
@@ -613,7 +614,6 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
-                print,
                 images: &[],
             }),
         );
@@ -662,7 +662,6 @@ impl Scene {
                 (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let print = print_of(pages.iter().map(|(_, _, key)| key));
         let pages: Vec<_> = pages
             .iter()
             .map(|(page, handle, _)| (page, *handle))
@@ -674,7 +673,6 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
-                print,
                 images,
             }),
         );
@@ -722,7 +720,6 @@ impl Scene {
                 (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let print = print_of(pages.iter().map(|(_, _, key)| key));
         let pages: Vec<_> = pages
             .iter()
             .map(|(page, handle, _)| (page, *handle))
@@ -734,7 +731,6 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
-                print,
                 images,
             }),
         );
@@ -824,7 +820,6 @@ impl Scene {
                 structure: drawn.structure,
                 settings,
                 constants: &period,
-                print: u64::from(plan.period.to_bits()),
                 images: &ids,
             }),
         );
@@ -898,7 +893,6 @@ impl Scene {
                 (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let print = print_of(pages.iter().map(|(_, _, key)| key));
         let pages: Vec<_> = pages
             .iter()
             .map(|(page, handle, _)| (page, *handle))
@@ -910,7 +904,6 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
-                print,
                 images: &[],
             }),
         );
@@ -2025,6 +2018,123 @@ fn every_meshlet_gets_a_colour_of_its_own() {
     }
 }
 
+/// A material reads its constants right where they are: what a constant
+/// holds changes the picture with nothing written for it, whatever it was
+/// computed or uploaded by, got at in an array of all pages or bound with
+/// the draw, from as many pages as it is in.
+#[test]
+fn a_material_reads_its_constants_where_they_are() {
+    let red = [255, 0, 0, 255];
+    let yellow = [255, 255, 0, 255];
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    let unlit = MaterialSettings {
+        lighting: Lighting::Unlit,
+        ..Default::default()
+    };
+    let mut ways = vec![Access::Slots];
+    match image_access(&scene.device) {
+        Access::Bindless => ways.push(Access::Bindless),
+        Access::Slots => common::unchecked_without(
+            common::Feature::BindingArrays,
+            "no binding arrays, only pages bound with every draw were checked",
+        ),
+    }
+    let stages: Vec<_> = ways
+        .into_iter()
+        .flat_map(|access| stages(&scene).into_iter().map(move |stage| (access, stage)))
+        .collect();
+    for (access, (name, mut stage)) in stages {
+        let name = format!("{name}, {access:?}");
+        let (device, queue) = (scene.device.clone(), scene.queue.clone());
+        stage.use_images(Images::with_access(&device, &queue, access));
+        let view = scene.auto(4.0, LodColors::Shaded);
+        let (generated, constants) = scene.material_of("red", "one", unlit);
+        let bound: Vec<_> = constants.iter().map(|(page, at)| (page, *at)).collect();
+        stage.use_material(
+            0,
+            Some(ViewMaterial {
+                wgsl: &generated.wgsl,
+                structure: generated.structure,
+                settings: unlit,
+                constants: &bound,
+                images: &[],
+            }),
+        );
+        scene.drawn(&mut stage, view);
+        stage.wait_for_pipelines();
+        let colored = scene.drawn(&mut stage, view);
+        assert!(colored.contains(&red), "{name}");
+        let writes = stage.table_writes();
+
+        // The base colour becomes yellow where it is, the material the same.
+        let (page, at) = &constants[0];
+        let words = [1f32, 1.0, 0.0].map(f32::to_bits);
+        scene
+            .queue
+            .write_buffer(page, u64::from(at.offset) * 4, bytemuck::cast_slice(&words));
+        let recolored = scene.drawn(&mut stage, view);
+        assert!(!recolored.contains(&red), "{name}");
+        assert_eq!(
+            covered_by(&recolored, yellow),
+            covered_by(&colored, red),
+            "{name}"
+        );
+        assert_eq!(stage.table_writes(), writes, "{name}: nothing written");
+        let words = [1f32, 0.0, 0.0].map(f32::to_bits);
+        scene
+            .queue
+            .write_buffer(page, u64::from(at.offset) * 4, bytemuck::cast_slice(&words));
+        assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
+
+        // What it gives off in a buffer of its own, far into it, the rest
+        // where they were: each read in its own page.
+        let magenta = [255, 0, 255, 255];
+        let far = 200_000;
+        let other = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (far + 4) * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let words = [1f32, 0.0, 1.0].map(f32::to_bits);
+        queue.write_buffer(&other, far * 4, bytemuck::cast_slice(&words));
+        // The constant of the third expression, the one it gives off.
+        let emissive = generated
+            .constants
+            .iter()
+            .position(|&expr| expr == 2)
+            .unwrap();
+        let mut moved = bound.clone();
+        moved[emissive] = (
+            &other,
+            oneiroi_core::store::Handle {
+                page: 9,
+                offset: far as u32,
+                len: 3,
+            },
+        );
+        stage.use_material(
+            0,
+            Some(ViewMaterial {
+                wgsl: &generated.wgsl,
+                structure: generated.structure,
+                settings: unlit,
+                constants: &moved,
+                images: &[],
+            }),
+        );
+        let moved = scene.drawn(&mut stage, view);
+        assert_eq!(
+            covered_by(&moved, magenta),
+            covered_by(&colored, red),
+            "{name}"
+        );
+        assert!(stage.table_writes() > writes, "{name}: where it is changed");
+    }
+}
+
 /// A surface with a material is drawn in its colours, once the shader of
 /// the material is compiled on another thread: until then without it. The
 /// colour is a constant read on the GPU, so another colour is the same
@@ -2047,25 +2157,24 @@ fn a_material_colours_what_it_is_on() {
             stage.wait_for_pipelines();
             assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
             let colored = scene.drawn(&mut stage, view);
-            // The same constants again are not copied again.
-            let copies = stage.constant_copies();
-            assert!(copies > 0, "{name}");
+            // Where the same constants are is not written again.
+            let writes = stage.table_writes();
+            assert!(writes > 0, "{name}");
             assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
-            assert_eq!(stage.constant_copies(), copies, "{name}");
+            assert_eq!(stage.table_writes(), writes, "{name}");
             scene.material(&mut stage, "green", Faces::Front);
             let recolored = scene.drawn(&mut stage, view);
-            assert!(stage.constant_copies() > copies, "{name}");
+            assert!(stage.table_writes() > writes, "{name}");
             assert!(
                 !stage.compiling(),
                 "{name}: another colour is the same shader"
             );
-            // And back: the first constants are copied in again.
+            // And back: where the first constants are is written again.
             scene.material(&mut stage, "red", Faces::Front);
             assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
             scene.material(&mut stage, "green", Faces::Front);
             assert_eq!(scene.drawn(&mut stage, view), recolored, "{name}");
-            // Prepared again before it was drawn: the copies of the first
-            // time were never made, so the second makes them.
+            // Prepared again before it was drawn.
             scene.material(&mut stage, "red", Faces::Front);
             scene.prepare_at(&mut stage, 0, "surface", (SIZE, SIZE), view);
             assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
@@ -2227,7 +2336,6 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
                         structure: red.0.structure,
                         settings: unlit,
                         constants: &red_constants,
-                        print: red.2,
                         images: &[],
                     }),
                 },
@@ -2238,7 +2346,6 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
                         structure: green.0.structure,
                         settings: second_settings,
                         constants: &green_constants,
-                        print: green.2,
                         images: &[],
                     }),
                 },
@@ -3352,17 +3459,6 @@ fn a_bake_the_graph_asks_for_has_room_outside_the_budget() {
         [false, true]
     );
     assert_eq!(baker.used(), small.bytes());
-}
-
-/// What tells constants of these content keys apart, see
-/// [`ViewMaterial::print`].
-fn print_of<'a>(keys: impl Iterator<Item = &'a oneiroi_core::store::ContentKey>) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
-    for key in keys {
-        key.hash(&mut hasher);
-    }
-    hasher.finish()
 }
 
 /// Twice the UV in meters, whole steps of it: an image which repeats

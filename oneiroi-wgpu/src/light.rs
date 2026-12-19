@@ -646,6 +646,11 @@ impl Environment {
         ]
     }
 
+    /// The buffer of its arguments.
+    pub(crate) fn args(&self) -> &wgpu::Buffer {
+        &self.args
+    }
+
     /// The same for clones and different for every other environment.
     pub(crate) fn id(&self) -> u64 {
         self.id

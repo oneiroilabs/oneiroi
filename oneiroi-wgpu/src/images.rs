@@ -14,7 +14,7 @@ use std::{
 
 use oneiroi_core::{
     material::{ColorSpace, SAMPLERS, TextureFilter, TextureWrap, sampler_of},
-    shader::{IMAGES_BINDING, Images as Access, SAMPLERS_BINDING},
+    shader::{IMAGES_BINDING, Images as Access, MATERIAL_PAGES_BINDING, SAMPLERS_BINDING},
 };
 
 /// Pixels of an image, four bytes each (red, green, blue, alpha), row by
@@ -85,15 +85,18 @@ impl ImageId {
 /// keeps in the array of every draw with a material.
 pub const MAX_IMAGES: u32 = 1 << 14;
 
-/// What a device needs to keep all images of materials in one array: ask
-/// for them where the adapter has them. Without, images are bound with
-/// every draw.
+/// What a device needs to keep all images of materials in one array, and
+/// the pages of their constants in another: ask for them where the adapter
+/// has them. Without, images and pages are bound with every draw.
 pub const IMAGE_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
+    .union(wgpu::Features::BUFFER_BINDING_ARRAY)
+    .union(wgpu::Features::STORAGE_RESOURCE_BINDING_ARRAY)
     .union(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY)
     .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
 
-/// How the shaders of `device` get at the images of materials: in one
-/// array if it has binding arrays of textures, else bound with every draw.
+/// How the shaders of `device` get at the images of materials and the
+/// pages of their constants: in arrays if it has binding arrays of
+/// textures and buffers, else bound with every draw.
 pub fn image_access(device: &wgpu::Device) -> Access {
     match device.features().contains(IMAGE_FEATURES) && image_count(device) > 0 {
         true => Access::Bindless,
@@ -101,16 +104,29 @@ pub fn image_access(device: &wgpu::Device) -> Access {
     }
 }
 
+/// At most how many pages constants of materials are read from a device
+/// with binding arrays keeps in the array of every draw with a material:
+/// as many as the executor has.
+pub const MAX_MATERIAL_PAGES: u32 = crate::MAX_PAGES;
+
 /// How many images the array has room for on `device`.
 fn image_count(device: &wgpu::Device) -> u32 {
-    // The array shares the limit with the few other textures of a stage.
+    // The array shares the limit with the pages of constants and the few
+    // other textures of a stage.
     let limit = device.limits().max_binding_array_elements_per_shader_stage;
-    MAX_IMAGES.min(limit.saturating_sub(16))
+    MAX_IMAGES.min(limit.saturating_sub(16 + page_count(device)))
+}
+
+/// How many pages the array of pages of constants has room for on
+/// `device`.
+pub(crate) fn page_count(device: &wgpu::Device) -> u32 {
+    let limit = device.limits().max_binding_array_elements_per_shader_stage;
+    MAX_MATERIAL_PAGES.min(limit / 4)
 }
 
 /// The entries of the lighting group for the images of materials on
 /// `device`: a sampler for every way an image is read, and the array of
-/// images for [`Access::Bindless`].
+/// images and the array of pages of constants for [`Access::Bindless`].
 pub(crate) fn image_layout_entries(
     device: &wgpu::Device,
     access: Access,
@@ -134,6 +150,16 @@ pub(crate) fn image_layout_entries(
                 multisampled: false,
             },
             count: std::num::NonZeroU32::new(image_count(device)),
+        });
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: MATERIAL_PAGES_BINDING,
+            visibility: fragment,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: std::num::NonZeroU32::new(page_count(device)),
         });
     }
     entries
@@ -293,13 +319,14 @@ impl Images {
     }
 
     /// The bind group of `layout` of `entries` and then the samplers, and
-    /// for [`Access::Bindless`] all images: what goes with
-    /// [`image_layout_entries`].
+    /// for [`Access::Bindless`] all images and `pages`, at least one: what
+    /// goes with [`image_layout_entries`].
     pub(crate) fn bind_group(
         &self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         entries: &[wgpu::BindGroupEntry<'_>],
+        pages: &[wgpu::BufferBinding<'_>],
     ) -> wgpu::BindGroup {
         let views: Vec<&wgpu::TextureView> = self.views.iter().collect();
         let mut entries = entries.to_vec();
@@ -313,6 +340,10 @@ impl Images {
             entries.push(wgpu::BindGroupEntry {
                 binding: IMAGES_BINDING,
                 resource: wgpu::BindingResource::TextureViewArray(&views),
+            });
+            entries.push(wgpu::BindGroupEntry {
+                binding: MATERIAL_PAGES_BINDING,
+                resource: wgpu::BindingResource::BufferArray(pages),
             });
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
