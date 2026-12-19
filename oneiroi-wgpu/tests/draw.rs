@@ -1965,6 +1965,11 @@ fn a_material_colours_what_it_is_on() {
             assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
             scene.material(&mut stage, "green", Faces::Front);
             assert_eq!(scene.drawn(&mut stage, view), recolored, "{name}");
+            // Prepared again before it was drawn: the copies of the first
+            // time were never made, so the second makes them.
+            scene.material(&mut stage, "red", Faces::Front);
+            scene.prepare_at(&mut stage, 0, "surface", (SIZE, SIZE), view);
+            assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
             stage.use_material(0, None);
             let again = scene.drawn(&mut stage, view);
 

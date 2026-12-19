@@ -2,7 +2,10 @@
 //! while the type is drawn without it, and its constants, copied from the
 //! pages they are in.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use oneiroi_core::{
     material::{AlphaMode, Faces, MaterialSettings},
@@ -96,6 +99,16 @@ pub(super) struct MaterialDraw {
     pub(super) key: MaterialKey,
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) copies: Vec<ConstantCopy>,
+    /// Whether `copies` were recorded. A view prepared again before it
+    /// was drawn copies anew: the copies it would skip were never made.
+    pub(super) recorded: AtomicBool,
+}
+
+impl MaterialDraw {
+    /// Whether it had copies to make which were not recorded.
+    pub(super) fn copies_pending(&self) -> bool {
+        !self.copies.is_empty() && !self.recorded.load(Ordering::Relaxed)
+    }
 }
 
 /// Bytes of one constant in the buffer of a view, a `vec4<f32>`.
@@ -460,6 +473,7 @@ impl DrawStage {
                     key,
                     bind_group,
                     copies: Vec::new(),
+                    recorded: AtomicBool::new(false),
                 });
             }
             _ => self.used.get(index)?.as_ref()?,
@@ -551,6 +565,7 @@ impl DrawStage {
                 key,
                 bind_group,
                 copies,
+                recorded: AtomicBool::new(false),
             });
         }
         slot.copied = Some(copied);
@@ -581,6 +596,7 @@ impl DrawStage {
             key,
             bind_group,
             copies,
+            recorded: AtomicBool::new(false),
         })
     }
 }
