@@ -38,8 +38,8 @@ Usage: materials [options]
   --per-graph <n>   tubes in every graph, each of its own material (default 10)
   --frames <n>      frames measured once everything is compiled (default 60)
   --seed <n>        what the materials are made from (default 1)
-  --only <name>     only this scenario: distinct, standard, joined, edit,
-                    bake
+  --only <name>     only this scenario: distinct, standard, joined,
+                    joined-distinct, joined-shared, edit, bake
   --cache <dir>     keep the pipeline cache here and measure a warm start
                     too (Vulkan only)
 
@@ -126,6 +126,9 @@ enum Kind {
     Distinct,
     /// Standard Materials of random values, all one shader.
     Standard,
+    /// One Standard Material for all tubes of a graph: joined, they are
+    /// one run, what drawing runs of one shader together at best gets.
+    Shared,
 }
 
 /// A material of 5 to 40 random nodes per pixel into a Material Output.
@@ -256,6 +259,7 @@ fn graph(g: u32, per: u32, kind: Kind, joined: bool, rng: &mut Rng) -> (Graph, V
     let mut materials = Vec::new();
     let mut graph = Graph::new(format!("graph {g}"));
     let join = joined.then(|| graph.add_node(NodeKind::Join));
+    let shared = (kind == Kind::Shared).then(|| random_standard(&mut graph, rng));
     for i in 0..per {
         let (x, z) = (i as f32 * SPACING, g as f32 * SPACING);
         let points: Vec<f32> = [
@@ -276,9 +280,11 @@ fn graph(g: u32, per: u32, kind: Kind, joined: bool, rng: &mut Rng) -> (Graph, V
         let sweep = graph.add("curve.sweep");
         graph.connect(curve, "segments", sweep, "spine").unwrap();
         graph.connect(circle, "circle", sweep, "profile").unwrap();
-        let material = match kind {
-            Kind::Distinct => random_material(&mut graph, rng),
-            Kind::Standard => random_standard(&mut graph, rng),
+        let material = match (kind, shared) {
+            (Kind::Distinct, _) => random_material(&mut graph, rng),
+            (Kind::Standard, _) => random_standard(&mut graph, rng),
+            (Kind::Shared, Some(shared)) => shared,
+            (Kind::Shared, None) => unreachable!("made above"),
         };
         materials.push(material);
         let set = graph.add("material.set");
@@ -392,6 +398,8 @@ struct Bench {
 struct Frame {
     prepare: Duration,
     record: Duration,
+    /// Finishing the encoder and submitting it.
+    submit: Duration,
     gpu: Duration,
     wall: Duration,
 }
@@ -477,6 +485,7 @@ impl Bench {
         stage.resolve_pass_times(&mut encoder);
         let recorded = Instant::now();
         self.queue.submit([encoder.finish()]);
+        let submitted = Instant::now();
         let gpu = stage
             .take_pass_times(&self.device)
             .iter()
@@ -488,6 +497,7 @@ impl Bench {
         Frame {
             prepare: prepared - start,
             record: recorded - prepared,
+            submit: submitted - recorded,
             gpu,
             wall: start.elapsed(),
         }
@@ -530,6 +540,7 @@ impl Bench {
             let frame = self.frame(stage, engine, shown);
             sum.prepare += frame.prepare;
             sum.record += frame.record;
+            sum.submit += frame.submit;
             sum.gpu += frame.gpu;
             sum.wall += frame.wall;
         }
@@ -537,6 +548,7 @@ impl Bench {
         Frame {
             prepare: sum.prepare / frames,
             record: sum.record / frames,
+            submit: sum.submit / frames,
             gpu: sum.gpu / frames,
             wall: sum.wall / frames,
         }
@@ -620,9 +632,10 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &
         if *run == "cold" {
             let frame = bench.steady(&mut stage, &mut engine, &shown, options.frames);
             println!(
-                "  frame: prepare {}, record {}, gpu {}, wall {}",
+                "  frame: prepare {}, record {}, submit {}, gpu {}, wall {}",
                 ms(frame.prepare),
                 ms(frame.record),
+                ms(frame.submit),
                 ms(frame.gpu),
                 ms(frame.wall)
             );
@@ -877,6 +890,12 @@ fn main() {
     }
     if wanted("joined") {
         materials(&bench, &options, Kind::Standard, true, "joined");
+    }
+    if wanted("joined-distinct") {
+        materials(&bench, &options, Kind::Distinct, true, "joined-distinct");
+    }
+    if wanted("joined-shared") {
+        materials(&bench, &options, Kind::Shared, true, "joined-shared");
     }
     if wanted("edit") {
         edit(&bench, &options);
