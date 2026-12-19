@@ -19,8 +19,8 @@ mod bake;
 mod tests;
 
 pub use bake::{
-    BAKE_ENTRIES, BAKE_SIZE, BAKED_ORDER, BakeImage, BakePlan, bake_plan, baked_material,
-    baked_textures, default_baked_material,
+    BAKE_ENTRIES, BAKE_MAX_SIZE, BAKE_MIN_SIZE, BAKE_SIZE, BAKED_ORDER, BakeImage, BakePlan,
+    Fineness, FinenessOf, Known, bake_plan, baked_material, baked_textures, default_baked_material,
 };
 
 use std::{
@@ -314,7 +314,7 @@ pub const SURFACE_FIELDS: [(&str, Shaded); 8] = [
 /// What a material node is to lowering, by the id of its version which
 /// takes and gives values per pixel. See
 /// [`NodeRegistry::register_shader`](crate::node::NodeRegistry::register_shader).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub enum ShaderOp {
     /// Gives what the pixel knows about itself.
     Input(ShadedInput),
@@ -325,10 +325,12 @@ pub enum ShaderOp {
     /// constant. `library` defines `name` and everything it uses; equal
     /// strings are written once. A node of several outputs gets the
     /// fields of what `name` returns, by the names of the outputs.
+    /// `fineness` says how fine what it gives is, for baking.
     Function {
         name: &'static str,
         library: &'static [&'static str],
         inputs: &'static [ShadedInput],
+        fineness: FinenessOf,
     },
     /// Material Output: its inputs are the [`SURFACE_FIELDS`], and then
     /// the choices of [`MaterialSettings`], see [`OutputInput`].
@@ -560,6 +562,7 @@ pub fn standard_material(settings: &MaterialSettings) -> Generated {
         name: "standard_material",
         library: &[STANDARD_WGSL],
         args: (0..call).collect(),
+        fineness: Fineness::unknown,
     });
     let fields: Vec<ExprId> = SURFACE_FIELDS
         .iter()
@@ -702,7 +705,7 @@ impl ConstantKind {
 pub type ExprId = u32;
 
 /// One step of working out a material, which reads earlier ones.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum Expr {
     /// A field of `MaterialInput`.
     Input(ShadedInput),
@@ -712,11 +715,13 @@ pub enum Expr {
     Constant(ConstantKind),
     /// A number which is part of the shader, like a choice.
     Literal(u32),
-    /// A call of a function of a library.
+    /// A call of a function of a library; `fineness` says how fine what
+    /// it gives is, see [`Fineness`].
     Call {
         name: &'static str,
         library: &'static [&'static str],
         args: Box<[ExprId]>,
+        fineness: FinenessOf,
     },
     /// A field of what an earlier expression is, like `x` of a vector.
     Field { of: ExprId, field: &'static str },
@@ -826,6 +831,7 @@ pub fn generate(exprs: &[Expr], fields: &[ExprId], settings: &MaterialSettings) 
                     name,
                     library,
                     args,
+                    ..
                 } => {
                     let args: Vec<String> = args.iter().map(|arg| self.write(*arg)).collect();
                     for code in library.iter() {

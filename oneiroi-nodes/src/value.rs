@@ -4,7 +4,7 @@ mod noise;
 
 use glam::Vec3;
 use oneiroi_core::{
-    material::{Shaded, ShaderOp},
+    material::{Fineness, FinenessOf, Known, Shaded, ShaderOp},
     node::{
         Caps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
@@ -545,11 +545,136 @@ describe_type! {
 }
 
 /// A function of a library, which the version per pixel calls.
-const fn call(name: &'static str, library: &'static [&'static str]) -> ShaderOp {
+const fn call(
+    name: &'static str,
+    library: &'static [&'static str],
+    fineness: FinenessOf,
+) -> ShaderOp {
     ShaderOp::Function {
         name,
         library,
         inputs: &[],
+        fineness,
+    }
+}
+
+/// `rate` scaled by `by`, which is `0` where `rate` is whatever `by` is,
+/// and unknown where `by` is.
+fn times(rate: f32, by: Option<f32>) -> f32 {
+    if rate == 0.0 {
+        return 0.0;
+    }
+    by.map_or(f32::INFINITY, |by| rate * by.abs())
+}
+
+/// How fine what Math gives is: sums are as fast as both, products as
+/// fast as one times the size of the other, and a quotient is only known
+/// by a known number.
+fn math_fineness(args: &[Fineness]) -> Fineness {
+    let [a, b, operation] = args else {
+        return Fineness::UNKNOWN;
+    };
+    let Known::Choice(operation) = operation.known else {
+        return Fineness::UNKNOWN;
+    };
+    let (x, y) = (a.value().map(|v| v.x), b.value().map(|v| v.x));
+    let fold = |f: fn(f32, f32) -> f32| match (x, y) {
+        (Some(x), Some(y)) => Known::Value(Vec3::new(f(x, y), 0.0, 0.0)),
+        _ => Known::No,
+    };
+    let texels = a.texels.max(b.texels);
+    match operation.min(5) {
+        0 => Fineness {
+            rate: a.rate + b.rate,
+            texels,
+            known: fold(|x, y| x + y),
+        },
+        1 => Fineness {
+            rate: a.rate + b.rate,
+            texels,
+            known: fold(|x, y| x - y),
+        },
+        2 => Fineness {
+            rate: times(a.rate, y) + times(b.rate, x),
+            // Where both change, their patterns beat against each other.
+            texels: if x.is_some() || y.is_some() {
+                texels
+            } else {
+                a.texels + b.texels
+            },
+            known: fold(|x, y| x * y),
+        },
+        3 => match y {
+            Some(y) if y != 0.0 => Fineness {
+                rate: a.rate / y.abs(),
+                texels: a.texels,
+                known: fold(|x, y| x / y),
+            },
+            _ => Fineness::UNKNOWN,
+        },
+        4 => Fineness {
+            rate: a.rate.max(b.rate),
+            texels,
+            known: fold(f32::min),
+        },
+        _ => Fineness {
+            rate: a.rate.max(b.rate),
+            texels,
+            known: fold(f32::max),
+        },
+    }
+}
+
+/// How fine what Combine XYZ gives is: as fast as its three numbers
+/// together.
+fn combine_xyz_fineness(args: &[Fineness]) -> Fineness {
+    let [x, y, z] = args else {
+        return Fineness::UNKNOWN;
+    };
+    let known = match (x.value(), y.value(), z.value()) {
+        (Some(x), Some(y), Some(z)) => Known::Value(Vec3::new(x.x, y.x, z.x)),
+        _ => Known::No,
+    };
+    Fineness {
+        rate: Vec3::new(x.rate, y.rate, z.rate).length(),
+        texels: x.texels.max(y.texels).max(z.texels),
+        known,
+    }
+}
+
+/// How fine what Separate XYZ gives is: no number of a vector changes
+/// faster than the vector.
+fn separate_xyz_fineness(args: &[Fineness]) -> Fineness {
+    let [vectors] = args else {
+        return Fineness::UNKNOWN;
+    };
+    *vectors
+}
+
+/// How fine what Mix gives is: `a + (b - a) * factor`.
+fn mix_fineness(args: &[Fineness]) -> Fineness {
+    let [factor, a, b] = args else {
+        return Fineness::UNKNOWN;
+    };
+    let f = factor.value().map(|v| v.x);
+    let apart = a.value().zip(b.value()).map(|(a, b)| (b - a).length());
+    let rate = match f {
+        Some(f) => times(a.rate, Some(1.0 - f)) + times(b.rate, Some(f)),
+        None => a.rate + b.rate + times(factor.rate, apart),
+    };
+    let texels = if f.is_some() || apart.is_some() {
+        factor.texels.max(a.texels).max(b.texels)
+    } else {
+        factor.texels + a.texels.max(b.texels)
+    };
+    let known = match (f, a.value(), b.value()) {
+        (Some(f), Some(a), Some(b)) => Known::Value(a * (1.0 - f) + b * f),
+        _ => Known::No,
+    };
+    Fineness {
+        rate,
+        texels,
+        known,
     }
 }
 
@@ -566,25 +691,33 @@ pub fn register(registry: &mut NodeRegistry) {
             &MATH,
             &MATH_VALUES,
             &MATH_PIXELS,
-            call("value_math", &[MATH_WGSL]),
+            call("value_math", &[MATH_WGSL], math_fineness),
         ),
         (
             &COMBINE_XYZ,
             &COMBINE_XYZ_VALUES,
             &COMBINE_XYZ_PIXELS,
-            call("value_combine_xyz", &[COMBINE_XYZ_WGSL]),
+            call(
+                "value_combine_xyz",
+                &[COMBINE_XYZ_WGSL],
+                combine_xyz_fineness,
+            ),
         ),
         (
             &SEPARATE_XYZ,
             &SEPARATE_XYZ_VALUES,
             &SEPARATE_XYZ_PIXELS,
-            call("value_separate_xyz", &[SEPARATE_XYZ_WGSL]),
+            call(
+                "value_separate_xyz",
+                &[SEPARATE_XYZ_WGSL],
+                separate_xyz_fineness,
+            ),
         ),
         (
             &MIX,
             &MIX_VALUES,
             &MIX_PIXELS,
-            call("value_mix", &[MIX_WGSL]),
+            call("value_mix", &[MIX_WGSL], mix_fineness),
         ),
         (
             &noise::NOISE,
@@ -593,6 +726,7 @@ pub fn register(registry: &mut NodeRegistry) {
             call(
                 "noise_pixels",
                 &[noise::NOISE_WGSL, noise::NOISE_PIXELS_WGSL],
+                noise::noise_fineness,
             ),
         ),
     ];
@@ -608,6 +742,51 @@ mod tests {
     use oneiroi_core::{engine::Engine, program::ProgramBuilder};
 
     use super::*;
+
+    fn number(x: f32) -> Fineness {
+        Fineness::single(Known::Value(Vec3::new(x, 0.0, 0.0)))
+    }
+
+    /// A point scaled by Math before Noise reads it makes the noise as
+    /// fine as scaling the noise would; added to itself as fine as
+    /// doubling it. A quotient by a number it does not know, or by `0`,
+    /// it cannot tell.
+    #[test]
+    fn math_on_the_point_makes_noise_as_fine_as_it_does() {
+        let uv = Fineness::SURFACE_UV;
+        let noise = |point: Fineness, scale: f32| {
+            noise::noise_fineness(&[point, number(scale), number(2.0), number(0.5)]).texels
+        };
+        let choice = |operation: u32| Fineness::single(Known::Choice(operation));
+        let u = separate_xyz_fineness(&[uv]);
+        let (add, multiply, divide) = (choice(0), choice(2), choice(3));
+        let scaled = math_fineness(&[u, number(3.0), multiply]);
+        assert_eq!(noise(scaled, 5.0), noise(u, 15.0));
+        let flipped = math_fineness(&[number(-3.0), u, multiply]);
+        assert_eq!(noise(flipped, 5.0), noise(u, 15.0));
+        let doubled = math_fineness(&[u, u, add]);
+        assert_eq!(noise(doubled, 5.0), noise(u, 10.0));
+        let halved = math_fineness(&[u, number(2.0), divide]);
+        assert_eq!(noise(halved, 5.0), noise(u, 2.5));
+        // Numbers it knows are worked out, so a scale made of them too.
+        let ten = math_fineness(&[number(2.0), number(5.0), multiply]);
+        assert_eq!(ten.value(), Some(Vec3::new(10.0, 0.0, 0.0)));
+        for unknown in [
+            math_fineness(&[u, Fineness::single(Known::No), divide]),
+            math_fineness(&[u, number(0.0), divide]),
+            math_fineness(&[u, u, multiply]),
+        ] {
+            assert!(noise(unknown, 5.0).is_infinite());
+        }
+        // A vector of three points moves as fast as all of them.
+        let point = combine_xyz_fineness(&[scaled, scaled, number(1.0)]);
+        assert_eq!(noise(point, 1.0), noise(u, 3.0 * std::f32::consts::SQRT_2));
+        // Mixing two colours by noise is as fine as the noise.
+        let red = Fineness::single(Known::Value(Vec3::X));
+        let pattern = noise::noise_fineness(&[uv, number(5.0), number(2.0), number(0.5)]);
+        let mixed = mix_fineness(&[pattern, red, Fineness::single(Known::Value(Vec3::Y))]);
+        assert_eq!(mixed.texels, pattern.texels);
+    }
 
     fn math_of(a: &[f32], b: &[f32], operation: u32) -> Vec<f32> {
         let mut b_ = ProgramBuilder::new("math");

@@ -13,9 +13,10 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
     material::{
-        AlphaMode, BAKED_ORDER, ColorSpace, ConstantKind, Expr, Faces, LayerMask, Lighting,
-        MaterialSettings, STANDARD_INPUTS, ShadedInput, TRIPLANAR_WGSL, TextureDecl, TextureFilter,
-        TextureWrap, bake_plan, baked_material, generate, sampler, standard_material,
+        AlphaMode, BAKED_ORDER, ColorSpace, ConstantKind, Expr, Faces, Fineness, LayerMask,
+        Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput, TRIPLANAR_WGSL, TextureDecl,
+        TextureFilter, TextureWrap, bake_plan, baked_material, generate, sampler,
+        standard_material,
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
@@ -728,7 +729,7 @@ impl Scene {
         };
         let (one, nil, zero) = (first, first + 1, first + 2);
         let fields = [color, one, one, nil, one, nil, zero, one];
-        let Some(plan) = bake_plan(&exprs, &fields) else {
+        let Some(plan) = bake_plan(&exprs, &fields, |_| None) else {
             return false;
         };
         let generated = generate(&exprs, &fields, &settings);
@@ -791,6 +792,7 @@ impl Scene {
             name,
             library: &[TRIPLANAR_WGSL],
             args: args.into(),
+            fineness: Fineness::unknown,
         };
         let texture = |uv| Expr::Texture {
             texture: TextureDecl {
@@ -2930,6 +2932,7 @@ fn swapped(uv: vec3<f32>) -> vec3<f32> {
                 name,
                 library: &[STRIPES],
                 args: [0].into(),
+                fineness: Fineness::unknown,
             },
         ]
     };
@@ -2984,6 +2987,7 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
                 name: "smooth_colour",
                 library: &[SMOOTH],
                 args: [0, 1].into(),
+                fineness: Fineness::unknown,
             },
         ]
     };

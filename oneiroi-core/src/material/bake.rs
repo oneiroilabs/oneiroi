@@ -67,10 +67,98 @@ impl BakeImage {
     }
 }
 
-/// How large each image of a bake is, by [`BakeImage`]: `1` where none of
-/// its fields reads where on the patch the pixel is, so a material of
-/// single values takes three texels.
+/// How large an image of a bake is where lowering cannot tell how fine
+/// its pattern gets, see [`Fineness`].
 pub const BAKE_SIZE: u32 = 1024;
+/// The smallest image of a bake which reads where on the patch the pixel
+/// is: a pattern no finer than a gradient still gets enough texels to be
+/// smooth under the filter.
+pub const BAKE_MIN_SIZE: u32 = 64;
+/// The largest image of a bake: a pattern finer than it holds keeps only
+/// what it holds.
+pub const BAKE_MAX_SIZE: u32 = 4096;
+
+/// How finely what an expression gives changes over the surface, in units
+/// of surface UV, as far as lowering can tell; what decides how large the
+/// images of a bake are. Infinite where it cannot tell.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fineness {
+    /// At most how fast it changes per unit of surface UV: a pattern
+    /// which reads it as where it is gets this much finer. For a vector,
+    /// how fast its length can change.
+    pub rate: f32,
+    /// How many texels per unit of surface UV an image needs to hold it
+    /// as it is; `0` for a single value, and for what is linear in the
+    /// UV, which the filter of the image draws as it is.
+    pub texels: f32,
+    /// Its value where it is the same for every pixel and known when
+    /// lowering.
+    pub known: Known,
+}
+
+/// A value the same for every pixel which lowering knows, see
+/// [`Fineness::known`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Known {
+    /// It changes, or is worked out on the GPU.
+    No,
+    /// A number in `x`, or a vector.
+    Value(glam::Vec3),
+    /// A choice, by its number.
+    Choice(u32),
+}
+
+/// How fine what a function gives is, from how fine its arguments are, in
+/// their order: see [`ShaderOp::Function`](super::ShaderOp::Function).
+pub type FinenessOf = fn(&[Fineness]) -> Fineness;
+
+impl Fineness {
+    /// What lowering cannot tell: a bake of it is [`BAKE_SIZE`].
+    pub const UNKNOWN: Self = Self {
+        rate: f32::INFINITY,
+        texels: f32::INFINITY,
+        known: Known::No,
+    };
+    /// Where on its patch the pixel is.
+    pub const SURFACE_UV: Self = Self {
+        rate: 1.0,
+        texels: 0.0,
+        known: Known::No,
+    };
+
+    /// A single value, which lowering may know.
+    pub fn single(known: Known) -> Self {
+        Self {
+            rate: 0.0,
+            texels: 0.0,
+            known,
+        }
+    }
+
+    /// The rule of a function lowering knows nothing about.
+    pub fn unknown(_: &[Fineness]) -> Self {
+        Self::UNKNOWN
+    }
+
+    /// Its value where lowering knows it, as a vector: a number in `x`.
+    pub fn value(&self) -> Option<glam::Vec3> {
+        match self.known {
+            Known::Value(value) => Some(value),
+            Known::No | Known::Choice(_) => None,
+        }
+    }
+
+    /// The width and height of an image which holds it.
+    pub fn size(&self) -> u32 {
+        if !self.texels.is_finite() {
+            return BAKE_SIZE;
+        }
+        let wanted = self.texels.ceil().min(BAKE_MAX_SIZE as f32) as u32;
+        wanted
+            .next_power_of_two()
+            .clamp(BAKE_MIN_SIZE, BAKE_MAX_SIZE)
+    }
+}
 
 /// What lowering found out about a material which can be baked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -100,17 +188,28 @@ impl BakePlan {
 
 /// Whether the material of `fields`, expressions of `exprs`, can be
 /// baked: none of them reads anything of the pixel but its surface UV.
-/// Then how large its images are.
-pub fn bake_plan(exprs: &[Expr], fields: &[ExprId]) -> Option<BakePlan> {
-    // What of the pixel each expression reads, by expression: an
-    // expression only reads ones before it.
+/// Then how large its images are: each as large as the finest field in
+/// it needs, a texel where all its fields are single values. `value`
+/// gives what lowering knows of the constant expressions.
+pub fn bake_plan(
+    exprs: &[Expr],
+    fields: &[ExprId],
+    value: impl Fn(ExprId) -> Option<glam::Vec3>,
+) -> Option<BakePlan> {
+    // What of the pixel each expression reads, and how fine it is, by
+    // expression: an expression only reads ones before it.
     let mut reads = vec![Reads::default(); exprs.len()];
+    let mut fine = vec![Fineness::UNKNOWN; exprs.len()];
+    let mut args = Vec::new();
     for (at, expr) in exprs.iter().enumerate() {
-        reads[at] = match expr {
-            Expr::Input(ShadedInput::SurfaceUv) => Reads {
-                uv: true,
-                other: false,
-            },
+        (reads[at], fine[at]) = match expr {
+            Expr::Input(ShadedInput::SurfaceUv) => (
+                Reads {
+                    uv: true,
+                    other: false,
+                },
+                Fineness::SURFACE_UV,
+            ),
             Expr::Input(
                 ShadedInput::WorldPosition
                 | ShadedInput::RestPosition
@@ -120,31 +219,53 @@ pub fn bake_plan(exprs: &[Expr], fields: &[ExprId]) -> Option<BakePlan> {
                 | ShadedInput::Part
                 | ShadedInput::Instance
                 | ShadedInput::InstancePosition,
-            ) => Reads {
-                uv: false,
-                other: true,
-            },
-            Expr::Constant(_) | Expr::Literal(_) => Reads::default(),
-            Expr::Call { args, .. } => args
-                .iter()
-                .fold(Reads::default(), |all, arg| all.and(reads[*arg as usize])),
-            Expr::Field { of, .. } => reads[*of as usize],
-            Expr::Texture { uv, .. } => reads[*uv as usize],
+            ) => (
+                Reads {
+                    uv: false,
+                    other: true,
+                },
+                Fineness::UNKNOWN,
+            ),
+            Expr::Constant(_) => (
+                Reads::default(),
+                Fineness::single(value(at as ExprId).map_or(Known::No, Known::Value)),
+            ),
+            Expr::Literal(choice) => (Reads::default(), Fineness::single(Known::Choice(*choice))),
+            Expr::Call {
+                args: of, fineness, ..
+            } => {
+                args.clear();
+                args.extend(of.iter().map(|arg| fine[*arg as usize]));
+                let read = of
+                    .iter()
+                    .fold(Reads::default(), |all, arg| all.and(reads[*arg as usize]));
+                (read, fineness(&args))
+            }
+            Expr::Field { of, .. } => (
+                reads[*of as usize],
+                Fineness {
+                    known: Known::No,
+                    ..fine[*of as usize]
+                },
+            ),
+            // How large the image is is not known while lowering.
+            Expr::Texture { uv, .. } => (reads[*uv as usize], Fineness::UNKNOWN),
         };
     }
-    let read = |field: &str| {
+    let field = |field: &str| {
         let at = SURFACE_FIELDS.iter().position(|(name, _)| *name == field)?;
-        Some(reads[*fields.get(at)? as usize])
+        let expr = *fields.get(at)? as usize;
+        Some((reads[expr], fine[expr]))
     };
     let mut sizes = [1; 3];
     for (size, image) in sizes.iter_mut().zip(BakeImage::ALL) {
-        for field in image.fields() {
-            let read = read(field)?;
+        for name in image.fields() {
+            let (read, fine) = field(name)?;
             if read.other {
                 return None;
             }
             if read.uv {
-                *size = BAKE_SIZE;
+                *size = (*size).max(fine.size());
             }
         }
     }
