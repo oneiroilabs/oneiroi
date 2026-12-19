@@ -574,12 +574,18 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
             "    if (surface.alpha < surface.alpha_cutoff) {\n        discard;\n    }\n"
         }
     };
-    let shade = match material.settings.lighting {
-        Lighting::Unlit => "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);",
-        Lighting::Lit => {
-            "    let lit = lighting_shade(surface, input.world, input.normal);
-    return vec4<f32>(lit + surface.emissive, 1.0);"
-        }
+    // How far apart pixels are on the surface is taken before anything
+    // can branch or discard, where the derivatives of a quad still hold.
+    let (footprint, shade) = match material.settings.lighting {
+        Lighting::Unlit => (
+            "",
+            "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);",
+        ),
+        Lighting::Lit => (
+            "    let footprint = lighting_footprint(input.world);\n",
+            "    let lit = lighting_shade(surface, input.world, input.normal, footprint);
+    return vec4<f32>(lit + surface.emissive, 1.0);",
+        ),
     };
     let _ = writeln!(
         out,
@@ -600,7 +606,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
     pixel.part = 0.0;
     pixel.instance = input.instance;
     pixel.instance_position = input.origin;
-    let surface = material(pixel);
+{footprint}    let surface = material(pixel);
 {discard}{shade}
 }}",
         wgsl = material.wgsl,
