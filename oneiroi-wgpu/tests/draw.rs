@@ -13,10 +13,10 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
     material::{
-        AlphaMode, BAKED_ORDER, BakeDomain, ColorSpace, ConstantKind, Expr, Faces, Fineness,
-        LayerMask, Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput, TRIPLANAR_WGSL,
-        TextureDecl, TextureFilter, TextureWrap, bake_plan, baked_material, generate, sampler,
-        standard_material,
+        AlphaMode, BAKED_ORDER, BakeDomain, BakePlan, ColorSpace, ConstantKind, Expr, Faces,
+        Fineness, LayerMask, Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput,
+        TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureWrap, bake_plan, baked_material,
+        generate, sampler, standard_material,
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
@@ -3078,6 +3078,40 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
             ));
         }
     }
+}
+
+/// A bake the graph asks for has room however full the budget is, and
+/// takes none of it; automatic bakes share what there is.
+#[test]
+fn a_bake_the_graph_asks_for_has_room_outside_the_budget() {
+    use oneiroi_nodes::primitive::dim3::PLANE;
+    let Some(scene) = primitive_scene_of(&PLANE, &[]) else {
+        return;
+    };
+    let (device, queue) = (scene.device.clone(), scene.queue.clone());
+    let Some((_, mut stage)) = stages(&scene).into_iter().next() else {
+        return;
+    };
+    let images = stage.images(&device, &queue);
+    let plan = |size: u32, forced: bool| BakePlan {
+        sizes: [size, 1, 1],
+        cost: 10,
+        domain: BakeDomain::SurfaceUv,
+        period: 1.0,
+        forced,
+    };
+    let small = plan(64, false);
+    let mut baker = Baker::with_budget(&device, small.bytes());
+    let large = plan(4096, false);
+    let wanted = [(1, large), (2, plan(4096, true)), (3, small)];
+    assert_eq!(baker.admit(images, &wanted), [false, true, true]);
+    assert_eq!(baker.used(), small.bytes());
+    // Without the forced one, the automatic ones are as before.
+    assert_eq!(
+        baker.admit(images, &[(1, large), (3, small)]),
+        [false, true]
+    );
+    assert_eq!(baker.used(), small.bytes());
 }
 
 /// Twice the UV in meters, whole steps of it: an image which repeats

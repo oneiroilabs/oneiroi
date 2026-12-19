@@ -9,10 +9,11 @@ use glam::Vec3;
 
 use oneiroi_core::{
     material::{
-        AlphaMode, BakePlan, ColorSpace, ConstantKind, Expr, Faces, Fineness, Lighting, MATERIAL,
-        MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput, STANDARD_INPUTS,
-        STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, TRIPLANAR_WGSL, TextureDecl,
-        TextureFilter, TextureInput, TextureWrap, TriplanarInput, bake_plan, generate, sampler,
+        AlphaMode, BakePlan, Baking, ColorSpace, ConstantKind, Expr, Faces, Fineness, Lighting,
+        MATERIAL, MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput,
+        STANDARD_INPUTS, STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, TRIPLANAR_WGSL,
+        TextureDecl, TextureFilter, TextureInput, TextureWrap, TriplanarInput, bake_plan, generate,
+        sampler,
     },
     node::{GenericNode, Items, NodeDef, PortDecl},
     program::{BuildError, Program, ProgramId, SlotId, SlotSource},
@@ -360,7 +361,10 @@ impl Lowerer<'_> {
                     faces: Faces::of_choice(choice(OutputInput::Faces)?),
                     lighting: Lighting::of_choice(choice(OutputInput::Lighting)?),
                 };
-                Ok(vec![Arg::Material(self.material(&fields, settings)?)])
+                let baking = Baking::of_choice(choice(OutputInput::Baking)?);
+                Ok(vec![Arg::Material(
+                    self.material(&fields, settings, baking)?,
+                )])
             }
             ShaderOp::Standard => {
                 let settings_at = node.inputs.len() - 3;
@@ -387,7 +391,11 @@ impl Lowerer<'_> {
                     faces: Faces::of_choice(choice(settings_at + 1)?),
                     lighting: Lighting::of_choice(choice(settings_at + 2)?),
                 };
-                Ok(vec![Arg::Material(self.material(&fields, settings)?)])
+                Ok(vec![Arg::Material(self.material(
+                    &fields,
+                    settings,
+                    Baking::Auto,
+                )?)])
             }
             ShaderOp::Texture => {
                 let input =
@@ -494,11 +502,13 @@ impl Lowerer<'_> {
         }
     }
 
-    /// A material of `fields`, expressions of the [`SURFACE_FIELDS`].
+    /// A material of `fields`, expressions of the [`SURFACE_FIELDS`],
+    /// baked as `baking` says where it can be.
     fn material(
         &mut self,
         fields: &[u32],
         settings: MaterialSettings,
+        baking: Baking,
     ) -> Result<MaterialId, Failed> {
         let generated = generate(&self.exprs, fields, &settings);
         if generated.textures.len() > MAX_MATERIAL_TEXTURES {
@@ -515,7 +525,16 @@ impl Lowerer<'_> {
             settings,
             constants,
             textures: generated.textures.into(),
-            bake: bake_plan(&self.exprs, fields, |expr| self.known(expr)),
+            bake: match baking {
+                Baking::Auto => bake_plan(&self.exprs, fields, |expr| self.known(expr)),
+                Baking::Live => None,
+                Baking::Bake => {
+                    bake_plan(&self.exprs, fields, |expr| self.known(expr)).map(|plan| BakePlan {
+                        forced: true,
+                        ..plan
+                    })
+                }
+            },
         });
         Ok(self.materials.len() - 1)
     }

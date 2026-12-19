@@ -226,6 +226,10 @@ pub struct BakePlan {
     /// How many meters a tile of a bake of [`BakeDomain::Meters`] is wide
     /// and high; `1` for one of the surface UV.
     pub period: f32,
+    /// Whether the graph asks for it to be baked, see
+    /// [`Baking::Bake`](super::Baking::Bake): it then always has room, and
+    /// takes none of the budget of automatic bakes.
+    pub forced: bool,
 }
 
 impl PartialEq for BakePlan {
@@ -244,7 +248,14 @@ impl Eq for BakePlan {}
 
 impl std::hash::Hash for BakePlan {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        (self.sizes, self.cost, self.domain, self.period.to_bits()).hash(state);
+        let key = (
+            self.sizes,
+            self.cost,
+            self.domain,
+            self.period.to_bits(),
+            self.forced,
+        );
+        key.hash(state);
     }
 }
 
@@ -376,6 +387,7 @@ pub fn bake_plan(
         cost: exprs.len() as u32,
         domain,
         period,
+        forced: false,
     })
 }
 
