@@ -62,6 +62,50 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     }
 }
 
+/// A device with no more than the editor asks for: the default limits
+/// with two bind groups, and the limits of the adapter for mesh shaders
+/// and binding arrays, like the device of iced (kistz/iced
+/// `patch-features`).
+fn editor_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = common::instance();
+    let adapter =
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+            .ok()?;
+    let wanted = wgpu::Features::EXPERIMENTAL_MESH_SHADER
+        | oneiroi_wgpu::FEATURES
+        | oneiroi_wgpu::images::IMAGE_FEATURES;
+    let descriptor = wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wanted,
+        required_limits: {
+            let adapter = adapter.limits();
+            wgpu::Limits {
+                max_bind_groups: 2,
+                max_non_sampler_bindings: 2048,
+                max_binding_array_elements_per_shader_stage: adapter
+                    .max_binding_array_elements_per_shader_stage,
+                max_task_workgroup_total_count: adapter.max_task_workgroup_total_count,
+                max_task_workgroups_per_dimension: adapter.max_task_workgroups_per_dimension,
+                max_mesh_workgroup_total_count: adapter.max_mesh_workgroup_total_count,
+                max_mesh_workgroups_per_dimension: adapter.max_mesh_workgroups_per_dimension,
+                max_task_invocations_per_workgroup: adapter.max_task_invocations_per_workgroup,
+                max_task_invocations_per_dimension: adapter.max_task_invocations_per_dimension,
+                max_mesh_invocations_per_workgroup: adapter.max_mesh_invocations_per_workgroup,
+                max_mesh_invocations_per_dimension: adapter.max_mesh_invocations_per_dimension,
+                max_task_payload_size: adapter.max_task_payload_size,
+                max_mesh_output_vertices: adapter.max_mesh_output_vertices,
+                max_mesh_output_primitives: adapter.max_mesh_output_primitives,
+                max_mesh_output_layers: adapter.max_mesh_output_layers,
+                max_mesh_multiview_view_count: adapter.max_mesh_multiview_view_count,
+                ..wgpu::Limits::default()
+            }
+        },
+        // SAFETY: mesh shaders are what is being tested here.
+        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+        ..Default::default()
+    };
+    pollster::block_on(adapter.request_device(&descriptor)).ok()
+}
+
 fn new_device() -> Result<(wgpu::Device, wgpu::Queue), &'static str> {
     let instance = common::instance();
     let adapter =
@@ -1523,7 +1567,11 @@ fn many_patches_are_drawn_alike_both_ways() {
 
 /// Tubes put onto three points along a line, as instances and copied.
 fn instances_scene() -> Option<Scene> {
-    let (device, queue) = device()?;
+    instances_scene_on(device()?)
+}
+
+/// [`instances_scene`] on `device`.
+fn instances_scene_on((device, queue): (wgpu::Device, wgpu::Queue)) -> Option<Scene> {
     let registry = registry();
     let mut b = ProgramBuilder::new("instances");
     let points = b.constant(&BENT.map(ControlPoint::from));
@@ -3231,6 +3279,35 @@ fn the_rest_normal_turns_with_the_shape() {
             different(&instances, &rest_instances) > covered(&instances) / 4,
             "{name}"
         );
+    }
+}
+
+/// Copies with a material draw with it on a device of no more than the
+/// limits the editor asks for, where a stage has 8 storage buffers.
+#[test]
+fn instances_with_a_material_fit_the_limits_of_the_editor() {
+    let Some(mut scene) = editor_device().and_then(instances_scene_on) else {
+        common::unchecked("no device of the default limits");
+        return;
+    };
+    // Pipelines of its own: those shared by the other tests are of another
+    // device.
+    let mut stages = vec![(
+        "vertex pulling",
+        DrawStage::new(&scene.device, FORMAT).without_mesh_shaders(),
+    )];
+    let stage = DrawStage::new(&scene.device, FORMAT);
+    if stage.uses_mesh_shaders() {
+        stages.push(("mesh shaders", stage));
+    }
+    for (name, mut stage) in stages {
+        let view = scene.auto(4.0, LodColors::Shaded);
+        scene.shown(&mut stage, ShadedInput::Normal);
+        scene.instances(&mut stage, view, 0.0);
+        stage.wait_for_pipelines();
+        let picture = scene.instances(&mut stage, view, 0.0);
+        assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+        assert!(covered(&picture) > 300, "{name}");
     }
 }
 
