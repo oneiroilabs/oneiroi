@@ -339,9 +339,16 @@ fn build(
         true => wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH | wgpu::ShaderStages::FRAGMENT,
         false => wgpu::ShaderStages::VERTEX_FRAGMENT,
     };
+    // Storage buffers of the shape are read where it is drawn, never by
+    // fragments: a device has as few as 8 for each stage, and fragments
+    // need theirs for the material and its light.
+    let shape = visibility - wgpu::ShaderStages::FRAGMENT;
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
-        visibility,
+        visibility: match ty {
+            wgpu::BufferBindingType::Uniform => visibility,
+            wgpu::BufferBindingType::Storage { .. } => shape,
+        },
         ty: wgpu::BindingType::Buffer {
             ty,
             has_dynamic_offset: false,
