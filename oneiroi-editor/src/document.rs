@@ -183,6 +183,9 @@ pub struct ShownMaterial {
     pub constants: Vec<ContentKey>,
     /// The images it reads, in the order it reads them.
     pub textures: Box<[TextureDecl]>,
+    /// Whether it is drawn baked, see
+    /// [`bake_plan`](oneiroi_core::material::bake_plan).
+    pub bake: Option<oneiroi_core::material::BakePlan>,
 }
 
 /// What the preview shows of the displayed node.
@@ -260,6 +263,9 @@ pub struct Session {
     /// How many more frames the preview wants, to find the detail of its
     /// budget of triangles.
     pub settling: u32,
+    /// Whether a material waits for its bake, which is drawn the first
+    /// frame after its shader is made: drawn again until then.
+    pub baking: bool,
     /// The graphs which ran for fewer elements than they were given.
     overflows: Vec<Overflow>,
     /// The shapes of the instances which are shown.
@@ -338,6 +344,7 @@ impl Session {
             triangles: None,
             turned_away: None,
             settling: 0,
+            baking: false,
             overflows: Vec::new(),
             summaries: Vec::new(),
             materials: Vec::new(),
@@ -2436,6 +2443,7 @@ impl Document {
                     settings: material.settings,
                     constants,
                     textures: material.textures.clone(),
+                    bake: material.bake,
                 })
             })
             .collect();
@@ -2845,6 +2853,41 @@ mod tests {
 
         assert!(document.set_input(output, "base_color", "1, 0, 0"));
         assert_eq!(shown(&document), (structure, vec![Vec3::X, Vec3::ZERO]));
+    }
+
+    /// A material of single values or of where on its patch a pixel is is
+    /// baked, with large images only where it needs them; one of where in
+    /// the world a pixel is never.
+    #[test]
+    fn a_material_of_its_surface_uv_is_baked() {
+        use oneiroi_core::material::BAKE_SIZE;
+        let mut document = Document::example();
+        let [_, _, sweep] = nodes(&document);
+        let output = document.add_node("material.output", [540.0, 300.0]);
+        let set = document.add_node("material.set", [700.0, 110.0]);
+        assert!(document.connect(sweep, "surface", set, "shape"));
+        assert!(document.connect(output, "material", set, "material"));
+        document.set_display(Some(set));
+        let bake = |document: &Document| {
+            let Shown::Drawn(drawn) = document.shown() else {
+                panic!("a surface can be drawn");
+            };
+            let session = document.session();
+            let mut session = session.lock().unwrap();
+            session.run();
+            session.materials[drawn[0].material.unwrap() as usize]
+                .clone()
+                .unwrap()
+                .bake
+                .map(|plan| plan.sizes)
+        };
+        assert_eq!(bake(&document), Some([1, 1, 1]));
+        let uv = document.add_node("material.surface_uv", [300.0, 300.0]);
+        assert!(document.connect(uv, "uv", output, "base_color"));
+        assert_eq!(bake(&document), Some([BAKE_SIZE, 1, 1]));
+        let position = document.add_node("material.position", [300.0, 400.0]);
+        assert!(document.connect(position, "position", output, "emissive"));
+        assert_eq!(bake(&document), None);
     }
 
     /// A join of a surface with a material and the same without is drawn

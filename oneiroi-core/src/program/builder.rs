@@ -9,7 +9,7 @@ use std::{
 };
 
 use crate::{
-    material::{ConstantKind, MaterialDecl, MaterialSettings, TextureDecl},
+    material::{BakePlan, ConstantKind, MaterialDecl, MaterialSettings, TextureDecl},
     node::{Card, GenericNode, Groups, Items, NodeDef, NodeRegistry, PortType},
     program::{
         Op, OpKind, OutputDecl, ParamDecl, Program, ProgramId, ProgramSet, Prototype, SlotDecl,
@@ -828,10 +828,18 @@ impl ProgramBuilder {
                 settings,
                 constants: Box::new([]),
                 textures: textures.into(),
+                bake: None,
             },
             constants.to_vec(),
         ));
         self.materials.len() as u32 - 1
+    }
+
+    /// Says that `material` can be baked, see
+    /// [`bake_plan`](crate::material::bake_plan).
+    pub fn bake(&mut self, material: u32, plan: BakePlan) {
+        ("bake", material, plan).hash(&mut self.hasher);
+        self.materials[material as usize].0.bake = Some(plan);
     }
 
     pub fn finish(mut self) -> Program {

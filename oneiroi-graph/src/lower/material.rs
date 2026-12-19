@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use oneiroi_core::{
     material::{
-        AlphaMode, ColorSpace, ConstantKind, Expr, Faces, Lighting, MATERIAL,
+        AlphaMode, BakePlan, ColorSpace, ConstantKind, Expr, Faces, Lighting, MATERIAL,
         MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput, STANDARD_INPUTS,
         STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, TRIPLANAR_WGSL, TextureDecl,
-        TextureFilter, TextureInput, TextureWrap, TriplanarInput, generate, sampler,
+        TextureFilter, TextureInput, TextureWrap, TriplanarInput, bake_plan, generate, sampler,
     },
     node::{GenericNode, Items, NodeDef, PortDecl},
     program::{BuildError, Program, ProgramId, SlotId, SlotSource},
@@ -31,6 +31,7 @@ pub(super) struct Lowered {
     constants: Vec<SlotId>,
     /// The images it reads, see [`Generated::textures`](oneiroi_core::material::Generated::textures).
     textures: Box<[TextureDecl]>,
+    bake: Option<BakePlan>,
 }
 
 /// What went wrong, and at which input if at one.
@@ -256,6 +257,7 @@ impl Lowerer<'_> {
                 .map(|output| outputs[*output as usize])
                 .collect(),
             textures: material.textures.clone(),
+            bake: material.bake,
         });
         self.materials.len() - 1
     }
@@ -273,6 +275,9 @@ impl Lowerer<'_> {
             &lowered.constants.clone(),
             &lowered.textures.clone(),
         );
+        if let Some(plan) = lowered.bake {
+            self.builder.bake(index, plan);
+        }
         self.program_materials.insert(material, index);
         index
     }
@@ -504,6 +509,7 @@ impl Lowerer<'_> {
             settings,
             constants,
             textures: generated.textures.into(),
+            bake: bake_plan(&self.exprs, fields),
         });
         Ok(self.materials.len() - 1)
     }

@@ -222,17 +222,7 @@ impl Images {
     /// Keeps `image` from now on, with its mips, made on the GPU.
     pub fn add(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, image: &Image) -> ImageId {
         let view = self.upload(device, queue, image);
-        self.version += 1;
-        match self.free.pop() {
-            Some(index) => {
-                self.views[index as usize] = view;
-                ImageId(index)
-            }
-            None => {
-                self.views.push(view);
-                ImageId(self.views.len() as u32 - 1)
-            }
-        }
+        self.add_view(view)
     }
 
     /// Puts `image` where `id` is, like a file which changed on disk.
@@ -278,6 +268,28 @@ impl Images {
 
     pub(crate) fn version(&self) -> u64 {
         self.version
+    }
+
+    /// Keeps `view` from now on, of a texture made on the GPU, like an
+    /// image a material is baked into.
+    pub(crate) fn add_view(&mut self, view: wgpu::TextureView) -> ImageId {
+        self.version += 1;
+        match self.free.pop() {
+            Some(index) => {
+                self.views[index as usize] = view;
+                ImageId(index)
+            }
+            None => {
+                self.views.push(view);
+                ImageId(self.views.len() as u32 - 1)
+            }
+        }
+    }
+
+    /// The sampler of every [way](oneiroi_core::material::sampler) an
+    /// image is read, in that order.
+    pub(crate) fn samplers(&self) -> &[wgpu::Sampler] {
+        &self.samplers
     }
 
     /// The bind group of `layout` of `entries` and then the samplers, and
@@ -375,18 +387,43 @@ impl Images {
         format: wgpu::TextureFormat,
         levels: u32,
     ) {
-        let pipeline = match self.mips.iter().find(|(of, _)| *of == format) {
+        let pipeline = self.mip_pipeline(device, format);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Oneiroi Mips"),
+        });
+        self.record_mips(device, &mut encoder, texture, format, levels, &pipeline);
+        queue.submit([encoder.finish()]);
+    }
+
+    /// The mip pipeline of `format`, made the first time it is asked for.
+    pub(crate) fn mip_pipeline(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::RenderPipeline {
+        match self.mips.iter().find(|(of, _)| *of == format) {
             Some((_, pipeline)) => pipeline.clone(),
             None => {
                 let pipeline = mip_pipeline(device, format);
                 self.mips.push((format, pipeline.clone()));
                 pipeline
             }
-        };
+        }
+    }
+
+    /// Records into `encoder` what [`Images::make_mips`] does, with
+    /// `pipeline`, the [`Images::mip_pipeline`] of `format`.
+    pub(crate) fn record_mips(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        format: wgpu::TextureFormat,
+        levels: u32,
+        pipeline: &wgpu::RenderPipeline,
+    ) {
+        debug_assert_eq!(texture.format(), format);
         let layout = pipeline.get_bind_group_layout(0);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Oneiroi Mips"),
-        });
         let level = |level: u32| {
             texture.create_view(&wgpu::TextureViewDescriptor {
                 base_mip_level: level,
@@ -426,11 +463,10 @@ impl Images {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        queue.submit([encoder.finish()]);
     }
 }
 

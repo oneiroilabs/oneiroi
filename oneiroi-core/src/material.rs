@@ -14,8 +14,14 @@
 //! [structure](Generated::structure) of a material says which shader it
 //! needs: two materials with the same nodes and settings share it.
 
+mod bake;
 #[cfg(test)]
 mod tests;
+
+pub use bake::{
+    BAKE_ENTRIES, BAKE_SIZE, BAKED_ORDER, BakeImage, BakePlan, bake_plan, baked_material,
+    baked_textures, default_baked_material,
+};
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -942,4 +948,7 @@ pub struct MaterialDecl {
     pub constants: Box<[u32]>,
     /// See [`Generated::textures`].
     pub textures: Box<[TextureDecl]>,
+    /// Whether it can be baked, and into how large images, see
+    /// [`bake_plan`].
+    pub bake: Option<BakePlan>,
 }

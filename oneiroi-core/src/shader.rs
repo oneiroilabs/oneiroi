@@ -26,7 +26,7 @@ pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};
 pub use draw::{
     DrawMaterial, DrawShader, IMAGE_SLOTS_BINDING, IMAGES_BINDING, Images, LIGHTING_GROUP,
-    MATERIAL_BINDING, SAMPLERS_BINDING, cull, draw, draw_with, probe_surface,
+    MATERIAL_BINDING, SAMPLERS_BINDING, bake, cull, draw, draw_with, probe_surface,
 };
 pub(crate) use layout::{declare, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};

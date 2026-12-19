@@ -139,3 +139,96 @@ fn the_default_material_is_valid() {
     );
     assert!(default.wgsl.contains("vec3<f32>(0.8, 0.8, 0.8)"));
 }
+
+/// A material is baked when its fields read nothing of the pixel but its
+/// surface UV: each image as large as a bake where one of its fields
+/// reads it, a texel where all are single values. Reading anything else
+/// of the pixel, even through a field of an expression, keeps it live.
+#[test]
+fn only_a_material_of_its_surface_uv_is_baked() {
+    let (exprs, fields) = exprs();
+    let plan = bake_plan(&exprs, &fields).unwrap();
+    // The base colour and the roughness read the uv, the glow does not.
+    assert_eq!(plan.sizes, [BAKE_SIZE, BAKE_SIZE, 1]);
+    assert_eq!(plan.cost, exprs.len() as u32);
+
+    let constant = vec![1, 4, 5, 5, 7, 7, 6, 8];
+    assert_eq!(bake_plan(&exprs, &constant).unwrap().sizes, [1, 1, 1]);
+
+    let mut normal = exprs.clone();
+    normal.push(Expr::Field { of: 9, field: "x" });
+    let mut reads = fields.clone();
+    reads[7] = 10;
+    assert_eq!(bake_plan(&normal, &reads), None);
+
+    // Through an image read at a place made of the normal too.
+    let mut image = exprs.clone();
+    image.push(Expr::Texture {
+        texture: TextureDecl {
+            path: "a.png".into(),
+            color: ColorSpace::Srgb,
+        },
+        sampler: 0,
+        uv: 9,
+    });
+    image.push(Expr::Field {
+        of: 10,
+        field: "rgb",
+    });
+    let mut reads = fields.clone();
+    reads[6] = 11;
+    assert_eq!(bake_plan(&image, &reads), None);
+    let mut uv = image.clone();
+    if let Expr::Texture { uv, .. } = &mut uv[10] {
+        *uv = 0;
+    }
+    assert_eq!(bake_plan(&uv, &reads).unwrap().sizes, [BAKE_SIZE; 3]);
+}
+
+/// Every baked material of the same settings shares one shader whatever
+/// it was made of, which reads its three images; the shader a material is
+/// baked with is valid WGSL around it.
+#[test]
+fn baked_materials_share_a_shader_and_bake_shaders_are_valid() {
+    let settings = MaterialSettings::default();
+    let baked = baked_material(&settings);
+    assert_eq!(baked.textures.len(), 3);
+    assert!(baked.constants.is_empty());
+    assert_eq!(baked, *default_baked_material());
+    validate(&baked.wgsl).unwrap();
+    let masked = MaterialSettings {
+        alpha_mode: AlphaMode::Mask,
+        ..settings
+    };
+    assert_ne!(baked_material(&masked).structure, baked.structure);
+
+    let (exprs, fields) = exprs();
+    let generated = generate(&exprs, &fields, &settings);
+    let source = crate::shader::bake(&generated.wgsl, generated.constants.len() as u32, 2);
+    let module = naga::front::wgsl::parse_str(&source)
+        .map_err(|error| error.emit_to_string(&source))
+        .unwrap();
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .map_err(|error| error.emit_to_string(&source))
+    .unwrap();
+    for image in BakeImage::ALL {
+        assert!(source.contains(&format!("fn {}(", image.entry_point())));
+    }
+}
+
+/// The host gives a baked material its images in the order it reads them.
+#[test]
+fn a_baked_material_reads_its_images_in_their_order() {
+    let baked = baked_material(&MaterialSettings::default());
+    let names = baked_textures();
+    let order: Vec<_> = baked
+        .textures
+        .iter()
+        .map(|texture| BakeImage::ALL[names.iter().position(|name| name == texture).unwrap()])
+        .collect();
+    assert_eq!(order, BAKED_ORDER);
+}
