@@ -336,6 +336,7 @@ fn run(
 }
 
 /// One surface and its material, as a view draws them.
+#[derive(Clone)]
 struct Shown {
     drawable: Drawable,
     handle: Handle,
@@ -564,20 +565,20 @@ impl Bench {
         }
     }
 
-    /// The mean of `frames` frames.
+    /// The mean of `frames` frames, each drawing the next of `shown`.
     fn steady(
         &self,
         stage: &mut DrawStage,
         engine: &mut Engine<GpuExecutor>,
-        shown: &[Shown],
+        shown: &[&[Shown]],
         frames: u32,
     ) -> Frame {
         // One frame to settle.
-        self.frame(stage, engine, shown);
+        self.frame(stage, engine, shown[shown.len() - 1]);
         stage.time_passes(&self.device, &self.queue);
         let mut sum = Frame::default();
-        for _ in 0..frames {
-            let frame = self.frame(stage, engine, shown);
+        for at in 0..frames {
+            let frame = self.frame(stage, engine, shown[at as usize % shown.len()]);
             sum.prepare += frame.prepare;
             sum.record += frame.record;
             sum.submit += frame.submit;
@@ -593,6 +594,27 @@ impl Bench {
             wall: sum.wall / frames,
         }
     }
+}
+
+/// `shown` with the constants of every material those of the next one of
+/// the same shader: each somewhere else, the shaders the same. And how many
+/// moved.
+fn moved(shown: &[Shown]) -> (Vec<Shown>, usize) {
+    let mut by: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (at, shown) in shown.iter().enumerate() {
+        by.entry(shown.structure).or_default().push(at);
+    }
+    let mut moved = shown.to_vec();
+    let mut moving = 0;
+    for ats in by.values().filter(|ats| ats.len() > 1) {
+        for (i, &at) in ats.iter().enumerate() {
+            let from = &shown[ats[(i + 1) % ats.len()]];
+            moved[at].constants = from.constants.clone();
+            moved[at].print = from.print;
+            moving += 1;
+        }
+    }
+    (moved, moving)
 }
 
 fn ms(duration: Duration) -> String {
@@ -670,7 +692,7 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &
             println!("  errors: {:?}", stage.errors());
         }
         if *run == "cold" {
-            let frame = bench.steady(&mut stage, &mut engine, &shown, options.frames);
+            let frame = bench.steady(&mut stage, &mut engine, &[&shown], options.frames);
             let draws: Vec<usize> = (0..shown.len()).map(|index| stage.draws(index)).collect();
             println!(
                 "  {} views, {} draws",
@@ -685,6 +707,21 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &
                 ms(frame.gpu),
                 ms(frame.wall)
             );
+            // Every frame all constants somewhere else: like a value which
+            // all materials read, dragged.
+            let (moved, moving) = moved(&shown);
+            if moving > 0 {
+                let frame =
+                    bench.steady(&mut stage, &mut engine, &[&moved, &shown], options.frames);
+                println!(
+                    "  frame, constants of {moving} materials moving: prepare {}, record {}, submit {}, gpu {}, wall {}",
+                    ms(frame.prepare),
+                    ms(frame.record),
+                    ms(frame.submit),
+                    ms(frame.gpu),
+                    ms(frame.wall)
+                );
+            }
         }
     }
 }
