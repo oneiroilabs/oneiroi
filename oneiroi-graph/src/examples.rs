@@ -1,6 +1,6 @@
 //! Graphs which show what can be made, and which benchmarks measure.
 
-use oneiroi_core::node::Card;
+use oneiroi_core::{material::LayerMask, node::Card};
 
 use crate::{Graph, GraphParam, Inline, NodeId, NodeKind, Value};
 
@@ -51,6 +51,36 @@ fn math(graph: &mut Graph, position: [f32; 2], a: Arg, b: Arg, operation: u32) -
         "value.math",
         position,
         vec![("a", a), ("b", b), ("operation", Arg::U32(operation))],
+    )
+}
+
+/// A color typed in, red, green and blue from `0` to `1`, linear.
+fn rgb(r: f32, g: f32, b: f32) -> Arg {
+    f32s(&[r, g, b])
+}
+
+/// A Standard Material of `inputs`, every other at its default: all of
+/// them share one shader, whatever their values.
+fn standard(graph: &mut Graph, position: [f32; 2], inputs: Vec<(&str, Arg)>) -> NodeId {
+    add(graph, "material.standard", position, inputs)
+}
+
+/// `shape`, an output of a node, drawn with `material`, the output of a
+/// material node.
+fn set_material(
+    graph: &mut Graph,
+    position: [f32; 2],
+    shape: (NodeId, &'static str),
+    material: NodeId,
+) -> NodeId {
+    add(
+        graph,
+        "material.set",
+        position,
+        vec![
+            ("shape", link(shape.0, shape.1)),
+            ("material", link(material, "material")),
+        ],
     )
 }
 
@@ -518,24 +548,59 @@ pub fn fence() -> Graph {
     let posts = at_ends(g, 2220., post);
     let caps = at_ends(g, 2340., cap);
 
+    // What it is made of: wrought iron painted black, gilded spears, and
+    // posts of stone with moss where they face up. Every material is a
+    // Standard Material, so they share one shader.
+    let iron = standard(
+        g,
+        [1250., 0.],
+        vec![
+            ("base_color", rgb(0.025, 0.025, 0.028)),
+            ("perceptual_roughness", f32s(&[0.45])),
+        ],
+    );
+    let gold = standard(
+        g,
+        [1250., 900.],
+        vec![
+            ("base_color", rgb(1.0, 0.77, 0.34)),
+            ("metallic", f32s(&[1.0])),
+            ("perceptual_roughness", f32s(&[0.3])),
+        ],
+    );
+    let stone = standard(
+        g,
+        [1250., 1800.],
+        vec![
+            ("base_color", rgb(0.42, 0.4, 0.36)),
+            ("perceptual_roughness", f32s(&[0.85])),
+            ("tint", rgb(0.02, 0.1, 0.15)),
+            ("layer_color", rgb(0.12, 0.2, 0.06)),
+            ("mask", Arg::U32(LayerMask::Facing as u32)),
+            ("threshold", f32s(&[0.6])),
+            ("softness", f32s(&[0.15])),
+        ],
+    );
+
     let output = g.add_node(NodeKind::Output);
-    g.node_mut(output).unwrap().meta.position = [1300., 900.];
-    for (name, node, port) in [
-        ("rails", rails, "instances"),
-        ("posts", posts, "instances"),
-        ("caps", caps, "instances"),
-        ("frames", frames, "instances"),
-        ("rings", rings, "instances"),
-        ("rods", rods, "instances"),
-        ("spears", spears, "instances"),
-        ("band", band, "instances"),
+    g.node_mut(output).unwrap().meta.position = [1850., 900.];
+    for (name, node, y, material) in [
+        ("rails", rails, 0., iron),
+        ("posts", posts, 2220., stone),
+        ("caps", caps, 2340., stone),
+        ("frames", frames, 600., iron),
+        ("rings", rings, 960., iron),
+        ("rods", rods, 1200., iron),
+        ("spears", spears, 1320., gold),
+        ("band", band, 1500., iron),
     ] {
-        let done = g.connect(node, port, output, name);
+        let drawn = set_material(g, [1550., y], (node, "instances"), material);
+        let done = g.connect(drawn, "shape", output, name);
         debug_assert!(done.is_ok());
     }
     graph.about.doc = Some(
         "A picket fence between two posts: a frame with a ring and a rod with a spear every `spacing`, \
-         a band of rings under the spears."
+         a band of rings under the spears. Black iron, gilded spears and mossy stone posts."
             .into(),
     );
     graph
@@ -578,32 +643,82 @@ pub fn meadow() -> Graph {
             ("density", link(input, "density")),
         ],
     );
+
+    // Grass of two greens, patchy by a noise of where on the ground a pixel
+    // is, in meters: it repeats as often as the ground is wide by default,
+    // so it can be baked into an image.
+    let meters = add(g, "material.uv_meters", [-750., 400.], vec![]);
+    let patches = add(
+        g,
+        "value.noise",
+        [-500., 400.],
+        vec![
+            ("vectors", link(meters, "uv")),
+            ("scale", f32s(&[0.5])),
+            ("detail", f32s(&[4.0])),
+            ("tile", f32s(&[6.0])),
+        ],
+    );
+    let grass = add(
+        g,
+        "value.mix",
+        [-250., 400.],
+        vec![
+            ("factor", link(patches, "values")),
+            ("a", rgb(0.05, 0.13, 0.03)),
+            ("b", rgb(0.2, 0.26, 0.07)),
+        ],
+    );
+    let turf = add(
+        g,
+        "material.output",
+        [0., 400.],
+        vec![
+            ("base_color", link(grass, "vectors")),
+            ("perceptual_roughness", f32s(&[0.9])),
+        ],
+    );
+    let ground = set_material(g, [500., -150.], (ground, "surface"), turf);
+
+    // Flowers of a pink which every one of them turns away from by a hue
+    // of its own.
     let flower = add(
         g,
         "surface.sphere",
         [250., 150.],
         vec![("radius", f32s(&[0.03]))],
     );
+    let petals = standard(
+        g,
+        [250., 300.],
+        vec![
+            ("base_color", rgb(0.8, 0.2, 0.35)),
+            ("perceptual_roughness", f32s(&[0.6])),
+            ("tint", rgb(0.5, 0.3, 0.2)),
+        ],
+    );
+    let flower = set_material(g, [500., 150.], (flower, "surface"), petals);
     let flowers = add(
         g,
         "instance.on_points",
-        [500., 0.],
+        [750., 0.],
         vec![
             ("points", link(points, "points")),
-            ("shape", link(flower, "surface")),
+            ("shape", link(flower, "shape")),
         ],
     );
     let output = g.add_node(NodeKind::Output);
-    g.node_mut(output).unwrap().meta.position = [750., 0.];
+    g.node_mut(output).unwrap().meta.position = [1000., 0.];
     for (name, node, port) in [
-        ("ground", ground, "surface"),
+        ("ground", ground, "shape"),
         ("flowers", flowers, "instances"),
     ] {
         let done = g.connect(node, port, output, name);
         debug_assert!(done.is_ok());
     }
     graph.about.doc = Some(
-        "A ground plane with spheres on points spread over it: every view makes the ones it sees."
+        "A ground plane of patchy grass with flowers of many colors on points spread over it: \
+         every view makes the ones it sees."
             .into(),
     );
     graph

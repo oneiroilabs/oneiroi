@@ -10,7 +10,12 @@
 
 use crate::{Graph, Library, NodeId, NodeKind, Value};
 
-use super::{ADD, Arg, MULTIPLY, SUBTRACT, add, f32s, line, link, math, point, vectors};
+use oneiroi_core::material::LayerMask;
+
+use super::{
+    ADD, Arg, MULTIPLY, SUBTRACT, add, f32s, line, link, math, point, rgb, set_material, standard,
+    vectors,
+};
 
 /// `instance.on_points` puts a shape at each point as it is, without
 /// turning it.
@@ -60,6 +65,86 @@ fn outputs(graph: &mut Graph, position: [f32; 2], outputs: &[(&str, NodeId, &'st
     graph.node_mut(output).unwrap().meta.position = position;
     for &(name, node, port) in outputs {
         let done = graph.connect(node, port, output, name);
+        debug_assert!(done.is_ok(), "{name}: {done:?}");
+    }
+}
+
+/// What the palace is made of. Every one is a Standard Material, so all
+/// of them share one shader; a graph which needs one makes its own, of the
+/// same values, as a material does not go from graph to graph.
+#[derive(Clone, Copy, PartialEq)]
+enum Stone {
+    /// The warm sandstone of the walls, each wall of a slightly other hue.
+    Wall,
+    /// The pale limestone of everything carved: mouldings, columns,
+    /// balusters, posts and urns, with a little moss where it faces up.
+    Trim,
+    /// White paint, on the window frames.
+    Paint,
+    /// Slate, on the roofs.
+    Slate,
+    /// Copper gone green where it faces the sky, on the dome.
+    Copper,
+}
+
+/// A Standard Material of `stone` at `position`.
+fn material(graph: &mut Graph, position: [f32; 2], stone: Stone) -> NodeId {
+    let roughness = |r: f32| ("perceptual_roughness", f32s(&[r]));
+    let inputs = match stone {
+        Stone::Wall => vec![
+            ("base_color", rgb(0.55, 0.42, 0.29)),
+            roughness(0.85),
+            ("tint", rgb(0.015, 0.08, 0.1)),
+        ],
+        Stone::Trim => vec![
+            ("base_color", rgb(0.78, 0.74, 0.66)),
+            roughness(0.7),
+            ("layer_color", rgb(0.22, 0.26, 0.14)),
+            ("mask", Arg::U32(LayerMask::Facing as u32)),
+            ("threshold", f32s(&[0.9])),
+            ("softness", f32s(&[0.08])),
+        ],
+        Stone::Paint => vec![("base_color", rgb(0.85, 0.85, 0.82)), roughness(0.4)],
+        Stone::Slate => vec![
+            ("base_color", rgb(0.09, 0.1, 0.12)),
+            roughness(0.55),
+            ("tint", rgb(0.0, 0.1, 0.15)),
+        ],
+        Stone::Copper => vec![
+            ("base_color", rgb(0.95, 0.64, 0.54)),
+            ("metallic", f32s(&[1.0])),
+            roughness(0.35),
+            ("layer_color", rgb(0.3, 0.58, 0.47)),
+            ("layer_roughness", f32s(&[0.75])),
+            ("mask", Arg::U32(LayerMask::Facing as u32)),
+            ("threshold", f32s(&[0.35])),
+            ("softness", f32s(&[0.3])),
+        ],
+    };
+    standard(graph, position, inputs)
+}
+
+/// Shows `outputs` as the outputs of the graph like [`outputs`], each of
+/// an output of a node drawn with a material of its stone. Nodes for the
+/// materials and for setting them go between the shapes and the output at
+/// `position`, one material node for every stone.
+fn dressed(graph: &mut Graph, position: [f32; 2], outputs: &[(&str, NodeId, &'static str, Stone)]) {
+    let output = graph.add_node(NodeKind::Output);
+    graph.node_mut(output).unwrap().meta.position = [position[0] + 600., position[1]];
+    let mut made: Vec<(Stone, NodeId)> = Vec::new();
+    for (index, &(name, node, port, stone)) in outputs.iter().enumerate() {
+        let material = match made.iter().find(|(made, _)| *made == stone) {
+            Some(&(_, material)) => material,
+            None => {
+                let at = [position[0], position[1] + 500. * made.len() as f32];
+                let material = material(graph, at, stone);
+                made.push((stone, material));
+                material
+            }
+        };
+        let at = [position[0] + 300., position[1] + 120. * index as f32];
+        let drawn = set_material(graph, at, (node, port), material);
+        let done = graph.connect(drawn, "shape", output, name);
         debug_assert!(done.is_ok(), "{name}: {done:?}");
     }
 }
@@ -243,13 +328,13 @@ fn window() -> Graph {
         ],
     );
 
-    outputs(
+    dressed(
         g,
         [1050., 300.],
         &[
-            ("frame", frame, "surface"),
-            ("sill", sill, "surface"),
-            ("hood", hood, "surface"),
+            ("frame", frame, "surface", Stone::Paint),
+            ("sill", sill, "surface", Stone::Trim),
+            ("hood", hood, "surface", Stone::Trim),
         ],
     );
     graph.about.doc = Some(
@@ -326,14 +411,17 @@ fn bay() -> Graph {
     );
     let pilaster = beam(g, [600., 400.], pilaster, f32s(&[0.5]), f32s(&[0.16]));
 
+    // The window has its materials already.
+    let trim = material(g, [600., 640.], Stone::Trim);
+    let pilaster = set_material(g, [900., 400.], (pilaster, "surface"), trim);
     outputs(
         g,
-        [900., 200.],
+        [1200., 200.],
         &[
             ("frames", frames, "instances"),
             ("sills", sills, "instances"),
             ("hoods", hoods, "instances"),
-            ("pilaster", pilaster, "surface"),
+            ("pilaster", pilaster, "shape"),
         ],
     );
     graph.about.doc =
@@ -396,13 +484,13 @@ fn column() -> Graph {
         vec![("profile", link(shaft, "segments"))],
     );
     let capital = turn(g, 240., capital);
-    outputs(
+    dressed(
         g,
         [550., 120.],
         &[
-            ("base", base, "surface"),
-            ("shaft", shaft, "surface"),
-            ("capital", capital, "surface"),
+            ("base", base, "surface", Stone::Trim),
+            ("shaft", shaft, "surface", Stone::Trim),
+            ("capital", capital, "surface", Stone::Trim),
         ],
     );
     graph.about.doc = Some(
@@ -439,7 +527,11 @@ fn baluster() -> Graph {
         [250., 0.],
         vec![("profile", link(outline, "segments"))],
     );
-    outputs(g, [550., 0.], &[("baluster", baluster, "surface")]);
+    dressed(
+        g,
+        [550., 0.],
+        &[("baluster", baluster, "surface", Stone::Trim)],
+    );
     graph.about.doc = Some("A baluster one high on the origin, turned around `y`.".into());
     graph
 }
@@ -784,20 +876,29 @@ fn wing() -> Graph {
         ],
     );
 
+    // The bays and the balusters have their materials already.
+    let wall_stone = material(g, [750., -600.], Stone::Wall);
+    let trim = material(g, [750., 2400.], Stone::Trim);
+    let slate = material(g, [750., 2900.], Stone::Slate);
+    let wall = set_material(g, [1100., 0.], (wall, "surface"), wall_stone);
+    let plinth = set_material(g, [1100., 400.], (plinth, "surface"), trim);
+    let cornice = set_material(g, [1100., 640.], (cornice, "surface"), trim);
+    let rail = set_material(g, [1100., 1960.], (rail, "surface"), trim);
+    let roof = set_material(g, [1100., 2200.], (roof, "instances"), slate);
     outputs(
         g,
-        [1100., 1000.],
+        [1400., 1000.],
         &[
-            ("wall", wall, "surface"),
-            ("plinth", plinth, "surface"),
-            ("cornice", cornice, "surface"),
-            ("roof", roof, "instances"),
+            ("wall", wall, "shape"),
+            ("plinth", plinth, "shape"),
+            ("cornice", cornice, "shape"),
+            ("roof", roof, "shape"),
             ("frames", frames, "instances"),
             ("sills", sills, "instances"),
             ("hoods", hoods, "instances"),
             ("pilasters", pilasters, "instances"),
             ("balusters", balusters, "instances"),
-            ("rail", rail, "surface"),
+            ("rail", rail, "shape"),
         ],
     );
     graph.about.doc = Some(
@@ -955,6 +1056,10 @@ fn portico() -> Graph {
         ],
     );
 
+    // The columns have their material already.
+    let trim = material(g, [1000., 1000.], Stone::Trim);
+    let entablature = set_material(g, [1000., 400.], (entablature, "surface"), trim);
+    let pediment = set_material(g, [1000., 760.], (pediment, "surface"), trim);
     outputs(
         g,
         [1300., 400.],
@@ -962,8 +1067,8 @@ fn portico() -> Graph {
             ("bases", bases, "instances"),
             ("shafts", shafts, "instances"),
             ("capitals", capitals, "instances"),
-            ("entablature", entablature, "surface"),
-            ("pediment", pediment, "surface"),
+            ("entablature", entablature, "shape"),
+            ("pediment", pediment, "shape"),
         ],
     );
     graph.about.doc = Some(
@@ -1108,13 +1213,17 @@ fn palace_graph() -> Graph {
         add(
             g,
             "instance.transform",
-            [750., y],
+            [850., y],
             vec![
-                ("shape", link(shape, "surface")),
+                ("shape", link(shape, "shape")),
                 ("translate", link(centre, "vectors")),
             ],
         )
     };
+    let wall_stone = material(g, [250., 1960.], Stone::Wall);
+    let copper = material(g, [500., 1960.], Stone::Copper);
+    let drum = set_material(g, [600., 1720.], (drum, "surface"), wall_stone);
+    let dome = set_material(g, [600., 1840.], (dome, "surface"), copper);
     let drum = on_roof(g, 1720., drum);
     let dome = on_roof(g, 1840., dome);
     shown.push(("drum", drum, "instances"));
@@ -1159,18 +1268,21 @@ fn palace_graph() -> Graph {
         f32s(&[2.8]),
         f32s(&[16.0]),
     );
+    let trim = material(g, [250., 2640.], Stone::Trim);
+    let post = set_material(g, [450., 2220.], (post, "surface"), trim);
+    let urn = set_material(g, [450., 2400.], (urn, "surface"), trim);
     let posts = place(
         g,
-        [600., 2220.],
+        [700., 2220.],
         link(posts_at, "vectors"),
-        (post, "surface"),
+        (post, "shape"),
         None,
     );
     let urns = place(
         g,
-        [600., 2400.],
+        [700., 2400.],
         link(urns_at, "vectors"),
-        (urn, "surface"),
+        (urn, "shape"),
         Some(f32s(&[1.4])),
     );
     shown.push(("posts", posts, "instances"));

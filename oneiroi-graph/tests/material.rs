@@ -864,3 +864,56 @@ fn a_triplanar_texture_reads_one_image_three_ways() {
     let rest = lower(&triplanar(1, 2.0), &programs).unwrap();
     assert_ne!(rest.material(0).unwrap().structure, material.structure);
 }
+
+/// The structure of the shader of every output of `program` which can be
+/// drawn, by name, or `None` for one drawn without a material.
+fn shaders_of(program: &Program) -> Vec<(&str, Option<u64>)> {
+    program
+        .outputs
+        .iter()
+        .enumerate()
+        .filter(|(_, output)| !output.hidden)
+        .map(|(index, output)| {
+            let material = program.material(index);
+            (output.name.as_str(), material.map(|m| m.structure))
+        })
+        .collect()
+}
+
+#[test]
+fn every_part_of_the_examples_is_drawn_with_a_material() {
+    let standard = standard_material(&MaterialSettings::default()).structure;
+    let registry = registry();
+    let mut programs = ProgramSet::default();
+
+    // The fence and the palace are all of Standard Materials: nothing of
+    // them waits for a shader in the editor.
+    let fence = oneiroi_graph::examples::fence();
+    let id = programs.add(lower(&fence, &programs).unwrap());
+    let fence = shaders_of(programs.get(id));
+    assert_eq!(fence.len(), 8);
+    for (name, shader) in fence {
+        assert_eq!(shader, Some(standard), "fence {name}");
+    }
+    let palace = oneiroi_graph::examples::palace();
+    let lowered = palace.lower_into(&registry, &mut programs).unwrap();
+    for graph in [
+        "window", "bay", "column", "baluster", "wing", "portico", "palace",
+    ] {
+        for (name, shader) in shaders_of(programs.get(lowered[graph])) {
+            assert_eq!(shader, Some(standard), "{graph} {name}");
+        }
+    }
+
+    // The grass of the meadow changes from pixel to pixel, the flowers are
+    // a Standard Material, copied onto every point a view makes.
+    let meadow = oneiroi_graph::examples::meadow();
+    let id = programs.add(lower(&meadow, &programs).unwrap());
+    let meadow = shaders_of(programs.get(id));
+    let grass = meadow[0].1.unwrap();
+    assert_ne!(grass, standard);
+    assert_eq!(
+        meadow,
+        [("ground", Some(grass)), ("flowers", Some(standard))]
+    );
+}
