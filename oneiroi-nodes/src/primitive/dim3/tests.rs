@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     instance::{Placeable, Placement},
     nurbs_surface::NurbsPatch,
-    surface::Surface,
+    surface::{Surface, stretch},
 };
 
 /// Turned and moved somewhere awkward, so that nothing holds only because
@@ -559,37 +559,6 @@ fn caps_say_which_faces_there_are() {
     for face in [Side, Bottom, Top] {
         assert_eq!(round::Face::from_word(face as u32), face);
     }
-}
-
-/// How far apart two points close to each other are in meters, for every
-/// step of `step` (in `u` and `v`) over a patch, against how far apart
-/// they are on it: the worst ratio, which is `1` for an exact length. Only
-/// where `keep` says the length is meant to be exact.
-fn stretch<S: Surface>(patch: &S, step: Vec2, keep: impl Fn(f32, f32) -> bool) -> f32 {
-    let mut worst: f32 = 1.0;
-    let steps = 16;
-    for i in 0..steps {
-        for j in 0..steps {
-            let (u, v) = (
-                (i as f32 + 0.5) / steps as f32,
-                (j as f32 + 0.5) / steps as f32,
-            );
-            if !keep(u, v) {
-                continue;
-            }
-            let (a, b) = (patch.point(u, v).0, patch.point(u + step.x, v + step.y).0);
-            let meters = patch
-                .meters(u, v)
-                .distance(patch.meters(u + step.x, v + step.y));
-            let ratio = meters / a.distance(b);
-            worst = if (ratio - 1.0).abs() > (worst - 1.0).abs() {
-                ratio
-            } else {
-                worst
-            };
-        }
-    }
-    worst
 }
 
 /// A step in meters on a primitive is a step as long on it, both ways:

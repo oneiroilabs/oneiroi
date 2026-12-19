@@ -128,6 +128,12 @@ fn scale_at(scale: [f32; 4], u: f32) -> (f32, f32) {
     )
 }
 
+/// How far the spine runs from the start of its curve to `u` of a patch
+/// which covers `span` of `segment`.
+fn spine_meters(segment: &CubicNurbsSegmentCache, span: [f32; 2], u: f32) -> f32 {
+    segment.cumulative_length() - segment.length() + segment.length_until(lerp(span[0], span[1], u))
+}
+
 /// The frame of the spine at `u` of a patch which covers `span` of
 /// `segment`, and how fast the spine runs there per `u`.
 fn spine_at(segment: &CubicNurbsSegmentCache, span: [f32; 2], u: f32) -> (MovingFrame, f32) {
@@ -318,6 +324,25 @@ impl Surface for TubePatch {
         }
     }
 
+    const METERS: bool = true;
+
+    /// Around the ring as long as it is, and along the curve as far as it
+    /// runs from its start; a cap as seen from outside. Where segments meet
+    /// at an angle, both are cut by the plane between them, which no flat
+    /// image can follow on both sides at once: meters go on across the cut
+    /// unbroken instead, and stretch a little near it, by up to the depth of
+    /// the cut over the length of the segment.
+    fn meters(&self, u: f32, v: f32) -> Vec2 {
+        let row = self.row(u);
+        if self.kind() != PatchKind::Side {
+            return Vec2::from_angle(v * TAU) * self.radius.abs() * row.scale * self.scale[0];
+        }
+        Vec2::new(
+            TAU * v * (self.radius * row.scale).abs(),
+            spine_meters(&self.segment, self.span, u),
+        )
+    }
+
     const WGSL: &'static str = concat!(
         include_str!("curve.wgsl"),
         include_str!("cut.wgsl"),
@@ -468,6 +493,25 @@ impl Surface for SweptPatch {
             }
             PatchKind::Start | PatchKind::End | PatchKind::None => Vec2::new(around, self.along[0]),
         }
+    }
+
+    const METERS: bool = true;
+
+    /// Along the profile as far as it runs from its start, as large as it
+    /// is there, and along the spine like a tube's, see
+    /// [`TubePatch::meters`]; a cap as seen from outside.
+    fn meters(&self, u: f32, v: f32) -> Vec2 {
+        let row = self.row(u);
+        if self.kind() != PatchKind::Side {
+            let outline = self.profile.evaluate(v).0;
+            return Vec2::new(outline.x, outline.y) * row.scale * self.scale[0];
+        }
+        let around =
+            self.profile.cumulative_length() - self.profile.length() + self.profile.length_until(v);
+        Vec2::new(
+            around * row.scale.abs(),
+            spine_meters(&self.spine, self.span, u),
+        )
     }
 
     const WGSL: &'static str = concat!(
@@ -1385,6 +1429,74 @@ mod tests {
             tubes[4].point(0.9, 0.7).0,
             "a cap which is not there is a point"
         );
+    }
+
+    /// Meters on a straight tube and bar are as long as the surface both
+    /// ways, caps included. Around corners they go on unbroken where one
+    /// segment meets the next, so an image in meters runs on around the
+    /// corner, and stretch only by as much as the cut is deep.
+    #[test]
+    fn meters_run_on_around_corners() {
+        use crate::{curve::polyline, primitive::Circle, surface::stretch};
+        let (along, around) = (Vec2::new(1e-3, 0.0), Vec2::new(0.0, 1e-3));
+        let all = |_: f32, _: f32| true;
+        let close = |ratio: f32, off: f32, what: &str| {
+            assert!((ratio - 1.0).abs() < off, "{what}: {ratio}");
+        };
+        let (square_points, square_knots) = square();
+        let points: Vec<_> = square_points.iter().map(|p| p.homogeneous()).collect();
+        let square = crate::curve::nurbs::extract_segments(&points, &square_knots);
+
+        let line = polyline(&[Vec3::ZERO, Vec3::new(3.0, 1.0, -0.5)], false);
+        for tube in sweep_curve(&line, &[Circle::new(0.5)], true, &[], 1) {
+            close(stretch(&tube, along, all), 0.01, "straight tube along");
+            close(stretch(&tube, around, all), 0.01, "straight tube around");
+        }
+        for bar in sweep_curve(&line, &square, true, &[], 1) {
+            close(stretch(&bar, along, all), 0.01, "straight bar along");
+            close(stretch(&bar, around, all), 0.01, "straight bar around");
+        }
+        // Grown along the way, a profile is as much longer around.
+        let scale = polyline(&[Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 3.0, 0.0)], false);
+        for bar in sweep_curve(&line, &square, true, &scale, scale.len()) {
+            close(stretch(&bar, around, all), 0.01, "growing bar around");
+        }
+        for tube in sweep_curve(&line, &[Circle::new(0.5)], true, &scale, scale.len()) {
+            close(stretch(&tube, around, all), 0.01, "growing tube around");
+        }
+
+        let corner = [
+            Vec3::ZERO,
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 1.5, 0.5),
+            Vec3::new(0.0, 2.0, 0.0),
+        ];
+        let open = polyline(&corner, false);
+        let tubes = sweep_curve(&open, &[Circle::new(0.2)], false, &[], 1);
+        let bars = sweep_curve(&open, &square, false, &[], 1);
+        // Cut 0.2 deep at most on both ends of segments 1.6 long or more.
+        for patch in &tubes {
+            close(stretch(patch, along, all), 0.5, "tube along");
+        }
+        for patch in &bars {
+            close(stretch(patch, along, all), 0.5, "bar along");
+        }
+        for step in 0..=8 {
+            let v = step as f32 / 8.0;
+            for pair in tubes.windows(2) {
+                let (end, start) = (pair[0].meters(1.0, v), pair[1].meters(0.0, v));
+                assert!(end.distance(start) < 1e-4, "{end} {start}");
+            }
+            for edge in 0..4 {
+                let (end, start) = (bars[edge].meters(1.0, v), bars[4 + edge].meters(0.0, v));
+                assert!(end.distance(start) < 1e-4, "{end} {start}");
+            }
+        }
+        // The last segment ends as far along as the curve is long, and
+        // around a bar is as far as around the square.
+        let length = 2.0 + Vec3::new(0.0, 1.5, 0.5).length() + Vec3::new(-2.0, 0.5, -0.5).length();
+        assert!((tubes[2].meters(1.0, 0.25).y - length).abs() < 1e-3);
+        assert!((bars[3].meters(0.5, 1.0).x - 1.6).abs() < 1e-4);
     }
 
     #[test]
