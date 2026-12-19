@@ -161,7 +161,15 @@ impl DrawStage {
             };
             self.views.push(View::new(device, depth));
         }
-        self.views[index].prepared = None;
+        let slot = &mut self.views[index];
+        if let Some(prepared) = slot.prepared.take()
+            && prepared
+                .material
+                .as_ref()
+                .is_some_and(|material| material.copies_pending())
+        {
+            slot.copied = None;
+        }
         match shadow_map {
             Some(shadow_map) => self.views[index].depth = shadow_map,
             None => {

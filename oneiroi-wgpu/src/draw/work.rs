@@ -53,11 +53,11 @@ impl DrawStage {
         let mut recorded = false;
         // The constants of materials, where they were computed or uploaded.
         for (_, _, prepared, _) in work.clone() {
-            for copy in prepared
-                .material
-                .iter()
-                .flat_map(|material| &material.copies)
-            {
+            let Some(material) = &prepared.material else {
+                continue;
+            };
+            material.recorded.store(true, Ordering::Relaxed);
+            for copy in &material.copies {
                 encoder.copy_buffer_to_buffer(
                     &copy.from,
                     copy.from_offset,
