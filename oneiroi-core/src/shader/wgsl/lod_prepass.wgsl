@@ -46,11 +46,11 @@ fn lod_records_used() -> u32 {
     return piece_count() + min(atomicLoad(&lod_state[LOD_EXTRA]), args.extra);
 }
 
-// The run of patch `piece` in the run table, see `LOD_RUN_WORDS`: the
-// group it is drawn in, and where the constants of its material start.
-fn lod_run_of(piece: u32) -> vec2<u32> {
+// The group patch `piece` is drawn in, of its run in the run table, see
+// `LOD_RUN_WORDS`.
+fn lod_group_of(piece: u32) -> u32 {
     if (args.runs == 0u) {
-        return vec2<u32>(0u);
+        return 0u;
     }
     let table = (args.capacity + args.extra) * LOD_RECORD_WORDS;
     // The last run which starts at or before it.
@@ -64,8 +64,7 @@ fn lod_run_of(piece: u32) -> vec2<u32> {
             high = middle;
         }
     }
-    let at = table + low * LOD_RUN_WORDS;
-    return vec2<u32>(lod_records[at + 1u], lod_records[at + 2u]);
+    return lod_records[table + low * LOD_RUN_WORDS + 1u];
 }
 
 fn lod_write_sub(record: u32, piece: u32, sub: u32) {
@@ -314,8 +313,8 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
         look_edges[first + 5u],
     );
     let look = lod_look_of(lines, beyond, facing);
-    let run = lod_run_of(lod_records[base]);
-    let block = run.x * LOD_GROUP_WORDS;
+    let drawn_in = lod_group_of(lod_records[base]);
+    let block = drawn_in * LOD_GROUP_WORDS;
     var bucket = LOD_NO_BUCKET;
     if (!look.hidden) {
         let inside = lod_inside(look.lod);
@@ -330,7 +329,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
             let level_bucket = levels.x * (LOD_MAX_LEVEL + 1u) + levels.y;
             atomicAdd(&lod_state[block + LOD_COUNTS + level_bucket], 1u);
             atomicAdd(&lod_state[LOD_TRIANGLES], triangles);
-            bucket = run.x * LOD_BUCKETS + level_bucket;
+            bucket = drawn_in * LOD_BUCKETS + level_bucket;
         }
     }
     let lod = look.lod;
@@ -341,7 +340,6 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
     lod_records[base + 6u] = bitcast<u32>(lod.inside.x);
     lod_records[base + 7u] = bitcast<u32>(lod.inside.y);
     lod_records[base + 8u] = bucket;
-    lod_records[base + 9u] = run.y;
 }
 
 // Where each bucket of a group starts in the sorted list, a draw for each,

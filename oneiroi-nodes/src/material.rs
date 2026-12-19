@@ -678,7 +678,7 @@ mod tests {
         assert!(bindless.contains("binding_array<texture_2d<f32>>"));
         let after = generated.constants.len();
         assert!(
-            bindless.contains(&format!("material_table[material_base + {after}u + image]")),
+            bindless.contains(&format!("material_table[{after}u + image]")),
             "{bindless}"
         );
         assert!(bindless.contains("binding_array<MaterialPage>"));

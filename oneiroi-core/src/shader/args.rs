@@ -204,20 +204,19 @@ pub fn eye_of(view_projection: glam::Mat4) -> [f32; 4] {
 }
 
 /// How many words a record of the LOD prepass has: the patch, which piece
-/// of it, how fine it is drawn (its [`Lod`](super::draw_lod)), the bucket
-/// it is drawn in, `group * LOD_BUCKETS + bucket`, and where the constants
-/// of its material start, in `vec4`s.
-pub const LOD_RECORD_WORDS: u64 = 10;
+/// of it, how fine it is drawn (its [`Lod`](super::draw_lod)), and the
+/// bucket it is drawn in, `group * LOD_BUCKETS + bucket`.
+pub const LOD_RECORD_WORDS: u64 = 9;
 
 /// The run table of a view, behind all of its records: for every run of
 /// patches drawn with the same material, ordered by where they start, the
-/// first patch, the group it is drawn in and where the constants of its
-/// material start. The prepass finds the run of each patch by a binary
-/// search, so a joined value is one view however many materials it has,
-/// and every pipeline among them one draw.
-pub const LOD_RUN_WORDS: u64 = 3;
+/// first patch and the group it is drawn in. The prepass finds the run of
+/// each patch by a binary search, so a joined value is one view however
+/// many materials it has, and every material among them one draw: all of
+/// its pixels read the same constants, which a GPU reads best.
+pub const LOD_RUN_WORDS: u64 = 2;
 
-/// The most groups, pipelines, a view draws its patches with.
+/// The most groups, materials, a view draws its patches with.
 pub const LOD_MAX_GROUPS: u32 = 64;
 
 /// How many buckets the patches are sorted into by how fine they are
