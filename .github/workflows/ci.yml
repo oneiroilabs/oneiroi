@@ -54,7 +54,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy $PACKAGES --all-targets -- -D warnings
 
-  test:
+  # The tests on Vulkan, with lavapipe, the software driver of Mesa. It has
+  # mesh shaders and binding arrays, so both draw paths and the GPU nodes
+  # run. wgpu's Vulkan backend is the same code on Linux and Windows, so a
+  # Windows runner would only run the same lavapipe again.
+  test-vulkan:
     runs-on: ubuntu-24.04
     env:
       # A GPU test which finds no adapter, or not what it needs of one,
