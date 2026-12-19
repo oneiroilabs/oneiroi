@@ -2872,7 +2872,7 @@ const ABOVE: [[f32; 4]; 4] = [
 
 /// The tube along [`ABOVE`], wide enough to shadow all of the one below.
 fn above() -> Option<Scene> {
-    scene_scaled(true, &ABOVE, &[Vec3::splat(4.0), Vec3::splat(4.0)])
+    scene_scaled(true, &ABOVE, &[Vec3::new(0.0, 4.0, 0.0), Vec3::new(1.0, 4.0, 0.0)])
 }
 
 /// A surface in the sun does not shadow what the sun sees of it: with
