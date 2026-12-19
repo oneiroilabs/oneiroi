@@ -32,3 +32,13 @@ pub fn instance_flags() -> wgpu::InstanceFlags {
         - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL)
         .with_env()
 }
+
+/// The backends tests and benchmarks make their instance with: those of
+/// `WGPU_BACKEND`, else Vulkan, DX12 and Metal. Never GL by default: an
+/// instance with it opens a WGL context on Windows, which loads the
+/// OpenGL driver, and AMD's (atio6axx.dll) fails fast with 0xc0000409
+/// while the process exits. oneiroi needs features GL does not have
+/// anyway.
+pub fn instance_backends() -> wgpu::Backends {
+    wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY)
+}

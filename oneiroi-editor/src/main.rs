@@ -216,6 +216,13 @@ const FILE: &str = "graph.json";
 
 fn main() -> iced::Result {
     env_logger::init();
+    // iced asks wgpu for every backend, GL among them, unless told
+    // otherwise: see [`oneiroi_wgpu::instance_backends`] for why GL must
+    // not be loaded.
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        // SAFETY: no other thread has been started yet.
+        unsafe { std::env::set_var("WGPU_BACKEND", "vulkan,dx12,metal") };
+    }
 
     // A daemon, for panes popped out into windows of their own.
     iced::daemon(Editor::new, Editor::update, Editor::view)

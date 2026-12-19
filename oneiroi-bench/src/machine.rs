@@ -80,7 +80,7 @@ pub fn gpu_device() -> Option<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo)> {
 /// [`gpu_device`], or why there is none.
 pub fn gpu_device_or_why() -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterInfo), String> {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::from_env().unwrap_or(descriptor.backends);
+    descriptor.backends = oneiroi_wgpu::instance_backends();
     descriptor.flags = oneiroi_wgpu::instance_flags();
     let instance = wgpu::Instance::new(descriptor);
     let adapter =
