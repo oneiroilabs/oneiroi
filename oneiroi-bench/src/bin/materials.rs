@@ -25,8 +25,8 @@ use oneiroi_core::{
 use oneiroi_graph::{Context, Graph, JOINED, NodeId, NodeKind, Value};
 use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 use oneiroi_wgpu::{
-    AutoDetail, DrawStage, DrawView, GpuExecutor, PipelineCache, ViewMaterial, light::HDR_FORMAT,
-    orbit::OrbitCamera,
+    AutoDetail, DrawStage, DrawView, GpuExecutor, PipelineCache, ViewMaterial, ViewRun,
+    light::HDR_FORMAT, orbit::OrbitCamera,
 };
 
 const USAGE: &str = "\
@@ -42,6 +42,8 @@ Usage: materials [options]
                     joined-distinct, joined-shared, edit, bake
   --cache <dir>     keep the pipeline cache here and measure a warm start
                     too (Vulkan only)
+  --one-view        draw the runs of a joined value in one view, a draw
+                    for each shader, instead of a view for each run
 
 WGPU_BACKEND picks the backend.";
 
@@ -57,6 +59,7 @@ struct Options {
     seed: u64,
     only: Vec<String>,
     cache: Option<PathBuf>,
+    one_view: bool,
 }
 
 fn options() -> Options {
@@ -67,6 +70,7 @@ fn options() -> Options {
         seed: 1,
         only: Vec::new(),
         cache: None,
+        one_view: false,
     };
     let mut args = std::env::args().skip(1);
     let number = |args: &mut dyn Iterator<Item = String>, what: &str| -> u64 {
@@ -88,6 +92,7 @@ fn options() -> Options {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
+            "--one-view" => options.one_view = true,
             "--bench" => {}
             other => panic!("unknown option `{other}`\n\n{USAGE}"),
         }
@@ -391,6 +396,8 @@ struct Bench {
     registry: NodeRegistry,
     target: wgpu::TextureView,
     view: DrawView,
+    /// Whether the runs of a joined value are drawn in one view.
+    one_view: bool,
 }
 
 /// What one frame cost.
@@ -450,32 +457,65 @@ impl Bench {
         executor.sync(store);
         let executor = &*executor;
         stage.clear();
-        for (index, shown) in shown.iter().enumerate() {
-            let constants: Vec<_> = shown
-                .constants
+        // Runs of the same value next to each other in the same page, if
+        // they are drawn in one view.
+        let mut views: Vec<&[Shown]> = Vec::new();
+        let mut from = 0;
+        for at in 1..=shown.len() {
+            let joins = at < shown.len() && self.one_view && {
+                let (before, next) = (&shown[at - 1], &shown[at]);
+                before.handle.page == next.handle.page
+                    && before.drawable.ty.name == next.drawable.ty.name
+                    && before.handle.offset + before.handle.len == next.handle.offset
+            };
+            if !joins {
+                views.push(&shown[from..at]);
+                from = at;
+            }
+        }
+        for (index, runs) in views.iter().enumerate() {
+            let constants: Vec<Vec<_>> = runs
                 .iter()
-                .map(|handle| (executor.page(handle.page).unwrap(), *handle))
+                .map(|shown| {
+                    shown
+                        .constants
+                        .iter()
+                        .map(|handle| (executor.page(handle.page).unwrap(), *handle))
+                        .collect()
+                })
                 .collect();
-            stage.use_material(
-                index,
-                Some(ViewMaterial {
-                    wgsl: &shown.wgsl,
-                    structure: shown.structure,
-                    settings: shown.settings,
-                    constants: &constants,
-                    print: shown.print,
-                    images: &[],
-                }),
-            );
-            let page = executor.page(shown.handle.page).unwrap();
+            let first = &runs[0];
+            let words = first.drawable.ty.words;
+            let materials: Vec<_> = runs
+                .iter()
+                .zip(&constants)
+                .map(|(shown, constants)| ViewRun {
+                    first: (shown.handle.offset - first.handle.offset) / words,
+                    material: Some(ViewMaterial {
+                        wgsl: &shown.wgsl,
+                        structure: shown.structure,
+                        settings: shown.settings,
+                        constants,
+                        print: shown.print,
+                        images: &[],
+                    }),
+                })
+                .collect();
+            stage.use_runs(index, &materials);
+            let last = &runs[runs.len() - 1];
+            let handle = Handle {
+                len: last.handle.offset + last.handle.len - first.handle.offset,
+                ..first.handle
+            };
+            let page = executor.page(first.handle.page).unwrap();
             stage.prepare_view(
                 index,
                 &self.device,
                 &self.queue,
                 SIZE,
-                &shown.drawable,
+                &first.drawable,
                 page,
-                shown.handle,
+                handle,
                 &self.view,
             );
         }
@@ -631,6 +671,12 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &
         }
         if *run == "cold" {
             let frame = bench.steady(&mut stage, &mut engine, &shown, options.frames);
+            let draws: Vec<usize> = (0..shown.len()).map(|index| stage.draws(index)).collect();
+            println!(
+                "  {} views, {} draws",
+                draws.iter().filter(|draws| **draws > 0).count(),
+                draws.iter().sum::<usize>()
+            );
             println!(
                 "  frame: prepare {}, record {}, submit {}, gpu {}, wall {}",
                 ms(frame.prepare),
@@ -879,6 +925,7 @@ fn main() {
         queue,
         registry,
         view,
+        one_view: options.one_view,
     };
     let wanted =
         |name: &str| options.only.is_empty() || options.only.iter().any(|only| only == name);

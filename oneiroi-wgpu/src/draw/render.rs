@@ -12,6 +12,31 @@ use crate::mesh::restrict;
 /// Draws what was prepared for a view into a pass which is begun already,
 /// with its material if that has a pipeline.
 fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
+    // Drawn in runs: a draw for every group, each with its own pipeline.
+    if let Some(groups) = &prepared.groups {
+        for group in &groups.draws {
+            match group.material {
+                Some(key) => {
+                    let (Some(Some(pipeline)), Some(lighting)) =
+                        (stage.materials.get(&key), stage.lighting_bind_group(false))
+                    else {
+                        continue;
+                    };
+                    pass.set_pipeline(&pipeline.pipeline);
+                    pass.set_bind_group(1, lighting, &[]);
+                }
+                None => {
+                    let Some(Some(pipeline)) = stage.pipelines.get(&prepared.key) else {
+                        continue;
+                    };
+                    pass.set_pipeline(&pipeline.pipeline);
+                }
+            }
+            pass.set_bind_group(0, &group.bind_group, &[]);
+            record(pass, &prepared.draw, group.block);
+        }
+        return;
+    }
     let material = prepared.material.as_ref().and_then(|material| {
         let pipeline = stage.materials.get(&material.key)?.as_ref()?;
         let lighting = stage.lighting_bind_group(false)?;
@@ -21,7 +46,7 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared)
         pass.set_pipeline(&pipeline.pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_bind_group(1, lighting, &[]);
-        record(pass, prepared);
+        record(pass, &prepared.draw, 0);
         return;
     }
     let Some(pipeline) = stage.pipelines.get(&prepared.key).and_then(Option::as_ref) else {
@@ -29,12 +54,32 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared)
     };
     pass.set_pipeline(&pipeline.pipeline);
     pass.set_bind_group(0, &prepared.bind_group, &[]);
-    record(pass, prepared);
+    record(pass, &prepared.draw, 0);
 }
 
 /// Draws the depth of what was prepared for a view of the shadow map, if
 /// its pipeline is ready: until then it casts no shadow.
 fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
+    if let Some(groups) = &prepared.groups {
+        for group in &groups.draws {
+            let Some(key) = group.material else {
+                continue;
+            };
+            let Some(Some(pipeline)) = stage.materials.get(&key) else {
+                continue;
+            };
+            pass.set_pipeline(&pipeline.pipeline);
+            pass.set_bind_group(0, &group.bind_group, &[]);
+            if key.2 != OPAQUE_DEPTH {
+                let Some(lighting) = stage.lighting_bind_group(true) else {
+                    continue;
+                };
+                pass.set_bind_group(1, lighting, &[]);
+            }
+            record(pass, &prepared.draw, group.block);
+        }
+        return;
+    }
     let Some(material) = &prepared.material else {
         return;
     };
@@ -50,23 +95,24 @@ fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Pre
         };
         pass.set_bind_group(1, lighting, &[]);
     }
-    record(pass, prepared);
+    record(pass, &prepared.draw, 0);
 }
 
-/// The draw call of what was prepared, its pipeline and bind groups set.
-fn record(pass: &mut wgpu::RenderPass<'_>, prepared: &Prepared) {
-    match &prepared.draw {
+/// The draw call of what was prepared, its pipeline and bind groups set,
+/// of the group whose state starts at byte `block`.
+fn record(pass: &mut wgpu::RenderPass<'_>, draw: &Draw, block: u64) {
+    match draw {
         Draw::Vertices {
             vertices,
             instances,
         } => pass.draw(0..*vertices, 0..*instances),
         Draw::Indirect { buffer } => pass.draw_indirect(buffer, CULL_DRAW * 4),
-        Draw::Tasks { state } => pass.draw_mesh_tasks_indirect(state, LOD_MESH_ARGS * 4),
+        Draw::Tasks { state } => pass.draw_mesh_tasks_indirect(state, block + LOD_MESH_ARGS * 4),
         // Every bucket a draw of its own, most of them without anything in
         // it, handed over at once.
         Draw::Buckets { state, vertices } => {
             pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.multi_draw_indirect(state, LOD_DRAW_ARGS * 4, LOD_BUCKETS as u32);
+            pass.multi_draw_indirect(state, block + LOD_DRAW_ARGS * 4, LOD_BUCKETS as u32);
         }
     }
 }

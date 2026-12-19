@@ -677,7 +677,7 @@ mod tests {
         assert!(bindless.contains("binding_array<texture_2d<f32>>"));
         let after = generated.constants.len();
         assert!(
-            bindless.contains(&format!("material_constants[{after}u + image]")),
+            bindless.contains(&format!("material_constant({after}u + image)")),
             "{bindless}"
         );
         let slots = draw_with(sphere, Some(drawn(&generated, settings, Images::Slots)))

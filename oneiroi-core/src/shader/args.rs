@@ -169,7 +169,14 @@ pub struct LodArgs {
     /// Into how many pieces a patch can be cut at most along each side, a
     /// power of two. `1` cuts none.
     pub max_split: u32,
-    pub _padding: [u32; 2],
+    /// How many runs of patches the run table has, see [`LOD_RUN_WORDS`]:
+    /// `0` for none, which draws all patches as group 0 with the material
+    /// at the start of the constants.
+    pub runs: u32,
+    /// How many groups the patches are sorted into, each drawn on its own
+    /// with a pipeline of its own: at least 1, at most [`LOD_MAX_GROUPS`].
+    /// Each has a block of [`LOD_GROUP_WORDS`] in the state.
+    pub groups: u32,
 }
 
 /// [`LodArgs::eye`] of a camera which sees through `view_projection`,
@@ -197,9 +204,21 @@ pub fn eye_of(view_projection: glam::Mat4) -> [f32; 4] {
 }
 
 /// How many words a record of the LOD prepass has: the patch, which piece
-/// of it, how fine it is drawn (its [`Lod`](super::draw_lod)) and the bucket
-/// it is drawn in.
-pub const LOD_RECORD_WORDS: u64 = 9;
+/// of it, how fine it is drawn (its [`Lod`](super::draw_lod)), the bucket
+/// it is drawn in, `group * LOD_BUCKETS + bucket`, and where the constants
+/// of its material start, in `vec4`s.
+pub const LOD_RECORD_WORDS: u64 = 10;
+
+/// The run table of a view, behind all of its records: for every run of
+/// patches drawn with the same material, ordered by where they start, the
+/// first patch, the group it is drawn in and where the constants of its
+/// material start. The prepass finds the run of each patch by a binary
+/// search, so a joined value is one view however many materials it has,
+/// and every pipeline among them one draw.
+pub const LOD_RUN_WORDS: u64 = 3;
+
+/// The most groups, pipelines, a view draws its patches with.
+pub const LOD_MAX_GROUPS: u32 = 64;
 
 /// How many buckets the patches are sorted into by how fine they are
 /// drawn, both ways: every level from 0 to [`MAX_LOD_LEVEL`] along times
@@ -258,8 +277,15 @@ pub const LOD_BASES: u64 = LOD_CURSORS + LOD_BUCKETS;
 /// many there are in all.
 pub const LOD_MESH_FIRST: u64 = LOD_BASES + LOD_BUCKETS;
 
-/// How long the state buffer is, in words.
+/// How long the state of a group is, in words.
 pub const LOD_STATE_WORDS: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
+
+/// How far apart the states of the groups of a view are, in words: the
+/// state, at the alignment of offsets of storage bindings, since the draw
+/// of each group binds its own as if it were all there is. Group 0 has
+/// what all groups count together: how many extra records are taken,
+/// how many triangles, patches and ones turned away there are.
+pub const LOD_GROUP_WORDS: u64 = LOD_STATE_WORDS.div_ceil(64) * 64;
 
 /// The words of the state buffer which start at 0 every frame: those
 /// from [`LOD_EXTRA`] on, up to the bases.

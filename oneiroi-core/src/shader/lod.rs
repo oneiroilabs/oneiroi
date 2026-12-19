@@ -256,6 +256,8 @@ const LOD_COUNTS: u32 = {LOD_COUNTS}u;
 const LOD_CURSORS: u32 = {LOD_CURSORS}u;
 const LOD_BASES: u32 = {LOD_BASES}u;
 const LOD_MESH_FIRST: u32 = {LOD_MESH_FIRST}u;
+const LOD_RUN_WORDS: u32 = {LOD_RUN_WORDS}u;
+const LOD_GROUP_WORDS: u32 = {LOD_GROUP_WORDS}u;
 "
     );
 }

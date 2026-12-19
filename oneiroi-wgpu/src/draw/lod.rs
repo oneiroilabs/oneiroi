@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use oneiroi_core::{
     node::Drawable,
-    shader::{LOD_RECORD_WORDS, LOD_STATE_WORDS, LOD_VIEWS_WORDS},
+    shader::{LOD_GROUP_WORDS, LOD_RECORD_WORDS, LOD_VIEWS_WORDS},
 };
 
 use super::{pipelines::Kind, uniforms::Slice};
@@ -160,47 +160,48 @@ impl Prepass {
 
 impl LodBuffers {
     pub(super) fn new(device: &wgpu::Device) -> Self {
-        let buffer = |label, size, usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
         Self {
             records: Self::storage(device, "Oneiroi Lod Records", 4 * LOD_RECORD_WORDS),
             order: Self::storage(device, "Oneiroi Lod Order", 4),
-            state: buffer(
-                "Oneiroi Lod State",
-                4 * LOD_STATE_WORDS,
-                wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::INDIRECT
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
-            ),
+            state: Self::state(device, 1),
         }
+    }
+
+    /// The state of `groups` groups, see [`LOD_GROUP_WORDS`].
+    fn state(device: &wgpu::Device, groups: u32) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Oneiroi Lod State"),
+            size: 4 * LOD_GROUP_WORDS * u64::from(groups.max(1)),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
     }
 
     fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
-            usage: wgpu::BufferUsages::STORAGE,
+            // The records take the run table behind them.
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
     }
 
-    /// Makes the buffers large enough for `records`.
-    pub(super) fn fit(&mut self, device: &wgpu::Device, records: u32) {
+    /// Makes the buffers large enough for `records`, the run table of
+    /// `table` words behind them, and the state of `groups` groups.
+    pub(super) fn fit(&mut self, device: &wgpu::Device, records: u32, table: u32, groups: u32) {
+        let words =
+            (u64::from(records.max(1)) * LOD_RECORD_WORDS + u64::from(table)).next_power_of_two();
         let records = (records.max(1) as u64).next_power_of_two();
-        if self.order.size() < 4 * records {
-            self.records = Self::storage(
-                device,
-                "Oneiroi Lod Records",
-                4 * LOD_RECORD_WORDS * records,
-            );
+        if self.order.size() < 4 * records || self.records.size() < 4 * words {
+            self.records = Self::storage(device, "Oneiroi Lod Records", 4 * words);
             self.order = Self::storage(device, "Oneiroi Lod Order", 4 * records);
+        }
+        if self.state.size() < 4 * LOD_GROUP_WORDS * u64::from(groups.max(1)) {
+            self.state = Self::state(device, groups);
         }
     }
 

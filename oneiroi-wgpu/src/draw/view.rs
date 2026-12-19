@@ -39,6 +39,9 @@ pub(super) struct Prepared {
     /// What it is drawn with instead, if it has a material whose pipeline
     /// is ready.
     pub(super) material: Option<MaterialDraw>,
+    /// What it is drawn with if it is drawn in runs, one draw for every
+    /// group, see [`DrawStage::use_runs`].
+    pub(super) groups: Option<super::runs::Groups>,
     pub(super) draw: Draw,
     /// Compute work handed over right before the draw.
     pub(super) work: Work,
@@ -56,6 +59,8 @@ pub(super) struct Work {
     pub(super) prepass: Option<ViewPrepass>,
     /// Whether the counts of the prepass are copied for the CPU this frame.
     pub(super) count: bool,
+    /// How many groups the prepass sorts the patches into.
+    pub(super) groups: u32,
 }
 
 /// What makes the copies on points of a view: the generator of which type
@@ -103,6 +108,13 @@ pub(super) struct View {
         ),
         wgpu::BindGroup,
     )>,
+    /// What the constants of its runs were last copied from, and the bind
+    /// groups of its groups, see [`DrawStage::use_runs`].
+    pub(super) runs_copied: Option<super::runs::RunsCopied>,
+    pub(super) groups_bound: super::runs::GroupsBound,
+    /// The run table, where it was written to: the records, and the word
+    /// it starts at.
+    pub(super) run_table: Option<(wgpu::Buffer, u64, Vec<u32>)>,
 }
 
 /// What a bind group of a view is made of: the pipeline it is for, the
@@ -116,8 +128,8 @@ pub(super) struct BindKey {
     /// the visible ones are.
     pub(super) instanced: Option<(wgpu::Buffer, wgpu::Buffer, Slice, wgpu::Buffer)>,
     /// The records of the prepass, which are made anew with the sorted
-    /// list when they grow.
-    pub(super) records: Option<wgpu::Buffer>,
+    /// list when they grow, and the state, made anew for more groups.
+    pub(super) records: Option<(wgpu::Buffer, wgpu::Buffer)>,
 }
 
 impl View {
@@ -134,6 +146,9 @@ impl View {
             constants: None,
             copied: None,
             material_bound: None,
+            runs_copied: None,
+            groups_bound: Vec::new(),
+            run_table: None,
         }
     }
 }

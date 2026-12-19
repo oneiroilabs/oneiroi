@@ -235,7 +235,8 @@ fn compare<S: Surface>(
         capacity: count,
         extra,
         max_split,
-        _padding: [0; 2],
+        runs: 0,
+        groups: 1,
     };
     let page = storage(device, "page", bytemuck::cast_slice(patches));
     let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
