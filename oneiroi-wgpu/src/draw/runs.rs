@@ -16,7 +16,7 @@ use oneiroi_core::{
 
 use super::{
     DrawStage,
-    material::{Entry, Pages, UsedMaterial, ViewMaterial, page_slots},
+    material::{ENTRY_BYTES, Entry, UsedMaterial, ViewMaterial, page_slots},
     pipelines::{Kind, MaterialKey, OPAQUE_DEPTH, Pass},
     view::BindKey,
 };
@@ -36,13 +36,18 @@ pub(super) struct UsedRun {
     material: Option<UsedMaterial>,
 }
 
-/// A group of the runs of a view: the pipeline of its material, or `None`
-/// for the type's own, where images are bound with every draw the ones
-/// its draw binds, and the pages the constants of its runs are in.
+/// A group of the runs of a view, a draw: the pipeline of its material, or
+/// `None` for the type's own, where images are bound with every draw the
+/// ones its draw binds, the pages its constants are in, and where its
+/// entries start in the table and how many there are. Runs share a group
+/// only if they read the same constants from the same place, so that all
+/// pixels of a draw read the same: a GPU loads what is the same for all
+/// of them once and all at once, and what may differ one after another.
 struct Group {
     key: Option<MaterialKey>,
     images: Vec<ImageId>,
     pages: Vec<wgpu::Buffer>,
+    entries: std::ops::Range<u32>,
 }
 
 /// How the runs of a view are drawn this frame: the groups and the run
@@ -53,8 +58,8 @@ pub(super) struct Grouping {
     pub(super) table: Vec<u32>,
     /// How many runs there are.
     runs: u32,
-    /// The entries of the constants of all runs, see
-    /// [`MATERIAL_BINDING`]: a run's start where the run table says.
+    /// The entries of the constants of all groups, see
+    /// [`MATERIAL_BINDING`], each group's where a binding may start.
     entries: Vec<Entry>,
 }
 
@@ -93,7 +98,7 @@ pub(super) struct Groups {
 type GroupBindKey = (
     BindKey,
     Option<MaterialKey>,
-    Option<(wgpu::Buffer, Vec<wgpu::Buffer>)>,
+    Option<(wgpu::Buffer, Vec<wgpu::Buffer>, u32)>,
     Vec<ImageId>,
     u64,
     u32,
@@ -172,13 +177,18 @@ impl DrawStage {
             .collect();
         let access = self.image_access(device);
         self.pages.room = page_count(device);
+        // Where a binding of the table may start, in entries.
+        let align = (device.limits().min_storage_buffer_offset_alignment as usize)
+            .div_ceil(ENTRY_BYTES as usize)
+            .max(1);
         let all = &mut self.pages;
         let mut grouping = Grouping {
             groups: Vec::new(),
-            table: Vec::with_capacity(keys.len() * 3),
+            table: Vec::with_capacity(keys.len() * 2),
             runs: keys.len() as u32,
             entries: Vec::new(),
         };
+        let (mut pages, mut entries) = (Vec::new(), Vec::new());
         for (run, key) in self.runs[index].iter().zip(keys) {
             let material = run.material.as_ref();
             // What reads no constants: the type's own pipeline, and the
@@ -188,45 +198,45 @@ impl DrawStage {
                 (Access::Slots, Some(material)) if reads => material.images.clone(),
                 _ => Vec::new(),
             };
-            let base = grouping.entries.len() as u32;
-            // The first group of its pipeline with room for the pages of
-            // its constants, else a group of its own.
-            let fits = |group: &mut Group, all: &mut Pages, entries: &mut Vec<Entry>| {
+            pages.clear();
+            entries.clear();
+            let read = match (reads, material) {
+                (true, Some(material)) => material.entries(access, all, &mut pages, &mut entries),
+                _ => true,
+            };
+            let found = grouping.groups.iter().position(|group| {
                 group.key == key
                     && group.images == images
-                    && match (reads, material) {
-                        (true, Some(material)) => {
-                            material.entries(access, all, &mut group.pages, entries)
-                        }
-                        _ => true,
-                    }
-            };
-            let found = grouping
-                .groups
-                .iter_mut()
-                .position(|group| fits(group, all, &mut grouping.entries));
+                    && group.pages == pages
+                    && grouping.entries[group.entries.start as usize..group.entries.end as usize]
+                        == entries[..]
+            });
             let group = match found {
                 Some(group) => group,
+                // Constants in more pages than a draw binds.
+                None if !read => own_group(&mut grouping.groups),
                 None if (grouping.groups.len() as u32) < LOD_MAX_GROUPS => {
-                    let mut group = Group {
-                        key,
-                        images: images.clone(),
-                        pages: Vec::new(),
-                    };
-                    match fits(&mut group, all, &mut grouping.entries) {
-                        true => {
-                            grouping.groups.push(group);
-                            grouping.groups.len() - 1
-                        }
-                        // Constants in more pages than a draw binds.
-                        false => own_group(&mut grouping.groups),
+                    let start = grouping.entries.len().next_multiple_of(align);
+                    grouping.entries.resize(start, [0; 4]);
+                    grouping.entries.extend_from_slice(&entries);
+                    let end = grouping.entries.len();
+                    // A binding holds at least one.
+                    if end == start {
+                        grouping.entries.push([0; 4]);
                     }
+                    grouping.groups.push(Group {
+                        key,
+                        images,
+                        pages: pages.clone(),
+                        entries: start as u32..end as u32,
+                    });
+                    grouping.groups.len() - 1
                 }
-                // More pipelines than groups: the rest is drawn without
+                // More materials than groups: the rest is drawn without
                 // its material.
                 None => own_group(&mut grouping.groups),
             };
-            grouping.table.extend([run.first, group as u32, base]);
+            grouping.table.extend([run.first, group as u32]);
         }
         grouping
     }
@@ -261,6 +271,7 @@ impl DrawStage {
                 key,
                 images: slots,
                 pages,
+                entries: range,
             } = group;
             let block = at as u64 * LOD_GROUP_WORDS * 4;
             let reads = key.is_some_and(|key| key.2 != OPAQUE_DEPTH);
@@ -277,7 +288,7 @@ impl DrawStage {
             let bind_key: GroupBindKey = (
                 base.clone(),
                 *key,
-                reads.then(|| (table.clone(), pages.clone())),
+                reads.then(|| (table.clone(), pages.clone(), range.start)),
                 slots.clone(),
                 images.version(),
                 at as u32,
@@ -303,7 +314,13 @@ impl DrawStage {
                     if reads {
                         entries.push(wgpu::BindGroupEntry {
                             binding: MATERIAL_BINDING,
-                            resource: table.as_entire_binding(),
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &table,
+                                offset: u64::from(range.start) * ENTRY_BYTES,
+                                size: wgpu::BufferSize::new(
+                                    u64::from((range.end - range.start).max(1)) * ENTRY_BYTES,
+                                ),
+                            }),
                         });
                         if access == Access::Slots {
                             entries.extend(page_slots(pages, &table));
@@ -345,6 +362,7 @@ fn own_group(groups: &mut Vec<Group>) -> usize {
                 key: None,
                 images: Vec::new(),
                 pages: Vec::new(),
+                entries: 0..0,
             });
             groups.len() - 1
         }

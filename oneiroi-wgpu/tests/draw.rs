@@ -2270,8 +2270,9 @@ fn runs_of_a_join_are_drawn_like_their_parts() {
 
 /// Runs of a joined value drawn in one view, each with its material, look
 /// like what they were joined of, each drawn on its own: the prepass finds
-/// the run of every patch, and draws each pipeline once, so runs whose
-/// materials share a structure are one draw.
+/// the run of every patch, and draws each material once, so that all
+/// pixels of a draw read the same constants. Runs of the same material
+/// are one draw.
 #[test]
 fn runs_drawn_in_one_view_look_like_their_parts() {
     let Some(mut scene) = scene_of(joined_tubes) else {
@@ -2319,7 +2320,7 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
         assert!(count(&apart, [255, 0, 0, 255]) > 300, "{name}");
         assert!(count(&apart, [0, 255, 0, 255]) > 100, "{name}");
 
-        for (second_settings, draws) in [(unlit, 1), (mask, 2)] {
+        for (second_settings, draws) in [(unlit, 2), (mask, 2)] {
             let red = scene.material_of("red", "one", unlit);
             let green = scene.material_of("green", "one", second_settings);
             fn constants(
@@ -2361,6 +2362,39 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
             assert_eq!(different(&together, &apart), 0, "{name}: {draws} draws");
             assert_eq!(stage.draws(0), draws, "{name}");
         }
+
+        // Both runs of the same material: one draw, all of it red.
+        let (red, constants) = scene.material_of("red", "one", unlit);
+        let constants: Vec<_> = constants.iter().map(|(page, at)| (page, *at)).collect();
+        let material = ViewMaterial {
+            wgsl: &red.wgsl,
+            structure: red.structure,
+            settings: unlit,
+            constants: &constants,
+            images: &[],
+        };
+        let runs = [
+            ViewRun {
+                first: 0,
+                material: Some(material),
+            },
+            ViewRun {
+                first: split,
+                material: Some(material),
+            },
+        ];
+        stage.clear();
+        stage.use_runs(0, &runs);
+        scene.prepare_at(&mut stage, 0, "joined", (SIZE, SIZE), view);
+        let red_only = picture(&scene.device, &scene.queue, |encoder, target| {
+            stage.render_all(encoder, target, None)
+        });
+        assert_eq!(stage.draws(0), 1, "{name}");
+        assert_eq!(
+            count(&red_only, [255, 0, 0, 255]),
+            count(&apart, [255, 0, 0, 255]) + count(&apart, [0, 255, 0, 255]),
+            "{name}"
+        );
     }
 }
 

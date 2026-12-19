@@ -147,7 +147,6 @@ fn ms_main(
         // A meshlet: this mesh shader.
         out.group = id;
         material_vertex(&out, piece.piece, sub_uv(piece, uv), point);
-        material_record(&out, mesh_records[k]);
         mesh_output.vertices[vertex] = out;
     }
     let triangles = count * triangle_count;
