@@ -66,8 +66,7 @@ pub(super) struct MaterialShape {
 }
 
 /// The entry of a constant of a material in the table of a view, see
-/// [`MATERIAL_BINDING`]: which page it is in, the word it starts at and
-/// how many words it has. The entry of an image has where
+/// [`MATERIAL_BINDING`]: which page it is in, and the word it starts at. The entry of an image has where
 /// it is in the array of all images in its first word.
 pub(super) type Entry = [u32; 4];
 
@@ -180,7 +179,7 @@ impl UsedMaterial {
                 slots.truncate(start.1);
                 return false;
             };
-            table.push([at, handle.offset, handle.len.min(4), 0]);
+            table.push([at, handle.offset, 0, 0]);
         }
         if access == Access::Bindless {
             table.extend(self.images.iter().map(|image| [image.index(), 0, 0, 0]));
