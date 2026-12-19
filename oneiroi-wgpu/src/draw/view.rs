@@ -5,7 +5,7 @@ use super::{
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
     material::MaterialDraw,
-    pipelines::{Kind, MaterialKey},
+    pipelines::Kind,
     scatter::Scattering,
     uniforms::Slice,
 };
@@ -93,24 +93,16 @@ pub(super) struct View {
     /// frame with what it was made for.
     pub(super) scattering: Option<Scattering>,
     pub(super) scatter_bound: Option<(([wgpu::Buffer; 5], Slice), wgpu::BindGroup)>,
-    /// The constants of the material, a `vec4<f32>` each.
-    pub(super) constants: Option<wgpu::Buffer>,
-    /// What was last copied into `constants`.
-    pub(super) copied: Option<super::material::Copied>,
+    /// Where the constants of its materials are, an entry each, see
+    /// [`MATERIAL_BINDING`](oneiroi_core::shader::MATERIAL_BINDING), and
+    /// what was last written into it.
+    pub(super) table: Option<wgpu::Buffer>,
+    pub(super) written: Vec<super::material::Entry>,
     /// The bind group of the material of the last frame, and what it was
-    /// made for: its constants, if it reads any, and the images it binds
-    /// with them, of a version of all images.
-    pub(super) material_bound: Option<(
-        (
-            BindKey,
-            MaterialKey,
-            Option<(wgpu::Buffer, Vec<crate::images::ImageId>, u64)>,
-        ),
-        wgpu::BindGroup,
-    )>,
-    /// What the constants of its runs were last copied from, and the bind
-    /// groups of its groups, see [`DrawStage::use_runs`].
-    pub(super) runs_copied: Option<super::runs::RunsCopied>,
+    /// made for.
+    pub(super) material_bound: Option<(super::material::MaterialBindKey, wgpu::BindGroup)>,
+    /// The bind groups of the groups of its runs of the last frame, see
+    /// [`DrawStage::use_runs`].
     pub(super) groups_bound: super::runs::GroupsBound,
     /// The run table, where it was written to: the records, and the word
     /// it starts at.
@@ -143,10 +135,9 @@ impl View {
             lod: None,
             scattering: None,
             scatter_bound: None,
-            constants: None,
-            copied: None,
+            table: None,
+            written: Vec::new(),
             material_bound: None,
-            runs_copied: None,
             groups_bound: Vec::new(),
             run_table: None,
         }

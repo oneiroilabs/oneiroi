@@ -27,7 +27,8 @@ pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};
 pub use draw::{
     DrawMaterial, DrawShader, IMAGE_SLOTS_BINDING, IMAGES_BINDING, Images, LIGHTING_GROUP,
-    MATERIAL_BINDING, SAMPLERS_BINDING, bake, cull, draw, draw_with, probe_surface,
+    MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, MATERIAL_PAGES_BINDING,
+    SAMPLERS_BINDING, bake, cull, draw, draw_with, probe_surface,
 };
 pub(crate) use layout::{declare, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
@@ -55,22 +56,24 @@ const BINDLESS: &str = include_str!("shader/wgsl/bindless.wgsl");
 
 /// What a device needs to draw `material`, as `naga` calls it.
 fn material_capabilities(material: Option<DrawMaterial<'_>>) -> naga::valid::Capabilities {
-    match reads_image_array(material) {
+    match reads_arrays(material) {
         true => {
-            naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
+            bindless()
+                | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
                 | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING
         }
         false => naga::valid::Capabilities::empty(),
     }
 }
 
-/// Whether the draw shader of `material` reads images out of the array of
-/// all of them, which needs `enable wgpu_binding_array;` first. A material
-/// which reads no image never does, so it draws on any device.
-fn reads_image_array(material: Option<DrawMaterial<'_>>) -> bool {
+/// Whether the draw shader of `material` reads out of binding arrays, the
+/// pages of its constants and the array of all images, which needs
+/// `enable wgpu_binding_array;` first. Without a material, or with one
+/// bound in [slots](Images::Slots), it draws on any device.
+fn reads_arrays(material: Option<DrawMaterial<'_>>) -> bool {
     match material {
         Some(material) => match material.images {
-            Images::Bindless => material.textures > 0,
+            Images::Bindless => true,
             Images::Slots => false,
         },
         None => false,
@@ -79,7 +82,7 @@ fn reads_image_array(material: Option<DrawMaterial<'_>>) -> bool {
 
 /// The directives the draw shader of `material` starts with.
 fn material_enables(out: &mut String, material: Option<DrawMaterial<'_>>) {
-    if reads_image_array(material) {
+    if reads_arrays(material) {
         out.push_str("enable wgpu_binding_array;\n\n");
     }
 }

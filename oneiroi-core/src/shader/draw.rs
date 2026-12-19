@@ -3,7 +3,10 @@
 use std::fmt::Write;
 
 use crate::{
-    material::{AlphaMode, BAKE_ENTRIES, Lighting, MATERIAL_INTERFACE, MaterialSettings, SAMPLERS},
+    material::{
+        AlphaMode, BAKE_ENTRIES, Lighting, MATERIAL_INTERFACE, MAX_MATERIAL_TEXTURES,
+        MaterialSettings, SAMPLERS,
+    },
     node::{Drawable, Topology},
     shader::{
         CULL_COUNT, CULL_DRAW, CULL_TASKS, FOLD, LodShader, ShaderError, declare, read_element,
@@ -415,21 +418,45 @@ pub struct DrawMaterial<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Images {
     /// All images the host has are an array in the lighting group, at
-    /// [`IMAGES_BINDING`], and the material's constants are followed by
-    /// where in it each of its images is: the bits of the `x` of a
-    /// `vec4` each, in their order.
+    /// [`IMAGES_BINDING`], and the entries of the material's constants
+    /// are followed by where in it each of its images is: the `x` of an
+    /// entry each, in their order. All pages constants are in are an
+    /// array in the lighting group as well, at [`MATERIAL_PAGES_BINDING`].
     #[default]
     Bindless,
     /// The images of the material are bound with every draw of it, in
-    /// group 0 from [`IMAGE_SLOTS_BINDING`] on, one binding each. For
-    /// devices without binding arrays of textures.
+    /// group 0 from [`IMAGE_SLOTS_BINDING`] on, one binding each, and the
+    /// pages its constants are in from [`MATERIAL_PAGE_SLOTS_BINDING`] on,
+    /// [`MATERIAL_PAGE_SLOTS`] of them. For devices without binding arrays.
     Slots,
 }
 
-/// Where a draw shader with a material reads its constants: a read-only
-/// `array<vec4<f32>>` in group 0, the constants of the material in the
-/// order it reads them, and for [`Images::Bindless`] where its images are.
+/// Where a draw shader with a material finds its constants: a read-only
+/// `array<vec4<u32>>` in group 0, an entry for every constant of the
+/// material in the order it reads them, and for [`Images::Bindless`]
+/// where its images are. The entry of a constant is where it is: which
+/// page it is in, of the array at [`MATERIAL_PAGES_BINDING`] or of the
+/// slots at [`MATERIAL_PAGE_SLOTS_BINDING`], the word it starts at there
+/// and how many words it has, at most four. The shader
+/// reads constants right where the graph left them, so a constant which
+/// changes is never copied.
 pub const MATERIAL_BINDING: u32 = 11;
+
+/// Where all pages constants of materials are in are bound for
+/// [`Images::Bindless`]: a partially bound `binding_array` of read-only
+/// `array<u32>`s in the lighting group, behind the images. Not in group 0:
+/// it binds uniforms, which no group with a binding array may.
+pub const MATERIAL_PAGES_BINDING: u32 = IMAGES_BINDING + 1;
+
+/// Where the pages of the constants of the materials of a draw are bound
+/// for [`Images::Slots`]: one read-only `array<u32>` each in group 0,
+/// [`MATERIAL_PAGE_SLOTS`] from here on.
+pub const MATERIAL_PAGE_SLOTS_BINDING: u32 = IMAGE_SLOTS_BINDING + MAX_MATERIAL_TEXTURES as u32;
+
+/// How many pages the constants of the materials of one draw may be in,
+/// without binding arrays: storage buffers are few, as few as 8 in a stage,
+/// and the fragments of a material read three others.
+pub const MATERIAL_PAGE_SLOTS: u32 = 4;
 
 /// Where the images of a material are bound for [`Images::Slots`]: one
 /// `texture_2d<f32>` each in group 0, from this binding on.
@@ -576,14 +603,7 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
     };
     let _ = writeln!(
         out,
-        "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_constants: array<vec4<f32>>;
-
-// Where the constants of the material of this pixel start.
-var<private> material_base: u32;
-
-fn material_constant(index: u32) -> vec4<f32> {{
-    return material_constants[material_base + index];
-}}
+        "{constants}
 {images}
 {MATERIAL_INTERFACE}
 {LIGHTING}
@@ -605,6 +625,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
 {discard}{shade}
 }}",
         wgsl = material.wgsl,
+        constants = material_constants(material.images),
         images = material_images(material),
     );
     // What casts shadows only needs depth, and only a mask has to compute
@@ -630,6 +651,66 @@ fn fs_depth(input: VertexOutput) {{
 {discard}}}"
         );
     }
+}
+
+/// How a draw shader reads the constants of its material where they are,
+/// see [`MATERIAL_BINDING`]: `fn material_constant(index)` of the
+/// material of the pixel, whose entries start at `material_base`.
+fn material_constants(images: Images) -> String {
+    let pages = match images {
+        Images::Bindless => format!(
+            "struct MaterialPage {{
+    words: array<u32>,
+}}
+
+@group({LIGHTING_GROUP}) @binding({MATERIAL_PAGES_BINDING}) var<storage, read> material_pages: binding_array<MaterialPage>;
+
+fn material_word(page: u32, at: u32) -> u32 {{
+    return material_pages[page].words[at];
+}}"
+        ),
+        Images::Slots => {
+            let mut out = String::new();
+            let mut cases = String::new();
+            for page in 0..MATERIAL_PAGE_SLOTS {
+                let _ = writeln!(
+                    out,
+                    "@group(0) @binding({}) var<storage, read> material_page_{page}: array<u32>;",
+                    MATERIAL_PAGE_SLOTS_BINDING + page
+                );
+                let _ = writeln!(
+                    cases,
+                    "        case {page}u: {{ return material_page_{page}[at]; }}"
+                );
+            }
+            let _ = write!(
+                out,
+                "
+fn material_word(page: u32, at: u32) -> u32 {{
+    switch page {{
+{cases}        default: {{ return 0u; }}
+    }}
+}}"
+            );
+            out
+        }
+    };
+    format!(
+        "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_table: array<vec4<u32>>;
+{pages}
+
+// Where the entries of the material of this pixel start.
+var<private> material_base: u32;
+
+fn material_constant(index: u32) -> vec4<f32> {{
+    let entry = material_table[material_base + index];
+    var value = vec4<f32>(0.0);
+    for (var word = 0u; word < min(entry.z, 4u); word++) {{
+        value[word] = bitcast<f32>(material_word(entry.x, entry.y + word));
+    }}
+    return value;
+}}"
+    )
 }
 
 /// The shader a material is baked with, see
@@ -701,7 +782,7 @@ fn material_images(material: DrawMaterial<'_>) -> String {
 fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
     let dx = dpdx(uv);
     let dy = dpdy(uv);
-    let at = bitcast<u32>(material_constant({constants}u + image).x);
+    let at = material_table[material_base + {constants}u + image].x;
 {read}}}",
                 constants = material.constants,
                 read = read("material_images[at]"),

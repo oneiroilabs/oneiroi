@@ -618,7 +618,7 @@ mod tests {
                     continue;
                 }
                 let fixed = draw_with(drawable, Some(material)).unwrap_or_else(|e| panic!("{e}"));
-                assert!(fixed.wgsl.contains("material_constants"));
+                assert!(fixed.wgsl.contains("material_table"));
                 for method in [LodMethod::VertexPulling, LodMethod::MeshShader] {
                     draw_lod_with(drawable, method, material).unwrap_or_else(|e| panic!("{e}"));
                 }
@@ -659,8 +659,9 @@ mod tests {
     }
 
     /// The image of a material is found where the way it is bound says: in
-    /// the array of all of them, after its constants, or in a binding of
-    /// the draw of its own.
+    /// the array of all of them, after the entries of its constants, or in
+    /// a binding of the draw of its own. Its constants likewise: in the
+    /// array of all pages, or in pages bound with the draw.
     #[test]
     fn images_are_read_where_they_are_bound() {
         let mut registry = NodeRegistry::new();
@@ -677,13 +678,15 @@ mod tests {
         assert!(bindless.contains("binding_array<texture_2d<f32>>"));
         let after = generated.constants.len();
         assert!(
-            bindless.contains(&format!("material_constant({after}u + image)")),
+            bindless.contains(&format!("material_table[material_base + {after}u + image]")),
             "{bindless}"
         );
+        assert!(bindless.contains("binding_array<MaterialPage>"));
         let slots = draw_with(sphere, Some(drawn(&generated, settings, Images::Slots)))
             .unwrap()
             .wgsl;
         assert!(!slots.contains("binding_array"));
         assert!(slots.contains("textureSampleGrad"));
+        assert!(slots.contains("material_page_0"));
     }
 }

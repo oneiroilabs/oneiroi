@@ -10,8 +10,8 @@ use oneiroi_core::{
     material::MaterialSettings,
     node::{Drawable, Topology},
     shader::{
-        self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodMethod, MATERIAL_BINDING, ShaderError,
-        lod_bucket_vertices,
+        self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodMethod, MATERIAL_BINDING,
+        MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, ShaderError, lod_bucket_vertices,
     },
 };
 
@@ -368,7 +368,7 @@ fn build(
         entries.extend(lod_entries(buffer, true));
     }
     // The constants and images of the material, only for its fragments.
-    if let Variant::Material(_, slots) | Variant::MaskDepth(_, slots) = variant {
+    if let Variant::Material(access, slots) | Variant::MaskDepth(access, slots) = variant {
         entries.push(wgpu::BindGroupLayoutEntry {
             visibility: wgpu::ShaderStages::FRAGMENT,
             ..buffer(
@@ -376,6 +376,19 @@ fn build(
                 wgpu::BufferBindingType::Storage { read_only: true },
             )
         });
+        // The pages its constants are in, unless they are all in the
+        // lighting group.
+        if access == Images::Slots {
+            entries.extend(
+                (0..MATERIAL_PAGE_SLOTS).map(|slot| wgpu::BindGroupLayoutEntry {
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ..buffer(
+                        MATERIAL_PAGE_SLOTS_BINDING + slot,
+                        wgpu::BufferBindingType::Storage { read_only: true },
+                    )
+                }),
+            );
+        }
         entries.extend((0..slots).map(|slot| wgpu::BindGroupLayoutEntry {
             binding: IMAGE_SLOTS_BINDING + slot,
             visibility: wgpu::ShaderStages::FRAGMENT,

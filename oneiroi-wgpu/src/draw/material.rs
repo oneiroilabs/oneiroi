@@ -1,16 +1,16 @@
 //! Drawing with a material: its pipelines, compiled on another thread
-//! while the type is drawn without it, and its constants, copied from the
-//! pages they are in.
+//! while the type is drawn without it, and its constants, read right in
+//! the pages they are in.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
     material::{AlphaMode, Faces, MaterialSettings},
     node::{Drawable, Topology},
-    shader::{IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING},
+    shader::{
+        IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
+        MATERIAL_PAGE_SLOTS_BINDING,
+    },
     store::Handle,
 };
 
@@ -20,7 +20,7 @@ use super::{
 };
 use crate::{
     background::Background,
-    images::{ImageId, Images, image_access},
+    images::{ImageId, Images, image_access, page_count},
     light::{Environment, Sky, SunShadow, lighting_layout},
 };
 
@@ -37,13 +37,10 @@ pub struct ViewMaterial<'a> {
     pub settings: MaterialSettings,
     /// Where every constant the material reads is, in the order it reads
     /// them: the buffer of its page and where in that page it is. Each is
-    /// at most four words.
+    /// at most four words. The shader reads them right there, when it
+    /// draws: a constant which holds something else from one frame to the
+    /// next needs nothing but to be there.
     pub constants: &'a [(&'a wgpu::Buffer, Handle)],
-    /// Different whenever a constant may hold something else in the same
-    /// place, like a hash of the content keys of the constants: the
-    /// constants are copied into the view only when this, where they are
-    /// or what they are copied into changes, not every frame.
-    pub print: u64,
     /// The images it reads, in the order of its
     /// [textures](oneiroi_core::material::Generated::textures), of
     /// [`DrawStage::images`]. [`ImageId::CHECKER`] stands in for one which
@@ -56,7 +53,6 @@ pub(super) struct UsedMaterial {
     pub(super) structure: u64,
     pub(super) settings: MaterialSettings,
     pub(super) constants: Vec<(wgpu::Buffer, Handle)>,
-    pub(super) print: u64,
     pub(super) images: Vec<ImageId>,
 }
 
@@ -69,17 +65,49 @@ pub(super) struct MaterialShape {
     textures: u32,
 }
 
-/// What the constants of a view were last copied from and into, see
-/// [`ViewMaterial::print`]: its print, where they were, the buffer they
-/// went to, and the images and the version of all images behind them.
-#[derive(PartialEq)]
-pub(super) struct Copied {
-    print: u64,
-    from: Vec<(wgpu::Buffer, Handle)>,
-    to: wgpu::Buffer,
-    images: Vec<ImageId>,
-    version: u64,
+/// The entry of a constant of a material in the table of a view, see
+/// [`MATERIAL_BINDING`]: which page it is in, the word it starts at and
+/// how many words it has. The entry of an image has where
+/// it is in the array of all images in its first word.
+pub(super) type Entry = [u32; 4];
+
+/// Every page constants of materials were read from, in the order they
+/// were first, for the array of [`Access::Bindless`] in the lighting
+/// group: it never forgets one, so where a page is in it never changes,
+/// and a bind group made before binds the same pages where they were.
+/// The executor never drops a page either.
+#[derive(Default)]
+pub(super) struct Pages {
+    pub(super) buffers: Vec<wgpu::Buffer>,
+    at: HashMap<wgpu::Buffer, u32>,
+    /// How many it has room for.
+    pub(super) room: u32,
 }
+
+impl Pages {
+    /// Where `page` is, added if it is not yet there and there is room.
+    fn index(&mut self, page: &wgpu::Buffer) -> Option<u32> {
+        if let Some(&at) = self.at.get(page) {
+            return Some(at);
+        }
+        let at = self.buffers.len() as u32;
+        if at >= self.room {
+            return None;
+        }
+        self.buffers.push(page.clone());
+        self.at.insert(page.clone(), at);
+        Some(at)
+    }
+}
+
+/// What the bind group of the material of a view was made for: the bind
+/// group of the view without it, the pipeline, and if it reads constants
+/// the table, the pages, the images it binds and their version.
+pub(super) type MaterialBindKey = (
+    super::view::BindKey,
+    MaterialKey,
+    Option<(wgpu::Buffer, Vec<wgpu::Buffer>, Vec<ImageId>, u64)>,
+);
 
 impl UsedMaterial {
     pub(super) fn shape(&self) -> MaterialShape {
@@ -99,7 +127,6 @@ impl UsedMaterial {
             self.structure = material.structure;
         }
         self.settings = material.settings;
-        self.print = material.print;
         self.constants.clear();
         self.constants.extend(
             material
@@ -117,11 +144,48 @@ impl UsedMaterial {
             structure: material.structure,
             settings: material.settings,
             constants: Vec::new(),
-            print: material.print,
             images: Vec::new(),
         };
         used.set(material);
         used
+    }
+
+    /// Adds the entries of the constants of `self` to `table`, and of its
+    /// images where images are in an array. The pages its constants are
+    /// in go to `all` for [`Access::Bindless`], else to `slots` of a draw,
+    /// as long as there is room for them there. Returns whether there was;
+    /// if not, adds nothing to `table` and `slots`.
+    pub(super) fn entries(
+        &self,
+        access: Access,
+        all: &mut Pages,
+        slots: &mut Vec<wgpu::Buffer>,
+        table: &mut Vec<Entry>,
+    ) -> bool {
+        let start = (table.len(), slots.len());
+        for (page, handle) in &self.constants {
+            let at = match access {
+                Access::Bindless => all.index(page),
+                Access::Slots => match slots.iter().position(|of| of == page) {
+                    Some(at) => Some(at as u32),
+                    None if slots.len() < MATERIAL_PAGE_SLOTS as usize => {
+                        slots.push(page.clone());
+                        Some(slots.len() as u32 - 1)
+                    }
+                    None => None,
+                },
+            };
+            let Some(at) = at else {
+                table.truncate(start.0);
+                slots.truncate(start.1);
+                return false;
+            };
+            table.push([at, handle.offset, handle.len.min(4), 0]);
+        }
+        if access == Access::Bindless {
+            table.extend(self.images.iter().map(|image| [image.index(), 0, 0, 0]));
+        }
+        true
     }
 
     /// Whether the camera may skip what faces away from it.
@@ -133,37 +197,31 @@ impl UsedMaterial {
     }
 }
 
-/// A copy of a constant from its page into the constants of a view, right
-/// before the draw: GPU to GPU, so a constant computed on the GPU never
-/// comes back to the CPU.
-pub(super) struct ConstantCopy {
-    pub(super) from: wgpu::Buffer,
-    pub(super) from_offset: u64,
-    pub(super) to: wgpu::Buffer,
-    pub(super) to_offset: u64,
-    pub(super) size: u64,
-}
-
 /// What a view draws its material with this frame: the key of the
-/// pipeline, the bind group, and the copies of the constants.
+/// pipeline, and the bind group.
 pub(super) struct MaterialDraw {
     pub(super) key: MaterialKey,
     pub(super) bind_group: wgpu::BindGroup,
-    pub(super) copies: Vec<ConstantCopy>,
-    /// Whether `copies` were recorded. A view prepared again before it
-    /// was drawn copies anew: the copies it would skip were never made.
-    pub(super) recorded: AtomicBool,
 }
 
-impl MaterialDraw {
-    /// Whether it had copies to make which were not recorded.
-    pub(super) fn copies_pending(&self) -> bool {
-        !self.copies.is_empty() && !self.recorded.load(Ordering::Relaxed)
-    }
+/// The bindings of the pages of the constants of the materials of a draw
+/// in its bind group, for [`Access::Slots`]: `filler` where there are
+/// fewer `pages` than slots.
+pub(super) fn page_slots<'a>(
+    pages: &'a [wgpu::Buffer],
+    filler: &'a wgpu::Buffer,
+) -> impl Iterator<Item = wgpu::BindGroupEntry<'a>> {
+    (0..MATERIAL_PAGE_SLOTS).map(move |slot| wgpu::BindGroupEntry {
+        binding: MATERIAL_PAGE_SLOTS_BINDING + slot,
+        resource: pages
+            .get(slot as usize)
+            .unwrap_or(filler)
+            .as_entire_binding(),
+    })
 }
 
-/// Bytes of one constant in the buffer of a view, a `vec4<f32>`.
-pub(super) const CONSTANT_BYTES: u64 = 16;
+/// Bytes of one entry in the table of a view.
+pub(super) const ENTRY_BYTES: u64 = 16;
 
 impl DrawStage {
     /// Draws the value of view `index` with `material` from the next time
@@ -286,15 +344,27 @@ impl DrawStage {
         let (Some(environment), Some(images)) = (&self.environment, &self.images) else {
             unreachable!("both were made above");
         };
-        let key = (environment.id(), images.version());
+        let key = (environment.id(), images.version(), self.pages.buffers.len());
         if self
             .lighting_bound
             .as_ref()
             .is_none_or(|(bound, _)| *bound != key)
         {
             let layout = lighting_layout(device, images.access());
-            let [color, depth] = [false, true]
-                .map(|depth| images.bind_group(device, &layout, &environment.entries(depth)));
+            // At least one page: the arguments of the lighting stand in
+            // while no constant was read.
+            let mut pages: Vec<_> = self
+                .pages
+                .buffers
+                .iter()
+                .map(wgpu::Buffer::as_entire_buffer_binding)
+                .collect();
+            if pages.is_empty() {
+                pages.push(environment.args().as_entire_buffer_binding());
+            }
+            let [color, depth] = [false, true].map(|depth| {
+                images.bind_group(device, &layout, &environment.entries(depth), &pages)
+            });
             self.bind_groups += 2;
             self.lighting_bound = Some((key, [color, depth]));
         }
@@ -523,79 +593,52 @@ impl DrawStage {
                         bind_group
                     }
                 };
-                return Some(MaterialDraw {
-                    key,
-                    bind_group,
-                    copies: Vec::new(),
-                    recorded: AtomicBool::new(false),
-                });
+                return Some(MaterialDraw { key, bind_group });
             }
             _ => self.used.get(index)?.as_ref()?,
         };
-        let images = self
+        let access = self
             .images
-            .get_or_insert_with(|| Images::new(device, queue));
-        let access = images.access();
-        let bindless = match access {
-            Access::Bindless => used.images.len() as u64,
-            Access::Slots => 0,
-        };
-        let needed = (used.constants.len() as u64 + bindless).max(1) * CONSTANT_BYTES;
-        let constants = match &slot.constants {
-            Some(buffer) if buffer.size() >= needed => buffer.clone(),
-            _ => {
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Oneiroi Material Constants"),
-                    size: needed.next_power_of_two(),
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                slot.constants = Some(buffer.clone());
-                buffer
-            }
-        };
-        // Copied once, and again only when something they come from
-        // changed: most frames draw the same constants.
-        let copied = Copied {
-            print: used.print,
-            from: used.constants.clone(),
-            to: constants.clone(),
-            images: used.images.clone(),
-            version: images.version(),
-        };
-        let changed = slot.copied.as_ref() != Some(&copied);
-        // Where its images are in the array goes behind its constants, the
-        // bits of a `vec4` each.
-        if bindless > 0 && changed {
-            let at: Vec<[u32; 4]> = used
-                .images
-                .iter()
-                .map(|image| [image.index(), 0, 0, 0])
-                .collect();
-            queue.write_buffer(
-                &constants,
-                used.constants.len() as u64 * CONSTANT_BYTES,
-                bytemuck::cast_slice(&at),
-            );
+            .get_or_insert_with(|| Images::new(device, queue))
+            .access();
+        let mut pages = Vec::new();
+        let mut table = Vec::with_capacity(used.constants.len() + used.images.len());
+        self.pages.room = page_count(device);
+        // Constants in more pages than a draw binds: drawn the way the
+        // type is, until they move.
+        if !used.entries(access, &mut self.pages, &mut pages, &mut table) {
+            return None;
         }
+        let images = self.images.as_ref().expect("made above");
         let slots: Vec<ImageId> = match access {
             Access::Bindless => Vec::new(),
             Access::Slots => used.images.clone(),
         };
-        let bound_key = (
+        let version = images.version();
+        let table = self.write_table(index, device, queue, table);
+        let images = self.images.as_ref().expect("made above");
+        let layout = &self.materials.get(&key)?.as_ref()?.layout;
+        let slot = &mut self.views[index];
+        let bound_key: MaterialBindKey = (
             base.clone(),
             key,
-            Some((constants.clone(), slots.clone(), images.version())),
+            Some((table.clone(), pages, slots, version)),
         );
         let bind_group =
             match &slot.material_bound {
                 Some((bound, bind_group)) if *bound == bound_key => bind_group.clone(),
                 _ => {
+                    let (_, _, Some((_, pages, slots, _))) = &bound_key else {
+                        unreachable!("made above");
+                    };
                     let mut entries = entries.to_vec();
                     entries.push(wgpu::BindGroupEntry {
                         binding: MATERIAL_BINDING,
-                        resource: constants.as_entire_binding(),
+                        resource: table.as_entire_binding(),
                     });
+                    if access == Access::Slots {
+                        entries.extend(page_slots(pages, &table));
+                    }
                     entries.extend(slots.iter().enumerate().map(|(at, image)| {
                         wgpu::BindGroupEntry {
                             binding: IMAGE_SLOTS_BINDING + at as u32,
@@ -604,7 +647,7 @@ impl DrawStage {
                     }));
                     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Oneiroi Material"),
-                        layout: &pipeline.layout,
+                        layout,
                         entries: &entries,
                     });
                     self.bind_groups += 1;
@@ -612,45 +655,41 @@ impl DrawStage {
                     bind_group
                 }
             };
-        // Constants next to each other in the same page are copied at once.
-        let mut copies: Vec<ConstantCopy> = Vec::new();
-        if !changed {
-            return Some(MaterialDraw {
-                key,
-                bind_group,
-                copies,
-                recorded: AtomicBool::new(false),
-            });
-        }
-        slot.copied = Some(copied);
-        for (i, (page, handle)) in used.constants.iter().enumerate() {
-            let size = u64::from(handle.len.min(4)) * 4;
-            let (from_offset, to_offset) =
-                (u64::from(handle.offset) * 4, i as u64 * CONSTANT_BYTES);
-            if let Some(last) = copies.last_mut()
-                && last.from == *page
-                && last.from_offset + last.size == from_offset
-                && last.to_offset + last.size == to_offset
-            {
-                last.size += size;
-                continue;
-            }
-            if size > 0 {
-                copies.push(ConstantCopy {
-                    from: page.clone(),
-                    from_offset,
-                    to: constants.clone(),
-                    to_offset,
-                    size,
+        Some(MaterialDraw { key, bind_group })
+    }
+
+    /// The table of view `index`, with `table` in it: written only if it
+    /// holds something else, most frames it holds the same.
+    pub(super) fn write_table(
+        &mut self,
+        index: usize,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        table: Vec<Entry>,
+    ) -> wgpu::Buffer {
+        let slot = &mut self.views[index];
+        let needed = (table.len() as u64).max(1) * ENTRY_BYTES;
+        let buffer = match &slot.table {
+            Some(buffer) if buffer.size() >= needed => buffer.clone(),
+            _ => {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Oneiroi Material Table"),
+                    size: needed.next_power_of_two(),
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
                 });
+                slot.table = Some(buffer.clone());
+                slot.written.clear();
+                buffer
             }
+        };
+        if slot.written != table {
+            if !table.is_empty() {
+                queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&table));
+                self.table_writes += 1;
+            }
+            slot.written = table;
         }
-        self.constant_copies += copies.len();
-        Some(MaterialDraw {
-            key,
-            bind_group,
-            copies,
-            recorded: AtomicBool::new(false),
-        })
+        buffer
     }
 }

@@ -170,23 +170,7 @@ impl DrawStage {
             .get_mut()
             .expect("never poisoned")
             .fit(device, views);
-        let slot = &mut self.views[index];
-        if let Some(prepared) = slot.prepared.take() {
-            if prepared
-                .material
-                .as_ref()
-                .is_some_and(|material| material.copies_pending())
-            {
-                slot.copied = None;
-            }
-            if prepared
-                .groups
-                .as_ref()
-                .is_some_and(|groups| groups.copies_pending())
-            {
-                slot.runs_copied = None;
-            }
-        }
+        self.views[index].prepared = None;
         match shadow_map {
             Some(shadow_map) => self.views[index].depth = shadow_map,
             None => {
@@ -713,6 +697,10 @@ impl DrawStage {
             )),
             _ => None,
         };
+        // Pages constants are read from first, in the array of the lighting.
+        if with_material {
+            self.bind_lighting(device, queue);
+        }
 
         // Which pieces every patch is cut into, how fine each is drawn and
         // which are seen, sorted into buckets: recorded with the draw.

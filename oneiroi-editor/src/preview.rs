@@ -964,7 +964,6 @@ struct RunMaterial {
     structure: u64,
     settings: MaterialSettings,
     constants: Vec<(iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
-    print: u64,
     images: Vec<ImageId>,
 }
 
@@ -975,7 +974,6 @@ impl RunMaterial {
             structure: self.structure,
             settings: self.settings,
             constants: &[],
-            print: self.print,
             images: &self.images,
         }
     }
@@ -1007,11 +1005,10 @@ fn run_material(
         structure: default.structure,
         settings: default.settings,
         constants: Vec::new(),
-        print: 0,
         images,
     };
     match (material, bake) {
-        (Some((material, _)), BakeState::Baked { print, .. }) => {
+        (Some((material, _)), BakeState::Baked { .. }) => {
             let domain = material
                 .bake
                 .map_or(BakeDomain::SurfaceUv, |plan| plan.domain);
@@ -1030,27 +1027,20 @@ fn run_material(
                 structure: baked.structure,
                 settings: material.settings,
                 constants: period.into_iter().collect(),
-                // A bake again may write another period.
-                print,
                 images,
             })
         }
         (Some(_), BakeState::Waiting) => Some(plain(Vec::new())),
-        (Some((material, constants)), BakeState::Live) => {
-            let mut hasher = DefaultHasher::new();
-            material.constants.hash(&mut hasher);
-            Some(RunMaterial {
-                wgsl: material.wgsl.clone(),
-                structure: material.structure,
-                settings: material.settings,
-                constants: constants
-                    .into_iter()
-                    .map(|(buffer, handle)| (buffer.clone(), handle))
-                    .collect(),
-                print: hasher.finish(),
-                images,
-            })
-        }
+        (Some((material, constants)), BakeState::Live) => Some(RunMaterial {
+            wgsl: material.wgsl.clone(),
+            structure: material.structure,
+            settings: material.settings,
+            constants: constants
+                .into_iter()
+                .map(|(buffer, handle)| (buffer.clone(), handle))
+                .collect(),
+            images,
+        }),
         (None, _) if drawn.drawable.topology == Topology::Surface => Some(plain(Vec::new())),
         (None, _) => None,
     }

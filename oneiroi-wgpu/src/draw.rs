@@ -112,7 +112,10 @@ pub struct DrawStage {
     images: Option<Images>,
     /// The bind group of the lighting group, of the environment and the
     /// images: by the id of the one and the version of the other.
-    lighting_bound: Option<((u64, u64), [wgpu::BindGroup; 2])>,
+    lighting_bound: Option<((u64, u64, usize), [wgpu::BindGroup; 2])>,
+    /// Every page constants of materials are read from, which the lighting
+    /// group binds for devices with binding arrays.
+    pages: material::Pages,
     /// Where the sun's shadow map is seen from, see
     /// [`DrawStage::cast_shadows`].
     shadow: Option<SunShadow>,
@@ -128,8 +131,8 @@ pub struct DrawStage {
     /// What the prepass of every view counted.
     counts: Counts,
     bind_groups: usize,
-    /// How many copies of the constants of materials were made.
-    constant_copies: usize,
+    /// How many times where the constants of materials are was written.
+    table_writes: usize,
     cull: Option<CullPipelines>,
     /// The generators of copies on points, by the name of the type of
     /// surface they are spread over. `None` where it is broken.
@@ -167,6 +170,7 @@ impl DrawStage {
             environment: None,
             images: None,
             lighting_bound: None,
+            pages: Default::default(),
             shadow: None,
             shadow_views: Vec::new(),
             errors: Vec::new(),
@@ -180,7 +184,7 @@ impl DrawStage {
             depths: Vec::new(),
             counts: Counts::new(device, 1),
             bind_groups: 0,
-            constant_copies: 0,
+            table_writes: 0,
             cull: None,
             scatter: HashMap::new(),
             background: None,
@@ -201,11 +205,12 @@ impl DrawStage {
         self.bind_groups
     }
 
-    /// How many copies of the constants of materials into views were
-    /// recorded. While the same constants are drawn from the same view,
-    /// this does not grow.
-    pub fn constant_copies(&self) -> usize {
-        self.constant_copies
+    /// How many times a view wrote where the constants of its materials
+    /// are. Materials read their constants right where they are, so this
+    /// grows only when a constant moves, a new value of it computed, or the
+    /// images of a material change; never for what a constant holds.
+    pub fn table_writes(&self) -> usize {
+        self.table_writes
     }
 
     /// How many draws view `index` makes: one for each pipeline of its
