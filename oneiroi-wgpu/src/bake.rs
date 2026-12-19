@@ -140,6 +140,7 @@ impl Baker {
         Some((buffer, handle))
     }
 
+    /// The bytes the automatic bakes which have room take.
     pub fn used(&self) -> u64 {
         self.used
     }
@@ -157,8 +158,9 @@ impl Baker {
 
     /// Makes room for the bakes `wanted`, by their keys, and lets go of all
     /// others: as many as fit into the budget, those which save the most
-    /// per byte first. Says which got the room. Bakes which had it and
-    /// still fit keep their images.
+    /// per byte first, and every one the graph asks for (see
+    /// [`BakePlan::forced`]) outside it. Says which got the room. Bakes
+    /// which had it and still fit keep their images.
     pub fn admit(&mut self, images: &mut Images, wanted: &[(u64, BakePlan)]) -> Vec<bool> {
         let mut order: Vec<usize> = (0..wanted.len()).collect();
         // Most nodes per byte first; ties by key, the same every frame.
@@ -171,7 +173,14 @@ impl Baker {
         let mut room = vec![false; wanted.len()];
         let mut used = 0;
         for at in order {
-            let bytes = wanted[at].1.bytes();
+            let plan = &wanted[at].1;
+            // One the graph asks for has room whatever the budget, and
+            // takes none of it.
+            if plan.forced {
+                room[at] = true;
+                continue;
+            }
+            let bytes = plan.bytes();
             if used + bytes <= self.budget {
                 used += bytes;
                 room[at] = true;

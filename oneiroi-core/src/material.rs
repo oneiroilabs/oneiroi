@@ -590,6 +590,35 @@ pub enum OutputInput {
     AlphaMode = SURFACE_FIELDS.len() as u32,
     Faces,
     Lighting,
+    Baking,
+}
+
+/// Whether a material is drawn from images it is baked into, see
+/// [`bake_plan`]. It never changes its shader.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Baking {
+    /// Where it can be and there is room in the budget of automatic
+    /// bakes, the most nodes per byte first.
+    #[default]
+    Auto,
+    /// Never: worked out for every pixel, exact at any distance.
+    Live,
+    /// Wherever it can be, outside the budget, like an image read from a
+    /// file.
+    Bake,
+}
+
+impl Baking {
+    pub const CHOICES: &[&str] = &["auto", "live", "bake"];
+
+    pub fn of_choice(choice: u32) -> Self {
+        match choice {
+            0 => Self::Auto,
+            1 => Self::Live,
+            _ => Self::Bake,
+        }
+    }
 }
 
 /// How what is behind a surface shows through it.

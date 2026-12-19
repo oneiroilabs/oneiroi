@@ -2905,6 +2905,43 @@ mod tests {
         assert_eq!(bake(&document), None);
     }
 
+    /// Material Output says whether its material is baked: `live` never,
+    /// `bake` always, outside the budget; neither changes its shader, and
+    /// neither bakes one which reads more of the pixel.
+    #[test]
+    fn material_output_says_whether_it_is_baked() {
+        let mut document = Document::example();
+        let [_, _, sweep] = nodes(&document);
+        let output = document.add_node("material.output", [540.0, 300.0]);
+        let set = document.add_node("material.set", [700.0, 110.0]);
+        assert!(document.connect(sweep, "surface", set, "shape"));
+        assert!(document.connect(output, "material", set, "material"));
+        let uv = document.add_node("material.surface_uv", [300.0, 300.0]);
+        assert!(document.connect(uv, "uv", output, "base_color"));
+        document.set_display(Some(set));
+        let shown = |document: &Document| {
+            let Shown::Drawn(drawn) = document.shown() else {
+                panic!("a surface can be drawn");
+            };
+            let session = document.session();
+            let mut session = session.lock().unwrap();
+            session.run();
+            let material = session.materials[drawn[0].material.unwrap() as usize]
+                .clone()
+                .unwrap();
+            (material.structure, material.bake.map(|plan| plan.forced))
+        };
+        let (structure, auto) = shown(&document);
+        assert_eq!(auto, Some(false));
+        assert!(document.choose(output, "baking", "live"));
+        assert_eq!(shown(&document), (structure, None));
+        assert!(document.choose(output, "baking", "bake"));
+        assert_eq!(shown(&document), (structure, Some(true)));
+        let position = document.add_node("material.position", [300.0, 400.0]);
+        assert!(document.connect(position, "position", output, "emissive"));
+        assert_eq!(shown(&document).1, None);
+    }
+
     /// Noise of the UV in meters which tiles is baked as one tile: a tile
     /// of 4 cells of noise of scale 2 is 2 meters wide, 2 x 2 x 2^2 cells
     /// of its finest octave, at a bit over 4 texels each: 91, rounded up.

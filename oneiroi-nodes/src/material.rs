@@ -8,8 +8,8 @@
 use glam::Vec3;
 use oneiroi_core::{
     material::{
-        AlphaMode, ColorSpace, Faces, Fineness, IMAGE, LayerMask, Lighting, MATERIAL, Shaded,
-        ShadedInput, ShaderOp, TextureFilter, TextureWrap,
+        AlphaMode, Baking, ColorSpace, Faces, Fineness, IMAGE, LayerMask, Lighting, MATERIAL,
+        Shaded, ShadedInput, ShaderOp, TextureFilter, TextureWrap,
     },
     node::{GenericPort, NodeDef, NodeRegistry, PortDecl},
 };
@@ -279,6 +279,12 @@ generic_node! {
             /// Whether light changes how it looks: `lit`, or `unlit`, its color
             /// everywhere.
             port GenericPort::exact::<u32>("lighting").choices(Lighting::CHOICES);
+            /// Whether it is drawn from images it is baked into, where it
+            /// reads nothing of the pixel but where on the surface it is:
+            /// `auto` where there is room for it, `live` never, exact at
+            /// any distance, `bake` always, outside the budget of automatic
+            /// bakes.
+            port GenericPort::exact::<u32>("baking").choices(Baking::CHOICES);
         }
         outputs {
             /// The material.
@@ -291,7 +297,7 @@ generic_node! {
 /// which are the same everywhere.
 pub static OUTPUT_PIXELS: NodeDef = NodeDef {
     id: "material.output<shaded>",
-    version: 1,
+    version: 2,
     inputs: &[
         PortDecl::of("base_color", Shaded::VEC3_INFO).one(),
         PortDecl::of("alpha", Shaded::F32_INFO).one(),
@@ -306,6 +312,7 @@ pub static OUTPUT_PIXELS: NodeDef = NodeDef {
         PortDecl::new::<u32>("alpha_mode").choices(AlphaMode::CHOICES),
         PortDecl::new::<u32>("faces").choices(Faces::CHOICES),
         PortDecl::new::<u32>("lighting").choices(Lighting::CHOICES),
+        PortDecl::new::<u32>("baking").choices(Baking::CHOICES),
     ],
     outputs: &[PortDecl::of("material", MATERIAL)],
     cpu: per_pixel,
