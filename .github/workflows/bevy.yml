@@ -31,6 +31,9 @@ concurrency:
 env:
   RUST_TOOLCHAIN: "1.100"
   CARGO_TERM_COLOR: always
+  # The tests only check how meshes are shared, on the CPU: no debuginfo
+  # keeps the build, the link and the cache small.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   clippy:
@@ -45,6 +48,14 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
+      # A key of its own: by default the key comes from the job's name, and
+      # the clippy job of ci.yml has the same one. Its cache, without Bevy,
+      # was a full match here, so the build of Bevy was never saved.
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy -p oneiroi-bevy --all-targets -- -D warnings
-      - run: cargo test -p oneiroi-bevy
+        with:
+          shared-key: bevy
+      # The workspace builds every dependency with opt-level 3 for the editor.
+      # Bevy takes most of a cold build at that level and gains nothing from
+      # it here.
+      - run: cargo clippy --config 'profile.dev.package."*".opt-level=0' -p oneiroi-bevy --all-targets -- -D warnings
+      - run: cargo test --config 'profile.dev.package."*".opt-level=0' -p oneiroi-bevy
