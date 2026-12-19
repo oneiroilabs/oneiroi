@@ -436,8 +436,8 @@ pub enum Images {
 /// material in the order it reads them, and for [`Images::Bindless`]
 /// where its images are. The entry of a constant is where it is: which
 /// page it is in, of the array at [`MATERIAL_PAGES_BINDING`] or of the
-/// slots at [`MATERIAL_PAGE_SLOTS_BINDING`], the word it starts at there
-/// and how many words it has, at most four. The shader
+/// slots at [`MATERIAL_PAGE_SLOTS_BINDING`], and the word it starts at
+/// there; the shader reads the four from there on. The shader
 /// reads constants right where the graph left them, so a constant which
 /// changes is never copied.
 pub const MATERIAL_BINDING: u32 = 11;
@@ -702,13 +702,17 @@ fn material_word(page: u32, at: u32) -> u32 {{
 // Where the entries of the material of this pixel start.
 var<private> material_base: u32;
 
+// All four words, whatever the constant has: a material reads only the
+// ones its constant has, and the rest of the loads goes once this is
+// inlined, so that a single value costs a single load.
 fn material_constant(index: u32) -> vec4<f32> {{
     let entry = material_table[material_base + index];
-    var value = vec4<f32>(0.0);
-    for (var word = 0u; word < min(entry.z, 4u); word++) {{
-        value[word] = bitcast<f32>(material_word(entry.x, entry.y + word));
-    }}
-    return value;
+    return bitcast<vec4<f32>>(vec4<u32>(
+        material_word(entry.x, entry.y),
+        material_word(entry.x, entry.y + 1u),
+        material_word(entry.x, entry.y + 2u),
+        material_word(entry.x, entry.y + 3u),
+    ));
 }}"
     )
 }
