@@ -122,6 +122,8 @@ pub struct DrawStage {
     /// What the prepass of every view counted.
     counts: Counts,
     bind_groups: usize,
+    /// How many copies of the constants of materials were made.
+    constant_copies: usize,
     cull: Option<CullPipelines>,
     /// The generators of copies on points, by the name of the type of
     /// surface they are spread over. `None` where it is broken.
@@ -166,6 +168,7 @@ impl DrawStage {
             depths: Vec::new(),
             counts: Counts::new(device, 1),
             bind_groups: 0,
+            constant_copies: 0,
             cull: None,
             scatter: HashMap::new(),
             background: None,
@@ -182,6 +185,13 @@ impl DrawStage {
     /// the same view, this does not grow.
     pub fn bind_groups(&self) -> usize {
         self.bind_groups
+    }
+
+    /// How many copies of the constants of materials into views were
+    /// recorded. While the same constants are drawn from the same view,
+    /// this does not grow.
+    pub fn constant_copies(&self) -> usize {
+        self.constant_copies
     }
 
     /// The types whose shader did not compile. They are not drawn.

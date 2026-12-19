@@ -94,6 +94,8 @@ pub(super) struct View {
     pub(super) scatter_bound: Option<([wgpu::Buffer; 5], wgpu::BindGroup)>,
     /// The constants of the material, a `vec4<f32>` each.
     pub(super) constants: Option<wgpu::Buffer>,
+    /// What was last copied into `constants`.
+    pub(super) copied: Option<super::material::Copied>,
     /// The bind group of the material of the last frame, and what it was
     /// made for: its constants, if it reads any, and the images it binds
     /// with them, of a version of all images.
@@ -149,6 +151,7 @@ impl View {
             scattering: None,
             scatter_bound: None,
             constants: None,
+            copied: None,
             material_bound: None,
         }
     }

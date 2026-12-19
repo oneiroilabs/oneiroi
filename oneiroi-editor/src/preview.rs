@@ -810,13 +810,15 @@ impl Shot {
                         .map(|(buffer, handle)| (buffer, *handle))
                         .collect();
                     let view_material = match (&material, bake) {
-                        (Some((material, _)), BakeState::Baked { .. }) => {
+                        (Some((material, _)), BakeState::Baked { print, .. }) => {
                             let baked = baked.as_ref().expect("made above");
                             Some(ViewMaterial {
                                 wgsl: &baked.wgsl,
                                 structure: baked.structure,
                                 settings: material.settings,
                                 constants: &period,
+                                // A bake again may write another period.
+                                print,
                                 images: &images,
                             })
                         }
@@ -825,20 +827,27 @@ impl Shot {
                             structure: default.structure,
                             settings: default.settings,
                             constants: &[],
+                            print: 0,
                             images: &[],
                         }),
-                        (Some((material, constants)), BakeState::Live) => Some(ViewMaterial {
-                            wgsl: &material.wgsl,
-                            structure: material.structure,
-                            settings: material.settings,
-                            constants,
-                            images: &images,
-                        }),
+                        (Some((material, constants)), BakeState::Live) => {
+                            let mut hasher = DefaultHasher::new();
+                            material.constants.hash(&mut hasher);
+                            Some(ViewMaterial {
+                                wgsl: &material.wgsl,
+                                structure: material.structure,
+                                settings: material.settings,
+                                constants,
+                                print: hasher.finish(),
+                                images: &images,
+                            })
+                        }
                         (None, _) if drawable.topology == Topology::Surface => Some(ViewMaterial {
                             wgsl: &default.wgsl,
                             structure: default.structure,
                             settings: default.settings,
                             constants: &[],
+                            print: 0,
                             images: &[],
                         }),
                         (None, _) => None,

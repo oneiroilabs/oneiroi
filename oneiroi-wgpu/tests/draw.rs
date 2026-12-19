@@ -530,12 +530,13 @@ impl Scene {
                     .unwrap();
                 let (store, executor) = self.engine.parts_mut();
                 let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle)
+                (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
+        let print = print_of(constants.iter().map(|(_, _, key)| key));
         let constants: Vec<_> = constants
             .iter()
-            .map(|(page, handle)| (page, *handle))
+            .map(|(page, handle, _)| (page, *handle))
             .collect();
         stage.use_material(
             index,
@@ -544,6 +545,7 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &constants,
+                print,
                 images: &[],
             }),
         );
@@ -576,10 +578,14 @@ impl Scene {
                     .unwrap();
                 let (store, executor) = self.engine.parts_mut();
                 let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle)
+                (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        let print = print_of(pages.iter().map(|(_, _, key)| key));
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|(page, handle, _)| (page, *handle))
+            .collect();
         stage.use_material(
             0,
             Some(ViewMaterial {
@@ -587,6 +593,7 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
+                print,
                 images: &[],
             }),
         );
@@ -632,10 +639,14 @@ impl Scene {
                     .unwrap();
                 let (store, executor) = self.engine.parts_mut();
                 let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle)
+                (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        let print = print_of(pages.iter().map(|(_, _, key)| key));
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|(page, handle, _)| (page, *handle))
+            .collect();
         stage.use_material(
             0,
             Some(ViewMaterial {
@@ -643,6 +654,7 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
+                print,
                 images,
             }),
         );
@@ -687,10 +699,14 @@ impl Scene {
                 let key = self.engine.output_key(&self.instance, name).unwrap();
                 let (store, executor) = self.engine.parts_mut();
                 let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle)
+                (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        let print = print_of(pages.iter().map(|(_, _, key)| key));
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|(page, handle, _)| (page, *handle))
+            .collect();
         stage.use_material(
             0,
             Some(ViewMaterial {
@@ -698,6 +714,7 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
+                print,
                 images,
             }),
         );
@@ -743,10 +760,13 @@ impl Scene {
                 let key = self.engine.output_key(&self.instance, name).unwrap();
                 let (store, executor) = self.engine.parts_mut();
                 let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle)
+                (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|(page, handle, _)| (page, *handle))
+            .collect();
         let (device, queue) = (self.device.clone(), self.queue.clone());
         let all = stage.images(&device, &queue);
         if !baker.admit(all, &[(7, plan)])[0] {
@@ -784,6 +804,7 @@ impl Scene {
                 structure: drawn.structure,
                 settings,
                 constants: &period,
+                print: u64::from(plan.period.to_bits()),
                 images: &ids,
             }),
         );
@@ -854,10 +875,14 @@ impl Scene {
                 let key = self.engine.output_key(&self.instance, name).unwrap();
                 let (store, executor) = self.engine.parts_mut();
                 let handle = store.get(key).unwrap();
-                (executor.page(handle.page).unwrap().clone(), handle)
+                (executor.page(handle.page).unwrap().clone(), handle, key)
             })
             .collect();
-        let pages: Vec<_> = pages.iter().map(|(page, handle)| (page, *handle)).collect();
+        let print = print_of(pages.iter().map(|(_, _, key)| key));
+        let pages: Vec<_> = pages
+            .iter()
+            .map(|(page, handle, _)| (page, *handle))
+            .collect();
         stage.use_material(
             index,
             Some(ViewMaterial {
@@ -865,6 +890,7 @@ impl Scene {
                 structure: generated.structure,
                 settings,
                 constants: &pages,
+                print,
                 images: &[],
             }),
         );
@@ -1922,12 +1948,23 @@ fn a_material_colours_what_it_is_on() {
             stage.wait_for_pipelines();
             assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
             let colored = scene.drawn(&mut stage, view);
+            // The same constants again are not copied again.
+            let copies = stage.constant_copies();
+            assert!(copies > 0, "{name}");
+            assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
+            assert_eq!(stage.constant_copies(), copies, "{name}");
             scene.material(&mut stage, "green", Faces::Front);
             let recolored = scene.drawn(&mut stage, view);
+            assert!(stage.constant_copies() > copies, "{name}");
             assert!(
                 !stage.compiling(),
                 "{name}: another colour is the same shader"
             );
+            // And back: the first constants are copied in again.
+            scene.material(&mut stage, "red", Faces::Front);
+            assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
+            scene.material(&mut stage, "green", Faces::Front);
+            assert_eq!(scene.drawn(&mut stage, view), recolored, "{name}");
             stage.use_material(0, None);
             let again = scene.drawn(&mut stage, view);
 
@@ -3112,6 +3149,17 @@ fn a_bake_the_graph_asks_for_has_room_outside_the_budget() {
         [false, true]
     );
     assert_eq!(baker.used(), small.bytes());
+}
+
+/// What tells constants of these content keys apart, see
+/// [`ViewMaterial::print`].
+fn print_of<'a>(keys: impl Iterator<Item = &'a oneiroi_core::store::ContentKey>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    for key in keys {
+        key.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Twice the UV in meters, whole steps of it: an image which repeats
