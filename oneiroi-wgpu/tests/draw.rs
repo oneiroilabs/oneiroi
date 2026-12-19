@@ -2807,7 +2807,59 @@ fn shadowed(
         .iter()
         .filter(|pixel| **pixel != BACKGROUND && pixel[1] > 60)
         .count();
+    probe_dump(
+        &format!(
+            "shadowed-{}-itself{}-occluder{}",
+            stage.uses_mesh_shaders(),
+            itself,
+            occluder.is_some()
+        ),
+        &pixels,
+    );
+    eprintln!(
+        "PROBE shadowed mesh={} itself={itself} occluder={} surface={surface} lit={lit}",
+        stage.uses_mesh_shaders(),
+        occluder.is_some()
+    );
     (pixels, lit)
+}
+
+/// Probe: writes `pixels` as a PNG into `ONEIROI_SHADOW_DUMP`, if set.
+fn probe_dump(tag: &str, pixels: &[[u8; 4]]) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let Ok(dir) = std::env::var("ONEIROI_SHADOW_DUMP") else {
+        return;
+    };
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let bytes: Vec<u8> = pixels.iter().flatten().copied().collect();
+    let path = std::path::Path::new(&dir).join(format!("{n:03}-{tag}.png"));
+    image::save_buffer(&path, &bytes, SIZE, SIZE, image::ColorType::Rgba8).unwrap();
+}
+
+/// Probe: the occluder drawn in colour from the sun, picking its detail as
+/// in the shadow map, on both paths.
+#[test]
+fn probe_occluder_seen_from_the_sun() {
+    let Some(mut above) = above() else {
+        return;
+    };
+    let sky = sun_only(Vec3::Y);
+    let shadow = SunShadow::around(&sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
+    for (name, mut stage) in stages(&above) {
+        let mut pixels = Vec::new();
+        for _ in 0..2 {
+            stage.clear();
+            above.prepare_at(&mut stage, 0, "surface", (SIZE, SIZE), shadow_view(&shadow));
+            stage.wait_for_pipelines();
+            pixels = picture(&above.device, &above.queue, |encoder, target| {
+                stage.render_all(encoder, target, None)
+            });
+        }
+        let covered = pixels.iter().filter(|pixel| **pixel != BACKGROUND).count();
+        eprintln!("PROBE occluder-from-sun {name}: covered={covered}");
+        probe_dump(&format!("occluder-from-sun-{}", stage.uses_mesh_shaders()), &pixels);
+    }
 }
 
 /// A straight tube high above the bent one, along it.
