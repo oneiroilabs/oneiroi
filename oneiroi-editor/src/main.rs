@@ -392,6 +392,9 @@ struct Script {
     /// When the current phase began.
     phase: Option<std::time::Instant>,
     orbit: Option<(f32, f32)>,
+    /// The node, handle and where the handle started, of the gizmo the run
+    /// drags to edit the graph.
+    edit: Option<(u32, usize, [f32; 3])>,
 }
 
 /// Saves a screenshot of the window as `profile-<name>.png` where the
@@ -772,6 +775,7 @@ impl Editor {
         let name = match &message {
             Message::Panned(..) => "update Panned",
             Message::Moved(..) => "update Moved",
+            Message::GizmoDragged(..) => "update GizmoDragged",
             Message::Open(..) => "update Open",
             Message::Script => "update Script",
             _ => "update other",
@@ -863,13 +867,15 @@ impl Editor {
 
     /// One frame of the scripted run: settle, open a graph
     /// (`ONEIROI_PROFILE_GRAPH`, the fence if unset) and wait until it is
-    /// drawn, pan, zoom, drag a node, orbit the preview close up, quit.
+    /// drawn, pan, zoom, drag a node, edit the graph with a gizmo, orbit
+    /// the preview close up, quit.
     /// Screenshots are saved of the whole graph and of the close up.
     fn script(&mut self) -> Task<Message> {
         use std::time::{Duration, Instant};
         const PAN: u32 = 240;
         const ZOOM: u32 = 120;
         const DRAG: u32 = 120;
+        const EDIT: u32 = 120;
         const ORBIT: u32 = 360;
         /// Frames to wait before a screenshot, for the detail to settle.
         const HOLD: u32 = 60;
@@ -885,7 +891,8 @@ impl Editor {
         let panned = held + 1 + PAN;
         let zoomed = panned + 1 + ZOOM;
         let dragged = zoomed + 1 + DRAG;
-        let close = dragged + 1 + HOLD;
+        let edited = dragged + 1 + EDIT;
+        let close = edited + 1 + HOLD;
         let orbited = close + 1 + ORBIT;
         let mut report = |title: &str| {
             profile::report(title);
@@ -956,6 +963,35 @@ impl Editor {
             }
             step if step == dragged => {
                 report("drag a node");
+                // The first gizmo with a handle, its node selected as if
+                // it was clicked.
+                let found = self.document.graph().nodes().find_map(|(id, _)| {
+                    let gizmo = self.document.gizmo(id)?;
+                    Some((id.raw(), gizmo.handles.first()?.at))
+                });
+                match found {
+                    Some((node, at)) => {
+                        profile::mark(format!("script: edit the gizmo of node {node}"));
+                        self.script.edit = Some((node, 0, at));
+                        self.update(Message::Selected(vec![node]))
+                    }
+                    None => {
+                        profile::mark("script: there is no gizmo to edit");
+                        Task::none()
+                    }
+                }
+            }
+            step if step < edited => {
+                let Some((node, handle, at)) = self.script.edit else {
+                    return Task::none();
+                };
+                // Back and forth along x by up to a tenth of a unit.
+                let turned = (step - dragged) as f32 / EDIT as f32 * std::f32::consts::TAU;
+                let to = [at[0] + 0.1 * turned.sin(), at[1], at[2]];
+                self.update(Message::GizmoDragged(node, handle, to))
+            }
+            step if step == edited => {
+                report("edit with a gizmo");
                 // Close up, at a third of the distance.
                 self.script.orbit = Some((0.0, 0.65));
                 Task::none()
