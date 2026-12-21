@@ -2364,9 +2364,11 @@ impl Document {
         session.instance = None;
 
         // Every graph first, so the ones used as nodes are there.
+        let lowering = crate::profile::span("refresh.lower graphs");
         let (programs, errors) = self
             .library
             .lower_all(&self.registry, session.engine.programs_mut());
+        drop(lowering);
         self.programs = programs;
         self.library_errors = errors;
         let keep: Vec<_> = self.programs.values().copied().collect();
@@ -2375,6 +2377,7 @@ impl Document {
         // What the preview can not draw goes through a conversion into
         // something it can, if there is one.
         let drawable = |ty: &TypeInfo| self.registry.drawable(ty).is_some();
+        let lowering = crate::profile::span("refresh.lower preview");
         let lowered = graph.display.or(graph.output_node()).map(|display| {
             graph.lower_preview(
                 Context {
@@ -2386,6 +2389,7 @@ impl Document {
                 drawable,
             )
         });
+        drop(lowering);
         let program = match lowered {
             Some(Ok(program)) => program,
             Some(Err(error)) => {
@@ -2409,10 +2413,12 @@ impl Document {
             .programs_mut()
             .retain(keep.into_iter().chain([id]));
 
+        let planning = crate::profile::span("refresh.plan");
         let mut instance = session.engine.instantiate(id);
         // What was planned for before the edit is of no use anymore.
         session.engine.discard();
         session.engine.plan([&mut instance]);
+        drop(planning);
         session.ran = 0;
         session.ran_on_gpu = 0;
         session.overflows.clear();
