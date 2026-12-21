@@ -3073,6 +3073,53 @@ fn the_sky_is_drawn_where_its_light_comes_from() {
     }
 }
 
+/// Turning the brightness of an image of light up gives what making it
+/// that bright gives, for clones made before too, and a sun too bright for
+/// half floats stays a sun instead of infinite light everywhere.
+#[test]
+fn an_image_of_light_is_made_brighter_without_making_it_again() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut image = Equirect {
+        width: 128,
+        height: 64,
+        texels: vec![[0.2, 0.4, 0.6]; 128 * 64],
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let mut tonemapper = Tonemapper::new(&device, &queue, format);
+    tonemapper.hdr(&device, (SIZE, SIZE));
+    let mut camera = OrbitCamera::default();
+    camera.frame(Vec3::ZERO, 7.0);
+    let mut middle = |environment: &Environment| {
+        tonemapper.prepare_sky(&device, &queue, environment, camera.view_projection(1.0));
+        let pixels = picture_in(
+            &device,
+            &queue,
+            format,
+            wgpu::Color::BLACK,
+            |encoder, target| {
+                tonemapper.draw_sky(encoder);
+                tonemapper.resolve(encoder, target, None);
+            },
+        );
+        pixels[(SIZE / 2 * SIZE + SIZE / 2) as usize]
+    };
+    let exposed = 1.0 / Sky::default().exposure();
+    let dim = Environment::from_equirect(&device, &queue, &image, 0.25 * exposed);
+    let bright = Environment::from_equirect(&device, &queue, &image, exposed);
+    let mut turned = dim.clone();
+    turned.set_intensity(exposed);
+    let (dim, turned) = (middle(&dim), middle(&turned));
+    assert_eq!(turned, middle(&bright));
+    assert!(turned[1] > dim[1] + 30, "{turned:?} {dim:?}");
+
+    image.texels[20 * 128 + 40] = [1e6; 3];
+    let sunny = Environment::from_equirect(&device, &queue, &image, exposed);
+    let sh = read_back(&device, &queue, sunny.sh());
+    assert!(sh.iter().all(|value| value.is_finite()), "{sh:?}");
+}
+
 /// An image of the light around, read from a `.hdr` file, lights like a
 /// sky: light only from above leans the harmonics up and is half of the
 /// light from everywhere, and a bright spot in it is where its sun is

@@ -1,30 +1,34 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use iced::widget::{
     button, canvas, checkbox, column, container, markdown, mouse_area, pane_grid, pick_list, row,
-    scrollable, shader, space, stack, text, text_input, tooltip,
+    scrollable, shader, slider, space, stack, text, text_input, tooltip,
 };
-use iced::{Center, Color, Element, Fill, Point, Theme, Vector};
+use iced::{Center, Color, Element, Fill, Length, Point, Theme, Vector};
 use iced::{Subscription, Task, window};
 use iced_nodegraph::{
     ColorQuad, EdgeStyle, Keymap, NodeGraph, NodeStyle, Pattern, PinDirection, PinRef,
     default_can_connect, default_edge_style, default_node_style, edge, node, node_header, pin,
 };
+use oneiroi_core::material::IMAGE;
 use oneiroi_core::node::Card;
 use oneiroi_core::shader::LodColors;
 use oneiroi_editor::curve_edit::CurveEdit;
 use oneiroi_editor::document::{
     CurveDrawing, Document, Fields, NEW_PORT, NodeView, PaletteEntry, Side, Target, parse_word,
 };
+use oneiroi_editor::environment::{self, ENVIRONMENT_EXTENSIONS, Light, STOPS};
+use oneiroi_editor::files;
 use oneiroi_editor::gizmo_view::GizmoOverlay;
 use oneiroi_editor::key_focus::key_focus;
 use oneiroi_editor::look::{self, PinLook};
 use oneiroi_editor::monitor::Monitor;
 use oneiroi_editor::preview::{Detail, Preview};
 use oneiroi_editor::profile;
-use oneiroi_graph::Note;
-use oneiroi_graph::{Input, NodeId, NodeKind};
+use oneiroi_graph::{EnvironmentImage, Input, NodeId, NodeKind, Note};
 use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
+use oneiroi_wgpu::images::IMAGE_EXTENSIONS;
 
 /// How finely the preview draws surfaces, from fine to coarse, and last
 /// as fine as a budget of triangles allows.
@@ -292,6 +296,18 @@ enum Message {
     CurveInterpolation(u32, String, String),
     /// A curve drawn right at an input which takes one.
     DrawCurve(u32, String),
+    /// Opens the dialog of the system to pick the file of an image input.
+    BrowseImage(u32, String),
+    /// What was picked for the image input of a node of a graph, if
+    /// anything was.
+    ImagePicked(String, u32, String, Option<PathBuf>),
+    /// Opens the dialog of the system to pick an image of light.
+    BrowseLight,
+    LightPicked(Option<PathBuf>),
+    /// The sky lights the preview again.
+    Sky,
+    /// How bright the image of light is, in stops.
+    Brightness(f32),
     /// A handle of the gizmo of a node dragged to a point.
     GizmoDragged(u32, usize, [f32; 3]),
     /// A link in documentation was clicked, which leads nowhere yet.
@@ -381,6 +397,11 @@ struct Editor {
     /// The documentation shown in tooltips, parsed, by its markdown. Made
     /// anew after every update, since a view can only borrow it.
     docs: HashMap<String, markdown::Content>,
+    /// The folder the editor runs in, which graphs are saved in and paths
+    /// are kept from.
+    project: PathBuf,
+    /// The folder the last file was picked in.
+    folder: Option<PathBuf>,
     /// How far the run of `ONEIROI_PROFILE=script` got.
     script: Script,
 }
@@ -475,10 +496,12 @@ impl Editor {
             size: iced::Size::new(1280.0, 720.0),
             ..window::Settings::default()
         });
+        let mut document = Document::example();
+        document.set_environment(environment::asked());
         let editor = Self {
             tabs: Vec::new(),
             tab: 0,
-            document: Document::example(),
+            document,
             main,
             panes: default_panes(),
             popped: Vec::new(),
@@ -496,6 +519,8 @@ impl Editor {
             edit_notes: false,
             monitor: true,
             docs: HashMap::new(),
+            project: std::env::current_dir().unwrap_or_default(),
+            folder: None,
             script: Script::default(),
         }
         .with_docs()
@@ -636,6 +661,40 @@ impl Editor {
             grab: None,
         });
         open.discard()
+    }
+
+    /// Asks for a file with the dialog of the system, over the window the
+    /// pane of `kind` is in. It starts in the folder of the file kept as
+    /// `current`, or else where the last one was picked. The editor goes
+    /// on while it is open.
+    fn pick_file(
+        &self,
+        kind: PaneKind,
+        name: &'static str,
+        extensions: &'static [&'static str],
+        current: Option<&str>,
+    ) -> Task<Option<PathBuf>> {
+        let popped = self.popped.iter().find(|popped| popped.kind == kind);
+        let window = popped.map_or(self.main, |popped| popped.window);
+        let folder = current
+            .and_then(|current| files::folder_of(current, &self.project))
+            .or_else(|| self.folder.clone())
+            .unwrap_or_else(|| self.project.clone());
+        window::run(window, move |window| {
+            rfd::AsyncFileDialog::new()
+                .add_filter(name, extensions)
+                .set_directory(folder)
+                .set_parent(&window)
+                .pick_file()
+        })
+        .then(Task::future)
+        .map(|file| file.map(|file| file.path().to_path_buf()))
+    }
+
+    /// How a file which was picked is kept.
+    fn picked_file(&mut self, file: &Path) -> String {
+        self.folder = file.parent().map(Path::to_path_buf);
+        files::stored_path(file, &self.project)
     }
 
     fn placed(&mut self, window: window::Id, at: Option<Point>, size: Option<iced::Size>) {
@@ -781,6 +840,32 @@ impl Editor {
             Message::Script => return self.script(),
             Message::ImagesChanged => return Task::none(),
             Message::PopOut(pane) => return self.pop_out(pane, None),
+            Message::BrowseImage(node, input) => {
+                let current = self.document.input_text(node.into(), &input);
+                let current = current.map(|(path, _)| path);
+                let graph = self.document.current().to_string();
+                return self
+                    .pick_file(
+                        PaneKind::Inspector,
+                        "Images",
+                        &IMAGE_EXTENSIONS,
+                        current.as_deref(),
+                    )
+                    .map(move |file| {
+                        Message::ImagePicked(graph.clone(), node, input.clone(), file)
+                    });
+            }
+            Message::BrowseLight => {
+                let current = self.document.environment().map(|image| image.path.as_str());
+                return self
+                    .pick_file(
+                        PaneKind::Viewport,
+                        "Images of light",
+                        &ENVIRONMENT_EXTENSIONS,
+                        current,
+                    )
+                    .map(Message::LightPicked);
+            }
             Message::PaneDragged(pane_grid::DragEvent::Picked { pane }) => {
                 self.picked = Some((pane, None));
                 return Task::none();
@@ -822,6 +907,9 @@ impl Editor {
                 | Message::Detail(..)
                 | Message::Colors(..)
                 | Message::GizmoDragged(..)
+                | Message::LightPicked(..)
+                | Message::Sky
+                | Message::Brightness(..)
                 | Message::Link
                 | Message::PaneDragged(..)
                 | Message::PaneResized(..)
@@ -1233,6 +1321,40 @@ impl Editor {
             Message::DrawCurve(node, input) => {
                 self.document.draw_curve(node.into(), &input);
             }
+            // Closed without picking anything.
+            Message::ImagePicked(.., None) | Message::LightPicked(None) => {}
+            Message::ImagePicked(graph, node, input, Some(file)) => {
+                let path = self.picked_file(&file);
+                // Another tab can be edited by the time a file is picked,
+                // where the same number is another node.
+                if self.document.current() != graph {
+                    self.note = Some(format!("`{path}` was picked for `{graph}`, open it first"));
+                    return;
+                }
+                self.edits.remove(&(node.into(), input.clone()));
+                self.document.set_input(node.into(), &input, &path);
+            }
+            Message::LightPicked(Some(file)) => {
+                let path = self.picked_file(&file);
+                // As bright as the one before, to compare them.
+                let image = match self.document.environment() {
+                    Some(before) => EnvironmentImage {
+                        path,
+                        ..before.clone()
+                    },
+                    None => EnvironmentImage::new(path),
+                };
+                self.document.set_environment(Some(image));
+            }
+            Message::Sky => self.document.set_environment(None),
+            Message::Brightness(stops) => {
+                if let Some(image) = self.document.environment() {
+                    self.document.set_environment(Some(EnvironmentImage {
+                        intensity: environment::intensity(stops),
+                        ..image.clone()
+                    }));
+                }
+            }
             Message::GizmoDragged(node, index, to) => {
                 let node = NodeId::from(node);
                 if let Some(handle) = self
@@ -1247,6 +1369,8 @@ impl Editor {
             Message::Link
             | Message::Script
             | Message::ImagesChanged
+            | Message::BrowseImage(..)
+            | Message::BrowseLight
             | Message::PopOut(..)
             | Message::DockBack(..)
             | Message::WindowClosed(..)
@@ -1533,7 +1657,50 @@ impl Editor {
             tooltip::Position::Top,
         ));
 
-        column![preview, detail].spacing(4).into()
+        column![preview, detail, self.light()].spacing(4).into()
+    }
+
+    /// What lights the preview: the sky, or an image of light and how
+    /// bright it is.
+    fn light(&self) -> Element<'_, Message> {
+        let small = |label: String| button(text(label).size(11)).padding([1, 6]);
+        let light = row![text("Light").size(12)].spacing(4).align_y(Center);
+        let Some(image) = self.document.environment() else {
+            return light
+                .push(small("sky".into()))
+                .push(small("image…".into()).on_press(Message::BrowseLight))
+                .into();
+        };
+        let state = self.document.session().lock().unwrap().light.clone();
+        let name = files::file_name(&image.path);
+        let (label, tip) = match state {
+            Light::Ready => (name.to_string(), image.path.clone()),
+            Light::Loading => (format!("{name} (loading)"), image.path.clone()),
+            Light::Failed(error) => (format!("{name} (not read)"), error),
+        };
+        // A long name is cut, so that the brightness stays in view.
+        let label = text(label)
+            .size(11)
+            .wrapping(text::Wrapping::None)
+            .ellipsis(text::Ellipsis::End);
+        let picked = button(container(label).width(Length::Fit.max(150)).clip(true))
+            .padding([1, 6])
+            .on_press(Message::BrowseLight);
+        let stops = environment::stops(image);
+        light
+            .push(small("sky".into()).on_press(Message::Sky))
+            .push(tooltip(
+                picked,
+                container(text(tip).size(12))
+                    .padding([4, 8])
+                    .width(Length::Fit.max(320))
+                    .style(container::rounded_box),
+                tooltip::Position::Top,
+            ))
+            .push(text("brightness").size(11))
+            .push(slider(-STOPS..=STOPS, stops, Message::Brightness).step(0.25))
+            .push(text(format!("{stops:+.2}")).size(11).width(34))
+            .into()
     }
 
     fn graph(&self) -> Element<'_, Message> {
@@ -1769,9 +1936,11 @@ impl Editor {
                 .document
                 .fields(&Target::Input(node, port.name.clone()));
             let drawing = self.document.curve_drawing(node, &port.name);
-            // A list, a vector or a curve gets a line of its own, under its
-            // label.
+            // A list, a vector, a curve or an image gets a line of its own,
+            // under its label.
+            let image = editable && port.typed() == Some(IMAGE);
             let stacked = drawing.is_some()
+                || image
                 || fields
                     .as_ref()
                     .is_some_and(|fields| fields.card != Card::One || fields.components.len() > 1);
@@ -1794,11 +1963,15 @@ impl Editor {
             } else if editable {
                 let name = port.name.clone();
                 let shown = self.edits.get(&key).cloned().unwrap_or(stored);
-                text_input("", shown)
+                let hint = if image { "no image" } else { "" };
+                let typed = text_input(hint, shown)
                     .size(12)
                     .on_input(move |text| Message::Edited(node.raw(), name.clone(), text))
-                    .on_submit(Message::Committed(node.raw(), port.name.clone()))
-                    .into()
+                    .on_submit(Message::Committed(node.raw(), port.name.clone()));
+                match image {
+                    true => self.image_field(node, &port.name, typed),
+                    false => typed.into(),
+                }
             } else {
                 text(stored).size(12).width(Fill).into()
             };
@@ -1989,6 +2162,24 @@ impl Editor {
             }
         }
         rows
+    }
+
+    /// The path of an image at `input` of `node`, typed in or picked with
+    /// the dialog of the system, and why it could not be loaded.
+    fn image_field<'a>(
+        &self,
+        node: NodeId,
+        input: &str,
+        typed: text_input::TextInput<'a, Message>,
+    ) -> Element<'a, Message> {
+        let browse = button(text("browse…").size(11))
+            .padding([1, 6])
+            .on_press(Message::BrowseImage(node.raw(), input.to_string()));
+        let mut field = column![row![typed, browse].spacing(6).align_y(Center)].spacing(3);
+        if let Some(error) = self.document.image_error(node, input) {
+            field = field.push(text(error).size(11).color(look::MISSING));
+        }
+        field.into()
     }
 
     /// The editor of a curve drawn at `input` of `node`, and how it gets from
@@ -2362,6 +2553,57 @@ mod tests {
         let _ = editor.update(Message::WindowClosed(window));
         assert!(editor.popped.is_empty());
         assert_eq!(panes(&editor).len(), 3);
+    }
+
+    #[test]
+    fn an_image_which_was_picked_goes_to_the_node_it_was_picked_for() {
+        let (mut editor, _) = Editor::new();
+        let texture = editor.document.add_node("material.texture", [0.0, 0.0]);
+        let image = |editor: &Editor| editor.document.input_text(texture, "image").unwrap().0;
+        let bricks = editor.project.join("textures").join("bricks.png");
+        let pick = |graph: &str, file: Option<&PathBuf>| {
+            Message::ImagePicked(graph.into(), texture.raw(), "image".into(), file.cloned())
+        };
+        // What was typed and not committed gives way to what is picked.
+        let _ = editor.update(Message::Edited(texture.raw(), "image".into(), "br".into()));
+        let _ = editor.update(pick("tube", Some(&bricks)));
+        assert_eq!(image(&editor), "textures/bricks.png");
+        assert!(editor.edits.is_empty());
+        assert_eq!(editor.folder, Some(editor.project.join("textures")));
+        // Closing the dialog changes nothing.
+        let _ = editor.update(pick("tube", None));
+        assert_eq!(image(&editor), "textures/bricks.png");
+
+        // Picked while another graph came to be edited: neither changes.
+        let _ = editor.update(Message::Open("fence".into()));
+        let before = editor.document.to_json();
+        let _ = editor.update(pick("tube", Some(&editor.project.join("other.png"))));
+        assert_eq!(editor.document.to_json(), before);
+        assert!(editor.note.is_some());
+    }
+
+    #[test]
+    fn another_image_of_light_is_as_bright_as_the_one_before() {
+        let (mut editor, _) = Editor::new();
+        editor.document.set_environment(None);
+        // There is nothing to make brighter about the sky.
+        let _ = editor.update(Message::Brightness(1.0));
+        assert_eq!(editor.document.environment(), None);
+
+        let file = |editor: &Editor, name: &str| Some(editor.project.join(name));
+        let _ = editor.update(Message::LightPicked(file(&editor, "a.hdr")));
+        assert_eq!(
+            editor.document.environment(),
+            Some(&EnvironmentImage::new("a.hdr"))
+        );
+        let _ = editor.update(Message::Brightness(-1.0));
+        let _ = editor.update(Message::LightPicked(file(&editor, "b.hdr")));
+        let image = editor.document.environment().unwrap();
+        assert_eq!((image.path.as_str(), image.intensity), ("b.hdr", 500.0));
+        let _ = editor.update(Message::LightPicked(None));
+        assert_eq!(editor.document.environment().unwrap().path, "b.hdr");
+        let _ = editor.update(Message::Sky);
+        assert_eq!(editor.document.environment(), None);
     }
 
     #[test]

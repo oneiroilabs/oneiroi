@@ -19,8 +19,8 @@ use oneiroi_core::{
     types::{DataType, InstanceRow, Scalar, Trait, TypeInfo},
 };
 use oneiroi_graph::{
-    About, Context, Graph, GraphParam, Inline, Input, JOINED, Library, LibraryError, LowerError,
-    LowerErrorKind, NodeId, NodeKind, Note, Value,
+    About, Context, EnvironmentImage, Graph, GraphParam, Inline, Input, JOINED, Library,
+    LibraryError, LowerError, LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
 use oneiroi_nodes::{
     curve::{
@@ -36,6 +36,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_wgpu::{DeferredExecutor, LevelStats, orbit::OrbitCamera};
 
+use crate::environment::Light;
 use crate::monitor::FrameTimes;
 
 /// How many 32-bit words of results the preview keeps around.
@@ -277,8 +278,15 @@ pub struct Session {
     pub camera: Option<OrbitCamera>,
     /// How long the last frames took, for the performance monitor.
     pub times: FrameTimes,
-    /// Why images of materials could not be loaded, one line each.
-    pub image_errors: Vec<String>,
+    /// Why images of materials could not be loaded, by their path, also of
+    /// ones no material shown reads anymore.
+    pub image_errors: Vec<(Arc<str>, String)>,
+    /// Why materials could not be baked, one line each.
+    pub bake_errors: Vec<String>,
+    /// What the preview is lit with, the sky if there is none.
+    pub environment: Option<EnvironmentImage>,
+    /// What became of [`Session::environment`].
+    pub light: Light,
 }
 
 /// Where the nodes of the graph run.
@@ -351,6 +359,9 @@ impl Session {
             camera: None,
             times: FrameTimes::default(),
             image_errors: Vec::new(),
+            bake_errors: Vec::new(),
+            environment: None,
+            light: Light::Ready,
         }
     }
 
@@ -395,6 +406,23 @@ impl Session {
             })
             .collect::<Option<Vec<_>>>()?;
         Some((material, constants))
+    }
+
+    /// What the materials shown and their light are missing, if anything.
+    fn complaint(&self) -> Option<String> {
+        let read = |path: &Arc<str>| {
+            let mut materials = self.materials.iter().flatten();
+            materials.any(|material| material.textures.iter().any(|image| image.path == *path))
+        };
+        let image = self.image_errors.iter().find(|(path, _)| read(path));
+        image
+            .map(|(_, error)| error)
+            .or(self.bake_errors.first())
+            .or(match &self.light {
+                Light::Failed(error) => Some(error),
+                Light::Ready | Light::Loading => None,
+            })
+            .cloned()
     }
 
     pub fn engine_mut(&mut self) -> &mut Engine<DeferredExecutor> {
@@ -884,6 +912,8 @@ impl Document {
         oneiroi_nodes::register(&mut registry);
         let mut meta = MetaRegistry::new();
         oneiroi_nodes::describe(&mut meta);
+        let mut session = Session::new();
+        session.environment = library.environment.clone();
         let mut document = Self {
             library,
             current,
@@ -891,7 +921,7 @@ impl Document {
             library_errors: Vec::new(),
             registry,
             meta,
-            session: Arc::new(Mutex::new(Session::new())),
+            session: Arc::new(Mutex::new(session)),
             error: None,
         };
         document.refresh();
@@ -2348,6 +2378,30 @@ impl Document {
         }
     }
 
+    /// Why the image an input names could not be loaded, if it was tried.
+    pub fn image_error(&self, node: NodeId, input: &str) -> Option<String> {
+        let Some(Input::Value(Value::Text(path))) = self.graph().input_of(node, input) else {
+            return None;
+        };
+        let session = self.session.lock().unwrap();
+        let mut errors = session.image_errors.iter();
+        let (_, error) = errors.find(|(broken, _)| **broken == **path)?;
+        Some(error.clone())
+    }
+
+    /// The image of the light around the preview is lit with, the sky if
+    /// there is none.
+    pub fn environment(&self) -> Option<&EnvironmentImage> {
+        self.library.environment.as_ref()
+    }
+
+    /// Lights the preview with something else. Nothing of a graph runs
+    /// again for it.
+    pub fn set_environment(&mut self, environment: Option<EnvironmentImage>) {
+        self.session.lock().unwrap().environment = environment.clone();
+        self.library.environment = environment;
+    }
+
     /// The engine and what it shows, for the preview to run and draw.
     pub fn session(&self) -> Arc<Mutex<Session>> {
         self.session.clone()
@@ -2528,8 +2582,8 @@ impl Document {
             }
             return Some(error.to_string());
         }
-        if let Some(error) = self.session.lock().unwrap().image_errors.first() {
-            return Some(error.clone());
+        if let Some(error) = self.session.lock().unwrap().complaint() {
+            return Some(error);
         }
         match (self.shown(), self.displayed()) {
             (Shown::Drawn(_) | Shown::Mesh { .. }, _) => None,
@@ -2766,6 +2820,7 @@ mod tests {
             document.input_text(texture, "image").unwrap(),
             (String::new(), true)
         );
+        assert_eq!(document.image_error(texture, "image"), None);
         // A path, not numbers: no fields, any text, and saved as text.
         let target = Target::Input(texture, "image".into());
         assert!(document.fields(&target).is_none());
@@ -2776,6 +2831,64 @@ mod tests {
         );
         let json = document.to_json();
         assert!(json.contains("textures/bricks 2.png"), "{json}");
+    }
+
+    #[test]
+    fn only_images_which_are_still_read_are_complained_about() {
+        let (mut document, [_, _, sweep, _]) = meshed();
+        let texture = document.add_node("material.texture", [0.0, 0.0]);
+        let output = document.add_node("material.output", [0.0, 0.0]);
+        let set = document.add_node("material.set", [0.0, 0.0]);
+        let uv = document.add_node("material.surface_uv", [0.0, 0.0]);
+        assert!(document.connect(uv, "uv", texture, "uv"));
+        assert!(document.connect(texture, "color", output, "base_color"));
+        assert!(document.connect(output, "material", set, "material"));
+        assert!(document.connect(sweep, "surface", set, "shape"));
+        document.set_display(Some(set));
+        document.set_input(texture, "image", "gone.png");
+        assert_eq!(document.message(), None);
+
+        // As the preview finds out while it draws.
+        let broken = [
+            ("gone.png", "gone.png: not found"),
+            ("old.png", "old.png: bad"),
+        ];
+        document.session().lock().unwrap().image_errors = broken
+            .map(|(path, error)| (path.into(), error.to_string()))
+            .to_vec();
+        assert_eq!(document.message().unwrap(), "gone.png: not found");
+        assert_eq!(
+            document.image_error(texture, "image").unwrap(),
+            "gone.png: not found"
+        );
+        // Another file is picked: the old one is nobody's problem.
+        document.set_input(texture, "image", "there.png");
+        assert_eq!(document.image_error(texture, "image"), None);
+        assert_eq!(document.message(), None);
+    }
+
+    #[test]
+    fn the_light_is_saved_and_changes_nothing_a_graph_makes() {
+        let mut document = Document::example();
+        document.ran();
+        let generation = document.session().lock().unwrap().generation();
+        let mut image = EnvironmentImage::new("light/studio.hdr");
+        image.intensity = 250.0;
+        document.set_environment(Some(image.clone()));
+        {
+            let session = document.session();
+            let mut session = session.lock().unwrap();
+            assert_eq!(session.environment, Some(image.clone()));
+            assert_eq!((session.run(), session.generation()), (0, generation));
+        }
+        // It comes back with the file, for the preview too.
+        let loaded = Document::from_json(&document.to_json()).unwrap();
+        assert_eq!(loaded.environment(), Some(&image));
+        assert_eq!(loaded.session().lock().unwrap().environment, Some(image));
+
+        document.set_environment(None);
+        assert_eq!(document.session().lock().unwrap().environment, None);
+        assert!(!document.to_json().contains("environment"));
     }
 
     #[test]

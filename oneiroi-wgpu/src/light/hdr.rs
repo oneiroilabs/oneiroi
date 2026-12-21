@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use glam::Vec3;
+
 /// An image of light, row by row from the top, wrapped around the sphere
 /// the equirectangular way: see [`Environment::from_equirect`](super::Environment::from_equirect).
 #[derive(Debug, Clone, PartialEq)]
@@ -9,6 +11,48 @@ pub struct Equirect {
     pub width: u32,
     pub height: u32,
     pub texels: Vec<[f32; 3]>,
+}
+
+impl Equirect {
+    /// The image at most `width` texels wide, and lower by as much: each
+    /// texel the mean of those it covers, so that it gives the same light.
+    /// One which is no wider stays as it is.
+    pub fn shrunk(self, width: u32) -> Self {
+        let width = width.max(1);
+        if self.width <= width {
+            return self;
+        }
+        let scaled = u64::from(self.height) * u64::from(width) / u64::from(self.width);
+        let height = (scaled as u32).max(1);
+        // Where the texels of a new one start, of `new` made from `old`.
+        let start = |at: u32, new: u32, old: u32| {
+            (u64::from(at) * u64::from(old) / u64::from(new)) as usize
+        };
+        let columns: Vec<usize> = (0..=width).map(|x| start(x, width, self.width)).collect();
+        let mut texels = Vec::with_capacity(width as usize * height as usize);
+        for y in 0..height {
+            let rows = start(y, height, self.height)..start(y + 1, height, self.height);
+            let mut sums = vec![Vec3::ZERO; width as usize];
+            for row in rows.clone() {
+                let row = &self.texels[row * self.width as usize..][..self.width as usize];
+                for (sum, span) in sums.iter_mut().zip(columns.windows(2)) {
+                    for &texel in &row[span[0]..span[1]] {
+                        *sum += Vec3::from_array(texel);
+                    }
+                }
+            }
+            texels.extend(
+                sums.iter().zip(columns.windows(2)).map(|(sum, span)| {
+                    (*sum / (rows.len() * (span[1] - span[0])) as f32).to_array()
+                }),
+            );
+        }
+        Self {
+            width,
+            height,
+            texels,
+        }
+    }
 }
 
 /// Why a file is no `.hdr` this can read.
@@ -216,5 +260,36 @@ mod tests {
         let mut file = b"#?RADIANCE\n\n+Y 4 +X 4\n".to_vec();
         file.extend([0u8; 64]);
         assert!(read_hdr(&file).is_err());
+    }
+
+    #[test]
+    fn a_shrunk_image_gives_the_same_light() {
+        // 6 by 4 into 4 wide: columns of one and of two texels.
+        let image = Equirect {
+            width: 6,
+            height: 4,
+            texels: (0..24).map(|at| [at as f32, 1.0, 0.0]).collect(),
+        };
+        let small = image.clone().shrunk(4);
+        assert_eq!((small.width, small.height), (4, 2));
+        // The rows 0 and 1 of the columns 0, then 1 and 2.
+        assert_eq!(small.texels[0], [3.0, 1.0, 0.0]);
+        assert_eq!(small.texels[1], [4.5, 1.0, 0.0]);
+
+        // Halved, every texel covers four: the mean stays, also of a sun of
+        // a single texel.
+        let mut image = Equirect {
+            width: 8,
+            height: 4,
+            texels: vec![[1.0; 3]; 32],
+        };
+        image.texels[13] = [9.0, 5.0, 1.0];
+        let small = image.clone().shrunk(4);
+        assert_eq!((small.width, small.height), (4, 2));
+        assert_eq!(small.texels[2], [3.0, 2.0, 1.0]);
+        assert_eq!(small.texels.iter().filter(|t| **t != [1.0; 3]).count(), 1);
+        // Never made larger.
+        assert_eq!(image.clone().shrunk(8), image);
+        assert_eq!(image.clone().shrunk(100), image);
     }
 }

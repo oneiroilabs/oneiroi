@@ -26,7 +26,7 @@ pub mod examples;
 mod library;
 mod lower;
 
-pub use library::{Library, LibraryError};
+pub use library::{EnvironmentImage, Library, LibraryError};
 pub use lower::{Context, LowerError, LowerErrorKind};
 
 /// The version of the file format this crate writes.

@@ -7,8 +7,8 @@ use oneiroi_core::{
     program::{BuildError, ProgramBuilder, ProgramId},
 };
 use oneiroi_graph::{
-    About, Context, EditError, FormatError, Graph, Inline, Input, JOINED, Library, LibraryError,
-    LowerErrorKind, NodeId, NodeKind, Note, Value,
+    About, Context, EditError, EnvironmentImage, FormatError, Graph, Inline, Input, JOINED,
+    Library, LibraryError, LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
 use oneiroi_nodes::{
     curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots, swept},
@@ -1726,4 +1726,27 @@ fn the_meadow_grows() {
     let recipe = flowers[0].points.recipe;
     assert_eq!(recipe.density, 150.0);
     assert!((recipe.size - 144.0).abs() < 1e-2, "{}", recipe.size);
+}
+
+/// The light around is in the file only if there is one, and a file of
+/// before there was any reads as it did.
+#[test]
+fn a_library_keeps_the_light_around_next_to_its_graphs() {
+    let mut library = Library::new();
+    library.insert(Graph::new("a"));
+    let before = library.to_json();
+    assert!(!before.contains("environment"), "{before}");
+    assert_eq!(Library::from_json(&before).unwrap(), library);
+
+    library.environment = Some(EnvironmentImage {
+        path: "light/studio.hdr".into(),
+        intensity: 250.0,
+    });
+    assert_eq!(Library::from_json(&library.to_json()).unwrap(), library);
+
+    // Written by hand, a path is enough.
+    let short = before.replacen('{', r#"{"environment": {"path": "a.hdr"},"#, 1);
+    let read = Library::from_json(&short).unwrap();
+    assert_eq!(read.environment, Some(EnvironmentImage::new("a.hdr")));
+    assert!(read.get("a").is_some());
 }

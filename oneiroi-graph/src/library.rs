@@ -33,9 +33,40 @@ impl fmt::Display for LibraryError {
 
 impl std::error::Error for LibraryError {}
 
+/// An image of the light around, which an editor lights its preview with.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EnvironmentImage {
+    /// Where its file is, from the folder the library is saved in unless
+    /// it is absolute.
+    pub path: String,
+    /// How much brighter than it is stored it is drawn.
+    #[serde(default = "EnvironmentImage::default_intensity")]
+    pub intensity: f32,
+}
+
+impl EnvironmentImage {
+    /// About what Bevy's examples use, for the exposure of 9.7 EV.
+    pub const INTENSITY: f32 = 1000.0;
+
+    fn default_intensity() -> f32 {
+        Self::INTENSITY
+    }
+
+    pub fn new(path: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            intensity: Self::INTENSITY,
+        }
+    }
+}
+
 /// Graphs by their name.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Library {
+    /// What an editor lights its preview with, its sky if there is none.
+    /// No graph makes anything else because of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<EnvironmentImage>,
     graphs: BTreeMap<String, Graph>,
 }
 
@@ -119,6 +150,10 @@ impl Library {
         let mut library = Self::new();
         for graph in graphs.values() {
             library.insert(Graph::from_json(&graph.to_string())?);
+        }
+        if let Some(environment) = file.get("environment") {
+            library.environment =
+                serde_json::from_value(environment.clone()).map_err(crate::FormatError::Syntax)?;
         }
         Ok(library)
     }
