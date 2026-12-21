@@ -131,9 +131,31 @@ impl Library {
         registry: &NodeRegistry,
         programs: &mut ProgramSet,
     ) -> (HashMap<String, ProgramId>, Vec<LibraryError>) {
+        self.lower_each(self.graphs.keys().map(String::as_str), registry, programs)
+    }
+
+    /// Like [`Library::lower_all`], but only the graphs `name` uses, and
+    /// the ones those use: what it takes to lower that graph itself. An
+    /// edit of `name` changes nothing about them.
+    pub fn lower_used(
+        &self,
+        name: &str,
+        registry: &NodeRegistry,
+        programs: &mut ProgramSet,
+    ) -> (HashMap<String, ProgramId>, Vec<LibraryError>) {
+        let used = self.get(name).into_iter().flat_map(Graph::dependencies);
+        self.lower_each(used, registry, programs)
+    }
+
+    fn lower_each<'a>(
+        &self,
+        names: impl Iterator<Item = &'a str>,
+        registry: &NodeRegistry,
+        programs: &mut ProgramSet,
+    ) -> (HashMap<String, ProgramId>, Vec<LibraryError>) {
         let mut lowered = HashMap::new();
         let mut errors = Vec::new();
-        for name in self.graphs.keys() {
+        for name in names {
             let mut visiting = Vec::new();
             if let Err(error) =
                 self.lower_graph(name, registry, programs, &mut lowered, &mut visiting)
