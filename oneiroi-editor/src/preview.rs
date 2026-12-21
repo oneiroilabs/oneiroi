@@ -24,7 +24,7 @@ use oneiroi_core::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
-    Scattered, ViewMaterial, ViewRun,
+    Scattered, SharedMaterial, ViewMaterial, ViewRun,
     bake::{BakeMaterial, Baker},
     images::ImageId,
     light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
@@ -545,25 +545,16 @@ impl Shot {
                 device,
                 registry.drawables(),
                 &[
-                    (default.wgsl.clone(), default.structure, default.settings, 0),
-                    (
-                        standard.wgsl,
-                        standard.structure,
-                        MaterialSettings::default(),
-                        0,
-                    ),
-                    (
-                        default_baked_material().wgsl.clone(),
-                        default_baked_material().structure,
-                        MaterialSettings::default(),
-                        default_baked_material().textures.len() as u32,
-                    ),
-                    (
-                        tiled.wgsl,
-                        tiled.structure,
-                        MaterialSettings::default(),
-                        tiled.textures.len() as u32,
-                    ),
+                    SharedMaterial {
+                        wgsl: default.wgsl.clone(),
+                        structure: default.structure,
+                        settings: default.settings,
+                        constants: 0,
+                        textures: 0,
+                    },
+                    SharedMaterial::new(&standard, MaterialSettings::default()),
+                    SharedMaterial::new(default_baked_material(), MaterialSettings::default()),
+                    SharedMaterial::new(&tiled, MaterialSettings::default()),
                 ],
             );
         }

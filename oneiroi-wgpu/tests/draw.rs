@@ -29,7 +29,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
-    MeshPreview, SharedPipelines, ViewMaterial, ViewRun,
+    MeshPreview, SharedMaterial, SharedPipelines, ViewMaterial, ViewRun,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
     light::{
@@ -2544,7 +2544,7 @@ fn a_material_compiled_up_front_draws_at_once() {
         stage.compile_materials_in_background(
             &scene.device,
             &drawables,
-            &[(shader.wgsl, shader.structure, settings, 0)],
+            &[SharedMaterial::new(&shader, settings)],
         );
         // The shaders of the types, which compile_in_background makes.
         scene.drawn(&mut stage, view);
@@ -3462,12 +3462,7 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
             stage.compile_materials_in_background(
                 &device,
                 &drawables,
-                &[(
-                    shared.wgsl,
-                    shared.structure,
-                    settings,
-                    shared.textures.len() as u32,
-                )],
+                &[SharedMaterial::new(&shared, settings)],
             );
             let mut baker = Baker::new(&device);
             assert!(scene.baked_by(
@@ -3625,6 +3620,20 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
         };
         scene.colored_by(&mut stage, exprs(TextureWrap::Repeat), &[], 3, &[image]);
         let live = picture(&mut scene, &mut stage);
+        // Made up front, like the editor does: with its period and images.
+        let settings = MaterialSettings {
+            lighting: Lighting::Unlit,
+            ..Default::default()
+        };
+        let drawables: Vec<_> = scene.registry.drawables().copied().collect();
+        stage.compile_materials_in_background(
+            &device,
+            &drawables,
+            &[SharedMaterial::new(
+                &baked_material(&settings, BakeDomain::Meters),
+                settings,
+            )],
+        );
         let mut baker = Baker::new(&device);
         assert!(scene.baked_by(
             &mut stage,

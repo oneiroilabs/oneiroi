@@ -16,7 +16,7 @@ mod view;
 mod work;
 
 pub use instanced::Instanced;
-pub use material::ViewMaterial;
+pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::SharedPipelines;
 pub use runs::ViewRun;
 pub use scatter::Scattered;
