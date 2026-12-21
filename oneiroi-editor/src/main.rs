@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use iced::widget::{
-    button, canvas, checkbox, column, container, markdown, mouse_area, pane_grid, pick_list, row,
-    scrollable, shader, space, stack, text, text_input, tooltip,
+    button, canvas, checkbox, column, container, markdown, mouse_area, pane_grid, pick_list,
+    responsive, row, scrollable, shader, space, stack, text, text_input, tooltip,
 };
-use iced::{Center, Color, Element, Fill, Point, Theme, Vector};
+use iced::{Center, Color, Element, Fill, Point, Shrink, Theme, Vector};
 use iced::{Subscription, Task, window};
 use iced_nodegraph::{
     ColorQuad, EdgeStyle, Keymap, NodeGraph, NodeStyle, Pattern, PinDirection, PinRef,
@@ -555,7 +555,6 @@ impl Editor {
         }
     }
 
-    /// `doc` rendered, in a box to float over the graph.
     /// What the preview or the last edit has to say, on one line so the
     /// toolbar, and the graph under it, keep their height whatever it
     /// says. A message too long for it is cut, and shown whole on hover.
@@ -572,10 +571,20 @@ impl Editor {
         )
         .width(Fill)
         .clip(true);
-        tooltip(line, self.tip(&message), tooltip::Position::Bottom).into()
+        let tip = self.tip(move || message.clone());
+        tooltip(line, tip, tooltip::Position::Bottom).into()
     }
 
-    fn tip(&self, doc: &str) -> Element<'_, Message> {
+    /// `doc` rendered, in a box to float over the graph. Both are only made once it is shown:
+    /// there is one for every pin of the graph, and one at most is seen.
+    fn tip<'a>(&'a self, doc: impl Fn() -> String + 'a) -> Element<'a, Message> {
+        responsive(move |_| self.tip_box(&doc()))
+            .width(Shrink)
+            .height(Shrink)
+            .into()
+    }
+
+    fn tip_box(&self, doc: &str) -> Element<'_, Message> {
         let content: Element<'_, Message> = match self.docs.get(doc) {
             Some(content) => markdown::view(
                 content.items(),
@@ -1618,7 +1627,7 @@ impl Editor {
                     row![
                         tooltip(
                             text(view.title.clone()).size(13).color(Color::WHITE),
-                            self.tip(&node_tip(&view.title, &view.doc)),
+                            self.tip(|| node_tip(&view.title, &view.doc)),
                             tooltip::Position::Top,
                         ),
                         space::horizontal(),
@@ -1639,7 +1648,7 @@ impl Editor {
 
             let mut pins = column![].spacing(4);
             for port in &view.inputs {
-                let tip = self.tip(&look::input_tip(document, port));
+                let tip = self.tip(move || look::input_tip(document, port));
                 let missing = port.required && !data.inputs.contains_key(&port.name);
                 let label = text(port.label.clone()).size(12);
                 let label = match missing {
@@ -1656,7 +1665,7 @@ impl Editor {
                 );
             }
             for port in &view.outputs {
-                let tip = self.tip(&look::port_tip(document, port));
+                let tip = self.tip(move || look::port_tip(document, port));
                 let label = container(text(port.label.clone()).size(12))
                     .padding(iced::Padding::ZERO.right(6));
                 let label = tooltip(label, tip, tooltip::Position::Right);
@@ -1768,13 +1777,13 @@ impl Editor {
 
         let title = tooltip(
             text(view.title.clone()).size(15),
-            self.tip(&node_tip(&view.title, &view.doc)),
+            self.tip(|| node_tip(&view.title, &view.doc)),
             tooltip::Position::Bottom,
         );
         let mut rows = column![row![title, space::horizontal(), notes].align_y(Center)].spacing(6);
         if let Some(NodeKind::Join) = self.kind(node) {
             return container(scrollable(
-                self.parts_of_join(node, &view, rows)
+                self.parts_of_join(node, view, rows)
                     .padding(iced::Padding::ZERO.right(14)),
             ))
             .height(Fill)
@@ -1796,7 +1805,7 @@ impl Editor {
                 .unwrap_or_default();
             let label = tooltip(
                 text(port.label.clone()).size(12).width(150),
-                self.tip(&look::input_tip(&self.document, port)),
+                self.tip(move || look::input_tip(&self.document, port)),
                 tooltip::Position::Right,
             );
 
@@ -1881,7 +1890,7 @@ impl Editor {
         for port in &view.outputs {
             let label = tooltip(
                 text(port.label.clone()).size(12).width(Fill),
-                self.tip(&look::port_tip(&self.document, port)),
+                self.tip(move || look::port_tip(&self.document, port)),
                 tooltip::Position::Right,
             );
             // An exported output is one of the whole graph.
