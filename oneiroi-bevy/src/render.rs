@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bevy::{
     camera::{MainPassResolutionOverride, Viewport, visibility::RenderLayers},
     core_pipeline::{Core3d, Core3dSystems, core_3d::main_opaque_pass_3d},
+    light::NotShadowCaster,
     pbr::{MeshPipeline, MeshViewBindGroup, ViewKeyCache},
     platform::collections::HashMap,
     prelude::*,
@@ -22,8 +23,8 @@ use bevy::{
 use oneiroi::{
     glam as math,
     gpu::{
-        AutoDetail, DrawStage, DrawView, Environment, HostLight, SharedMaterial, Sky, ViewMaterial,
-        ViewSlice, images::ImageId, light::HDR_FORMAT,
+        AutoDetail, DrawStage, DrawView, Environment, HostLight, SharedMaterial, SharedPipelines,
+        Sky, ViewMaterial, ViewSlice, images::ImageId, light::HDR_FORMAT,
     },
     material::{MaterialSettings, default_material, standard_material},
     node::{Drawable, Topology},
@@ -65,18 +66,20 @@ pub fn build(app: &mut App) {
 
 /// What the render world draws this frame.
 #[derive(Resource, Default)]
-struct Extracted {
-    instances: Vec<Placement>,
+pub struct Extracted {
+    pub instances: Vec<Placement>,
     /// See [`Oneiroi::error`].
     error: f32,
     /// Every type there is to draw, whose shaders a new camera compiles.
-    drawables: Vec<Drawable>,
+    pub drawables: Vec<Drawable>,
 }
 
-struct Placement {
-    drawn: Arc<Drawn>,
-    world: math::Affine3A,
-    layers: RenderLayers,
+pub struct Placement {
+    pub drawn: Arc<Drawn>,
+    pub world: math::Affine3A,
+    pub layers: RenderLayers,
+    /// Whether it throws shadows.
+    pub casts: bool,
 }
 
 #[expect(clippy::type_complexity, reason = "queries are")]
@@ -89,18 +92,22 @@ fn extract(
             &GlobalTransform,
             &InheritedVisibility,
             Option<&RenderLayers>,
+            Has<NotShadowCaster>,
         )>,
     >,
 ) {
     let extracted = &mut *extracted;
-    let instances = instances.iter().filter_map(|(instance, at, seen, layers)| {
-        let drawn = instance.shown.drawn.as_ref().filter(|_| seen.get())?;
-        Some(Placement {
-            drawn: drawn.clone(),
-            world: math::Affine3A::from_cols_array(&at.affine().to_cols_array()),
-            layers: layers.cloned().unwrap_or_default(),
-        })
-    });
+    let instances = instances
+        .iter()
+        .filter_map(|(instance, at, seen, layers, spared)| {
+            let drawn = instance.shown.drawn.as_ref().filter(|_| seen.get())?;
+            Some(Placement {
+                drawn: drawn.clone(),
+                world: math::Affine3A::from_cols_array(&at.affine().to_cols_array()),
+                layers: layers.cloned().unwrap_or_default(),
+                casts: !spared,
+            })
+        });
     extracted.instances.clear();
     extracted.instances.extend(instances);
 
@@ -113,14 +120,30 @@ fn extract(
 
 /// What draws into each camera, by its entity in the main world.
 #[derive(Resource, Default)]
-struct Stages(HashMap<Entity, Stage>);
+pub struct Stages {
+    cameras: HashMap<Entity, Stage>,
+    /// What every shader is compiled into once for all cameras with the same
+    /// target.
+    shared: HashMap<Target, SharedPipelines>,
+}
+
+impl Stages {
+    /// The shared pipelines of any camera, and what it draws into.
+    pub fn any_shared(&self) -> Option<(Target, &SharedPipelines)> {
+        let of = self.shared.iter().next()?;
+        Some((*of.0, of.1))
+    }
+}
+
+/// The format of what a camera draws into, and its samples.
+pub type Target = (TextureFormat, u32);
 
 struct Stage {
     stage: DrawStage,
     textures: StageTextures,
     /// What lights it, see [`HostLight::id`].
     light: u64,
-    target: (TextureFormat, u32),
+    target: Target,
     /// How many of the errors of `stage` were logged.
     logged: usize,
 }
@@ -130,11 +153,14 @@ impl Stage {
         device: &RenderDevice,
         queue: &RenderQueue,
         drawables: &[Drawable],
-        target @ (format, samples): (TextureFormat, u32),
+        target @ (format, samples): Target,
         light: &HostLight,
+        shared: &SharedPipelines,
     ) -> Self {
         let device = device.wgpu_device();
-        let mut stage = DrawStage::new(device, format).in_host(samples);
+        let mut stage = DrawStage::new(device, format)
+            .in_host(samples)
+            .sharing_pipelines(shared);
         // The shaders with a material need it for where the camera is, and none
         // of its light.
         stage.use_environment(Environment::new(
@@ -184,7 +210,7 @@ fn can_draw_into(format: TextureFormat) -> bool {
     format == HDR_FORMAT || format.is_srgb()
 }
 
-fn prepare(
+pub fn prepare(
     mut stages: ResMut<Stages>,
     mut light: ResMut<BevyLight>,
     (mut textures, loaded): (ResMut<GpuTextures>, Res<RenderAssets<GpuImage>>),
@@ -202,9 +228,11 @@ fn prepare(
     >,
 ) {
     let mains = || cameras.iter().map(|(view, ..)| main_entity(view));
-    stages
-        .0
-        .retain(|camera, _| mains().any(|main| main == *camera));
+    let Stages {
+        cameras: stages,
+        shared,
+    } = &mut *stages;
+    stages.retain(|camera, _| mains().any(|main| main == *camera));
     for (view, msaa, layers, resolution) in &cameras {
         let main = main_entity(view);
         let layers = layers.cloned().unwrap_or_default();
@@ -213,32 +241,30 @@ fn prepare(
             instances.filter(|instance| instance.layers.intersects(&layers))
         };
         if seen().next().is_none() {
-            if let Some(stage) = stages.0.get_mut(&main) {
+            if let Some(stage) = stages.get_mut(&main) {
                 stage.stage.clear();
             }
             continue;
         }
         if !can_draw_into(view.target_format) {
             warn_once!("oneiroi does not draw into {:?}", view.target_format);
-            stages.0.remove(&main);
+            stages.remove(&main);
             continue;
         }
         let Some(light) = light.of(view, &keys, &meshes, &layouts, &device) else {
-            if let Some(stage) = stages.0.get_mut(&main) {
+            if let Some(stage) = stages.get_mut(&main) {
                 stage.stage.clear();
             }
             continue;
         };
         let target = (view.target_format, msaa.samples());
-        let stage = stages
-            .0
-            .entry(main)
-            .and_modify(|stage| {
-                if stage.target != target {
-                    *stage = Stage::new(&device, &queue, &extracted.drawables, target, &light);
-                }
-            })
-            .or_insert_with(|| Stage::new(&device, &queue, &extracted.drawables, target, &light));
+        let shared = shared.entry(target).or_default();
+        let drawables = &extracted.drawables;
+        let new = || Stage::new(&device, &queue, drawables, target, &light, shared);
+        let stage = stages.entry(main).or_insert_with(new);
+        if stage.target != target {
+            *stage = new();
+        }
         if stage.light != light.id() {
             stage.light = light.id();
             stage.stage.use_host_light(Some(light));
@@ -249,25 +275,7 @@ fn prepare(
             Some(resolution) => resolution.0,
             None => view.viewport.zw(),
         };
-        let clip_from_world = view
-            .clip_from_world
-            .unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
-        let from = DrawView {
-            view_projection: math::Mat4::from_cols_array(&clip_from_world.to_cols_array()),
-            world: math::Affine3A::IDENTITY,
-            // Only until the shader of a material is there.
-            light: math::Vec3::Y,
-            color: LINE_COLOR,
-            rings: LINE_STEPS,
-            sides: 1,
-            auto: Some(AutoDetail {
-                error: extracted.error,
-                max_level: MAX_LEVEL,
-                viewport: (size.x as f32, size.y as f32),
-                colors: LodColors::Shaded,
-                count: false,
-            }),
-        };
+        let from = seen_from(view, size, extracted.error);
         let Stage {
             stage,
             textures: known,
@@ -287,20 +295,65 @@ fn prepare(
                 ..from
             };
             let drawn = &instance.drawn;
-            prepare_views(stage, &mut index, &device, &queue, drawn, &from, &mut image);
+            let kind = ViewKind::Camera;
+            let on = (&*device, &*queue);
+            prepare_views(stage, &mut index, on, drawn, &from, kind, &mut image);
         }
         known.drop_unused(stage.images(device.wgpu_device(), &queue));
     }
 }
 
+/// What is seen from `view`, which has `size` pixels, `error` of them off what
+/// it is.
+pub fn seen_from(view: &ExtractedView, size: UVec2, error: f32) -> DrawView {
+    let clip_from_world = view
+        .clip_from_world
+        .unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
+    DrawView {
+        view_projection: math::Mat4::from_cols_array(&clip_from_world.to_cols_array()),
+        world: math::Affine3A::IDENTITY,
+        // Only until the shader of a material is there.
+        light: math::Vec3::Y,
+        color: LINE_COLOR,
+        rings: LINE_STEPS,
+        sides: 1,
+        auto: Some(AutoDetail {
+            error,
+            max_level: MAX_LEVEL,
+            viewport: (size.x as f32, size.y as f32),
+            colors: LodColors::Shaded,
+            count: false,
+        }),
+    }
+}
+
+/// What a view of a stage draws into.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ViewKind {
+    Camera,
+    /// A shadow map, which has only surfaces. The generator of copies on points
+    /// makes them for one camera and leaves out what is small to it, so those
+    /// throw no shadow yet.
+    Shadow,
+}
+
+impl ViewKind {
+    fn draws(self, drawable: &Drawable) -> bool {
+        match self {
+            Self::Camera => true,
+            Self::Shadow => drawable.topology == Topology::Surface && drawable.scatter.is_none(),
+        }
+    }
+}
+
 /// Prepares every view of `drawn` from `index` on.
-fn prepare_views(
+pub fn prepare_views(
     stage: &mut DrawStage,
     index: &mut usize,
-    device: &RenderDevice,
-    queue: &RenderQueue,
+    (device, queue): (&RenderDevice, &RenderQueue),
     drawn: &Drawn,
     from: &DrawView,
+    kind: ViewKind,
     image: &mut impl FnMut(&mut DrawStage, Option<AssetId<Image>>) -> ImageId,
 ) {
     let constants = drawn.constants.iter();
@@ -315,6 +368,9 @@ fn prepare_views(
     let images: Vec<Vec<ImageId>> = materials.collect();
     let default = default_material();
     for view in &drawn.views {
+        if !kind.draws(&view.placed.drawable) {
+            continue;
+        }
         let material = |material: &Option<u32>| {
             if view.placed.drawable.topology != Topology::Surface {
                 return None;
@@ -347,6 +403,7 @@ fn prepare_views(
                 material: material(of),
             })
             .collect();
+        stage.shadow_view(*index, kind == ViewKind::Shadow);
         stage.use_slices(*index, &slices);
         stage.prepare_view(
             *index,
@@ -379,7 +436,7 @@ fn draw(
     mut context: RenderContext,
 ) {
     let (camera, view, target, depth, light, resolution) = view.into_inner();
-    let Some(Stage { stage, .. }) = stages.0.get(&main_entity(view)) else {
+    let Some(Stage { stage, .. }) = stages.cameras.get(&main_entity(view)) else {
         return;
     };
     if !stage.has_prepared() {
@@ -408,7 +465,7 @@ fn draw(
     stage.draw_in(pass.wgpu_pass());
 }
 
-/// Whether a camera still waits for shaders.
+/// Whether anything still waits for shaders.
 #[cfg(test)]
 pub fn compiling(app: &App) -> bool {
     let Some(app) = app.get_sub_app(RenderApp) else {
@@ -416,5 +473,8 @@ pub fn compiling(app: &App) -> bool {
     };
     let stages = app.world().resource::<Stages>();
     let light = app.world().resource::<BevyLight>();
-    light.joining() || stages.0.values().any(|stage| stage.stage.compiling())
+    let shadows = app.world().resource::<crate::shadows::Shadows>();
+    light.joining()
+        || shadows.compiling()
+        || stages.cameras.values().any(|stage| stage.stage.compiling())
 }

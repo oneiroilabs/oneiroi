@@ -269,9 +269,9 @@ impl DrawStage {
             true => (1, 1),
             false => (target_size.0.max(1), target_size.1.max(1)),
         };
-        // A view of the shadow map draws into it, with no depth of its own.
-        let shadow_map = self
-            .is_shadow_view(index)
+        // A view of the shadow map draws into it, with no depth of its own. A
+        // host has its own shadow maps.
+        let shadow_map = (self.is_shadow_view(index) && !self.hosted)
             .then(|| self.lighting(device, queue).shadow_map().clone());
         while self.views.len() <= index {
             let depth = match &shadow_map {

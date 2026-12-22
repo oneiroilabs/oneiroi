@@ -37,6 +37,7 @@ mod light;
 #[cfg(test)]
 mod pictures;
 mod render;
+mod shadows;
 mod shown;
 mod textures;
 
@@ -61,6 +62,7 @@ impl Plugin for OneiroiPlugin {
         light::build(app);
         textures::build(app);
         render::build(app);
+        shadows::build(app);
     }
 }
 

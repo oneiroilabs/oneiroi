@@ -8,6 +8,7 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, calculate_view, main_pass_post_lighting_processing},
     pbr_types::{STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT, pbr_input_new},
 };
+
 fn host_light(
     base_color: vec3<f32>,
     metallic: f32,
@@ -40,6 +41,7 @@ fn host_light(
     // Not of the screen: surfaces are not in Bevy's prepass, so the occlusion
     // there is of what is behind them.
     in.specular_occlusion = occlusion;
+
     var color = vec4<f32>(emissive, 1.0);
     if (lit) {
         color = apply_pbr_lighting(in);

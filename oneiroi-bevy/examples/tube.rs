@@ -11,7 +11,8 @@
 //! them.
 //!
 //! All of them are lit by Bevy: by the sun, and by a lamp which moves in
-//! front of them behind a grille, a few boxes whose shadows fall on both.
+//! front of them behind a few bars. The shadows of the bars fall on the
+//! tubes, and those of the tubes on the wall behind, which is a mesh of Bevy.
 
 use bevy::{
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
@@ -152,6 +153,11 @@ fn setup(
             ..default()
         },
         Transform::from_xyz(4.0, 10.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(Rectangle::new(24.0, 12.0))),
+        MeshMaterial3d(material.clone()),
+        Transform::from_xyz(0.0, 3.5, -2.0),
     ));
     let bar = meshes.add(Cuboid::new(0.08, 1.6, 0.08));
     let lamp = PointLight {

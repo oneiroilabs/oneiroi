@@ -577,6 +577,12 @@ fn build(
             Faces::Front => Some(wgpu::Face::Back),
             Faces::Both => None,
         },
+        // What is between a sun and what its shadow map covers casts a shadow
+        // into it all the same.
+        unclipped_depth: tag == "depth"
+            && device
+                .features()
+                .contains(wgpu::Features::DEPTH_CLIP_CONTROL),
         ..Default::default()
     };
     let depth_stencil = Some(wgpu::DepthStencilState {

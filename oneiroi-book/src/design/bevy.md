@@ -116,6 +116,69 @@ different between our shaders is not which parts are in them but the code itself
 which comes from the graph, and WESL does not help with that. So WESL only joins
 Bevy's modules, once, and ours stay generated.
 
+## Shadows
+
+Every light of Bevy which throws shadows of its meshes throws them of ours too,
+and `NotShadowCaster` spares an instance. We draw into **Bevy's own shadow maps**,
+in a pass after the one of its meshes. So the light finds both in one place, and
+nothing changes in how a shadow is read or blurred.
+
+- **One stage for all maps.** Each cascade of a sun, each of the six sides of a
+  point light and each spot light sees every instance with a detail of its own.
+  The compute work of all of them is recorded once, before the first map.
+- **Half as fine.** A surface may be off by one texel of the map. A shadow is
+  blurred over a few anyway.
+- **What is in front of a sun's map** is not cut off (`DEPTH_CLIP_CONTROL`), or
+  the shadows of things behind the camera would be missing. Devices without it
+  miss them.
+- The depth of everything opaque is one pipeline for each type of surface, with
+  no fragment shader. Only a mask reads its material, for its holes.
+
+By AMD's RDNA Performance Guide:
+- *Minimize the number of barriers*: the compute work of all maps shares its
+  passes, instead of alternating with them.
+- *Avoid just in time compilation of PSOs*: cameras and shadow maps share their
+  pipelines, so each is compiled once.
+
+**What it costs:** a view for each instance in each map. A sun with four cascades
+makes four of them, a point light six, and preparing one takes some microseconds
+on the CPU. With hundreds of instances that is what gets expensive first. Two
+things would help, in this order: drawing equal instances as copies of one, and
+keeping a map while neither its light nor anything in it moves, as the editor
+does.
+
+## SSAO and TAA
+
+Not built. This is what we found in Bevy's code, and how we would do it.
+
+Both read the **prepass** of a camera: depth and normals for SSAO, depth and
+motion for TAA. Our surfaces are in none of them. SSAO then sees what is behind
+our surfaces, so we leave it out of their light. TAA takes the motion of what is
+behind them, so they smear when something moves, and their edges stay rough.
+
+**The way:** draw our surfaces in the prepass too, after Bevy's meshes.
+
+| Step | What it takes |
+|---|---|
+| A prepass shader | A third variant of our pixel shaders next to colour and depth. It writes the normal in the world and the motion on screen, in Bevy's formats |
+| One detail for both passes | The prepass and the main pass have to draw the same triangles. Our compute work is recorded before the prepass then, and both draw from its buffers. It costs no more than today |
+| Equal depth passes | We keep only what is nearer. What the prepass drew has the same depth, so the main pass has to keep that too, and positions have to be `@invariant` |
+| The jitter of TAA | Bevy moves the camera by less than a pixel each frame, but only in its own uniform. We have to put the same into our matrix |
+| Motion | Where a point was in the last frame: the last transform of the entity and the last matrix of the camera. Bevy has the second in a buffer already |
+
+Once that is there, SSAO is a few lines in `light.wesl`, the same Bevy has for its
+meshes. Contact shadows need the same prepass.
+
+**The hard part is motion of what changes its shape.** The last transform is not
+enough when a parameter moves. Since we work points out from parameters, the
+right way is to work out the same point from the parameters of the last frame.
+Those are in the store as long as someone holds them. It needs the same patches
+in both frames, so a change in how many there are has to count as no motion. We
+would start with transforms only.
+
+**What it costs:** our surfaces are drawn once more, without light. In return the
+main pass shades each pixel once, which pays off where Bevy's light is expensive.
+
 ## Never waiting
 
 Copies need the size of their shape, which only the GPU may know. It is a small
@@ -141,7 +204,9 @@ drawn whole, and coarser up close.
 
 ## Limits
 
-- Our surfaces cast no shadows, neither on each other nor on Bevy's meshes.
+- Copies on points throw no shadow. Their generator makes them for one camera, and
+  leaves out what is small to it.
+- Shadow maps are drawn again in every frame.
 - Lines are not lit, and not tonemapped without `Hdr`.
 - `StandardMaterial` has more than our materials: clearcoat, transmission and
   anisotropy stay at nothing.
@@ -149,7 +214,7 @@ drawn whole, and coarser up close.
 - Materials are never baked, so one with many layers costs the same from afar.
 - A file is read as colours or as numbers. Bevy keeps one image for each path, so
   a file which is used as both is what it was asked for first.
-- Not in the depth or motion prepass, so SSAO and TAA don't know of our surfaces.
+- Not in the prepass, so no SSAO, TAA or contact shadows, see above.
 - An entity is a view of its own even where many show the same. Drawing those as
   copies of one is the next step.
 
@@ -165,6 +230,10 @@ drawn whole, and coarser up close.
 | Bevy's lights in our own lighting shader | It was that way first, with one sun and a tinted environment. It was 1 to 2 of 255 off, and every light, shadow and fog of Bevy would have to be written and kept up again |
 | Our whole shaders as WESL | Ten times slower for each material, see above |
 | Our groups behind Bevy's | Every shader of ours would have other numbers in Bevy than elsewhere |
+| A stage for each shadow map | Each would record its compute work between the passes, with barriers in between, and hold room of its own for cut patches |
+| A shadow map of our own next to Bevy's | Every light would have to read two, and ours only knew one sun |
+| Drawing shadows inside Bevy's pass | It is a phase of Bevy, and our surfaces are none for the reasons above |
+| Reading Bevy's SSAO without being in the prepass | It is the occlusion of what is behind our surfaces |
 | Joining Bevy's modules in the frame which needs it | 40 ms is several frames |
 | Reading image files with the loader of the editor | It only knows files on disk, so nothing packed into a game, and each camera would hold every image again |
 | An asset type of our own for images | No second copy, but only PNG and JPEG, and nothing of what Bevy does for images |
