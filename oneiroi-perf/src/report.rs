@@ -5,7 +5,7 @@ use std::fmt::Write;
 use crate::{
     compare::{Comparison, Doubt, Verdict},
     record::Record,
-    rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked},
+    rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked, unexplained},
     run::{Basis, Clocks, Run, Summary},
     times::median,
 };
@@ -26,6 +26,17 @@ pub fn report(record: &Record, analysis: &Analysis, min: f64) -> String {
     });
     let note = "Times are of the capture, which slows down submits.";
     table(&mut out, rows.collect(), min, note);
+    for unexplained in unexplained(record, analysis) {
+        let pass = &record.passes[unexplained.pass];
+        let _ = writeln!(
+            out,
+            "**Nothing found explains {}**: {:.1} µs, with {:.1} waves on each SIMD on average.",
+            pass_name(record, Some(unexplained.pass)),
+            pass.end - pass.start,
+            unexplained.waves
+        );
+        let _ = writeln!(out);
+    }
     not_checked(&mut out, &analysis.unchecked);
     out
 }
@@ -96,6 +107,15 @@ fn capture_line(out: &mut String, record: &Record) {
         record.length,
         100.0 * record.busy / record.length.max(f64::MIN_POSITIVE)
     );
+    let barriers = &record.barriers;
+    let compute = barriers.iter().filter(|b| b.waits.compute).count();
+    let flushes = barriers.iter().filter(|b| b.caches.flushed).count();
+    let _ = writeln!(
+        out,
+        "  {} barriers, {compute} wait for compute, {flushes} write back a cache; shaders at {:.0} MHz",
+        barriers.len(),
+        record.clock_mhz
+    );
     if !record.clean {
         let _ = writeln!(
             out,
@@ -117,6 +137,7 @@ pub fn comparison(a: &Run, b: &Run, comparison: &Comparison) -> String {
             match doubt {
                 Doubt::Device => "the runs are of different GPUs",
                 Doubt::Clocks => "the clocks were held differently",
+                Doubt::Speed => "the shaders ran at different clocks",
                 Doubt::Benchmark => "the runs are of different cases",
                 Doubt::NoTimestamps => {
                     "a run has no timestamps, so times are of the captures"
@@ -180,6 +201,13 @@ pub fn comparison(a: &Run, b: &Run, comparison: &Comparison) -> String {
         }
     }
     out
+}
+
+fn count(number: u32, what: &str) -> String {
+    match number {
+        1 => format!("1 {what}"),
+        _ => format!("{number} {what}s"),
+    }
 }
 
 /// A number with a decimal where it needs one.
@@ -269,6 +297,9 @@ pub fn title(rule: Rule) -> &'static str {
         Rule::Memory => "bound by memory",
         Rule::LdsConflicts => "LDS bank conflicts",
         Rule::Hotspot => "hot instruction",
+        Rule::FewWaves => "mostly empty GPU",
+        Rule::Uneven => "uneven shader engines",
+        Rule::CostlyBarriers => "costly barriers",
     }
 }
 
@@ -288,7 +319,10 @@ fn place(record: &Record, finding: &Finding) -> String {
         | Evidence::EmptyLanes { .. }
         | Evidence::Memory { .. }
         | Evidence::LdsConflicts { .. }
-        | Evidence::Hotspot { .. } => pass_name(record, finding.pass),
+        | Evidence::Hotspot { .. }
+        | Evidence::FewWaves { .. }
+        | Evidence::Uneven { .. }
+        | Evidence::CostlyBarriers { .. } => pass_name(record, finding.pass),
     };
     if let Some(pipeline) = finding.pipeline {
         let _ = write!(place, ", pipeline {:016x}", record.pipelines[pipeline].hash);
@@ -303,11 +337,13 @@ fn problem(record: &Record, evidence: &Evidence) -> String {
     let title = title(evidence.rule());
     let detail = match evidence {
         Evidence::Starved { gaps, after } => format!(
-            "{gaps} gaps before {}, which was handed over late",
+            "{} before {}, which was handed over late",
+            count(*gaps, "gap"),
             pass_name(record, *after)
         ),
         Evidence::HeldBack { gaps, longest } => {
-            format!("{gaps} gaps with the next work already there, the longest {longest:.1} µs")
+            let gaps = count(*gaps, "gap");
+            format!("{gaps} between dependent work, the longest {longest:.1} µs")
         }
         Evidence::Spill {
             stage,
@@ -342,6 +378,15 @@ fn problem(record: &Record, evidence: &Evidence) -> String {
             "{:.0}% of the clocks of {traced_waves} traced waves on one `{kind}` at {stage} {offset:#x}",
             100.0 * share
         ),
+        Evidence::FewWaves { time, waves, simds } => {
+            format!("{time:.1} µs with {waves:.1} waves on {simds} SIMDs on average")
+        }
+        Evidence::Uneven { apart, engines } => {
+            format!("{engines} engines are done {apart:.1} µs apart")
+        }
+        Evidence::CostlyBarriers { driver, rewriting } => {
+            format!("{driver} added by the driver, {rewriting} rewrite an image")
+        }
     };
     format!("**{title}**: {detail}")
 }
@@ -372,6 +417,13 @@ fn advice(evidence: &Evidence) -> &'static str {
         }
         Evidence::Hotspot { .. } => {
             "`oneiroi-rgp --hotspots` lists the code around it; a `wait` waits for the memory or export before it"
+        }
+        Evidence::FewWaves { .. } => {
+            "more work per dispatch, or let independent work overlap instead of waiting for the last waves (RDNA guide: keep barriers few)"
+        }
+        Evidence::Uneven { .. } => "more, smaller pieces of work of about the same cost each",
+        Evidence::CostlyBarriers { .. } => {
+            "keep images in one layout, and use them as storage and as targets apart (RDNA guide: compression)"
         }
     }
 }

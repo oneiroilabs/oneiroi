@@ -2,9 +2,9 @@
 //! which always fires, or never does, fails here.
 
 use oneiroi_rgp::{
-    capture::{self, Capture, Checks},
+    capture::{self, Barrier, Capture, Checks, Waves},
     counters::{Counter, Counters, Unit},
-    marker::Api,
+    marker::{Api, Caches, Reason, Waits},
     pipeline::{Limits, Pipeline, Stage},
 };
 
@@ -81,6 +81,9 @@ fn frame(stage: Stage) -> Capture {
         limits: Limits::default(),
         checks: Checks::default(),
         counters: None,
+        barriers: Vec::new(),
+        waves: Waves::default(),
+        clock_mhz: 2000.0,
     }
 }
 
@@ -158,7 +161,7 @@ fn spilled_registers_are_found_by_their_scratch() {
 
 #[test]
 fn occupancy_counts_only_where_the_waves_reach_what_fits() {
-    // 180 VGPRs allocate 192, twice for wave64: 1536 / 384 = 4 waves fit,
+    // 180 VGPRs are 360 for wave64, 15 steps of 24: 1536 / 360 = 4 fit,
     // and 4 run. A fifth needs 307 / 2 = 153, in steps of 24: 144.
     let wide = Stage {
         vgprs: 180,
@@ -414,7 +417,7 @@ fn a_saved_record_gives_the_same_findings_and_other_versions_are_refused() {
     assert_eq!(loaded, record);
     assert_eq!(analyze(&loaded), analysis);
 
-    let other = json.replacen("\"version\":1", "\"version\":999", 1);
+    let other = json.replacen("\"version\":2", "\"version\":999", 1);
     assert!(Record::load(&other).unwrap_err().contains("999"));
 }
 
@@ -435,6 +438,155 @@ fn the_report_counts_what_it_hides_and_warns_of_a_doubtful_capture() {
     capture.checks.lost_packets = 1;
     let (record, analysis) = run(&capture);
     assert!(report(&record, &analysis, 10.0).contains("did not decode"));
+}
+
+/// Waves of the prepass, `(start, end, engine)` in µs.
+fn with_waves(waves: &[(f32, f32, u8)]) -> Capture {
+    let mut capture = frame(stage());
+    capture.waves = Waves {
+        start: waves.iter().map(|w| w.0).collect(),
+        end: waves.iter().map(|w| w.1).collect(),
+        // The prepass is the second event of the capture.
+        event: vec![1; waves.len()],
+        engine: waves.iter().map(|w| w.2).collect(),
+    };
+    capture
+}
+
+#[test]
+fn a_pass_whose_last_waves_run_alone_leaves_the_gpu_empty() {
+    // 40 SIMDs: 40 waves for 60 µs, of which 4 run on to 100.
+    let tail: Vec<_> = (0..40)
+        .map(|i| (0.0, if i < 4 { 100.0 } else { 60.0 }, 0))
+        .collect();
+    let (_, analysis) = run(&with_waves(&tail));
+    let [few] = of(&analysis, Rule::FewWaves)[..] else {
+        panic!("{analysis:?}")
+    };
+    assert_eq!(few.pass, Some(0));
+    let Evidence::FewWaves { time, waves, simds } = few.evidence else {
+        unreachable!()
+    };
+    near(time, 40.0);
+    near(waves, 4.0);
+    assert_eq!(simds, 40);
+    // At one wave per SIMD those 40 µs would be 4.
+    near(few.at_stake, 36.0);
+
+    // All done at once, in two rounds. The time between them without any
+    // wave is a gap, and not this.
+    let even: Vec<_> = (0..80)
+        .map(|i| {
+            if i < 40 {
+                (0.0, 40.0, 0)
+            } else {
+                (60.0, 100.0, 0)
+            }
+        })
+        .collect();
+    let (_, analysis) = run(&with_waves(&even));
+    assert!(of(&analysis, Rule::FewWaves).is_empty(), "{analysis:?}");
+}
+
+#[test]
+fn shader_engines_which_wait_for_another_are_uneven() {
+    let ends = |second: f32, waves: usize| {
+        let of = |engine: u8, end: f32| {
+            // The last wave to start is not the last to end.
+            (0..waves).map(move |i| (0.0, end - (i % 7) as f32, engine))
+        };
+        let waves: Vec<_> = of(0, 100.0).chain(of(1, second)).collect();
+        let mut capture = with_waves(&waves);
+        capture.shader_engines = 2;
+        capture.events[1].waves = waves.len() as u64;
+        run(&capture).1
+    };
+    // One is done after 40 of 100 µs: evenly, both would after 70.
+    let analysis = ends(40.0, 100);
+    let [uneven] = of(&analysis, Rule::Uneven)[..] else {
+        panic!("{analysis:?}")
+    };
+    near(uneven.at_stake, 30.0);
+    let apart = Evidence::Uneven {
+        apart: 60.0,
+        engines: 2,
+    };
+    assert_eq!(uneven.evidence, apart);
+    // Close to each other, or too few waves to spread.
+    assert!(of(&ends(95.0, 100), Rule::Uneven).is_empty());
+    assert!(of(&ends(40.0, 4), Rule::Uneven).is_empty());
+}
+
+fn barrier(at: f64, reason: Reason, rewrites: u32) -> Barrier {
+    Barrier {
+        queue: (0, 0),
+        start: at,
+        end: at + 5.0,
+        label: 0,
+        reason,
+        waits: Waits::default(),
+        caches: Caches::default(),
+        transitions: rewrites,
+        rewrites,
+    }
+}
+
+#[test]
+fn only_barriers_which_do_more_than_was_asked_are_costly() {
+    let mut capture = frame(stage());
+    // wgpu's own are everywhere: no news.
+    capture.barriers = vec![barrier(1.0, Reason::Program, 0); 20];
+    let (_, analysis) = run(&capture);
+    assert!(of(&analysis, Rule::CostlyBarriers).is_empty());
+
+    capture.barriers.extend([
+        barrier(10.0, Reason::Driver, 0),
+        barrier(20.0, Reason::Program, 1),
+        barrier(30.0, Reason::Driver, 2),
+    ]);
+    let (_, analysis) = run(&capture);
+    let [costly] = of(&analysis, Rule::CostlyBarriers)[..] else {
+        panic!("{analysis:?}")
+    };
+    // While they wait for work which still runs, they cost nothing.
+    near(costly.at_stake, 0.0);
+    let evidence = Evidence::CostlyBarriers {
+        driver: 2,
+        rewriting: 2,
+    };
+    assert_eq!((costly.pass, &costly.evidence), (Some(0), &evidence));
+    // Of the second, 20 to 25, the GPU has no waves from 22 on.
+    capture.busy = vec![(0.0, 22.0), (28.0, 200.0)];
+    let (_, analysis) = run(&capture);
+    near(of(&analysis, Rule::CostlyBarriers)[0].at_stake, 3.0);
+}
+
+#[test]
+fn long_passes_without_a_finding_are_named() {
+    let (record, analysis) = run(&frame(stage()));
+    let passes = |record: &Record, analysis: &Analysis| -> Vec<usize> {
+        let list = crate::rules::unexplained(record, analysis);
+        list.iter().map(|u| u.pass).collect()
+    };
+    assert_eq!(passes(&record, &analysis), [0, 1]);
+    // Events of the frame have 4 waves on each of its SIMDs.
+    near(crate::rules::unexplained(&record, &analysis)[0].waves, 4.0);
+    let report = crate::report::report(&record, &analysis, 1.0);
+    assert!(
+        report.contains("Nothing found explains Draw Pass"),
+        "{report}"
+    );
+
+    // Its spilling may well be why the prepass takes so long.
+    let spilling = Stage {
+        scratch: 128,
+        ..stage()
+    };
+    let (record, mut analysis) = run(&frame(spilling));
+    assert_eq!(passes(&record, &analysis), [1]);
+    // 5 of 100 µs are no explanation.
+    analysis.findings[0].at_stake = 5.0;
+    assert_eq!(passes(&record, &analysis), [0, 1]);
 }
 
 /// Frames of `Prepass` and `Draw Pass`: how long the first takes, how long
@@ -636,7 +788,7 @@ fn a_slower_pass_is_listed_with_what_else_changed_about_it() {
         [
             ("cs VGPRs", 24.0, 84.0),
             // 24 registers: the 16 there are at most. 84 take 192: 8.
-            ("cs waves that fit on a SIMD", 16.0, 8.0),
+            ("cs waves that fit on a SIMD", 16.0, 9.0),
             ("cs scratch bytes per thread", 0.0, 128.0),
         ]
     );
@@ -664,6 +816,32 @@ fn more_work_and_longer_waits_are_told_apart() {
     let beside = &more.passes[1].beside;
     assert_eq!(beside.len(), 1, "{beside:?}");
     assert_eq!((beside[0].before, beside[0].after), (1000.0, 1200.0));
+
+    let mut empty = build(120.0, 2.0, stage(), 1000);
+    for record in &mut empty.captures {
+        record.passes[0].few_time = 20.0;
+        let pass = Some(0);
+        let start = 1.0;
+        record.barriers = vec![crate::record::Barrier {
+            start,
+            end: start,
+            pass,
+            reason: Reason::Program,
+            waits: Waits::default(),
+            caches: Caches::default(),
+            rewrites: 0,
+        }];
+    }
+    let empty = compare(&before, &empty);
+    let beside: Vec<(&str, f64)> = empty.passes[1]
+        .beside
+        .iter()
+        .map(|b| (b.what.as_str(), b.after))
+        .collect();
+    assert_eq!(
+        beside,
+        [("µs with a mostly empty GPU", 20.0), ("barriers", 1.0)]
+    );
 
     // Only the wait grew: the frame is slower, no pass of it is.
     let waiting = compare(&before, &build(100.0, 50.0, stage(), 1000));
@@ -696,6 +874,9 @@ fn runs_of_different_setups_are_doubted() {
     other.captures[0].device = "another".into();
     other.benchmark = "another".into();
     other.times.clear();
+    for capture in &mut other.captures {
+        capture.clock_mhz = 2200.0;
+    }
     let changes = compare(&run, &other);
     assert_eq!(
         changes.doubts,
@@ -703,6 +884,7 @@ fn runs_of_different_setups_are_doubted() {
             Doubt::Device,
             Doubt::Clocks,
             Doubt::Benchmark,
+            Doubt::Speed,
             Doubt::NoTimestamps
         ]
     );

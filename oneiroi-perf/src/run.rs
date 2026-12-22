@@ -89,7 +89,10 @@ impl Key {
             | Evidence::Occupancy { .. }
             | Evidence::EmptyLanes { .. }
             | Evidence::Memory { .. }
-            | Evidence::LdsConflicts { .. } => (None, String::new()),
+            | Evidence::LdsConflicts { .. }
+            | Evidence::FewWaves { .. }
+            | Evidence::Uneven { .. }
+            | Evidence::CostlyBarriers { .. } => (None, String::new()),
         };
         Self {
             rule: finding.evidence.rule(),
@@ -232,13 +235,15 @@ impl Run {
         let real = match key.rule {
             Rule::Starved => label(&key.after).and_then(|label| self.idle_before(&label)),
             // Barriers are inside of passes too, where no timestamp is.
-            Rule::HeldBack => None,
+            Rule::HeldBack | Rule::CostlyBarriers => None,
             Rule::Spill
             | Rule::Occupancy
             | Rule::EmptyLanes
             | Rule::Memory
             | Rule::LdsConflicts
-            | Rule::Hotspot => label(&key.pass)
+            | Rule::Hotspot
+            | Rule::FewWaves
+            | Rule::Uneven => label(&key.pass)
                 .and_then(|label| self.length(&label))
                 .zip(finding.pass)
                 .and_then(|(real, pass)| {

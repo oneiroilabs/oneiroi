@@ -34,6 +34,8 @@ pub enum Doubt {
     Benchmark = 2,
     /// Times are of the captures, as one of the runs has no others.
     NoTimestamps = 3,
+    /// The shader clocks of the captures differ.
+    Speed = 4,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -139,6 +141,12 @@ pub fn compare(before: &Run, after: &Run) -> Comparison {
     }
     if before.benchmark != after.benchmark {
         doubts.push(Doubt::Benchmark);
+    }
+    let speed = |run: &Run| median(run.captures.iter().map(|c| c.clock_mhz).collect());
+    if let Some((a, b)) = speed(before).zip(speed(after))
+        && (a - b).abs() > a * LEAST_SHARE
+    {
+        doubts.push(Doubt::Speed);
     }
     // Times of a capture and timestamps don't compare: both or neither.
     let timed = !before.times.is_empty() && !after.times.is_empty();
@@ -292,6 +300,31 @@ fn beside(before: &Run, after: &Run, label: &str) -> Vec<Beside> {
         waves(before, &in_a),
         waves(after, &in_b),
         &share,
+    );
+    let few = |run: &Run, of: &[(usize, usize)]| -> Vec<f64> {
+        of.iter()
+            .map(|&(at, pass)| run.captures[at].passes[pass].few_time)
+            .collect()
+    };
+    compare(
+        "µs with a mostly empty GPU".into(),
+        few(before, &in_a),
+        few(after, &in_b),
+        &|_| LEAST_US,
+    );
+    let waited = |run: &Run, of: &[(usize, usize)]| -> Vec<f64> {
+        of.iter()
+            .map(|&(at, pass)| {
+                let barriers = run.captures[at].barriers.iter();
+                barriers.filter(|b| b.pass == Some(pass)).count() as f64
+            })
+            .collect()
+    };
+    compare(
+        "barriers".into(),
+        waited(before, &in_a),
+        waited(after, &in_b),
+        &|_| 1.0,
     );
     let counters = in_a
         .first()

@@ -25,7 +25,7 @@ use serde::Serialize;
 use crate::{
     counters::Counters,
     isa::{self, Class},
-    marker::{self, Api, Kind},
+    marker::{self, Api, Caches, Kind, Reason, Waits},
     pipeline::{self, Limits, Pipeline},
     rdf,
     sqtt::{self, Issued, Token, field},
@@ -56,6 +56,52 @@ pub struct Capture {
     pub checks: Checks,
     /// The hardware counters, if the capture collected them.
     pub counters: Option<Counters>,
+    /// In the order the command processor reached them.
+    pub barriers: Vec<Barrier>,
+    /// Every wave, for how many run at once. Too many to print.
+    #[serde(skip)]
+    pub waves: Waves,
+    /// The shader clock, on average over the capture, in MHz. 0 where the
+    /// trace has too few timestamps to tell.
+    pub clock_mhz: f64,
+}
+
+/// Waves as columns: a capture has hundreds of thousands.
+#[derive(Debug, Default)]
+pub struct Waves {
+    /// In µs. `f32` tells less than a ns apart over a frame.
+    pub start: Vec<f32>,
+    pub end: Vec<f32>,
+    /// Index into [`Capture::events`], or [`Waves::NO_EVENT`].
+    pub event: Vec<u32>,
+    pub engine: Vec<u8>,
+}
+
+impl Waves {
+    pub const NO_EVENT: u32 = u32::MAX;
+
+    pub fn len(&self) -> usize {
+        self.start.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.start.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Barrier {
+    pub queue: Queue,
+    /// When the command processor began and ended it, in µs.
+    pub start: f64,
+    pub end: f64,
+    pub label: usize,
+    pub reason: Reason,
+    pub waits: Waits,
+    pub caches: Caches,
+    pub transitions: u32,
+    /// The transitions which rewrote their image.
+    pub rewrites: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -194,6 +240,14 @@ impl Clock {
             }
         }
         Self { samples: out }
+    }
+
+    /// Shader clocks per µs from the first sample to the last.
+    fn mhz(&self) -> f64 {
+        match self.samples.as_slice() {
+            [first, .., last] => (last.0 - first.0) / (last.1 - first.1),
+            _ => 0.0,
+        }
     }
 
     fn us(&self, clock: u64) -> f64 {
@@ -458,10 +512,19 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
     let main_clock = &clocks[marker_engine];
 
     let mut events = Vec::new();
+    let mut barriers: Vec<Barrier> = Vec::new();
     let mut labels: Vec<Vec<String>> = Vec::new();
     let mut label_index: HashMap<Vec<String>, usize> = HashMap::new();
     for (&queue, dwords) in &main.markers {
         let mut stack: Vec<String> = Vec::new();
+        let mut label_of = |stack: &Vec<String>| {
+            *label_index.entry(stack.clone()).or_insert_with(|| {
+                labels.push(stack.clone());
+                labels.len() - 1
+            })
+        };
+        // The barrier the markers are in, whose end is still to come.
+        let mut open: Option<Barrier> = None;
         // The API hash of the bound graphics and compute pipeline.
         let mut bound = [0u64; 2];
         for m in marker::parse(dwords) {
@@ -473,10 +536,7 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
                 Kind::Unknown(_) => checks.unknown_markers += 1,
                 Kind::Bind { compute, hash } => bound[compute as usize] = hash,
                 Kind::Event { api, threads, .. } => {
-                    let label = *label_index.entry(stack.clone()).or_insert_with(|| {
-                        labels.push(stack.clone());
-                        labels.len() - 1
-                    });
+                    let label = label_of(&stack);
                     let compute = api.is_dispatch() || threads.is_some();
                     let hash = bound[compute as usize];
                     events.push(Event {
@@ -496,10 +556,50 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
                         instructions: Vec::new(),
                     });
                 }
-                _ => {}
+                Kind::BarrierStart { reason } => {
+                    let start = main_clock.us(m.clock);
+                    open = Some(Barrier {
+                        queue,
+                        start,
+                        end: start,
+                        label: label_of(&stack),
+                        reason,
+                        waits: Waits::default(),
+                        caches: Caches::default(),
+                        transitions: 0,
+                        rewrites: 0,
+                    });
+                }
+                Kind::LayoutTransition { rewrites } => {
+                    if let Some(barrier) = &mut open {
+                        barrier.rewrites += rewrites as u32;
+                    }
+                }
+                Kind::BarrierEnd {
+                    waits,
+                    caches,
+                    transitions,
+                } => {
+                    // Without a start, it began before the capture.
+                    if let Some(barrier) = open.take() {
+                        barriers.push(Barrier {
+                            end: main_clock.us(m.clock),
+                            waits,
+                            caches,
+                            transitions,
+                            ..barrier
+                        });
+                    }
+                }
+                Kind::CommandBufferStart
+                | Kind::CommandBufferEnd
+                | Kind::Trigger(_)
+                | Kind::ObjectName(_)
+                | Kind::GeneralApi => {}
             }
         }
     }
+    barriers.sort_by(|a, b| a.start.total_cmp(&b.start));
     events.sort_by(|a, b| a.issued.total_cmp(&b.issued));
     // The events of each queue, in order.
     let mut queue_events: BTreeMap<Queue, Vec<(f64, usize)>> = BTreeMap::new();
@@ -569,14 +669,13 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
         .map(|(i, e)| (e.issued, i))
         .collect();
 
-    let mut intervals: Vec<(f64, f64)> = Vec::new();
+    let mut intervals: Vec<(f64, f64, u32, u8)> = Vec::new();
     // The event of each wave, per engine.
     let mut wave_events: Vec<Vec<Option<usize>>> = Vec::with_capacity(engines.len());
-    for (engine, clock) in engines.iter().zip(&clocks) {
+    for (index, (engine, clock)) in engines.iter().zip(&clocks).enumerate() {
         let mut of_waves = Vec::with_capacity(engine.waves.len());
         for wave in &engine.waves {
             let (start, end) = (clock.us(wave.start), clock.us(wave.end));
-            intervals.push((start, end));
             let owner = match wave.owner {
                 Owner::Dispatch { queue, index } => owners
                     .get(&queue)
@@ -588,6 +687,8 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
                 Owner::Unknown => None,
             };
             of_waves.push(owner);
+            let event = owner.map_or(Waves::NO_EVENT, |owner| owner as u32);
+            intervals.push((start, end, event, index as u8));
             let Some(owner) = owner else {
                 checks.waves_before_first_event += 1;
                 continue;
@@ -608,7 +709,7 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
     }
     intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut busy: Vec<(f64, f64)> = Vec::new();
-    for (start, end) in intervals {
+    for &(start, end, ..) in &intervals {
         match busy.last_mut() {
             Some(last) if start <= last.1 => last.1 = last.1.max(end),
             _ => busy.push((start, end)),
@@ -625,6 +726,16 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
         b.0 -= origin;
         b.1 -= origin;
     }
+    for barrier in &mut barriers {
+        barrier.start -= origin;
+        barrier.end -= origin;
+    }
+    let waves = Waves {
+        start: intervals.iter().map(|w| (w.0 - origin) as f32).collect(),
+        end: intervals.iter().map(|w| (w.1 - origin) as f32).collect(),
+        event: intervals.iter().map(|w| w.2).collect(),
+        engine: intervals.iter().map(|w| w.3).collect(),
+    };
     // The first timestamp of the trace sits where its clock starts: the
     // counters' samples are placed against it.
     let counters = engines[marker_engine]
@@ -649,6 +760,9 @@ pub fn read_with(file: &[u8], options: Options) -> Result<Capture, Error> {
         limits,
         checks,
         counters,
+        barriers,
+        waves,
+        clock_mhz: main_clock.mhz(),
     })
 }
 

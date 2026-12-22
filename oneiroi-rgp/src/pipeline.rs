@@ -159,9 +159,10 @@ impl Stage {
     /// occupancy, not a measurement.
     pub fn occupancy(&self, limits: &Limits) -> u32 {
         let granule = limits.vgpr_granule.max(1);
-        let vgprs = self.vgprs.max(limits.min_vgprs).div_ceil(granule) * granule;
-        // A wave of 64 takes two lanes' worth of each register.
-        let per_wave = vgprs * if self.wave_size == 64 { 2 } else { 1 };
+        // A wave of 64 takes two lanes' worth of each register. Both sizes
+        // are allocated in the same steps, so 12 registers at a time.
+        let vgprs = self.vgprs * if self.wave_size == 64 { 2 } else { 1 };
+        let per_wave = vgprs.max(limits.min_vgprs).div_ceil(granule) * granule;
         let mut waves = limits
             .waves_per_simd
             .min(limits.vgprs_per_simd / per_wave.max(1));
