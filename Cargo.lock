@@ -5938,6 +5938,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneiroi-perf"
+version = "0.0.0"
+dependencies = [
+ "oneiroi-rgp",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oneiroi-rgp"
 version = "0.0.0"
 dependencies = [

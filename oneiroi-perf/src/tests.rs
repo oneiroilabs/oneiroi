@@ -1,0 +1,435 @@
+//! Every rule sees a defect and stays silent once it is fixed: a rule
+//! which always fires, or never does, fails here.
+
+use oneiroi_rgp::{
+    capture::{self, Capture, Checks},
+    counters::{Counter, Counters, Unit},
+    marker::Api,
+    pipeline::{Limits, Pipeline, Stage},
+};
+
+use crate::{
+    record::Record,
+    report::report,
+    rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked, analyze},
+};
+
+/// A compute stage with nothing wrong with it.
+fn stage() -> Stage {
+    Stage {
+        name: "cs".into(),
+        vgprs: 24,
+        sgprs: 16,
+        lds: 0,
+        scratch: 0,
+        wave_size: 64,
+        wgp_mode: false,
+        threads: Some([64, 1, 1]),
+    }
+}
+
+/// `v_add_nc_u32`, `s_waitcnt`.
+const CODE: [u32; 2] = [0x4A00_0081, 0xBF89_FFF0];
+
+/// A frame of `Prepass`, then `Draw Pass`, 100 µs each without a gap, on a
+/// GPU of one engine with 40 SIMDs. Only the prepass has a pipeline, and it
+/// runs 4 waves per SIMD.
+fn frame(stage: Stage) -> Capture {
+    let event = |api: Api, label: usize, span: (f64, f64)| capture::Event {
+        queue: (0, 0),
+        api: api.name(),
+        kind: api,
+        issued: span.0,
+        label,
+        threads: None,
+        pipeline: None,
+        dispatches: 1,
+        waves: 1000,
+        span: Some(span),
+        wave_time: 4.0 * 40.0 * (span.1 - span.0),
+        approximate: false,
+        traced_waves: 0,
+        instructions: Vec::new(),
+    };
+    let mut prepass = event(Api::DISPATCH, 0, (0.0, 100.0));
+    prepass.pipeline = Some(0);
+    Capture {
+        device: "test".into(),
+        shader_engines: 1,
+        events: vec![
+            // Without waves: it has no row in the record.
+            capture::Event {
+                span: None,
+                waves: 0,
+                ..event(Api::DISPATCH, 0, (0.0, 0.0))
+            },
+            prepass,
+            event(Api::DRAW_MESH_TASKS, 1, (100.0, 200.0)),
+        ],
+        labels: vec![vec!["Prepass".into()], vec!["Draw Pass".into()]],
+        busy: vec![(0.0, 200.0)],
+        pipelines: vec![Pipeline {
+            api_hash: 0xabc,
+            stages: vec![stage],
+            entries: Vec::new(),
+            text: CODE.iter().flat_map(|word| word.to_le_bytes()).collect(),
+            elf: Vec::new(),
+        }],
+        limits: Limits::default(),
+        checks: Checks::default(),
+        counters: None,
+    }
+}
+
+fn run(capture: &Capture) -> (Record, Analysis) {
+    let record = Record::new("frame", capture);
+    let analysis = analyze(&record);
+    (record, analysis)
+}
+
+fn of(analysis: &Analysis, rule: Rule) -> Vec<&Finding> {
+    let findings = analysis.findings.iter();
+    findings.filter(|f| f.evidence.rule() == rule).collect()
+}
+
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+}
+
+/// Moves the draw `by` µs later, handed over `issued` µs after the prepass.
+fn with_gap(by: f64, issued: f64) -> Capture {
+    let mut capture = frame(stage());
+    capture.events[2].span = Some((100.0 + by, 200.0 + by));
+    capture.events[2].issued = 100.0 + issued;
+    capture.busy = vec![(0.0, 100.0), (100.0 + by, 200.0 + by)];
+    capture
+}
+
+#[test]
+fn a_frame_without_a_problem_has_no_findings() {
+    let (_, analysis) = run(&frame(stage()));
+    assert_eq!(analysis.findings, []);
+}
+
+#[test]
+fn an_idle_gpu_is_starved_or_held_back_by_when_the_next_work_came() {
+    // Handed over after 880 of 893 µs, as with a submit of its own.
+    let (record, analysis) = run(&with_gap(893.0, 880.0));
+    let [starved] = of(&analysis, Rule::Starved)[..] else {
+        panic!("{analysis:?}")
+    };
+    near(starved.at_stake, 893.0);
+    assert_eq!(starved.confidence, Confidence::Measured);
+    // Events are numbered anew without those which ran no waves: a wrong
+    // number would name another pass here.
+    let after = Some(1);
+    assert_eq!(starved.evidence, Evidence::Starved { gaps: 1, after });
+    assert_eq!(starved.pass, Some(0));
+    assert_eq!(record.passes[1].path, ["Draw Pass"]);
+    assert!(of(&analysis, Rule::HeldBack).is_empty());
+
+    // The same gap with the work there from the start.
+    let (_, analysis) = run(&with_gap(893.0, 1.0));
+    assert!(of(&analysis, Rule::Starved).is_empty());
+    let [held] = of(&analysis, Rule::HeldBack)[..] else {
+        panic!("{analysis:?}")
+    };
+    near(held.at_stake, 893.0);
+}
+
+#[test]
+fn spilled_registers_are_found_by_their_scratch() {
+    let spilling = Stage {
+        scratch: 128,
+        vgprs: 84,
+        ..stage()
+    };
+    let (_, analysis) = run(&frame(spilling));
+    let [spill] = of(&analysis, Rule::Spill)[..] else {
+        panic!("{analysis:?}")
+    };
+    // At most the whole dispatch, and not the draw.
+    near(spill.at_stake, 100.0);
+    assert_eq!((spill.pass, spill.pipeline), (Some(0), Some(0)));
+}
+
+#[test]
+fn occupancy_counts_only_where_the_waves_reach_what_fits() {
+    // 180 VGPRs allocate 192, twice for wave64: 1536 / 384 = 4 waves fit,
+    // and 4 run. A fifth needs 307 / 2 = 153, in steps of 24: 144.
+    let wide = Stage {
+        vgprs: 180,
+        ..stage()
+    };
+    let (record, analysis) = run(&frame(wide.clone()));
+    let [limited] = of(&analysis, Rule::Occupancy)[..] else {
+        panic!("{analysis:?}")
+    };
+    let Evidence::Occupancy {
+        waves,
+        most,
+        vgprs,
+        needed,
+    } = limited.evidence
+    else {
+        unreachable!()
+    };
+    near(waves, 4.0);
+    assert_eq!((most, vgprs, needed), (4, 180, Some(144)));
+    // Going from 4 waves to 5 saves a fifth.
+    near(limited.at_stake, 20.0);
+    // What the finding promises holds: with that many, 5 fit.
+    let saved = Stage {
+        vgprs: 144,
+        ..wide.clone()
+    };
+    assert_eq!(saved.occupancy(&record.limits), 5);
+
+    // The same shader with one wave per SIMD: more room would not help.
+    let mut sparse = frame(wide);
+    sparse.events[1].wave_time /= 4.0;
+    let (_, analysis) = run(&sparse);
+    assert!(of(&analysis, Rule::Occupancy).is_empty(), "{analysis:?}");
+}
+
+#[test]
+fn occupancy_held_back_by_lds_does_not_blame_registers() {
+    // 32 KiB per group: 2 groups of one wave64 per CU, one per SIMD.
+    let hungry = Stage {
+        lds: 32 * 1024,
+        ..stage()
+    };
+    let (_, analysis) = run(&frame(hungry));
+    let [limited] = of(&analysis, Rule::Occupancy)[..] else {
+        panic!("{analysis:?}")
+    };
+    assert!(matches!(
+        limited.evidence,
+        Evidence::Occupancy {
+            most: 1,
+            needed: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn workgroups_which_do_not_fill_their_waves_waste_the_rest() {
+    let threads = |threads| Stage {
+        threads: Some(threads),
+        ..stage()
+    };
+    // 80 threads take two waves of 64: 48 of 128 lanes are empty.
+    let (_, analysis) = run(&frame(threads([10, 8, 1])));
+    let [empty] = of(&analysis, Rule::EmptyLanes)[..] else {
+        panic!("{analysis:?}")
+    };
+    near(empty.at_stake, 37.5);
+    let (_, analysis) = run(&frame(threads([16, 8, 1])));
+    assert!(of(&analysis, Rule::EmptyLanes).is_empty());
+}
+
+/// Counters sampled every 2 µs, each a percentage which is `values` over
+/// the prepass and 0 over the draw.
+fn with_counters(names: [&str; 3], values: [f64; 3]) -> Capture {
+    let mut capture = frame(stage());
+    let samples: Vec<f64> = (1..=100).map(|i| 2.0 * i as f64).collect();
+    let prepass = |value: f64| -> Vec<f64> {
+        let at = samples.iter();
+        at.map(|&s| if s <= 100.0 { value } else { 0.0 }).collect()
+    };
+    let counter = |name: &str, unit, components, values| Counter {
+        name: name.into(),
+        description: String::new(),
+        unit: Some(unit),
+        components,
+        values,
+    };
+    let mut counters = vec![counter("Time", Unit::Cycles, vec![], vec![100.0; 100])];
+    for (name, value) in names.into_iter().zip(values) {
+        let part = counters.len();
+        // The parts have the name too, as in GPUPerfAPI, and come first.
+        counters.push(counter(name, Unit::Cycles, vec![], prepass(value)));
+        counters.push(counter(name, Unit::Percent, vec![0, part], vec![]));
+    }
+    capture.counters = Some(Counters {
+        samples,
+        counters,
+        groups: Vec::new(),
+    });
+    capture
+}
+
+const NAMES: [&str; 3] = [
+    "Memory unit busy",
+    "Memory unit stalled",
+    "LDS bank conflict",
+];
+
+#[test]
+fn a_pass_is_bound_by_memory_when_its_unit_is_busy_or_stalled() {
+    for (values, stake) in [
+        // An RX 7800 XT showed these for Lod Look, Lod Sort and the draw,
+        // of which the draw was bound by its triangles instead.
+        ([82.1, 3.0, 0.0], Some(82.1)),
+        ([78.5, 74.0, 0.0], Some(78.5)),
+        ([47.3, 1.0, 0.0], None),
+        // Stalled much of the time it is busy, which is not all the time.
+        ([50.0, 40.0, 0.0], Some(50.0)),
+    ] {
+        let (_, analysis) = run(&with_counters(NAMES, values));
+        let found = of(&analysis, Rule::Memory);
+        assert_eq!(found.len(), stake.iter().len(), "{values:?}");
+        if let Some(stake) = stake {
+            near(found[0].at_stake, stake);
+            assert_eq!(found[0].pass, Some(0));
+        }
+        assert!(of(&analysis, Rule::LdsConflicts).is_empty());
+    }
+}
+
+#[test]
+fn lds_conflicts_are_found_under_the_names_of_gpuperfapi_too() {
+    let names = ["MemUnitBusy", "MemUnitStalled", "CSLDSBankConflict"];
+    let (_, analysis) = run(&with_counters(names, [82.0, 3.0, 30.0]));
+    let [conflicts] = of(&analysis, Rule::LdsConflicts)[..] else {
+        panic!("{analysis:?}")
+    };
+    near(conflicts.at_stake, 30.0);
+    assert_eq!(of(&analysis, Rule::Memory).len(), 1);
+}
+
+#[test]
+fn passes_shorter_than_the_samples_of_counters_are_not_judged() {
+    let mut capture = with_counters(NAMES, [100.0, 100.0, 100.0]);
+    // 6 µs are 3 samples of 2 µs.
+    capture.events[1].span = Some((0.0, 6.0));
+    let (_, analysis) = run(&capture);
+    assert!(of(&analysis, Rule::Memory).is_empty());
+    assert!(analysis.unchecked.contains(&Unchecked {
+        rule: Rule::Memory,
+        missing: Missing::ShortPasses(1)
+    }));
+}
+
+/// The prepass with `waves` traced, which took `wait` of 1000 clocks on
+/// the `s_waitcnt` and the rest spread thinly.
+fn with_trace(waves: u32, wait: u64) -> Capture {
+    let mut capture = frame(stage());
+    let instruction = |offset, cycles| capture::Instruction {
+        stage: "cs",
+        offset,
+        hits: 10,
+        cycles,
+    };
+    let event = &mut capture.events[1];
+    event.traced_waves = waves;
+    event.instructions = vec![instruction(4, wait)];
+    let thin = (1000 - wait) / 10;
+    event
+        .instructions
+        .extend((0..10).map(|_| instruction(0, thin)));
+    capture
+}
+
+#[test]
+fn one_instruction_with_much_of_the_clocks_is_a_hotspot() {
+    let (_, analysis) = run(&with_trace(100, 400));
+    let [hot] = of(&analysis, Rule::Hotspot)[..] else {
+        panic!("{analysis:?}")
+    };
+    near(hot.at_stake, 40.0);
+    assert!(matches!(
+        &hot.evidence,
+        Evidence::Hotspot { kind, offset: 4, .. } if kind == "wait"
+    ));
+    // Spread evenly, or from too few waves to say.
+    for capture in [with_trace(100, 100), with_trace(3, 400)] {
+        let (_, analysis) = run(&capture);
+        assert!(of(&analysis, Rule::Hotspot).is_empty());
+    }
+}
+
+#[test]
+fn what_a_capture_lacks_is_said_and_not_passed_over() {
+    let missing = |analysis: &Analysis, rule| -> Vec<Missing> {
+        let all = analysis.unchecked.iter();
+        all.filter(|u| u.rule == rule)
+            .map(|u| u.missing.clone())
+            .collect()
+    };
+    let (_, analysis) = run(&frame(stage()));
+    assert_eq!(missing(&analysis, Rule::Memory), [Missing::Counters]);
+    assert_eq!(missing(&analysis, Rule::LdsConflicts), [Missing::Counters]);
+    assert_eq!(missing(&analysis, Rule::Hotspot), [Missing::Instructions]);
+    // The draw has no pipeline in the capture.
+    assert_eq!(missing(&analysis, Rule::Spill), [Missing::Pipelines(1)]);
+
+    let names = ["Memory unit busy", "Memory unit stalled", "Something new"];
+    let (_, analysis) = run(&with_counters(names, [0.0; 3]));
+    assert!(matches!(
+        missing(&analysis, Rule::LdsConflicts)[..],
+        [Missing::Counter(_)]
+    ));
+    assert_eq!(missing(&analysis, Rule::Memory), []);
+}
+
+#[test]
+fn events_of_one_pipeline_in_a_pass_are_one_finding_and_the_biggest_comes_first() {
+    let spilling = Stage {
+        scratch: 128,
+        ..stage()
+    };
+    let mut capture = frame(spilling);
+    // The dispatch in halves, then a gap longer than either half and
+    // shorter than both.
+    let mut second = frame(stage()).events.remove(1);
+    capture.events[1].span = Some((0.0, 50.0));
+    second.span = Some((50.0, 100.0));
+    second.issued = 50.0;
+    capture.events.insert(2, second);
+    capture.events[3].span = Some((170.0, 270.0));
+    capture.events[3].issued = 101.0;
+    capture.busy = vec![(0.0, 100.0), (170.0, 270.0)];
+    let (_, analysis) = run(&capture);
+    let list: Vec<(Rule, u32)> = analysis
+        .findings
+        .iter()
+        .map(|f| (f.evidence.rule(), f.events))
+        .collect();
+    assert_eq!(list, [(Rule::Spill, 2), (Rule::HeldBack, 0)]);
+    near(analysis.findings[0].at_stake, 100.0);
+}
+
+#[test]
+fn a_saved_record_gives_the_same_findings_and_other_versions_are_refused() {
+    let mut capture = with_counters(NAMES, [82.0, 3.0, 30.0]);
+    capture.events[1].traced_waves = 100;
+    let (record, analysis) = run(&capture);
+    let json = serde_json::to_string(&record).unwrap();
+    let loaded = Record::load(&json).unwrap();
+    assert_eq!(loaded, record);
+    assert_eq!(analyze(&loaded), analysis);
+
+    let other = json.replacen("\"version\":1", "\"version\":999", 1);
+    assert!(Record::load(&other).unwrap_err().contains("999"));
+}
+
+#[test]
+fn the_report_counts_what_it_hides_and_warns_of_a_doubtful_capture() {
+    let mut capture = with_gap(893.0, 880.0);
+    let (record, analysis) = run(&capture);
+    let text = report(&record, &analysis, 10.0);
+    assert!(
+        text.contains("| 893.0 | measured | after Prepass |"),
+        "{text}"
+    );
+    assert!(!text.contains("did not decode"));
+    let text = report(&record, &analysis, 1000.0);
+    assert!(!text.contains("893.0 |"), "{text}");
+    assert!(text.contains("1 more with less than 1000.0 µs"), "{text}");
+
+    capture.checks.lost_packets = 1;
+    let (record, analysis) = run(&capture);
+    assert!(report(&record, &analysis, 10.0).contains("did not decode"));
+}
