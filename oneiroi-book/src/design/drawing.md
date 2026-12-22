@@ -1,0 +1,93 @@
+# Drawing
+
+`DrawStage` draws elements straight out of the pages they are stored in. No
+mesh is made: every vertex is worked out in the shader from its patch and its
+index.
+
+## A frame
+
+Before the draw, compute passes find what there is to see, for all views
+together and without any readback:
+1. **Split:** cut large primitives into pieces.
+2. **Look:** evaluate 21 points of each piece, to find how many steps its sides
+   and its inside need, and whether it can be seen at all.
+3. **Sort** the pieces by how many steps they take.
+4. **Draw** them with indirect draws. Neighbouring pieces agree on their shared
+   edges, so there are no cracks.
+
+Finding the detail once per piece replaced finding it for every vertex.
+
+**One encoder:** the compute passes are recorded right before the draw, into the
+same encoder. A submit of their own left the GPU idle for about 0.06 ms longer.
+
+**All views at once:** arguments are written once per frame for all views, and
+each step is one pass for all of them. When every value had submits and
+writes of its own, the palace with its 19 values took 34 ms of preparing per
+frame on a laptop.
+
+## How fine
+
+Detail is the **distance from the true surface on screen**, in pixels: half a
+pixel by default. A flat patch takes a single step however large it is.
+- **Small shapes have a limit:** nothing gets finer steps than a circle with a
+  radius of 16 pixels would. Without it, the meadow needed almost twice the
+  triangles, and 4.7 ms instead of 3.0, for detail nobody sees. The price is
+  that small rings stay a little angular.
+- **Small copies skip the look** where none of their lines can be longer than a
+  step. That is most of a meadow seen from above. Together with looking at every
+  point only once, it took the look from 3.6 to 1.0 ms there.
+
+It used to be a fixed length of a step in pixels. The change made the palace
+41,000 instead of 167,000 triangles, and a close view of a million copies 34%
+faster.
+
+## One side
+
+Surfaces have one side, where their normals point. Pieces which face away are
+left out in the look, and triangles by the rasterizer. A material can ask for
+both faces, as leaves and grass do. The *facing* colours of the viewport show
+what is turned the wrong way in red.
+
+## Mesh shaders and vertices
+
+Both ways draw the same picture and are about equally fast: 2.59 ms each for a
+close view of a million copies. Mesh shaders are used where the device has them.
+- There is **no task shader**. The compute passes already know how many mesh
+  shaders to start.
+- The way with vertices reads its bucket from a **vertex buffer**. On DX12,
+  `vertex_index` misses the first vertex of an indirect draw, unless the host
+  turned on wgpu's validation. iced does not.
+
+## Shadows
+
+The sun has a shadow map of 2048², fitted around the scene. It is **kept until
+something in it changes**, since nothing in it moves with the camera. That
+saves about 1 ms per frame in the meadow.
+- `DrawStage::keep_shadows` takes a number for everything which casts a shadow.
+  **Whatever changes a shadow has to go into it**, or the shadow goes stale.
+- Points are looked up a little off the surface: up to three texels, plus two
+  pixels, because the map may be drawn finer than the screen.
+- Scattered copies cast no shadows yet, and neither does the sun of an `.hdr`.
+
+## Tried or rejected
+
+| Idea | Why not |
+|---|---|
+| Task shaders | A compact payload of 32 or 16 pieces each took 3.55 to 4.4 ms, where the larger one took 3.07. Without task shaders it is 2.59 |
+| Submitting the compute work on its own | It hid a race of the AMD driver between compute and task shaders. Without task shaders it only cost time |
+| Drawing only the visible part of a surface | By an estimate on the CPU, patches which face away as a whole are 42% of the area of the palace. Cutting exactly would find 45%, and bring cracks and patterns which swim |
+| `first_vertex` to tell draws apart | Wrong on DX12, see above. The palace was drawn as stretched triangles |
+| One draw after the other for each bucket | 64 draws per value and frame |
+| Holding all points of a piece in one thread | It spilled registers into memory: 54 MB of writes per frame. A thread for each point took the look from 362 to 162 µs |
+| Finer steps for everything small | See the limit above |
+| Longer steps for small copies only | 4% faster. Measuring the error replaced it |
+
+**A trap:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
+look wrong and drew hidden pieces, where DX12 got it right. The loop is written
+with `select` now.
+
+## Next
+
+- With a million copies close up, the draw itself is most of the frame.
+- Meshes made on the CPU do not cut large patches into pieces, so a patch gets
+  a limited number of steps, however large it is.

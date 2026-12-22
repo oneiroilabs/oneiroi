@@ -1,9 +1,10 @@
 # One item per node
 
 A node that makes a shape makes one: one circle, one rectangle, one curve,
-one surface. Many shapes come from two places that say so: **Instance on
-Points** puts copies of one shape onto points, and running a graph **for
-each** element of a list makes a different shape per element. The batching
+one surface. Many shapes come from three places that say so: **Instance on
+Points** puts copies of one shape onto points, running a graph **for each**
+element of a list makes a different shape per element, and [**Join**](./joins.md)
+puts shapes together. The batching
 the GPU needs stays in the engine: it is no longer something an artist has
 to think about.
 
@@ -62,8 +63,8 @@ The editor draws a socket by its items:
 
 1. **A node that makes a shape makes one.**
 
-   Its inputs that describe the shape take one item: a radius, a start and an
-   end, a curve. Inputs that are naturally lists stay lists, like the control
+   Its inputs that describe the shape take one item: a radius, a width, a
+   curve. Inputs that are naturally lists stay lists, like the control
    points of one curve or the knots.
 
 2. **A value node works on lists, and gives one item for one item.**
@@ -72,7 +73,7 @@ The editor draws a socket by its items:
      element by element, so a few heights for the rails are typed once.
    - Their outputs *follow* their inputs (`PortDecl::follows`): when every
      input they follow is one item, the output is one item. So Math of two
-     single numbers can go into the end of a Line.
+     single numbers can go into the radius of a Circle.
 
 3. **Modifiers and conversions keep the count.**
 
@@ -86,6 +87,19 @@ The editor draws a socket by its items:
      conversion **Points to Frames**), so a shape can go onto any vectors.
    - A graph used as a node can run for each element of an input. That makes
      a different shape per element.
+   - Join makes one value of shapes from different nodes.
+
+## Inputs without a link
+
+Whether an input is optional follows from its default alone:
+- **With a default** it takes that value.
+- **`PortDefault::EMPTY`** is optional: the kernel gets no elements, and reads
+  that as not given, like the scale of a Sweep.
+- **`PortDefault::NONE`** is required, like the spine of a Sweep. Lowering
+  reports the socket, and the editor shows its label in red.
+
+A mask of the inputs which are given, for every call, was the alternative. The
+length of an input already says the same.
 
 ## The nodes
 
@@ -93,7 +107,6 @@ The editor draws a socket by its items:
 |---|---|---|
 | Circle | `radius`: one | `circle`: one |
 | Rectangle | `width`, `height`, `corner_radius`: one each | `rectangle`: one |
-| Line | `start`, `end`: one each | `curve`: one |
 | Polyline | `points`: a list; `closed`: one | `curve`: one |
 | NURBS Curve | `points`, `knots`: a list each | `segments`: one curve |
 | Sample Curve | `segments`: one curve; `count`, `spacing`: one each; `t`: a list | `frames`: a list |
@@ -130,7 +143,7 @@ call. A graph uses the single forms.
 ## The fence
 
 The fence shows the rules:
-- **Rails:** one rail is a line as long as the fence, swept once and placed at
+- **Rails:** one rail is a polyline as long as the fence, swept once and placed at
   three heights.
 - **Posts and caps:** one post and one pointed cap, each placed at both ends.
 - **Pickets:** made once and placed along the fence, as before.

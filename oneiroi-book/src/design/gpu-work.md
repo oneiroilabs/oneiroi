@@ -1,0 +1,92 @@
+# Work on the GPU
+
+`GpuExecutor` runs the nodes of a graph as compute shaders. Its costs are
+mostly not in the shaders: they are in waiting, submitting and barriers.
+
+## Readbacks
+
+Waiting for the GPU costs about 100 µs each time, while all levels of the
+fence took 18 µs of work on the device. So lengths have to be known before a
+kernel runs:
+- **The length of every output is set by the CPU**, from the lengths of the
+  inputs and the values it has. Offsets follow the same way.
+- **A count does not depend on values.** A Polyline makes a segment for every
+  edge, also for one without length. To NURBS makes a fixed number of patches
+  per shape, also where a face has shrunk to a point.
+- **What the interface shows**, like triangle counts and timings, is copied in
+  the encoder of the frame, mapped without waiting and picked up some frames
+  later. The bounds of the scene and the shape of copies come back that way
+  too. Until they do, the scene before is drawn as a whole.
+
+**Where it still waits:** when a node which only runs on the CPU reads what the
+GPU made, like Mesh, Arc or To Curve. So does Sample Curve with a spacing, whose
+count depends on the length of the curve.
+
+## Levels, passes and submits
+
+- **Levels:** work is sorted by what reads what. All calls of one node in a
+  level share a dispatch.
+- **Passes:** a level is one compute pass per stage. Kernels have stages where
+  one step reads what another wrote, like carrying the frame along a curve.
+- **Submits:** a flush is handed over once, after all of its batches. Joins
+  of the same depth run after the same batch, so many joins side by side do not
+  split the work up.
+- **Small work stays on the CPU:** calls of a node whose inputs the CPU has, and
+  which make at most 4096 words together, run there. An edit of a fence of
+  10 pickets takes 44 µs this way and 565 µs all on the device, one of the
+  palace 365 and 577 µs.
+- **Uneven calls:** a dispatch gives every call as many workgroups as its
+  largest one. It is split only where that saves more than 16384 empty
+  workgroups, which is about what another dispatch costs (5 to 8 µs). The
+  first guess, 4096, made some batches slower.
+
+wgpu puts a barrier between any two dispatches whose bindings can be written,
+also inside a pass. The pages of the store are always bound like that, so fewer
+passes save work on the CPU but no barriers on the GPU.
+
+## Pipelines
+
+- **Nothing waits for a compile.** The pipelines of all kernels and drawable
+  types are known from the registry, and are compiled on background threads
+  from the start. Until a kernel is ready, its node runs on the CPU. One exception is left: the
+  shaders which make scattered copies are compiled in the first frame which
+  shows any.
+- **What is on screen goes first:** whatever is asked for moves to the front of
+  the queue. Before, a tube showed up 21 s late on a laptop, behind types
+  nobody had used.
+- **The cache on disk** is written only when a pipeline was compiled which is
+  not in it. The keys of its pipelines are kept in a file next to it, because
+  AMD's driver returns different bytes on every run.
+
+## The store
+
+- Values live in pages of `u32` words, and generated code reads them word by
+  word. The alignment rules of WGSL do not apply, so types have no padding for
+  their sake.
+- Only what was written is uploaded. Uploading the gaps between writes
+  overwrote results which only the GPU had.
+
+## Tried or rejected
+
+| Idea | Why not |
+|---|---|
+| Spreading the levels of a graph over frames | The levels take microseconds. The waiting was the cost, and it is gone |
+| Recording with `wgpu-hal`, to leave out barriers | It takes pipelines and bind groups of our own beside wgpu's. No gain was shown which is worth that |
+| Reading back in the middle of a flush to find a length | Line and Polyline did this once per node: 13 readbacks in one edit of the palace |
+| Polyline as a NURBS curve, instead of a kernel of its own | Never faster on the GPU: 1.4 against 1.8 ms at 4096 points. 25 to 50 times slower on the CPU |
+| Making the directions of a Polyline on the CPU, as a stage | Where its points come from the GPU it needs a readback. Running small nodes on the CPU as a whole covers the other case |
+| Comparing the pipeline cache with what is on disk | AMD's driver shuffles it on every run |
+| Types aligned to 16 bytes | See [Work on the CPU](./cpu-work.md#alignment-of-the-store) |
+| GL as a backend | AMD's OpenGL driver crashed while a process exited, and GL lacks what Oneiroi needs. `WGPU_BACKEND=gl` still asks for it |
+
+**A trap:** a stage adds a pass, and so a barrier, to its whole level, also
+when the CPU fills it. A single number is better derived from what is there,
+like the length of the output. A batch of 4000 sweeps with a scale each went
+from 9.9 ms to 0.1 ms with that, because every patch had looped over all of
+the scales to find the longest.
+
+## Open
+
+NURBS and Polyline carry their frame by walking over all segments before it, so
+their time on the GPU grows with the square of the points. A parallel scan would
+fix both.
