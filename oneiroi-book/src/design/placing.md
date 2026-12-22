@@ -42,6 +42,16 @@ Instance on Points has a **random scale**, a **random turn** and a **seed**:
   RDNA Performance Guide asks to keep these few, as they run at a quarter of the
   rate. The hash was there already, spreading the points needs it.
 
+- **Whether copies vary is asked once per run**, not for each copy. Asking for each
+  made placing them on the CPU 7 to 9% slower, also for all which do not vary.
+
+## What it costs
+
+On an RX 7800 XT at 1440p, the meadow as it was drew as fast as before, 3.5 to
+5.5 ms from three views, with the same triangles. The meadow which uses these nodes
+draws 3.2 to 6.0 ms. It is slowest where a large tree now stands right in front of
+the camera: 4.0 million triangles there instead of 2.6.
+
 ## Numbers
 
 - **Random Value** gives a list of random numbers between two limits. Each one
@@ -67,6 +77,7 @@ Instance on Points has a **random scale**, a **random turn** and a **seed**:
 | Random numbers from Noise of whole numbers | It worked, and took 7 nodes for each number. Nobody would find it |
 | A graph `spot`, run once for every tree | 32 nodes for what one grid with jitter does in one pass |
 | A node of its own which varies copies | It would need all copies to be stored, and the scattered ones never are |
+| Checking for each copy whether it varies | It is one comparison, and still made placing them 7 to 9% slower |
 | A size for each point, linked as a list | Scattered points have no list, only a recipe. The same node would take a link in one case and refuse it in the other |
 | Random scale both ways, larger and smaller | Every bound would have to grow by the largest there can be |
 | A random turn about any axis | A tree which falls over is never wanted, and a stone can be put onto a shape made of turned ones |
