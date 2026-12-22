@@ -103,22 +103,22 @@ impl Library {
     /// Reads a library back. A file which holds a single graph is read as
     /// a library of that one graph.
     pub fn from_json(json: &str) -> Result<Self, crate::FormatError> {
-        if let Ok(graph) = Graph::from_json(json) {
-            let mut library = Self::new();
-            library.insert(graph);
-            return Ok(library);
-        }
+        let mut file: serde_json::Value =
+            serde_json::from_str(json).map_err(crate::FormatError::Syntax)?;
+        let mut library = Self::new();
         // Every graph is read on its own, which checks its version and
         // brings an older one up to date.
-        let file: serde_json::Value =
-            serde_json::from_str(json).map_err(crate::FormatError::Syntax)?;
-        let graphs = file
-            .get("graphs")
-            .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| crate::FormatError::Syntax(serde::de::Error::missing_field("graphs")))?;
-        let mut library = Self::new();
-        for graph in graphs.values() {
-            library.insert(Graph::from_json(&graph.to_string())?);
+        match file.get_mut("graphs") {
+            None => {
+                library.insert(Graph::from_value(file)?);
+            }
+            Some(graphs) => {
+                let graphs: BTreeMap<String, serde_json::Value> =
+                    serde_json::from_value(graphs.take()).map_err(crate::FormatError::Syntax)?;
+                for graph in graphs.into_values() {
+                    library.insert(Graph::from_value(graph)?);
+                }
+            }
         }
         Ok(library)
     }
