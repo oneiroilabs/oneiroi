@@ -24,8 +24,8 @@ use oneiroi_nodes::{
     primitive::dim3::{Plane, Sphere},
 };
 use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, DrawSource, DrawStage, DrawView, Scattered, ViewMaterial,
-    orbit::OrbitCamera,
+    AutoDetail, CopiedShape, DrawSource, DrawStage, DrawView, Renderer, Scattered, ViewMaterial,
+    light::our_light, orbit::OrbitCamera,
 };
 use wgpu::util::DeviceExt;
 
@@ -216,6 +216,11 @@ struct Made {
     tiles: u32,
 }
 
+fn without_mesh_shaders(device: &wgpu::Device) -> Renderer {
+    let stage = DrawStage::new(device, FORMAT).without_mesh_shaders();
+    Renderer::with_stage(stage, our_light(device))
+}
+
 impl Scene {
     fn groups(&self) -> u32 {
         self.spheres.len() as u32
@@ -231,7 +236,7 @@ impl Scene {
 
     /// Draws the copies from `camera` with `budget` rows and `fade`, and
     /// what the view made of them.
-    fn draw(&self, stage: &mut DrawStage, camera: &OrbitCamera, budget: u32, fade: f32) -> Made {
+    fn draw(&self, renderer: &mut Renderer, camera: &OrbitCamera, budget: u32, fade: f32) -> Made {
         let view = DrawView {
             view_projection: camera.view_projection(1.0),
             world: Affine3A::IDENTITY,
@@ -288,7 +293,14 @@ impl Scene {
             fade,
             min_pixels: 0.0,
         };
-        stage.prepare_view(
+        renderer.look_from(
+            &self.device,
+            &self.queue,
+            (SIZE, SIZE),
+            view.view_projection,
+            None,
+        );
+        renderer.stage.prepare_view(
             0,
             &self.device,
             &self.queue,
@@ -297,13 +309,16 @@ impl Scene {
             DrawSource::Scattered(scattered),
             &view,
         );
-        let pixels = self.render(stage);
+        let pixels = self.render(renderer);
         let drawn = pixels
             .iter()
             .filter(|pixel| pixel[..3] != [0, 0, 0])
             .count();
 
-        let [rows, visible, work] = stage.scattered_buffers(0).expect("the view made copies");
+        let [rows, visible, work] = renderer
+            .stage
+            .scattered_buffers(0)
+            .expect("the view made copies");
         let visible = self.read(&visible, 4);
         let work = self.read(&work, (SCATTER_WANTED + 1) * 4);
         let count = visible[0] as u64;
@@ -322,7 +337,7 @@ impl Scene {
     }
 
     /// Draws what was prepared, on black.
-    fn render(&self, stage: &DrawStage) -> Vec<[u8; 4]> {
+    fn render(&self, renderer: &Renderer) -> Vec<[u8; 4]> {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -355,7 +370,7 @@ impl Scene {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        stage.render(&mut encoder, &target, None);
+        renderer.render_all(&mut encoder, &target, None);
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (SIZE * SIZE * 4) as u64,
@@ -462,8 +477,8 @@ fn a_view_makes_the_points_the_cpu_spreads() {
     let Some(scene) = scene() else {
         return;
     };
-    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
-    let made = scene.draw(&mut stage, &scene.camera(), 1 << 16, 1e-4);
+    let mut renderer = without_mesh_shaders(&scene.device);
+    let made = scene.draw(&mut renderer, &scene.camera(), 1 << 16, 1e-4);
     let reference = scene.reference();
     let points = points(&scene, &made);
     assert!(reference.len() > 500, "{} points", reference.len());
@@ -509,8 +524,8 @@ fn copies_vary_by_the_hash_of_their_point() {
     let Some(scene) = scene_varied(planes, offsets, 300.0, align, varied) else {
         return;
     };
-    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
-    let made = scene.draw(&mut stage, &scene.camera(), 1 << 16, 1e-4);
+    let mut renderer = without_mesh_shaders(&scene.device);
+    let made = scene.draw(&mut renderer, &scene.camera(), 1 << 16, 1e-4);
     let reference = distribute(&scene.planes, &scene.groups, &scene.settings);
     let mut sizes = Vec::new();
     for point in &reference {
@@ -548,7 +563,7 @@ fn a_view_keeps_to_its_budget() {
     let Some(scene) = scene() else {
         return;
     };
-    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
+    let mut renderer = without_mesh_shaders(&scene.device);
     let reference = scene.reference();
     let groups = scene.groups();
     let budget = (reference.len() as u32 / 8) * groups;
@@ -556,7 +571,7 @@ fn a_view_keeps_to_its_budget() {
     let mut last = Vec::new();
     let mut settled = None;
     for frame in 0..40 {
-        let made = scene.draw(&mut stage, &camera, budget, 1.0);
+        let made = scene.draw(&mut renderer, &camera, budget, 1.0);
         assert!(made.rows.len() as u32 <= budget, "frame {frame}");
         let now = points(&scene, &made);
         if made.wanted * groups <= budget
@@ -594,13 +609,13 @@ fn nothing_is_made_out_of_view() {
     let Some(scene) = scene() else {
         return;
     };
-    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
+    let mut renderer = without_mesh_shaders(&scene.device);
     let mut camera = scene.camera();
     camera.frame(
         scene.center + Vec3::new(0.0, scene.radius * 50.0, 0.0),
         scene.radius,
     );
-    let made = scene.draw(&mut stage, &camera, 1 << 16, 1e-4);
+    let made = scene.draw(&mut renderer, &camera, 1 << 16, 1e-4);
     assert_eq!((made.rows.len(), made.wanted, made.drawn), (0, 0, 0));
 }
 
@@ -613,13 +628,13 @@ fn further_away_fewer_of_the_same_points_are_made() {
     let Some(scene) = scene() else {
         return;
     };
-    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
+    let mut renderer = without_mesh_shaders(&scene.device);
     let mut camera = scene.camera();
     let mut closer: Option<Vec<Vec3>> = None;
     let mut grown_in = 0;
     for distance in [3.0, 6.0, 12.0, 24.0] {
         camera.frame(scene.center, scene.radius * distance);
-        let made = scene.draw(&mut stage, &camera, 1 << 16, 2.0);
+        let made = scene.draw(&mut renderer, &camera, 1 << 16, 2.0);
         let now = points(&scene, &made);
         grown_in += made
             .rows
@@ -648,10 +663,10 @@ fn the_parts_of_a_large_cell_are_seen_on_their_own() {
     };
     let recipes = plan_all(&scene.planes, &scene.groups, &scene.settings);
     assert!(recipes[0].deepest > 6, "a tree deep enough to be cut");
-    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
+    let mut renderer = without_mesh_shaders(&scene.device);
     let mut camera = OrbitCamera::new(Vec3::new(20.0, 0.0, 20.0), 3.0);
     camera.yaw_pitch_delta(0.3, -0.4);
-    let made = scene.draw(&mut stage, &camera, 1 << 16, 2.0);
+    let made = scene.draw(&mut renderer, &camera, 1 << 16, 2.0);
     let points = points(&scene, &made);
     let reference = scene.reference();
     assert!(points.len() > 100, "{} points", points.len());
@@ -696,9 +711,9 @@ fn a_copy_keeps_its_number_while_the_view_moves() {
     let Some(scene) = scene_of(planes, offsets, 80.0) else {
         return;
     };
-    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
+    let mut renderer = without_mesh_shaders(&scene.device);
     let wgsl = NUMBER_WGSL.into();
-    stage.use_material(
+    renderer.stage.use_material(
         0,
         Some(ViewMaterial {
             wgsl: &wgsl,
@@ -724,10 +739,14 @@ fn a_copy_keeps_its_number_while_the_view_moves() {
     // one is not, by where its point is. Copies near each other cover each
     // other, so only those on their own in the picture count.
     let mut colors = |camera: &OrbitCamera| -> Vec<(Vec3, [u8; 4])> {
-        scene.draw(&mut stage, camera, 1 << 16, 1e-4);
-        stage.wait_for_pipelines();
-        let made = scene.draw(&mut stage, camera, 1 << 16, 1e-4);
-        assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+        scene.draw(&mut renderer, camera, 1 << 16, 1e-4);
+        renderer.stage.wait_for_pipelines();
+        let made = scene.draw(&mut renderer, camera, 1 << 16, 1e-4);
+        assert!(
+            renderer.stage.errors().is_empty(),
+            "{:?}",
+            renderer.stage.errors()
+        );
         let mut numbers: Vec<_> = made.rows.iter().map(|row| row.first).collect();
         numbers.sort_unstable();
         numbers.dedup();

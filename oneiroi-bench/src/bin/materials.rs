@@ -25,7 +25,7 @@ use oneiroi_core::{
 use oneiroi_graph::{Context, Graph, JOINED, NodeId, NodeKind, Value};
 use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 use oneiroi_wgpu::{
-    AutoDetail, DrawSource, DrawStage, DrawView, GpuExecutor, PipelineCache, SharedMaterial,
+    AutoDetail, DrawSource, DrawView, GpuExecutor, PipelineCache, Renderer, SharedMaterial,
     ViewMaterial, ViewSlice, light::HDR_FORMAT, orbit::OrbitCamera,
 };
 
@@ -404,22 +404,24 @@ struct Frame {
 }
 
 impl Bench {
-    fn stage(&self, cache: Option<&PathBuf>) -> DrawStage {
-        let mut stage = DrawStage::new(&self.device, HDR_FORMAT);
+    fn renderer(&self, cache: Option<&PathBuf>) -> Renderer {
+        let mut renderer = Renderer::new(&self.device, HDR_FORMAT);
         if let Some(cache) = cache.and_then(|dir| PipelineCache::open(&self.device, dir)) {
-            stage.use_pipeline_cache(cache);
+            renderer.stage.use_pipeline_cache(cache);
         }
-        stage
+        renderer
     }
 
     /// What the editor compiles when it starts: the shaders of the types,
     /// and the default and standard materials. Returns how long it took.
-    fn start(&self, stage: &mut DrawStage) -> Duration {
+    fn start(&self, renderer: &mut Renderer) -> Duration {
         let start = Instant::now();
-        stage.compile_in_background(&self.device, self.registry.drawables());
+        renderer
+            .stage
+            .compile_in_background(&self.device, self.registry.drawables());
         let default = default_material();
         let standard = standard_material(&MaterialSettings::default());
-        stage.compile_materials_in_background(
+        renderer.stage.compile_materials_in_background(
             &self.device,
             self.registry.drawables(),
             &[
@@ -433,7 +435,7 @@ impl Bench {
                 SharedMaterial::new(&standard, MaterialSettings::default()),
             ],
         );
-        stage.wait_for_pipelines();
+        renderer.stage.wait_for_pipelines();
         start.elapsed()
     }
 
@@ -441,7 +443,7 @@ impl Bench {
     /// device.
     fn frame(
         &self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         engine: &mut Engine<GpuExecutor>,
         shown: &[Shown],
     ) -> Frame {
@@ -449,7 +451,9 @@ impl Bench {
         let (store, executor) = engine.parts_mut();
         executor.sync(store);
         let executor = &*executor;
-        stage.clear();
+        let seen = self.view.view_projection;
+        renderer.look_from(&self.device, &self.queue, SIZE, seen, None);
+        renderer.stage.clear();
         // Runs of the same value next to each other in the same page, if
         // they are drawn in one view.
         let mut views: Vec<&[Shown]> = Vec::new();
@@ -493,14 +497,14 @@ impl Bench {
                     }),
                 })
                 .collect();
-            stage.use_slices(index, &materials);
+            renderer.stage.use_slices(index, &materials);
             let last = &slices[slices.len() - 1];
             let handle = Handle {
                 len: last.handle.offset + last.handle.len - first.handle.offset,
                 ..first.handle
             };
             let page = executor.page(first.handle.page).unwrap();
-            stage.prepare_view(
+            renderer.stage.prepare_view(
                 index,
                 &self.device,
                 &self.queue,
@@ -512,12 +516,13 @@ impl Bench {
         }
         let prepared = Instant::now();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        stage.render_all(&mut encoder, &self.target, None);
-        stage.resolve_pass_times(&mut encoder);
+        renderer.render_all(&mut encoder, &self.target, None);
+        renderer.stage.resolve_pass_times(&mut encoder);
         let recorded = Instant::now();
         self.queue.submit([encoder.finish()]);
         let submitted = Instant::now();
-        let gpu = stage
+        let gpu = renderer
+            .stage
             .take_pass_times(&self.device)
             .iter()
             .map(|pass| pass.length())
@@ -538,18 +543,18 @@ impl Bench {
     /// took and how many frames it was.
     fn until_compiled(
         &self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         engine: &mut Engine<GpuExecutor>,
         shown: &[Shown],
     ) -> (Duration, u32) {
         let start = Instant::now();
         let mut frames = 0;
         loop {
-            self.frame(stage, engine, shown);
+            self.frame(renderer, engine, shown);
             frames += 1;
-            if !stage.compiling() {
+            if !renderer.stage.compiling() {
                 // The frame which draws them all.
-                self.frame(stage, engine, shown);
+                self.frame(renderer, engine, shown);
                 return (start.elapsed(), frames + 1);
             }
         }
@@ -558,24 +563,24 @@ impl Bench {
     /// The mean of `frames` frames, each drawing the next of `shown`.
     fn steady(
         &self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         engine: &mut Engine<GpuExecutor>,
         shown: &[&[Shown]],
         frames: u32,
     ) -> Frame {
         // One frame to settle.
-        self.frame(stage, engine, shown[shown.len() - 1]);
-        stage.time_passes(&self.device, &self.queue);
+        self.frame(renderer, engine, shown[shown.len() - 1]);
+        renderer.stage.time_passes(&self.device, &self.queue);
         let mut sum = Frame::default();
         for at in 0..frames {
-            let frame = self.frame(stage, engine, shown[at as usize % shown.len()]);
+            let frame = self.frame(renderer, engine, shown[at as usize % shown.len()]);
             sum.prepare += frame.prepare;
             sum.record += frame.record;
             sum.submit += frame.submit;
             sum.gpu += frame.gpu;
             sum.wall += frame.wall;
         }
-        stage.stop_timing_passes();
+        renderer.stage.stop_timing_passes();
         Frame {
             prepare: sum.prepare / frames,
             record: sum.record / frames,
@@ -663,11 +668,11 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &
             let _ = std::fs::remove_dir_all(cache);
             std::fs::create_dir_all(cache).unwrap();
         }
-        let mut stage = bench.stage(*cache);
-        let started = bench.start(&mut stage);
-        let before = stage.material_pipelines();
-        let (compiled, frames) = bench.until_compiled(&mut stage, &mut engine, &shown);
-        let pipelines = stage.material_pipelines() - before;
+        let mut renderer = bench.renderer(*cache);
+        let started = bench.start(&mut renderer);
+        let before = renderer.stage.material_pipelines();
+        let (compiled, frames) = bench.until_compiled(&mut renderer, &mut engine, &shown);
+        let pipelines = renderer.stage.material_pipelines() - before;
         println!(
             "  {run}: start {}, then all drawn after {} ({frames} frames), {pipelines} pipelines{}",
             ms(started),
@@ -677,12 +682,14 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &
                 n => format!(", {} each", ms(compiled / n as u32)),
             }
         );
-        if !stage.errors().is_empty() {
-            println!("  errors: {:?}", stage.errors());
+        if !renderer.stage.errors().is_empty() {
+            println!("  errors: {:?}", renderer.stage.errors());
         }
         if *run == "cold" {
-            let frame = bench.steady(&mut stage, &mut engine, &[&shown], options.frames);
-            let draws: Vec<usize> = (0..shown.len()).map(|index| stage.draws(index)).collect();
+            let frame = bench.steady(&mut renderer, &mut engine, &[&shown], options.frames);
+            let draws: Vec<usize> = (0..shown.len())
+                .map(|index| renderer.stage.draws(index))
+                .collect();
             println!(
                 "  {} views, {} draws",
                 draws.iter().filter(|draws| **draws > 0).count(),
@@ -700,8 +707,12 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &
             // all materials read, dragged.
             let (moved, moving) = moved(&shown);
             if moving > 0 {
-                let frame =
-                    bench.steady(&mut stage, &mut engine, &[&moved, &shown], options.frames);
+                let frame = bench.steady(
+                    &mut renderer,
+                    &mut engine,
+                    &[&moved, &shown],
+                    options.frames,
+                );
                 println!(
                     "  frame, constants of {moving} materials moving: prepare {}, record {}, submit {}, gpu {}, wall {}",
                     ms(frame.prepare),
@@ -728,15 +739,15 @@ fn edit(bench: &Bench, options: &Options) {
         .iter()
         .map(|graph| run(&mut engine, &bench.registry, graph).0)
         .collect();
-    let mut stage = bench.stage(None);
-    bench.start(&mut stage);
+    let mut renderer = bench.renderer(None);
+    bench.start(&mut renderer);
     let all = |engine: &Engine<GpuExecutor>, ran: &[Ran]| -> Vec<Shown> {
         ran.iter()
             .flat_map(|ran| shown(engine, &bench.registry, ran))
             .collect()
     };
     let shown = all(&engine, &ran);
-    bench.until_compiled(&mut stage, &mut engine, &shown);
+    bench.until_compiled(&mut renderer, &mut engine, &shown);
     println!("\nedit: one material among {}", shown.len());
 
     // The first Material Output of the first graph.
@@ -758,12 +769,12 @@ fn edit(bench: &Bench, options: &Options) {
         let (edited, _) = run(&mut engine, &bench.registry, &graphs[0]);
         ran[0] = edited;
         let shown = all(&engine, &ran);
-        let before = stage.material_pipelines();
-        let (_, frames) = bench.until_compiled(&mut stage, &mut engine, &shown);
+        let before = renderer.stage.material_pipelines();
+        let (_, frames) = bench.until_compiled(&mut renderer, &mut engine, &shown);
         println!(
             "  {what}: on screen after {} ({frames} frames), {} new pipelines",
             ms(start.elapsed()),
-            stage.material_pipelines() - before
+            renderer.stage.material_pipelines() - before
         );
     }
 }

@@ -23,8 +23,8 @@ use bevy::{
 use oneiroi::{
     glam as math,
     gpu::{
-        AutoDetail, DrawStage, DrawView, Environment, HostLight, SharedMaterial, SharedPipelines,
-        ViewMaterial, ViewSlice, images::ImageId, light::HDR_FORMAT,
+        AutoDetail, DrawStage, DrawView, HostLight, SharedMaterial, SharedPipelines, ViewMaterial,
+        ViewSlice, images::ImageId,
     },
     material::{MaterialSettings, default_material, standard_material},
     node::{Drawable, Topology},
@@ -151,7 +151,6 @@ struct Stage {
 impl Stage {
     fn new(
         device: &RenderDevice,
-        queue: &RenderQueue,
         drawables: &[Drawable],
         target @ (format, samples): Target,
         light: &HostLight,
@@ -159,11 +158,8 @@ impl Stage {
     ) -> Self {
         let device = device.wgpu_device();
         let mut stage = DrawStage::new(device, format)
-            .in_host(samples)
+            .with_samples(samples)
             .sharing_pipelines(shared);
-        // The shaders with a material need it for where the camera is, and none
-        // of its light.
-        stage.use_environment(Environment::dark(device, queue));
         stage.use_host_light(Some(light.clone()));
         stage.compile_in_background(device, drawables);
         let (default, settings) = (default_material(), MaterialSettings::default());
@@ -200,10 +196,10 @@ impl Stage {
     }
 }
 
-/// Whether a stage can draw into a target of `format`: light, or what the
-/// hardware encodes for the screen.
+/// Whether a stage can draw into a target of `format`: that of `Hdr`, or what
+/// the hardware encodes for the screen.
 fn can_draw_into(format: TextureFormat) -> bool {
-    format == HDR_FORMAT || format.is_srgb()
+    format == TextureFormat::Rgba16Float || format.is_srgb()
 }
 
 pub fn prepare(
@@ -256,7 +252,7 @@ pub fn prepare(
         let target = (view.target_format, msaa.samples());
         let shared = shared.entry(target).or_default();
         let drawables = &extracted.drawables;
-        let new = || Stage::new(&device, &queue, drawables, target, &light, shared);
+        let new = || Stage::new(&device, drawables, target, &light, shared);
         let stage = stages.entry(main).or_insert_with(new);
         if stage.target != target {
             *stage = new();
@@ -405,7 +401,7 @@ pub fn prepare_views(
             *index,
             device.wgpu_device(),
             queue,
-            // The depth is the one of Bevy.
+            // Only for what does not pick its own detail.
             (1, 1),
             &view.placed.drawable,
             view.placed.source(),
@@ -438,7 +434,7 @@ fn draw(
     if !stage.has_prepared() {
         return;
     }
-    stage.record_before(context.command_encoder());
+    stage.record_before(context.command_encoder(), false);
 
     let mut color = target.get_color_attachment();
     // The pass of Bevy's meshes comes right after and resolves both.

@@ -1,6 +1,6 @@
 //! How lit materials are lit: one sun and the light from all around, an
 //! environment prefiltered on the GPU once, when it is made. See
-//! `lighting.wgsl` in the core for how a material reads it.
+//! `lighting.wgsl` for how a material reads it.
 
 mod hdr;
 mod tonemap;
@@ -11,9 +11,8 @@ use std::{
 };
 
 use glam::{Mat4, Vec3};
-use oneiroi_core::shader::{Images as Access, LightingArgs};
 
-use crate::draw::ShadowContent;
+use crate::{draw::HostLight, shadows::ShadowContent};
 
 pub use hdr::{Equirect, HdrError, read_hdr, to_rgbe};
 pub use tonemap::{HDR_FORMAT, Tonemapper, tonemapped_at_texel};
@@ -118,8 +117,7 @@ const GLOSSY_SAMPLES: u32 = 256;
 const SH_SAMPLES: u32 = 64 * 256;
 
 /// An environment prefiltered for lighting, and the uniform which goes
-/// with it: what group [`LIGHTING_GROUP`](oneiroi_core::shader::LIGHTING_GROUP)
-/// of a draw shader with a material binds. Cheap to clone.
+/// with it: what [`our_light`] binds. Cheap to clone.
 #[derive(Clone)]
 pub struct Environment {
     /// The sun, and the exposure; for an image, a sun of no light where
@@ -136,34 +134,66 @@ pub struct Environment {
     sh: wgpu::Buffer,
     glossy: wgpu::TextureView,
     sampler: wgpu::Sampler,
-    /// The shadow map of the sun, which [`DrawStage`](crate::DrawStage)
+    /// The shadow map of the sun, which [`Renderer`](crate::Renderer)
     /// draws into.
     shadow: wgpu::TextureView,
     /// What `shadow` was drawn from, `None` if it has to be drawn again.
     /// Shared by clones like the map.
     shadow_content: Arc<Mutex<Option<ShadowContent>>>,
-    /// What stands in for the shadow map while it is drawn into: one texel,
-    /// so that masks read their images in the same group as they are lit.
-    no_shadow: wgpu::TextureView,
     shadow_sampler: wgpu::Sampler,
     /// The same for clones, which share everything above, and different
     /// for every other environment.
     id: u64,
 }
 
-/// The layout of group [`LIGHTING_GROUP`](oneiroi_core::shader::LIGHTING_GROUP):
-/// an [`Environment`], and the samplers and images of materials, see
-/// [`crate::images`], got at by `access`. The same for every device of the
-/// same features, so that pipelines made with one made elsewhere take the
-/// bind group of any.
-pub fn lighting_layout(device: &wgpu::Device, access: Access) -> wgpu::BindGroupLayout {
+/// How a lit material is lit: see `lighting.wgsl`. Light comes in already
+/// exposed.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct LightingArgs {
+    /// Where the camera is, `w = 1`, or the way back towards it, `w = 0`:
+    /// see [`eye_of`](oneiroi_core::shader::eye_of). Never zero.
+    eye: [f32; 4],
+    /// Towards the sun.
+    sun_direction: [f32; 4],
+    /// The illuminance of the sun times its colour, exposed.
+    sun: [f32; 4],
+    /// How much brighter the environment is drawn than it is stored,
+    /// exposed.
+    environment: f32,
+    /// How many mips the glossy cube map has.
+    mips: f32,
+    /// `1` where the sun casts shadows into the shadow map, `0` where not.
+    shadowed: f32,
+    /// The size of a texel of the shadow map, in world units.
+    shadow_texel: f32,
+    /// From the world to the clip space of the shadow map, column-major,
+    /// with reversed depth.
+    shadow: [[f32; 4]; 4],
+}
+
+/// Our light: one sun and an [`Environment`], for a [`DrawStage`] to light
+/// materials with. A light made again needs shaders of its own, so stages which
+/// [share](crate::SharedPipelines) them have to share the light too.
+///
+/// [`DrawStage`]: crate::DrawStage
+pub fn our_light(device: &wgpu::Device) -> HostLight {
+    HostLight::new(LIGHTING.into(), vec![lighting_layout(device)])
+}
+
+const LIGHTING: &str = include_str!("light/lighting.wgsl");
+
+/// The layout of the group [`our_light`] binds, an [`Environment`]: the first of
+/// [`HOST_LIGHT_GROUPS`](oneiroi_core::shader::HOST_LIGHT_GROUPS). The same for
+/// every device of the same features.
+fn lighting_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let fragment = wgpu::ShaderStages::FRAGMENT;
-    let mut entries = vec![
+    let entries = [
         wgpu::BindGroupLayoutEntry {
             binding: 0,
             visibility: fragment,
             ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                ty: wgpu::BufferBindingType::Uniform,
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
@@ -212,7 +242,6 @@ pub fn lighting_layout(device: &wgpu::Device, access: Access) -> wgpu::BindGroup
             count: None,
         },
     ];
-    entries.extend(crate::images::image_layout_entries(device, access));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Oneiroi Lighting"),
         entries: &entries,
@@ -264,16 +293,6 @@ impl Environment {
         Self::prefiltered(device, queue, *sky, 1.0, Source::Sky(sky.radiance_wgsl()))
     }
 
-    /// No light at all, for a stage which the host lights: nothing is prefiltered,
-    /// so no shader has to be compiled, which takes DX12 more than ten seconds.
-    /// There is no sun to cast shadows, so its shadow map is a texel.
-    pub fn dark(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        // wgpu clears both before they are read.
-        let glossy = glossy_texture(device, 1);
-        let sh = sh_buffer(device);
-        Self::of(device, queue, Sky::uniform(Vec3::ZERO), 1.0, &glossy, sh, 1)
-    }
-
     /// Prefilters an image of the light from all around, `intensity` times
     /// as bright as it is stored, on the GPU: see [`Environment::new`]. The
     /// texels of `image` wrap around the sphere from its top row, straight
@@ -318,26 +337,32 @@ impl Environment {
         intensity: f32,
         source: Source,
     ) -> Self {
-        let glossy = glossy_texture(device, GLOSSY_SIZE);
-        let sh = sh_buffer(device);
+        let glossy = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Oneiroi Glossy Environment"),
+            size: wgpu::Extent3d {
+                width: GLOSSY_SIZE,
+                height: GLOSSY_SIZE,
+                depth_or_array_layers: 6,
+            },
+            mip_level_count: GLOSSY_MIPS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba16Float,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let sh = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Oneiroi Environment SH"),
+            size: 9 * 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
         Self::prefilter(device, queue, &source, &glossy, &sh);
-        Self::of(device, queue, sky, intensity, &glossy, sh, SHADOW_SIZE)
-    }
 
-    /// What is lit by `glossy` and `sh`, with a shadow map of `shadow_size`.
-    fn of(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        sky: Sky,
-        intensity: f32,
-        glossy: &wgpu::Texture,
-        sh: wgpu::Buffer,
-        shadow_size: u32,
-    ) -> Self {
         let args = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Oneiroi Lighting Args"),
             size: size_of::<LightingArgs>() as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let glossy = glossy.create_view(&wgpu::TextureViewDescriptor {
@@ -353,11 +378,9 @@ impl Environment {
         });
         let shadow = crate::mesh::depth_texture_for(
             device,
-            (shadow_size, shadow_size),
+            (SHADOW_SIZE, SHADOW_SIZE),
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
-        let no_shadow =
-            crate::mesh::depth_texture_for(device, (1, 1), wgpu::TextureUsages::TEXTURE_BINDING);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Oneiroi Shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -375,7 +398,6 @@ impl Environment {
             sampler,
             shadow,
             shadow_content: Arc::new(Mutex::new(None)),
-            no_shadow,
             shadow_sampler,
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         };
@@ -636,16 +658,18 @@ impl Environment {
         self.shadow_content.lock().expect("never poisoned")
     }
 
-    /// What it binds of group [`LIGHTING_GROUP`](oneiroi_core::shader::LIGHTING_GROUP),
-    /// the bindings before the images of materials.
-    /// The entries of the lighting group, see [`lighting_layout`]: for
-    /// drawing into the shadow map (`depth`) with a stand-in for it, since
-    /// what is drawn into can not be read at the same time.
-    pub(crate) fn entries(&self, depth: bool) -> [wgpu::BindGroupEntry<'_>; 6] {
-        let shadow = match depth {
-            true => &self.no_shadow,
-            false => &self.shadow,
-        };
+    /// What [`our_light`] is lit by, to be bound to the first of
+    /// [`HOST_LIGHT_GROUPS`](oneiroi_core::shader::HOST_LIGHT_GROUPS).
+    pub fn bind_group(&self, device: &wgpu::Device) -> wgpu::BindGroup {
+        let entries = self.entries();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Oneiroi Lighting"),
+            layout: &lighting_layout(device),
+            entries: &entries,
+        })
+    }
+
+    fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 6] {
         [
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -665,18 +689,13 @@ impl Environment {
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::TextureView(shadow),
+                resource: wgpu::BindingResource::TextureView(&self.shadow),
             },
             wgpu::BindGroupEntry {
                 binding: 5,
                 resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
             },
         ]
-    }
-
-    /// The buffer of its arguments.
-    pub(crate) fn args(&self) -> &wgpu::Buffer {
-        &self.args
     }
 
     /// The same for clones and different for every other environment.
@@ -699,34 +718,6 @@ impl Environment {
     pub fn mips(&self) -> u32 {
         GLOSSY_MIPS
     }
-}
-
-/// The glossy cube map, with a mip for each size from `size` down to a texel.
-fn glossy_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Oneiroi Glossy Environment"),
-        size: wgpu::Extent3d {
-            width: size,
-            height: size,
-            depth_or_array_layers: 6,
-        },
-        mip_level_count: size.ilog2() + 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    })
-}
-
-/// The buffer of the 9 spherical harmonics.
-fn sh_buffer(device: &wgpu::Device) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Oneiroi Environment SH"),
-        size: 9 * 16,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        mapped_at_creation: false,
-    })
 }
 
 /// What an environment is prefiltered from.
@@ -896,3 +887,47 @@ fn cs_downsample(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(smaller, id.xy, sum / 4.0);
 }
 ";
+
+#[cfg(test)]
+mod tests {
+    use wgpu::naga;
+
+    use super::*;
+
+    /// A field added on one side only, or in another order, would shift all
+    /// that is behind it without any error: the bytes are only copied.
+    #[test]
+    fn arguments_are_laid_out_as_the_shader_reads_them() {
+        let module = naga::front::wgsl::parse_str(LIGHTING).unwrap();
+        let mut types = module.types.iter().map(|(_, ty)| ty);
+        let ty = types.find(|ty| ty.name.as_deref() == Some("LightingArgs"));
+        let naga::TypeInner::Struct { members, span } = &ty.unwrap().inner else {
+            panic!("it is a struct");
+        };
+        let members: Vec<_> = members
+            .iter()
+            .map(|member| (member.name.as_deref().unwrap(), member.offset as usize))
+            .collect();
+        macro_rules! fields {
+            ($($field:ident),+) => {{
+                // Does not compile where a field is missing.
+                let LightingArgs { $($field: _),+ } = bytemuck::Zeroable::zeroed();
+                [$((stringify!($field), std::mem::offset_of!(LightingArgs, $field))),+]
+            }};
+        }
+        assert_eq!(
+            members,
+            fields!(
+                eye,
+                sun_direction,
+                sun,
+                environment,
+                mips,
+                shadowed,
+                shadow_texel,
+                shadow
+            )
+        );
+        assert_eq!(size_of::<LightingArgs>(), *span as usize);
+    }
+}

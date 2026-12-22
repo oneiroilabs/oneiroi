@@ -8,6 +8,8 @@ pub mod items;
 pub mod light;
 pub mod mesh;
 pub mod orbit;
+pub mod renderer;
+mod shadows;
 mod timestamps;
 
 pub use background::PipelineCache;
@@ -27,6 +29,7 @@ pub use wgpu;
 
 pub use light::{Environment, HDR_FORMAT, Sky, Tonemapper};
 pub use mesh::{MeshData, MeshPreview};
+pub use renderer::Renderer;
 
 /// The instance flags oneiroi has to draw right under: those of the
 /// strictest host, without `DEBUG`. A host may leave out

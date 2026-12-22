@@ -10,7 +10,6 @@ mod pipelines;
 mod prepare;
 mod render;
 mod scatter;
-mod shadows;
 mod slices;
 mod times;
 mod uniforms;
@@ -22,7 +21,6 @@ pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::{HostLight, SharedPipelines};
 pub use prepare::DrawSource;
 pub use scatter::Scattered;
-pub(crate) use shadows::ShadowContent;
 pub use slices::ViewSlice;
 pub use times::{PassKind, PassTime};
 
@@ -34,7 +32,6 @@ use oneiroi_core::shader::{LodColors, ShaderError};
 use crate::{
     background::{Background, PipelineCache},
     images::Images,
-    light::{Environment, SunShadow},
 };
 
 use self::{
@@ -97,12 +94,12 @@ pub struct AutoDetail {
 /// It can draw the same elements into several views, like a camera and the
 /// shadow map of a light.
 ///
-/// Like [`MeshPreview`](crate::MeshPreview) it draws on top of what the target
-/// holds, brings its own depth buffer and expects reversed depth.
+/// It has no passes, no light and no shadow map of its own: it records its
+/// compute work with [`DrawStage::record_before`] and draws into the passes of
+/// whoever has them, like [`Renderer`](crate::Renderer) or a game engine, with
+/// reversed depth.
 pub struct DrawStage {
     target: Target,
-    /// Whether a host draws it, see [`DrawStage::in_host`].
-    hosted: bool,
     /// See [`DrawStage::share_split_room`].
     split_room: u32,
     /// By the name of the data type and the kind of shader. `None` when
@@ -119,32 +116,22 @@ pub struct DrawStage {
     /// What every view drawn in slices is drawn with, see
     /// [`DrawStage::use_slices`].
     slices: Vec<Vec<slices::UsedSlice>>,
-    /// What lit materials are lit with, see [`DrawStage::use_environment`].
-    environment: Option<Environment>,
-    /// What lights them instead, see [`DrawStage::use_host_light`].
+    /// What lights materials, see [`DrawStage::use_host_light`].
     host: Option<HostLight>,
     /// The images materials read, made the first time they are needed.
     images: Option<Images>,
-    /// The bind groups of the lighting group, in colour and in depth.
-    lighting_bound: Option<(material::LightingKey, [wgpu::BindGroup; 2])>,
-    /// Every page constants of materials are read from, which the lighting
-    /// group binds for devices with binding arrays.
+    /// The bind group of [`MATERIALS_GROUP`](oneiroi_core::shader::MATERIALS_GROUP).
+    materials_bound: Option<(material::MaterialsKey, wgpu::BindGroup)>,
+    /// Every page constants of materials are read from, which that group binds
+    /// for devices with binding arrays.
     pages: material::Pages,
-    /// Where the sun's shadow map is seen from, see
-    /// [`DrawStage::cast_shadows`].
-    shadow: Option<SunShadow>,
-    /// Which views are drawn into the shadow map, see
+    /// Which views are drawn into a shadow map, see
     /// [`DrawStage::shadow_view`].
     shadow_views: Vec<bool>,
-    /// Whether the shadow map is drawn this frame, see
-    /// [`DrawStage::keep_shadows`].
-    shadow_plan: shadows::ShadowPlan,
     errors: Vec<ShaderError>,
     /// Whether the device can run task and mesh shaders.
     mesh_shaders: bool,
     views: Vec<View>,
-    /// The depth buffers of the views, by their size.
-    depths: Vec<((u32, u32), wgpu::TextureView)>,
     /// What the prepass of every view counted.
     counts: Counts,
     bind_groups: usize,
@@ -182,21 +169,17 @@ impl DrawStage {
                 format: surface_format.add_srgb_suffix(),
                 samples: 1,
             },
-            hosted: false,
             split_room: LOD_SPLIT_CAPACITY,
             pipelines: HashMap::new(),
             materials: HashMap::new(),
             material_background: None,
             used: Vec::new(),
             slices: Vec::new(),
-            environment: None,
             host: None,
             images: None,
-            lighting_bound: None,
+            materials_bound: None,
             pages: Default::default(),
-            shadow: None,
             shadow_views: Vec::new(),
-            shadow_plan: Default::default(),
             errors: Vec::new(),
             // `ONEIROI_MESH_SHADERS=off` draws with vertex shaders anyway.
             mesh_shaders: device
@@ -205,7 +188,6 @@ impl DrawStage {
                 && !std::env::var("ONEIROI_MESH_SHADERS")
                     .is_ok_and(|value| value.eq_ignore_ascii_case("off")),
             views: Vec::new(),
-            depths: Vec::new(),
             counts: Counts::new(device, 1),
             bind_groups: 0,
             table_writes: 0,
@@ -277,12 +259,9 @@ impl DrawStage {
         self
     }
 
-    /// Draws into the passes of a host with [`DrawStage::draw_in`] instead
-    /// of passes of its own, with `samples` for each pixel. Views then need
-    /// no depth buffer.
-    pub fn in_host(mut self, samples: u32) -> Self {
+    /// Draws into passes with `samples` for each pixel, instead of one.
+    pub fn with_samples(mut self, samples: u32) -> Self {
         self.target.samples = samples;
-        self.hosted = true;
         self
     }
 
@@ -317,6 +296,7 @@ impl DrawStage {
     pub fn clear(&mut self) {
         for view in &mut self.views {
             view.prepared = None;
+            view.lacks_shader = false;
         }
     }
 }

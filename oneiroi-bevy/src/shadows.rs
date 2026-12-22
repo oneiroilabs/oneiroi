@@ -22,7 +22,7 @@ use bevy::{
         view::ExtractedView,
     },
 };
-use oneiroi::gpu::{DrawStage, DrawView, Environment};
+use oneiroi::gpu::{DrawStage, DrawView};
 
 use crate::{
     render::{self, Extracted, Stages, ViewKind},
@@ -104,9 +104,8 @@ fn prepare(
         };
         let device = device.wgpu_device();
         let mut stage = DrawStage::new(device, target.0)
-            .in_host(target.1)
+            .with_samples(target.1)
             .sharing_pipelines(shared);
-        stage.use_environment(Environment::dark(device, &queue));
         stage.compile_in_background(device, &extracted.drawables);
         shadows.stage = Some(stage);
     }
@@ -171,7 +170,7 @@ impl Shadows {
             return;
         }
         if !self.recorded.swap(true, Ordering::Relaxed) {
-            stage.record_before(context.command_encoder());
+            stage.record_before(context.command_encoder(), true);
         }
         let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("Oneiroi Shadow Pass"),

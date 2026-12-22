@@ -21,9 +21,7 @@ use oneiroi_nodes::{
     primitive::dim3::{Plane, Sphere, Torus},
     surface::Surface,
 };
-use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, Copies, DrawSource, DrawStage, DrawView, ViewMaterial,
-};
+use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, Renderer, ViewMaterial};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -100,7 +98,7 @@ impl<'a> Scene<'a> {
     }
 
     fn draw(&self, view_projection: Mat4, single_step: Option<SingleStep>) -> Drawn {
-        let mut stage = DrawStage::new(self.device, FORMAT);
+        let mut renderer = Renderer::new(self.device, FORMAT);
         let view = DrawView {
             view_projection,
             world: Affine3A::IDENTITY,
@@ -146,7 +144,7 @@ impl<'a> Scene<'a> {
         });
         // The patches are seen from both sides, like leaves: where they are
         // not, whether they face away has to be looked for.
-        stage.use_material(
+        renderer.stage.use_material(
             0,
             Some(ViewMaterial {
                 wgsl: &MATERIAL.into(),
@@ -161,9 +159,16 @@ impl<'a> Scene<'a> {
             }),
         );
         // The first time only asks for the pipeline of the material.
+        renderer.look_from(
+            self.device,
+            self.queue,
+            (WIDTH, HEIGHT),
+            view.view_projection,
+            None,
+        );
         for _ in 0..2 {
-            stage.clear();
-            stage.prepare_view(
+            renderer.stage.clear();
+            renderer.stage.prepare_view(
                 0,
                 self.device,
                 self.queue,
@@ -182,7 +187,7 @@ impl<'a> Scene<'a> {
                 }),
                 &view,
             );
-            stage.wait_for_pipelines();
+            renderer.stage.wait_for_pipelines();
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -194,7 +199,7 @@ impl<'a> Scene<'a> {
             })],
             ..Default::default()
         });
-        stage.render(&mut encoder, &target, None);
+        renderer.render_all(&mut encoder, &target, None);
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -209,17 +214,21 @@ impl<'a> Scene<'a> {
         );
         self.queue.submit([encoder.finish()]);
         staging.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
-        while stage.counting() {
-            stage.receive_counts();
+        while renderer.stage.counting() {
+            renderer.stage.receive_counts();
             self.device
                 .poll(wgpu::PollType::wait_indefinitely())
                 .unwrap();
         }
-        assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+        assert!(
+            renderer.stage.errors().is_empty(),
+            "{:?}",
+            renderer.stage.errors()
+        );
         Drawn {
             pixels: bytemuck::pod_collect_to_vec(&staging.get_mapped_range(..).unwrap()),
-            triangles: stage.triangles(0).unwrap(),
-            looked_at: stage.looked_at(0).unwrap(),
+            triangles: renderer.stage.triangles(0).unwrap(),
+            looked_at: renderer.stage.looked_at(0).unwrap(),
         }
     }
 }

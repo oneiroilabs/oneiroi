@@ -1,6 +1,6 @@
 // Lights a pixel of oneiroi the way Bevy lights one of a mesh with a
 // `StandardMaterial`. See `HOST_LIGHT_GROUPS` in oneiroi-core for what
-// `host_light` is given.
+// `host_eye` and `host_light` are asked for.
 
 import bevy_pbr::render::{
     mesh_types::MESH_FLAGS_SHADOW_RECEIVER_BIT,
@@ -8,6 +8,14 @@ import bevy_pbr::render::{
     pbr_functions::{apply_pbr_lighting, calculate_view, main_pass_post_lighting_processing},
     pbr_types::{STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT, pbr_input_new},
 };
+
+// Where the camera is, w = 1, or the way back towards it, w = 0.
+fn host_eye() -> vec4<f32> {
+    if (view.clip_from_view[3].w == 1.0) {
+        return vec4<f32>(view.world_from_view[2].xyz, 0.0);
+    }
+    return vec4<f32>(view.world_position, 1.0);
+}
 
 fn host_light(
     base_color: vec3<f32>,
@@ -20,6 +28,7 @@ fn host_light(
     position: vec3<f32>,
     normal: vec3<f32>,
     pixel: vec4<f32>,
+    footprint: f32,
 ) -> vec4<f32> {
     var in = pbr_input_new();
     in.material.base_color = vec4<f32>(base_color, 1.0);
@@ -53,5 +62,5 @@ fn host_light(
 @fragment
 fn keep_host_light(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
     let one = pixel.xyz;
-    return host_light(one, 0.0, 0.5, 0.5, 1.0, one, true, one, one, pixel);
+    return host_light(one, 0.0, 0.5, 0.5, 1.0, one, true, one, one, pixel, 1.0) + host_eye();
 }

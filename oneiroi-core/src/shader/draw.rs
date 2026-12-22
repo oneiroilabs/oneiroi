@@ -37,7 +37,7 @@ const DRAW_ARGS: &str = include_str!("wgsl/draw_args.wgsl");
 const SURFACE_STAGES: &str = include_str!("wgsl/surface_stages.wgsl");
 
 const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
-const LIGHTING: &str = include_str!("wgsl/lighting.wgsl");
+const SEEN: &str = include_str!("wgsl/seen.wgsl");
 const PLACED_NORMAL: &str = include_str!("wgsl/placed_normal.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
@@ -396,19 +396,23 @@ pub struct DrawMaterial<'a> {
     /// [`Generated::textures`](crate::material::Generated::textures).
     pub textures: u32,
     pub images: Images,
-    /// Lights it instead of the environment and the sun of the
-    /// [`LightingArgs`](super::LightingArgs), if it is given: WGSL of a host
-    /// with a light of its own, see [`HOST_LIGHT_GROUPS`].
+    /// What lights it: WGSL of whoever draws, see [`HOST_LIGHT_GROUPS`].
+    /// Without, it is drawn in its own colour, lit or not.
     pub host: Option<&'a str>,
 }
 
-/// The groups the light of a host may bind, behind the two of a draw shader.
+/// The groups a light may bind, behind the two of a draw shader. What draws
+/// brings it, for materials to look like everything else there.
 ///
 /// Its WGSL has everything it needs besides, no name which is in a draw shader
-/// already, and this function, which returns the colour of a pixel the way it is
-/// written into the target:
+/// already, and these two functions. The first says where the camera is, with
+/// `w = 1`, or for one without perspective the way back towards it, `w = 0`.
+/// The second returns the colour of a pixel the way it is written into the
+/// target:
 ///
 /// ```wgsl
+/// fn host_eye() -> vec4<f32>
+///
 /// fn host_light(
 ///     base_color: vec3<f32>,
 ///     metallic: f32,
@@ -420,21 +424,22 @@ pub struct DrawMaterial<'a> {
 ///     position: vec3<f32>, // in the world
 ///     normal: vec3<f32>,   // in the world, of the side which is seen
 ///     pixel: vec4<f32>,    // `@builtin(position)`
+///     footprint: f32,      // how far apart pixels are there, in the world
 /// ) -> vec4<f32>
 /// ```
 ///
 /// It may start with `enable` directives, each on a line of its own.
-pub const HOST_LIGHT_GROUPS: [u32; 2] = [LIGHTING_GROUP + 1, LIGHTING_GROUP + 2];
+pub const HOST_LIGHT_GROUPS: [u32; 2] = [MATERIALS_GROUP + 1, MATERIALS_GROUP + 2];
 
 /// How a draw shader with a material gets at its images.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Images {
-    /// All images the host has are an array in the lighting group, at
+    /// All images the host has are an array in [`MATERIALS_GROUP`], at
     /// [`IMAGES_BINDING`], and the entries of the material's constants
     /// are followed by where in it each of its images is: the `x` of an
     /// entry each, in their order. All pages constants are in are an
-    /// array in the lighting group as well, at [`MATERIAL_PAGES_BINDING`].
+    /// array in that group as well, at [`MATERIAL_PAGES_BINDING`].
     #[default]
     Bindless,
     /// The images of the material are bound with every draw of it, in
@@ -457,7 +462,7 @@ pub const MATERIAL_BINDING: u32 = 11;
 
 /// Where all pages constants of materials are in are bound for
 /// [`Images::Bindless`]: a partially bound `binding_array` of read-only
-/// `array<u32>`s in the lighting group, behind the images. Not in group 0:
+/// `array<u32>`s in [`MATERIALS_GROUP`], behind the images. Not in group 0:
 /// it binds uniforms, which no group with a binding array may.
 pub const MATERIAL_PAGES_BINDING: u32 = IMAGES_BINDING + 1;
 
@@ -468,32 +473,26 @@ pub const MATERIAL_PAGE_SLOTS_BINDING: u32 = IMAGE_SLOTS_BINDING + MAX_MATERIAL_
 
 /// How many pages the constants of the materials of one draw may be in,
 /// without binding arrays: storage buffers are few, as few as 8 in a stage,
-/// and the fragments of a material read three others.
+/// and the fragments of a material may read two others.
 pub const MATERIAL_PAGE_SLOTS: u32 = 4;
 
 /// Where the images of a material are bound for [`Images::Slots`]: one
 /// `texture_2d<f32>` each in group 0, from this binding on.
 pub const IMAGE_SLOTS_BINDING: u32 = 12;
 
-/// Where in the lighting group the samplers of images are, one for every
+/// Where in [`MATERIALS_GROUP`] the samplers of images are, one for every
 /// [sampler](crate::material::sampler), from this binding on: filtering
 /// samplers with mips, in any way images are bound.
-pub const SAMPLERS_BINDING: u32 = 6;
+pub const SAMPLERS_BINDING: u32 = 0;
 
-/// Where in the lighting group all images are for [`Images::Bindless`]:
+/// Where in [`MATERIALS_GROUP`] all images are for [`Images::Bindless`]:
 /// a `binding_array<texture_2d<f32>>`, partially bound.
 pub const IMAGES_BINDING: u32 = SAMPLERS_BINDING + SAMPLERS;
 
-/// The group of how a lit material is lit, in every draw shader with a
-/// material, lit or not: binding 0 the [`LightingArgs`](super::LightingArgs)
-/// (uniform), 1 the radiance of the environment as 9 spherical harmonics
-/// (read-only storage, `array<vec4<f32>, 9>`), 2 the glossy cube map,
-/// prefiltered by roughness along its mips, 3 its filtering sampler, 4 the
-/// shadow map of the sun (`texture_depth_2d`), 5 its comparison sampler
-/// (greater or equal, reversed depth), and then the samplers and images
-/// of materials, see [`SAMPLERS_BINDING`] and [`IMAGES_BINDING`]. All for
-/// fragments only.
-pub const LIGHTING_GROUP: u32 = 1;
+/// The group of what all materials read, in every draw shader with one: the
+/// samplers and images, see [`SAMPLERS_BINDING`] and [`IMAGES_BINDING`], and
+/// the pages of constants, see [`MATERIAL_PAGES_BINDING`]. For fragments only.
+pub const MATERIALS_GROUP: u32 = 1;
 
 /// What the vertex stage hands the fragment stage, and
 /// `fn material_vertex(out, shape, uv, point)`, which every vertex calls
@@ -587,34 +586,33 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
             "    if (surface.alpha < surface.alpha_cutoff) {\n        discard;\n    }\n"
         }
     };
-    // What compares a pixel with those next to it comes before anything
-    // can branch or discard, where the derivatives of a quad still hold.
-    let seen = "    let seen = lighting_seen_side(world, normal);\n";
-    let footprint = "    let footprint = lighting_footprint(world);\n";
-    let (before, shade) = match (material.settings.lighting, material.host) {
-        (Lighting::Unlit, None) => (
-            String::new(),
+    let (before, shade, light) = match material.host {
+        // In its own colour, with nothing which lights it.
+        None => (
+            "",
             "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);".to_owned(),
+            String::new(),
         ),
-        (Lighting::Lit, None) => (
-            format!("{footprint}{seen}"),
-            "    let lit = lighting_shade(surface, world, seen, footprint);
-    return vec4<f32>(lit + surface.emissive, 1.0);"
-                .to_owned(),
-        ),
-        // What a host does to a colour besides, like fog, it does to an unlit
-        // one as well.
-        (lighting, Some(_)) => {
-            let (emissive, lit) = match lighting {
+        Some(host) => {
+            // What a host does to a colour besides, like fog, it does to an
+            // unlit one as well.
+            let (emissive, lit) = match material.settings.lighting {
                 Lighting::Lit => ("surface.emissive", true),
                 Lighting::Unlit => ("surface.base_color + surface.emissive", false),
             };
             (
-                seen.to_owned(),
+                // What compares a pixel with those next to it comes before
+                // anything can branch or discard, where the derivatives of a
+                // quad still hold.
+                "    let footprint = surface_footprint(world);
+    let seen = surface_seen_side(world, normal);
+",
                 format!(
                     "    return host_light(surface.base_color, surface.metallic, surface.perceptual_roughness,
-        surface.reflectance, surface.occlusion, {emissive}, {lit}, world, normalize(seen), input.position);"
+        surface.reflectance, surface.occlusion, {emissive}, {lit}, world, normalize(seen), input.position,
+        footprint);"
                 ),
+                format!("{}\n{SEEN}", super::without_enables(host)),
             )
         }
     };
@@ -623,9 +621,8 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
         "{constants}
 {images}
 {MATERIAL_INTERFACE}
-{LIGHTING}
 {PLACED_NORMAL}
-{host}
+{light}
 {wgsl}
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
@@ -645,7 +642,6 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
 {discard}{shade}
 }}",
         wgsl = material.wgsl,
-        host = super::without_enables(material.host.unwrap_or_default()),
         constants = material_constants(material.images),
         images = material_images(material),
     );
@@ -686,7 +682,7 @@ fn material_constants(images: Images) -> String {
     words: array<u32>,
 }}
 
-@group({LIGHTING_GROUP}) @binding({MATERIAL_PAGES_BINDING}) var<storage, read> material_pages: binding_array<MaterialPage>;
+@group({MATERIALS_GROUP}) @binding({MATERIAL_PAGES_BINDING}) var<storage, read> material_pages: binding_array<MaterialPage>;
 
 fn material_word(page: u32, at: u32) -> u32 {{
     return material_pages[page].words[at];
@@ -741,7 +737,7 @@ fn material_constant(index: u32) -> vec4<f32> {{
 /// [`BAKE_ENTRIES`](crate::material::BAKE_ENTRIES): its `constants` in group
 /// 0 at [`MATERIAL_BINDING`], its `textures` images bound one each from
 /// [`IMAGE_SLOTS_BINDING`] on, since the images it bakes into are among
-/// all the others, and the samplers in group [`LIGHTING_GROUP`] from
+/// all the others, and the samplers in group [`MATERIALS_GROUP`] from
 /// [`SAMPLERS_BINDING`] on, the same as for drawing. Behind its constants
 /// is one more, the period of its tile in `x`, see
 /// [`BakePlan::period`](crate::material::BakePlan::period).
@@ -782,7 +778,7 @@ fn material_images(material: DrawMaterial<'_>) -> String {
     for sampler_index in 0..SAMPLERS {
         let _ = writeln!(
             out,
-            "@group({LIGHTING_GROUP}) @binding({}) var material_sampler_{sampler_index}: sampler;",
+            "@group({MATERIALS_GROUP}) @binding({}) var material_sampler_{sampler_index}: sampler;",
             SAMPLERS_BINDING + sampler_index
         );
     }
@@ -802,7 +798,7 @@ fn material_images(material: DrawMaterial<'_>) -> String {
         Images::Bindless => {
             let _ = writeln!(
                 out,
-                "@group({LIGHTING_GROUP}) @binding({IMAGES_BINDING}) var material_images: binding_array<texture_2d<f32>>;
+                "@group({MATERIALS_GROUP}) @binding({IMAGES_BINDING}) var material_images: binding_array<texture_2d<f32>>;
 
 fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32> {{
     let dx = dpdx(uv);

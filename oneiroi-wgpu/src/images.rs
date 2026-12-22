@@ -127,13 +127,12 @@ pub(crate) fn page_count(device: &wgpu::Device) -> u32 {
     MAX_MATERIAL_PAGES.min(limit / 4)
 }
 
-/// The entries of the lighting group for the images of materials on
+/// The layout of [`MATERIALS_GROUP`](oneiroi_core::shader::MATERIALS_GROUP) on
 /// `device`: a sampler for every way an image is read, and the array of
-/// images and the array of pages of constants for [`Access::Bindless`].
-pub(crate) fn image_layout_entries(
-    device: &wgpu::Device,
-    access: Access,
-) -> Vec<wgpu::BindGroupLayoutEntry> {
+/// images and the array of pages of constants for [`Access::Bindless`]. The
+/// same for every device of the same features, so that pipelines made with one
+/// made elsewhere take the bind group of any.
+pub(crate) fn materials_layout(device: &wgpu::Device, access: Access) -> wgpu::BindGroupLayout {
     let fragment = wgpu::ShaderStages::FRAGMENT;
     let mut entries: Vec<_> = (0..SAMPLERS)
         .map(|sampler_index| wgpu::BindGroupLayoutEntry {
@@ -165,7 +164,10 @@ pub(crate) fn image_layout_entries(
             count: std::num::NonZeroU32::new(page_count(device)),
         });
     }
-    entries
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Oneiroi Materials"),
+        entries: &entries,
+    })
 }
 
 /// Every image materials read, on the GPU.
@@ -323,27 +325,23 @@ impl Images {
         &self.samplers
     }
 
-    /// The bind group of `layout` of `entries` and then the samplers, and
-    /// for [`Access::Bindless`] all images and `pages`, at least one: what
-    /// goes with [`image_layout_entries`].
+    /// The bind group of [`materials_layout`]: the samplers, and for
+    /// [`Access::Bindless`] all images and `pages`, at least one.
     pub(crate) fn bind_group(
         &self,
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        entries: &[wgpu::BindGroupEntry<'_>],
         pages: &[wgpu::BufferBinding<'_>],
     ) -> wgpu::BindGroup {
         let views: Vec<&wgpu::TextureView> = self.views.iter().collect();
-        let mut entries = entries.to_vec();
-        entries.extend(
-            self.samplers
-                .iter()
-                .enumerate()
-                .map(|(sampler_index, sampler)| wgpu::BindGroupEntry {
-                    binding: SAMPLERS_BINDING + sampler_index as u32,
-                    resource: wgpu::BindingResource::Sampler(sampler),
-                }),
-        );
+        let mut entries: Vec<_> = self
+            .samplers
+            .iter()
+            .enumerate()
+            .map(|(sampler_index, sampler)| wgpu::BindGroupEntry {
+                binding: SAMPLERS_BINDING + sampler_index as u32,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            })
+            .collect();
         if self.access == Access::Bindless {
             entries.push(wgpu::BindGroupEntry {
                 binding: IMAGES_BINDING,
@@ -355,8 +353,8 @@ impl Images {
             });
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Oneiroi Lighting"),
-            layout,
+            label: Some("Oneiroi Materials"),
+            layout: &materials_layout(device, self.access),
             entries: &entries,
         })
     }

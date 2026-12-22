@@ -21,10 +21,10 @@ use bevy::{
 };
 use oneiroi::{
     gpu::HostLight,
-    shader::{HOST_LIGHT_GROUPS, LIGHTING_GROUP},
+    shader::{HOST_LIGHT_GROUPS, MATERIALS_GROUP},
 };
 
-/// `host_light`, made of the functions of Bevy.
+/// `host_eye` and `host_light`, made of the functions of Bevy.
 const LIGHT: &str = include_str!("light.wesl");
 const LIGHT_ID: AssetId<Shader> = AssetId::Uuid {
     uuid: Uuid::from_u128(0x6f6e_6569_726f_695f_6c69_6768_7400_0001),
@@ -195,7 +195,10 @@ fn join(
     Some(AsyncComputeTaskPool::get().spawn(async move {
         let mut shaders = shaders.lock().unwrap_or_else(PoisonError::into_inner);
         match shaders.get(name_of(key), LIGHT_ID, &defs) {
-            Ok(wgsl) => Some(HostLight::new(Arc::from(behind_ours(&wgsl)), layouts)),
+            Ok(wgsl) => Some(HostLight::new(
+                Arc::from(behind_ours(&wgsl)),
+                layouts.to_vec(),
+            )),
             Err(ShaderCacheError::ShaderImportNotYetAvailable) => None,
             Err(error) => {
                 error!("the light of Bevy does not compile: {error}");
@@ -225,7 +228,7 @@ fn global_defs(device: &RenderDevice) -> Vec<ShaderDefVal> {
 /// doesn't know which number it is bound to, so the very ones Bevy's meshes are
 /// drawn with fit.
 fn behind_ours(wgsl: &str) -> String {
-    const { assert!(HOST_LIGHT_GROUPS[0] > LIGHTING_GROUP && LIGHTING_GROUP == 1) };
+    const { assert!(HOST_LIGHT_GROUPS[0] > MATERIALS_GROUP && MATERIALS_GROUP == 1) };
     let [view, arrays] = HOST_LIGHT_GROUPS;
     wgsl.replace("@group(0)", &format!("@group({view})"))
         .replace("@group(1)", &format!("@group({arrays})"))

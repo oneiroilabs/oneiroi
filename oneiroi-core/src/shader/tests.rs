@@ -370,19 +370,6 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
         view_projection, light, color, world, offset, rings, sides; _padding
     });
     assert_same_layout!(
-        &draw,
-        LightingArgs {
-            eye,
-            sun_direction,
-            sun,
-            environment,
-            mips,
-            shadowed,
-            shadow_texel,
-            shadow
-        }
-    );
-    assert_same_layout!(
         &super::draw(&instances).unwrap().wgsl,
         CopyArgs {
             rows_offset,
@@ -437,9 +424,13 @@ fn a_host_lights_what_a_material_gives_it() {
     let host = "enable wgpu_binding_array;
 enable f16;
 @group(2) @binding(0) var<uniform> host_tint: vec4<f32>;
+fn host_eye() -> vec4<f32> {
+    return host_tint;
+}
 fn host_light(base_color: vec3<f32>, metallic: f32, perceptual_roughness: f32,
     reflectance: f32, occlusion: f32, emissive: vec3<f32>, lit: bool,
-    position: vec3<f32>, normal: vec3<f32>, pixel: vec4<f32>) -> vec4<f32> {
+    position: vec3<f32>, normal: vec3<f32>, pixel: vec4<f32>,
+    footprint: f32) -> vec4<f32> {
     return host_tint * f32(f16(metallic));
 }";
     for (lighting, images) in [
@@ -465,6 +456,5 @@ fn host_light(base_color: vec3<f32>, metallic: f32, perceptual_roughness: f32,
         assert_eq!(draw.matches("enable wgpu_binding_array;").count(), 1);
         let fragment = draw.split("fn fs_main").nth(1).unwrap();
         assert!(fragment.contains("host_light("));
-        assert!(!fragment.contains("lighting_shade("));
     }
 }

@@ -3,32 +3,6 @@
 
 use super::MAX_LOD_LEVEL;
 
-/// How a lit material is lit, the uniform of group 1 of a draw shader
-/// with a material: see `lighting.wgsl`. Light comes in already exposed.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct LightingArgs {
-    /// Where the camera is, `w = 1`, or the way back towards it, `w = 0`:
-    /// see [`eye_of`]. Unlike [`LodArgs::eye`] never zero.
-    pub eye: [f32; 4],
-    /// Towards the sun.
-    pub sun_direction: [f32; 4],
-    /// The illuminance of the sun times its colour, exposed.
-    pub sun: [f32; 4],
-    /// How much brighter the environment is drawn than it is stored,
-    /// exposed.
-    pub environment: f32,
-    /// How many mips the glossy cube map has.
-    pub mips: f32,
-    /// `1` where the sun casts shadows into the shadow map, `0` where not.
-    pub shadowed: f32,
-    /// The size of a texel of the shadow map, in world units.
-    pub shadow_texel: f32,
-    /// From the world to the clip space of the shadow map, column-major,
-    /// with reversed depth.
-    pub shadow: [[f32; 4]; 4],
-}
-
 /// The uniform of a [`DrawShader`](super::DrawShader).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]

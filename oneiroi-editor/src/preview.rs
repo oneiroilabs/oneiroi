@@ -26,7 +26,7 @@ use oneiroi_core::{
     store::Handle,
 };
 use oneiroi_wgpu::{
-    AutoDetail, DetailBudget, DrawStage, DrawView, MeshData, MeshPreview, PipelineCache,
+    AutoDetail, DetailBudget, DrawStage, DrawView, MeshData, MeshPreview, PipelineCache, Renderer,
     SharedMaterial, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::ImageId,
@@ -276,7 +276,7 @@ fn pipeline_cache_dir() -> Option<std::path::PathBuf> {
 }
 
 pub struct PreviewPipeline {
-    stage: DrawStage,
+    renderer: Renderer,
     mesh: MeshPreview,
     /// The sky behind what is drawn, and what brings its light to the
     /// screen: everything is drawn into light first.
@@ -446,10 +446,10 @@ impl Pipeline for PreviewPipeline {
         format: iced::wgpu::TextureFormat,
     ) -> Self {
         let environment = Environment::new(device, queue, &Sky::default());
-        let mut stage = DrawStage::new(device, HDR_FORMAT);
-        stage.use_environment(environment.clone());
+        let mut renderer = Renderer::new(device, HDR_FORMAT);
+        renderer.use_environment(environment.clone());
         Self {
-            stage,
+            renderer,
             mesh: MeshPreview::new(device, HDR_FORMAT),
             tonemapper: Tonemapper::new(device, queue, format),
             environment,
@@ -495,13 +495,13 @@ impl Primitive for Shot {
         if let Some(hdr) = &pipeline.hdr {
             match pipeline.draw_state {
                 DrawState::Nothing => {}
-                DrawState::Value => pipeline.stage.render_all(encoder, hdr, None),
+                DrawState::Value => pipeline.renderer.render_all(encoder, hdr, None),
                 DrawState::Mesh => pipeline.mesh.render(encoder, hdr, None),
             }
         }
         // The timestamps of the passes of the stage, picked up a frame or
         // two later, see `Session::draw_times`.
-        pipeline.stage.resolve_pass_times(encoder);
+        pipeline.renderer.stage.resolve_pass_times(encoder);
         pipeline
             .tonemapper
             .resolve(encoder, target, Some(pipeline.bounds));
@@ -528,11 +528,14 @@ impl Shot {
         if session.engine().executor().gpu().is_none() {
             pipeline.attach(session, device, queue);
         }
-        compiled(session, &pipeline.stage);
+        compiled(session, &pipeline.renderer.stage);
         // What arrived of what was measured of earlier frames, before this
         // one is measured the way the monitor asks.
         session.set_metrics(self.metrics);
-        pipeline.stage.set_metrics(device, queue, self.metrics);
+        pipeline
+            .renderer
+            .stage
+            .set_metrics(device, queue, self.metrics);
         pipeline.receive_pass_times(session);
         {
             let _span = crate::profile::span("prepare.run");
@@ -586,7 +589,7 @@ impl Shot {
         match &scene.shown {
             PreviewContent::Nothing => {}
             PreviewContent::Items(drawn) => {
-                pipeline.stage.clear();
+                pipeline.renderer.stage.clear();
                 // Materials which can be baked are, before anything is drawn
                 // with them: again whenever their values or images changed.
                 {
@@ -594,7 +597,7 @@ impl Shot {
                     pipeline.bakes.update(
                         device,
                         queue,
-                        &mut pipeline.stage,
+                        &mut pipeline.renderer.stage,
                         &mut pipeline.textures,
                         session,
                         &scene,
@@ -667,7 +670,7 @@ impl PreviewPipeline {
         if let Some(cache) = pipeline_cache_dir().and_then(|dir| PipelineCache::open(device, &dir))
         {
             gpu.use_pipeline_cache(cache.clone());
-            self.stage.use_pipeline_cache(cache);
+            self.renderer.stage.use_pipeline_cache(cache);
         }
         // Without it a lost device shows up only later, as some buffer
         // which is invalid, far away from why.
@@ -677,14 +680,15 @@ impl PreviewPipeline {
         let _span = crate::profile::span("prepare.start compiling");
         crate::profile::mark(format!("device attached: {:?}", device.adapter_info()));
         gpu.compile_in_background(registry.iter());
-        self.stage
+        self.renderer
+            .stage
             .compile_in_background(device, registry.drawables());
         // The materials most surfaces are drawn with: the default one and
         // every Standard Material of the usual settings.
         let default = default_material();
         let standard = standard_material(&MaterialSettings::default());
         let tiled = baked_material(&MaterialSettings::default(), BakeDomain::Meters);
-        self.stage.compile_materials_in_background(
+        self.renderer.stage.compile_materials_in_background(
             device,
             registry.drawables(),
             &[
@@ -704,12 +708,12 @@ impl PreviewPipeline {
 
     /// Hands what arrived of the passes of earlier frames to the monitor.
     fn receive_pass_times(&mut self, session: &mut Session) {
-        self.stage.receive_pass_times();
+        self.renderer.stage.receive_pass_times();
         session.draw_times.clear();
         session
             .draw_times
-            .extend_from_slice(self.stage.pass_times());
-        session.measures_gpu = self.stage.measures_gpu();
+            .extend_from_slice(self.renderer.stage.pass_times());
+        session.measures_gpu = self.renderer.stage.measures_gpu();
     }
 
     /// Lights with what was picked, once it is ready.
@@ -721,7 +725,7 @@ impl PreviewPipeline {
     ) {
         let picked = session.environment.as_ref();
         if let Some(environment) = self.lights.update(picked, &self.environment, device, queue) {
-            self.stage.use_environment(environment.clone());
+            self.renderer.use_environment(environment.clone());
             self.environment = environment;
         }
         if session.light != *self.lights.light() {
@@ -761,7 +765,7 @@ impl PreviewPipeline {
         device: &iced::wgpu::Device,
         queue: &iced::wgpu::Queue,
     ) -> bool {
-        let images = self.stage.images(device, queue);
+        let images = self.renderer.stage.images(device, queue);
         let changed = self.textures.update(images, device, queue);
         if changed {
             session.bake_errors.clear();
@@ -790,10 +794,11 @@ impl PreviewPipeline {
         let sky = *self.environment.sky();
         let shadow = (self.sun().then(|| session.last_bounds()).flatten())
             .map(|(center, radius)| SunShadow::around(&sky, center, radius));
-        self.stage.cast_shadows(shadow);
+        let seen = view.view_projection;
+        self.renderer.look_from(device, queue, size, seen, shadow);
         // Nothing in the shadow map moves with the camera: while it is there,
         // only what the camera sees is prepared.
-        let kept = self.stage.keep_shadows(self.materials.casters);
+        let kept = self.renderer.keep_shadows(self.materials.casters);
         let shadow_view = shadow.filter(|_| !kept).map(|shadow| DrawView {
             view_projection: shadow.view_projection,
             rings: 1,
@@ -837,7 +842,7 @@ impl PreviewPipeline {
                     continue;
                 }
                 let index = index + if casts { spans.len() } else { 0 };
-                self.stage.shadow_view(index, casts);
+                self.renderer.stage.shadow_view(index, casts);
                 let mut view = view;
                 if !surface {
                     view.color = Vec3::new(1.0, 0.75, 0.3);
@@ -852,25 +857,26 @@ impl PreviewPipeline {
                             material: self.materials.of(slice, &constants),
                         })
                         .collect();
-                    self.stage.use_slices(index, &materials);
+                    self.renderer.stage.use_slices(index, &materials);
                     let (drawable, source) = (&placed.drawable, placed.source());
-                    self.stage
+                    self.renderer
+                        .stage
                         .prepare_view(index, device, queue, size, drawable, source, &view);
                     self.draw_state = DrawState::Value;
                 } else if casts {
-                    self.stage.redraw_shadows();
+                    self.renderer.redraw_shadows();
                 }
                 // What was counted arrives a few frames later, for every
                 // surface which is drawn.
                 if surface && !casts {
                     let sum = |sum: Option<u32>, of: Option<u32>| Some(sum? + of?);
-                    triangles = sum(triangles, self.stage.triangles(index));
-                    turned_away = sum(turned_away, self.stage.turned_away(index));
+                    triangles = sum(triangles, self.renderer.stage.triangles(index));
+                    turned_away = sum(turned_away, self.renderer.stage.turned_away(index));
                 }
             }
         }
 
-        session.drawn_with = Some(match self.stage.uses_mesh_shaders() {
+        session.drawn_with = Some(match self.renderer.stage.uses_mesh_shaders() {
             true => "mesh shaders",
             false => "vertex shaders",
         });
@@ -925,7 +931,7 @@ struct FrameMaterials {
     /// The images of all of them, one after the other.
     images: Vec<ImageId>,
     /// Says whether the shadow map still shows the scene, see
-    /// [`DrawStage::keep_shadows`].
+    /// [`Renderer::keep_shadows`].
     casters: u64,
 }
 

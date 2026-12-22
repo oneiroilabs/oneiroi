@@ -4,6 +4,16 @@
 mesh is made: every vertex is worked out in the shader from its patch and its
 index.
 
+It has no light and no passes of its own. Whoever draws with it brings both: the
+`Renderer` of the editor, or a game engine like [Bevy](./bevy.md).
+
+| | `DrawStage` | `Renderer` |
+|---|---|---|
+| Finds what is seen and how fine it is | ✓ | |
+| Compiles shaders, holds images and constants | ✓ | |
+| Depth buffer, passes, the shadow map of the sun | | ✓ |
+| What a material looks like in the light | | ✓ |
+
 ## A frame
 
 Before the draw, compute passes find what there is to see, for all views
@@ -63,7 +73,7 @@ close view of a million copies. Mesh shaders are used where the device has them.
 The sun has a shadow map of 2048², fitted around the scene. It is **kept until
 something in it changes**, since nothing in it moves with the camera. That
 saves about 1 ms per frame in the meadow.
-- `DrawStage::keep_shadows` takes a number for everything which casts a shadow.
+- `Renderer::keep_shadows` takes a number for everything which casts a shadow.
   **Whatever changes a shadow has to go into it**, or the shadow goes stale.
 - Points are looked up a little off the surface: up to three texels, plus two
   pixels, because the map may be drawn finer than the screen.
@@ -81,6 +91,7 @@ saves about 1 ms per frame in the meadow.
 | Holding all points of a piece in one thread | It spilled registers into memory: 54 MB of writes per frame. A thread for each point took the look from 362 to 162 µs |
 | Finer steps for everything small | See the limit above |
 | Longer steps for small copies only | 4% faster. Measuring the error replaced it |
+| A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
 **A trap:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
 look wrong and drew hidden pieces, where DX12 got it right. The loop is written
