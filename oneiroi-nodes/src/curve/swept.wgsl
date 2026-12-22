@@ -8,7 +8,7 @@ fn surface_at(piece: SweptPatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
     let outline = curve_point(piece.profile, uv.y).position;
     let frame = row.frame;
     let across = frame.normal * outline.x + frame.binormal * outline.y;
-    if (piece.kind != 0u) {
+    if (piece.kind != PatchKind_Side) {
         return SurfacePoint(frame.position + across * row.scale * piece.scale.x, row.facing);
     }
     let tangent = curve_tangent(piece.profile, uv.y).xy;
@@ -35,7 +35,7 @@ fn surface_at(piece: SweptPatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
 // The same as `SweptPatch::meters`.
 fn surface_meters(piece: SweptPatch, uv: vec2<f32>) -> vec2<f32> {
     let scale = sweep_row_scale(piece.kind, piece.scale, uv.x);
-    if (piece.kind != 0u) {
+    if (piece.kind != PatchKind_Side) {
         return curve_point(piece.profile, uv.y).position.xy * scale * piece.scale.x;
     }
     let around = piece.profile.cumulative_length - piece.profile.length + curve_length_until(piece.profile, uv.y);

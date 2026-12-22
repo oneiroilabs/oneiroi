@@ -49,7 +49,7 @@ fn to_nurbs_revolved(profile: ToNurbsProfile, turn: u32, scale: vec3<f32>, rotat
         var turned = nurbs_arc(point.xyz / point.w, vec3<f32>(0.0, 1.0, 0.0), from_, to, point.w);
         for (var j = 0u; j < 4u; j++) {
             let q = turned[j];
-            turned[j] = vec4<f32>(primitive_rotate(rotation, q.xyz * scale) + origin * q.w, q.w);
+            turned[j] = vec4<f32>(quat_rotate(rotation, q.xyz * scale) + origin * q.w, q.w);
         }
         rows[i] = nurbs_mat(turned);
     }
@@ -59,10 +59,10 @@ fn to_nurbs_revolved(profile: ToNurbsProfile, turn: u32, scale: vec3<f32>, rotat
 
 // The profile of face `face` of something round, see `round_profile`.
 fn to_nurbs_round(bottom: f32, top: f32, height: f32, face: u32) -> ToNurbsProfile {
-    if (face == 0u) {
+    if (face == Face_Side) {
         return to_nurbs_line(vec2<f32>(bottom, 0.0), vec2<f32>(top, height), 0.0);
     }
-    if (face == 1u) {
+    if (face == Face_Bottom) {
         return to_nurbs_line(vec2<f32>(0.0), vec2<f32>(bottom, 0.0), 0.0);
     }
     return to_nurbs_line(vec2<f32>(top, height), vec2<f32>(0.0, height), 0.0);

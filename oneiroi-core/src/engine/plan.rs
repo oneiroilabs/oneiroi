@@ -5,13 +5,11 @@ use std::sync::{Arc, atomic::Ordering};
 use crate::{
     engine::{
         Engine, Executor, Instance, Step, Work,
-        constant::Statics,
         join::{Join, Run},
         keys::Keys,
         planner::{Planner, Scope},
     },
     key::{ContentKey, KeyMap},
-    program::ProgramId,
 };
 
 /// The work of one batch, and what comes between it and the next.
@@ -90,12 +88,10 @@ impl<E: Executor> Engine<E> {
         self.follow(instance);
         // Nothing changed, and its outputs are held: there is nothing to
         // plan, and nothing to keep from being evicted.
-        if !instance.held.is_empty() && instance.changed.is_empty() {
+        if instance.held.is_some() && instance.changed.is_empty() {
             return;
         }
-        for key in instance.held.drain(..) {
-            self.store.release(key, &instance.alive);
-        }
+        instance.held = None;
         self.derive_keys(instance);
         let planned = self.work.len();
         let wanted = self.ensure_outputs(instance);
@@ -103,23 +99,11 @@ impl<E: Executor> Engine<E> {
         self.publish(instance);
     }
 
-    /// The constant part of program `id`, found the first time it is asked
-    /// for.
-    fn statics(&mut self, id: ProgramId) -> &Statics {
-        let index = id.0 as usize;
-        if self.statics.len() <= index {
-            self.statics.resize_with(index + 1, || None);
-        }
-        let program = self.programs.get(id);
-        self.statics[index].get_or_insert_with(|| Statics::new(&self.programs, program))
-    }
-
     /// The keys of `instance` for the parameters it has now: all of them the
     /// first time, then only what depends on a parameter which changed.
     fn derive_keys(&mut self, instance: &mut Instance) {
         let id = instance.program;
-        self.statics(id);
-        let statics = self.statics[id.0 as usize].as_ref().unwrap();
+        let statics = &*self.statics.find(&self.programs, id);
         let program = self.programs.get(id);
         match &mut instance.keys {
             None => {
@@ -129,7 +113,6 @@ impl<E: Executor> Engine<E> {
             }
             // Only copied while somebody who follows it still has them.
             Some(keys) if !instance.changed.is_empty() => Arc::make_mut(keys).update(
-                statics,
                 &self.programs,
                 program,
                 &instance.param_keys,
@@ -147,7 +130,7 @@ impl<E: Executor> Engine<E> {
     /// and returns their keys, with those of what comes along with them.
     fn ensure_outputs(&mut self, instance: &Instance) -> Vec<ContentKey> {
         let program = self.programs.get(instance.program);
-        let statics = self.statics[instance.program.0 as usize].as_ref().unwrap();
+        let statics = self.statics.get(instance.program).unwrap();
         let keys = instance.keys.as_ref().unwrap();
         // Once its edge is pinned, the constant part is there for sure.
         let constant = statics.pinned.then_some(statics.dynamic.as_slice());
@@ -192,20 +175,14 @@ impl<E: Executor> Engine<E> {
     /// constant part is pinned: until a parameter changes, planning it is
     /// skipped. `planned` is how much work there was before its outputs.
     fn settle(&mut self, instance: &mut Instance, planned: usize, wanted: Vec<ContentKey>) {
-        let pinned = self.statics[instance.program.0 as usize]
-            .as_ref()
-            .unwrap()
-            .pinned;
+        let pinned = self.statics.get(instance.program).unwrap().pinned;
         let settled = pinned
             && self.work.len() == planned
             && wanted.iter().all(|key| self.store.contains(*key));
         if settled {
-            for key in &wanted {
-                self.store.hold(*key, &instance.alive);
-            }
-            // An instance without outputs which change has nothing to
-            // hold, and is planned again every time, which costs nothing.
-            instance.held = wanted;
+            let holder = Arc::new(());
+            self.store.hold_all(wanted, &holder);
+            instance.held = Some(holder);
         }
     }
 

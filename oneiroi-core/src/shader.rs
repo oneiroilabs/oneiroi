@@ -14,14 +14,15 @@ mod lod;
 mod scatter;
 #[cfg(test)]
 mod tests;
+pub mod text;
 
 pub use args::{
-    CULL_COUNT, CULL_DRAW, CULL_TASKS, CULL_WORDS, CullArgs, DrawArgs, InstanceArgs, LOD_BASES,
-    LOD_BUCKET_SHIFT, LOD_BUCKETS, LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_EXTRA,
-    LOD_GROUP_WORDS, LOD_LOOK_ARGS, LOD_MAX_GROUPS, LOD_MESH_ARGS, LOD_MESH_FIRST,
-    LOD_RECORD_WORDS, LOD_RUN_WORDS, LOD_SCATTER_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_TOTAL,
-    LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LightingArgs, LodArgs, ScatterArgs, eye_of,
-    lod_bucket_vertex_count, lod_bucket_vertices,
+    CULL_WORDS, CullArgs, DrawArgs, InstanceArgs, LOD_BASES, LOD_BUCKET_SHIFT, LOD_BUCKETS,
+    LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_EXTRA, LOD_GROUP_WORDS, LOD_LOOK_ARGS,
+    LOD_MAX_GROUPS, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_RECORD_WORDS, LOD_RUN_WORDS,
+    LOD_SCATTER_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY,
+    LOD_VIEWS_WORDS, LightingArgs, LodArgs, ScatterArgs, eye_of, lod_bucket_vertex_count,
+    lod_bucket_vertices,
 };
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};
@@ -39,6 +40,8 @@ pub use scatter::{
 
 use std::fmt;
 
+use crate::types::Align;
+
 /// How many elements one workgroup of a generated compute shader covers.
 pub const WORKGROUP_SIZE: u32 = 64;
 
@@ -53,6 +56,27 @@ fn bindless() -> naga::valid::Capabilities {
 }
 
 const BINDLESS: &str = include_str!("shader/wgsl/bindless.wgsl");
+
+/// `quat_rotate`, which every shader with the functions of a surface has.
+pub const ROTATE_WGSL: &str = include_str!("shader/wgsl/rotate.wgsl");
+
+/// What works on a [`Similarity`](crate::types::Similarity) and its
+/// quaternion. Needs [`ROTATE_WGSL`].
+pub const SIMILARITY_WGSL: &str = include_str!("shader/wgsl/similarity.wgsl");
+
+/// `aligned_rotation`, how an [`Align`] turns a copy. Needs
+/// [`SIMILARITY_WGSL`].
+pub const ALIGNED_WGSL: &str = crate::wgsl!(Align::WGSL, include_str!("shader/wgsl/aligned.wgsl"));
+
+const SURFACE_POINT: &str = "struct SurfacePoint {
+    position: vec3<f32>,
+    normal: vec3<f32>,
+}
+";
+
+const FRUSTUM: &str = include_str!("shader/wgsl/frustum.wgsl");
+
+const PCG: &str = include_str!("shader/wgsl/pcg.wgsl");
 
 /// What a device needs to draw `material`, as `naga` calls it.
 fn material_capabilities(material: Option<DrawMaterial<'_>>) -> naga::valid::Capabilities {

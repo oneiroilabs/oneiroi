@@ -396,7 +396,7 @@ impl DrawStage {
                     pixels: auto.pixels,
                     offset: handle.offset,
                     max_level,
-                    debug: auto.colors.word(),
+                    debug: auto.colors as u32,
                     patches: instances,
                     capacity,
                     extra,

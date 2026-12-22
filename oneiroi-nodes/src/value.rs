@@ -10,6 +10,7 @@ use oneiroi_core::{
         Outputs, PortDecl,
     },
     types::{DataType, TypeInfo},
+    wgsl, wgsl_words,
 };
 
 #[cfg(feature = "meta")]
@@ -73,28 +74,74 @@ fn at<T: Copy>(values: &[T], index: usize) -> T {
     values[index.min(values.len() - 1)]
 }
 
-const OPERATIONS: &[&str] = &[
-    "add", "subtract", "multiply", "divide", "minimum", "maximum",
-];
+/// What [`MATH`] does with each pair, its `operation` input as a choice.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MathOperation {
+    Add = 0,
+    Subtract = 1,
+    Multiply = 2,
+    Divide = 3,
+    Minimum = 4,
+    Maximum = 5,
+}
 
-/// What both versions of [`MATH`] compute of a pair.
-macro_rules! math_wgsl {
-    () => {
-        "
+impl MathOperation {
+    pub const CHOICES: &[&str] = &[
+        "add", "subtract", "multiply", "divide", "minimum", "maximum",
+    ];
+
+    const WGSL: &str = wgsl_words!(MathOperation {
+        Add,
+        Subtract,
+        Multiply,
+        Divide,
+        Minimum,
+        Maximum,
+    });
+
+    /// The operation of choice `index`. Like the shader, anything beyond
+    /// the last is the last.
+    pub fn from_choice(index: usize) -> Self {
+        match index {
+            0 => Self::Add,
+            1 => Self::Subtract,
+            2 => Self::Multiply,
+            3 => Self::Divide,
+            4 => Self::Minimum,
+            _ => Self::Maximum,
+        }
+    }
+
+    pub fn of(self, a: f32, b: f32) -> f32 {
+        match self {
+            Self::Add => a + b,
+            Self::Subtract => a - b,
+            Self::Multiply => a * b,
+            Self::Divide => a / b,
+            Self::Minimum => a.min(b),
+            Self::Maximum => a.max(b),
+        }
+    }
+}
+
+/// What both versions of [`MATH`] compute of a pair, the same as
+/// [`MathOperation::of`].
+const MATH_WGSL: &str = wgsl!(
+    MathOperation::WGSL,
+    "
 fn value_math(a: f32, b: f32, operation: u32) -> f32 {
-    switch (min(operation, 5u)) {
-        case 0u: { return a + b; }
-        case 1u: { return a - b; }
-        case 2u: { return a * b; }
-        case 3u: { return a / b; }
-        case 4u: { return min(a, b); }
+    switch (operation) {
+        case MathOperation_Add: { return a + b; }
+        case MathOperation_Subtract: { return a - b; }
+        case MathOperation_Multiply: { return a * b; }
+        case MathOperation_Divide: { return a / b; }
+        case MathOperation_Minimum: { return min(a, b); }
         default: { return max(a, b); }
     }
 }
 "
-    };
-}
-const MATH_WGSL: &str = math_wgsl!();
+);
 
 /// What both versions of [`MIX`] compute, the way WGSL's `mix` does.
 macro_rules! mix_wgsl {
@@ -145,7 +192,7 @@ generic_node! {
             /// The numbers on the right.
             port GenericPort::implementing("b", NUMBER).with_default(&[0.0f32]);
             /// What is done with each pair.
-            port GenericPort::exact::<u32>("operation").choices(OPERATIONS);
+            port GenericPort::exact::<u32>("operation").choices(MathOperation::CHOICES);
         }
         outputs {
             /// What came out, as many as the longer list has: a single number of
@@ -159,16 +206,12 @@ generic_node! {
 pub static MATH_VALUES: NodeDef = NodeDef {
     id: "value.math<f32>",
     version: 1,
-    inputs: &[
-        PortDecl::new::<f32>("a").with_default(&[0.0f32]),
-        PortDecl::new::<f32>("b").with_default(&[0.0f32]),
-        PortDecl::new::<u32>("operation").choices(OPERATIONS),
-    ],
+    inputs: &MATH.inputs_of::<3>(&[f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<f32>("values").follows(&[0, 1])],
     cpu: math,
     gpu: &[GpuKernel {
-        wgsl: concat!(
-            math_wgsl!(),
+        wgsl: wgsl!(
+            MATH_WGSL,
             "
 fn math(index: u32) -> f32 {
     let a = in_a(min(index, in_a_len() - 1u));
@@ -202,11 +245,7 @@ fn math(index: u32) -> f32 {
 pub static MATH_PIXELS: NodeDef = NodeDef {
     id: "value.math<shaded<f32>>",
     version: 1,
-    inputs: &[
-        PortDecl::of("a", NUMBER_PIXELS),
-        PortDecl::of("b", NUMBER_PIXELS),
-        PortDecl::new::<u32>("operation").choices(OPERATIONS),
-    ],
+    inputs: &MATH.inputs_of::<3>(&[NUMBER_PIXELS, NUMBER_PIXELS]),
     outputs: &[PortDecl::of("values", NUMBER_PIXELS)],
     cpu: per_pixel,
     gpu: &[],
@@ -214,16 +253,9 @@ pub static MATH_PIXELS: NodeDef = NodeDef {
 
 fn math(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (a, b) = (inputs.get::<f32>(0), inputs.get::<f32>(1));
-    let operation: fn(f32, f32) -> f32 = match inputs.choice(2) {
-        0 => |a, b| a + b,
-        1 => |a, b| a - b,
-        2 => |a, b| a * b,
-        3 => |a, b| a / b,
-        4 => f32::min,
-        _ => f32::max,
-    };
+    let operation = MathOperation::from_choice(inputs.choice(2));
     let values: Vec<f32> = (0..paired(&[a.len(), b.len()]))
-        .map(|index| operation(at(a, index), at(b, index)))
+        .map(|index| operation.of(at(a, index), at(b, index)))
         .collect();
     outputs.set(0, &values);
 }
@@ -254,11 +286,7 @@ generic_node! {
 pub static COMBINE_XYZ_VALUES: NodeDef = NodeDef {
     id: "value.combine_xyz<f32>",
     version: 1,
-    inputs: &[
-        PortDecl::new::<f32>("x").with_default(&[0.0f32]),
-        PortDecl::new::<f32>("y").with_default(&[0.0f32]),
-        PortDecl::new::<f32>("z").with_default(&[0.0f32]),
-    ],
+    inputs: &COMBINE_XYZ.inputs_of::<3>(&[f32::INFO, f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<Vec3>("vectors").follows(&[0, 1, 2])],
     cpu: combine_xyz,
     gpu: &[GpuKernel {
@@ -297,11 +325,7 @@ fn combine(index: u32) -> vec3<f32> {
 pub static COMBINE_XYZ_PIXELS: NodeDef = NodeDef {
     id: "value.combine_xyz<shaded<f32>>",
     version: 1,
-    inputs: &[
-        PortDecl::of("x", NUMBER_PIXELS),
-        PortDecl::of("y", NUMBER_PIXELS),
-        PortDecl::of("z", NUMBER_PIXELS),
-    ],
+    inputs: &COMBINE_XYZ.inputs_of::<3>(&[NUMBER_PIXELS, NUMBER_PIXELS, NUMBER_PIXELS]),
     outputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
     cpu: per_pixel,
     gpu: &[],
@@ -351,7 +375,7 @@ generic_node! {
 pub static SEPARATE_XYZ_VALUES: NodeDef = NodeDef {
     id: "value.separate_xyz<vec3>",
     version: 1,
-    inputs: &[PortDecl::new::<Vec3>("vectors").required()],
+    inputs: &SEPARATE_XYZ.inputs_of::<1>(&[Vec3::INFO]),
     outputs: &[
         PortDecl::new::<f32>("x").follows(&[0]),
         PortDecl::new::<f32>("y").follows(&[0]),
@@ -399,7 +423,7 @@ fn separate_z(index: u32) -> f32 { return in_vectors(index).z; }
 pub static SEPARATE_XYZ_PIXELS: NodeDef = NodeDef {
     id: "value.separate_xyz<shaded<vec3>>",
     version: 1,
-    inputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
+    inputs: &SEPARATE_XYZ.inputs_of::<1>(&[VECTOR_PIXELS]),
     outputs: &[
         PortDecl::of("x", NUMBER_PIXELS),
         PortDecl::of("y", NUMBER_PIXELS),
@@ -449,11 +473,7 @@ generic_node! {
 pub static MIX_VALUES: NodeDef = NodeDef {
     id: "value.mix<f32>",
     version: 1,
-    inputs: &[
-        PortDecl::new::<f32>("factor").with_default(&[0.5f32]),
-        PortDecl::new::<Vec3>("a").with_default(&[Vec3::ZERO]),
-        PortDecl::new::<Vec3>("b").with_default(&[Vec3::ONE]),
-    ],
+    inputs: &MIX.inputs_of::<3>(&[f32::INFO, Vec3::INFO, Vec3::INFO]),
     outputs: &[PortDecl::new::<Vec3>("vectors").follows(&[0, 1, 2])],
     cpu: mix,
     gpu: &[GpuKernel {
@@ -495,11 +515,7 @@ fn mix_vectors(index: u32) -> vec3<f32> {
 pub static MIX_PIXELS: NodeDef = NodeDef {
     id: "value.mix<shaded<f32>>",
     version: 1,
-    inputs: &[
-        PortDecl::of("factor", NUMBER_PIXELS),
-        PortDecl::of("a", VECTOR_PIXELS),
-        PortDecl::of("b", VECTOR_PIXELS),
-    ],
+    inputs: &MIX.inputs_of::<3>(&[NUMBER_PIXELS, VECTOR_PIXELS, VECTOR_PIXELS]),
     outputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
     cpu: per_pixel,
     gpu: &[],
@@ -765,6 +781,25 @@ mod tests {
 
     fn number(x: f32) -> Fineness {
         Fineness::single(Known::Value(Vec3::new(x, 0.0, 0.0)))
+    }
+
+    #[test]
+    fn an_operation_is_the_choice_of_its_number() {
+        use MathOperation::*;
+        let named = [
+            (Add, "add", 8.0),
+            (Subtract, "subtract", 4.0),
+            (Multiply, "multiply", 12.0),
+            (Divide, "divide", 3.0),
+            (Minimum, "minimum", 2.0),
+            (Maximum, "maximum", 6.0),
+        ];
+        assert_eq!(MathOperation::CHOICES.len(), named.len());
+        for (operation, name, result) in named {
+            assert_eq!(MathOperation::CHOICES[operation as usize], name);
+            assert_eq!(MathOperation::from_choice(operation as usize), operation);
+            assert_eq!(operation.of(6.0, 2.0), result, "{name}");
+        }
     }
 
     /// A point scaled by Math before Noise reads it makes the noise as

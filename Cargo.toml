@@ -12,7 +12,6 @@ members = [
     "oneiroi-graph",
     "oneiroi-bench",
     "oneiroi-meta",
-    "oneiroi-core-macro",
     "oneiroi-rgp",
     "oneiroi-perf",
 ]
@@ -59,7 +58,6 @@ result_large_err = "allow"
 [workspace.dependencies]
 oneiroi = { path = "./oneiroi" }
 oneiroi-core = { path = "./oneiroi-core" }
-oneiroi-core-macro = { path = "./oneiroi-core-macro" }
 oneiroi-nodes = { path = "./oneiroi-nodes" }
 oneiroi-graph = { path = "./oneiroi-graph" }
 oneiroi-cpp = { path = "./oneiroi-cpp" }
@@ -76,7 +74,6 @@ half = { version = "2.7" }
 encase = { version = "0.12" }
 env_logger = { version = "0.11" }
 serde = { version = "1", features = ["derive"] }
-mlua = { version = "0.12", features = ["luau"] }
 fixedbitset = { version = "0" }
 petgraph = { version = "0.8", features = ["serde-1"] }
 rayon = { version = "1.11" }

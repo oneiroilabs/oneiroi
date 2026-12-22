@@ -54,8 +54,6 @@ impl Sphere {
 }
 
 impl DataType for Sphere {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "sphere";
     const WGSL: &'static str = "Sphere";
     const PARTS: bool = true;

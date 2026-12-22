@@ -101,7 +101,7 @@ impl Frame {
 }
 
 /// `v` turned by the unit quaternion `q`, with the same operations as
-/// `primitive_rotate` on the GPU.
+/// `quat_rotate` on the GPU.
 fn rotate(q: [f32; 4], v: Vec3) -> Vec3 {
     let axis = Vec3::new(q[0], q[1], q[2]);
     let t = 2.0 * axis.cross(v);

@@ -9,26 +9,6 @@
 // `fade` is scaled up for the next frame, and slowly down again when
 // there is room to spare: the GPU keeps to its budget on its own.
 
-fn matrix_row(m: mat4x4<f32>, i: u32) -> vec4<f32> {
-    return vec4<f32>(m[0][i], m[1][i], m[2][i], m[3][i]);
-}
-
-// Whether a sphere is entirely beyond a plane of what the camera sees.
-fn beyond(plane: vec4<f32>, center: vec3<f32>, radius: f32) -> bool {
-    return dot(plane.xyz, center) + plane.w < -radius * length(plane.xyz);
-}
-
-// Whether a sphere is entirely beside what the camera sees.
-fn outside(center: vec3<f32>, radius: f32) -> bool {
-    let m = args.view_projection;
-    let x = matrix_row(m, 0u);
-    let y = matrix_row(m, 1u);
-    let w = matrix_row(m, 3u);
-    return beyond(w + x, center, radius) || beyond(w - x, center, radius)
-        || beyond(w + y, center, radius) || beyond(w - y, center, radius)
-        || beyond(w, center, radius);
-}
-
 // How far in front of the camera a point is, along what it looks at.
 fn depth_of(p: vec3<f32>) -> f32 {
     let w = matrix_row(args.view_projection, 3u);
@@ -131,7 +111,7 @@ fn cs_elements(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
             radius = max(radius, distance(p, center));
         }
         radius = radius * 1.25 + reach;
-        if (outside(center, radius)) {
+        if (outside(args.view_projection, center, radius)) {
             continue;
         }
         let top = levels_at(recipe, depth_of(center) - radius);
@@ -256,7 +236,7 @@ fn cs_cells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
             radius = max(radius, distance(p, center));
         }
         radius = radius * 1.25 + args.reach * abs(scale_of(index));
-        if (!outside(center, radius)) {
+        if (!outside(args.view_projection, center, radius)) {
             let levels = levels_at(recipe, depth_of(center) - radius);
             if (levels > f32(split)) {
                 below = min(top, u32(ceil(min(levels, 64.0)))) - split + 1u;
@@ -289,47 +269,6 @@ fn cs_cells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
 @compute @workgroup_size(1)
 fn cs_tiles_args() {
     write_args(TILES_ARGS, min(atomicLoad(&work[TILES]), args.tiles_capacity));
-}
-
-// Where a copy goes on `frame`, turned as `align` says: the same as
-// `aligned` of oneiroi-nodes.
-fn rotation_of(frame: DistributeFrame, align: u32) -> vec4<f32> {
-    if (align == 0u) {
-        let binormal = cross(frame.normal, frame.tangent);
-        return quat_from_basis(frame.normal, binormal, frame.tangent);
-    }
-    if (align == 1u) {
-        var heading = vec3<f32>(frame.tangent.x, 0.0, frame.tangent.z);
-        let len = length(heading);
-        if (len > 1e-30) {
-            heading = heading / len;
-        } else {
-            heading = vec3<f32>(1.0, 0.0, 0.0);
-        }
-        let up = vec3<f32>(0.0, 1.0, 0.0);
-        return quat_from_basis(heading, up, cross(heading, up));
-    }
-    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-}
-
-// The rotation which takes x, y and z to the columns `x`, `y` and `z`.
-fn quat_from_basis(x: vec3<f32>, y: vec3<f32>, z: vec3<f32>) -> vec4<f32> {
-    let trace = x.x + y.y + z.z;
-    var q: vec4<f32>;
-    if (trace > 0.0) {
-        let s = 0.5 / sqrt(trace + 1.0);
-        q = vec4<f32>((y.z - z.y) * s, (z.x - x.z) * s, (x.y - y.x) * s, 0.25 / s);
-    } else if (x.x > y.y && x.x > z.z) {
-        let s = 2.0 * sqrt(max(1.0 + x.x - y.y - z.z, 0.0));
-        q = vec4<f32>(0.25 * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s);
-    } else if (y.y > z.z) {
-        let s = 2.0 * sqrt(max(1.0 + y.y - x.x - z.z, 0.0));
-        q = vec4<f32>((y.x + x.y) / s, 0.25 * s, (z.y + y.z) / s, (z.x - x.z) / s);
-    } else {
-        let s = 2.0 * sqrt(max(1.0 + z.z - x.x - y.y, 0.0));
-        q = vec4<f32>((z.x + x.z) / s, (z.y + y.z) / s, 0.25 * s, (x.y - y.x) / s);
-    }
-    return normalize(q);
 }
 
 fn write_row(row: u32, rotation: vec4<f32>, offset: vec3<f32>, scale: f32, group: u32) {
@@ -385,7 +324,7 @@ fn cs_points(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     }
     let scale = scale_of(index) * smoothstep(0.0, 1.0, grown);
     let radius = args.reach * abs(scale) * 1.1 + 1e-4;
-    if (outside(frame.position, radius)) {
+    if (outside(args.view_projection, frame.position, radius)) {
         return;
     }
     let depth = depth_of(frame.position);
@@ -397,7 +336,7 @@ fn cs_points(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     if (first + args.groups > args.capacity) {
         return;
     }
-    let rotation = rotation_of(frame, align_of(index));
+    let rotation = aligned_rotation(frame.normal, cross(frame.normal, frame.tangent), frame.tangent, align_of(index));
     for (var g = 0u; g < args.groups; g++) {
         write_row(first + g, rotation, frame.position, scale, g);
         atomicStore(&visible[1u + first + g], first + g);
@@ -430,16 +369,8 @@ fn cs_finish() {
     atomicStore(&work[FADE], bitcast<u32>(min(scale, 1e6)));
 
     let pieces = count * args.slots;
-    let tasks = folded(pieces, {TASK_GROUP}u);
-    indirect[{TASKS_AT}] = tasks.x;
-    indirect[{TASKS_AT} + 1] = tasks.y;
-    indirect[{TASKS_AT} + 2] = 1u;
-    indirect[{DRAW_AT}] = args.vertices;
-    indirect[{DRAW_AT} + 1] = pieces;
-    indirect[{DRAW_AT} + 2] = 0u;
-    indirect[{DRAW_AT} + 3] = 0u;
-    let counted = folded(pieces, {COUNT_GROUP}u);
-    indirect[{COUNT_AT}] = counted.x;
-    indirect[{COUNT_AT} + 1] = counted.y;
-    indirect[{COUNT_AT} + 2] = 1u;
+    indirect[0] = args.vertices;
+    indirect[1] = pieces;
+    indirect[2] = 0u;
+    indirect[3] = 0u;
 }

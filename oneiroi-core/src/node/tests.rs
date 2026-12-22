@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     store::Store,
-    types::{DataType, PortDefault},
+    types::{DataType, PortDefault, Trait},
 };
 
 static PICK: NodeDef = NodeDef {
@@ -114,4 +114,34 @@ fn only_a_single_u32_has_choices() {
         gpu: &[],
     };
     NodeRegistry::new().register(&WRONG);
+}
+
+#[test]
+fn a_version_has_the_ports_of_its_generic_node() {
+    const NUMBER: Trait = Trait { name: "number" };
+    static NODE: GenericNode = GenericNode {
+        id: "test.versions",
+        inputs: &[
+            GenericPort::implementing("a", NUMBER).with_default(&[1.0f32]),
+            GenericPort::exact::<f32>("scale")
+                .with_default(&[2.0f32])
+                .one(),
+            GenericPort::implementing("b", NUMBER).required().grouped(),
+            GenericPort::exact::<u32>("mode").choices(&["one", "two"]),
+        ],
+        outputs: &[],
+    };
+    let ports = NODE.inputs_of::<4>(&[f32::INFO, u32::INFO]);
+    let types: Vec<_> = ports.iter().map(|port| port.ty.name).collect();
+    assert_eq!(types, ["f32", "f32", "u32", "u32"]);
+    assert_eq!(ports[0].default.words(), [1.0f32.to_bits()]);
+    assert_eq!(ports[1].default.words(), [2.0f32.to_bits()]);
+    assert_eq!(ports[1].card, Card::One);
+    assert!(ports[2].default.is_none());
+    assert_eq!(ports[2].card, Card::Grouped);
+    assert_eq!(ports[3].choices, ["one", "two"]);
+
+    // The default is a float, so a version of integers has none.
+    let ports = NODE.inputs_of::<4>(&[u32::INFO, u32::INFO]);
+    assert!(ports[0].default.is_empty() && !ports[0].default.is_none());
 }

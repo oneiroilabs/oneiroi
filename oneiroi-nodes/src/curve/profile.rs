@@ -1,8 +1,8 @@
-use oneiroi_core::types::DataType;
+use oneiroi_core::{types::DataType, wgsl};
 
 use super::{
     nurbs::CubicNurbsSegmentCache,
-    sweep::{Piece, SweptPatch},
+    sweep::{PatchKind, Piece, SweptPatch},
 };
 use crate::surface::Surface;
 
@@ -180,7 +180,7 @@ impl Profile for CubicNurbsSegmentCache {
         SweptPatch::of(piece, profile[index], around)
     }
 
-    const SWEEP_WGSL: &'static str = concat!(include_str!("curve.wgsl"), include_str!("fractions.wgsl"), include_str!("sweep.wgsl"), "
+    const SWEEP_WGSL: &'static str = wgsl!(PatchKind::WGSL, include_str!("curve.wgsl"), include_str!("fractions.wgsl"), include_str!("sweep.wgsl"), "
 alias Patch = SweptPatch;
 
 fn sweep_pieces() -> u32 {

@@ -1,6 +1,6 @@
 //! Drawing the views.
 
-use oneiroi_core::shader::{CULL_DRAW, LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
+use oneiroi_core::shader::{LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
 
 use super::{
     DrawStage,
@@ -106,7 +106,7 @@ fn record(pass: &mut wgpu::RenderPass<'_>, draw: &Draw, block: u64) {
             vertices,
             instances,
         } => pass.draw(0..*vertices, 0..*instances),
-        Draw::Indirect { buffer } => pass.draw_indirect(buffer, CULL_DRAW * 4),
+        Draw::Indirect { buffer } => pass.draw_indirect(buffer, 0),
         Draw::Tasks { state } => pass.draw_mesh_tasks_indirect(state, block + LOD_MESH_ARGS * 4),
         // Every bucket a draw of its own, most of them without anything in
         // it, handed over at once.
