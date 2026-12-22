@@ -1,7 +1,6 @@
 [book]
 authors = ["Kilian Strunz (kistz)"]
 language = "en"
-multilingual = false
 src = "src"
 title = "The Oneiroi book"
 description = "The Oneiroi book introduces you to the framework and provides you with a learning path."

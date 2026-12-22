@@ -3,7 +3,7 @@
 A gizmo is what the editor draws of a selected node in the viewport, to drag
 instead of typing numbers:
 - the control points of a NURBS curve, joined as its control polygon;
-- the ends of a line;
+- the points of a polyline;
 - the radius of a circle;
 - the corner of a rectangle;
 - the offset of Translate Curve;

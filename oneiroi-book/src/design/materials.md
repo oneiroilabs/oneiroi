@@ -1,0 +1,118 @@
+# Materials
+
+A material is made of nodes in the same graph as everything else. It never
+becomes part of a shape, so no edit of a material runs a geometry node again.
+
+## Values per pixel
+
+- `shaded<f32>` and `shaded<vec3>` are a number or a vector for every pixel.
+  Position, Normal or Random per Instance give them.
+- Math, Mix and Noise are generic. On a list they run as kernels. On a value per
+  pixel they become part of a shader. A single value becomes a constant of the
+  material. A list never becomes a value per pixel, since nothing says which
+  element belongs to which pixel.
+- Such values only exist while a graph is lowered and are never stored. They can
+  not go through parameters or outputs of graphs yet.
+- **Set Material** adds no operation and copies nothing. It only tells lowering
+  what a shape is drawn with.
+
+## Shaders
+
+- **Each material has its own shader**, and all of its values are constants. A
+  slider never compiles anything. A new link compiles in the background, and
+  until then the default material is drawn.
+- **Standard Material** is one shader for all of its uses, compiled at the
+  start. It has what is common, can not be baked, and costs nothing when it is
+  not used: a tint per instance, and a second layer for moss or dirt. Rare things
+  like clearcoat are left to materials of their own.
+- **Noise** gives the same value in a kernel and in a shader. In a shader it
+  leaves out what is finer than a pixel.
+
+With 500 different shaders, a cold start took 110 ms for each and 7 ms with the
+cache on disk. Standard Materials took none.
+
+## Constants
+
+Shaders read constants right where the graph left them, in the pages of the
+store. Every material of a view is a draw of its own, so that a constant is the
+same for the whole draw. The way there:
+
+| Constants are | Frame of 2000 materials |
+|---|---|
+| copied for every view in every frame | 65.6 ms: 30,000 tiny copies with a barrier each |
+| copied when they change | 26.5 ms, but still 50 ms while they all move |
+| read in place | 16 ms while they all move. 1964 different shaders took 0.75 ms longer on the GPU, since AMD reads a constant slowly if it could differ per pixel |
+| read in place, a draw per material | The same, and 0.67 of those 0.75 ms are gone |
+
+The rows are from different builds, and other things got faster in between.
+
+## Joins of several materials
+
+Shapes of one type are joined once, whatever they are made of. Beside the joined
+value, lowering keeps which slice of it has which material. Nodes which keep the
+elements in place keep the slices too. Others get the shapes of each material on
+their own.
+
+All slices are drawn as one view, with an indirect draw for each material: 2000
+joined tubes with one shader took 1.7 ms per frame instead of 12.
+
+## Images
+
+- All images are in **one array**, and a material stores an index. Devices
+  without such arrays bind up to 8 images per draw.
+- Files are read on a thread of their own and read again when they change. A
+  checker is drawn until they are there.
+- **Triplanar** textures need no UVs. In *rest* space they stick to a shape
+  which is moved.
+
+## Baking
+
+A material which only depends on UVs is drawn into images once, and then with a
+shader all baked materials share.
+- **What can be baked:** what reads the surface UV, or UV in Meters in a pattern
+  which repeats. Then one tile is baked. Everything which depends on the world,
+  the instance or the view stays live.
+- **How large** depends on how fine the pattern is, from 64² to 4096², or 1024²
+  where lowering can not tell. A bake of 1024² takes 1.3 ms, one of 4096² 12 ms.
+- **How many:** 256 MB of them by default. Those which save the most work per
+  byte go first. How many pixels a material covers is not counted, as that would
+  be a readback.
+- **Material Output can choose:** always live, or always baked outside of the
+  budget.
+
+## Light
+
+The editor lights materials the way Bevy does, with the same exposure and
+tonemapper, so that they will look alike once hosts draw them. The light is a
+sky with a sun, or an `.hdr` file.
+
+Derivatives are taken at the start of a shader, before any branch or `discard`.
+Inside a branch they are undefined: shadows had wrong pixels on AMD, while the
+software GPU of the tests got them right.
+
+## Transparency
+
+There are opaque materials and masks. Blending needs an order from back to front,
+and patches are drawn in the order of their detail. If glass is needed,
+*weighted blended transparency* fits best, since it needs no order.
+
+## Tried or rejected
+
+| Idea | Why not |
+|---|---|
+| A number for the material in every patch, and a table of slots | Setting a material would copy all patches to change one word, and run everything after it again. Names of slots would clash between graphs, and nothing says how it is drawn |
+| An interpreter for material nodes in one fixed shader | No compiles, but a branch for each node and pixel |
+| Working out materials in a pass after all geometry | It needs 12 to 16 bytes more for each pixel. The fallback if compiles ever take too long |
+| Only a fixed shader, with all else baked | Nothing could depend on the world or the instance |
+| A separate kind of graph for materials | Types per pixel do it in one graph |
+| Choosing between whole materials for each piece | Inputs like Part or Normal do that per pixel, and can blend |
+| An atlas, or arrays of images by size | Repeating images bleed at the borders of an atlas. Arrays force images into a few sizes and formats |
+| Compiling materials on several threads | Put off. Simple to add when it is needed |
+| Splitting joins by material | Every node after the join ran once for each material |
+
+## Next
+
+- Values per pixel through graphs.
+- A value for each instance which a graph works out, like windows which are lit.
+  It should be the first use of attributes in general.
+- Normal maps, more kinds of noise, and a second, finer texture up close.

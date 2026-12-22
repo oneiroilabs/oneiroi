@@ -1,5 +1,5 @@
 # Welcome
-- [Welcome](Welcome.md)
+- [Welcome](welcome.md)
 
 # Getting Started
 
@@ -13,10 +13,20 @@
 
 # Design
 
-- [One item per node](./design/one-item-per-node.md)
-- [Gizmos](./design/gizmos.md)
-- [Constants](./design/constants.md)
-- [Scenes](./design/scenes.md)
+- [Design decisions](./design/overview.md)
+    - [One item per node](./design/one-item-per-node.md)
+    - [Joins](./design/joins.md)
+    - [Constants](./design/constants.md)
+    - [Scenes](./design/scenes.md)
+    - [Work on the GPU](./design/gpu-work.md)
+    - [Work on the CPU](./design/cpu-work.md)
+    - [Surfaces](./design/surfaces.md)
+    - [Drawing](./design/drawing.md)
+    - [Scatter](./design/scatter.md)
+    - [Materials](./design/materials.md)
+    - [Editor](./design/editor.md)
+    - [Gizmos](./design/gizmos.md)
+    - [Measuring and testing](./design/measuring.md)
 
 # Roadmap
 
