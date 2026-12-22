@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use oneiroi_core::shader::{
+use crate::shader::{
     LOD_BATCH_WORDS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_TRIANGLES,
     LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS, WORKGROUPS_PER_ROW,
 };

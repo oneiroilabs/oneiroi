@@ -12,7 +12,6 @@ use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
 use oneiroi_core::{
     material::{Faces, Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry, SingleStep},
-    shader::LodColors,
     store::Handle,
     types::{CopyRow, Similarity},
 };
@@ -23,7 +22,9 @@ use oneiroi_nodes::{
     surface::Surface,
 };
 use oneiroi_render::Renderer;
-use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial};
+use oneiroi_wgpu::{
+    AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial, shader::LodColors,
+};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;

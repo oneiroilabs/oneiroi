@@ -88,7 +88,7 @@ fn write(out: &mut String, ty: FieldType, value: &str, page: &str, base: &str, o
 }
 
 /// The expression which reads a whole element of `ty`.
-pub(crate) fn read_element(ty: &TypeInfo, page: &str, base: &str) -> String {
+pub fn read_element(ty: &TypeInfo, page: &str, base: &str) -> String {
     match ty.layout {
         Layout::Value(field) => read(field, page, base, 0),
         Layout::Struct(fields) => read_struct(ty.wgsl, fields, page, base, 0),
@@ -128,7 +128,7 @@ fn declare_struct(
 }
 
 /// Declares the struct of `ty` and the ones inside of it, each only once.
-pub(crate) fn declare(out: &mut String, declared: &mut Vec<&'static str>, ty: &TypeInfo) {
+pub fn declare(out: &mut String, declared: &mut Vec<&'static str>, ty: &TypeInfo) {
     if let Layout::Struct(fields) = ty.layout {
         declare_struct(out, declared, ty.wgsl, fields);
     }

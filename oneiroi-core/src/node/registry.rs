@@ -191,7 +191,7 @@ pub struct SingleStep {
 /// `fn surface_at(shape: Type, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint`,
 /// which only gets rows of the same `u` as `uv`. For a
 /// [`Topology::Line`] it is `fn line_point(shape: Type, u: f32) -> vec3<f32>`.
-/// See [`shader::draw`](crate::shader::draw).
+/// See `shader::draw` of oneiroi-wgpu.
 #[derive(Debug, Clone, Copy)]
 pub struct Drawable {
     pub ty: TypeInfo,
@@ -201,10 +201,10 @@ pub struct Drawable {
     /// elements of the type. `None` if there is nothing to be around.
     pub bounds: fn(words: &[u32]) -> Option<(glam::Vec3, f32)>,
     /// What tells whether every patch of `words` is fine with a single step
-    /// both ways, the way [`shader::draw_lod`](crate::shader::draw_lod)
-    /// finds how fine it has to be. `None` where there is a patch which
-    /// takes more than one step however small it is: one which goes around
-    /// something, or from one point to another.
+    /// both ways, the way `shader::draw_lod` of oneiroi-wgpu finds how
+    /// fine it has to be. `None` where there is a patch which takes more
+    /// than one step however small it is: one which goes around something,
+    /// or from one point to another.
     pub single_step: fn(words: &[u32]) -> Option<SingleStep>,
     /// Whether a patch of a surface may be drawn as several, as many as
     /// it looks like it needs where it is drawn: one far away, more up
@@ -212,7 +212,7 @@ pub struct Drawable {
     /// `fn surface_split_from(shape: Type) -> Type`, the patch whose size
     /// on screen says into how many it is cut: patches which share an edge
     /// have to return the same one, so that they are cut alike along it.
-    /// See [`shader::draw_lod`](crate::shader::draw_lod).
+    /// See `shader::draw_lod` of oneiroi-wgpu.
     pub split: bool,
     /// Whether its WGSL has `fn surface_meters(shape: Type, uv: vec2<f32>)
     /// -> vec2<f32>`: where on the surface a point is, in meters along it,

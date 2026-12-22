@@ -1,6 +1,6 @@
 //! Finding the copies worth drawing.
 
-use oneiroi_core::shader::{self, CULL_WORDS, CullArgs};
+use crate::shader::{self, CULL_WORDS, CullArgs};
 
 use super::{
     DrawStage, bound::whole, copies::Copies, pipelines::Job, prepare::Preparing,

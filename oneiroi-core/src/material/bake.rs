@@ -49,7 +49,7 @@ impl BakeImage {
     }
 
     /// The entry point of the bake shader which draws it, see
-    /// [`bake_wgsl`](crate::shader::bake).
+    /// `shader::bake` of oneiroi-wgpu.
     pub fn entry_point(self) -> &'static str {
         match self {
             Self::Color => "fs_bake_color",

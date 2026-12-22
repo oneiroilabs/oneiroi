@@ -11,19 +11,17 @@
 mod common;
 
 use glam::{Mat4, Vec2, Vec3};
-use oneiroi_core::{
-    node::NodeRegistry,
-    shader::{
-        LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS,
-        LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, eye_of,
-    },
-};
+use oneiroi_core::node::NodeRegistry;
 use oneiroi_nodes::{
     curve::TubePatch,
     instance::Placeable,
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Frame, Plane, Sphere, Torus},
     surface::Surface,
+};
+use oneiroi_wgpu::shader::{
+    LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS,
+    LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, eye_of,
 };
 use wgpu::util::DeviceExt;
 

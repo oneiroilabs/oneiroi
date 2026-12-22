@@ -12,10 +12,12 @@ use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
     material::{BakeImage, BakePlan},
-    shader::{IMAGE_SLOTS_BINDING, MATERIAL_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake},
     store::Handle,
 };
 
+use crate::shader::{
+    IMAGE_SLOTS_BINDING, MATERIAL_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake,
+};
 use crate::{
     background::Background,
     images::{ImageId, Images},

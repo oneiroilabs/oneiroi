@@ -280,8 +280,6 @@ return in_instances_prototype(start + index % max(end - start, 1u)) + row.transf
         cpu: |_, _| {},
     };
     crate::shader::compute(&GPU_REALIZE, &GPU_REALIZE.gpu[0]).unwrap_or_else(|e| panic!("{e}"));
-    // And so does the culling of instances before they are drawn.
-    crate::shader::cull().unwrap_or_else(|e| panic!("{e}"));
     // The rows, and the shape with its offsets and the total.
     assert_eq!(GPU_REALIZE.all_inputs(), 4);
 }

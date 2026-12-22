@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use oneiroi_core::shader::{LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
+use crate::shader::{LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
 
 use super::{
     DrawStage,
