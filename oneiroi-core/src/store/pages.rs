@@ -66,7 +66,7 @@ impl Drop for Words {
     }
 }
 
-/// How many dirty runs a page keeps before it merges them.
+/// How many dirty runs a page keeps at least before it merges them.
 pub(super) const DIRTY_RUNS: usize = 1024;
 
 pub(super) struct Page {
@@ -79,6 +79,9 @@ pub(super) struct Page {
     /// asking, as when nothing mirrors the pages, they are merged once
     /// there are many, so they never grow without bound.
     dirty: Vec<(u32, u32)>,
+    /// How many dirty runs there may be before they are merged again: twice
+    /// what was left the last time, so merging costs as much as they grew.
+    merge_at: usize,
 }
 
 impl Page {
@@ -87,19 +90,20 @@ impl Page {
             words: Words::zeroed(words as usize),
             free: BTreeMap::new(),
             dirty: Vec::new(),
+            merge_at: DIRTY_RUNS,
         }
     }
 
     pub(super) fn mark_dirty(&mut self, start: u32, end: u32) {
         self.dirty.push((start, end));
-        if self.dirty.len() > DIRTY_RUNS {
+        if self.dirty.len() > self.merge_at {
             self.merge_dirty();
         }
     }
 
-    /// The dirty runs sorted and merged where they touch. Should there
-    /// still be many, the smallest gaps between them are taken in too: a
-    /// little more is uploaded, in far fewer pieces.
+    /// The dirty runs sorted and merged where they touch. Gaps stay out,
+    /// however small: what is in one may be a value only the backend has,
+    /// which uploading the gap would overwrite.
     fn merge_dirty(&mut self) {
         let dirty = &mut self.dirty;
         dirty.sort_unstable();
@@ -115,24 +119,12 @@ impl Page {
             }
         }
         dirty.truncate(kept);
+        self.merge_at = (2 * kept).max(DIRTY_RUNS);
+    }
 
-        if dirty.len() > DIRTY_RUNS / 2 {
-            let mut gaps: Vec<u32> = dirty.windows(2).map(|pair| pair[1].0 - pair[0].1).collect();
-            let bridged = dirty.len() - DIRTY_RUNS / 4;
-            let widest = *gaps.select_nth_unstable(bridged - 1).1;
-            let mut kept = 0;
-            for index in 0..dirty.len() {
-                let (start, end) = dirty[index];
-                match kept > 0 && start - dirty[kept - 1].1 <= widest {
-                    true => dirty[kept - 1].1 = end,
-                    false => {
-                        dirty[kept] = (start, end);
-                        kept += 1;
-                    }
-                }
-            }
-            dirty.truncate(kept);
-        }
+    #[cfg(test)]
+    pub(super) fn dirty_runs(&self) -> usize {
+        self.dirty.len()
     }
 
     pub(super) fn take_dirty(&mut self) -> Vec<(u32, u32)> {
