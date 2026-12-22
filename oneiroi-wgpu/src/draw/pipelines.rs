@@ -10,10 +10,12 @@ use std::{
 use oneiroi_core::{
     material::{Faces, MaterialSettings},
     node::{Drawable, Topology},
-    shader::{
-        self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, MATERIAL_BINDING,
-        MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, ShaderError, lod_bucket_vertices,
-    },
+    shader::ShaderError,
+};
+
+use crate::shader::{
+    self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, MATERIAL_BINDING,
+    MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, lod_bucket_vertices,
 };
 
 use super::{
@@ -26,7 +28,7 @@ use super::{
 };
 use crate::{
     background::{Background, PipelineCache},
-    light::lighting_layout,
+    images::materials_layout,
 };
 
 /// Which of the shaders of a type something is drawn with.
@@ -114,8 +116,7 @@ pub(super) struct MaterialKey {
     pub(super) pass: Pass,
     /// How images are got at, which changes the layout.
     pub(super) images: Images,
-    /// The [`HostLight::id`] of what lights it, 0 for the light of the stage
-    /// and for depth.
+    /// The [`HostLight::id`] of what lights it, 0 for nothing and for depth.
     pub(super) host: u64,
 }
 
@@ -140,24 +141,26 @@ pub(super) enum Pass {
     Depth,
 }
 
-/// The light of a host, for materials to look like everything else the host
-/// draws: see [`DrawStage::use_host_light`].
+/// What lights materials, for them to look like everything else whoever draws
+/// brings: see [`DrawStage::use_host_light`].
 #[derive(Clone)]
 pub struct HostLight {
     /// See [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS).
     wgsl: Arc<str>,
     /// What it binds in those groups.
-    layouts: [wgpu::BindGroupLayout; 2],
+    layouts: Vec<wgpu::BindGroupLayout>,
     id: u64,
 }
 
 impl HostLight {
     /// The light `wgsl` computes from what is bound with `layouts`, see
-    /// [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS) for both.
-    pub fn new(wgsl: Arc<str>, layouts: [wgpu::BindGroupLayout; 2]) -> Self {
+    /// [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS) for both: one layout
+    /// for each of the groups it needs, from the first on.
+    pub fn new(wgsl: Arc<str>, layouts: Vec<wgpu::BindGroupLayout>) -> Self {
         let mut hasher = DefaultHasher::new();
+        debug_assert!(layouts.len() <= shader::HOST_LIGHT_GROUPS.len());
         (&wgsl, &layouts).hash(&mut hasher);
-        // 0 is the light of the stage.
+        // 0 is no light.
         let id = hasher.finish().max(1);
         Self { wgsl, layouts, id }
     }
@@ -179,7 +182,7 @@ pub(super) struct MaterialJob {
     pub(super) constants: u32,
     pub(super) textures: u32,
     pub(super) images: Images,
-    /// What lights it, `None` for the light of the stage.
+    /// What lights it, `None` for its own colour.
     pub(super) host: Option<HostLight>,
 }
 
@@ -486,8 +489,8 @@ fn build(
                 wgpu::BufferBindingType::Storage { read_only: true },
             )
         });
-        // The pages its constants are in, unless they are all in the
-        // lighting group.
+        // The pages its constants are in, unless they are all in the group
+        // of all materials.
         if access == Images::Slots {
             entries.extend(
                 (0..MATERIAL_PAGE_SLOTS).map(|slot| wgpu::BindGroupLayoutEntry {
@@ -514,17 +517,16 @@ fn build(
         label: Some(drawable.ty.name),
         entries: &entries,
     });
-    // A material is lit by an environment besides, and reads its images
-    // with the samplers there, also for its holes.
-    let lighting = match variant {
+    // A material reads its images with the samplers there, also for its holes.
+    let materials = match variant {
         Variant::Material(access, _) | Variant::MaskDepth(access, _) => {
-            Some(lighting_layout(device, access))
+            Some(materials_layout(device, access))
         }
         Variant::Default(_) | Variant::OpaqueDepth => None,
     };
-    let mut groups = vec![Some(&layout), lighting.as_ref()];
+    let mut groups = vec![Some(&layout), materials.as_ref()];
     if let Some(host) = host {
-        groups.extend(host.layouts.each_ref().map(Some));
+        groups.extend(host.layouts.iter().map(Some));
     }
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(drawable.ty.name),
@@ -778,8 +780,8 @@ impl DrawStage {
         self
     }
 
-    /// Lights materials the way a host does from now on, or with the
-    /// environment of the stage with `None`. Whoever draws then binds what the
+    /// Lights materials with `host` from now on. Until this is called, or with
+    /// `None`, they are drawn in their own colour. Whoever draws binds what the
     /// light needs to [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS) before
     /// [`DrawStage::draw_in`]. Every light has shaders of its own, and until one
     /// is compiled what it is on is drawn without a material.

@@ -8,7 +8,7 @@
 mod common;
 
 use glam::{Mat3, Quat, Vec2, Vec3};
-use oneiroi_core::{node::NodeRegistry, shader::probe_surface};
+use oneiroi_core::node::NodeRegistry;
 use oneiroi_nodes::{
     curve::{SweptPatch, TubePatch},
     instance::{Placeable, Placement},
@@ -16,6 +16,7 @@ use oneiroi_nodes::{
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
     surface::Surface,
 };
+use oneiroi_wgpu::shader::probe_surface;
 use wgpu::util::DeviceExt;
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {

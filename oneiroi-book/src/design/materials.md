@@ -90,6 +90,31 @@ The editor lights materials the way Bevy does, with the same exposure and
 tonemapper, so that they will look alike once hosts draw them. The light is a
 sky with a sun, or an `.hdr` file.
 
+**Every light is plugged in the same way.** A light is some WGSL with two
+functions, and the layouts of what it binds:
+
+| Function | Says |
+|---|---|
+| `host_eye` | Where the camera is |
+| `host_light` | The colour of a pixel, from the colour, roughness and so on which the material worked out |
+
+Ours is `our_light`, [Bevy's](./bevy.md) is made of Bevy's shader modules. A
+generated shader knows neither of them, so nothing in it is special for a host.
+
+| Group | Holds | Changes |
+|---|---|---|
+| 0 | The patches, the arguments, the table of constants | with each draw |
+| 1 | Images, samplers and pages, the same for all materials | when an image is loaded |
+| 2, 3 | What the light needs | with each camera |
+
+Our light has a group of its own, so the editor's device needs three. Its
+arguments are a uniform again: they used to share a group with the array of
+images, which may hold none.
+
+By AMD's RDNA Performance Guide, *keep the descriptor set layout small*: a third
+set is one more pointer for each draw, far below the 13 DWORDs it warns about,
+and it is bound once for each pass.
+
 Derivatives are taken at the start of a shader, before any branch or `discard`.
 Inside a branch they are undefined: shadows had wrong pixels on AMD, while the
 software GPU of the tests got them right.
@@ -119,6 +144,8 @@ and patches are drawn in the order of their detail. If glass is needed,
 | Compiling materials on several threads | Put off. Simple to add when it is needed |
 | Turning normals which point away from the camera around | The sun lit the outline of the dark side from behind: a dotted bright line |
 | `front_facing` to tell the sides apart | Only what picks its own detail has triangles which go around the way its normal says |
+| Our light in the same group as the images | It saved a third bind group, but our light was then another case in every shader, next to that of a host |
+| The camera's place in our own arguments of the light | Every host had to fill in and bind a light of ours only for that. Now the light says where the camera is |
 | Splitting joins by material | Every node after the join ran once for each material |
 
 ## Next

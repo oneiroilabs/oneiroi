@@ -319,10 +319,9 @@ fn a_material_of_meters_is_baked_as_one_tile() {
 }
 
 /// Every baked material of the same settings shares one shader whatever
-/// it was made of, which reads its three images; the shader a material is
-/// baked with is valid WGSL around it.
+/// it was made of, which reads its three images.
 #[test]
-fn baked_materials_share_a_shader_and_bake_shaders_are_valid() {
+fn baked_materials_share_a_shader() {
     let settings = MaterialSettings::default();
     let baked = baked_material(&settings, BakeDomain::SurfaceUv);
     assert_eq!(baked.textures.len(), 3);
@@ -337,23 +336,6 @@ fn baked_materials_share_a_shader_and_bake_shaders_are_valid() {
         baked_material(&masked, BakeDomain::SurfaceUv).structure,
         baked.structure
     );
-
-    let (exprs, fields) = exprs();
-    let generated = generate(&exprs, &fields, &settings);
-    let source = crate::shader::bake(&generated.wgsl, generated.constants.len() as u32, 2);
-    let module = naga::front::wgsl::parse_str(&source)
-        .map_err(|error| error.emit_to_string(&source))
-        .unwrap();
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
-    )
-    .validate(&module)
-    .map_err(|error| error.emit_to_string(&source))
-    .unwrap();
-    for image in BakeImage::ALL {
-        assert!(source.contains(&format!("fn {}(", image.entry_point())));
-    }
 }
 
 /// The host gives a baked material its images in the order it reads them.

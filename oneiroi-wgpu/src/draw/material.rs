@@ -7,11 +7,12 @@ use std::{collections::HashMap, sync::Arc};
 use oneiroi_core::{
     material::{AlphaMode, Faces, Generated, MaterialSettings},
     node::{Drawable, Topology},
-    shader::{
-        IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
-        MATERIAL_PAGE_SLOTS_BINDING,
-    },
     store::Handle,
+};
+
+use crate::shader::{
+    IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
+    MATERIAL_PAGE_SLOTS_BINDING,
 };
 
 use super::{
@@ -22,7 +23,6 @@ use super::{
 use crate::{
     background::Background,
     images::{ImageId, Images, image_access, page_count},
-    light::{Environment, Sky, SunShadow, lighting_layout},
 };
 
 /// A material many surfaces are drawn with, compiled before any is: see
@@ -99,8 +99,8 @@ pub(super) struct MaterialShape {
 pub(super) type ConstantRef = [u32; 4];
 
 /// Every page constants of materials were read from, in the order they
-/// were first, for the array of [`Access::Bindless`] in the lighting
-/// group: it never forgets one, so where a page is in it never changes,
+/// were first, for the array of [`Access::Bindless`] in the group of
+/// all materials: it never forgets one, so where a page is in it never changes,
 /// and a bind group made before binds the same pages where they were.
 /// The executor never drops a page either.
 #[derive(Default)]
@@ -150,10 +150,9 @@ pub(super) struct MaterialRead {
     pub(super) version: u64,
 }
 
-/// What the bind groups of the lighting group are made of.
+/// What the bind group of all materials is made of.
 #[derive(PartialEq)]
-pub(super) struct LightingKey {
-    environment: u64,
+pub(super) struct MaterialsKey {
     /// The version of the images.
     images: u64,
     /// How many pages constants are read from: only ever more.
@@ -323,11 +322,17 @@ impl DrawStage {
             .get_or_insert_with(|| Images::new(device, queue))
     }
 
+    /// A number which changes with every image which is added, replaced or
+    /// dropped: with what masks have holes where.
+    pub fn images_version(&self) -> u64 {
+        self.images.as_ref().map_or(0, Images::version)
+    }
+
     /// Uses `images` instead of the ones it had, to test another way of binding
     /// them than the one best for the device. Materials set earlier keep theirs.
     pub fn use_images(&mut self, images: Images) {
         self.images = Some(images);
-        self.lighting_bound = None;
+        self.materials_bound = None;
     }
 
     /// How shaders get at images: the way of [`DrawStage::images`] once
@@ -338,32 +343,22 @@ impl DrawStage {
             .map_or_else(|| image_access(device), Images::access)
     }
 
-    /// Lights materials with `environment` from now on. Until this is
-    /// called, they are lit by the default [`Sky`].
-    pub fn use_environment(&mut self, environment: Environment) {
-        self.environment = Some(environment);
-    }
-
-    /// Lets the sun cast shadows with `shadow`, or none with `None`: the
-    /// views marked with [`DrawStage::shadow_view`] are drawn into its
-    /// shadow map by [`DrawStage::render_all`], before the others: every
-    /// frame, unless [`DrawStage::keep_shadows`] is called after this.
-    pub fn cast_shadows(&mut self, shadow: Option<SunShadow>) {
-        self.shadow = shadow;
-        self.redraw_shadows();
-    }
-
-    /// Marks view `index` as one of the sun's shadow map, or not: it is
-    /// then prepared with the [`SunShadow::view_projection`] of
-    /// [`DrawStage::cast_shadows`] and its size,
-    /// [`SHADOW_SIZE`](crate::light::SHADOW_SIZE), and only its depth is
-    /// drawn, into the shadow map. A material which is a mask casts the
-    /// shadow of its holes.
+    /// Marks view `index` as one of a shadow map, or not: only its depth is
+    /// drawn then, by [`DrawStage::draw_depth_in`], and it is prepared as the
+    /// light sees it. A material which is a mask casts the shadow of its holes.
     pub fn shadow_view(&mut self, index: usize, shadow: bool) {
         if self.shadow_views.len() <= index {
             self.shadow_views.resize(index + 1, false);
         }
         self.shadow_views[index] = shadow;
+    }
+
+    /// Whether a [shadow view](DrawStage::shadow_view) was prepared while
+    /// shaders were still compiled: what casts its shadow may be missing there,
+    /// or be coarser than it will be.
+    pub fn shadows_lack_shaders(&self) -> bool {
+        let mut views = self.views.iter().enumerate();
+        views.any(|(index, view)| view.lacks_shader && self.is_shadow_view(index))
     }
 
     /// How many pipelines of materials there are, in colour and in depth,
@@ -372,79 +367,52 @@ impl DrawStage {
         self.materials.len()
     }
 
-    pub(super) fn is_shadow_view(&self, index: usize) -> bool {
+    /// Whether view `index` is one of a shadow map.
+    pub fn is_shadow_view(&self, index: usize) -> bool {
         self.shadow_views.get(index).copied().unwrap_or(false)
     }
 
-    /// What lit materials are lit with and the sun's shadow map is in,
-    /// made with the default [`Sky`] the first time it is needed.
-    pub(super) fn lighting(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> &Environment {
-        self.environment
-            .get_or_insert_with(|| Environment::new(device, queue, &Sky::default()))
-    }
-
-    /// [`DrawStage::lighting`], looking from `eye`.
-    pub(super) fn environment(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        eye: [f32; 4],
-    ) -> &Environment {
-        let shadow = self.shadow;
-        self.lighting(device, queue).look_from(queue, eye, shadow);
-        self.bind_lighting(device, queue)
-    }
-
-    /// The bind group of the lighting group, made anew if the environment
-    /// or an image changed: what [`DrawStage::lighting_bind_group`] gives.
-    pub(super) fn bind_lighting(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) -> &Environment {
-        self.lighting(device, queue);
-        self.images(device, queue);
-        let (Some(environment), Some(images)) = (&self.environment, &self.images) else {
-            unreachable!("both were made above");
-        };
-        let key = LightingKey {
-            environment: environment.id(),
+    /// Makes the bind group of all materials anew if an image or a page of
+    /// constants was added: what [`DrawStage::materials_bind_group`] gives.
+    pub(super) fn bind_materials(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let images = self
+            .images
+            .get_or_insert_with(|| Images::new(device, queue));
+        let key = MaterialsKey {
             images: images.version(),
             pages: self.pages.buffers.len(),
         };
         if self
-            .lighting_bound
+            .materials_bound
             .as_ref()
-            .is_none_or(|(bound, _)| *bound != key)
+            .is_some_and(|(bound, _)| *bound == key)
         {
-            let layout = lighting_layout(device, images.access());
-            // At least one page: the arguments of the lighting stand in
-            // while no constant was read.
-            let mut pages: Vec<_> = self
-                .pages
-                .buffers
-                .iter()
-                .map(wgpu::Buffer::as_entire_buffer_binding)
-                .collect();
-            if pages.is_empty() {
-                pages.push(environment.args().as_entire_buffer_binding());
-            }
-            let [color, depth] = [false, true].map(|depth| {
-                images.bind_group(device, &layout, &environment.entries(depth), &pages)
-            });
-            self.bind_groups += 2;
-            self.lighting_bound = Some((key, [color, depth]));
+            return;
         }
-        environment
+        let pages = self.pages.buffers.iter();
+        let mut pages: Vec<_> = pages.map(wgpu::Buffer::as_entire_buffer_binding).collect();
+        // An array is of one at least: nothing stands in while no constant was
+        // read.
+        let nothing;
+        if pages.is_empty() {
+            nothing = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Oneiroi No Page"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            pages.push(nothing.as_entire_buffer_binding());
+        }
+        let bind_group = images.bind_group(device, &pages);
+        self.bind_groups += 1;
+        self.materials_bound = Some((key, bind_group));
     }
 
-    /// The bind group of the lighting group, as the last view prepared
-    /// with a material made it: for drawing into the shadow map (`depth`),
-    /// which it can not read meanwhile, or for drawing what the camera sees.
-    pub(super) fn lighting_bind_group(&self, depth: bool) -> Option<&wgpu::BindGroup> {
-        self.lighting_bound
-            .as_ref()
-            .map(|(_, bind_groups)| &bind_groups[usize::from(depth)])
+    /// The bind group of all materials, as the last view prepared with one
+    /// made it.
+    pub(super) fn materials_bind_group(&self) -> Option<&wgpu::BindGroup> {
+        let (_, bind_group) = self.materials_bound.as_ref()?;
+        Some(bind_group)
     }
 
     pub(super) fn used(&self, index: usize) -> Option<&UsedMaterial> {
@@ -543,8 +511,8 @@ impl DrawStage {
         materials: &[SharedMaterial],
     ) {
         let lod = Kind::Lod(match self.mesh_shaders {
-            true => oneiroi_core::shader::LodMethod::MeshShader,
-            false => oneiroi_core::shader::LodMethod::VertexPulling,
+            true => crate::shader::LodMethod::MeshShader,
+            false => crate::shader::LodMethod::VertexPulling,
         });
         let access = self.image_access(device);
         let mut jobs = Vec::new();

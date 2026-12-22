@@ -1,7 +1,6 @@
 //! What is drawn into one view.
 
 use super::{
-    DrawStage,
     bound::Bound,
     copies::CopyBindings,
     cull::Culling,
@@ -11,7 +10,6 @@ use super::{
     scatter::Scattering,
     uniforms::BufferRange,
 };
-use crate::mesh::depth_texture;
 
 pub(super) enum Draw {
     Vertices {
@@ -28,7 +26,7 @@ pub(super) enum Draw {
     },
     /// What the LOD prepass sorted, a multi draw of every bucket, which
     /// learn which bucket they are of from `vertices`, see
-    /// [`lod_bucket_vertices`](oneiroi_core::shader::lod_bucket_vertices).
+    /// [`lod_bucket_vertices`](crate::shader::lod_bucket_vertices).
     Buckets {
         state: wgpu::Buffer,
         vertices: wgpu::Buffer,
@@ -42,7 +40,7 @@ pub(super) struct Prepared {
     /// is ready.
     pub(super) material: Option<MaterialDraw>,
     /// What it is drawn with if it is drawn in slices, one draw for every
-    /// batch, see [`DrawStage::use_slices`].
+    /// batch, see [`DrawStage::use_slices`](super::DrawStage::use_slices).
     pub(super) batches: Option<super::slices::BatchDraws>,
     pub(super) draw: Draw,
     /// Compute work handed over right before the draw.
@@ -51,7 +49,7 @@ pub(super) struct Prepared {
 
 /// What a view computes before it is drawn: the culling of copies
 /// and the LOD prepass. It is handed over for all views together, once a
-/// frame, right before the draw, see [`DrawStage::record_work`].
+/// frame, right before the draw, see [`DrawStage::record_work`](super::DrawStage::record_work).
 pub(super) struct Work {
     /// The bind group of the culling and how many copies it goes over.
     pub(super) cull: Option<(wgpu::BindGroup, u32)>,
@@ -79,9 +77,9 @@ pub(super) struct ScatterWork {
 
 /// What is drawn into one view.
 pub(super) struct View {
-    /// Shared with every view of the same size: each pass clears it first.
-    pub(super) depth: wgpu::TextureView,
     pub(super) prepared: Option<Prepared>,
+    /// Whether it was prepared while shaders were still compiled.
+    pub(super) lacks_shader: bool,
     pub(super) cull_bound: Bound<CullKey>,
     /// What it is drawn with without a material.
     pub(super) bound: Bound<BindKey>,
@@ -91,12 +89,12 @@ pub(super) struct View {
     pub(super) scattering: Option<Scattering>,
     pub(super) scatter_bound: Bound<ScatterKey>,
     /// Where the constants of its materials are, an entry each, see
-    /// [`MATERIAL_BINDING`](oneiroi_core::shader::MATERIAL_BINDING), and
+    /// [`MATERIAL_BINDING`](crate::shader::MATERIAL_BINDING), and
     /// what was last written into it.
     pub(super) table: Option<wgpu::Buffer>,
     pub(super) written: Vec<super::material::ConstantRef>,
     pub(super) material_bound: Bound<super::material::MaterialBindKey>,
-    /// One for every batch of its slices, see [`DrawStage::use_slices`].
+    /// One for every batch of its slices, see [`DrawStage::use_slices`](super::DrawStage::use_slices).
     pub(super) batches_bound: Vec<Bound<super::slices::BatchBindKey>>,
     /// The slice table, where it was written to: the records, and the word
     /// it starts at.
@@ -142,10 +140,10 @@ pub(super) struct ScatterKey {
 }
 
 impl View {
-    pub(super) fn new(depth: wgpu::TextureView) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            depth,
             prepared: None,
+            lacks_shader: false,
             cull_bound: Bound::default(),
             bound: Bound::default(),
             culling: None,
@@ -158,25 +156,5 @@ impl View {
             batches_bound: Vec::new(),
             slice_table: None,
         }
-    }
-}
-
-impl DrawStage {
-    /// A depth buffer of `size`, the same for every view of that size.
-    pub(super) fn depth(&mut self, device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
-        if let Some((_, depth)) = self.depths.iter().find(|(of, _)| *of == size) {
-            return depth.clone();
-        }
-        // Buffers of sizes no view has are dropped.
-        let views = &self.views;
-        self.depths.retain(|(of, _)| {
-            views.iter().any(|view| {
-                let texture = view.depth.texture();
-                (texture.width(), texture.height()) == *of
-            })
-        });
-        let depth = depth_texture(device, size);
-        self.depths.push((size, depth.clone()));
-        depth
     }
 }

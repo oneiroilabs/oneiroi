@@ -4,6 +4,7 @@ members = [
     "oneiroi",
     "oneiroi-bevy",
     "oneiroi-wgpu",
+    "oneiroi-render",
     "oneiroi-core",
     "oneiroi-editor",
     "oneiroi-nodes",
@@ -67,6 +68,7 @@ oneiroi-core = { path = "./oneiroi-core" }
 oneiroi-nodes = { path = "./oneiroi-nodes", default-features = false }
 oneiroi-graph = { path = "./oneiroi-graph" }
 oneiroi-wgpu = { path = "./oneiroi-wgpu" }
+oneiroi-render = { path = "./oneiroi-render" }
 oneiroi-meta = { path = "./oneiroi-meta" }
 oneiroi-rgp = { path = "./oneiroi-rgp" }
 oneiroi-perf = { path = "./oneiroi-perf" }
@@ -83,9 +85,9 @@ insta = { version = "1", features = ["yaml"] }
 
 
 [patch.crates-io]
-iced = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
-iced_core = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
-iced_runtime = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
-iced_widget = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
-iced_wgpu = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
+iced = { git = "https://github.com/kistz/iced.git", rev = "e17f3cd3ff5e9fe40103ec0f11805822eeeaf368" }
+iced_core = { git = "https://github.com/kistz/iced.git", rev = "e17f3cd3ff5e9fe40103ec0f11805822eeeaf368" }
+iced_runtime = { git = "https://github.com/kistz/iced.git", rev = "e17f3cd3ff5e9fe40103ec0f11805822eeeaf368" }
+iced_widget = { git = "https://github.com/kistz/iced.git", rev = "e17f3cd3ff5e9fe40103ec0f11805822eeeaf368" }
+iced_wgpu = { git = "https://github.com/kistz/iced.git", rev = "e17f3cd3ff5e9fe40103ec0f11805822eeeaf368" }
 iced_nodegraph = { git = "https://github.com/kistz/iced_nodegraph.git", rev = "69503b7b76173c5c2e04a32566a3f2057fd691b6" }

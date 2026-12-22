@@ -14,7 +14,6 @@ use oneiroi_core::{
     engine::{Engine, Instance},
     node::NodeRegistry,
     program::ProgramBuilder,
-    shader::LodColors,
     types::DataType,
 };
 use oneiroi_nodes::{
@@ -22,7 +21,8 @@ use oneiroi_nodes::{
     primitive::CIRCLE,
 };
 use oneiroi_perf::times::{HOLD, TIMES, Times};
-use oneiroi_wgpu::{AutoDetail, DrawSource, DrawStage, DrawView, GpuExecutor, orbit::OrbitCamera};
+use oneiroi_render::{Renderer, orbit::OrbitCamera};
+use oneiroi_wgpu::{AutoDetail, DrawSource, DrawView, GpuExecutor, shader::LodColors};
 
 const SIZE: (u32, u32) = (1920, 1080);
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -126,7 +126,7 @@ struct Bench {
     registry: NodeRegistry,
     engine: Engine<GpuExecutor>,
     instance: Instance,
-    stage: DrawStage,
+    renderer: Renderer,
     target: wgpu::TextureView,
     view: DrawView,
     /// Edits made, each with a radius of its own so that nothing is reused.
@@ -212,7 +212,7 @@ impl Bench {
             }),
         };
         Self {
-            stage: DrawStage::new(&device, FORMAT),
+            renderer: Renderer::new(&device, FORMAT),
             target: target.create_view(&Default::default()),
             device,
             queue,
@@ -230,7 +230,14 @@ impl Bench {
         let (store, executor) = self.engine.parts_mut();
         executor.sync(store);
         let handle = store.get(key).expect("the tubes were swept");
-        self.stage.prepare_view(
+        self.renderer.look_from(
+            &self.device,
+            &self.queue,
+            SIZE,
+            self.view.view_projection,
+            None,
+        );
+        self.renderer.stage.prepare_view(
             0,
             &self.device,
             &self.queue,
@@ -241,8 +248,8 @@ impl Bench {
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         clear(&mut encoder, &self.target);
-        self.stage.render(&mut encoder, &self.target, None);
-        self.stage.resolve_pass_times(&mut encoder);
+        self.renderer.render_all(&mut encoder, &self.target, None);
+        self.renderer.stage.resolve_pass_times(&mut encoder);
         self.queue.submit([encoder.finish()]);
         self.wait();
     }
@@ -275,7 +282,7 @@ impl Bench {
     /// The passes of `FRAMES` frames.
     fn measure(&mut self, case: Case) -> Times {
         let timed = match case {
-            Case::Draw => self.stage.time_passes(&self.device, &self.queue),
+            Case::Draw => self.renderer.stage.time_passes(&self.device, &self.queue),
             Case::Sweep(_) => self.engine.executor_mut().enable_profiling(),
         };
         assert!(timed, "the device has no timestamps");
@@ -285,7 +292,7 @@ impl Bench {
             self.frame(case);
             let passes = match case {
                 Case::Draw => {
-                    let taken = self.stage.take_pass_times(&self.device);
+                    let taken = self.renderer.stage.take_pass_times(&self.device);
                     let passes = taken.iter().map(|p| (p.label, us(p.start), us(p.end)));
                     passes.collect()
                 }

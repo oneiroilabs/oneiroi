@@ -12,10 +12,12 @@ use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
     material::{BakeImage, BakePlan},
-    shader::{IMAGE_SLOTS_BINDING, LIGHTING_GROUP, MATERIAL_BINDING, SAMPLERS_BINDING, bake},
     store::Handle,
 };
 
+use crate::shader::{
+    IMAGE_SLOTS_BINDING, MATERIAL_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake,
+};
 use crate::{
     background::Background,
     images::{ImageId, Images},
@@ -358,7 +360,7 @@ impl Baker {
                     });
                     pass.set_pipeline(&pipelines.pipelines[at]);
                     pass.set_bind_group(0, &read, &[]);
-                    pass.set_bind_group(LIGHTING_GROUP, &samplers, &[]);
+                    pass.set_bind_group(MATERIALS_GROUP, &samplers, &[]);
                     pass.draw(0..3, 0..1);
                 }
                 images.mips().record(device, &mut encoder, texture);

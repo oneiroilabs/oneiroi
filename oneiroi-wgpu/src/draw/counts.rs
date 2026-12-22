@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use oneiroi_core::shader::{LOD_LOOKED, LOD_TRIANGLES, LOD_TURNED_AWAY};
+use crate::shader::{LOD_LOOKED, LOD_TRIANGLES, LOD_TURNED_AWAY};
 
 use super::DrawStage;
 
@@ -153,7 +153,7 @@ impl DrawStage {
     /// How many triangles the pieces in view of a view would have had
     /// which face away from it, counted with [`DrawStage::triangles`].
     /// They are not drawn, and not among those, unless the colours are
-    /// [`LodColors::Facing`](oneiroi_core::shader::LodColors::Facing).
+    /// [`LodColors::Facing`](crate::shader::LodColors::Facing).
     pub fn turned_away(&self, index: usize) -> Option<u32> {
         Some(self.counts.last(index)?.turned_away)
     }

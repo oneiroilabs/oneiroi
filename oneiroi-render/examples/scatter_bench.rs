@@ -2,7 +2,7 @@
 //! on points spread over a ground plane, from 10 thousand to a million,
 //! seen from close by and from above it all.
 //!
-//! `cargo run --release -p oneiroi-wgpu --example scatter_bench`
+//! `cargo run --release -p oneiroi-render --example scatter_bench`
 //!
 //! Every frame is submitted and waited for, so a frame is the time the GPU
 //! takes plus a little for submitting. The view out of sight shows that
@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 use glam::{Affine3A, Vec3};
 use oneiroi_core::{
     node::{Drawable, NodeRegistry},
-    shader::{LodColors, SCATTER_WANTED},
     store::Handle,
     types::DataType,
 };
@@ -31,8 +30,10 @@ use oneiroi_nodes::{
     primitive::dim3::{Plane, Sphere},
 };
 use oneiroi_perf::times::{HOLD, TIMES, Times};
+use oneiroi_render::{Renderer, orbit::OrbitCamera};
 use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, DrawSource, DrawStage, DrawView, Scattered, orbit::OrbitCamera,
+    AutoDetail, CopiedShape, DrawSource, DrawView, Scattered,
+    shader::{LodColors, SCATTER_WANTED},
 };
 use wgpu::util::DeviceExt;
 
@@ -73,18 +74,18 @@ fn main() {
         ..Default::default()
     }))
     .expect("a device");
-    let stage = DrawStage::new(&device, FORMAT);
+    let renderer = Renderer::new(&device, FORMAT);
     println!(
         "{} ({:?}, {}), {}",
         info.name,
         info.backend,
         info.driver_info,
-        match stage.uses_mesh_shaders() {
+        match renderer.stage.uses_mesh_shaders() {
             true => "mesh shaders",
             false => "vertex shaders",
         }
     );
-    drop(stage);
+    drop(renderer);
 
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
@@ -144,7 +145,7 @@ fn main() {
     };
     for thousands in sizes {
         let meadow = Meadow::new(&device, &registry, thousands as f32 * 1000.0);
-        let mut stage = DrawStage::new(&device, FORMAT);
+        let mut renderer = Renderer::new(&device, FORMAT);
         let center = Vec3::ZERO;
         let views: [(&str, OrbitCamera); 3] = [
             ("close, grazing", {
@@ -170,10 +171,10 @@ fn main() {
                     println!("holding {thousands}k, {name}, for {seconds} s");
                     let until = Instant::now() + Duration::from_secs(seconds);
                     while Instant::now() < until {
-                        meadow.prepare(&mut stage, &device, &queue, &registry, &camera);
+                        meadow.prepare(&mut renderer, &device, &queue, &registry, &camera);
                         let mut encoder = device.create_command_encoder(&Default::default());
                         clear(&mut encoder, &target);
-                        stage.render(&mut encoder, &target, None);
+                        renderer.render_all(&mut encoder, &target, None);
                         queue.submit([encoder.finish()]);
                         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     }
@@ -188,11 +189,11 @@ fn main() {
             let mut prepares = Vec::with_capacity(FRAMES);
             for frame in 0..WARM + FRAMES {
                 let start = Instant::now();
-                meadow.prepare(&mut stage, &device, &queue, &registry, &camera);
+                meadow.prepare(&mut renderer, &device, &queue, &registry, &camera);
                 let prepared = start.elapsed();
                 let mut encoder = device.create_command_encoder(&Default::default());
                 clear(&mut encoder, &target);
-                stage.render(&mut encoder, &target, None);
+                renderer.render_all(&mut encoder, &target, None);
                 queue.submit([encoder.finish()]);
                 device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 if frame >= WARM {
@@ -200,7 +201,10 @@ fn main() {
                     prepares.push(prepared);
                 }
             }
-            let [_, visible, work] = stage.scattered_buffers(0).expect("the view made copies");
+            let [_, visible, work] = renderer
+                .stage
+                .scattered_buffers(0)
+                .expect("the view made copies");
             let rows = read(&device, &queue, &visible, 4)[0];
             let wanted =
                 read(&device, &queue, &work, (SCATTER_WANTED + 1) * 4)[SCATTER_WANTED as usize];
@@ -213,17 +217,17 @@ fn main() {
 
             // Then each pass on its own, in frames of their own as reading
             // the timestamps waits for the device.
-            if stage.time_passes(&device, &queue) {
+            if renderer.stage.time_passes(&device, &queue) {
                 let mut times: Vec<(&'static str, Vec<Duration>)> = Vec::new();
                 let mut frames = Times::default();
                 for _ in 0..FRAMES {
-                    meadow.prepare(&mut stage, &device, &queue, &registry, &camera);
+                    meadow.prepare(&mut renderer, &device, &queue, &registry, &camera);
                     let mut encoder = device.create_command_encoder(&Default::default());
                     clear(&mut encoder, &target);
-                    stage.render(&mut encoder, &target, None);
-                    stage.resolve_pass_times(&mut encoder);
+                    renderer.render_all(&mut encoder, &target, None);
+                    renderer.stage.resolve_pass_times(&mut encoder);
                     queue.submit([encoder.finish()]);
-                    let taken = stage.take_pass_times(&device);
+                    let taken = renderer.stage.take_pass_times(&device);
                     let us = |time: Duration| time.as_secs_f64() * 1e6;
                     frames.push(taken.iter().map(|p| (p.label, us(p.start), us(p.end))));
                     // How long the device had nothing of the stage to do
@@ -245,7 +249,7 @@ fn main() {
                         }
                     }
                 }
-                stage.stop_timing_passes();
+                renderer.stage.stop_timing_passes();
                 if let Some(file) = &times_file {
                     frames
                         .save(file.as_ref())
@@ -363,7 +367,7 @@ impl Meadow {
 
     fn prepare(
         &self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         registry: &NodeRegistry,
@@ -408,7 +412,8 @@ impl Meadow {
             fade: FADE,
             min_pixels: 1.0,
         };
-        stage.prepare_view(
+        renderer.look_from(device, queue, (WIDTH, HEIGHT), view.view_projection, None);
+        renderer.stage.prepare_view(
             0,
             device,
             queue,

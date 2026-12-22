@@ -21,13 +21,11 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 
 oneiroi-core.workspace = true
 bytemuck.workspace = true
-half.workspace = true
 glam.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
 oneiroi-nodes.workspace = true
-oneiroi-perf.workspace = true
 
 [lints]
 workspace = true

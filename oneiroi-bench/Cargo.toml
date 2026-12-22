@@ -14,6 +14,7 @@ oneiroi-core = { workspace = true, features = ["rayon"] }
 oneiroi-graph.workspace = true
 oneiroi-nodes = { workspace = true, features = ["meta"] }
 oneiroi-perf.workspace = true
+oneiroi-render.workspace = true
 oneiroi-wgpu.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true

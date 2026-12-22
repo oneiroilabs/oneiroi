@@ -14,7 +14,6 @@ use iced_nodegraph::{
 use oneiroi_core::engine::Metrics;
 use oneiroi_core::material::IMAGE;
 use oneiroi_core::node::Cardinality;
-use oneiroi_core::shader::LodColors;
 use oneiroi_editor::curve_edit::CurveEdit;
 use oneiroi_editor::document::{
     CurveDrawing, Document, Fields, NEW_PORT, NodeView, PaletteEntry, Side, Target, parse_word,
@@ -30,6 +29,7 @@ use oneiroi_editor::profile;
 use oneiroi_graph::{EnvironmentImage, Input, NodeId, NodeKind, Note};
 use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
 use oneiroi_wgpu::images::IMAGE_EXTENSIONS;
+use oneiroi_wgpu::shader::LodColors;
 
 /// How finely the preview draws surfaces, from fine to coarse, and last
 /// as fine as a budget of triangles allows.

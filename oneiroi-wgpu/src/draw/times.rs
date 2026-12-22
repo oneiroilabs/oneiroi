@@ -119,8 +119,9 @@ impl DrawStage {
         })
     }
 
-    /// The timestamps of render pass `label`, while passes are timed.
-    pub(super) fn render_times(
+    /// Where render pass `label` of whoever draws writes its timestamps, while
+    /// passes are timed: it is then among [`DrawStage::pass_times`].
+    pub fn render_times(
         &self,
         kind: PassKind,
         label: &'static str,

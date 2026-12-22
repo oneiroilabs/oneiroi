@@ -1,0 +1,231 @@
+//! Checks the shaders which draw what the nodes make. Needs no GPU: every
+//! shader is validated as it is generated.
+
+use oneiroi_core::{
+    material::{
+        AlphaMode, BakeImage, ColorSpace, ConstantKind, Expr, Fineness, Generated, Lighting,
+        MaterialSettings, ShadedInput, TextureDecl, generate,
+    },
+    node::{NodeRegistry, Topology},
+    shader::validate,
+};
+use oneiroi_wgpu::shader::{
+    DrawMaterial, Images, LodMethod, bake, draw, draw_lod, draw_lod_with, draw_with, scatter,
+};
+
+/// Functions of a material which take what a pixel knows: where it is, and
+/// which instance.
+const POSITION_WGSL: &str = "
+fn material_position(world: vec3<f32>, rest: vec3<f32>, space: u32) -> vec3<f32> {
+    return select(world, rest, space == 1u);
+}
+";
+
+const RANDOM_WGSL: &str = "
+fn material_random(instance: u32, seed: u32) -> f32 {
+    return fract(f32(instance ^ seed) * 0.618);
+}
+";
+
+/// The registry with every node.
+fn registry() -> NodeRegistry {
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    registry
+}
+
+/// Everything which says it can be drawn can be, a surface as fine as it
+/// appears both ways as well, and every surface can have points spread
+/// over it where it is drawn.
+#[test]
+fn everything_drawable_has_its_shaders() {
+    let registry = registry();
+    for ty in registry.implementors(oneiroi_nodes::surface::SURFACE) {
+        let drawable = registry.drawable(ty);
+        assert!(drawable.is_some(), "every surface can be drawn");
+        scatter(drawable.unwrap()).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let (mut drawn, mut detailed) = (0, 0);
+    for drawable in registry.drawables() {
+        draw(drawable).unwrap_or_else(|e| panic!("{e}"));
+        drawn += 1;
+        // A surface can also be drawn as fine as it appears, both ways.
+        for method in [LodMethod::VertexPulling, LodMethod::MeshShader] {
+            match (drawable.topology, draw_lod(drawable, method)) {
+                (Topology::Surface, Ok(_)) => detailed += 1,
+                (Topology::Surface, Err(error)) => panic!("{error}"),
+                (Topology::Line, result) => assert!(result.is_err()),
+            }
+        }
+    }
+    // And instances of each of them: 10 drawables, 6 of them surfaces,
+    // and the 6 primitives and instances of them. And copies of each of
+    // the 11 shapes on points of each of the 9 surfaces, drawn as their
+    // instances: 9 of the shapes are surfaces.
+    assert_eq!((drawn, detailed), (10 + 12 + 9 * 11, 12 + 24 + 9 * 9 * 2));
+}
+
+/// What a material is baked with is valid WGSL around it, with an entry
+/// for each of the images.
+#[test]
+fn bake_shaders_are_valid() {
+    let generated = everything(&MaterialSettings::default());
+    let source = bake(
+        &generated.wgsl,
+        generated.constants.len() as u32,
+        generated.textures.len() as u32,
+    );
+    validate("bake", &source).unwrap_or_else(|e| panic!("{e}"));
+    for image in BakeImage::ALL {
+        assert!(source.contains(&format!("fn {}(", image.entry_point())));
+    }
+}
+
+/// A material which reads everything a pixel knows, and an image: its
+/// shader only compiles if the draw hands all of it over.
+fn everything(settings: &MaterialSettings) -> Generated {
+    use ShadedInput::*;
+    let exprs = vec![
+        Expr::Input(RestPosition),
+        Expr::Constant(ConstantKind::F32),
+        Expr::Input(Instance),
+        Expr::Literal(3),
+        Expr::Call {
+            name: "material_random",
+            library: &[RANDOM_WGSL],
+            args: [2, 3].into(),
+            fineness: Fineness::unknown,
+        },
+        Expr::Input(SurfaceUv),
+        Expr::Field { of: 5, field: "x" },
+        Expr::Input(InstancePosition),
+        Expr::Field { of: 7, field: "y" },
+        Expr::Input(Normal),
+        Expr::Input(WorldPosition),
+        Expr::Input(Part),
+        Expr::Call {
+            name: "material_position",
+            library: &[POSITION_WGSL],
+            args: [10, 0, 3].into(),
+            fineness: Fineness::unknown,
+        },
+        Expr::Texture {
+            texture: TextureDecl {
+                path: "brick.png".into(),
+                color: ColorSpace::Srgb,
+            },
+            sampler: 3,
+            uv: 5,
+        },
+        Expr::Field { of: 13, field: "a" },
+        Expr::Input(RestNormal),
+        Expr::Call {
+            name: "material_position",
+            library: &[POSITION_WGSL],
+            args: [9, 15, 3].into(),
+            fineness: Fineness::unknown,
+        },
+    ];
+    // base color, alpha, cutoff, metallic, roughness, reflectance,
+    // emissive, occlusion
+    let fields = [12, 14, 1, 4, 6, 8, 16, 11];
+    generate(&exprs, &fields, settings)
+}
+
+/// How `generated` is drawn with images got at in the way of `images`.
+fn drawn(generated: &Generated, settings: MaterialSettings, images: Images) -> DrawMaterial<'_> {
+    DrawMaterial {
+        wgsl: &generated.wgsl,
+        settings,
+        constants: generated.constants.len() as u32,
+        textures: generated.textures.len() as u32,
+        images,
+        host: None,
+    }
+}
+
+#[test]
+fn every_surface_can_be_drawn_with_a_material() {
+    let registry = registry();
+    let settings = MaterialSettings::default();
+    let generated = everything(&settings);
+    assert_eq!(generated.textures.len(), 1);
+    for images in [Images::Bindless, Images::Slots] {
+        let material = drawn(&generated, settings, images);
+        let mut drawn = 0;
+        for drawable in registry.drawables() {
+            if drawable.topology != Topology::Surface {
+                assert!(draw_with(drawable, Some(material)).is_err());
+                continue;
+            }
+            let fixed = draw_with(drawable, Some(material)).unwrap_or_else(|e| panic!("{e}"));
+            assert!(fixed.wgsl.contains("material_table"));
+            for method in [LodMethod::VertexPulling, LodMethod::MeshShader] {
+                draw_lod_with(drawable, method, material).unwrap_or_else(|e| panic!("{e}"));
+            }
+            drawn += 1;
+        }
+        // The 9 surface types, instances of each, and each of the 9
+        // scattered over the 9 kinds of points.
+        assert_eq!(drawn, 9 + 9 + 9 * 9);
+    }
+
+    // Masked and unlit: a hole where alpha is below the cutoff, and no
+    // light.
+    let masked = MaterialSettings {
+        alpha_mode: AlphaMode::Mask,
+        lighting: Lighting::Unlit,
+        ..settings
+    };
+    let generated_masked = everything(&masked);
+    let sphere = registry
+        .drawables()
+        .find(|drawable| drawable.ty.name == "sphere")
+        .unwrap();
+    let material = drawn(&generated_masked, masked, Images::Bindless);
+    let shader = draw_with(sphere, Some(material)).unwrap().wgsl;
+    assert!(shader.contains("discard;"));
+    assert!(!shader.contains("args.light"));
+    // A mask casts shadows with holes: a depth entry of its own, which
+    // the opaque one does not need.
+    assert!(shader.contains("fn fs_depth("));
+    let opaque = draw_with(sphere, Some(drawn(&generated, settings, Images::Bindless)))
+        .unwrap()
+        .wgsl;
+    assert!(!opaque.contains("fn fs_depth("));
+    for method in [LodMethod::VertexPulling, LodMethod::MeshShader] {
+        let lod = draw_lod_with(sphere, method, material).unwrap();
+        assert!(lod.contains("fn fs_depth("));
+    }
+}
+
+/// The image of a material is found where the way it is bound says: in
+/// the array of all of them, after the entries of its constants, or in
+/// a binding of the draw of its own. Its constants likewise: in the
+/// array of all pages, or in pages bound with the draw.
+#[test]
+fn images_are_read_where_they_are_bound() {
+    let registry = registry();
+    let settings = MaterialSettings::default();
+    let generated = everything(&settings);
+    let sphere = registry
+        .drawables()
+        .find(|drawable| drawable.ty.name == "sphere")
+        .unwrap();
+    let bindless = draw_with(sphere, Some(drawn(&generated, settings, Images::Bindless)))
+        .unwrap()
+        .wgsl;
+    assert!(bindless.contains("binding_array<texture_2d<f32>>"));
+    let after = generated.constants.len();
+    assert!(
+        bindless.contains(&format!("material_table[{after}u + image]")),
+        "{bindless}"
+    );
+    assert!(bindless.contains("binding_array<MaterialPage>"));
+    let slots = draw_with(sphere, Some(drawn(&generated, settings, Images::Slots)))
+        .unwrap()
+        .wgsl;
+    assert!(!slots.contains("binding_array"));
+    assert!(slots.contains("textureSampleGrad"));
+    assert!(slots.contains("material_page_0"));
+}

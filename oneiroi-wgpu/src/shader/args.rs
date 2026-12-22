@@ -3,32 +3,6 @@
 
 use super::MAX_LOD_LEVEL;
 
-/// How a lit material is lit, the uniform of group 1 of a draw shader
-/// with a material: see `lighting.wgsl`. Light comes in already exposed.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct LightingArgs {
-    /// Where the camera is, `w = 1`, or the way back towards it, `w = 0`:
-    /// see [`eye_of`]. Unlike [`LodArgs::eye`] never zero.
-    pub eye: [f32; 4],
-    /// Towards the sun.
-    pub sun_direction: [f32; 4],
-    /// The illuminance of the sun times its colour, exposed.
-    pub sun: [f32; 4],
-    /// How much brighter the environment is drawn than it is stored,
-    /// exposed.
-    pub environment: f32,
-    /// How many mips the glossy cube map has.
-    pub mips: f32,
-    /// `1` where the sun casts shadows into the shadow map, `0` where not.
-    pub shadowed: f32,
-    /// The size of a texel of the shadow map, in world units.
-    pub shadow_texel: f32,
-    /// From the world to the clip space of the shadow map, column-major,
-    /// with reversed depth.
-    pub shadow: [[f32; 4]; 4],
-}
-
 /// The uniform of a [`DrawShader`](super::DrawShader).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -65,12 +39,12 @@ pub struct CopyArgs {
     pub slots: u32,
     /// How far from its origin the shape reaches at scale 1.
     pub reach: f32,
-    /// [`SingleStep::error`](crate::node::SingleStep::error) of the shape,
+    /// [`SingleStep::error`](oneiroi_core::node::SingleStep::error) of the shape,
     /// or less than 0 if it has none: copies which are close enough with
     /// a single step for every patch, or too small for more, are drawn like
     /// that, without looking at any.
     pub single_step_error: f32,
-    /// [`SingleStep::longest_line`](crate::node::SingleStep::longest_line)
+    /// [`SingleStep::longest_line`](oneiroi_core::node::SingleStep::longest_line)
     /// of the shape.
     pub longest_line: f32,
     /// Not zero if the view made the rows for itself, see [`scatter`]. They
@@ -78,7 +52,7 @@ pub struct CopyArgs {
     /// number of the copy there instead of where its row is.
     ///
     /// [`scatter`]: fn@super::scatter
-    /// [`CopyRow::first`]: crate::types::CopyRow::first
+    /// [`CopyRow::first`]: oneiroi_core::types::CopyRow::first
     pub scattered: u32,
     pub _padding: [u32; 2],
 }

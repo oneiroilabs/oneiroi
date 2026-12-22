@@ -57,12 +57,14 @@ other, and what they do depends on the camera: MSAA, prepasses, tonemapping and
 so on.
 
 1. A small WESL module of ours, `light.wesl`, imports Bevy's functions and
-   offers one, `host_light`, with plain numbers as arguments.
+   offers two with plain numbers: `host_eye` and `host_light`, see
+   [Materials](./materials.md).
 2. Bevy's `ShaderCache` joins it with everything it imports, for the same shader
    defs Bevy gives its own meshes on that camera. That is about 63 KB of WGSL,
    the same text for every material.
 3. The text goes in front of `fn material` in our generated shader, and the
-   fragment shader calls `host_light` instead of our own light.
+   fragment shader calls `host_light`. The editor hands in our own light the
+   very same way, so nothing of that is in Bevy.
 
 Joining takes 36 to 45 ms, about ten times that without optimisations. It
 happens once for every way a camera is set up, on another thread. Our surfaces
@@ -283,7 +285,7 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | A shadow map of our own next to Bevy's | Every light would have to read two, and ours only knew one sun |
 | Drawing shadows inside Bevy's pass | It is a phase of Bevy, and our surfaces are none for the reasons above |
 | Reading Bevy's SSAO without being in the prepass | It is the occlusion of what is behind our surfaces |
-| Prefiltering a black sky for the stages of Bevy | Bevy brings the light, and compiling the shader for the harmonics of the sky froze the start on DX12 for 11 to 14 s (RX 7800 XT). `Environment::dark` binds cleared textures instead |
+| A black sky of ours for the stages of Bevy | Bevy brings the light, and compiling the shader for the harmonics of the sky froze the start on DX12 for 11 to 14 s (RX 7800 XT). Now a stage has no sky at all |
 | Joining Bevy's modules in the frame which needs it | 40 ms is several frames |
 | Reading image files with the loader of the editor | It only knows files on disk, so nothing packed into a game, and each camera would hold every image again |
 | An asset type of our own for images | No second copy, but only PNG and JPEG, and nothing of what Bevy does for images |

@@ -3,9 +3,10 @@
 use glam::{Affine3A, Mat4};
 use oneiroi_core::{
     node::{Drawable, Topology},
-    shader::{DrawArgs, LodColors, eye_of},
     store::Handle,
 };
+
+use crate::shader::{DrawArgs, LodColors};
 
 use super::{
     AutoDetail, DrawStage, DrawView,
@@ -66,8 +67,6 @@ pub(super) struct Preparing<'a> {
     /// Seen from where what is drawn is itself: its `view_projection` has
     /// `world` in it already, and its light is turned back.
     pub(super) view: &'a DrawView,
-    /// Where the camera is in the world, see [`eye_of`].
-    pub(super) eye: [f32; 4],
 }
 
 /// `view` as it is seen from where what is drawn is itself.
@@ -125,7 +124,7 @@ impl ViewMaterials {
 
 impl DrawStage {
     /// Prepares view `index`, numbered from 0, to draw `source`: once a
-    /// frame before [`DrawStage::render_view`]. `target_size` is the size
+    /// frame before [`DrawStage::record_before`]. `target_size` is the size
     /// of the whole target in pixels.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_view(
@@ -146,10 +145,9 @@ impl DrawStage {
             target_size,
             drawable: drawable.drawn(),
             view: seen,
-            eye: eye_of(view.view_projection),
         };
         self.fit_view(preparing);
-        self.redraw_while_compiling(index);
+        self.views[index].lacks_shader = self.compiling();
         let Some(kind) = self.pick_kind(preparing) else {
             return;
         };
@@ -164,8 +162,8 @@ impl DrawStage {
         }
         let in_slices = matches!(source, DrawSource::Elements(..));
         let materials = self.view_materials(preparing, kind, in_slices);
-        // The shader of a mask may have been asked for right there.
-        self.redraw_while_compiling(index);
+        // The shader of a material may have been asked for right there.
+        self.views[index].lacks_shader |= self.compiling();
 
         // Copies on points are copies whose rows the view makes.
         let made;
@@ -256,7 +254,6 @@ impl DrawStage {
             index,
             device,
             queue,
-            target_size,
             ..
         } = *preparing;
         self.receive_pipelines();
@@ -264,21 +261,8 @@ impl DrawStage {
         self.queue.get_or_insert_with(|| queue.clone());
         self.counts.receive();
         self.counts.fit(device, index + 1);
-        // The depth of a host stands in for one of its own.
-        let size = match self.hosted {
-            true => (1, 1),
-            false => (target_size.0.max(1), target_size.1.max(1)),
-        };
-        // A view of the shadow map draws into it, with no depth of its own. A
-        // host has its own shadow maps.
-        let shadow_map = (self.is_shadow_view(index) && !self.hosted)
-            .then(|| self.lighting(device, queue).shadow_map().clone());
         while self.views.len() <= index {
-            let depth = match &shadow_map {
-                Some(shadow_map) if self.views.len() == index => shadow_map.clone(),
-                _ => self.depth(device, size),
-            };
-            self.views.push(View::new(depth));
+            self.views.push(View::new());
         }
         let views = self.views.len();
         self.uniforms
@@ -286,18 +270,9 @@ impl DrawStage {
             .expect("never poisoned")
             .fit(device, views);
         self.views[index].prepared = None;
-        match shadow_map {
-            Some(shadow_map) => self.views[index].depth = shadow_map,
-            None => {
-                let texture = self.views[index].depth.texture();
-                if (texture.width(), texture.height()) != size {
-                    self.views[index].depth = self.depth(device, size);
-                }
-            }
-        }
     }
 
-    /// The materials a view is drawn with, and what lights them. Slices are
+    /// The materials a view is drawn with. Slices are
     /// sorted into the batches of their pipelines by the LOD prepass:
     /// anything else, or what is not `in_slices`, is drawn without the
     /// materials of its slices.
@@ -312,7 +287,6 @@ impl DrawStage {
             device,
             queue,
             ref drawable,
-            eye,
             ..
         } = *preparing;
         let casting = self.is_shadow_view(index);
@@ -347,15 +321,8 @@ impl DrawStage {
                 false => UsedMaterial::one_sided(self.used(index)),
             },
         };
-        match (materials.any(), casting) {
-            (true, false) => {
-                self.environment(device, queue, eye);
-            }
-            // A mask reads its images for its holes too.
-            (true, true) => {
-                self.bind_lighting(device, queue);
-            }
-            (false, _) => {}
+        if materials.any() {
+            self.bind_materials(device, queue);
         }
         materials
     }
@@ -466,9 +433,9 @@ impl DrawStage {
             )),
             _ => None,
         };
-        // Pages constants are read from first, in the array of the lighting.
+        // Pages constants are read from first, in the array of all materials.
         if materials.any() {
-            self.bind_lighting(device, queue);
+            self.bind_materials(device, queue);
         }
 
         work.prepass = lod_buffers.map(|buffers| {

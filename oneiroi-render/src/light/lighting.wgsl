@@ -24,15 +24,13 @@ struct LightingArgs {
     shadow: mat4x4<f32>,
 }
 
-// Storage rather than uniform: a group with a binding array, as the images
-// of materials are, can have no uniform buffer.
-@group(1) @binding(0) var<storage, read> lighting: LightingArgs;
+@group(2) @binding(0) var<uniform> lighting: LightingArgs;
 // The radiance of the environment as 9 spherical harmonics, band by band.
-@group(1) @binding(1) var<storage, read> lighting_sh: array<vec4<f32>, 9>;
-@group(1) @binding(2) var lighting_glossy: texture_cube<f32>;
-@group(1) @binding(3) var lighting_sampler: sampler;
-@group(1) @binding(4) var lighting_shadow: texture_depth_2d;
-@group(1) @binding(5) var lighting_shadow_sampler: sampler_comparison;
+@group(2) @binding(1) var<storage, read> lighting_sh: array<vec4<f32>, 9>;
+@group(2) @binding(2) var lighting_glossy: texture_cube<f32>;
+@group(2) @binding(3) var lighting_sampler: sampler;
+@group(2) @binding(4) var lighting_shadow: texture_depth_2d;
+@group(2) @binding(5) var lighting_shadow_sampler: sampler_comparison;
 
 const LIGHTING_PI: f32 = 3.14159265;
 
@@ -62,7 +60,7 @@ fn lighting_irradiance(normal: vec3<f32>) -> vec3<f32> {
 // screen: what is drawn coarser on screen than in the shadow map lies
 // inside what the shadow map holds, by about a pixel at
 // most.
-// `pixel` is the footprint of a pixel there, see `lighting_footprint`.
+// `pixel` is the footprint of a pixel there, see `host_light`.
 fn lighting_sunlit(position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, pixel: f32) -> f32 {
     if (lighting.shadowed == 0.0) {
         return 1.0;
@@ -116,30 +114,19 @@ fn lighting_environment_brdf(f0: vec3<f32>, perceptual_roughness: f32, n_dot_v: 
     return f0 * ab.x + ab.y;
 }
 
-// How far apart neighbouring pixels are at `position` on the surface. Call
-// it where all of the quad still runs, before any branch or discard: in
-// control flow that differs within a quad, derivatives are undefined, and
-// some GPUs then give garbage.
-fn lighting_footprint(position: vec3<f32>) -> f32 {
-    return max(length(dpdx(position)), length(dpdy(position)));
-}
-
-// `normal` on the side of the surface the camera sees, so that both sides are
-// lit alike. The triangle decides which side that is: along an outline, normals
-// of triangles which face the camera point a little away from it, and turned
-// around they would be lit from behind. It takes derivatives, so call it where
-// `lighting_footprint` is called.
-fn lighting_seen_side(position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    let view = lighting.eye.xyz - position * lighting.eye.w;
-    let flat_normal = cross(dpdx(position), dpdy(position));
-    let behind = dot(flat_normal, normal) * dot(flat_normal, view) < 0.0;
-    return select(normal, -normal, behind);
+// What a material gives for a pixel, without its emissive colour.
+struct LightingSurface {
+    base_color: vec3<f32>,
+    metallic: f32,
+    perceptual_roughness: f32,
+    reflectance: f32,
+    occlusion: f32,
 }
 
 // The colour of a lit pixel at `position` with `surface`, before the
-// tonemapper. `normal` is on the side the camera sees, see
-// `lighting_seen_side`, and `pixel` its footprint, see `lighting_footprint`.
-fn lighting_shade(surface: MaterialSurface, position: vec3<f32>, normal: vec3<f32>, pixel: f32) -> vec3<f32> {
+// tonemapper. `normal` is on the side the camera sees and `footprint` how far
+// apart pixels are there, see `host_light`.
+fn lighting_shade(surface: LightingSurface, position: vec3<f32>, normal: vec3<f32>, footprint: f32) -> vec3<f32> {
     let view = normalize(lighting.eye.xyz - position * lighting.eye.w);
     let n = normalize(normal);
     let n_dot_v = max(dot(n, view), 1e-4);
@@ -159,7 +146,7 @@ fn lighting_shade(surface: MaterialSurface, position: vec3<f32>, normal: vec3<f3
         * lighting_fresnel(f0, saturate(dot(view, h)));
     var sun = vec3<f32>(0.0);
     if (n_dot_l > 0.0) {
-        let sunlit = lighting_sunlit(position, n, n_dot_l, pixel);
+        let sunlit = lighting_sunlit(position, n, n_dot_l, footprint);
         sun = (diffuse_color / LIGHTING_PI + specular) * lighting.sun.rgb * n_dot_l * sunlit;
     }
 
@@ -170,4 +157,29 @@ fn lighting_shade(surface: MaterialSurface, position: vec3<f32>, normal: vec3<f3
     let around = (diffuse + glossy * lighting_environment_brdf(f0, perceptual, n_dot_v))
         * lighting.environment * surface.occlusion;
     return sun + around;
+}
+
+// What draw shaders ask a light for, see `HOST_LIGHT_GROUPS`.
+fn host_eye() -> vec4<f32> {
+    return lighting.eye;
+}
+
+fn host_light(
+    base_color: vec3<f32>,
+    metallic: f32,
+    perceptual_roughness: f32,
+    reflectance: f32,
+    occlusion: f32,
+    emissive: vec3<f32>,
+    lit: bool,
+    position: vec3<f32>,
+    normal: vec3<f32>,
+    pixel: vec4<f32>,
+    footprint: f32,
+) -> vec4<f32> {
+    if (!lit) {
+        return vec4<f32>(emissive, 1.0);
+    }
+    let surface = LightingSurface(base_color, metallic, perceptual_roughness, reflectance, occlusion);
+    return vec4<f32>(lighting_shade(surface, position, normal, footprint) + emissive, 1.0);
 }

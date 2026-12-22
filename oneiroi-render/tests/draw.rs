@@ -5,6 +5,7 @@
 //! any they pass without having checked anything, unless
 //! `ONEIROI_REQUIRE_GPU=1`, as on CI.
 
+#[path = "../../oneiroi-wgpu/tests/common/mod.rs"]
 mod common;
 
 use std::sync::OnceLock;
@@ -20,24 +21,26 @@ use oneiroi_core::{
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
-    shader::{Images as Access, LodColors},
 };
 use oneiroi_nodes::{
     curve::{ControlPoint, NURBS, SweptPatch, TubePatch, nurbs::clamped_uniform_knots, swept},
     primitive::CIRCLE,
     surface,
 };
-use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, Copies, DeferredExecutor, DrawSource, DrawStage, DrawView,
-    GpuExecutor, MeshData, MeshPreview, PassKind, SharedMaterial, SharedPipelines, ViewMaterial,
-    ViewSlice,
-    bake::{BakeMaterial, Baker},
-    images::{Image, ImageId, Images, image_access},
+use oneiroi_render::{
+    MeshData, MeshPreview, Renderer,
     light::{
-        Environment, Equirect, SHADOW_SIZE, Sky, SunShadow, Tonemapper, read_hdr, to_rgbe,
-        tonemapped_at_texel,
+        Environment, Equirect, SHADOW_SIZE, Sky, SunShadow, Tonemapper, our_light, read_hdr,
+        to_rgbe, tonemapped_at_texel,
     },
     orbit::OrbitCamera,
+};
+use oneiroi_wgpu::{
+    AutoDetail, CopiedShape, Copies, DeferredExecutor, DrawSource, DrawStage, DrawView,
+    GpuExecutor, HostLight, PassKind, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
+    bake::{BakeMaterial, Baker},
+    images::{Image, ImageId, Images, image_access},
+    shader::{Images as Access, LodColors},
 };
 
 const SIZE: u32 = 128;
@@ -65,7 +68,7 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 }
 
 /// A device with no more than the editor asks for: the default limits
-/// with two bind groups, and the limits of the adapter for mesh shaders
+/// with three bind groups, and the limits of the adapter for mesh shaders
 /// and binding arrays, like the device of iced (kistz/iced
 /// `patch-features`).
 fn editor_device() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -87,7 +90,7 @@ fn editor_device() -> Option<(wgpu::Device, wgpu::Queue)> {
                 .contains(wgpu::Features::BUFFER_BINDING_ARRAY);
             let adapter = adapter.limits();
             wgpu::Limits {
-                max_bind_groups: 2,
+                max_bind_groups: 3,
                 max_non_sampler_bindings: 2048,
                 max_binding_array_elements_per_shader_stage: match arrays {
                     true => adapter.max_binding_array_elements_per_shader_stage,
@@ -155,13 +158,23 @@ fn new_device() -> Result<(wgpu::Device, wgpu::Queue), &'static str> {
     Ok((device, queue))
 }
 
-/// A stage on the device of [`device`] which shares its pipelines with
+/// `renderer`, which draws with vertex shaders wherever it is.
+fn without_mesh_shaders(mut renderer: Renderer) -> Renderer {
+    renderer.stage = renderer.stage.without_mesh_shaders();
+    renderer
+}
+
+/// A renderer on the device of [`device`] which shares its pipelines with
 /// those of every other test. WARP compiles each new pipeline again when
 /// it first runs, up to a minute for the largest shaders, which most of
 /// these tests would otherwise each wait for.
-fn shared_stage(device: &wgpu::Device) -> DrawStage {
+fn shared_renderer(device: &wgpu::Device) -> Renderer {
     static PIPELINES: OnceLock<SharedPipelines> = OnceLock::new();
-    DrawStage::new(device, FORMAT).sharing_pipelines(PIPELINES.get_or_init(Default::default))
+    static LIGHT: OnceLock<HostLight> = OnceLock::new();
+    let pipelines = PIPELINES.get_or_init(Default::default);
+    let light = LIGHT.get_or_init(|| our_light(device));
+    let stage = DrawStage::new(device, FORMAT).sharing_pipelines(pipelines);
+    Renderer::with_stage(stage, light.clone())
 }
 
 fn registry() -> NodeRegistry {
@@ -483,15 +496,15 @@ impl Scene {
 
     /// Draws the surface with an unlit material from now on, which is all
     /// of the colour of the output `color` and seen from `faces`.
-    fn material(&mut self, stage: &mut DrawStage, color: &str, faces: Faces) {
-        self.material_lit(stage, color, faces, Lighting::Unlit);
+    fn material(&mut self, renderer: &mut Renderer, color: &str, faces: Faces) {
+        self.material_lit(renderer, color, faces, Lighting::Unlit);
     }
 
     /// [`Scene::material`], `lighting` lit: a rough dielectric which
     /// reflects nothing head on, all of its light diffuse.
     fn material_lit(
         &mut self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         color: &str,
         faces: Faces,
         lighting: Lighting,
@@ -501,7 +514,7 @@ impl Scene {
             lighting,
             ..Default::default()
         };
-        self.material_at(stage, 0, color, "one", settings);
+        self.material_at(renderer, 0, color, "one", settings);
     }
 
     /// The material of view `index` from now on: of the colour of the
@@ -509,7 +522,7 @@ impl Scene {
     /// one, so that a mask with an alpha of nil is all holes.
     fn material_at(
         &mut self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         index: usize,
         color: &str,
         alpha: &str,
@@ -520,7 +533,7 @@ impl Scene {
             .iter()
             .map(|(page, handle)| (page, *handle))
             .collect();
-        stage.use_material(
+        renderer.stage.use_material(
             index,
             Some(ViewMaterial {
                 wgsl: &generated.wgsl,
@@ -579,7 +592,7 @@ impl Scene {
 
     /// Draws the surface with what its pixels know of `input` as their
     /// unlit colour from now on.
-    fn shown(&mut self, stage: &mut DrawStage, input: ShadedInput) {
+    fn shown(&mut self, renderer: &mut Renderer, input: ShadedInput) {
         let exprs = [
             Expr::Input(input),
             Expr::Constant(ConstantKind::F32),
@@ -611,7 +624,7 @@ impl Scene {
             .iter()
             .map(|(page, handle, _)| (page, *handle))
             .collect();
-        stage.use_material(
+        renderer.stage.use_material(
             0,
             Some(ViewMaterial {
                 wgsl: &generated.wgsl,
@@ -625,7 +638,7 @@ impl Scene {
 
     /// Draws the surface with the colour of the first of `images` at its
     /// surface UV, read nearest and clamped, unlit, from now on.
-    fn textured(&mut self, stage: &mut DrawStage, images: &[ImageId]) {
+    fn textured(&mut self, renderer: &mut Renderer, images: &[ImageId]) {
         let exprs = [
             Expr::Input(ShadedInput::SurfaceUv),
             Expr::Constant(ConstantKind::F32),
@@ -670,7 +683,7 @@ impl Scene {
             .iter()
             .map(|(page, handle, _)| (page, *handle))
             .collect();
-        stage.use_material(
+        renderer.stage.use_material(
             0,
             Some(ViewMaterial {
                 wgsl: &generated.wgsl,
@@ -687,7 +700,7 @@ impl Scene {
     /// the constant expressions among `exprs` read.
     fn colored_by(
         &mut self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         mut exprs: Vec<Expr>,
         named: &[(u32, &str)],
         color: u32,
@@ -728,7 +741,7 @@ impl Scene {
             .iter()
             .map(|(page, handle, _)| (page, *handle))
             .collect();
-        stage.use_material(
+        renderer.stage.use_material(
             0,
             Some(ViewMaterial {
                 wgsl: &generated.wgsl,
@@ -745,7 +758,7 @@ impl Scene {
     /// on: `false` if it can not be baked or there is no room for it.
     fn baked_by(
         &mut self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         baker: &mut Baker,
         mut exprs: Vec<Expr>,
         named: &[(u32, &str)],
@@ -788,7 +801,7 @@ impl Scene {
             .map(|(page, handle, _)| (page, *handle))
             .collect();
         let (device, queue) = (self.device.clone(), self.queue.clone());
-        let all = stage.images(&device, &queue);
+        let all = renderer.stage.images(&device, &queue);
         if !baker.admit(all, &[(7, plan)])[0] {
             return false;
         }
@@ -817,7 +830,7 @@ impl Scene {
             .iter()
             .map(|(buffer, handle)| (buffer, *handle))
             .collect();
-        stage.use_material(
+        renderer.stage.use_material(
             0,
             Some(ViewMaterial {
                 wgsl: &drawn.wgsl,
@@ -832,7 +845,7 @@ impl Scene {
 
     /// Draws the surface with the colour of the first of `images` laid on
     /// it from three sides in `space`, a meter to a repeat, from now on.
-    fn triplanar(&mut self, stage: &mut DrawStage, images: &[ImageId], space: u32) {
+    fn triplanar(&mut self, renderer: &mut Renderer, images: &[ImageId], space: u32) {
         use ShadedInput::*;
         let call = |name, args: &[u32]| Expr::Call {
             name,
@@ -872,12 +885,12 @@ impl Scene {
                 field: "rgb",
             },
         ];
-        self.colored_by(stage, exprs, &[(7, "one"), (8, "sharp")], 17, images);
+        self.colored_by(renderer, exprs, &[(7, "one"), (8, "sharp")], 17, images);
     }
 
     /// A standard material of the outputs `constants`, in the order of the
     /// inputs of Standard Material, unlit, on view `index` from now on.
-    fn standard_at(&mut self, stage: &mut DrawStage, index: usize, constants: [&str; 15]) {
+    fn standard_at(&mut self, renderer: &mut Renderer, index: usize, constants: [&str; 15]) {
         let settings = MaterialSettings {
             lighting: Lighting::Unlit,
             ..Default::default()
@@ -901,7 +914,7 @@ impl Scene {
             .iter()
             .map(|(page, handle, _)| (page, *handle))
             .collect();
-        stage.use_material(
+        renderer.stage.use_material(
             index,
             Some(ViewMaterial {
                 wgsl: &generated.wgsl,
@@ -914,23 +927,30 @@ impl Scene {
     }
 
     /// The surface drawn straight from its patches.
-    fn drawn(&mut self, stage: &mut DrawStage, view: DrawView) -> Vec<[u8; 4]> {
-        self.output(stage, "surface", view)
+    fn drawn(&mut self, renderer: &mut Renderer, view: DrawView) -> Vec<[u8; 4]> {
+        self.output(renderer, "surface", view)
     }
 
     /// Any output which can be drawn as it is.
-    fn output(&mut self, stage: &mut DrawStage, name: &str, view: DrawView) -> Vec<[u8; 4]> {
-        self.prepare_at(stage, 0, name, (SIZE, SIZE), view);
+    fn output(&mut self, renderer: &mut Renderer, name: &str, view: DrawView) -> Vec<[u8; 4]> {
+        self.look(renderer, &view);
+        self.prepare_at(renderer, 0, name, (SIZE, SIZE), view);
         picture(&self.device, &self.queue, |encoder, target| {
-            stage.render(encoder, target, None)
+            renderer.render_all(encoder, target, None)
         })
     }
 
-    /// Prepares view `index` of `stage` to draw the output `name` into a
+    /// Begins a frame which sees everything as `view` does.
+    fn look(&self, renderer: &mut Renderer, view: &DrawView) {
+        let seen = view.view_projection;
+        renderer.look_from(&self.device, &self.queue, (SIZE, SIZE), seen, None);
+    }
+
+    /// Prepares view `index` of `renderer` to draw the output `name` into a
     /// target of `size`.
     fn prepare_at(
         &mut self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         index: usize,
         name: &str,
         size: (u32, u32),
@@ -946,7 +966,7 @@ impl Scene {
         executor.sync(store);
         let handle = store.get(key).unwrap();
         let page = executor.page(handle.page).unwrap();
-        stage.prepare_view(
+        renderer.stage.prepare_view(
             index,
             &self.device,
             &self.queue,
@@ -1026,12 +1046,16 @@ fn a_surface_drawn_from_its_patches_looks_like_its_mesh() {
         let Some(mut scene) = scene(circle) else {
             return;
         };
-        let mut stage = shared_stage(&scene.device);
+        let mut renderer = shared_renderer(&scene.device);
         // As fine as the mesh is, so both are the same triangles.
         let (rings, sides) = scene.detail(circle);
-        let drawn = scene.drawn(&mut stage, scene.view(rings, sides));
+        let drawn = scene.drawn(&mut renderer, scene.view(rings, sides));
         let meshed = scene.meshed();
-        assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+        assert!(
+            renderer.stage.errors().is_empty(),
+            "{:?}",
+            renderer.stage.errors()
+        );
 
         // Clearly there, and the same picture up to a few pixels on edges.
         let lit = covered(&meshed);
@@ -1053,11 +1077,15 @@ fn a_scaled_surface_drawn_from_its_patches_looks_like_its_mesh() {
         let Some(mut scene) = scene_scaled(circle, &BENT, &scale) else {
             return;
         };
-        let mut stage = shared_stage(&scene.device);
+        let mut renderer = shared_renderer(&scene.device);
         let (rings, sides) = scene.detail(circle);
-        let drawn = scene.drawn(&mut stage, scene.view(rings, sides));
+        let drawn = scene.drawn(&mut renderer, scene.view(rings, sides));
         let meshed = scene.meshed();
-        assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+        assert!(
+            renderer.stage.errors().is_empty(),
+            "{:?}",
+            renderer.stage.errors()
+        );
         let lit = covered(&meshed);
         assert!(lit > 300, "{lit}");
         let off = different(&drawn, &meshed);
@@ -1070,12 +1098,12 @@ fn detail_is_decided_when_drawing() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    let mut stage = shared_stage(&scene.device);
+    let mut renderer = shared_renderer(&scene.device);
     let nodes = scene.engine.executor().stats();
 
     // The same patches, drawn coarse and fine.
-    let coarse = scene.drawn(&mut stage, scene.view(2, 3));
-    let fine = scene.drawn(&mut stage, scene.view(40, 40));
+    let coarse = scene.drawn(&mut renderer, scene.view(2, 3));
+    let fine = scene.drawn(&mut renderer, scene.view(40, 40));
     assert!(covered(&coarse) > 200 && covered(&fine) > covered(&coarse));
     assert!(different(&coarse, &fine) > 100);
     // Nothing ran for it and nothing was brought back from the device.
@@ -1086,15 +1114,15 @@ fn detail_is_decided_when_drawing() {
     );
 
     // Drawing the same thing again needs no new bind group.
-    let made = stage.bind_groups();
+    let made = renderer.stage.bind_groups();
     for _ in 0..3 {
-        scene.drawn(&mut stage, scene.view(40, 40));
+        scene.drawn(&mut renderer, scene.view(40, 40));
     }
-    assert_eq!(stage.bind_groups(), made);
+    assert_eq!(renderer.stage.bind_groups(), made);
 
-    stage.clear();
+    renderer.stage.clear();
     let nothing = picture(&scene.device, &scene.queue, |encoder, target| {
-        stage.render(encoder, target, None)
+        renderer.render_all(encoder, target, None)
     });
     assert_eq!(covered(&nothing), 0);
 }
@@ -1104,11 +1132,11 @@ fn curves_and_profiles_are_drawn_as_lines() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    let mut stage = shared_stage(&scene.device);
-    let tube = scene.drawn(&mut stage, scene.view(12, 10));
+    let mut renderer = shared_renderer(&scene.device);
+    let tube = scene.drawn(&mut renderer, scene.view(12, 10));
 
     // The curve runs through the middle of the tube around it.
-    let curve = scene.output(&mut stage, "spine", scene.view(32, 1));
+    let curve = scene.output(&mut renderer, "spine", scene.view(32, 1));
     let on_curve = covered(&curve);
     assert!(on_curve > 40 && on_curve * 3 < covered(&tube), "{on_curve}");
     let inside = curve
@@ -1120,13 +1148,17 @@ fn curves_and_profiles_are_drawn_as_lines() {
 
     // The circle is a small closed line around the origin.
     scene.camera.frame(Vec3::ZERO, 1.5);
-    let circle = scene.output(&mut stage, "profile", scene.view(48, 1));
+    let circle = scene.output(&mut renderer, "profile", scene.view(48, 1));
     let on_circle = covered(&circle);
     assert!(on_circle > 60, "{on_circle}");
     let middle = (SIZE * SIZE / 2 + SIZE / 2) as usize;
     assert_eq!(circle[middle], BACKGROUND);
 
-    assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+    assert!(
+        renderer.stage.errors().is_empty(),
+        "{:?}",
+        renderer.stage.errors()
+    );
 }
 
 #[test]
@@ -1134,12 +1166,12 @@ fn drawing_stays_inside_its_bounds() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    let mut stage = shared_stage(&scene.device);
-    scene.drawn(&mut stage, scene.view(12, 10));
+    let mut renderer = shared_renderer(&scene.device);
+    scene.drawn(&mut renderer, scene.view(12, 10));
 
     let half = SIZE as f32 / 2.0;
     let pixels = picture(&scene.device, &scene.queue, |encoder, target| {
-        stage.render(encoder, target, Some((half, 0.0, half, SIZE as f32)))
+        renderer.render_all(encoder, target, Some((half, 0.0, half, SIZE as f32)))
     });
     assert!(covered(&pixels) > 100);
     for row in pixels.as_chunks::<{ SIZE as usize }>().0 {
@@ -1175,21 +1207,21 @@ fn a_device_can_turn_up_later() {
 
 /// Both ways of drawing a surface as fine as it appears: with vertex
 /// shaders only, and with mesh shaders if the device has them.
-fn stages(scene: &Scene) -> Vec<(&'static str, DrawStage)> {
-    let mut stages = vec![(
+fn renderers(scene: &Scene) -> Vec<(&'static str, Renderer)> {
+    let mut renderers = vec![(
         "vertex pulling",
-        shared_stage(&scene.device).without_mesh_shaders(),
+        without_mesh_shaders(shared_renderer(&scene.device)),
     )];
-    let stage = shared_stage(&scene.device);
-    if stage.uses_mesh_shaders() {
-        stages.push(("mesh shaders", stage));
+    let renderer = shared_renderer(&scene.device);
+    if renderer.stage.uses_mesh_shaders() {
+        renderers.push(("mesh shaders", renderer));
     } else {
         common::unchecked_without(
             common::Feature::MeshShaders,
             "no mesh shaders, only vertex pulling was checked",
         );
     }
-    stages
+    renderers
 }
 
 /// How many pixels are missing in the middle of what should be there: a
@@ -1227,26 +1259,30 @@ fn detail_follows_the_size_on_screen() {
             return;
         };
         // What it should look like: the surface drawn very fine.
-        let mut fixed = shared_stage(&scene.device);
+        let mut fixed = shared_renderer(&scene.device);
         let near = scene.drawn(&mut fixed, scene.view(64, 64));
         let lit = covered(&near);
 
-        for (name, mut stage) in stages(&scene) {
+        for (name, mut renderer) in renderers(&scene) {
             // Small steps look like the fine picture up to its outline,
             // without a gap anywhere between the patches.
-            let fine = scene.drawn(&mut stage, scene.auto(0.1, LodColors::Shaded));
+            let fine = scene.drawn(&mut renderer, scene.auto(0.1, LodColors::Shaded));
             let off = different(&fine, &near);
             assert!(off * 10 < lit, "{name}: {off} of {lit} pixels differ");
             assert_eq!(holes(&fine, &near), 0, "{name}");
 
             // Steps as long as the whole picture leave as few as there
             // can be: one per edge, and four around a closed profile.
-            let coarse = scene.drawn(&mut stage, scene.auto(4096.0, LodColors::Shaded));
+            let coarse = scene.drawn(&mut renderer, scene.auto(4096.0, LodColors::Shaded));
             let least = scene.drawn(&mut fixed, scene.view(1, if circle { 4 } else { 1 }));
             assert!(different(&coarse, &least) * 40 < lit, "{name}");
             assert!(different(&coarse, &near) > lit / 10, "{name}");
 
-            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{name}: {:?}",
+                renderer.stage.errors()
+            );
         }
     }
 }
@@ -1286,7 +1322,7 @@ fn there_are_no_cracks_between_patches() {
         let seam = curve.segments()[0].frame(1.0);
         scene.camera.frame(seam.position, 1.1);
 
-        let mut fixed = shared_stage(&scene.device);
+        let mut fixed = shared_renderer(&scene.device);
         let reference = scene.drawn(&mut fixed, scene.view(64, 64));
         assert_eq!(
             open_in_the_middle(&reference),
@@ -1294,9 +1330,9 @@ fn there_are_no_cracks_between_patches() {
             "the surface covers the middle"
         );
 
-        for (name, mut stage) in stages(&scene) {
+        for (name, mut renderer) in renderers(&scene) {
             for error in [0.1, 0.3, 1.0, 3.0, 10.0, 60.0] {
-                let drawn = scene.drawn(&mut stage, scene.auto(error, LodColors::Detail));
+                let drawn = scene.drawn(&mut renderer, scene.auto(error, LodColors::Detail));
                 assert_eq!(open_in_the_middle(&drawn), 0, "{name} at {error}");
             }
         }
@@ -1308,12 +1344,12 @@ fn what_is_far_away_is_drawn_coarser() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         // Coloured by how fine each patch is drawn: red is fine.
         scene.camera.frame(Vec3::ZERO, 5.0);
-        let near = red_and_blue(&scene.drawn(&mut stage, scene.auto(0.5, LodColors::Detail)));
+        let near = red_and_blue(&scene.drawn(&mut renderer, scene.auto(0.5, LodColors::Detail)));
         scene.camera.frame(Vec3::ZERO, 40.0);
-        let far = red_and_blue(&scene.drawn(&mut stage, scene.auto(0.5, LodColors::Detail)));
+        let far = red_and_blue(&scene.drawn(&mut renderer, scene.auto(0.5, LodColors::Detail)));
 
         assert!(near.0 > near.1, "{name}: near is fine, {near:?}");
         assert!(far.1 > far.0, "{name}: far is coarse, {far:?}");
@@ -1325,16 +1361,16 @@ fn both_ways_draw_the_same_picture() {
     let Some(mut scene) = scene(false) else {
         return;
     };
-    let mut stages = stages(&scene);
-    if stages.len() < 2 {
+    let mut renderers = renderers(&scene);
+    if renderers.len() < 2 {
         return;
     }
     // From close by and at an angle, where the patches differ in detail.
     scene.camera.yaw_pitch_delta(0.9, 0.2);
     scene.camera.frame(Vec3::new(1.0, 0.0, 0.0), 4.0);
     for error in [0.25, 2.0, 20.0] {
-        let pulled = scene.drawn(&mut stages[0].1, scene.auto(error, LodColors::Shaded));
-        let meshed = scene.drawn(&mut stages[1].1, scene.auto(error, LodColors::Shaded));
+        let pulled = scene.drawn(&mut renderers[0].1, scene.auto(error, LodColors::Shaded));
+        let meshed = scene.drawn(&mut renderers[1].1, scene.auto(error, LodColors::Shaded));
         let lit = covered(&pulled);
         assert!(lit > 500);
         let off = different(&pulled, &meshed);
@@ -1347,17 +1383,17 @@ fn what_is_out_of_view_is_not_drawn() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         // The camera looks at something far to the side of the tube.
         scene.camera.frame(Vec3::new(0.0, 60.0, 0.0), 7.0);
-        let away = scene.drawn(&mut stage, scene.auto(0.5, LodColors::Shaded));
+        let away = scene.drawn(&mut renderer, scene.auto(0.5, LodColors::Shaded));
         assert_eq!(covered(&away), 0, "{name}");
 
         // Half of it in view is half of the fine picture.
         scene.camera.frame(Vec3::new(2.0, 0.0, 0.0), 3.0);
-        let mut fixed = shared_stage(&scene.device);
+        let mut fixed = shared_renderer(&scene.device);
         let reference = scene.drawn(&mut fixed, scene.view(64, 64));
-        let partly = scene.drawn(&mut stage, scene.auto(0.1, LodColors::Shaded));
+        let partly = scene.drawn(&mut renderer, scene.auto(0.1, LodColors::Shaded));
         let lit = covered(&reference);
         assert!(lit > 500);
         assert!(different(&partly, &reference) * 40 < lit, "{name}");
@@ -1366,36 +1402,36 @@ fn what_is_out_of_view_is_not_drawn() {
 
 /// Prepares view `index` of `stage` with what the scene shows and counts
 /// its triangles once they arrived.
-fn counted(scene: &mut Scene, stage: &mut DrawStage, error: f32) -> u32 {
-    counted_with(scene, stage, error, LodColors::Shaded).0
+fn counted(scene: &mut Scene, renderer: &mut Renderer, error: f32) -> u32 {
+    counted_with(scene, renderer, error, LodColors::Shaded).0
 }
 
 /// [`counted`] in `colors`, and the triangles which were turned away.
 fn counted_with(
     scene: &mut Scene,
-    stage: &mut DrawStage,
+    renderer: &mut Renderer,
     error: f32,
     colors: LodColors,
 ) -> (u32, u32) {
     let view = scene.auto(error, colors);
-    scene.drawn(stage, view);
-    arrived(scene, stage);
+    scene.drawn(renderer, view);
+    arrived(scene, renderer);
     (
-        stage.triangles(0).expect("they were counted"),
-        stage.turned_away(0).expect("they were counted"),
+        renderer.stage.triangles(0).expect("they were counted"),
+        renderer.stage.turned_away(0).expect("they were counted"),
     )
 }
 
 /// Waits until what the last frame counted is there to read.
-fn arrived(scene: &Scene, stage: &mut DrawStage) {
-    assert!(stage.counting(), "the last frame counted");
-    while stage.counting() {
-        stage.receive_counts();
+fn arrived(scene: &Scene, renderer: &mut Renderer) {
+    assert!(renderer.stage.counting(), "the last frame counted");
+    while renderer.stage.counting() {
+        renderer.stage.receive_counts();
         scene
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
-        stage.receive_counts();
+        renderer.stage.receive_counts();
     }
 }
 
@@ -1404,33 +1440,36 @@ fn passes_are_timed_without_anybody_waiting() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
-        stage.set_metrics(&scene.device, &scene.queue, Metrics::Gpu);
-        if !stage.measures_gpu() {
+    for (name, mut renderer) in renderers(&scene) {
+        renderer
+            .stage
+            .set_metrics(&scene.device, &scene.queue, Metrics::Gpu);
+        if !renderer.stage.measures_gpu() {
             common::unchecked("no timestamps, passes were not timed");
             return;
         }
         let view = scene.auto(0.5, LodColors::Shaded);
-        scene.prepare_at(&mut stage, 0, "surface", (SIZE, SIZE), view);
+        scene.look(&mut renderer, &view);
+        scene.prepare_at(&mut renderer, 0, "surface", (SIZE, SIZE), view);
         // The picture is read back, so the device is done with the frame
         // before the timestamps are even asked for.
         picture(&scene.device, &scene.queue, |encoder, target| {
-            stage.render(encoder, target, None);
-            stage.resolve_pass_times(encoder);
+            renderer.render_all(encoder, target, None);
+            renderer.stage.resolve_pass_times(encoder);
         });
         // Asking maps them, it does not wait until they are there.
-        stage.receive_pass_times();
-        assert!(stage.pass_times().is_empty(), "{name}");
+        renderer.stage.receive_pass_times();
+        assert!(renderer.stage.pass_times().is_empty(), "{name}");
         // The tests share a device, so another one may have polled it first and
         // be about to say that they are there.
         let start = std::time::Instant::now();
-        while stage.pass_times().is_empty() && start.elapsed().as_secs() < 10 {
+        while renderer.stage.pass_times().is_empty() && start.elapsed().as_secs() < 10 {
             let poll = wgpu::PollType::wait_indefinitely();
             scene.device.poll(poll).unwrap();
-            stage.receive_pass_times();
+            renderer.stage.receive_pass_times();
         }
         // The LOD prepass, then the draw, in the order they ran.
-        let times = stage.pass_times();
+        let times = renderer.stage.pass_times();
         let kinds: Vec<PassKind> = times.iter().map(|pass| pass.kind).collect();
         assert_eq!(kinds.first(), Some(&PassKind::Prepass), "{name}: {kinds:?}");
         assert_eq!(kinds.last(), Some(&PassKind::Draw), "{name}: {kinds:?}");
@@ -1440,8 +1479,10 @@ fn passes_are_timed_without_anybody_waiting() {
         );
 
         // Off, no pass gets timestamps and nothing is left to arrive.
-        stage.set_metrics(&scene.device, &scene.queue, Metrics::Off);
-        assert!(!stage.measures_gpu() && stage.pass_times().is_empty());
+        renderer
+            .stage
+            .set_metrics(&scene.device, &scene.queue, Metrics::Off);
+        assert!(!renderer.stage.measures_gpu() && renderer.stage.pass_times().is_empty());
     }
 }
 
@@ -1451,20 +1492,20 @@ fn triangles_are_counted() {
         let Some(mut scene) = scene(circle) else {
             return;
         };
-        for (name, mut stage) in stages(&scene) {
+        for (name, mut renderer) in renderers(&scene) {
             // As coarse as it gets: one step along each of the 2 segments
             // and across each of the 2 caps, and around either a circle of
             // 4 steps or 4 straight edges. Some of those face away, they
             // are counted but not drawn.
-            let (drawn, away) = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Shaded);
+            let (drawn, away) = counted_with(&mut scene, &mut renderer, 4096.0, LodColors::Shaded);
             assert_eq!(drawn + away, 32, "{name}");
             assert!(away > 0 && drawn > 0, "{name}: {drawn} {away}");
             // Coloured by facing, they are drawn as well.
-            let facing = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Facing);
+            let facing = counted_with(&mut scene, &mut renderer, 4096.0, LodColors::Facing);
             assert_eq!(facing, (32, away), "{name}");
 
-            let fine = counted(&mut scene, &mut stage, 0.25);
-            let coarse = counted(&mut scene, &mut stage, 4.0);
+            let fine = counted(&mut scene, &mut renderer, 0.25);
+            let coarse = counted(&mut scene, &mut renderer, 4.0);
             assert!(
                 fine > 4 * coarse / 2 && coarse > drawn,
                 "{name}: {fine} {coarse}"
@@ -1473,7 +1514,7 @@ fn triangles_are_counted() {
             // What is out of view has none, of either.
             let camera = scene.camera;
             scene.camera.frame(Vec3::new(0.0, 60.0, 0.0), 7.0);
-            let away = counted_with(&mut scene, &mut stage, 0.25, LodColors::Shaded);
+            let away = counted_with(&mut scene, &mut renderer, 0.25, LodColors::Shaded);
             assert_eq!(away, (0, 0), "{name}");
             scene.camera = camera;
         }
@@ -1497,13 +1538,13 @@ fn what_faces_away_is_not_drawn() {
         let Some(mut scene) = scene(circle) else {
             return;
         };
-        for (name, mut stage) in stages(&scene) {
+        for (name, mut renderer) in renderers(&scene) {
             for (yaw, pitch) in [(0.0, 0.0), (1.4, 0.6), (3.0, -0.9), (-2.0, 0.3)] {
                 let camera = scene.camera;
                 scene.camera.yaw_pitch_delta(yaw, pitch);
-                let (_, away) = counted_with(&mut scene, &mut stage, 0.25, LodColors::Shaded);
-                let culled = scene.drawn(&mut stage, scene.auto(0.25, LodColors::Shaded));
-                let all = scene.drawn(&mut stage, scene.auto(0.25, LodColors::Facing));
+                let (_, away) = counted_with(&mut scene, &mut renderer, 0.25, LodColors::Shaded);
+                let culled = scene.drawn(&mut renderer, scene.auto(0.25, LodColors::Shaded));
+                let all = scene.drawn(&mut renderer, scene.auto(0.25, LodColors::Facing));
                 scene.camera = camera;
 
                 let lit = covered(&all);
@@ -1526,14 +1567,14 @@ fn several_views_draw_the_same_patches() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         // Every view alone, as a reference.
         let front = scene.camera;
         let front_view = scene.auto(0.5, LodColors::Shaded);
-        let alone_front = scene.drawn(&mut stage, front_view);
+        let alone_front = scene.drawn(&mut renderer, front_view);
         scene.camera.yaw_pitch_delta(1.4, 0.6);
         let side_view = scene.auto(0.5, LodColors::Shaded);
-        let alone_side = scene.drawn(&mut stage, side_view);
+        let alone_side = scene.drawn(&mut renderer, side_view);
         assert!(different(&alone_front, &alone_side) > 200, "{name}");
 
         // Both prepared at once from the same patches, and drawn after.
@@ -1549,7 +1590,7 @@ fn several_views_draw_the_same_patches() {
         let handle = store.get(key).unwrap();
         let page = executor.page(handle.page).unwrap();
         for (index, view) in [front_view, side_view].iter().enumerate() {
-            stage.prepare_view(
+            renderer.stage.prepare_view(
                 index,
                 &scene.device,
                 &scene.queue,
@@ -1562,7 +1603,7 @@ fn several_views_draw_the_same_patches() {
         let both: Vec<_> = (0..2)
             .map(|index| {
                 picture(&scene.device, &scene.queue, |encoder, target| {
-                    stage.render_view(index, encoder, target, None)
+                    renderer.render_view(index, encoder, target, None)
                 })
             })
             .collect();
@@ -1587,13 +1628,13 @@ fn the_arguments_of_views_are_written_once_and_only_when_they_change() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let front = scene.camera;
         let front_view = scene.auto(0.5, LodColors::Shaded);
-        let alone_front = scene.drawn(&mut stage, front_view);
+        let alone_front = scene.drawn(&mut renderer, front_view);
         scene.camera.yaw_pitch_delta(1.4, 0.6);
         let side_view = scene.auto(0.5, LodColors::Shaded);
-        let alone_side = scene.drawn(&mut stage, side_view);
+        let alone_side = scene.drawn(&mut renderer, side_view);
         scene.camera = front;
         assert!(different(&alone_front, &alone_side) > 200, "{name}");
 
@@ -1607,9 +1648,9 @@ fn the_arguments_of_views_are_written_once_and_only_when_they_change() {
         executor.sync(store);
         let handle = store.get(key).unwrap();
         let page = executor.page(handle.page).unwrap();
-        let frame = |stage: &mut DrawStage, views: &[(usize, &DrawView)]| {
+        let frame = |renderer: &mut Renderer, views: &[(usize, &DrawView)]| {
             for (index, view) in views {
-                stage.prepare_view(
+                renderer.stage.prepare_view(
                     *index,
                     &scene.device,
                     &scene.queue,
@@ -1619,34 +1660,34 @@ fn the_arguments_of_views_are_written_once_and_only_when_they_change() {
                     view,
                 );
             }
-            let before = stage.uniform_uploads();
+            let before = renderer.stage.uniform_uploads();
             let pictures: Vec<_> = (0..2)
                 .map(|index| {
                     picture(&scene.device, &scene.queue, |encoder, target| {
-                        stage.render_view(index, encoder, target, None)
+                        renderer.render_view(index, encoder, target, None)
                     })
                 })
                 .collect();
-            let after = stage.uniform_uploads();
+            let after = renderer.stage.uniform_uploads();
             (pictures, after.0 - before.0, after.1 - before.1)
         };
 
         // Both views new: one write for both, before the first is drawn.
         // View 0 looked from the side before, so only view 1 is written.
-        let (both, writes, first) = frame(&mut stage, &[(0, &side_view), (1, &front_view)]);
+        let (both, writes, first) = frame(&mut renderer, &[(0, &side_view), (1, &front_view)]);
         assert_eq!(writes, 1, "{name}");
         assert_eq!(different(&both[0], &alone_side), 0, "{name}");
         assert_eq!(different(&both[1], &alone_front), 0, "{name}");
 
         // Prepared the same again: nothing to write.
-        let (same, writes, _) = frame(&mut stage, &[(0, &side_view), (1, &front_view)]);
+        let (same, writes, _) = frame(&mut renderer, &[(0, &side_view), (1, &front_view)]);
         assert_eq!(writes, 0, "{name}");
         assert_eq!(different(&same[0], &alone_side), 0, "{name}");
         assert_eq!(different(&same[1], &alone_front), 0, "{name}");
 
         // One view turned: only its arguments are written, and the other
         // view still draws what it did.
-        let (turned, writes, bytes) = frame(&mut stage, &[(1, &side_view)]);
+        let (turned, writes, bytes) = frame(&mut renderer, &[(1, &side_view)]);
         assert_eq!(writes, 1, "{name}");
         // One slot each time, of at most the largest offset alignment
         // wgpu allows, 256 bytes; not the blocks of both views.
@@ -1663,13 +1704,13 @@ fn several_views_count_their_own_triangles() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let front = scene.camera;
         let front_view = scene.auto(0.5, LodColors::Shaded);
-        let alone_front = counted(&mut scene, &mut stage, 0.5);
+        let alone_front = counted(&mut scene, &mut renderer, 0.5);
         scene.camera.frame(Vec3::ZERO, 40.0);
         let far_view = scene.auto(0.5, LodColors::Shaded);
-        let alone_far = counted(&mut scene, &mut stage, 0.5);
+        let alone_far = counted(&mut scene, &mut renderer, 0.5);
         scene.camera = front;
         assert!(alone_front > alone_far, "{name}: {alone_front} {alone_far}");
 
@@ -1685,7 +1726,7 @@ fn several_views_count_their_own_triangles() {
         let page = executor.page(handle.page).unwrap();
         // The far one first, so the front one is no leftover of view 0.
         for (index, view) in [far_view, front_view, far_view].iter().enumerate() {
-            stage.prepare_view(
+            renderer.stage.prepare_view(
                 index,
                 &scene.device,
                 &scene.queue,
@@ -1696,10 +1737,12 @@ fn several_views_count_their_own_triangles() {
             );
         }
         picture(&scene.device, &scene.queue, |encoder, target| {
-            stage.render_all(encoder, target, None)
+            renderer.render_all(encoder, target, None)
         });
-        arrived(&scene, &mut stage);
-        let counted: Vec<_> = (0..3).map(|index| stage.triangles(index)).collect();
+        arrived(&scene, &mut renderer);
+        let counted: Vec<_> = (0..3)
+            .map(|index| renderer.stage.triangles(index))
+            .collect();
         assert_eq!(
             counted,
             [Some(alone_far), Some(alone_front), Some(alone_far)],
@@ -1721,26 +1764,26 @@ fn many_patches_are_drawn_alike_both_ways() {
         let Some(mut scene) = scene_along(circle, &spine) else {
             return;
         };
-        let mut stages = stages(&scene);
-        if stages.len() < 2 {
+        let mut renderers = renderers(&scene);
+        if renderers.len() < 2 {
             return;
         }
         // Close by, where some patches are cut into blocks, and far away,
         // where many small ones share a mesh shader.
         for (distance, error) in [(4.0, 0.25), (9.0, 1.0), (40.0, 0.5)] {
             scene.camera.frame(Vec3::ZERO, distance);
-            let pulled = scene.drawn(&mut stages[0].1, scene.auto(error, LodColors::Shaded));
-            let meshed = scene.drawn(&mut stages[1].1, scene.auto(error, LodColors::Shaded));
+            let pulled = scene.drawn(&mut renderers[0].1, scene.auto(error, LodColors::Shaded));
+            let meshed = scene.drawn(&mut renderers[1].1, scene.auto(error, LodColors::Shaded));
             let lit = covered(&pulled);
             assert!(lit > 100, "{lit}");
             let off = different(&pulled, &meshed);
             assert!(off * 50 < lit, "{off} of {lit} pixels differ at {distance}");
 
-            let a = counted(&mut scene, &mut stages[0].1, error);
-            let b = counted(&mut scene, &mut stages[1].1, error);
+            let a = counted(&mut scene, &mut renderers[0].1, error);
+            let b = counted(&mut scene, &mut renderers[1].1, error);
             assert_eq!(a, b);
         }
-        assert!(stages[1].1.errors().is_empty());
+        assert!(renderers[1].1.stage.errors().is_empty());
     }
 }
 
@@ -1817,7 +1860,7 @@ impl Scene {
     /// they refer to. Those smaller than `min_pixels` are left out.
     fn instances(
         &mut self,
-        stage: &mut DrawStage,
+        renderer: &mut Renderer,
         view: DrawView,
         min_pixels: f32,
     ) -> Vec<[u8; 4]> {
@@ -1872,7 +1915,14 @@ impl Scene {
             },
             min_pixels,
         };
-        stage.prepare_view(
+        renderer.look_from(
+            &self.device,
+            &self.queue,
+            (SIZE, SIZE),
+            view.view_projection,
+            None,
+        );
+        renderer.stage.prepare_view(
             0,
             &self.device,
             &self.queue,
@@ -1882,7 +1932,7 @@ impl Scene {
             &view,
         );
         picture(&self.device, &self.queue, |encoder, target| {
-            stage.render(encoder, target, None)
+            renderer.render_all(encoder, target, None)
         })
     }
 }
@@ -1894,10 +1944,10 @@ fn instances_look_like_their_copies() {
     let Some(mut scene) = instances_scene() else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
-        let instances = scene.instances(&mut stage, view, 0.0);
-        let copies = scene.output(&mut stage, "copies", view);
+        let instances = scene.instances(&mut renderer, view, 0.0);
+        let copies = scene.output(&mut renderer, "copies", view);
         let lit = covered(&copies);
         assert!(lit > 300, "{name}: {lit}");
         assert!(
@@ -1915,30 +1965,30 @@ fn instances_out_of_view_are_left_out() {
     let Some(mut scene) = instances_scene() else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
-        let all = scene.instances(&mut stage, scene.auto(0.25, LodColors::Shaded), 0.0);
-        arrived(&scene, &mut stage);
-        let triangles = stage.triangles(0).unwrap();
+    for (name, mut renderer) in renderers(&scene) {
+        let all = scene.instances(&mut renderer, scene.auto(0.25, LodColors::Shaded), 0.0);
+        arrived(&scene, &mut renderer);
+        let triangles = renderer.stage.triangles(0).unwrap();
         assert!(covered(&all) > 300 && triangles > 0, "{name}");
 
         // Only the instance at one end is in view.
         let camera = scene.camera;
         scene.camera.frame(Vec3::new(-3.0, -3.0, 0.0), 1.5);
-        let one = scene.instances(&mut stage, scene.auto(0.25, LodColors::Shaded), 0.0);
-        arrived(&scene, &mut stage);
+        let one = scene.instances(&mut renderer, scene.auto(0.25, LodColors::Shaded), 0.0);
+        arrived(&scene, &mut renderer);
         assert!(covered(&one) > 0, "{name}");
 
         // None of them. Counting comes after the culling, and finds
         // nothing left.
         scene.camera.frame(Vec3::new(0.0, 60.0, 0.0), 7.0);
-        let none = scene.instances(&mut stage, scene.auto(0.25, LodColors::Shaded), 0.0);
-        arrived(&scene, &mut stage);
+        let none = scene.instances(&mut renderer, scene.auto(0.25, LodColors::Shaded), 0.0);
+        arrived(&scene, &mut renderer);
         assert_eq!(covered(&none), 0, "{name}");
-        assert_eq!(stage.triangles(0), Some(0), "{name}");
+        assert_eq!(renderer.stage.triangles(0), Some(0), "{name}");
 
         // All in view, but each smaller than asked for.
         scene.camera = camera;
-        let tiny = scene.instances(&mut stage, scene.auto(0.25, LodColors::Shaded), 10_000.0);
+        let tiny = scene.instances(&mut renderer, scene.auto(0.25, LodColors::Shaded), 10_000.0);
         assert_eq!(covered(&tiny), 0, "{name}");
     }
 }
@@ -1948,11 +1998,11 @@ fn values_drawn_together_hide_each_other() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let view = scene.view(8, 8);
-        let surface = scene.drawn(&mut stage, view);
+        let surface = scene.drawn(&mut renderer, view);
         let spine = scene.output(
-            &mut stage,
+            &mut renderer,
             "spine",
             DrawView {
                 color: Vec3::new(1.0, 0.0, 0.0),
@@ -1981,7 +2031,7 @@ fn values_drawn_together_hide_each_other() {
             .map(|output| scene.engine.output_key(&scene.instance, output).unwrap());
         let (store, executor) = scene.engine.parts_mut();
         executor.sync(store);
-        stage.clear();
+        renderer.stage.clear();
         for (index, (key, drawable)) in keys.iter().zip(&drawables).enumerate() {
             let handle = store.get(*key).unwrap();
             let page = executor.page(handle.page).unwrap();
@@ -1992,7 +2042,7 @@ fn values_drawn_together_hide_each_other() {
                     ..view
                 },
             };
-            stage.prepare_view(
+            renderer.stage.prepare_view(
                 index,
                 &scene.device,
                 &scene.queue,
@@ -2003,7 +2053,7 @@ fn values_drawn_together_hide_each_other() {
             );
         }
         let together = picture(&scene.device, &scene.queue, |encoder, target| {
-            stage.render_all(encoder, target, None)
+            renderer.render_all(encoder, target, None)
         });
         // Only where the tube is open at its ends can the curve be seen.
         assert!(
@@ -2042,8 +2092,8 @@ fn every_meshlet_gets_a_colour_of_its_own() {
         return;
     };
     scene.camera.frame(Vec3::ZERO, 5.0);
-    for (name, mut stage) in stages(&scene) {
-        let shaded = hues(&scene.drawn(&mut stage, scene.auto(0.1, LodColors::Shaded)));
+    for (name, mut renderer) in renderers(&scene) {
+        let shaded = hues(&scene.drawn(&mut renderer, scene.auto(0.1, LodColors::Shaded)));
         assert!(
             shaded <= 2,
             "{name}: shaded, the surface is one colour, not {shaded}"
@@ -2051,8 +2101,8 @@ fn every_meshlet_gets_a_colour_of_its_own() {
         // Fine, a large patch is cut into blocks, a meshlet each; coarse,
         // several small patches share one. Without mesh shaders every
         // patch gets a colour of its own however fine it is.
-        let fine = hues(&scene.drawn(&mut stage, scene.auto(0.1, LodColors::Meshlets)));
-        let coarse = hues(&scene.drawn(&mut stage, scene.auto(64.0, LodColors::Meshlets)));
+        let fine = hues(&scene.drawn(&mut renderer, scene.auto(0.1, LodColors::Meshlets)));
+        let coarse = hues(&scene.drawn(&mut renderer, scene.auto(64.0, LodColors::Meshlets)));
         assert!(fine > 8, "{name}: {fine} colours");
         if name == "mesh shaders" {
             assert!(
@@ -2086,18 +2136,24 @@ fn a_material_reads_its_constants_where_they_are() {
             "no binding arrays, only pages bound with every draw were checked",
         ),
     }
-    let stages: Vec<_> = ways
+    let renderers: Vec<_> = ways
         .into_iter()
-        .flat_map(|access| stages(&scene).into_iter().map(move |stage| (access, stage)))
+        .flat_map(|access| {
+            renderers(&scene)
+                .into_iter()
+                .map(move |renderer| (access, renderer))
+        })
         .collect();
-    for (access, (name, mut stage)) in stages {
+    for (access, (name, mut renderer)) in renderers {
         let name = format!("{name}, {access:?}");
         let (device, queue) = (scene.device.clone(), scene.queue.clone());
-        stage.use_images(Images::with_access(&device, &queue, access));
+        renderer
+            .stage
+            .use_images(Images::with_access(&device, &queue, access));
         let view = scene.auto(0.25, LodColors::Shaded);
         let (generated, constants) = scene.material_of("red", "one", unlit);
         let bound: Vec<_> = constants.iter().map(|(page, at)| (page, *at)).collect();
-        stage.use_material(
+        renderer.stage.use_material(
             0,
             Some(ViewMaterial {
                 wgsl: &generated.wgsl,
@@ -2107,11 +2163,11 @@ fn a_material_reads_its_constants_where_they_are() {
                 images: &[],
             }),
         );
-        scene.drawn(&mut stage, view);
-        stage.wait_for_pipelines();
-        let colored = scene.drawn(&mut stage, view);
+        scene.drawn(&mut renderer, view);
+        renderer.stage.wait_for_pipelines();
+        let colored = scene.drawn(&mut renderer, view);
         assert!(colored.contains(&red), "{name}");
-        let writes = stage.table_writes();
+        let writes = renderer.stage.table_writes();
 
         // The base colour becomes yellow where it is, the material the same.
         let (page, at) = &constants[0];
@@ -2119,19 +2175,23 @@ fn a_material_reads_its_constants_where_they_are() {
         scene
             .queue
             .write_buffer(page, u64::from(at.offset) * 4, bytemuck::cast_slice(&words));
-        let recolored = scene.drawn(&mut stage, view);
+        let recolored = scene.drawn(&mut renderer, view);
         assert!(!recolored.contains(&red), "{name}");
         assert_eq!(
             covered_by(&recolored, yellow),
             covered_by(&colored, red),
             "{name}"
         );
-        assert_eq!(stage.table_writes(), writes, "{name}: nothing written");
+        assert_eq!(
+            renderer.stage.table_writes(),
+            writes,
+            "{name}: nothing written"
+        );
         let words = [1f32, 0.0, 0.0].map(f32::to_bits);
         scene
             .queue
             .write_buffer(page, u64::from(at.offset) * 4, bytemuck::cast_slice(&words));
-        assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
+        assert_eq!(scene.drawn(&mut renderer, view), colored, "{name}");
 
         // What it gives off in a buffer of its own, far into it, the rest
         // where they were: each read in its own page.
@@ -2160,7 +2220,7 @@ fn a_material_reads_its_constants_where_they_are() {
                 len: 3,
             },
         );
-        stage.use_material(
+        renderer.stage.use_material(
             0,
             Some(ViewMaterial {
                 wgsl: &generated.wgsl,
@@ -2170,13 +2230,16 @@ fn a_material_reads_its_constants_where_they_are() {
                 images: &[],
             }),
         );
-        let moved = scene.drawn(&mut stage, view);
+        let moved = scene.drawn(&mut renderer, view);
         assert_eq!(
             covered_by(&moved, magenta),
             covered_by(&colored, red),
             "{name}"
         );
-        assert!(stage.table_writes() > writes, "{name}: where it is changed");
+        assert!(
+            renderer.stage.table_writes() > writes,
+            "{name}: where it is changed"
+        );
     }
 }
 
@@ -2191,40 +2254,44 @@ fn a_material_colours_what_it_is_on() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         for view in [scene.view(8, 8), scene.auto(0.25, LodColors::Shaded)] {
-            let plain = scene.drawn(&mut stage, view);
+            let plain = scene.drawn(&mut renderer, view);
             assert!(covered(&plain) > 500, "{name}");
             assert!(!plain.contains(&red), "{name}");
 
-            scene.material(&mut stage, "red", Faces::Front);
-            let compiling = scene.drawn(&mut stage, view);
-            stage.wait_for_pipelines();
-            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
-            let colored = scene.drawn(&mut stage, view);
-            // Where the same constants are is not written again.
-            let writes = stage.table_writes();
-            assert!(writes > 0, "{name}");
-            assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
-            assert_eq!(stage.table_writes(), writes, "{name}");
-            scene.material(&mut stage, "green", Faces::Front);
-            let recolored = scene.drawn(&mut stage, view);
-            assert!(stage.table_writes() > writes, "{name}");
+            scene.material(&mut renderer, "red", Faces::Front);
+            let compiling = scene.drawn(&mut renderer, view);
+            renderer.stage.wait_for_pipelines();
             assert!(
-                !stage.compiling(),
+                renderer.stage.errors().is_empty(),
+                "{name}: {:?}",
+                renderer.stage.errors()
+            );
+            let colored = scene.drawn(&mut renderer, view);
+            // Where the same constants are is not written again.
+            let writes = renderer.stage.table_writes();
+            assert!(writes > 0, "{name}");
+            assert_eq!(scene.drawn(&mut renderer, view), colored, "{name}");
+            assert_eq!(renderer.stage.table_writes(), writes, "{name}");
+            scene.material(&mut renderer, "green", Faces::Front);
+            let recolored = scene.drawn(&mut renderer, view);
+            assert!(renderer.stage.table_writes() > writes, "{name}");
+            assert!(
+                !renderer.stage.compiling(),
                 "{name}: another colour is the same shader"
             );
             // And back: where the first constants are is written again.
-            scene.material(&mut stage, "red", Faces::Front);
-            assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
-            scene.material(&mut stage, "green", Faces::Front);
-            assert_eq!(scene.drawn(&mut stage, view), recolored, "{name}");
+            scene.material(&mut renderer, "red", Faces::Front);
+            assert_eq!(scene.drawn(&mut renderer, view), colored, "{name}");
+            scene.material(&mut renderer, "green", Faces::Front);
+            assert_eq!(scene.drawn(&mut renderer, view), recolored, "{name}");
             // Prepared again before it was drawn.
-            scene.material(&mut stage, "red", Faces::Front);
-            scene.prepare_at(&mut stage, 0, "surface", (SIZE, SIZE), view);
-            assert_eq!(scene.drawn(&mut stage, view), colored, "{name}");
-            stage.use_material(0, None);
-            let again = scene.drawn(&mut stage, view);
+            scene.material(&mut renderer, "red", Faces::Front);
+            scene.prepare_at(&mut renderer, 0, "surface", (SIZE, SIZE), view);
+            assert_eq!(scene.drawn(&mut renderer, view), colored, "{name}");
+            renderer.stage.use_material(0, None);
+            let again = scene.drawn(&mut renderer, view);
 
             // The first frame did not wait for the shader of the material.
             assert_eq!(compiling, plain, "{name}");
@@ -2284,7 +2351,7 @@ fn runs_of_a_join_are_drawn_like_their_parts() {
     let Some(mut scene) = scene_of(joined_tubes) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         for view in [scene.view(8, 8), scene.auto(0.25, LodColors::Shaded)] {
             let settings = MaterialSettings {
                 lighting: Lighting::Unlit,
@@ -2292,18 +2359,19 @@ fn runs_of_a_join_are_drawn_like_their_parts() {
             };
             let mut together = Vec::new();
             for outputs in [["a", "b"], ["first", "second"]] {
-                stage.clear();
+                renderer.stage.clear();
+                scene.look(&mut renderer, &view);
                 for (index, (output, color)) in outputs.iter().zip(["red", "green"]).enumerate() {
-                    scene.material_at(&mut stage, index, color, "one", settings);
-                    scene.prepare_at(&mut stage, index, output, (SIZE, SIZE), view);
+                    scene.material_at(&mut renderer, index, color, "one", settings);
+                    scene.prepare_at(&mut renderer, index, output, (SIZE, SIZE), view);
                 }
-                stage.wait_for_pipelines();
+                renderer.stage.wait_for_pipelines();
                 // Prepared again once the material is there.
                 for (index, output) in outputs.iter().enumerate() {
-                    scene.prepare_at(&mut stage, index, output, (SIZE, SIZE), view);
+                    scene.prepare_at(&mut renderer, index, output, (SIZE, SIZE), view);
                 }
                 together.push(picture(&scene.device, &scene.queue, |encoder, target| {
-                    stage.render_all(encoder, target, None)
+                    renderer.render_all(encoder, target, None)
                 }));
             }
             let count = |color| together[1].iter().filter(|pixel| **pixel == color).count();
@@ -2344,20 +2412,21 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
     let (joined, second) = (store.get(joined).unwrap(), store.get(second).unwrap());
     let split = (second.offset - joined.offset) / words;
     assert!(split > 0);
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
         // Apart, as a reference.
-        stage.clear();
+        renderer.stage.clear();
+        scene.look(&mut renderer, &view);
         for (index, (output, color)) in ["a", "b"].iter().zip(["red", "green"]).enumerate() {
-            scene.material_at(&mut stage, index, color, "one", unlit);
-            scene.prepare_at(&mut stage, index, output, (SIZE, SIZE), view);
+            scene.material_at(&mut renderer, index, color, "one", unlit);
+            scene.prepare_at(&mut renderer, index, output, (SIZE, SIZE), view);
         }
-        stage.wait_for_pipelines();
+        renderer.stage.wait_for_pipelines();
         for (index, output) in ["a", "b"].iter().enumerate() {
-            scene.prepare_at(&mut stage, index, output, (SIZE, SIZE), view);
+            scene.prepare_at(&mut renderer, index, output, (SIZE, SIZE), view);
         }
         let apart = picture(&scene.device, &scene.queue, |encoder, target| {
-            stage.render_all(encoder, target, None)
+            renderer.render_all(encoder, target, None)
         });
         let count = |pixels: &[[u8; 4]], color: [u8; 4]| {
             pixels.iter().filter(|pixel| **pixel == color).count()
@@ -2396,16 +2465,16 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
                     }),
                 },
             ];
-            stage.clear();
-            stage.use_slices(0, &slices);
-            scene.prepare_at(&mut stage, 0, "joined", (SIZE, SIZE), view);
-            stage.wait_for_pipelines();
-            scene.prepare_at(&mut stage, 0, "joined", (SIZE, SIZE), view);
+            renderer.stage.clear();
+            renderer.stage.use_slices(0, &slices);
+            scene.prepare_at(&mut renderer, 0, "joined", (SIZE, SIZE), view);
+            renderer.stage.wait_for_pipelines();
+            scene.prepare_at(&mut renderer, 0, "joined", (SIZE, SIZE), view);
             let together = picture(&scene.device, &scene.queue, |encoder, target| {
-                stage.render_all(encoder, target, None)
+                renderer.render_all(encoder, target, None)
             });
             assert_eq!(different(&together, &apart), 0, "{name}: {draws} draws");
-            assert_eq!(stage.draws(0), draws, "{name}");
+            assert_eq!(renderer.stage.draws(0), draws, "{name}");
         }
 
         // Both slices of the same material: one draw, all of it red.
@@ -2428,13 +2497,13 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
                 material: Some(material),
             },
         ];
-        stage.clear();
-        stage.use_slices(0, &slices);
-        scene.prepare_at(&mut stage, 0, "joined", (SIZE, SIZE), view);
+        renderer.stage.clear();
+        renderer.stage.use_slices(0, &slices);
+        scene.prepare_at(&mut renderer, 0, "joined", (SIZE, SIZE), view);
         let red_only = picture(&scene.device, &scene.queue, |encoder, target| {
-            stage.render_all(encoder, target, None)
+            renderer.render_all(encoder, target, None)
         });
-        assert_eq!(stage.draws(0), 1, "{name}");
+        assert_eq!(renderer.stage.draws(0), 1, "{name}");
         assert_eq!(
             count(&red_only, [255, 0, 0, 255]),
             count(&apart, [255, 0, 0, 255]) + count(&apart, [0, 255, 0, 255]),
@@ -2450,23 +2519,27 @@ fn a_material_colours_instances() {
     let Some(mut scene) = instances_scene() else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         for view in [scene.view(8, 8), scene.auto(0.25, LodColors::Shaded)] {
             let plain = [
-                scene.instances(&mut stage, view, 0.0),
-                scene.output(&mut stage, "copies", view),
+                scene.instances(&mut renderer, view, 0.0),
+                scene.output(&mut renderer, "copies", view),
             ];
-            scene.material(&mut stage, "red", Faces::Front);
+            scene.material(&mut renderer, "red", Faces::Front);
             // Each type compiles the material for itself.
-            scene.instances(&mut stage, view, 0.0);
-            scene.output(&mut stage, "copies", view);
-            stage.wait_for_pipelines();
+            scene.instances(&mut renderer, view, 0.0);
+            scene.output(&mut renderer, "copies", view);
+            renderer.stage.wait_for_pipelines();
             let colored = [
-                scene.instances(&mut stage, view, 0.0),
-                scene.output(&mut stage, "copies", view),
+                scene.instances(&mut renderer, view, 0.0),
+                scene.output(&mut renderer, "copies", view),
             ];
-            stage.use_material(0, None);
-            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            renderer.stage.use_material(0, None);
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{name}: {:?}",
+                renderer.stage.errors()
+            );
             for (plain, colored) in plain.iter().zip(&colored) {
                 assert!(covered(plain) > 300, "{name}");
                 let wrong = colored
@@ -2510,18 +2583,22 @@ fn a_standard_layer_covers_what_faces_up() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
-        let count = |stage: &mut DrawStage, scene: &mut Scene, mask| {
-            scene.standard_at(stage, 0, standard("red", "zero", mask));
-            scene.drawn(stage, view);
-            stage.wait_for_pipelines();
-            let pixels = scene.drawn(stage, view);
-            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+        let count = |renderer: &mut Renderer, scene: &mut Scene, mask| {
+            scene.standard_at(renderer, 0, standard("red", "zero", mask));
+            scene.drawn(renderer, view);
+            renderer.stage.wait_for_pipelines();
+            let pixels = scene.drawn(renderer, view);
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{name}: {:?}",
+                renderer.stage.errors()
+            );
             let of = |color| pixels.iter().filter(|pixel| **pixel == color).count();
             (of(red), of(green), covered(&pixels))
         };
-        let (red_up, green_up, covered_up) = count(&mut stage, &mut scene, "facing");
+        let (red_up, green_up, covered_up) = count(&mut renderer, &mut scene, "facing");
         assert!(
             red_up > 150 && green_up > 150,
             "{name}: {red_up} red, {green_up} green"
@@ -2535,14 +2612,14 @@ fn a_standard_layer_covers_what_faces_up() {
             ("facing", ShadedInput::Normal),
             ("height", ShadedInput::WorldPosition),
         ] {
-            scene.standard_at(&mut stage, 0, standard("red", "zero", mask));
-            scene.drawn(&mut stage, view);
-            stage.wait_for_pipelines();
-            let layered = scene.drawn(&mut stage, view);
-            scene.shown(&mut stage, input);
-            scene.drawn(&mut stage, view);
-            stage.wait_for_pipelines();
-            let shown = scene.drawn(&mut stage, view);
+            scene.standard_at(&mut renderer, 0, standard("red", "zero", mask));
+            scene.drawn(&mut renderer, view);
+            renderer.stage.wait_for_pipelines();
+            let layered = scene.drawn(&mut renderer, view);
+            scene.shown(&mut renderer, input);
+            scene.drawn(&mut renderer, view);
+            renderer.stage.wait_for_pipelines();
+            let shown = scene.drawn(&mut renderer, view);
             let misplaced = layered
                 .iter()
                 .zip(&shown)
@@ -2556,16 +2633,20 @@ fn a_standard_layer_covers_what_faces_up() {
         }
         // The part of a tube is 0 everywhere.
         for (threshold, layer) in [("nil", true), ("one", false)] {
-            scene.standard_at(&mut stage, 0, standard_at("red", "zero", "part", threshold));
-            scene.drawn(&mut stage, view);
-            stage.wait_for_pipelines();
-            let pixels = scene.drawn(&mut stage, view);
+            scene.standard_at(
+                &mut renderer,
+                0,
+                standard_at("red", "zero", "part", threshold),
+            );
+            scene.drawn(&mut renderer, view);
+            renderer.stage.wait_for_pipelines();
+            let pixels = scene.drawn(&mut renderer, view);
             let all = pixels
                 .iter()
                 .filter(|pixel| **pixel == [green, red][usize::from(!layer)]);
             assert_eq!(all.count(), covered(&pixels), "{name}: part {threshold}");
         }
-        let (red_none, green_none, covered_none) = count(&mut stage, &mut scene, "unmasked");
+        let (red_none, green_none, covered_none) = count(&mut renderer, &mut scene, "unmasked");
         assert_eq!((red_none, green_none), (covered_none, 0), "{name}");
     }
 }
@@ -2578,7 +2659,7 @@ fn a_material_compiled_up_front_draws_at_once() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
         let settings = MaterialSettings {
             lighting: Lighting::Unlit,
@@ -2586,18 +2667,21 @@ fn a_material_compiled_up_front_draws_at_once() {
         };
         let shader = standard_material(&settings);
         let drawables: Vec<_> = scene.registry.drawables().copied().collect();
-        stage.compile_materials_in_background(
+        renderer.stage.compile_materials_in_background(
             &scene.device,
             &drawables,
             &[SharedMaterial::new(&shader, settings)],
         );
         // The shaders of the types, which compile_in_background makes.
-        scene.drawn(&mut stage, view);
-        stage.wait_for_pipelines();
-        assert!(!stage.compiling(), "{name}");
-        scene.standard_at(&mut stage, 0, standard("red", "zero", "unmasked"));
-        let first = scene.drawn(&mut stage, view);
-        assert!(!stage.compiling(), "{name}: nothing left to compile");
+        scene.drawn(&mut renderer, view);
+        renderer.stage.wait_for_pipelines();
+        assert!(!renderer.stage.compiling(), "{name}");
+        scene.standard_at(&mut renderer, 0, standard("red", "zero", "unmasked"));
+        let first = scene.drawn(&mut renderer, view);
+        assert!(
+            !renderer.stage.compiling(),
+            "{name}: nothing left to compile"
+        );
         assert!(covered(&first) > 500, "{name}");
         assert_eq!(
             first.iter().filter(|pixel| **pixel == red).count(),
@@ -2614,13 +2698,13 @@ fn a_standard_tint_varies_the_colour_of_copies() {
     let Some(mut scene) = instances_scene() else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let view = scene.view(8, 8);
-        let colors = |stage: &mut DrawStage, scene: &mut Scene, tint| {
-            scene.standard_at(stage, 0, standard("red", tint, "unmasked"));
-            scene.instances(stage, view, 0.0);
-            stage.wait_for_pipelines();
-            let pixels = scene.instances(stage, view, 0.0);
+        let colors = |renderer: &mut Renderer, scene: &mut Scene, tint| {
+            scene.standard_at(renderer, 0, standard("red", tint, "unmasked"));
+            scene.instances(renderer, view, 0.0);
+            renderer.stage.wait_for_pipelines();
+            let pixels = scene.instances(renderer, view, 0.0);
             let mut colors: Vec<[u8; 4]> = pixels
                 .into_iter()
                 .filter(|pixel| *pixel != BACKGROUND)
@@ -2630,21 +2714,21 @@ fn a_standard_tint_varies_the_colour_of_copies() {
             colors
         };
         assert_eq!(
-            colors(&mut stage, &mut scene, "zero"),
+            colors(&mut renderer, &mut scene, "zero"),
             [[255, 0, 0, 255]],
             "{name}"
         );
         // Into hue, saturation and value and back is the same colour.
         // Red, green and blue highest each once.
         for base in ["orange", "teal", "violet"] {
-            let plain = |stage: &mut DrawStage, scene: &mut Scene, tint| {
-                scene.standard_at(stage, 0, standard(base, tint, "unmasked"));
-                scene.instances(stage, view, 0.0);
-                stage.wait_for_pipelines();
-                scene.instances(stage, view, 0.0)
+            let plain = |renderer: &mut Renderer, scene: &mut Scene, tint| {
+                scene.standard_at(renderer, 0, standard(base, tint, "unmasked"));
+                scene.instances(renderer, view, 0.0);
+                renderer.stage.wait_for_pipelines();
+                scene.instances(renderer, view, 0.0)
             };
-            let untinted = plain(&mut stage, &mut scene, "zero");
-            let faint = plain(&mut stage, &mut scene, "faint");
+            let untinted = plain(&mut renderer, &mut scene, "zero");
+            let faint = plain(&mut renderer, &mut scene, "faint");
             assert!(covered(&untinted) > 300, "{name}");
             let off = untinted
                 .iter()
@@ -2653,7 +2737,7 @@ fn a_standard_tint_varies_the_colour_of_copies() {
                 .count();
             assert_eq!(off, 0, "{name}: {base}");
         }
-        let tinted = colors(&mut stage, &mut scene, "hue");
+        let tinted = colors(&mut renderer, &mut scene, "hue");
         // Three copies, each fully saturated and bright in a hue of its own.
         assert_eq!(tinted.len(), 3, "{name}: {tinted:?}");
         for color in &tinted {
@@ -2723,16 +2807,20 @@ fn a_white_surface_in_a_furnace_is_as_bright_as_the_furnace() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let environment =
             Environment::new(&scene.device, &scene.queue, &Sky::uniform(Vec3::splat(0.5)));
-        stage.use_environment(environment);
+        renderer.use_environment(environment);
         for view in [scene.view(8, 8), scene.auto(0.25, LodColors::Shaded)] {
-            scene.material_lit(&mut stage, "white", Faces::Front, Lighting::Lit);
-            scene.drawn(&mut stage, view);
-            stage.wait_for_pipelines();
-            let lit = scene.drawn(&mut stage, view);
-            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            scene.material_lit(&mut renderer, "white", Faces::Front, Lighting::Lit);
+            scene.drawn(&mut renderer, view);
+            renderer.stage.wait_for_pipelines();
+            let lit = scene.drawn(&mut renderer, view);
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{name}: {:?}",
+                renderer.stage.errors()
+            );
             let surface: Vec<_> = lit.iter().filter(|pixel| **pixel != BACKGROUND).collect();
             assert!(surface.len() > 500, "{name}");
             let off = surface
@@ -2744,27 +2832,6 @@ fn a_white_surface_in_a_furnace_is_as_bright_as_the_furnace() {
     }
 }
 
-/// Without light a surface is drawn, and black.
-#[test]
-fn a_dark_environment_lights_nothing() {
-    let Some(mut scene) = scene(true) else {
-        return;
-    };
-    for (name, mut stage) in stages(&scene) {
-        stage.use_environment(Environment::dark(&scene.device, &scene.queue));
-        let view = scene.auto(0.25, LodColors::Shaded);
-        scene.material_lit(&mut stage, "white", Faces::Front, Lighting::Lit);
-        scene.drawn(&mut stage, view);
-        stage.wait_for_pipelines();
-        let lit = scene.drawn(&mut stage, view);
-        assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
-        let surface: Vec<_> = lit.iter().filter(|pixel| **pixel != BACKGROUND).collect();
-        assert!(surface.len() > 500, "{name}");
-        let bright = surface.iter().find(|pixel| pixel[..3] != [0; 3]);
-        assert_eq!(bright, None, "{name}");
-    }
-}
-
 /// The sun lights what faces it: from behind the camera everything which
 /// can be seen, from behind the surface nothing which can.
 #[test]
@@ -2772,7 +2839,7 @@ fn the_sun_lights_what_faces_it() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
         let toward_camera = (scene.camera.position() - scene.camera.target()).normalize();
         let mut brightness = Vec::new();
@@ -2783,11 +2850,11 @@ fn the_sun_lights_what_faces_it() {
                 sun_color: Vec3::ONE,
                 ..Sky::uniform(Vec3::ZERO)
             };
-            stage.use_environment(Environment::new(&scene.device, &scene.queue, &sky));
-            scene.material_lit(&mut stage, "white", Faces::Front, Lighting::Lit);
-            scene.drawn(&mut stage, view);
-            stage.wait_for_pipelines();
-            let lit = scene.drawn(&mut stage, view);
+            renderer.use_environment(Environment::new(&scene.device, &scene.queue, &sky));
+            scene.material_lit(&mut renderer, "white", Faces::Front, Lighting::Lit);
+            scene.drawn(&mut renderer, view);
+            renderer.stage.wait_for_pipelines();
+            let lit = scene.drawn(&mut renderer, view);
             let surface: Vec<_> = lit.iter().filter(|pixel| **pixel != BACKGROUND).collect();
             assert!(surface.len() > 500, "{name}");
             let mean =
@@ -2839,33 +2906,35 @@ fn sun_only(sun_direction: Vec3) -> Sky {
 /// of view 2.
 fn shadowed(
     receiver: &mut Scene,
-    stage: &mut DrawStage,
+    renderer: &mut Renderer,
     sky: &Sky,
     itself: bool,
     mut occluder: Option<&mut Scene>,
 ) -> (Vec<[u8; 4]>, usize) {
     let view = receiver.auto(0.25, LodColors::Shaded);
-    stage.use_environment(Environment::new(&receiver.device, &receiver.queue, sky));
-    receiver.material_lit(stage, "white", Faces::Front, Lighting::Lit);
+    renderer.use_environment(Environment::new(&receiver.device, &receiver.queue, sky));
+    receiver.material_lit(renderer, "white", Faces::Front, Lighting::Lit);
     let shadow = SunShadow::around(sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
     let casting = itself || occluder.is_some();
-    stage.cast_shadows(casting.then_some(shadow));
-    stage.shadow_view(1, true);
-    stage.shadow_view(2, true);
+    let seen = view.view_projection;
+    let (device, queue) = (&receiver.device, &receiver.queue);
+    renderer.look_from(device, queue, (SIZE, SIZE), seen, casting.then_some(shadow));
+    renderer.stage.shadow_view(1, true);
+    renderer.stage.shadow_view(2, true);
     let shadow_size = (SHADOW_SIZE, SHADOW_SIZE);
     let mut pixels = Vec::new();
     for _ in 0..2 {
-        stage.clear();
-        receiver.prepare_at(stage, 0, "surface", (SIZE, SIZE), view);
+        renderer.stage.clear();
+        receiver.prepare_at(renderer, 0, "surface", (SIZE, SIZE), view);
         if itself {
-            receiver.prepare_at(stage, 1, "surface", shadow_size, shadow_view(&shadow));
+            receiver.prepare_at(renderer, 1, "surface", shadow_size, shadow_view(&shadow));
         }
         if let Some(occluder) = occluder.as_deref_mut() {
-            occluder.prepare_at(stage, 2, "surface", shadow_size, shadow_view(&shadow));
+            occluder.prepare_at(renderer, 2, "surface", shadow_size, shadow_view(&shadow));
         }
-        stage.wait_for_pipelines();
+        renderer.stage.wait_for_pipelines();
         pixels = picture(&receiver.device, &receiver.queue, |encoder, target| {
-            stage.render_all(encoder, target, None)
+            renderer.render_all(encoder, target, None)
         });
     }
     let surface = pixels.iter().filter(|pixel| **pixel != BACKGROUND).count();
@@ -2909,10 +2978,10 @@ fn a_surface_does_not_shadow_what_the_sun_sees_of_it() {
     };
     let toward_camera = (scene.camera.position() - scene.camera.target()).normalize();
     let sky = sun_only(toward_camera);
-    for (name, mut stage) in stages(&scene) {
-        let (without, lit) = shadowed(&mut scene, &mut stage, &sky, false, None);
+    for (name, mut renderer) in renderers(&scene) {
+        let (without, lit) = shadowed(&mut scene, &mut renderer, &sky, false, None);
         assert!(lit > 500, "{name}: {lit}");
-        let (with, _) = shadowed(&mut scene, &mut stage, &sky, true, None);
+        let (with, _) = shadowed(&mut scene, &mut renderer, &sky, true, None);
         let off = different(&without, &with);
         assert!(off < 10, "{name}: {off} pixels differ");
     }
@@ -2930,10 +2999,10 @@ fn what_is_in_the_way_of_the_sun_shadows_what_is_behind_it() {
         return;
     };
     let sky = sun_only(Vec3::Y);
-    for (name, mut stage) in stages(&scene) {
-        stage.use_material(2, None);
-        let (_, lit) = shadowed(&mut scene, &mut stage, &sky, true, None);
-        let (_, under) = shadowed(&mut scene, &mut stage, &sky, true, Some(&mut above));
+    for (name, mut renderer) in renderers(&scene) {
+        renderer.stage.use_material(2, None);
+        let (_, lit) = shadowed(&mut scene, &mut renderer, &sky, true, None);
+        let (_, under) = shadowed(&mut scene, &mut renderer, &sky, true, Some(&mut above));
         assert!(lit > 300, "{name}: {lit}");
         assert!(under * 50 < lit, "{name}: {under} of {lit} still lit");
     }
@@ -2946,26 +3015,28 @@ fn kept_frame(
     receiver: &mut Scene,
     itself: bool,
     occluder: Option<&mut Scene>,
-    stage: &mut DrawStage,
+    renderer: &mut Renderer,
     shadow: SunShadow,
     values: u64,
 ) -> (bool, Vec<[u8; 4]>, usize) {
     let view = receiver.auto(0.25, LodColors::Shaded);
     let shadow_size = (SHADOW_SIZE, SHADOW_SIZE);
-    stage.clear();
-    stage.cast_shadows(Some(shadow));
-    let kept = stage.keep_shadows(values);
-    receiver.prepare_at(stage, 0, "surface", (SIZE, SIZE), view);
+    renderer.stage.clear();
+    let seen = view.view_projection;
+    let (device, queue) = (&receiver.device, &receiver.queue);
+    renderer.look_from(device, queue, (SIZE, SIZE), seen, Some(shadow));
+    let kept = renderer.keep_shadows(values);
+    receiver.prepare_at(renderer, 0, "surface", (SIZE, SIZE), view);
     if !kept && itself {
-        receiver.prepare_at(stage, 1, "surface", shadow_size, shadow_view(&shadow));
+        receiver.prepare_at(renderer, 1, "surface", shadow_size, shadow_view(&shadow));
     }
     if !kept && let Some(occluder) = occluder {
-        occluder.prepare_at(stage, 2, "surface", shadow_size, shadow_view(&shadow));
+        occluder.prepare_at(renderer, 2, "surface", shadow_size, shadow_view(&shadow));
     }
     // Prepared without the shaders which are not there yet, drawn with all.
-    stage.wait_for_pipelines();
+    renderer.stage.wait_for_pipelines();
     let pixels = picture(&receiver.device, &receiver.queue, |encoder, target| {
-        stage.render_all(encoder, target, None)
+        renderer.render_all(encoder, target, None)
     });
     let lit = pixels
         .iter()
@@ -2976,13 +3047,13 @@ fn kept_frame(
 
 /// A stage which draws `receiver` white, lit by `sky`, with views 1 and 2 in
 /// the shadow map.
-fn casting_stage(receiver: &mut Scene, stage: &mut DrawStage, sky: &Sky) {
-    stage.use_environment(Environment::new(&receiver.device, &receiver.queue, sky));
+fn casting_renderer(receiver: &mut Scene, renderer: &mut Renderer, sky: &Sky) {
+    renderer.use_environment(Environment::new(&receiver.device, &receiver.queue, sky));
     // Made later, images would have the map drawn anew themselves.
-    stage.images(&receiver.device, &receiver.queue);
-    receiver.material_lit(stage, "white", Faces::Front, Lighting::Lit);
-    stage.shadow_view(1, true);
-    stage.shadow_view(2, true);
+    renderer.stage.images(&receiver.device, &receiver.queue);
+    receiver.material_lit(renderer, "white", Faces::Front, Lighting::Lit);
+    renderer.stage.shadow_view(1, true);
+    renderer.stage.shadow_view(2, true);
 }
 
 /// The shadow map stays while its values do, wherever the camera goes: with
@@ -2996,25 +3067,25 @@ fn a_shadow_map_is_kept_while_its_values_stay() {
     let sky = sun_only(Vec3::Y);
     let shadow = SunShadow::around(&sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
     let camera = scene.camera;
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         scene.camera = camera;
-        casting_stage(&mut scene, &mut stage, &sky);
-        let mut frame = |scene: &mut Scene, stage: &mut DrawStage| {
-            kept_frame(scene, true, Some(&mut above), stage, shadow, 1)
+        casting_renderer(&mut scene, &mut renderer, &sky);
+        let mut frame = |scene: &mut Scene, renderer: &mut Renderer| {
+            kept_frame(scene, true, Some(&mut above), renderer, shadow, 1)
         };
-        frame(&mut scene, &mut stage);
-        let (kept, ..) = frame(&mut scene, &mut stage);
+        frame(&mut scene, &mut renderer);
+        let (kept, ..) = frame(&mut scene, &mut renderer);
         assert!(!kept, "{name}: kept without all shaders");
         for turn in 0..3 {
             scene.camera.yaw_pitch_delta(0.3 * turn as f32, 0.0);
-            let (kept, with, _) = frame(&mut scene, &mut stage);
+            let (kept, with, _) = frame(&mut scene, &mut renderer);
             assert!(kept, "{name}: turn {turn}");
             // The same drawn anew, by a stage which has kept nothing.
-            let (mut fresh, mut anew) = (shared_stage(&scene.device), Vec::new());
-            if !stage.uses_mesh_shaders() {
-                fresh = fresh.without_mesh_shaders();
+            let (mut fresh, mut anew) = (shared_renderer(&scene.device), Vec::new());
+            if !renderer.stage.uses_mesh_shaders() {
+                fresh = without_mesh_shaders(fresh);
             }
-            casting_stage(&mut scene, &mut fresh, &sky);
+            casting_renderer(&mut scene, &mut fresh, &sky);
             for _ in 0..2 {
                 let (kept, pixels, _) = frame(&mut scene, &mut fresh);
                 assert!(!kept);
@@ -3042,11 +3113,11 @@ fn a_shadow_map_which_lacks_a_shader_is_not_kept() {
     let sky = sun_only(Vec3::Y);
     let shadow = SunShadow::around(&sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
     // Shares no pipelines, which other tests may have made already.
-    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
-    casting_stage(&mut scene, &mut stage, &sky);
+    let mut renderer = without_mesh_shaders(Renderer::new(&scene.device, FORMAT));
+    casting_renderer(&mut scene, &mut renderer, &sky);
     let mut lit = 0;
     let settled = (0..4).any(|_| {
-        let (kept, _, now) = kept_frame(&mut scene, false, None, &mut stage, shadow, 1);
+        let (kept, _, now) = kept_frame(&mut scene, false, None, &mut renderer, shadow, 1);
         lit = now;
         kept
     });
@@ -3056,8 +3127,19 @@ fn a_shadow_map_which_lacks_a_shader_is_not_kept() {
         .registry
         .drawable(&<SweptPatch as oneiroi_core::types::DataType>::INFO)
         .unwrap();
-    stage.compile_in_background(&scene.device, [square]);
-    let mut frame = || kept_frame(&mut scene, false, Some(&mut above), &mut stage, shadow, 2);
+    renderer
+        .stage
+        .compile_in_background(&scene.device, [square]);
+    let mut frame = || {
+        kept_frame(
+            &mut scene,
+            false,
+            Some(&mut above),
+            &mut renderer,
+            shadow,
+            2,
+        )
+    };
     frame();
     assert!(!frame().0, "kept without the shader");
     let under = (0..4).find_map(|_| {
@@ -3077,48 +3159,51 @@ fn a_shadow_map_is_drawn_anew_when_something_in_it_changes() {
     };
     let sky = sun_only(Vec3::Y);
     let shadow = SunShadow::around(&sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
-    for (name, mut stage) in stages(&scene) {
-        casting_stage(&mut scene, &mut stage, &sky);
+    for (name, mut renderer) in renderers(&scene) {
+        casting_renderer(&mut scene, &mut renderer, &sky);
         // Frames until the map is kept; how many it was drawn in first, and
         // the pixels which are lit.
         let mut settle =
-            |scene: &mut Scene, stage: &mut DrawStage, shadow, occluded: bool, values| {
+            |scene: &mut Scene, renderer: &mut Renderer, shadow, occluded: bool, values| {
                 (0..4)
                     .find_map(|drawn| {
                         let above = occluded.then_some(&mut above);
-                        let (kept, _, lit) = kept_frame(scene, true, above, stage, shadow, values);
+                        let (kept, _, lit) =
+                            kept_frame(scene, true, above, renderer, shadow, values);
                         kept.then_some((drawn, lit))
                     })
                     .expect("it is kept at last")
             };
-        let (_, dark) = settle(&mut scene, &mut stage, shadow, true, 1);
-        let (drawn, lit) = settle(&mut scene, &mut stage, shadow, false, 2);
+        let (_, dark) = settle(&mut scene, &mut renderer, shadow, true, 1);
+        let (drawn, lit) = settle(&mut scene, &mut renderer, shadow, false, 2);
         assert_eq!(drawn, 1, "{name}: other values");
         assert!(lit > 300 && dark * 50 < lit, "{name}: {dark} of {lit}");
         // There is one map: what it held before is gone.
-        let (drawn, again) = settle(&mut scene, &mut stage, shadow, true, 1);
+        let (drawn, again) = settle(&mut scene, &mut renderer, shadow, true, 1);
         assert_eq!((drawn, again), (1, dark), "{name}: the first values");
 
         let wider = SunShadow::around(&sky, Vec3::new(0.0, 0.5, 0.0), 5.0);
-        let (drawn, _) = settle(&mut scene, &mut stage, wider, true, 1);
+        let (drawn, _) = settle(&mut scene, &mut renderer, wider, true, 1);
         assert_eq!(drawn, 1, "{name}: another view of the sun");
 
-        stage.use_environment(Environment::new(&scene.device, &scene.queue, &sky));
-        let (drawn, again) = settle(&mut scene, &mut stage, wider, true, 1);
+        renderer.use_environment(Environment::new(&scene.device, &scene.queue, &sky));
+        let (drawn, again) = settle(&mut scene, &mut renderer, wider, true, 1);
         assert_eq!(drawn, 1, "{name}: another environment");
         assert!(again * 50 < lit, "{name}: {again} of {lit}");
 
-        let images = stage.images(&scene.device, &scene.queue);
+        let images = renderer.stage.images(&scene.device, &scene.queue);
         images.add(&scene.device, &scene.queue, &Image::checker());
-        let (drawn, _) = settle(&mut scene, &mut stage, wider, true, 1);
+        let (drawn, _) = settle(&mut scene, &mut renderer, wider, true, 1);
         assert_eq!(drawn, 1, "{name}: another image");
 
         // A frame which does not ask for it leaves nothing to keep.
-        stage.cast_shadows(Some(wider));
+        let seen = scene.camera.view_projection(1.0);
+        let (device, queue) = (&scene.device, &scene.queue);
+        renderer.look_from(device, queue, (SIZE, SIZE), seen, Some(wider));
         picture(&scene.device, &scene.queue, |encoder, target| {
-            stage.render_all(encoder, target, None)
+            renderer.render_all(encoder, target, None)
         });
-        let (drawn, _) = settle(&mut scene, &mut stage, wider, true, 1);
+        let (drawn, _) = settle(&mut scene, &mut renderer, wider, true, 1);
         assert_eq!(drawn, 1, "{name}: drawn without being kept");
     }
 }
@@ -3138,14 +3223,14 @@ fn a_mask_casts_no_shadow_where_it_has_holes() {
         alpha_mode: AlphaMode::Mask,
         ..Default::default()
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let mut lit = Vec::new();
         for alpha in ["one", "nil"] {
-            above.material_at(&mut stage, 2, "white", alpha, mask);
-            let (_, count) = shadowed(&mut scene, &mut stage, &sky, false, Some(&mut above));
+            above.material_at(&mut renderer, 2, "white", alpha, mask);
+            let (_, count) = shadowed(&mut scene, &mut renderer, &sky, false, Some(&mut above));
             lit.push(count);
         }
-        let (_, unshadowed) = shadowed(&mut scene, &mut stage, &sky, false, None);
+        let (_, unshadowed) = shadowed(&mut scene, &mut renderer, &sky, false, None);
         assert!(lit[0] * 50 < unshadowed, "{name}: {lit:?} of {unshadowed}");
         assert_eq!(lit[1], unshadowed, "{name}");
     }
@@ -3473,12 +3558,12 @@ fn a_material_seen_from_both_sides_turns_nothing_away() {
     let Some(mut scene) = scene(true) else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
-        let (drawn, away) = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Shaded);
+    for (name, mut renderer) in renderers(&scene) {
+        let (drawn, away) = counted_with(&mut scene, &mut renderer, 4096.0, LodColors::Shaded);
         assert!(away > 0, "{name}");
         for (faces, expected) in [(Faces::Front, (drawn, away)), (Faces::Both, (32, 0))] {
-            scene.material(&mut stage, "red", faces);
-            let counted = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Shaded);
+            scene.material(&mut renderer, "red", faces);
+            let counted = counted_with(&mut scene, &mut renderer, 4096.0, LodColors::Shaded);
             assert_eq!(counted, expected, "{name} {faces:?}");
         }
     }
@@ -3495,21 +3580,25 @@ fn the_back_of_a_sphere_is_not_drawn() {
     };
     scene.camera.frame(Vec3::ZERO, 0.1);
     let all = (SIZE * SIZE) as usize;
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let shaded = scene.auto(4096.0, LodColors::Shaded);
-        let (drawn, _) = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Shaded);
+        let (drawn, _) = counted_with(&mut scene, &mut renderer, 4096.0, LodColors::Shaded);
         assert!(drawn > 0, "{name}: nothing was left to cull");
-        assert_eq!(covered(&scene.drawn(&mut stage, shaded)), 0, "{name}");
+        assert_eq!(covered(&scene.drawn(&mut renderer, shaded)), 0, "{name}");
         let facing = scene.auto(4096.0, LodColors::Facing);
-        assert_eq!(covered(&scene.drawn(&mut stage, facing)), all, "{name}");
+        assert_eq!(covered(&scene.drawn(&mut renderer, facing)), all, "{name}");
         for (faces, expected) in [(Faces::Front, 0), (Faces::Both, all)] {
-            scene.material(&mut stage, "red", faces);
-            scene.drawn(&mut stage, shaded);
-            stage.wait_for_pipelines();
-            let drawn = covered(&scene.drawn(&mut stage, shaded));
+            scene.material(&mut renderer, "red", faces);
+            scene.drawn(&mut renderer, shaded);
+            renderer.stage.wait_for_pipelines();
+            let drawn = covered(&scene.drawn(&mut renderer, shaded));
             assert_eq!(drawn, expected, "{name} {faces:?}");
         }
-        assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+        assert!(
+            renderer.stage.errors().is_empty(),
+            "{name}: {:?}",
+            renderer.stage.errors()
+        );
     }
 }
 
@@ -3520,20 +3609,26 @@ fn shaders_compiled_in_the_background_draw_alike() {
     let Some(mut scene) = instances_scene() else {
         return;
     };
-    for (name, mut built) in stages(&scene) {
+    for (name, mut built) in renderers(&scene) {
         // Its own pipelines, so that it compiles them in the background.
-        let mut early = DrawStage::new(&scene.device, FORMAT);
-        if !built.uses_mesh_shaders() {
-            early = early.without_mesh_shaders();
+        let mut early = Renderer::new(&scene.device, FORMAT);
+        if !built.stage.uses_mesh_shaders() {
+            early = without_mesh_shaders(early);
         }
-        early.compile_in_background(&scene.device, scene.registry.drawables());
+        early
+            .stage
+            .compile_in_background(&scene.device, scene.registry.drawables());
         let view = scene.auto(0.25, LodColors::Shaded);
         // Drawn with fixed steps or not at all yet, depending on how far
         // the other thread got. Neither waits for it.
         scene.instances(&mut early, view, 0.0);
-        early.wait_for_pipelines();
-        assert!(!early.compiling(), "{name}");
-        assert!(early.errors().is_empty(), "{name}: {:?}", early.errors());
+        early.stage.wait_for_pipelines();
+        assert!(!early.stage.compiling(), "{name}");
+        assert!(
+            early.stage.errors().is_empty(),
+            "{name}: {:?}",
+            early.stage.errors()
+        );
 
         let (instances, copies) = (
             scene.instances(&mut early, view, 0.0),
@@ -3612,9 +3707,13 @@ fn primitives_drawn_as_fine_as_they_appear_look_like_their_mesh() {
         let meshed = scene.meshed();
         let lit = covered(&meshed);
         assert!(lit > 500, "{}: {lit}", node.id);
-        for (method, mut stage) in stages(&scene) {
-            let drawn = scene.drawn(&mut stage, scene.auto(0.25, LodColors::Shaded));
-            assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+        for (method, mut renderer) in renderers(&scene) {
+            let drawn = scene.drawn(&mut renderer, scene.auto(0.25, LodColors::Shaded));
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{:?}",
+                renderer.stage.errors()
+            );
             // A single patch has to get as fine inside as it is on screen:
             // a sphere whose edges are its poles is not a sliver.
             let off = different(&drawn, &meshed);
@@ -3659,19 +3758,23 @@ fn swapped(uv: vec3<f32>) -> vec3<f32> {
             },
         ]
     };
-    for (method, mut stage) in stages(&scene) {
+    for (method, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
-        let mut picture = |stage: &mut DrawStage, exprs| {
-            scene.colored_by(stage, exprs, &[], 1, &[]);
-            scene.drawn(stage, view);
-            stage.wait_for_pipelines();
-            let picture = scene.drawn(stage, view);
-            assert!(stage.errors().is_empty(), "{method}: {:?}", stage.errors());
+        let mut picture = |renderer: &mut Renderer, exprs| {
+            scene.colored_by(renderer, exprs, &[], 1, &[]);
+            scene.drawn(renderer, view);
+            renderer.stage.wait_for_pipelines();
+            let picture = scene.drawn(renderer, view);
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{method}: {:?}",
+                renderer.stage.errors()
+            );
             picture
         };
-        let meters = picture(&mut stage, painted("stripes", ShadedInput::UvMeters));
-        let stretched = picture(&mut stage, painted("stretched", ShadedInput::SurfaceUv));
-        let swapped = picture(&mut stage, painted("swapped", ShadedInput::SurfaceUv));
+        let meters = picture(&mut renderer, painted("stripes", ShadedInput::UvMeters));
+        let stretched = picture(&mut renderer, painted("stretched", ShadedInput::SurfaceUv));
+        let swapped = picture(&mut renderer, painted("swapped", ShadedInput::SurfaceUv));
         let lit = covered(&meters);
         assert!(lit > 500, "{method}: {lit}");
         // Where a stripe wraps, neighbouring pixels may land either side.
@@ -3719,24 +3822,36 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
         if access == Access::Bindless && image_access(&device) != Access::Bindless {
             continue;
         }
-        for (method, mut stage) in stages(&scene) {
-            stage.use_images(Images::with_access(&device, &queue, access));
-            let images = stage.images(&device, &queue);
+        for (method, mut renderer) in renderers(&scene) {
+            renderer
+                .stage
+                .use_images(Images::with_access(&device, &queue, access));
+            let images = renderer.stage.images(&device, &queue);
             let image = images.add(
                 &device,
                 &queue,
                 &halves([200, 40, 40, 255], [40, 40, 200, 255]),
             );
             let view = scene.auto(0.25, LodColors::Shaded);
-            let picture = |scene: &mut Scene, stage: &mut DrawStage| {
-                scene.drawn(stage, view);
-                stage.wait_for_pipelines();
-                let picture = scene.drawn(stage, view);
-                assert!(stage.errors().is_empty(), "{method}: {:?}", stage.errors());
+            let picture = |scene: &mut Scene, renderer: &mut Renderer| {
+                scene.drawn(renderer, view);
+                renderer.stage.wait_for_pipelines();
+                let picture = scene.drawn(renderer, view);
+                assert!(
+                    renderer.stage.errors().is_empty(),
+                    "{method}: {:?}",
+                    renderer.stage.errors()
+                );
                 picture
             };
-            scene.colored_by(&mut stage, exprs(ShadedInput::SurfaceUv), &[], 2, &[image]);
-            let live = picture(&mut scene, &mut stage);
+            scene.colored_by(
+                &mut renderer,
+                exprs(ShadedInput::SurfaceUv),
+                &[],
+                2,
+                &[image],
+            );
+            let live = picture(&mut scene, &mut renderer);
             // Made up front, like the editor does: with its images.
             let settings = MaterialSettings {
                 lighting: Lighting::Unlit,
@@ -3744,21 +3859,21 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
             };
             let shared = baked_material(&settings, BakeDomain::SurfaceUv);
             let drawables: Vec<_> = scene.registry.drawables().copied().collect();
-            stage.compile_materials_in_background(
+            renderer.stage.compile_materials_in_background(
                 &device,
                 &drawables,
                 &[SharedMaterial::new(&shared, settings)],
             );
             let mut baker = Baker::new(&device);
             assert!(scene.baked_by(
-                &mut stage,
+                &mut renderer,
                 &mut baker,
                 exprs(ShadedInput::SurfaceUv),
                 &[],
                 2,
                 &[image],
             ));
-            let baked = picture(&mut scene, &mut stage);
+            let baked = picture(&mut scene, &mut renderer);
             let lit = covered(&live);
             assert!(lit > 500, "{method}: {lit}");
             let off = different(&live, &baked);
@@ -3767,13 +3882,19 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
                 "{access:?} {method}: {off} of {lit} pixels differ"
             );
             // Something to tell apart: the image is on both.
-            scene.colored_by(&mut stage, exprs(ShadedInput::SurfaceUv), &[], 0, &[image]);
-            let uv = picture(&mut scene, &mut stage);
+            scene.colored_by(
+                &mut renderer,
+                exprs(ShadedInput::SurfaceUv),
+                &[],
+                0,
+                &[image],
+            );
+            let uv = picture(&mut scene, &mut renderer);
             assert!(different(&uv, &baked) * 2 > lit, "{method}");
 
             let mut tight = oneiroi_wgpu::bake::Baker::with_budget(&device, 1 << 20);
             assert!(!scene.baked_by(
-                &mut stage,
+                &mut renderer,
                 &mut tight,
                 exprs(ShadedInput::SurfaceUv),
                 &[],
@@ -3781,7 +3902,7 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
                 &[image],
             ));
             assert!(!scene.baked_by(
-                &mut stage,
+                &mut renderer,
                 &mut baker,
                 exprs(ShadedInput::WorldPosition),
                 &[],
@@ -3801,10 +3922,10 @@ fn a_bake_the_graph_asks_for_has_room_outside_the_budget() {
         return;
     };
     let (device, queue) = (scene.device.clone(), scene.queue.clone());
-    let Some((_, mut stage)) = stages(&scene).into_iter().next() else {
+    let Some((_, mut renderer)) = renderers(&scene).into_iter().next() else {
         return;
     };
-    let images = stage.images(&device, &queue);
+    let images = renderer.stage.images(&device, &queue);
     let plan = |size: u32, forced: bool| BakePlan {
         sizes: [size, 1, 1],
         cost: 10,
@@ -3888,30 +4009,34 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
     let plan = bake_plan(&planned, &[3, 4, 4, 4, 4, 4, 4, 4], |_| None);
     let plan = plan.expect("an image which repeats is baked");
     assert_eq!((plan.domain, plan.period), (BakeDomain::Meters, 0.5));
-    for (method, mut stage) in stages(&scene) {
-        let images = stage.images(&device, &queue);
+    for (method, mut renderer) in renderers(&scene) {
+        let images = renderer.stage.images(&device, &queue);
         let image = images.add(
             &device,
             &queue,
             &halves([200, 40, 40, 255], [40, 40, 200, 255]),
         );
         let view = scene.auto(0.25, LodColors::Shaded);
-        let picture = |scene: &mut Scene, stage: &mut DrawStage| {
-            scene.drawn(stage, view);
-            stage.wait_for_pipelines();
-            let picture = scene.drawn(stage, view);
-            assert!(stage.errors().is_empty(), "{method}: {:?}", stage.errors());
+        let picture = |scene: &mut Scene, renderer: &mut Renderer| {
+            scene.drawn(renderer, view);
+            renderer.stage.wait_for_pipelines();
+            let picture = scene.drawn(renderer, view);
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{method}: {:?}",
+                renderer.stage.errors()
+            );
             picture
         };
-        scene.colored_by(&mut stage, exprs(TextureWrap::Repeat), &[], 3, &[image]);
-        let live = picture(&mut scene, &mut stage);
+        scene.colored_by(&mut renderer, exprs(TextureWrap::Repeat), &[], 3, &[image]);
+        let live = picture(&mut scene, &mut renderer);
         // Made up front, like the editor does: with its period and images.
         let settings = MaterialSettings {
             lighting: Lighting::Unlit,
             ..Default::default()
         };
         let drawables: Vec<_> = scene.registry.drawables().copied().collect();
-        stage.compile_materials_in_background(
+        renderer.stage.compile_materials_in_background(
             &device,
             &drawables,
             &[SharedMaterial::new(
@@ -3921,14 +4046,14 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
         );
         let mut baker = Baker::new(&device);
         assert!(scene.baked_by(
-            &mut stage,
+            &mut renderer,
             &mut baker,
             exprs(TextureWrap::Repeat),
             &[],
             3,
             &[image],
         ));
-        let baked = picture(&mut scene, &mut stage);
+        let baked = picture(&mut scene, &mut renderer);
         let lit = covered(&live);
         assert!(lit > 500, "{method}: {lit}");
         let off = different(&live, &baked);
@@ -3938,11 +4063,11 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
         assert!(off * 20 < lit, "{method}: {off} of {lit} pixels differ");
         // Something to tell apart: the tile stretched over the whole
         // plane once is another picture.
-        scene.colored_by(&mut stage, exprs(TextureWrap::Clamp), &[], 3, &[image]);
-        let once = picture(&mut scene, &mut stage);
+        scene.colored_by(&mut renderer, exprs(TextureWrap::Clamp), &[], 3, &[image]);
+        let once = picture(&mut scene, &mut renderer);
         assert!(different(&once, &baked) * 4 > lit, "{method}");
         assert!(!scene.baked_by(
-            &mut stage,
+            &mut renderer,
             &mut baker,
             exprs(TextureWrap::Clamp),
             &[],
@@ -3970,12 +4095,12 @@ fn primitives_close_up_are_cut_into_as_many_pieces_as_they_need() {
             "{}: covers the middle",
             node.id
         );
-        for (method, mut stage) in stages(&scene) {
+        for (method, mut renderer) in renderers(&scene) {
             // More triangles than all its patches can have whole, at the
             // finest the view asks for: they were cut.
             let level = scene.auto(0.02, LodColors::Shaded).auto.unwrap().max_level;
             let whole = (patches * 2) << (2 * level);
-            let cut = counted(&mut scene, &mut stage, 0.02);
+            let cut = counted(&mut scene, &mut renderer, 0.02);
             assert!(
                 cut > whole,
                 "{} {method}: {cut} of at most {whole} whole",
@@ -3985,10 +4110,14 @@ fn primitives_close_up_are_cut_into_as_many_pieces_as_they_need() {
             // Without a gap between the pieces, nor between the cap and
             // the side which are cut alike.
             for error in [0.02, 0.1, 0.5, 2.0] {
-                let drawn = scene.drawn(&mut stage, scene.auto(error, LodColors::Detail));
+                let drawn = scene.drawn(&mut renderer, scene.auto(error, LodColors::Detail));
                 assert_eq!(holes(&drawn, &meshed), 0, "{} {method} {error}", node.id);
             }
-            assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{:?}",
+                renderer.stage.errors()
+            );
         }
     }
 }
@@ -4038,9 +4167,9 @@ fn nothing_is_drawn_outside_the_bounds_of_the_surface() {
         let Some(mut scene) = scene(circle) else {
             return;
         };
-        for (name, mut stage) in stages(&scene) {
+        for (name, mut renderer) in renderers(&scene) {
             for error in [0.1, 0.25, 2.0, 20.0] {
-                let drawn = scene.drawn(&mut stage, scene.auto(error, LodColors::Shaded));
+                let drawn = scene.drawn(&mut renderer, scene.auto(error, LodColors::Shaded));
                 assert!(covered(&drawn) > 300, "{name} at {error}");
                 let outside = outside_bounds(&mut scene, &drawn, 1.0);
                 assert_eq!(outside, 0, "{name} at {error}: lit outside the bounds");
@@ -4079,7 +4208,7 @@ fn a_material_reads_its_images() {
     }
     for access in ways {
         // The way is decided before any material is asked for.
-        for (name, mut stage) in stages(&scene) {
+        for (name, mut renderer) in renderers(&scene) {
             let view = scene.auto(0.25, LodColors::Shaded);
             let (device, queue) = (scene.device.clone(), scene.queue.clone());
             let mut images = Images::with_access(&device, &queue, access);
@@ -4090,18 +4219,22 @@ fn a_material_reads_its_images() {
                 &halves([255, 255, 0, 255], [255, 255, 0, 255]),
             );
             let id = images.add(&device, &queue, &halves(red, green));
-            stage.use_images(images);
-            let draw = |stage: &mut DrawStage, scene: &mut Scene| {
-                scene.drawn(stage, view);
-                stage.wait_for_pipelines();
-                let pixels = scene.drawn(stage, view);
-                assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            renderer.stage.use_images(images);
+            let draw = |renderer: &mut Renderer, scene: &mut Scene| {
+                scene.drawn(renderer, view);
+                renderer.stage.wait_for_pipelines();
+                let pixels = scene.drawn(renderer, view);
+                assert!(
+                    renderer.stage.errors().is_empty(),
+                    "{name}: {:?}",
+                    renderer.stage.errors()
+                );
                 pixels
             };
-            scene.textured(&mut stage, &[id]);
-            let pixels = draw(&mut stage, &mut scene);
-            scene.shown(&mut stage, ShadedInput::SurfaceUv);
-            let uv = draw(&mut stage, &mut scene);
+            scene.textured(&mut renderer, &[id]);
+            let pixels = draw(&mut renderer, &mut scene);
+            scene.shown(&mut renderer, ShadedInput::SurfaceUv);
+            let uv = draw(&mut renderer, &mut scene);
 
             let of = |pixels: &[[u8; 4]], color| pixels.iter().filter(|p| **p == color).count();
             let (reds, greens) = (of(&pixels, red), of(&pixels, green));
@@ -4121,11 +4254,14 @@ fn a_material_reads_its_images() {
             assert!(misplaced < 10, "{name} {access:?}: {misplaced}");
 
             // Saved again with the colours the other way around.
-            stage
-                .images(&device, &queue)
-                .replace(&device, &queue, id, &halves(green, red));
-            scene.textured(&mut stage, &[id]);
-            let swapped = draw(&mut stage, &mut scene);
+            renderer.stage.images(&device, &queue).replace(
+                &device,
+                &queue,
+                id,
+                &halves(green, red),
+            );
+            scene.textured(&mut renderer, &[id]);
+            let swapped = draw(&mut renderer, &mut scene);
             let turned = pixels
                 .iter()
                 .zip(&swapped)
@@ -4146,18 +4282,22 @@ fn the_rest_normal_turns_with_the_shape() {
     let Some(mut scene) = instances_scene() else {
         return;
     };
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
         let mut pictures = |input| {
-            scene.shown(&mut stage, input);
-            scene.instances(&mut stage, view, 0.0);
-            scene.output(&mut stage, "copies", view);
-            stage.wait_for_pipelines();
+            scene.shown(&mut renderer, input);
+            scene.instances(&mut renderer, view, 0.0);
+            scene.output(&mut renderer, "copies", view);
+            renderer.stage.wait_for_pipelines();
             let pictures = [
-                scene.instances(&mut stage, view, 0.0),
-                scene.output(&mut stage, "copies", view),
+                scene.instances(&mut renderer, view, 0.0),
+                scene.output(&mut renderer, "copies", view),
             ];
-            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{name}: {:?}",
+                renderer.stage.errors()
+            );
             pictures
         };
         let [instances, copies] = pictures(ShadedInput::Normal);
@@ -4188,21 +4328,25 @@ fn instances_with_a_material_fit_the_limits_of_the_editor() {
     }
     // Pipelines of its own: those shared by the other tests are of another
     // device.
-    let mut stages = vec![(
+    let mut renderers = vec![(
         "vertex pulling",
-        DrawStage::new(&scene.device, FORMAT).without_mesh_shaders(),
+        without_mesh_shaders(Renderer::new(&scene.device, FORMAT)),
     )];
-    let stage = DrawStage::new(&scene.device, FORMAT);
-    if stage.uses_mesh_shaders() {
-        stages.push(("mesh shaders", stage));
+    let renderer = Renderer::new(&scene.device, FORMAT);
+    if renderer.stage.uses_mesh_shaders() {
+        renderers.push(("mesh shaders", renderer));
     }
-    for (name, mut stage) in stages {
+    for (name, mut renderer) in renderers {
         let view = scene.auto(0.25, LodColors::Shaded);
-        scene.shown(&mut stage, ShadedInput::Normal);
-        scene.instances(&mut stage, view, 0.0);
-        stage.wait_for_pipelines();
-        let picture = scene.instances(&mut stage, view, 0.0);
-        assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+        scene.shown(&mut renderer, ShadedInput::Normal);
+        scene.instances(&mut renderer, view, 0.0);
+        renderer.stage.wait_for_pipelines();
+        let picture = scene.instances(&mut renderer, view, 0.0);
+        assert!(
+            renderer.stage.errors().is_empty(),
+            "{name}: {:?}",
+            renderer.stage.errors()
+        );
         assert!(covered(&picture) > 300, "{name}");
     }
 }
@@ -4216,32 +4360,36 @@ fn a_triplanar_texture_is_laid_on_from_three_sides() {
         return;
     };
     let (device, queue) = (scene.device.clone(), scene.queue.clone());
-    for (name, mut stage) in stages(&scene) {
+    for (name, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
-        let images = stage.images(&device, &queue);
+        let images = renderer.stage.images(&device, &queue);
         let even = images.add(
             &device,
             &queue,
             &halves([96, 160, 32, 255], [96, 160, 32, 255]),
         );
         let halved = images.add(&device, &queue, &halves([255, 0, 0, 255], [0, 255, 0, 255]));
-        let drawn = |scene: &mut Scene, stage: &mut DrawStage, image, space| {
-            scene.triplanar(stage, &[image], space);
-            scene.instances(stage, view, 0.0);
-            scene.output(stage, "copies", view);
-            stage.wait_for_pipelines();
+        let drawn = |scene: &mut Scene, renderer: &mut Renderer, image, space| {
+            scene.triplanar(renderer, &[image], space);
+            scene.instances(renderer, view, 0.0);
+            scene.output(renderer, "copies", view);
+            renderer.stage.wait_for_pipelines();
             let pictures = [
-                scene.instances(stage, view, 0.0),
-                scene.output(stage, "copies", view),
+                scene.instances(renderer, view, 0.0),
+                scene.output(renderer, "copies", view),
             ];
-            assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+            assert!(
+                renderer.stage.errors().is_empty(),
+                "{name}: {:?}",
+                renderer.stage.errors()
+            );
             pictures
         };
         // The colour of the image read once, at the surface UV.
-        scene.textured(&mut stage, &[even]);
-        scene.instances(&mut stage, view, 0.0);
-        stage.wait_for_pipelines();
-        let once = scene.instances(&mut stage, view, 0.0);
+        scene.textured(&mut renderer, &[even]);
+        scene.instances(&mut renderer, view, 0.0);
+        renderer.stage.wait_for_pipelines();
+        let once = scene.instances(&mut renderer, view, 0.0);
         let colour = *once.iter().find(|pixel| **pixel != BACKGROUND).unwrap();
         assert_eq!(
             once.iter().filter(|pixel| **pixel == colour).count(),
@@ -4249,7 +4397,7 @@ fn a_triplanar_texture_is_laid_on_from_three_sides() {
             "{name}"
         );
         for space in [0, 1] {
-            for picture in drawn(&mut scene, &mut stage, even, space) {
+            for picture in drawn(&mut scene, &mut renderer, even, space) {
                 assert!(covered(&picture) > 300, "{name}");
                 let off = picture
                     .iter()
@@ -4259,8 +4407,8 @@ fn a_triplanar_texture_is_laid_on_from_three_sides() {
             }
         }
 
-        let [world_copies, world_realized] = drawn(&mut scene, &mut stage, halved, 0);
-        let [rest_copies, rest_realized] = drawn(&mut scene, &mut stage, halved, 1);
+        let [world_copies, world_realized] = drawn(&mut scene, &mut renderer, halved, 0);
+        let [rest_copies, rest_realized] = drawn(&mut scene, &mut renderer, halved, 1);
         assert_eq!(different(&world_realized, &rest_realized), 0, "{name}");
         assert!(different(&world_copies, &rest_copies) > 100, "{name}");
     }

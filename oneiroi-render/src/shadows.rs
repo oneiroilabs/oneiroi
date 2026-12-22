@@ -2,7 +2,7 @@
 
 use glam::Mat4;
 
-use super::DrawStage;
+use crate::renderer::Renderer;
 
 /// What a shadow map was drawn from: two with the same content look the
 /// same.
@@ -17,7 +17,7 @@ pub(crate) struct ShadowContent {
 
 /// What becomes of the shadow map this frame.
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) enum ShadowPlan {
+pub(crate) enum ShadowPlan {
     /// Drawn, and drawn again in the next frame.
     #[default]
     Redraw,
@@ -27,17 +27,18 @@ pub(super) enum ShadowPlan {
     Keep(ShadowContent),
 }
 
-impl DrawStage {
+impl Renderer {
     /// Keeps the shadow map for as long as `values` stays the same: a number
     /// for everything the views of the shadow map draw: their elements, which
-    /// faces of them are drawn, and the materials which are masks. The stage
-    /// itself sees when the sun, the environment or an image changes.
+    /// faces of them are drawn, and the materials which are masks. The
+    /// renderer itself sees when the sun, the environment or an image changes,
+    /// and when a shader was missing for what is in it.
     ///
     /// Returns whether the map is there already. Its views then need not be
-    /// prepared, and [`DrawStage::render_all`] leaves them out.
+    /// prepared, and [`Renderer::render_all`] leaves them out.
     ///
     /// Only for the frame being prepared: call it after
-    /// [`DrawStage::cast_shadows`], without it the map is drawn every frame.
+    /// [`Renderer::look_from`], without it the map is drawn every frame.
     /// What `render_all` records has to be submitted.
     pub fn keep_shadows(&mut self, values: u64) -> bool {
         let (Some(shadow), Some(environment)) = (self.shadow, &self.environment) else {
@@ -46,7 +47,7 @@ impl DrawStage {
         let content = ShadowContent {
             values,
             view_projection: shadow.view_projection,
-            images: self.images.as_ref().map_or(0, |images| images.version()),
+            images: self.stage.images_version(),
         };
         let kept = *environment.shadow_content() == Some(content);
         self.shadow_plan = match kept {
@@ -57,21 +58,13 @@ impl DrawStage {
     }
 
     /// Draws the shadow map again in the next frame, whatever
-    /// [`DrawStage::keep_shadows`] was asked: something is missing in it.
+    /// [`Renderer::keep_shadows`] was asked: something is missing in it.
     pub fn redraw_shadows(&mut self) {
         self.shadow_plan = ShadowPlan::Redraw;
     }
 
-    /// Has the shadow map drawn again if view `index` is one of its views and
-    /// may be missing a shader: it is then drawn coarser or not at all.
-    pub(super) fn redraw_while_compiling(&mut self, index: usize) {
-        if self.is_shadow_view(index) && self.compiling() {
-            self.redraw_shadows();
-        }
-    }
-
     /// Whether the shadow map stays as it is this frame.
-    pub(super) fn keeps_shadows(&self) -> bool {
+    pub(crate) fn keeps_shadows(&self) -> bool {
         match (self.shadow_plan, &self.environment) {
             (ShadowPlan::Keep(content), Some(environment)) => {
                 *environment.shadow_content() == Some(content)
@@ -81,11 +74,11 @@ impl DrawStage {
     }
 
     /// What the shadow map holds once it is drawn this frame, `None` if it
-    /// has to be drawn again.
-    pub(super) fn drawn_shadows(&self) -> Option<ShadowContent> {
+    /// has to be drawn again: something is missing in it.
+    pub(crate) fn drawn_shadows(&self) -> Option<ShadowContent> {
         match self.shadow_plan {
-            ShadowPlan::Draw(content) => Some(content),
-            ShadowPlan::Redraw | ShadowPlan::Keep(_) => None,
+            ShadowPlan::Draw(content) if !self.stage.shadows_lack_shaders() => Some(content),
+            ShadowPlan::Draw(_) | ShadowPlan::Redraw | ShadowPlan::Keep(_) => None,
         }
     }
 }
