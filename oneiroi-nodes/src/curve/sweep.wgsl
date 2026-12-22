@@ -10,7 +10,7 @@ fn sweep_caps() -> u32 {
     return 0u;
 }
 
-// Into how many profile_segments a segment can be cut at most: as many as the
+// Into how many pieces a segment can be cut at most: as many as the
 // longest curve of the scale has segments.
 fn sweep_slots() -> u32 {
     if (in_scale_len() == 0u) {
@@ -47,7 +47,7 @@ fn sweep_tangent(segment: u32, u: f32) -> vec3<f32> {
     return curve_tangent(in_spine(segment), u);
 }
 
-// The plane between two profile_segments of a curve which meet at an angle, the same
+// The plane between two pieces of a curve which meet at an angle, the same
 // as `miters` on the CPU.
 fn sweep_between(from_: vec3<f32>, to: vec3<f32>) -> vec4<f32> {
     let turn = dot(from_, to);
