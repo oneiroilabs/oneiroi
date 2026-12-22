@@ -59,7 +59,13 @@ pub struct InstanceArgs {
     pub elements: u32,
     /// How many elements its longest group has.
     pub slots: u32,
-    pub _padding: [u32; 2],
+    /// How far from its origin the shape reaches at scale 1.
+    pub reach: f32,
+    /// [`Drawable::longest_line`](crate::node::Drawable::longest_line) of
+    /// the shape, or `0` if it has none: instances whose lines are all
+    /// shorter than a step on screen are drawn with a single step for
+    /// every patch, without looking at any.
+    pub longest_line: f32,
 }
 
 /// The uniform of [`cull`].
@@ -256,9 +262,13 @@ pub const LOD_TOTAL: u64 = LOD_EXTRA + 2;
 /// have had,
 pub const LOD_TURNED_AWAY: u64 = LOD_EXTRA + 3;
 
+/// how many pieces were looked at to find how fine they are drawn, and
+/// not known to be too small for more than one step before,
+pub const LOD_LOOKED: u64 = LOD_EXTRA + 4;
+
 /// how many patches each bucket gets, how many are sorted into it so far,
 /// and where its patches start in the sorted list.
-pub const LOD_COUNTS: u64 = LOD_EXTRA + 4;
+pub const LOD_COUNTS: u64 = LOD_EXTRA + 5;
 
 pub const LOD_CURSORS: u64 = LOD_COUNTS + LOD_BUCKETS;
 
@@ -275,7 +285,7 @@ pub const LOD_STATE_WORDS: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
 /// state, at the alignment of offsets of storage bindings, since the draw
 /// of each group binds its own as if it were all there is. Group 0 has
 /// what all groups count together: how many extra records are taken,
-/// how many triangles, patches and ones turned away there are.
+/// how many triangles, patches, ones turned away and looked at there are.
 pub const LOD_GROUP_WORDS: u64 = LOD_STATE_WORDS.div_ceil(64) * 64;
 
 /// The words of the state buffer which start at 0 every frame: those

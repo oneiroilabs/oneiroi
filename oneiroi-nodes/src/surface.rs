@@ -110,6 +110,45 @@ fn bounds<S: Surface>(words: &[u32]) -> Option<(Vec3, f32)> {
     (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
 }
 
+/// See [`Drawable::longest_line`]: along the same lines and points as
+/// `lod_look` of the shaders, the edges of each patch and through its
+/// middle both ways.
+fn longest_line<S: Surface>(words: &[u32]) -> Option<f32> {
+    const STEPS: usize = 4;
+    const LINES: [usize; 3] = [0, STEPS / 2, STEPS];
+    let patches: &[S] = bytemuck::try_cast_slice(words).ok()?;
+    let mut longest = 0.0f32;
+    for patch in patches {
+        let mut points = [[Vec3::ZERO; STEPS + 1]; STEPS + 1];
+        for (ring, points) in points.iter_mut().enumerate() {
+            let u = ring as f32 / STEPS as f32;
+            let row = patch.row(u);
+            for (side, point) in points.iter_mut().enumerate() {
+                // The others are on none of the lines.
+                if LINES.contains(&ring) || LINES.contains(&side) {
+                    *point = patch.at(&row, u, side as f32 / STEPS as f32).0;
+                }
+            }
+        }
+        let along = LINES.map(|side| points.map(|ring| ring[side]));
+        let across = LINES.map(|ring| points[ring]);
+        for lines in [along, across] {
+            let lengths = lines
+                .map(|line| -> f32 { line.windows(2).map(|step| step[0].distance(step[1])).sum() });
+            // Close to what the shaders take for closed or for a point
+            // counts as well: how long a line is on screen differs a bit.
+            let closed = (lines.iter().zip(lengths))
+                .any(|(line, length)| line[0].distance(line[STEPS]) < 1e-2 * length);
+            let pointed = lengths[0].max(lengths[2]) <= 1e-2 * lengths[1];
+            if closed || pointed || !lengths.iter().all(|length| length.is_finite()) {
+                return None;
+            }
+            longest = lengths.into_iter().fold(longest, f32::max);
+        }
+    }
+    (longest > 0.0).then_some(longest)
+}
+
 /// How far the triangles of a mesh may be from the surface it is made of,
 /// unless told otherwise.
 pub const TOLERANCE: f32 = 0.001;
@@ -198,6 +237,7 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
         topology: Topology::Surface,
         wgsl: <S as Surface>::WGSL,
         bounds: bounds::<S>,
+        longest_line: longest_line::<S>,
         split: S::SPLIT,
         meters: S::METERS,
         scatter: None,

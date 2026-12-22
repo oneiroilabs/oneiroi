@@ -12,6 +12,10 @@ pub struct Instanced<'a> {
     /// A sphere around each group of the shape: center and radius, a
     /// negative radius for a group without anything in it.
     pub spheres: &'a [[f32; 4]],
+    /// [`Drawable::longest_line`](oneiroi_core::node::Drawable::longest_line)
+    /// of the shape, which lets small instances be drawn without looking
+    /// at their patches first. `None` looks at all of them.
+    pub longest_line: Option<f32>,
     /// How many elements the shape has, and its longest group.
     pub elements: u32,
     pub slots: u32,

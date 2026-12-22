@@ -75,6 +75,35 @@ fn lod_pixels(position: vec3<f32>) -> vec2<f32> {
     return (clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5) * args.viewport;
 }
 
+// Whether nothing within `reach` of `center` can take more than one step:
+// no line there which is `longest` in space is longer than a step on
+// screen. Only where that is all there is to find out: where nothing can
+// be turned away, and nothing is as far beside what the camera sees as
+// `lod_beyond` asks for.
+fn lod_is_small(center: vec3<f32>, reach: f32, longest: f32) -> bool {
+    let rows = transpose(args.view_projection);
+    let clip = args.view_projection * vec4<f32>(center, 1.0);
+    let depth_reach = reach * length(rows[3].xyz);
+    let nearest = clip.w - depth_reach;
+    if (any(args.eye != vec4<f32>(0.0)) || nearest <= 1e-4) {
+        return false;
+    }
+    // How far from the middle of the screen anything can be.
+    let beside = (abs(clip.xy) + reach * vec2<f32>(length(rows[0].xyz), length(rows[1].xyz))) / nearest;
+    if (any(beside > vec2<f32>(1.5))) {
+        return false;
+    }
+    // The most pixels a step in space can take, as far as it goes across
+    // what the camera sees and as far as it goes away from it.
+    let x = rows[0].xyz * args.viewport.x * 0.5;
+    let y = rows[1].xyz * args.viewport.y * 0.5;
+    let sum = dot(x, x) + dot(y, y);
+    let difference = dot(x, x) - dot(y, y);
+    let across = sqrt(0.5 * (sum + sqrt(difference * difference + 4.0 * dot(x, y) * dot(x, y))));
+    let away = length(rows[3].xyz) * length(beside * args.viewport * 0.5);
+    return longest * (across + away) * 1.001 <= max(args.pixels, 1.0) * nearest;
+}
+
 fn lod_level(factor: f32) -> u32 {
     return u32(ceil(log2(max(factor, 1.0))));
 }
