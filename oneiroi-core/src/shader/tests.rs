@@ -366,7 +366,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
     };
     let draw = draw_with(&PATCH, Some(material)).unwrap().wgsl;
     assert_same_layout!(&draw, DrawArgs {
-        view_projection, light, color, offset, rings, sides; _padding
+        view_projection, light, color, world, offset, rings, sides; _padding
     });
     assert_same_layout!(
         &draw,
@@ -378,7 +378,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             mips,
             shadowed,
             shadow_texel,
-            shadow
+            scattered,
+            shadow; _padding
         }
     );
     assert_same_layout!(
@@ -411,6 +412,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             light,
             color,
             eye,
+            world,
             viewport,
             error,
             offset,

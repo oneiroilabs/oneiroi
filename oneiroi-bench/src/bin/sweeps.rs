@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use glam::Vec3;
+use glam::{Affine3A, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance},
     node::NodeRegistry,
@@ -198,6 +198,7 @@ impl Bench {
         camera.yaw_pitch_delta(0.3, -0.5);
         let view = DrawView {
             view_projection: camera.view_projection(SIZE.0 as f32 / SIZE.1 as f32),
+            world: Affine3A::IDENTITY,
             light: camera.position() - camera.target(),
             color: Vec3::new(0.8, 0.7, 0.6),
             rings: 1,

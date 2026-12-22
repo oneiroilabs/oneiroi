@@ -600,7 +600,7 @@ impl DrawStage {
         // Everything the last thread compiled is taken before it is
         // replaced: it is gone, so nothing more comes from it.
         self.receive_materials();
-        let (device, format, cache) = (device.clone(), self.format, self.cache.clone());
+        let (device, target, cache) = (device.clone(), self.target, self.cache.clone());
         let shared = self.shared.clone();
         let saved = self.cache.clone();
         self.material_background = Some(Background::spawn(
@@ -608,7 +608,7 @@ impl DrawStage {
             rest,
             move |job| {
                 let source = Source {
-                    format,
+                    target,
                     cache: cache.as_ref(),
                     shared: shared.as_ref(),
                 };

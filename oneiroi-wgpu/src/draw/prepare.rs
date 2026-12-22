@@ -1,5 +1,6 @@
 //! Preparing what a view draws.
 
+use glam::{Affine3A, Mat4};
 use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{DrawArgs, LodColors, eye_of},
@@ -62,7 +63,26 @@ pub(super) struct Preparing<'a> {
     pub(super) target_size: (u32, u32),
     /// What is drawn in the end, see [`Drawable::drawn`].
     pub(super) drawable: Drawable,
+    /// Seen from where what is drawn is itself: its `view_projection` has
+    /// `world` in it already, and its light is turned back.
     pub(super) view: &'a DrawView,
+    /// Where the camera is in the world, see [`eye_of`].
+    pub(super) eye: [f32; 4],
+}
+
+/// `view` as it is seen from where what is drawn is itself.
+fn local(view: &DrawView) -> DrawView {
+    DrawView {
+        view_projection: view.view_projection * view.world,
+        light: view.world.inverse().transform_vector3(view.light),
+        ..*view
+    }
+}
+
+/// The rows of `transform`, as shaders take it.
+pub(super) fn rows(transform: Affine3A) -> [[f32; 4]; 3] {
+    let [x, y, z, _] = Mat4::from(transform).transpose().to_cols_array_2d();
+    [x, y, z]
 }
 
 impl Preparing<'_> {
@@ -118,13 +138,15 @@ impl DrawStage {
         source: DrawSource<'_>,
         view: &DrawView,
     ) {
+        let seen = &local(view);
         let preparing = &Preparing {
             index,
             device,
             queue,
             target_size,
             drawable: drawable.drawn(),
-            view,
+            view: seen,
+            eye: eye_of(view.view_projection),
         };
         self.fit_view(preparing);
         self.redraw_while_compiling(index);
@@ -242,7 +264,11 @@ impl DrawStage {
         self.queue.get_or_insert_with(|| queue.clone());
         self.counts.receive();
         self.counts.fit(device, index + 1);
-        let size = (target_size.0.max(1), target_size.1.max(1));
+        // The depth of a host stands in for one of its own.
+        let size = match self.hosted {
+            true => (1, 1),
+            false => (target_size.0.max(1), target_size.1.max(1)),
+        };
         // A view of the shadow map draws into it, with no depth of its own.
         let shadow_map = self
             .is_shadow_view(index)
@@ -286,7 +312,7 @@ impl DrawStage {
             device,
             queue,
             ref drawable,
-            view,
+            eye,
             ..
         } = *preparing;
         let casting = self.is_shadow_view(index);
@@ -323,7 +349,7 @@ impl DrawStage {
         };
         match (materials.any(), casting) {
             (true, false) => {
-                self.environment(device, queue, eye_of(view.view_projection));
+                self.environment(device, queue, eye);
             }
             // A mask reads its images for its holes too.
             (true, true) => {
@@ -347,6 +373,7 @@ impl DrawStage {
             view_projection: view.view_projection.to_cols_array_2d(),
             light: view.light.extend(0.0).to_array(),
             color: view.color.extend(1.0).to_array(),
+            world: rows(view.world),
             offset,
             rings,
             sides,

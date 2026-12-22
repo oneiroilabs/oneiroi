@@ -4,6 +4,8 @@ struct LodArgs {
     color: vec4<f32>,
     // Where the camera is, w = 1, or the way back towards it, w = 0.
     eye: vec4<f32>,
+    // From where what is drawn is itself into the world, as rows.
+    world: mat3x4<f32>,
     viewport: vec2<f32>,
     // How far what is drawn may be off on screen, in pixels.
     error: f32,

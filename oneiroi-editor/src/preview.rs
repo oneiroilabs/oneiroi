@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use glam::{Vec2, Vec3};
+use glam::{Affine3A, Vec2, Vec3};
 use iced::{
     Event, Rectangle, mouse,
     widget::shader::{self, Action, Pipeline, Primitive},
@@ -26,15 +26,16 @@ use oneiroi_core::{
     store::Handle,
 };
 use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, Copies, DetailBudget, DrawSource, DrawStage, DrawView, GpuExecutor,
-    MeshData, MeshPreview, PipelineCache, Scattered, SharedMaterial, ViewMaterial, ViewSlice,
+    AutoDetail, DetailBudget, DrawStage, DrawView, MeshData, MeshPreview, PipelineCache,
+    SharedMaterial, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::ImageId,
+    items::{DrawItem, Placed, slices_of},
     light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
     orbit::OrbitCamera,
 };
 
-use crate::document::{DrawItem, PreviewContent, Scene, Session};
+use crate::document::{PreviewContent, Scene, Session};
 use crate::environment::EnvironmentLoader;
 use crate::textures::{Textures, wake};
 
@@ -55,13 +56,6 @@ const SETTLE_FRAMES: u32 = 30;
 
 /// How many steps every piece of a line is drawn with.
 const LINE_STEPS: u32 = 64;
-
-/// How many copies on points the preview draws at most, a row for each
-/// group of their shape: 40 bytes each.
-const SCATTER_BUDGET: u32 = 1 << 18;
-
-/// How many pixels apart points on a surface are where they fade out.
-const SCATTER_FADE: f32 = 6.0;
 
 /// A patch of a surface gets at most `2^MAX_LEVEL` steps along a side.
 const MAX_LEVEL: u32 = 6;
@@ -555,6 +549,7 @@ impl Shot {
             .prepare_sky(device, queue, &pipeline.environment, view_projection);
         let view = DrawView {
             view_projection,
+            world: Affine3A::IDENTITY,
             light: camera.position() - camera.target(),
             color: Vec3::new(0.8, 0.7, 0.6),
             rings: LINE_STEPS,
@@ -674,6 +669,11 @@ impl PreviewPipeline {
             gpu.use_pipeline_cache(cache.clone());
             self.stage.use_pipeline_cache(cache);
         }
+        // Without it a lost device shows up only later, as some buffer
+        // which is invalid, far away from why.
+        device.set_device_lost_callback(|reason, message| {
+            eprintln!("oneiroi: the GPU device was lost ({reason:?}): {message}");
+        });
         let _span = crate::profile::span("prepare.start compiling");
         crate::profile::mark(format!("device attached: {:?}", device.adapter_info()));
         gpu.compile_in_background(registry.iter());
@@ -838,32 +838,22 @@ impl PreviewPipeline {
                 }
                 let index = index + if casts { spans.len() } else { 0 };
                 self.stage.shadow_view(index, casts);
-                match slices {
-                    [drawn] => {
-                        let material = self.materials.of(drawn, &constants);
-                        self.stage.use_material(index, material);
-                    }
-                    _ => {
-                        let offset = |drawn: &DrawItem| store.get(drawn.key).map(|at| at.offset);
-                        let start = offset(first).unwrap_or(0);
-                        let slices: Vec<ViewSlice> = slices
-                            .iter()
-                            .map(|slice| ViewSlice {
-                                first: offset(slice)
-                                    .map_or(0, |at| (at - start) / slice.drawable.ty.words),
-                                material: self.materials.of(slice, &constants),
-                            })
-                            .collect();
-                        self.stage.use_slices(index, &slices);
-                    }
-                }
                 let mut view = view;
                 if !surface {
                     view.color = Vec3::new(1.0, 0.75, 0.3);
                 }
-                if let Some(source) = draw_source(session, gpu, slices) {
+                let summary = first.shape.and_then(|shape| session.known_summary(shape));
+                if let Some(placed) = Placed::of(store, gpu, slices, summary) {
                     let _span = crate::profile::span("views.prepare_view");
-                    let drawable = &first.drawable;
+                    let materials = placed.slices.iter().zip(slices);
+                    let materials: Vec<ViewSlice> = materials
+                        .map(|(&first, slice)| ViewSlice {
+                            first,
+                            material: self.materials.of(slice, &constants),
+                        })
+                        .collect();
+                    self.stage.use_slices(index, &materials);
+                    let (drawable, source) = (&placed.drawable, placed.source());
                     self.stage
                         .prepare_view(index, device, queue, size, drawable, source, &view);
                     self.draw_state = DrawState::Value;
@@ -920,58 +910,6 @@ impl PreviewPipeline {
 /// yet.
 fn casts_shadow(drawn: &DrawItem) -> bool {
     drawn.drawable.topology == Topology::Surface && drawn.source.is_none()
-}
-
-/// Where what a view draws is: all of `slices`, one after the other in the
-/// same page. `None` while any of it is missing.
-fn draw_source<'a>(
-    session: &'a Session,
-    gpu: &'a GpuExecutor,
-    slices: &'a [DrawItem],
-) -> Option<DrawSource<'a>> {
-    let store = session.engine().store();
-    let placed = |key| {
-        let handle = store.get(key)?;
-        Some((gpu.page(handle.page)?, handle))
-    };
-    let first = &slices[0];
-    let (page, handle) = placed(first.key)?;
-    let Some((elements, groups)) = first.shape else {
-        let last = store.get(slices[slices.len() - 1].key).unwrap_or(handle);
-        let all = Handle {
-            len: last.offset + last.len - handle.offset,
-            ..handle
-        };
-        return Some(DrawSource::Elements(page, all));
-    };
-    let summary = session.known_summary((elements, groups))?;
-    let groups = store.get(groups)?;
-    let shape = CopiedShape {
-        elements: placed(elements)?,
-        // Offsets which are empty may live in no page, nothing reads them
-        // then.
-        groups: (gpu.page(groups.page).unwrap_or(page), groups),
-        spheres: &summary.spheres,
-        single_step: summary.single_step,
-        slots: summary.slots,
-    };
-    // Smaller than a pixel across is too small to see.
-    let min_pixels = 1.0;
-    Some(match &first.source {
-        Some(source) => DrawSource::Scattered(Scattered {
-            source,
-            elements: (page, handle),
-            shape,
-            budget: SCATTER_BUDGET,
-            fade: SCATTER_FADE,
-            min_pixels,
-        }),
-        None => DrawSource::Copies(Copies {
-            rows: (page, handle),
-            shape,
-            min_pixels,
-        }),
-    })
 }
 
 /// What the materials of the session are drawn with this frame. Found once
@@ -1128,39 +1066,6 @@ impl FrameMaterials {
             images: &[],
         })
     }
-}
-
-/// The views `drawn` is drawn in: slices of a surface next to each other in
-/// the same page, of one value which was joined, share a view; anything
-/// else has a view of its own. `handle` says where a value is.
-pub(crate) fn slices_of(
-    drawn: &[DrawItem],
-    handle: impl Fn(oneiroi_core::store::ContentKey) -> Option<Handle>,
-) -> Vec<std::ops::Range<usize>> {
-    let mut spans = Vec::new();
-    let mut start = 0;
-    for at in 1..=drawn.len() {
-        let joins = at < drawn.len() && {
-            let (before, next) = (&drawn[at - 1], &drawn[at]);
-            let alone = |drawn: &DrawItem| {
-                drawn.shape.is_some()
-                    || drawn.source.is_some()
-                    || drawn.drawable.topology != Topology::Surface
-            };
-            !alone(before)
-                && !alone(next)
-                && before.drawable.ty.name == next.drawable.ty.name
-                && match (handle(before.key), handle(next.key)) {
-                    (Some(a), Some(b)) => a.page == b.page && a.offset + a.len == b.offset,
-                    _ => false,
-                }
-        };
-        if !joins {
-            spans.push(start..at);
-            start = at;
-        }
-    }
-    spans
 }
 
 /// Records the time between two frames of the preview.

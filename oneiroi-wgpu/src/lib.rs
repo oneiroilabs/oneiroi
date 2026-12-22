@@ -4,6 +4,7 @@ pub mod budget;
 pub mod draw;
 pub mod executor;
 pub mod images;
+pub mod items;
 pub mod light;
 pub mod mesh;
 pub mod orbit;
@@ -19,6 +20,11 @@ pub use executor::{
     DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, SMALL_ON_CPU,
     compute_disabled,
 };
+pub use items::{DrawItem, DrawItems, ItemMaterial, Placed, ShapeSummary};
+/// What devices and buffers are of. A host has to hand over a device of the
+/// same version.
+pub use wgpu;
+
 pub use light::{Environment, HDR_FORMAT, Sky, Tonemapper};
 pub use mesh::{MeshData, MeshPreview};
 

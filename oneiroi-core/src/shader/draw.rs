@@ -38,6 +38,7 @@ const SURFACE_STAGES: &str = include_str!("wgsl/surface_stages.wgsl");
 
 const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
 const LIGHTING: &str = include_str!("wgsl/lighting.wgsl");
+const PLACED_NORMAL: &str = include_str!("wgsl/placed_normal.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
 
@@ -566,8 +567,8 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
             "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);",
         ),
         Lighting::Lit => (
-            "    let footprint = lighting_footprint(input.world);\n",
-            "    let lit = lighting_shade(surface, input.world, input.normal, footprint);
+            "    let footprint = lighting_footprint(world);\n",
+            "    let lit = lighting_shade(surface, world, normal, footprint);
     return vec4<f32>(lit + surface.emissive, 1.0);",
         ),
     };
@@ -577,19 +578,22 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
 {images}
 {MATERIAL_INTERFACE}
 {LIGHTING}
+{PLACED_NORMAL}
 {wgsl}
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
+    let world = vec4<f32>(input.world, 1.0) * args.world;
+    let normal = placed_normal(input.normal);
     var pixel: MaterialInput;
-    pixel.world_position = input.world;
+    pixel.world_position = world;
     pixel.rest_position = input.rest;
-    pixel.normal = normalize(input.normal);
+    pixel.normal = normalize(normal);
     pixel.rest_normal = normalize(input.rest_normal);
     pixel.surface_uv = vec3<f32>(input.uv, 0.0);
     pixel.uv_meters = vec3<f32>(input.meters, 0.0);
     pixel.part = 0.0;
     pixel.instance = input.instance;
-    pixel.instance_position = input.origin;
+    pixel.instance_position = vec4<f32>(input.origin, 1.0) * args.world;
 {footprint}    let surface = material(pixel);
 {discard}{shade}
 }}",
@@ -605,16 +609,18 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
             "
 @fragment
 fn fs_depth(input: VertexOutput) {{
+    let world = vec4<f32>(input.world, 1.0) * args.world;
+    let normal = placed_normal(input.normal);
     var pixel: MaterialInput;
-    pixel.world_position = input.world;
+    pixel.world_position = world;
     pixel.rest_position = input.rest;
-    pixel.normal = normalize(input.normal);
+    pixel.normal = normalize(normal);
     pixel.rest_normal = normalize(input.rest_normal);
     pixel.surface_uv = vec3<f32>(input.uv, 0.0);
     pixel.uv_meters = vec3<f32>(input.meters, 0.0);
     pixel.part = 0.0;
     pixel.instance = input.instance;
-    pixel.instance_position = input.origin;
+    pixel.instance_position = vec4<f32>(input.origin, 1.0) * args.world;
     let surface = material(pixel);
 {discard}}}"
         );

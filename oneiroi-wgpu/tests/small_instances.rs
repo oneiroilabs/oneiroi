@@ -7,7 +7,7 @@
 
 mod common;
 
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
 use oneiroi_core::{
     material::{Faces, Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry, SingleStep},
@@ -103,6 +103,7 @@ impl<'a> Scene<'a> {
         let mut stage = DrawStage::new(self.device, FORMAT);
         let view = DrawView {
             view_projection,
+            world: Affine3A::IDENTITY,
             light: Vec3::new(0.3, 1.0, 0.5),
             color: Vec3::new(0.8, 0.7, 0.6),
             rings: 1,

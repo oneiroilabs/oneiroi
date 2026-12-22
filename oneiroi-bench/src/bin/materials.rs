@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::Vec3;
+use glam::{Affine3A, Vec3};
 use oneiroi_bench::machine::{Machine, gpu_device_or_why};
 use oneiroi_core::{
     engine::{Engine, Instance},
@@ -933,6 +933,7 @@ fn main() {
     );
     let view = DrawView {
         view_projection: camera.view_projection(SIZE.0 as f32 / SIZE.1 as f32),
+        world: Affine3A::IDENTITY,
         light: Vec3::Y,
         color: Vec3::ONE,
         rings: 8,

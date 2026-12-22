@@ -9,7 +9,7 @@ mod common;
 
 use std::sync::OnceLock;
 
-use glam::{Vec2, Vec3};
+use glam::{Affine3A, Vec2, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance, Metrics},
     material::{
@@ -458,6 +458,7 @@ impl Scene {
     fn view(&self, rings: u32, sides: u32) -> DrawView {
         DrawView {
             view_projection: self.camera.view_projection(1.0),
+            world: Affine3A::IDENTITY,
             light: self.camera.position() - self.camera.target(),
             color: Vec3::new(0.8, 0.7, 0.6),
             rings,
@@ -2782,6 +2783,7 @@ fn shadow_view(shadow: &SunShadow) -> DrawView {
     let size = SHADOW_SIZE as f32;
     DrawView {
         view_projection: shadow.view_projection,
+        world: Affine3A::IDENTITY,
         light: Vec3::Y,
         color: Vec3::ONE,
         rings: 1,
