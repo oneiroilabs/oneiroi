@@ -159,7 +159,7 @@ impl<E: Executor> Engine<E> {
             // Only once all of it is there: what was not planned yet is
             // pinned the next time.
             if keys.iter().all(|key| self.store.contains(*key)) {
-                self.store.pin(keys, &statics.alive);
+                self.store.hold_all(keys, &statics.alive);
                 statics.pinned = true;
             }
         }

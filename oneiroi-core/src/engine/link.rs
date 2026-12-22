@@ -157,9 +157,11 @@ impl<E: Executor> Engine<E> {
             link.seen = version;
             let key = keys.slots[link.slot.0 as usize];
             if instance.param_keys[link.param] != key {
-                self.store
-                    .release(instance.param_keys[link.param], &instance.alive);
-                instance.param_keys[link.param] = key;
+                let old = std::mem::replace(&mut instance.param_keys[link.param], key);
+                // Another parameter can have the same value.
+                if !instance.param_keys.contains(&old) {
+                    self.store.release(old, &instance.alive);
+                }
                 if !instance.changed.contains(&link.param) {
                     instance.changed.push(link.param);
                 }

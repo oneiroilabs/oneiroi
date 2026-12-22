@@ -876,8 +876,10 @@ impl Graph {
     /// Reads a graph back. Nodes this build does not know are kept as they
     /// are, they only matter once the graph is lowered.
     pub fn from_json(json: &str) -> Result<Self, FormatError> {
-        let mut file: serde_json::Value =
-            serde_json::from_str(json).map_err(FormatError::Syntax)?;
+        Self::from_value(serde_json::from_str(json).map_err(FormatError::Syntax)?)
+    }
+
+    pub(crate) fn from_value(mut file: serde_json::Value) -> Result<Self, FormatError> {
         let version = file
             .get("version")
             .and_then(serde_json::Value::as_u64)

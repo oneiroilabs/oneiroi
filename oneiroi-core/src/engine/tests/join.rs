@@ -396,3 +396,36 @@ fn joins_side_by_side_wait_for_one_batch_together() {
         Some(&[3., 3., 4., 4.][..])
     );
 }
+
+/// One run of what a node makes of a join, of parts which are all constant
+/// or not.
+fn one_run(constant: bool) -> (Engine, Instance) {
+    let mut b = ProgramBuilder::new("run");
+    let one = b.constant::<f32>(&[1., 2.]);
+    let two = match constant {
+        true => b.constant::<f32>(&[3., 4., 5.]),
+        false => b.param::<f32>("two", &[3., 4., 5.]),
+    };
+    let (joined, starts) = b.join_starts(&[one, two]).unwrap();
+    let by = b.constant::<f32>(&[10.]);
+    let shifted = b.node(&OFFSET, &[joined, by]).unwrap()[0];
+    let run = b.run(shifted, starts, 1..2);
+    b.output("run", run);
+    evaluated(b)
+}
+
+#[test]
+fn a_run_stays_while_its_instance_holds_it() {
+    for constant in [true, false] {
+        let (mut engine, mut instance) = one_run(constant);
+        for _ in 0..5 {
+            engine.evaluate([&mut instance]);
+            engine.end_frame(0);
+            assert_eq!(
+                engine.read::<f32>(&instance, "run"),
+                Some(&[13., 14., 15.][..]),
+                "constant: {constant}"
+            );
+        }
+    }
+}
