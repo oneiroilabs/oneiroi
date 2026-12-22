@@ -317,11 +317,18 @@ fn in_{name}_row_of(index: u32) -> u32 {{
         );
     }
 
+    // Where the pass writes comes last in a call.
+    let output = (inputs + stages.len()) * 3;
+    let _ = writeln!(
+        out,
+        "fn output_len() -> u32 {{\n    return calls[call + {}u];\n}}\n",
+        output + 2
+    );
+
     let _ = writeln!(out, "{}\n", kernel.wgsl.trim());
 
     // An entry point for every stage made on the GPU and every output,
     // which fills one element of it.
-    let output = (inputs + stages.len()) * 3;
     let passes = stages
         .iter()
         .enumerate()
@@ -343,8 +350,7 @@ fn in_{name}_row_of(index: u32) -> u32 {{
         let _ = writeln!(out, "    call = group.y * {call_words}u;");
         let _ = writeln!(
             out,
-            "    if (id.x >= calls[call + {}u]) {{\n        return;\n    }}",
-            output + 2
+            "    if (id.x >= output_len()) {{\n        return;\n    }}"
         );
         let _ = writeln!(out, "    let value = {entry}(id.x);");
         let _ = writeln!(out, "    let page = calls[call + {output}u];");
