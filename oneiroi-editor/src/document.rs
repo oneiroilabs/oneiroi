@@ -274,6 +274,9 @@ pub struct Session {
     /// Whether a material waits for its bake, which is drawn the first
     /// frame after its shader is made: drawn again until then.
     pub baking: bool,
+    /// Whether [`Session::bounds`] waits for values from the GPU: drawn
+    /// again until then.
+    pub awaiting_bounds: bool,
     /// The graphs which ran for fewer elements than they were given.
     overflows: Vec<Overflow>,
     /// The shapes of the instances which are shown.
@@ -348,6 +351,10 @@ type Sphere = (Vec3, f32);
 struct Bounds {
     /// Around all of it, for the [`Session::generation`] it was found for.
     scene: Option<(u64, Option<Sphere>)>,
+    /// What is shown, or was a few frames ago, whose values are on their
+    /// way from the GPU. One at a time: while a drag shows something else
+    /// every frame, `scene` follows it a few frames behind.
+    awaited: Option<(u64, Shown)>,
     /// Around each value, `None` around an empty one.
     values: HashMap<BoundsKey, Option<Sphere>>,
 }
@@ -390,6 +397,7 @@ impl Session {
             turned_away: None,
             settling: 0,
             baking: false,
+            awaiting_bounds: false,
             overflows: Vec::new(),
             summaries: Vec::new(),
             bounds: Bounds::default(),
@@ -615,31 +623,29 @@ impl Session {
 
     /// A sphere around all instances: the one around each group of the
     /// shape, put where every instance is, and a sphere around those.
-    /// `None` while the values are not there.
     fn instances_bounds(
         &mut self,
         rows: ContentKey,
         drawable: &Drawable,
         elements: ContentKey,
         groups: ContentKey,
-    ) -> Option<Option<Sphere>> {
+    ) -> Option<Sphere> {
         let spheres = self
             .shape_summary(drawable, elements, groups)?
             .spheres
             .clone();
         let rows = self.engine.fetch_key::<InstanceRow>(rows)?;
-        Some(around(rows.iter().filter_map(|row| {
+        around(rows.iter().filter_map(|row| {
             let [x, y, z, radius] = *spheres.get(row.group as usize)?;
             (radius >= 0.0).then(|| {
                 let center = row.transform.point(Vec3::new(x, y, z));
                 (center, radius * row.transform.scale.abs())
             })
-        })))
+        }))
     }
 
     /// A sphere around copies on points: around the shape the points are
     /// spread over, as far out as the largest copy reaches.
-    /// `None` while the values are not there.
     fn scattered_bounds(
         &mut self,
         key: ContentKey,
@@ -647,7 +653,7 @@ impl Session {
         source: &Drawable,
         elements: ContentKey,
         groups: ContentKey,
-    ) -> Option<Option<Sphere>> {
+    ) -> Option<Sphere> {
         let reach = self
             .shape_summary(drawable, elements, groups)?
             .spheres
@@ -666,58 +672,94 @@ impl Session {
             sources.extend_from_slice(&element[..source_words]);
             scale = scale.max(f32::from_bits(element[stride - 2]).abs());
         }
-        let around = (source.bounds)(&sources);
-        Some(around.map(|(center, radius)| (center, radius + reach * scale)))
+        let (center, radius) = (source.bounds)(&sources)?;
+        Some((center, radius + reach * scale))
     }
 
     /// A sphere around a value which is drawn, found once for as long as
-    /// it is shown. `None` while the value is not there.
-    fn drawn_bounds(&mut self, drawn: &Drawn) -> Option<Option<Sphere>> {
+    /// it is shown.
+    fn drawn_bounds(&mut self, drawn: &Drawn) -> Option<Sphere> {
         let key = (drawn.key, drawn.shape);
         if let Some(known) = self.bounds.values.get(&key) {
-            return Some(*known);
+            return *known;
         }
         let drawable = &drawn.drawable;
         let sphere = match (drawn.shape, drawn.source) {
             (None, _) => (drawable.bounds)(self.engine.fetch_key::<u32>(drawn.key)?),
             (Some((elements, groups)), Some(source)) => {
-                self.scattered_bounds(drawn.key, drawable, &source, elements, groups)?
+                self.scattered_bounds(drawn.key, drawable, &source, elements, groups)
             }
             (Some((elements, groups)), None) => {
-                self.instances_bounds(drawn.key, drawable, elements, groups)?
+                self.instances_bounds(drawn.key, drawable, elements, groups)
             }
         };
         self.bounds.values.insert(key, sphere);
-        Some(sphere)
+        sphere
     }
 
-    /// Center and radius of a sphere around what is shown. Reads the values
-    /// back from the GPU the first time they are asked for.
+    /// Whether the CPU has all it takes to find the sphere around `shown`.
+    /// What only the GPU has is asked for if not.
+    fn bounds_arrived(&mut self, shown: &Shown) -> bool {
+        let keys: Vec<ContentKey> = match shown {
+            Shown::Nothing => return true,
+            Shown::Drawn(drawn) => drawn
+                .iter()
+                .filter(|drawn| !self.bounds.values.contains_key(&(drawn.key, drawn.shape)))
+                .flat_map(|drawn| {
+                    let shape = drawn.shape.map(|(elements, groups)| [elements, groups]);
+                    [drawn.key].into_iter().chain(shape.into_iter().flatten())
+                })
+                .collect(),
+            Shown::Mesh { positions, .. } => vec![*positions],
+        };
+        let (store, executor) = self.engine.parts_mut();
+        let Some(gpu) = executor.gpu_mut() else {
+            return true;
+        };
+        gpu.receive(store);
+        let away = |key: &ContentKey| store.contains(*key) && !store.is_resident(*key);
+        let arrived = !keys.iter().any(away);
+        if !arrived {
+            gpu.request(store, &keys);
+        }
+        arrived
+    }
+
+    /// Center and radius of a sphere around what is shown, `None` around
+    /// nothing. Never waits for the GPU: also `None` while
+    /// [`Session::awaiting_bounds`], see [`Session::last_bounds`] for then.
     pub fn bounds(&mut self) -> Option<Sphere> {
         self.run();
-        if let Some((generation, scene)) = self.bounds.scene
-            && generation == self.generation
-        {
-            return scene;
-        }
-        // Not kept while something is missing, which may come yet.
-        let mut complete = true;
-        let scene = match self.shown.clone() {
-            Shown::Nothing => None,
-            Shown::Drawn(drawn) => around(drawn.iter().filter_map(|drawn| {
-                let sphere = self.drawn_bounds(drawn);
-                complete &= sphere.is_some();
-                sphere.flatten()
-            })),
-            Shown::Mesh { positions, .. } => {
-                let positions = self.engine.fetch_key::<Vec3>(positions)?;
-                around(positions.iter().map(|&position| (position, 0.0)))
+        loop {
+            if let Some((generation, scene)) = self.bounds.scene
+                && generation == self.generation
+            {
+                self.awaiting_bounds = false;
+                return scene;
             }
-        };
-        if complete {
-            self.bounds.scene = Some((self.generation, scene));
+            let (generation, shown) = (self.bounds.awaited.take())
+                .unwrap_or_else(|| (self.generation, self.shown.clone()));
+            if !self.bounds_arrived(&shown) {
+                self.bounds.awaited = Some((generation, shown));
+                self.awaiting_bounds = true;
+                return None;
+            }
+            let scene = match &shown {
+                Shown::Nothing => None,
+                Shown::Drawn(drawn) => {
+                    around(drawn.iter().filter_map(|drawn| self.drawn_bounds(drawn)))
+                }
+                Shown::Mesh { positions, .. } => (self.engine.fetch_key::<Vec3>(*positions))
+                    .and_then(|positions| around(positions.iter().map(|&p| (p, 0.0)))),
+            };
+            self.bounds.scene = Some((generation, scene));
         }
-        scene
+    }
+
+    /// The sphere [`Session::bounds`] found last, which may be around what
+    /// was shown a few frames ago.
+    pub fn last_bounds(&self) -> Option<Sphere> {
+        self.bounds.scene.and_then(|(_, scene)| scene)
     }
 }
 
@@ -2990,6 +3032,93 @@ mod tests {
         assert_eq!(bounds(&[&sweep]), (10.0, false, 0));
         // What is not shown anymore is forgotten.
         assert_eq!(bounds(&[&curve, &sweep]), (0.0, true, 1));
+    }
+
+    /// A document whose nodes run on a graphics device, or `None` without
+    /// one which can, which fails where CI has one.
+    fn document_on_the_gpu() -> Option<Document> {
+        use iced::wgpu;
+
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = oneiroi_wgpu::instance_backends();
+        descriptor.flags = oneiroi_wgpu::instance_flags();
+        let instance = wgpu::Instance::new(descriptor);
+        let device = pollster::block_on(async {
+            let adapter = instance.request_adapter(&Default::default()).await.ok()?;
+            let descriptor = wgpu::DeviceDescriptor {
+                required_features: adapter.features() & oneiroi_wgpu::FEATURES,
+                required_limits: adapter.limits(),
+                ..Default::default()
+            };
+            adapter.request_device(&descriptor).await.ok()
+        });
+        let supported = device.filter(|(device, _)| oneiroi_wgpu::GpuExecutor::supports(device));
+        let Some((device, queue)) = supported else {
+            let set = |name| std::env::var_os(name).is_some_and(|value| value != "0");
+            let excused = std::env::var_os("ONEIROI_REQUIRE_BINDING_ARRAYS")
+                .is_some_and(|value| value == "0");
+            assert!(!set("ONEIROI_REQUIRE_GPU") || excused, "no device to test");
+            return None;
+        };
+        let document = Document::example();
+        {
+            let mut session = document.session.lock().unwrap();
+            let executor = session.engine_mut().executor_mut();
+            executor.attach(device, queue);
+            executor.gpu_mut().unwrap().set_small_on_cpu(0);
+        }
+        Some(document)
+    }
+
+    /// Values only the GPU has are asked for and nothing waits for them.
+    /// What is shown in the meantime does not start over: the sphere around
+    /// what was shown before arrives first, then the current one.
+    #[test]
+    fn bounds_follow_what_the_gpu_makes_without_waiting() {
+        let Some(mut document) = document_on_the_gpu() else {
+            return;
+        };
+        let [curve, _, sweep] = nodes(&document);
+        let expected = |node| {
+            let mut document = Document::example();
+            document.set_display(Some(node));
+            document.session.lock().unwrap().bounds().unwrap()
+        };
+        let close = |found: Option<Sphere>, node| {
+            let ((a, r), (b, s)) = (found.expect("it arrived"), expected(node));
+            assert!(
+                a.distance(b) < 1e-2 && (r - s).abs() < 1e-2,
+                "{a} {r}, {b} {s}"
+            );
+        };
+        // What a frame does: hands over its work, which the device then does.
+        let frame = |document: &Document| {
+            let mut session = document.session.lock().unwrap();
+            let (store, executor) = session.engine_mut().parts_mut();
+            executor.gpu_mut().unwrap().sync(store);
+            executor.gpu_mut().unwrap().wait();
+        };
+        let bounds = |document: &Document| {
+            let mut session = document.session.lock().unwrap();
+            (
+                session.bounds(),
+                session.last_bounds(),
+                session.awaiting_bounds,
+            )
+        };
+
+        document.set_display(Some(curve));
+        assert_eq!(bounds(&document), (None, None, true));
+        document.set_display(Some(sweep));
+        frame(&document);
+        let (now, last, awaiting) = bounds(&document);
+        assert!(now.is_none() && awaiting);
+        close(last, curve);
+        frame(&document);
+        let (now, last, awaiting) = bounds(&document);
+        assert!(now == last && !awaiting);
+        close(now, sweep);
+        assert!((expected(curve).1 - expected(sweep).1).abs() > 0.1);
     }
 
     #[test]

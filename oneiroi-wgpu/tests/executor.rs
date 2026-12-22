@@ -164,6 +164,45 @@ fn nodes_run_once_on_the_gpu() {
     assert_eq!(counts(gpu.executor().stats()), (3, 0, 4, 2));
 }
 
+/// A value which is asked for arrives once the device is done with it, and
+/// nothing waits for it before.
+#[test]
+fn a_value_asked_for_arrives_later() {
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    let program = program(&mut gpu, 9);
+    let mut instance = gpu.instantiate(program);
+    gpu.evaluate([&mut instance]);
+    let key = gpu.output_key(&instance, "frames").unwrap();
+    let submits = gpu.executor().stats().submits;
+
+    let (store, executor) = gpu.parts_mut();
+    executor.request(store, &[key]);
+    // Asking again while it is on its way asks for nothing.
+    let buffers = executor.stats().buffers;
+    executor.request(store, &[key, key]);
+    assert_eq!(executor.stats().buffers, buffers);
+    // It is not even copied before the next work is handed over.
+    executor.receive(store);
+    assert!(!store.is_resident(key));
+    assert_eq!(executor.stats().submits, submits);
+
+    executor.sync(store);
+    assert_eq!(executor.stats().submits, submits + 1);
+    executor.wait();
+    executor.receive(store);
+    assert!(store.is_resident(key));
+    assert_eq!(executor.stats().downloads, 1);
+
+    let arrived = frames(&mut gpu, &mut instance);
+    assert_eq!(gpu.executor().stats().downloads, 1);
+    let mut cpu = Engine::default();
+    let program = self::program(&mut cpu, 9);
+    let mut instance = cpu.instantiate(program);
+    assert_close(&arrived, &frames(&mut cpu, &mut instance));
+}
+
 /// Batch, nodes, nodes on the GPU, dispatches and downloads of each level
 /// of the last run.
 fn levels(gpu: &Engine<GpuExecutor>) -> Vec<(u32, u32, u32, u32, u32)> {

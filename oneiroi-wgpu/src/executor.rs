@@ -7,6 +7,7 @@ mod gather;
 mod metrics;
 mod pipelines;
 mod record;
+mod requests;
 mod transfer;
 
 pub use deferred::DeferredExecutor;
@@ -31,6 +32,7 @@ use self::{
     metrics::{LevelTiming, PassOf},
     pipelines::Pipeline,
     record::{Level, RING_WORDS},
+    requests::Request,
 };
 
 /// How many nodes ran where since the executor was made.
@@ -134,6 +136,8 @@ pub struct GpuExecutor {
     /// time, and it is needed for every input of every call.
     limits: wgpu::Limits,
     readback: Option<wgpu::Buffer>,
+    /// What is on its way back, see [`GpuExecutor::request`].
+    requests: Vec<Request>,
     /// The compute pass being recorded into, ended at every point where
     /// what comes after reads what came before.
     pass: Option<wgpu::ComputePass<'static>>,
@@ -225,6 +229,7 @@ impl GpuExecutor {
             ring,
             ring_cursor: 0,
             readback: None,
+            requests: Vec::new(),
             pass: None,
             pass_pages: None,
             encoder: None,

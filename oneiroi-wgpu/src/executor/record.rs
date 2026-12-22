@@ -39,14 +39,11 @@ impl Level {
 }
 
 impl GpuExecutor {
-    #[expect(dead_code, reason = "not called yet")]
-    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
-        self.encoder.get_or_insert_with(|| {
-            self.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Oneiroi"),
-                })
-        })
+    pub(super) fn new_encoder(&self) -> wgpu::CommandEncoder {
+        self.device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Oneiroi"),
+            })
     }
 
     /// Hands over all work which was recorded.
@@ -65,6 +62,7 @@ impl GpuExecutor {
             self.queue.submit([encoder.finish()]);
             self.stats.submits += 1;
             self.submitted_times();
+            self.map_requests();
         }
         self.ring_cursor = 0;
     }
@@ -88,7 +86,7 @@ impl GpuExecutor {
 
     /// Ends the compute pass being recorded, so that what is recorded
     /// after it sees everything recorded before.
-    fn end_pass(&mut self) {
+    pub(super) fn end_pass(&mut self) {
         self.pass = None;
         self.pass_pages = None;
     }
@@ -157,14 +155,7 @@ impl GpuExecutor {
         if self.timestamps_full() {
             self.hand_over();
         }
-        if self.encoder.is_none() {
-            self.encoder = Some(self.device.create_command_encoder(
-                &wgpu::CommandEncoderDescriptor {
-                    label: Some("Oneiroi"),
-                },
-            ));
-        }
-        let mut encoder = self.encoder.take().expect("made right above");
+        let mut encoder = self.encoder.take().unwrap_or_else(|| self.new_encoder());
         let pass = encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(label),

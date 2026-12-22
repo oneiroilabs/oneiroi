@@ -148,7 +148,7 @@ impl<Message> shader::Program<Message> for Preview {
                 session.settling -= 1;
                 return Some(Action::request_redraw());
             }
-            if session.baking {
+            if session.baking || session.awaiting_bounds {
                 return Some(Action::request_redraw());
             }
             return None;
@@ -599,9 +599,19 @@ impl Shot {
             wake();
         }
 
+        // Only asked for where they are used, and before the work of the
+        // frame is handed over: what they need comes back with it.
+        let sun = pipeline.environment.sky().sun_illuminance > 0.0;
+        let awaited = std::mem::take(&mut session.awaiting_bounds);
+        let bounds_shown = (sun || self.frame.is_some())
+            .then(|| session.bounds())
+            .flatten();
+        if session.awaiting_bounds && !awaited {
+            wake();
+        }
         let mut camera = self.camera;
         if let Some(request) = self.frame
-            && let Some((center, radius)) = session.bounds()
+            && let Some((center, radius)) = bounds_shown
         {
             camera.frame(center, (radius * 3.0).max(0.1));
             session.framed = Some((request, camera));
@@ -697,8 +707,8 @@ impl Shot {
                 // into its shadow map in a view of its own after the views
                 // of the camera. Copies on points cast none yet.
                 let sky = *pipeline.environment.sky();
-                let shadow = (sky.sun_illuminance > 0.0)
-                    .then(|| session.bounds())
+                let shadow = sun
+                    .then(|| session.last_bounds())
                     .flatten()
                     .map(|(center, radius)| SunShadow::around(&sky, center, radius));
                 pipeline.stage.cast_shadows(shadow);
