@@ -127,6 +127,7 @@ impl DrawStage {
             view,
         };
         self.fit_view(preparing);
+        self.redraw_while_compiling(index);
         let Some(kind) = self.pick_kind(preparing) else {
             return;
         };
@@ -141,6 +142,8 @@ impl DrawStage {
         }
         let in_slices = matches!(source, DrawSource::Elements(..));
         let materials = self.view_materials(preparing, kind, in_slices);
+        // The shader of a mask may have been asked for right there.
+        self.redraw_while_compiling(index);
 
         // Copies on points are copies whose rows the view makes.
         let made;

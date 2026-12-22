@@ -10,6 +10,7 @@ mod pipelines;
 mod prepare;
 mod render;
 mod scatter;
+mod shadows;
 mod slices;
 mod times;
 mod uniforms;
@@ -21,6 +22,7 @@ pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::SharedPipelines;
 pub use prepare::DrawSource;
 pub use scatter::Scattered;
+pub(crate) use shadows::ShadowContent;
 pub use slices::ViewSlice;
 pub use times::{PassKind, PassTime};
 
@@ -125,6 +127,9 @@ pub struct DrawStage {
     /// Which views are drawn into the shadow map, see
     /// [`DrawStage::shadow_view`].
     shadow_views: Vec<bool>,
+    /// Whether the shadow map is drawn this frame, see
+    /// [`DrawStage::keep_shadows`].
+    shadow_plan: shadows::ShadowPlan,
     errors: Vec<ShaderError>,
     /// Whether the device can run task and mesh shaders.
     mesh_shaders: bool,
@@ -176,6 +181,7 @@ impl DrawStage {
             pages: Default::default(),
             shadow: None,
             shadow_views: Vec::new(),
+            shadow_plan: Default::default(),
             errors: Vec::new(),
             // `ONEIROI_MESH_SHADERS=off` draws with vertex shaders anyway.
             mesh_shaders: device

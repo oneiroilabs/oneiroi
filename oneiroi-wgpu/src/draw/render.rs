@@ -182,7 +182,8 @@ impl DrawStage {
     /// in one pass with the depth of the first view: values seen from the
     /// same camera, which hide each other where they should. The views of
     /// the shadow map, see [`DrawStage::shadow_view`], are drawn into it
-    /// before, in a pass of their own.
+    /// before, in a pass of their own, unless it is kept, see
+    /// [`DrawStage::keep_shadows`].
     pub fn render_all(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -199,10 +200,18 @@ impl DrawStage {
         let Some(first) = seen().next() else {
             return;
         };
-        // The work of all views at once, of the shadow map too: views of
-        // the same type go through each step of the prepass together.
-        self.record_work(encoder, self.views.iter().enumerate());
-        self.render_shadows(encoder);
+        // The work of all views at once, of the shadow map too unless it is
+        // kept: views of the same type go through each step of the prepass
+        // together.
+        let kept = self.keeps_shadows();
+        let views = self.views.iter().enumerate();
+        self.record_work(
+            encoder,
+            views.filter(|(index, _)| !(kept && self.is_shadow_view(*index))),
+        );
+        if !kept {
+            self.render_shadows(encoder);
+        }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw All Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -244,6 +253,7 @@ impl DrawStage {
         let (Some(_), Some(environment)) = (self.shadow, &self.environment) else {
             return;
         };
+        *environment.shadow_content() = self.drawn_shadows();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Shadow Pass"),
             color_attachments: &[],
