@@ -162,7 +162,7 @@ pub struct NodeView {
 /// instances, `key` is their rows and `shape` the elements and offsets of
 /// the shape they refer to.
 #[derive(Debug, Clone, Copy)]
-pub struct Drawn {
+pub struct DrawItem {
     pub key: ContentKey,
     pub drawable: Drawable,
     pub shape: Option<(ContentKey, ContentKey)>,
@@ -173,7 +173,7 @@ pub struct Drawn {
     pub material: Option<u32>,
 }
 
-impl PartialEq for Drawn {
+impl PartialEq for DrawItem {
     fn eq(&self, other: &Self) -> bool {
         (self.key, self.drawable.ty, self.shape, self.material)
             == (other.key, other.drawable.ty, other.shape, other.material)
@@ -182,7 +182,7 @@ impl PartialEq for Drawn {
 
 /// A material of what is shown: its shader, and where its constants are.
 #[derive(Debug, Clone)]
-pub struct ShownMaterial {
+pub struct ItemMaterial {
     pub wgsl: Arc<str>,
     pub structure: u64,
     pub settings: MaterialSettings,
@@ -197,11 +197,11 @@ pub struct ShownMaterial {
 
 /// What the preview shows of the displayed node.
 #[derive(Debug, Clone)]
-pub enum Shown {
+pub enum PreviewContent {
     Nothing,
     /// Values drawn as they are, all together: every output of the node
     /// which can be.
-    Drawn(Vec<Drawn>),
+    Items(Vec<DrawItem>),
     /// A triangle mesh somebody made on purpose.
     Mesh {
         positions: ContentKey,
@@ -210,11 +210,11 @@ pub enum Shown {
     },
 }
 
-impl PartialEq for Shown {
+impl PartialEq for PreviewContent {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Nothing, Self::Nothing) => true,
-            (Self::Drawn(a), Self::Drawn(b)) => a == b,
+            (Self::Items(a), Self::Items(b)) => a == b,
             (
                 Self::Mesh {
                     positions: a,
@@ -236,17 +236,21 @@ impl PartialEq for Shown {
 pub struct Scene {
     /// Different whenever something else is shown.
     pub generation: u64,
-    pub shown: Shown,
-    /// The materials of `shown`, see [`Drawn::material`]. `None` where not
+    pub shown: PreviewContent,
+    /// The materials of `shown`, see [`DrawItem::material`]. `None` where not
     /// all of the constants of one are there.
-    pub materials: Vec<Option<ShownMaterial>>,
+    pub materials: Vec<Option<ItemMaterial>>,
     /// Keeps the values from being evicted for as long as the scene may be
     /// drawn, which can be some frames after the next edit.
     holder: Arc<()>,
 }
 
 impl Scene {
-    fn new(generation: u64, shown: Shown, materials: Vec<Option<ShownMaterial>>) -> Arc<Self> {
+    fn new(
+        generation: u64,
+        shown: PreviewContent,
+        materials: Vec<Option<ItemMaterial>>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             generation,
             shown,
@@ -258,9 +262,9 @@ impl Scene {
     /// Every value it is drawn from.
     fn keys(&self) -> impl Iterator<Item = ContentKey> {
         let (drawn, mesh) = match &self.shown {
-            Shown::Nothing => (&[][..], None),
-            Shown::Drawn(drawn) => (&drawn[..], None),
-            Shown::Mesh {
+            PreviewContent::Nothing => (&[][..], None),
+            PreviewContent::Items(drawn) => (&drawn[..], None),
+            PreviewContent::Mesh {
                 positions,
                 indices,
                 normals,
@@ -431,7 +435,7 @@ fn executor() -> DeferredExecutor {
 
 impl Session {
     fn new() -> Self {
-        let scene = Scene::new(0, Shown::Nothing, Vec::new());
+        let scene = Scene::new(0, PreviewContent::Nothing, Vec::new());
         Self {
             engine: Engine::new(executor()),
             instance: None,
@@ -483,14 +487,14 @@ impl Session {
         }
     }
 
-    /// Material `index` of `scene`, see [`Drawn::material`], and where each
+    /// Material `index` of `scene`, see [`DrawItem::material`], and where each
     /// of its constants is on the GPU: `None` until all are.
     pub fn material<'a>(
         &'a self,
         scene: &'a Scene,
         index: u32,
     ) -> Option<(
-        &'a ShownMaterial,
+        &'a ItemMaterial,
         impl Iterator<Item = (&'a iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
     )> {
         let material = scene.materials.get(index as usize)?.as_ref()?;
@@ -534,7 +538,7 @@ impl Session {
         &self.scene
     }
 
-    fn show(&mut self, shown: Shown, materials: Vec<Option<ShownMaterial>>) {
+    fn show(&mut self, shown: PreviewContent, materials: Vec<Option<ItemMaterial>>) {
         let same = self.scene.shown == shown;
         let generation = self.scene.generation + u64::from(!same);
         self.scene = Scene::new(generation, shown, materials);
@@ -548,7 +552,7 @@ impl Session {
             .into_iter()
             .flatten()
             .filter_map(|scene| match &scene.shown {
-                Shown::Drawn(drawn) => Some(drawn),
+                PreviewContent::Items(drawn) => Some(drawn),
                 _ => None,
             })
             .flatten()
@@ -570,14 +574,14 @@ impl Session {
             // Shapes copies refer to are summed up on the CPU, and meshes
             // are uploaded from there.
             let keys: Vec<ContentKey> = match &next.shown {
-                Shown::Nothing => Vec::new(),
-                Shown::Drawn(drawn) => drawn
+                PreviewContent::Nothing => Vec::new(),
+                PreviewContent::Items(drawn) => drawn
                     .iter()
                     .filter_map(|drawn| drawn.shape)
                     .filter(|key| !self.summaries.iter().any(|summary| summary.key == *key))
                     .flat_map(|(elements, groups)| [elements, groups])
                     .collect(),
-                Shown::Mesh { .. } => next.keys().collect(),
+                PreviewContent::Mesh { .. } => next.keys().collect(),
             };
             if !self.arrived(&keys) {
                 self.awaited = Some(next);
@@ -674,7 +678,7 @@ impl Session {
     /// The mesh `scene` shows. The CPU has it already if the scene is
     /// [to be drawn](Session::scene_to_draw), else it is waited for.
     pub fn mesh(&mut self, scene: &Scene) -> Option<PreviewMesh> {
-        let Shown::Mesh {
+        let PreviewContent::Mesh {
             positions,
             indices,
             normals,
@@ -804,7 +808,7 @@ impl Session {
 
     /// A sphere around a value which is drawn, found once for as long as
     /// it is shown.
-    fn drawn_bounds(&mut self, drawn: &Drawn) -> Option<Sphere> {
+    fn drawn_bounds(&mut self, drawn: &DrawItem) -> Option<Sphere> {
         let key = (drawn.key, drawn.shape);
         if let Some(known) = self.bounds.values.get(&key) {
             return *known;
@@ -836,8 +840,8 @@ impl Session {
             }
             let scene = (self.bounds.awaited.take()).unwrap_or_else(|| self.scene.clone());
             let keys: Vec<ContentKey> = match &scene.shown {
-                Shown::Nothing => Vec::new(),
-                Shown::Drawn(drawn) => drawn
+                PreviewContent::Nothing => Vec::new(),
+                PreviewContent::Items(drawn) => drawn
                     .iter()
                     .filter(|drawn| !self.bounds.values.contains_key(&(drawn.key, drawn.shape)))
                     .flat_map(|drawn| {
@@ -845,19 +849,21 @@ impl Session {
                         [drawn.key].into_iter().chain(shape.into_iter().flatten())
                     })
                     .collect(),
-                Shown::Mesh { positions, .. } => vec![*positions],
+                PreviewContent::Mesh { positions, .. } => vec![*positions],
             };
             if !self.arrived(&keys) {
                 self.bounds.awaited = Some(scene);
                 return None;
             }
             let sphere = match &scene.shown {
-                Shown::Nothing => None,
-                Shown::Drawn(drawn) => {
+                PreviewContent::Nothing => None,
+                PreviewContent::Items(drawn) => {
                     around(drawn.iter().filter_map(|drawn| self.drawn_bounds(drawn)))
                 }
-                Shown::Mesh { positions, .. } => (self.engine.fetch_key::<Vec3>(*positions))
-                    .and_then(|positions| around(positions.iter().map(|&p| (p, 0.0)))),
+                PreviewContent::Mesh { positions, .. } => {
+                    (self.engine.fetch_key::<Vec3>(*positions))
+                        .and_then(|positions| around(positions.iter().map(|&p| (p, 0.0))))
+                }
             };
             self.bounds.scene = Some((scene.generation, sphere));
         }
@@ -2698,11 +2704,11 @@ impl Document {
             Some(Err(error)) => {
                 self.error = Some(error);
                 session.engine.programs_mut().retain(keep);
-                return session.show(Shown::Nothing, Vec::new());
+                return session.show(PreviewContent::Nothing, Vec::new());
             }
             None => {
                 session.engine.programs_mut().retain(keep);
-                return session.show(Shown::Nothing, Vec::new());
+                return session.show(PreviewContent::Nothing, Vec::new());
             }
         };
 
@@ -2737,7 +2743,7 @@ impl Document {
         };
         // Each material once, however many outputs are drawn with it. One
         // whose constants are not all there is left out.
-        let materials: Vec<Option<ShownMaterial>> = program
+        let materials: Vec<Option<ItemMaterial>> = program
             .materials
             .iter()
             .map(|material| {
@@ -2746,7 +2752,7 @@ impl Document {
                     .iter()
                     .map(|&output| session.engine.output_key_at(&instance, output as usize))
                     .collect::<Option<Vec<_>>>()?;
-                Some(ShownMaterial {
+                Some(ItemMaterial {
                     wgsl: material.wgsl.clone(),
                     structure: material.structure,
                     settings: material.settings,
@@ -2772,7 +2778,7 @@ impl Document {
                 let material = output
                     .material
                     .filter(|&material| materials[material as usize].is_some());
-                Some(Drawn {
+                Some(DrawItem {
                     key,
                     drawable,
                     shape,
@@ -2781,15 +2787,15 @@ impl Document {
                 })
             })
             .collect();
-        let drawn = (!drawn.is_empty()).then_some(Shown::Drawn(drawn));
+        let drawn = (!drawn.is_empty()).then_some(PreviewContent::Items(drawn));
         let mesh = || {
-            Some(Shown::Mesh {
+            Some(PreviewContent::Mesh {
                 positions: output("positions", Vec3::INFO)?,
                 indices: output("indices", u32::INFO)?,
                 normals: output("normals", Vec3::INFO),
             })
         };
-        let shown = drawn.or_else(mesh).unwrap_or(Shown::Nothing);
+        let shown = drawn.or_else(mesh).unwrap_or(PreviewContent::Nothing);
 
         session.instance = Some(instance);
         session.show(shown, materials);
@@ -2803,7 +2809,7 @@ impl Document {
         session.mesh(&scene)
     }
 
-    pub fn shown(&self) -> Shown {
+    pub fn shown(&self) -> PreviewContent {
         self.session.lock().unwrap().scene().shown.clone()
     }
 
@@ -2842,7 +2848,10 @@ impl Document {
             return Some(error);
         }
         // Looked at in place: this is asked every frame.
-        let nothing = matches!(self.session.lock().unwrap().scene.shown, Shown::Nothing);
+        let nothing = matches!(
+            self.session.lock().unwrap().scene.shown,
+            PreviewContent::Nothing
+        );
         match (nothing, self.displayed()) {
             (false, _) => None,
             (true, Some(_)) => Some("the displayed node has nothing to show".into()),
@@ -3038,10 +3047,10 @@ mod tests {
 
         // The sweep is drawn as it is: only the curve, the circle and the
         // sweep run, and nobody makes a mesh.
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("a surface can be drawn");
         };
-        let Drawn { key, drawable, .. } = drawn[0];
+        let DrawItem { key, drawable, .. } = drawn[0];
         assert_eq!(drawable.ty.name, "tube_patch");
         assert_eq!((document.message(), document.ran()), (None, 3));
         assert!(document.mesh().is_none() && document.error().is_none());
@@ -3081,7 +3090,7 @@ mod tests {
         let mut drawn = |node, bounds| {
             document.set_display(Some(node));
             document.session().lock().unwrap().run();
-            let Shown::Drawn(drawn) = document.shown() else {
+            let PreviewContent::Items(drawn) = document.shown() else {
                 panic!("it can be drawn");
             };
             let mut drawn = drawn[0];
@@ -3093,9 +3102,9 @@ mod tests {
 
         let session = document.session();
         let mut session = session.lock().unwrap();
-        let mut bounds = |shown: &[&Drawn]| {
+        let mut bounds = |shown: &[&DrawItem]| {
             let shown = shown.iter().map(|drawn| **drawn).collect();
-            session.show(Shown::Drawn(shown), Vec::new());
+            session.show(PreviewContent::Items(shown), Vec::new());
             let before = LOOKED.get();
             let (center, radius) = session.bounds().unwrap();
             assert_eq!(session.bounds(), Some((center, radius)));
@@ -3199,7 +3208,7 @@ mod tests {
         // Drawn with the second radius, not the first.
         {
             let mut session = document.session.lock().unwrap();
-            let Shown::Drawn(drawn) = &second else {
+            let PreviewContent::Items(drawn) = &second else {
                 panic!("copies are drawn");
             };
             let (elements, groups) = drawn[0].shape.unwrap();
@@ -3210,10 +3219,10 @@ mod tests {
 
         // A mesh node runs on the CPU, so any value only the GPU has stands
         // in for a mesh made there.
-        let Shown::Drawn(values) = &second else {
+        let PreviewContent::Items(values) = &second else {
             panic!("copies are drawn");
         };
-        let mesh = Shown::Mesh {
+        let mesh = PreviewContent::Mesh {
             positions: values[0].key,
             indices: values[0].key,
             normals: None,
@@ -3419,7 +3428,7 @@ mod tests {
         document.set_display(Some(set));
 
         let shown = |document: &Document| {
-            let Shown::Drawn(drawn) = document.shown() else {
+            let PreviewContent::Items(drawn) = document.shown() else {
                 panic!("a surface can be drawn");
             };
             assert_eq!(drawn.len(), 1);
@@ -3466,7 +3475,7 @@ mod tests {
         assert!(document.connect(output, "material", set, "material"));
         document.set_display(Some(set));
         let bake = |document: &Document| {
-            let Shown::Drawn(drawn) = document.shown() else {
+            let PreviewContent::Items(drawn) = document.shown() else {
                 panic!("a surface can be drawn");
             };
             let session = document.session();
@@ -3517,7 +3526,7 @@ mod tests {
         assert!(document.connect(uv, "uv", output, "base_color"));
         document.set_display(Some(set));
         let shown = |document: &Document| {
-            let Shown::Drawn(drawn) = document.shown() else {
+            let PreviewContent::Items(drawn) = document.shown() else {
                 panic!("a surface can be drawn");
             };
             let session = document.session();
@@ -3559,7 +3568,7 @@ mod tests {
         assert!(document.set_input(noise, "scale", "2"));
         document.set_display(Some(set));
         let bake = |document: &Document| {
-            let Shown::Drawn(drawn) = document.shown() else {
+            let PreviewContent::Items(drawn) = document.shown() else {
                 panic!("a surface can be drawn");
             };
             let session = document.session();
@@ -3596,7 +3605,7 @@ mod tests {
         document.set_display(Some(join));
         assert!(document.error().is_none(), "{:?}", document.error());
 
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("surfaces can be drawn");
         };
         assert_eq!(drawn.len(), 2);
@@ -3767,7 +3776,7 @@ mod tests {
         assert!(!document.connect(mesh, "positions", mesh, "surface"));
 
         document.disconnect(circle, "circle", sweep, "profile");
-        assert_eq!(document.shown(), Shown::Nothing);
+        assert_eq!(document.shown(), PreviewContent::Nothing);
         assert!(
             document
                 .message()
@@ -3777,7 +3786,7 @@ mod tests {
         assert_eq!(document.error().unwrap().node, Some(sweep));
 
         assert!(document.connect(circle, "circle", sweep, "profile"));
-        assert!(matches!(document.shown(), Shown::Drawn(_)) && document.error().is_none());
+        assert!(matches!(document.shown(), PreviewContent::Items(_)) && document.error().is_none());
     }
 
     #[test]
@@ -3789,29 +3798,29 @@ mod tests {
         // A curve and a circle are shown as the lines they are. The sweep
         // was never looked at, so only the curve had to run.
         document.set_display(Some(curve));
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("a curve can be drawn");
         };
         assert_eq!(drawn[0].drawable.ty.name, "cubic_nurbs_segment");
         assert_eq!((document.message(), document.ran()), (None, 1));
         document.set_display(Some(circle));
-        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        assert!(matches!(document.shown(), PreviewContent::Items(_)));
         assert!(document.session().lock().unwrap().bounds().unwrap().1 > 0.2);
 
         // Frames are neither a line nor a surface nor a mesh.
         let frames = document.add_node("curve.sample", [0.0, 0.0]);
         document.connect(curve, "segments", frames, "segments");
         document.set_display(Some(frames));
-        assert_eq!(document.shown(), Shown::Nothing);
+        assert_eq!(document.shown(), PreviewContent::Nothing);
         assert_eq!(
             document.message().as_deref(),
             Some("the displayed node has nothing to show")
         );
 
         document.set_display(Some(mesh));
-        assert!(matches!(document.shown(), Shown::Mesh { .. }));
+        assert!(matches!(document.shown(), PreviewContent::Mesh { .. }));
         document.set_display(Some(sweep));
-        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        assert!(matches!(document.shown(), PreviewContent::Items(_)));
 
         // Without it the output node is shown again, which has nothing.
         document.remove_nodes(&[sweep]);
@@ -4109,7 +4118,7 @@ mod tests {
 
         // Its circle is a profile, and a thicker one than before.
         assert!(document.connect(used, "circle", sweep, "profile"));
-        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        assert!(matches!(document.shown(), PreviewContent::Items(_)));
         let thick = radius(&document);
         assert!(thick > thin + 0.2, "{thick} {thin}");
         assert!(document.set_input(used, "radius", "0.25"));
@@ -4218,10 +4227,10 @@ mod tests {
         );
 
         document.set_display(Some(tubes));
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("the tubes are a surface");
         };
-        let Drawn { key, drawable, .. } = drawn[0];
+        let DrawItem { key, drawable, .. } = drawn[0];
         assert_eq!(drawable.ty.name, "tube_patch");
         // The numbers, the curve once, and a circle and a sweep for each.
         assert_eq!((document.message(), document.ran()), (None, 8));
@@ -4266,7 +4275,7 @@ mod tests {
 
         // Everything else keeps working.
         document.set_display(Some(sweep));
-        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        assert!(matches!(document.shown(), PreviewContent::Items(_)));
     }
 
     #[test]
@@ -4331,7 +4340,7 @@ mod tests {
     fn the_examples_run() {
         let mut document = Document::example();
         assert_eq!(document.graphs(), EXAMPLES);
-        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        assert!(matches!(document.shown(), PreviewContent::Items(_)));
         // The palace through every graph it uses, down to a window.
         for graph in ["instances", "palace", "wing", "window"] {
             assert!(document.open(graph));
@@ -4340,7 +4349,10 @@ mod tests {
                 "{graph}: {:?}",
                 document.error()
             );
-            assert!(matches!(document.shown(), Shown::Drawn(_)), "{graph}");
+            assert!(
+                matches!(document.shown(), PreviewContent::Items(_)),
+                "{graph}"
+            );
         }
     }
 
@@ -4421,17 +4433,17 @@ mod tests {
         let mut document = Document::example();
         let value = document.add_node("value.f32", [0.0, 0.0]);
         document.set_display(Some(value));
-        assert!(matches!(document.shown(), Shown::Nothing));
+        assert!(matches!(document.shown(), PreviewContent::Nothing));
 
         document
             .registry
             .register_variant(&AS_CIRCLES, &F32_AS_CIRCLES);
         document.registry.add_conversion(&AS_CIRCLES);
         document.set_display(Some(value));
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("the numbers are not drawn as circles");
         };
-        let Drawn { drawable, .. } = drawn[0];
+        let DrawItem { drawable, .. } = drawn[0];
         assert_eq!(drawable.ty, Circle::INFO);
         // A link into a port which takes circles goes through it as well.
         let [_, circle, sweep] = nodes(&document);
@@ -4444,10 +4456,10 @@ mod tests {
         let mut document = Document::example();
         let rectangle = document.add_node("curve.rectangle", [0.0, 0.0]);
         document.set_display(Some(rectangle));
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("the rectangle is not drawn");
         };
-        let Drawn { drawable, .. } = drawn[0];
+        let DrawItem { drawable, .. } = drawn[0];
         assert_eq!(drawable.ty.name, "cubic_nurbs_segment");
         assert!(document.error().is_none());
     }
@@ -4468,10 +4480,10 @@ mod tests {
         assert!(document.connect(sphere, "surface", placed, "shape"));
         document.set_display(Some(placed));
         assert!(document.error().is_none(), "{:?}", document.error());
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("the copies are not drawn");
         };
-        let Drawn {
+        let DrawItem {
             drawable,
             shape,
             source,
@@ -4515,7 +4527,7 @@ mod tests {
             .map(|o| o.name.clone())
             .collect();
         assert_eq!(names, ["surface", "circle"]);
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("the outputs are not drawn");
         };
         let types: Vec<_> = drawn.iter().map(|drawn| drawn.drawable.ty.name).collect();
@@ -4566,7 +4578,7 @@ mod tests {
             document.graph().input_node().is_some() && document.graph().output_node().is_some()
         );
         assert_eq!(document.displayed(), document.graph().output_node());
-        assert_eq!(document.shown(), Shown::Nothing);
+        assert_eq!(document.shown(), PreviewContent::Nothing);
     }
 
     #[test]
@@ -4577,7 +4589,7 @@ mod tests {
         // Its output node shows every part of it at once, each made once and
         // put where it goes: the rails, the posts and their caps, and the
         // pickets.
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("the fence is not drawn");
         };
         assert_eq!(drawn.len(), 8);
@@ -4586,7 +4598,7 @@ mod tests {
             8
         );
         assert!(document.set_param("length", "6"));
-        assert!(matches!(document.shown(), Shown::Drawn(_)));
+        assert!(matches!(document.shown(), PreviewContent::Items(_)));
     }
 
     #[test]
@@ -4942,7 +4954,7 @@ mod tests {
         assert!(document.connect(circle, "circle", join, NEW_PORT));
         document.set_display(Some(join));
         assert!(document.error().is_none(), "{:?}", document.error());
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("curves and circles can be drawn");
         };
         assert_eq!(drawn.len(), 2);
@@ -4956,7 +4968,7 @@ mod tests {
         ));
         document.reset(join, "1");
         assert_eq!(names(&document), ["1", "2", NEW_PORT]);
-        let Shown::Drawn(drawn) = document.shown() else {
+        let PreviewContent::Items(drawn) = document.shown() else {
             panic!("curves can be drawn");
         };
         assert_eq!(drawn.len(), 1);
