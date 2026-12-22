@@ -2913,11 +2913,12 @@ fn what_is_in_the_way_of_the_sun_shadows_what_is_behind_it() {
     }
 }
 
-/// A frame of `receiver` in the shadows of `shadow`, cast by itself and by
-/// `occluder`, both prepared only if the shadow map of `values` is not there
+/// A frame of `receiver` in the shadows of `shadow`, cast by `itself` and by
+/// `occluder`, prepared only if the shadow map of `values` is not there
 /// yet. Returns whether it was, the picture, and how many pixels are lit.
 fn kept_frame(
     receiver: &mut Scene,
+    itself: bool,
     occluder: Option<&mut Scene>,
     stage: &mut DrawStage,
     shadow: SunShadow,
@@ -2929,11 +2930,11 @@ fn kept_frame(
     stage.cast_shadows(Some(shadow));
     let kept = stage.keep_shadows(values);
     receiver.prepare_at(stage, 0, "surface", (SIZE, SIZE), view);
-    if !kept {
+    if !kept && itself {
         receiver.prepare_at(stage, 1, "surface", shadow_size, shadow_view(&shadow));
-        if let Some(occluder) = occluder {
-            occluder.prepare_at(stage, 2, "surface", shadow_size, shadow_view(&shadow));
-        }
+    }
+    if !kept && let Some(occluder) = occluder {
+        occluder.prepare_at(stage, 2, "surface", shadow_size, shadow_view(&shadow));
     }
     // Prepared without the shaders which are not there yet, drawn with all.
     stage.wait_for_pipelines();
@@ -2973,7 +2974,7 @@ fn a_shadow_map_is_kept_while_its_values_stay() {
         scene.camera = camera;
         casting_stage(&mut scene, &mut stage, &sky);
         let mut frame = |scene: &mut Scene, stage: &mut DrawStage| {
-            kept_frame(scene, Some(&mut above), stage, shadow, 1)
+            kept_frame(scene, true, Some(&mut above), stage, shadow, 1)
         };
         frame(&mut scene, &mut stage);
         let (kept, ..) = frame(&mut scene, &mut stage);
@@ -2996,7 +2997,7 @@ fn a_shadow_map_is_kept_while_its_values_stay() {
             let off = different(&with, &anew);
             assert!(off < 10, "{name}: turn {turn}: {off} pixels differ");
             // Without the tube above it looks different, so it is seen.
-            let (_, alone, _) = kept_frame(&mut scene, None, &mut fresh, shadow, 2);
+            let (_, alone, _) = kept_frame(&mut scene, true, None, &mut fresh, shadow, 2);
             assert!(different(&with, &alone) > 100, "{name}: turn {turn}");
         }
     }
@@ -3019,7 +3020,7 @@ fn a_shadow_map_which_lacks_a_shader_is_not_kept() {
     casting_stage(&mut scene, &mut stage, &sky);
     let mut lit = 0;
     let settled = (0..4).any(|_| {
-        let (kept, _, now) = kept_frame(&mut scene, None, &mut stage, shadow, 1);
+        let (kept, _, now) = kept_frame(&mut scene, false, None, &mut stage, shadow, 1);
         lit = now;
         kept
     });
@@ -3030,7 +3031,7 @@ fn a_shadow_map_which_lacks_a_shader_is_not_kept() {
         .drawable(&<SweptPatch as oneiroi_core::types::DataType>::INFO)
         .unwrap();
     stage.compile_in_background(&scene.device, [square]);
-    let mut frame = || kept_frame(&mut scene, Some(&mut above), &mut stage, shadow, 2);
+    let mut frame = || kept_frame(&mut scene, false, Some(&mut above), &mut stage, shadow, 2);
     frame();
     assert!(!frame().0, "kept without the shader");
     let under = (0..4).find_map(|_| {
@@ -3059,7 +3060,7 @@ fn a_shadow_map_is_drawn_anew_when_something_in_it_changes() {
                 (0..4)
                     .find_map(|drawn| {
                         let above = occluded.then_some(&mut above);
-                        let (kept, _, lit) = kept_frame(scene, above, stage, shadow, values);
+                        let (kept, _, lit) = kept_frame(scene, true, above, stage, shadow, values);
                         kept.then_some((drawn, lit))
                     })
                     .expect("it is kept at last")
