@@ -1268,6 +1268,23 @@ impl Document {
         self.palette.take();
     }
 
+    /// Makes the views of the input nodes of the open graph again and keeps all
+    /// others, and what the outputs carry: finding that out lowers the
+    /// graph once more, too much for every frame of a drag.
+    fn remake_input_views(&mut self) {
+        let Some(mut views) = self.views.take() else {
+            return;
+        };
+        for (id, node) in self.graph().nodes() {
+            if matches!(node.kind, NodeKind::Input)
+                && let Some(view) = self.make_view(id)
+            {
+                views.insert(id, view);
+            }
+        }
+        self.views = OnceCell::from(views);
+    }
+
     /// The graph which is being edited, to put a value into `input` of `node`. That
     /// keeps the views of the nodes, unless the value takes the place of a link, or
     /// the type of the node is unknown, so its pins are the inputs set on it.
@@ -2345,10 +2362,22 @@ impl Document {
                     self.forget_views();
                 }
             }
-            Target::Param(name) => match self.graph_mut().param_mut(name) {
-                Some(param) => param.default = Some(value),
-                None => return false,
-            },
+            Target::Param(name) => {
+                let Some(param) = self.graph_unshown_mut().param_mut(name) else {
+                    return false;
+                };
+                let alike = param.default.as_ref().is_some_and(|before| {
+                    std::mem::discriminant(before) == std::mem::discriminant(&value)
+                        && value_words(before).len() == words.len()
+                });
+                param.default = Some(value);
+                match alike {
+                    // Other numbers in the same places change what the pins
+                    // of the input show, and nothing which comes of them.
+                    true => self.remake_input_views(),
+                    false => self.forget_views(),
+                }
+            }
         }
         self.refresh();
         true
@@ -5153,6 +5182,12 @@ mod tests {
         // takes the place of the link.
         assert!(document.toggle_exposed(circle, "radius"));
         assert_like_new(&document, "a parameter");
+        assert!(document.set_param("radius", "0.6"));
+        assert!(
+            document.carried.get().is_some(),
+            "another number keeps what the outputs carry"
+        );
+        assert_like_new(&document, "another number for a parameter");
         let radius = document.graph_for_value(circle, "radius");
         assert!(radius.set(circle, "radius", 0.3f32).is_ok());
         document.refresh();

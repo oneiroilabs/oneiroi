@@ -37,7 +37,10 @@ How a value is stored does none of them.
 - **An output shows what goes through it here.** A Transform takes any shape, but
   with a circle linked it gives a curve, in the color of curves. The editor asks
   the lowered graph for it (`Graph::carried`). That takes about 0.5 ms for the
-  meadow, once after an edit which changes links and never in a drag.
+  meadow, once after an edit which changes links. A drag, also one of a parameter
+  of the graph, keeps what was found out before, as another number in the same place
+  changes no type. The first version forgot it for parameters, which made each
+  frame of such a drag of the meadow 0.3 ms longer.
 - **Many parts are one pin.** The tooltip says how many, like *Surface, 7 parts,
   2 materials*, since each part is a draw of its own.
 - **The exact type is in one place:** small, next to the outputs in the inspector.
