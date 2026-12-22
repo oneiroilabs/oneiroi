@@ -1421,11 +1421,14 @@ fn passes_are_timed_without_anybody_waiting() {
         // Asking maps them, it does not wait until they are there.
         stage.receive_pass_times();
         assert!(stage.pass_times().is_empty(), "{name}");
-        scene
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .unwrap();
-        stage.receive_pass_times();
+        // The tests share a device, so another one may have polled it first and
+        // be about to say that they are there.
+        let start = std::time::Instant::now();
+        while stage.pass_times().is_empty() && start.elapsed().as_secs() < 10 {
+            let poll = wgpu::PollType::wait_indefinitely();
+            scene.device.poll(poll).unwrap();
+            stage.receive_pass_times();
+        }
         // The LOD prepass, then the draw, in the order they ran.
         let times = stage.pass_times();
         let kinds: Vec<PassKind> = times.iter().map(|pass| pass.kind).collect();
