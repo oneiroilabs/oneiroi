@@ -2614,10 +2614,12 @@ impl Document {
         if let Some(error) = self.session.lock().unwrap().image_errors.first() {
             return Some(error.clone());
         }
-        match (self.shown(), self.displayed()) {
-            (Shown::Drawn(_) | Shown::Mesh { .. }, _) => None,
-            (Shown::Nothing, Some(_)) => Some("the displayed node has nothing to show".into()),
-            (Shown::Nothing, None) => Some("no node is displayed".into()),
+        // Looked at in place: this is asked every frame.
+        let nothing = matches!(self.session.lock().unwrap().shown, Shown::Nothing);
+        match (nothing, self.displayed()) {
+            (false, _) => None,
+            (true, Some(_)) => Some("the displayed node has nothing to show".into()),
+            (true, None) => Some("no node is displayed".into()),
         }
     }
 
@@ -3170,7 +3172,7 @@ mod tests {
         let required = |node, name: &str| {
             let view = document.view(node).unwrap();
             let port = view.inputs.iter().find(|port| port.name == name).unwrap();
-            (port.required, crate::look::optional(&port))
+            (port.required, crate::look::optional(port))
         };
         // Linked or not, the spine and the profile are needed, the scale
         // and the knots are not, and the ends always have one.
@@ -3332,11 +3334,7 @@ mod tests {
         assert_eq!(ports(&view.outputs), [("surface".to_string(), "surface")]);
         assert_eq!(document.view(mesh).unwrap().outputs.len(), 4);
 
-        let labels: Vec<_> = document
-            .palette()
-            .into_iter()
-            .map(|e| e.to_string())
-            .collect();
+        let labels: Vec<_> = document.palette().iter().map(|e| e.to_string()).collect();
         assert_eq!(
             labels,
             [
