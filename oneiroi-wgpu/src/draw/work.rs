@@ -3,14 +3,14 @@
 use std::sync::atomic::Ordering;
 
 use oneiroi_core::shader::{
-    FOLD, LOD_CLEARED, LOD_GROUP_WORDS, LOD_LOOK_ARGS, LOD_SCATTER_ARGS, LOD_SPLIT_ARGS,
+    FOLD, LOD_BATCH_WORDS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS,
     LOD_TRIANGLES, LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS,
 };
 
 use super::{
     DrawStage,
     counts::COUNTED_WORDS,
-    lod::{Prepass, PrepassGroup, ViewPrepass},
+    lod::{Prepass, PrepassViews, ViewPrepass},
     pipelines::DrawKey,
     scatter::DISPATCH_WORDS,
     times::PassKind,
@@ -166,11 +166,11 @@ impl DrawStage {
         }
         // The views of a type which read the same page go through each
         // step together, as many as the binding arrays hold at a time.
-        // Each also with the most groups any of them has.
+        // Each also with the most batches any of them has.
         type Together<'a> = (DrawKey, &'a Prepass, Vec<&'a ViewPrepass>, u32);
         let mut together: Vec<Together> = Vec::new();
         for (_, prepared, prepass, _, bound) in prepasses.clone() {
-            let groups = prepared.work.groups;
+            let batches = prepared.work.batches;
             match together.iter_mut().find(|(key, prepass, views, _)| {
                 *key == prepared.key
                     && views[0].page == bound.page
@@ -178,37 +178,37 @@ impl DrawStage {
             }) {
                 Some((_, _, views, most)) => {
                     views.push(bound);
-                    *most = (*most).max(groups);
+                    *most = (*most).max(batches);
                 }
-                None => together.push((prepared.key, prepass, vec![bound], groups)),
+                None => together.push((prepared.key, prepass, vec![bound], batches)),
             }
         }
-        let groups = {
+        let prepasses_kept = {
             let Some(device) = &self.device else {
                 return recorded;
             };
             let mut cached = self
-                .prepass_groups
+                .kept_prepasses
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut kept = Vec::with_capacity(together.len());
             for (key, prepass, views, most) in &together {
                 let page = &views[0].page;
-                let group = match cached
+                let found = match cached
                     .iter()
-                    .position(|group| group.is_for(*key, page, views))
+                    .position(|kept| kept.is_for(*key, page, views))
                 {
                     Some(at) => cached.swap_remove(at),
-                    None => PrepassGroup::new(device, prepass, *key, page, views),
+                    None => PrepassViews::new(device, prepass, *key, page, views),
                 };
                 kept.push((
                     *prepass,
                     (views.len() as u32, *most),
-                    group.bind_group.clone(),
-                    group.args.clone(),
-                    group.dispatch.clone(),
+                    found.bind_group.clone(),
+                    found.args.clone(),
+                    found.dispatch.clone(),
                 ));
-                cached.push(group);
+                cached.push(found);
             }
             // What no view went through this time is let go.
             let first = cached.len() - kept.len();
@@ -217,25 +217,25 @@ impl DrawStage {
         };
 
         for (_, prepared, _, buffers, _) in prepasses.clone() {
-            match prepared.work.groups {
+            match prepared.work.batches {
                 1 => encoder.clear_buffer(
                     &buffers.state,
                     LOD_CLEARED.start * 4,
                     Some((LOD_CLEARED.end - LOD_CLEARED.start) * 4),
                 ),
-                // What all groups count, the counts and cursors of each.
-                groups => encoder.clear_buffer(
+                // What all batches count, the counts and cursors of each.
+                batches => encoder.clear_buffer(
                     &buffers.state,
                     0,
-                    Some(u64::from(groups) * LOD_GROUP_WORDS * 4),
+                    Some(u64::from(batches) * LOD_BATCH_WORDS * 4),
                 ),
             }
         }
-        for (_, _, _, args, _) in &groups {
+        for (_, _, _, args, _) in &prepasses_kept {
             encoder.clear_buffer(args, 0, None);
         }
         let copy_args = |encoder: &mut wgpu::CommandEncoder| {
-            for (_, _, _, args, dispatch) in &groups {
+            for (_, _, _, args, dispatch) in &prepasses_kept {
                 encoder.copy_buffer_to_buffer(args, 0, dispatch, 0, LOD_VIEWS_WORDS * 4);
             }
         };
@@ -244,7 +244,7 @@ impl DrawStage {
                 label: Some("Oneiroi Lod Split Args"),
                 timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Split Args"),
             });
-            for (prepass, (views, _), bind_group, _, _) in &groups {
+            for (prepass, (views, _), bind_group, _, _) in &prepasses_kept {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.split_args);
                 pass.dispatch_workgroups(1, 1, *views);
@@ -256,7 +256,7 @@ impl DrawStage {
                 label: Some("Oneiroi Lod Split"),
                 timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Split"),
             });
-            for (prepass, (views, _), bind_group, _, dispatch) in &groups {
+            for (prepass, (views, _), bind_group, _, dispatch) in &prepasses_kept {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.split);
                 pass.dispatch_workgroups_indirect(dispatch, LOD_SPLIT_ARGS * 4);
@@ -270,7 +270,7 @@ impl DrawStage {
                 label: Some("Oneiroi Lod Look"),
                 timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Look"),
             });
-            for (prepass, _, bind_group, _, dispatch) in &groups {
+            for (prepass, _, bind_group, _, dispatch) in &prepasses_kept {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.look);
                 pass.dispatch_workgroups_indirect(dispatch, LOD_LOOK_ARGS * 4);
@@ -281,12 +281,12 @@ impl DrawStage {
                 label: Some("Oneiroi Lod Sort"),
                 timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Sort"),
             });
-            for (prepass, (views, most), bind_group, _, dispatch) in &groups {
+            for (prepass, (views, most), bind_group, _, dispatch) in &prepasses_kept {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.buckets);
                 pass.dispatch_workgroups(*most, 1, *views);
                 pass.set_pipeline(&prepass.scatter);
-                pass.dispatch_workgroups_indirect(dispatch, LOD_SCATTER_ARGS * 4);
+                pass.dispatch_workgroups_indirect(dispatch, LOD_SORT_ARGS * 4);
             }
         }
         let mut copied = false;

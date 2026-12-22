@@ -9,8 +9,8 @@ mod material;
 mod pipelines;
 mod prepare;
 mod render;
-mod runs;
 mod scatter;
+mod slices;
 mod times;
 mod uniforms;
 mod view;
@@ -20,8 +20,8 @@ pub use instanced::{Instanced, InstancedShape};
 pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::SharedPipelines;
 pub use prepare::DrawSource;
-pub use runs::ViewRun;
 pub use scatter::Scattered;
+pub use slices::ViewSlice;
 pub use times::{PassKind, PassTime};
 
 use std::{collections::HashMap, sync::Mutex};
@@ -38,7 +38,7 @@ use crate::{
 use self::{
     counts::Counts,
     cull::CullPipelines,
-    lod::PrepassGroup,
+    lod::PrepassViews,
     material::UsedMaterial,
     pipelines::{Built, DrawKey, Job, MaterialJob, MaterialKey, Pipeline},
     scatter::ScatterPipelines,
@@ -109,9 +109,9 @@ pub struct DrawStage {
     material_background: Option<Background<MaterialJob, Result<Pipeline, ShaderError>>>,
     /// What every view is drawn with, see [`DrawStage::use_material`].
     used: Vec<Option<UsedMaterial>>,
-    /// What every view drawn in runs is drawn with, see
-    /// [`DrawStage::use_runs`].
-    runs: Vec<Vec<runs::UsedRun>>,
+    /// What every view drawn in slices is drawn with, see
+    /// [`DrawStage::use_slices`].
+    slices: Vec<Vec<slices::UsedSlice>>,
     /// What lit materials are lit with, see [`DrawStage::use_environment`].
     environment: Option<Environment>,
     /// The images materials read, made the first time they are needed.
@@ -149,7 +149,7 @@ pub struct DrawStage {
     shared: Option<SharedPipelines>,
     /// The vertex buffer of every multi draw of buckets, made once.
     bucket_vertices: Option<wgpu::Buffer>,
-    /// The device views are prepared with, which the groups of their LOD
+    /// The device views are prepared with, which the bind groups of their LOD
     /// prepass are made on.
     device: Option<wgpu::Device>,
     /// The queue views are prepared with, which writes their uniforms once
@@ -158,7 +158,7 @@ pub struct DrawStage {
     /// The arguments of every view, uploaded together.
     uniforms: Mutex<uniforms::Uniforms>,
     /// The views which went through the LOD prepass together last time.
-    prepass_groups: Mutex<Vec<PrepassGroup>>,
+    kept_prepasses: Mutex<Vec<PrepassViews>>,
     /// How long each pass takes, while benchmarks measure it.
     times: Option<times::PassTimes>,
 }
@@ -171,7 +171,7 @@ impl DrawStage {
             materials: HashMap::new(),
             material_background: None,
             used: Vec::new(),
-            runs: Vec::new(),
+            slices: Vec::new(),
             environment: None,
             images: None,
             lighting_bound: None,
@@ -199,7 +199,7 @@ impl DrawStage {
             device: None,
             queue: None,
             uniforms: Mutex::new(uniforms::Uniforms::new()),
-            prepass_groups: Mutex::new(Vec::new()),
+            kept_prepasses: Mutex::new(Vec::new()),
             times: None,
         }
     }
@@ -219,7 +219,7 @@ impl DrawStage {
     }
 
     /// How many draws view `index` makes: one for each pipeline of its
-    /// runs, see [`DrawStage::use_runs`], and one else.
+    /// slices, see [`DrawStage::use_slices`], and one else.
     pub fn draws(&self, index: usize) -> usize {
         let Some(prepared) = self
             .views
@@ -229,9 +229,9 @@ impl DrawStage {
             return 0;
         };
         prepared
-            .groups
+            .batches
             .as_ref()
-            .map_or(1, |groups| groups.draws.len())
+            .map_or(1, |batches| batches.draws.len())
     }
 
     /// How many writes of the arguments of views there were, and how many

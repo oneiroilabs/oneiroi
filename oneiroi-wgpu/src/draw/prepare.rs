@@ -13,9 +13,9 @@ use super::{
     lod::ViewPrepass,
     material::UsedMaterial,
     pipelines::{DrawKey, Kind, MaterialKey, Pass},
-    runs::Grouping,
     scatter::Scattered,
-    uniforms::{Slice, UniformSlot},
+    slices::DrawBatches,
+    uniforms::{BufferRange, UniformSlot},
     view::{BindKey, Draw, Prepared, View, Work},
 };
 
@@ -87,19 +87,19 @@ impl Preparing<'_> {
 pub(super) struct ViewMaterials {
     /// The pipeline of the one material of all of it.
     key: Option<MaterialKey>,
-    /// How its runs are drawn instead, if it has any.
-    pub(super) grouping: Option<Grouping>,
+    /// How its slices are drawn instead, if it has any.
+    pub(super) batches: Option<DrawBatches>,
     /// Whether what faces away from the camera may be skipped.
     pub(super) one_sided: bool,
 }
 
 impl ViewMaterials {
     fn any(&self) -> bool {
-        self.key.is_some() || self.grouping.as_ref().is_some_and(Grouping::has_material)
+        self.key.is_some() || self.batches.as_ref().is_some_and(DrawBatches::has_material)
     }
 
-    pub(super) fn groups(&self) -> u32 {
-        self.grouping.as_ref().map_or(1, Grouping::groups)
+    pub(super) fn batch_count(&self) -> u32 {
+        self.batches.as_ref().map_or(1, DrawBatches::count)
     }
 }
 
@@ -139,8 +139,8 @@ impl DrawStage {
         if !ready || self.pipelines[&key].is_none() {
             return;
         }
-        let in_runs = matches!(source, DrawSource::Elements(..));
-        let materials = self.view_materials(preparing, kind, in_runs);
+        let in_slices = matches!(source, DrawSource::Elements(..));
+        let materials = self.view_materials(preparing, kind, in_slices);
 
         // Copies on points are instances whose rows the view makes.
         let made;
@@ -211,7 +211,7 @@ impl DrawStage {
             scatter,
             prepass: None,
             count: false,
-            groups: materials.groups(),
+            batches: materials.batch_count(),
         };
         self.bind_view(preparing, key, page, args, instances, materials, draw, work);
     }
@@ -260,15 +260,15 @@ impl DrawStage {
         }
     }
 
-    /// The materials a view is drawn with, and what lights them. Runs are
-    /// sorted into the groups of their pipelines by the LOD prepass:
-    /// anything else, or what is not `in_runs`, is drawn without the
-    /// materials of its runs.
+    /// The materials a view is drawn with, and what lights them. Slices are
+    /// sorted into the batches of their pipelines by the LOD prepass:
+    /// anything else, or what is not `in_slices`, is drawn without the
+    /// materials of its slices.
     fn view_materials(
         &mut self,
         preparing: &Preparing<'_>,
         kind: Kind,
-        in_runs: bool,
+        in_slices: bool,
     ) -> ViewMaterials {
         let Preparing {
             index,
@@ -279,7 +279,7 @@ impl DrawStage {
             ..
         } = *preparing;
         let casting = self.is_shadow_view(index);
-        let has_runs = self.has_runs(index);
+        let has_slices = self.has_slices(index);
         // Only in its own colours: the colours of LOD are of the type. A
         // view of the shadow map draws only depth, which a material needs a
         // pipeline of its own for.
@@ -291,11 +291,11 @@ impl DrawStage {
             (false, true) => Some(Pass::Color),
             (false, false) => None,
         };
-        let (key, grouping) = match (pass, kind) {
+        let (key, batches) = match (pass, kind) {
             (None, _) => (None, None),
-            (Some(pass), Kind::Lod(_)) if in_runs && has_runs => {
-                let grouping = self.grouping(index, device, drawable, kind, pass);
-                (None, Some(grouping))
+            (Some(pass), Kind::Lod(_)) if in_slices && has_slices => {
+                let batches = self.batches(index, device, drawable, kind, pass);
+                (None, Some(batches))
             }
             (Some(pass), _) => (
                 self.material_pipeline(index, device, drawable, kind, pass),
@@ -304,9 +304,9 @@ impl DrawStage {
         };
         let materials = ViewMaterials {
             key,
-            grouping,
-            one_sided: match has_runs {
-                true => self.runs_one_sided(index),
+            batches,
+            one_sided: match has_slices {
+                true => self.slices_one_sided(index),
                 false => UsedMaterial::one_sided(self.used(index)),
             },
         };
@@ -324,7 +324,12 @@ impl DrawStage {
     }
 
     /// Draws `count` elements from `offset` on with the steps of the view.
-    fn fixed_draw(&mut self, preparing: &Preparing<'_>, offset: u32, count: u32) -> (Slice, Draw) {
+    fn fixed_draw(
+        &mut self,
+        preparing: &Preparing<'_>,
+        offset: u32,
+        count: u32,
+    ) -> (BufferRange, Draw) {
         let view = preparing.view;
         let (rings, sides) = (view.rings.max(1), view.sides.max(1));
         let args = DrawArgs {
@@ -354,7 +359,7 @@ impl DrawStage {
         index: usize,
         slot: UniformSlot,
         args: &T,
-    ) -> Slice {
+    ) -> BufferRange {
         let uniforms = self.uniforms.get_mut().expect("never poisoned");
         uniforms.set(index, slot, args)
     }
@@ -367,7 +372,7 @@ impl DrawStage {
         preparing: &Preparing<'_>,
         key: DrawKey,
         page: &wgpu::Buffer,
-        args: Slice,
+        args: BufferRange,
         instances: Option<InstanceBindings>,
         materials: ViewMaterials,
         draw: Draw,
@@ -411,12 +416,12 @@ impl DrawStage {
         let material = materials.key.and_then(|material| {
             self.material_draw(index, device, queue, material, &entries, &bind_key)
         });
-        let groups = match (&materials.grouping, &lod_buffers) {
-            (Some(grouping), Some(buffers)) => Some(self.group_draws(
+        let batches = match (&materials.batches, &lod_buffers) {
+            (Some(batches), Some(buffers)) => Some(self.batch_draws(
                 index,
                 device,
                 queue,
-                grouping,
+                batches,
                 &entries,
                 &bind_key,
                 &buffers.state,
@@ -431,7 +436,7 @@ impl DrawStage {
         work.prepass = lod_buffers.map(|buffers| {
             let mut bound = vec![args.clone()];
             bound.extend(instances.iter().flat_map(InstanceBindings::slices));
-            bound.extend(buffers.buffers().map(Slice::whole));
+            bound.extend(buffers.buffers().map(BufferRange::whole));
             ViewPrepass {
                 page: page.clone(),
                 buffers: bound,
@@ -445,7 +450,7 @@ impl DrawStage {
             key,
             bind_group,
             material,
-            groups,
+            batches,
             draw,
             work,
         });

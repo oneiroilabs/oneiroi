@@ -2762,7 +2762,7 @@ impl Document {
                 })
             })
             .collect();
-        // By index: outputs of one name are one value, like the runs of
+        // By index: outputs of one name are one value, like the slices of
         // one drawn with several materials.
         let drawn: Vec<_> = program
             .outputs
@@ -3589,7 +3589,7 @@ mod tests {
     }
 
     /// A join of a surface with a material and the same without is drawn
-    /// as the two runs of one value: each is its own part of it, drawn
+    /// as the two slices of one value: each is its own part of it, drawn
     /// with its own material.
     #[test]
     fn a_join_of_two_materials_is_shown_in_runs() {
@@ -3616,17 +3616,17 @@ mod tests {
         let mut session = session.lock().unwrap();
         session.run();
         let engine = session.engine_mut();
-        let runs: Vec<Vec<u32>> = drawn
+        let slices: Vec<Vec<u32>> = drawn
             .iter()
             .map(|drawn| engine.fetch_key::<u32>(drawn.key).unwrap().to_vec())
             .collect();
-        assert!(!runs[0].is_empty());
-        assert_eq!(runs[0], runs[1]);
+        assert!(!slices[0].is_empty());
+        assert_eq!(slices[0], slices[1]);
         // One after the other in one page: the preview draws both in one
         // view, a draw for each shader.
         let store = engine.parts_mut().0;
         assert_eq!(
-            crate::preview::runs_of(&drawn, |key| store.get(key)),
+            crate::preview::slices_of(&drawn, |key| store.get(key)),
             [0..2]
         );
     }

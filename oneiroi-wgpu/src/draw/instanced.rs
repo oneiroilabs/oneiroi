@@ -8,7 +8,7 @@ use super::{
     cull::Culling,
     prepare::Preparing,
     scatter::reach,
-    uniforms::{Slice, UniformSlot},
+    uniforms::{BufferRange, UniformSlot},
 };
 
 /// Instances of a shape: a row for each, in the buffer of their page.
@@ -44,7 +44,7 @@ pub(super) struct InstanceBindings {
     rows: wgpu::Buffer,
     groups: wgpu::Buffer,
     /// The [`InstanceArgs`].
-    args: Slice,
+    args: BufferRange,
     /// Where the culling puts the instances which are seen.
     visible: wgpu::Buffer,
 }
@@ -61,12 +61,12 @@ impl InstanceBindings {
     }
 
     /// The same for the LOD prepass, in the order of the bindings.
-    pub(super) fn slices(&self) -> [Slice; 4] {
+    pub(super) fn slices(&self) -> [BufferRange; 4] {
         [
-            Slice::whole(&self.rows),
-            Slice::whole(&self.groups),
+            BufferRange::whole(&self.rows),
+            BufferRange::whole(&self.groups),
             self.args.clone(),
-            Slice::whole(&self.visible),
+            BufferRange::whole(&self.visible),
         ]
     }
 }

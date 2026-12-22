@@ -179,14 +179,14 @@ pub struct LodArgs {
     /// Into how many pieces a patch can be cut at most along each side, a
     /// power of two. `1` cuts none.
     pub max_split: u32,
-    /// How many runs of patches the run table has, see [`LOD_RUN_WORDS`]:
-    /// `0` for none, which draws all patches as group 0 with the material
+    /// How many slices of patches the slice table has, see [`LOD_SLICE_WORDS`]:
+    /// `0` for none, which draws all patches as batch 0 with the material
     /// at the start of the constants.
-    pub runs: u32,
-    /// How many groups the patches are sorted into, each drawn on its own
-    /// with a pipeline of its own: at least 1, at most [`LOD_MAX_GROUPS`].
-    /// Each has a block of [`LOD_GROUP_WORDS`] in the state.
-    pub groups: u32,
+    pub slices: u32,
+    /// How many batches the patches are sorted into, each drawn on its own
+    /// with a pipeline of its own: at least 1, at most [`LOD_MAX_BATCHES`].
+    /// Each has a block of [`LOD_BATCH_WORDS`] in the state.
+    pub batches: u32,
     /// Whether the camera [mirrors](mirrors) what it sees, 1 or 0.
     pub mirrored: u32,
     pub _padding: [u32; 3],
@@ -227,19 +227,19 @@ pub fn eye_of(view_projection: glam::Mat4) -> [f32; 4] {
 
 /// How many words a record of the LOD prepass has: the patch, which piece
 /// of it, how fine it is drawn (its [`Lod`](super::draw_lod)), and the
-/// bucket it is drawn in, `group * LOD_BUCKETS + bucket`.
+/// bucket it is drawn in, `batch * LOD_BUCKETS + bucket`.
 pub const LOD_RECORD_WORDS: u64 = 9;
 
-/// The run table of a view, behind all of its records: for every run of
+/// The slice table of a view, behind all of its records: for every slice of
 /// patches drawn with the same material, ordered by where they start, the
-/// first patch and the group it is drawn in. The prepass finds the run of
+/// first patch and the batch it is drawn in. The prepass finds the slice of
 /// each patch by a binary search, so a joined value is one view however
 /// many materials it has, and every material among them one draw: all of
 /// its pixels read the same constants, which a GPU reads best.
-pub const LOD_RUN_WORDS: u64 = 2;
+pub const LOD_SLICE_WORDS: u64 = 2;
 
-/// The most groups, materials, a view draws its patches with.
-pub const LOD_MAX_GROUPS: u32 = 64;
+/// The most batches a view draws its patches with.
+pub const LOD_MAX_BATCHES: u32 = 64;
 
 /// How many buckets the patches are sorted into by how fine they are
 /// drawn, both ways: every level from 0 to [`MAX_LOD_LEVEL`] along times
@@ -261,7 +261,7 @@ pub const LOD_SPLIT_ARGS: u64 = 0;
 pub const LOD_LOOK_ARGS: u64 = 4;
 
 /// and those which sort every record into its bucket.
-pub const LOD_SCATTER_ARGS: u64 = 8;
+pub const LOD_SORT_ARGS: u64 = 8;
 
 /// How many words that buffer has.
 pub const LOD_VIEWS_WORDS: u64 = 12;
@@ -302,15 +302,15 @@ pub const LOD_BASES: u64 = LOD_CURSORS + LOD_BUCKETS;
 /// many there are in all.
 pub const LOD_MESH_FIRST: u64 = LOD_BASES + LOD_BUCKETS;
 
-/// How long the state of a group is, in words.
+/// How long the state of a batch is, in words.
 pub const LOD_STATE_WORDS: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
 
-/// How far apart the states of the groups of a view are, in words: the
+/// How far apart the states of the batches of a view are, in words: the
 /// state, at the alignment of offsets of storage bindings, since the draw
-/// of each group binds its own as if it were all there is. Group 0 has
-/// what all groups count together: how many extra records are taken,
+/// of each batch binds its own as if it were all there is. Batch 0 has
+/// what all batches count together: how many extra records are taken,
 /// how many triangles, patches, ones turned away and looked at there are.
-pub const LOD_GROUP_WORDS: u64 = LOD_STATE_WORDS.div_ceil(64) * 64;
+pub const LOD_BATCH_WORDS: u64 = LOD_STATE_WORDS.div_ceil(64) * 64;
 
 /// The words of the state buffer which start at 0 every frame: those
 /// from [`LOD_EXTRA`] on, up to the bases.

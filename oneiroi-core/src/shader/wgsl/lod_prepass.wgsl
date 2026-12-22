@@ -46,25 +46,25 @@ fn lod_records_used() -> u32 {
     return piece_count() + min(atomicLoad(&lod_state[LOD_EXTRA]), args.extra);
 }
 
-// The group patch `piece` is drawn in, of its run in the run table, see
-// `LOD_RUN_WORDS`.
-fn lod_group_of(piece: u32) -> u32 {
-    if (args.runs == 0u) {
+// The batch patch `piece` is drawn in, of its slice in the slice table, see
+// `LOD_SLICE_WORDS`.
+fn lod_batch_of(piece: u32) -> u32 {
+    if (args.slices == 0u) {
         return 0u;
     }
     let table = (args.capacity + args.extra) * LOD_RECORD_WORDS;
-    // The last run which starts at or before it.
+    // The last slice which starts at or before it.
     var low = 0u;
-    var high = args.runs;
+    var high = args.slices;
     while (high - low > 1u) {
         let middle = (low + high) / 2u;
-        if (lod_records[table + middle * LOD_RUN_WORDS] <= piece) {
+        if (lod_records[table + middle * LOD_SLICE_WORDS] <= piece) {
             low = middle;
         } else {
             high = middle;
         }
     }
-    return lod_records[table + low * LOD_RUN_WORDS + 1u];
+    return lod_records[table + low * LOD_SLICE_WORDS + 1u];
 }
 
 fn lod_write_sub(record: u32, piece: u32, sub: u32) {
@@ -133,7 +133,7 @@ fn cs_split(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     if (index < piece_count()) {
         if (!piece_present(index)) {
             lod_write_sub(index, LOD_EMPTY, 0u);
-        } else if (args.runs == 0u && piece_is_small(index)) {
+        } else if (args.slices == 0u && piece_is_small(index)) {
             lod_write_sub(index, index, 0u);
             let base = index * LOD_RECORD_WORDS;
             for (var word = 2u; word < 8u; word++) {
@@ -208,7 +208,7 @@ fn lod_split(index: u32) -> vec2<u32> {
 fn cs_split_done(@builtin(workgroup_id) group: vec3<u32>) {
     lod_enter(group.z);
     lod_dispatch_views(LOD_LOOK_ARGS, atomicLoad(&lod_state[LOD_LOOKED]), LOOK_RECORDS);
-    lod_dispatch_views(LOD_SCATTER_ARGS, lod_records_used(), 64u);
+    lod_dispatch_views(LOD_SORT_ARGS, lod_records_used(), 64u);
 }
 
 // `cs_look` takes `LOOK_RECORDS` records in a workgroup of 64, each with
@@ -419,8 +419,8 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
     let mirrored = look_mirrored[slot] != 0u;
     let look = lod_look_of(lines, twist, beyond & 31u, facing);
     let base = lod_order[index] * LOD_RECORD_WORDS;
-    let drawn_in = lod_group_of(lod_records[base]);
-    let block = drawn_in * LOD_GROUP_WORDS;
+    let drawn_in = lod_batch_of(lod_records[base]);
+    let block = drawn_in * LOD_BATCH_WORDS;
     var bucket = LOD_NO_BUCKET;
     if (!look.hidden) {
         let inside = lod_inside(look.lod);
@@ -451,20 +451,20 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
     lod_records[base + 8u] = bucket;
 }
 
-// Where each bucket of a group starts in the sorted list, a draw for each,
-// and the mesh shaders for all of them: a workgroup for every group, along
+// Where each bucket of a batch starts in the sorted list, a draw for each,
+// and the mesh shaders for all of them: a workgroup for every batch, along
 // x, and in it an invocation for every bucket, which adds up those before
-// it. The groups are sorted one after the other: each starts behind all
-// records of the groups before it.
+// it. The batches are sorted one after the other: each starts behind all
+// records of the batches before it.
 var<workgroup> bucket_sums: array<vec4<u32>, 64>;
 
 @compute @workgroup_size(64)
 fn cs_buckets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) bucket: u32) {
     lod_enter(group.z);
-    // The dispatch has as many groups as the view with most: the others
+    // The dispatch has as many workgroups as the view with most batches: the others
     // only take part in the barriers.
-    let taking_part = group.x < max(args.groups, 1u);
-    let block = group.x * LOD_GROUP_WORDS;
+    let taking_part = group.x < max(args.batches, 1u);
+    let block = group.x * LOD_BATCH_WORDS;
     var own = vec4<u32>(0u);
     if (taking_part && bucket < LOD_BUCKETS) {
         let levels = lod_bucket_levels(bucket);
@@ -472,11 +472,11 @@ fn cs_buckets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
         // How many records it gets, how many vertices it takes up in the
         // vertex buffer which tells the draw which bucket it is of, how
         // many mesh shaders draw it, and how many records the same bucket
-        // of the groups before has.
+        // of the batches before has.
         let count = atomicLoad(&lod_state[block + LOD_COUNTS + bucket]);
         var before = 0u;
         for (var other = 0u; other < group.x; other++) {
-            before += atomicLoad(&lod_state[other * LOD_GROUP_WORDS + LOD_COUNTS + bucket]);
+            before += atomicLoad(&lod_state[other * LOD_BATCH_WORDS + LOD_COUNTS + bucket]);
         }
         own = vec4<u32>(count, cells.x * cells.y * 6u, lod_mesh_groups(levels, count), before);
     }
@@ -527,7 +527,7 @@ fn cs_scatter(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     if (key == LOD_NO_BUCKET) {
         return;
     }
-    let block = (key / LOD_BUCKETS) * LOD_GROUP_WORDS;
+    let block = (key / LOD_BUCKETS) * LOD_BATCH_WORDS;
     let bucket = key % LOD_BUCKETS;
     let slot = atomicLoad(&lod_state[block + LOD_BASES + bucket])
         + atomicAdd(&lod_state[block + LOD_CURSORS + bucket], 1u);

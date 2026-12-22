@@ -13,7 +13,7 @@ pub use background::PipelineCache;
 pub use budget::DetailBudget;
 pub use draw::{
     AutoDetail, DrawSource, DrawStage, DrawView, Instanced, InstancedShape, PassKind, PassTime,
-    Scattered, SharedMaterial, SharedPipelines, ViewMaterial, ViewRun,
+    Scattered, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
 };
 pub use executor::{
     DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, SMALL_ON_CPU,

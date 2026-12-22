@@ -1,9 +1,9 @@
-//! Runs of one value drawn with materials of their own, in one view.
+//! Slices of one value drawn with materials of their own, in one view.
 //!
-//! A joined value is drawn as a whole: the LOD prepass finds the run of
-//! every patch in a table behind its records, sorts it into the group of
-//! the pipeline of its material, and every group is one draw. Materials
-//! of the same structure share a pipeline, so they share a group: each
+//! A joined value is drawn as a whole: the LOD prepass finds the slice of
+//! every patch in a table behind its records, sorts it into the batch of
+//! the pipeline of its material, and every batch is one draw. Materials
+//! of the same structure share a pipeline, so they share a batch: each
 //! pixel reads the constants of its own material, whose entries start
 //! where the prepass wrote into its record.
 
@@ -11,7 +11,7 @@ use std::ops::Range;
 
 use oneiroi_core::{
     node::Drawable,
-    shader::{Images as Access, LOD_GROUP_WORDS, LOD_MAX_GROUPS, MATERIAL_BINDING},
+    shader::{Images as Access, LOD_BATCH_WORDS, LOD_MAX_BATCHES, MATERIAL_BINDING},
 };
 
 use super::{
@@ -25,156 +25,158 @@ use super::{
 };
 use crate::images::{ImageId, Images, page_count};
 
-/// A run of the patches of a view, see [`DrawStage::use_runs`]: from
-/// patch `first` on up to where the next run starts, drawn with
+/// A slice of the patches of a view, see [`DrawStage::use_slices`]: from
+/// patch `first` on up to where the next slice starts, drawn with
 /// `material`, or with none.
 #[derive(Clone, Copy)]
-pub struct ViewRun<'a> {
+pub struct ViewSlice<'a> {
     pub first: u32,
     pub material: Option<ViewMaterial<'a>>,
 }
 
-pub(super) struct UsedRun {
+pub(super) struct UsedSlice {
     first: u32,
     material: Option<UsedMaterial>,
 }
 
-/// A group of the runs of a view, a draw: the pipeline of its material, or
+/// A batch of the slices of a view, a draw: the pipeline of its material, or
 /// `None` for the type's own, where images are bound with every draw the
 /// ones its draw binds, the pages its constants are in, and where its
-/// entries start in the table and how many there are. Runs share a group
+/// entries start in the table and how many there are. Slices share a batch
 /// only if they read the same constants from the same place, so that all
 /// pixels of a draw read the same: a GPU loads what is the same for all
 /// of them once and all at once, and what may differ one after another.
-struct Group {
+struct DrawBatch {
     key: Option<MaterialKey>,
     images: Vec<ImageId>,
     pages: Vec<wgpu::Buffer>,
     entries: Range<u32>,
 }
 
-/// How the runs of a view are drawn this frame: the groups and the run
+/// How the slices of a view are drawn this frame: the batches and the slice
 /// table the prepass sorts the patches with.
-pub(super) struct Grouping {
-    groups: Vec<Group>,
-    /// The run table, see [`LOD_RUN_WORDS`](oneiroi_core::shader::LOD_RUN_WORDS).
+pub(super) struct DrawBatches {
+    draws: Vec<DrawBatch>,
+    /// The slice table, see [`LOD_SLICE_WORDS`](oneiroi_core::shader::LOD_SLICE_WORDS).
     pub(super) table: Vec<u32>,
-    /// How many runs there are.
-    runs: u32,
-    /// The entries of the constants of all groups, see
-    /// [`MATERIAL_BINDING`], each group's where a binding may start.
+    /// How many slices there are.
+    slices: u32,
+    /// The entries of the constants of all batches, see
+    /// [`MATERIAL_BINDING`], each batch's where a binding may start.
     entries: Vec<Entry>,
 }
 
-impl Grouping {
-    pub(super) fn groups(&self) -> u32 {
-        self.groups.len() as u32
+impl DrawBatches {
+    pub(super) fn count(&self) -> u32 {
+        self.draws.len() as u32
     }
 
-    pub(super) fn runs(&self) -> u32 {
-        self.runs
+    pub(super) fn slices(&self) -> u32 {
+        self.slices
     }
 
-    /// Whether any group is drawn with a material.
+    /// Whether any batch is drawn with a material.
     pub(super) fn has_material(&self) -> bool {
-        self.groups.iter().any(|group| group.key.is_some())
+        self.draws.iter().any(|batch| batch.key.is_some())
     }
 }
 
-/// The draw of a group: the pipeline of its material, or the type's own,
+/// The draw of a batch: the pipeline of its material, or the type's own,
 /// its bind group, and where its state starts, in bytes, which its
 /// indirect draw reads.
-pub(super) struct GroupDraw {
+pub(super) struct BatchDraw {
     pub(super) material: Option<MaterialKey>,
     pub(super) bind_group: wgpu::BindGroup,
     pub(super) block: u64,
 }
 
-/// What a view draws its runs with this frame.
-pub(super) struct Groups {
-    pub(super) draws: Vec<GroupDraw>,
+/// What a view draws its slices with this frame.
+pub(super) struct BatchDraws {
+    pub(super) draws: Vec<BatchDraw>,
 }
 
-/// What the bind group of a group is made of.
+/// What the bind group of a batch is made of.
 #[derive(PartialEq)]
-pub(super) struct GroupBindKey {
+pub(super) struct BatchBindKey {
     /// What the view binds without a material.
     base: BindKey,
     pipeline: Option<MaterialKey>,
-    read: Option<GroupRead>,
+    read: Option<BatchRead>,
 }
 
-/// What a group reads its constants and images from.
+/// What a batch reads its constants and images from.
 #[derive(PartialEq)]
-struct GroupRead {
+struct BatchRead {
     material: MaterialRead,
     /// The entries of the table which are its own.
     entries: Range<u32>,
 }
 
 impl DrawStage {
-    /// Draws the value of view `index` in runs from the next time it is
-    /// prepared on: `runs` ordered by where they start, the first at patch
+    /// Draws the value of view `index` in slices from the next time it is
+    /// prepared on: `slices` ordered by where they start, the first at patch
     /// 0, each with a material of its own or with none. A value which
     /// picks its own detail is drawn in one draw for every pipeline its
-    /// materials have, however many runs there are; anything else is
+    /// materials have, however many slices there are; anything else is
     /// drawn without materials.
-    pub fn use_runs(&mut self, index: usize, runs: &[ViewRun<'_>]) {
-        if let [run] = runs {
-            self.use_material(index, run.material);
+    pub fn use_slices(&mut self, index: usize, slices: &[ViewSlice<'_>]) {
+        if let [slice] = slices {
+            self.use_material(index, slice.material);
             return;
         }
         self.use_material(index, None);
-        if self.runs.len() <= index {
-            self.runs.resize_with(index + 1, Vec::new);
+        if self.slices.len() <= index {
+            self.slices.resize_with(index + 1, Vec::new);
         }
         // The vectors of the last frame are used again: most frames draw
-        // the same runs.
-        let used = &mut self.runs[index];
-        used.truncate(runs.len());
-        for (at, run) in runs.iter().enumerate() {
+        // the same slices.
+        let used = &mut self.slices[index];
+        used.truncate(slices.len());
+        for (at, slice) in slices.iter().enumerate() {
             if at == used.len() {
-                used.push(UsedRun {
-                    first: run.first,
+                used.push(UsedSlice {
+                    first: slice.first,
                     material: None,
                 });
             }
             let used = &mut used[at];
-            used.first = run.first;
-            match (&mut used.material, &run.material) {
+            used.first = slice.first;
+            match (&mut used.material, &slice.material) {
                 (Some(used), Some(material)) => used.set(material),
                 (kept, material) => *kept = material.as_ref().map(UsedMaterial::new),
             }
         }
     }
 
-    /// Whether view `index` is drawn in runs.
-    pub(super) fn has_runs(&self, index: usize) -> bool {
-        self.runs.get(index).is_some_and(|runs| runs.len() > 1)
+    /// Whether view `index` is drawn in slices.
+    pub(super) fn has_slices(&self, index: usize) -> bool {
+        self.slices
+            .get(index)
+            .is_some_and(|slices| slices.len() > 1)
     }
 
     /// Whether the camera may skip what faces away from it in view
-    /// `index`, drawn in runs: only if every run may.
-    pub(super) fn runs_one_sided(&self, index: usize) -> bool {
-        self.runs[index]
+    /// `index`, drawn in slices: only if every slice may.
+    pub(super) fn slices_one_sided(&self, index: usize) -> bool {
+        self.slices[index]
             .iter()
-            .all(|run| UsedMaterial::one_sided(run.material.as_ref()))
+            .all(|slice| UsedMaterial::one_sided(slice.material.as_ref()))
     }
 
-    /// The groups the runs of view `index` are drawn in, in `pass`: one
+    /// The batches the slices of view `index` are drawn in, in `pass`: one
     /// for every pipeline. A material whose pipeline is not ready is drawn
     /// with the type's own in colour, and not at all in depth, until it is.
-    pub(super) fn grouping(
+    pub(super) fn batches(
         &mut self,
         index: usize,
         device: &wgpu::Device,
         drawable: &Drawable,
         kind: Kind,
         pass: Pass,
-    ) -> Grouping {
-        let shapes: Vec<_> = self.runs[index]
+    ) -> DrawBatches {
+        let shapes: Vec<_> = self.slices[index]
             .iter()
-            .map(|run| run.material.as_ref().map(UsedMaterial::shape))
+            .map(|slice| slice.material.as_ref().map(UsedMaterial::shape))
             .collect();
         let keys: Vec<_> = shapes
             .into_iter()
@@ -187,15 +189,15 @@ impl DrawStage {
             .div_ceil(ENTRY_BYTES as usize)
             .max(1);
         let all = &mut self.pages;
-        let mut grouping = Grouping {
-            groups: Vec::new(),
+        let mut batches = DrawBatches {
+            draws: Vec::new(),
             table: Vec::with_capacity(keys.len() * 2),
-            runs: keys.len() as u32,
+            slices: keys.len() as u32,
             entries: Vec::new(),
         };
         let (mut pages, mut entries) = (Vec::new(), Vec::new());
-        for (run, key) in self.runs[index].iter().zip(keys) {
-            let material = run.material.as_ref();
+        for (slice, key) in self.slices[index].iter().zip(keys) {
+            let material = slice.material.as_ref();
             // What reads no constants: the type's own pipeline, and the
             // depth every opaque material shares.
             let reads = key.is_some_and(|key| key.reads_material());
@@ -209,81 +211,81 @@ impl DrawStage {
                 (true, Some(material)) => material.entries(access, all, &mut pages, &mut entries),
                 _ => true,
             };
-            let found = grouping.groups.iter().position(|group| {
-                group.key == key
-                    && group.images == images
-                    && group.pages == pages
-                    && grouping.entries[group.entries.start as usize..group.entries.end as usize]
+            let found = batches.draws.iter().position(|batch| {
+                batch.key == key
+                    && batch.images == images
+                    && batch.pages == pages
+                    && batches.entries[batch.entries.start as usize..batch.entries.end as usize]
                         == entries[..]
             });
-            let group = match found {
-                Some(group) => group,
+            let batch = match found {
+                Some(batch) => batch,
                 // Constants in more pages than a draw binds.
-                None if !read => own_group(&mut grouping.groups),
-                None if (grouping.groups.len() as u32) < LOD_MAX_GROUPS => {
-                    let start = grouping.entries.len().next_multiple_of(align);
-                    grouping.entries.resize(start, [0; 4]);
-                    grouping.entries.extend_from_slice(&entries);
-                    let end = grouping.entries.len();
+                None if !read => own_batch(&mut batches.draws),
+                None if (batches.draws.len() as u32) < LOD_MAX_BATCHES => {
+                    let start = batches.entries.len().next_multiple_of(align);
+                    batches.entries.resize(start, [0; 4]);
+                    batches.entries.extend_from_slice(&entries);
+                    let end = batches.entries.len();
                     // A binding holds at least one.
                     if end == start {
-                        grouping.entries.push([0; 4]);
+                        batches.entries.push([0; 4]);
                     }
-                    grouping.groups.push(Group {
+                    batches.draws.push(DrawBatch {
                         key,
                         images,
                         pages: pages.clone(),
                         entries: start as u32..end as u32,
                     });
-                    grouping.groups.len() - 1
+                    batches.draws.len() - 1
                 }
-                // More materials than groups: the rest is drawn without
+                // More materials than batches: the rest is drawn without
                 // its material.
-                None => own_group(&mut grouping.groups),
+                None => own_batch(&mut batches.draws),
             };
-            grouping.table.extend([run.first, group as u32]);
+            batches.table.extend([slice.first, batch as u32]);
         }
-        grouping
+        batches
     }
 
-    /// The draws of the groups of view `index`, `entries` the bindings it
+    /// The draws of the batches of view `index`, `entries` the bindings it
     /// has without a material and `base` what they were made for. Where
-    /// the constants of its runs are is written into its table.
+    /// the constants of its slices are is written into its table.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn group_draws(
+    pub(super) fn batch_draws(
         &mut self,
         index: usize,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        grouping: &Grouping,
+        batches: &DrawBatches,
         entries: &[wgpu::BindGroupEntry<'_>],
         base: &BindKey,
         state: &wgpu::Buffer,
-    ) -> Groups {
+    ) -> BatchDraws {
         let access = self
             .images
             .get_or_insert_with(|| Images::new(device, queue))
             .access();
-        let table = self.write_table(index, device, queue, grouping.entries.clone());
+        let table = self.write_table(index, device, queue, batches.entries.clone());
         let images = self.images.as_ref().expect("made above");
         let slot = &mut self.views[index];
         let own = base.pipeline;
-        slot.groups_bound
-            .resize_with(grouping.groups.len(), Bound::default);
-        let mut draws = Vec::with_capacity(grouping.groups.len());
-        for ((at, group), bound) in grouping
-            .groups
+        slot.batches_bound
+            .resize_with(batches.draws.len(), Bound::default);
+        let mut draws = Vec::with_capacity(batches.draws.len());
+        for ((at, batch), bound) in batches
+            .draws
             .iter()
             .enumerate()
-            .zip(&mut slot.groups_bound)
+            .zip(&mut slot.batches_bound)
         {
-            let Group {
+            let DrawBatch {
                 key,
                 images: slots,
                 pages,
                 entries: range,
-            } = group;
-            let block = at as u64 * LOD_GROUP_WORDS * 4;
+            } = batch;
+            let block = at as u64 * LOD_BATCH_WORDS * 4;
             let reads = key.is_some_and(|key| key.reads_material());
             let layout = match key {
                 Some(key) => match self.materials.get(key) {
@@ -295,10 +297,10 @@ impl DrawStage {
                     _ => continue,
                 },
             };
-            let bind_key = GroupBindKey {
+            let bind_key = BatchBindKey {
                 base: base.clone(),
                 pipeline: *key,
-                read: reads.then(|| GroupRead {
+                read: reads.then(|| BatchRead {
                     material: MaterialRead {
                         table: table.clone(),
                         pages: pages.clone(),
@@ -312,13 +314,13 @@ impl DrawStage {
                 let mut entries: Vec<_> = entries
                     .iter()
                     .map(|entry| match entry.binding {
-                        // The state of its group, as if it were all.
+                        // The state of its batch, as if it were all.
                         9 => wgpu::BindGroupEntry {
                             binding: 9,
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: state,
                                 offset: block,
-                                size: wgpu::BufferSize::new(LOD_GROUP_WORDS * 4),
+                                size: wgpu::BufferSize::new(LOD_BATCH_WORDS * 4),
                             }),
                         },
                         _ => entry.clone(),
@@ -341,34 +343,34 @@ impl DrawStage {
                     entries.extend(image_slots(images, slots));
                 }
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Oneiroi Group"),
+                    label: Some("Oneiroi Batch"),
                     layout,
                     entries: &entries,
                 })
             });
-            draws.push(GroupDraw {
+            draws.push(BatchDraw {
                 material: *key,
                 bind_group,
                 block,
             });
         }
-        Groups { draws }
+        BatchDraws { draws }
     }
 }
 
-/// The group of the type's own pipeline among `groups`, made if there is
+/// The batch of the type's own pipeline among `batches`, made if there is
 /// none, or the first if there is no room for it.
-fn own_group(groups: &mut Vec<Group>) -> usize {
-    match groups.iter().position(|group| group.key.is_none()) {
-        Some(group) => group,
-        None if (groups.len() as u32) < LOD_MAX_GROUPS => {
-            groups.push(Group {
+fn own_batch(batches: &mut Vec<DrawBatch>) -> usize {
+    match batches.iter().position(|batch| batch.key.is_none()) {
+        Some(batch) => batch,
+        None if (batches.len() as u32) < LOD_MAX_BATCHES => {
+            batches.push(DrawBatch {
                 key: None,
                 images: Vec::new(),
                 pages: Vec::new(),
                 entries: 0..0,
             });
-            groups.len() - 1
+            batches.len() - 1
         }
         None => 0,
     }

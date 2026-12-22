@@ -12,10 +12,10 @@ use crate::mesh::restrict;
 /// Draws what was prepared for a view into a pass which is begun already,
 /// with its material if that has a pipeline.
 fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
-    // Drawn in runs: a draw for every group, each with its own pipeline.
-    if let Some(groups) = &prepared.groups {
-        for group in &groups.draws {
-            match group.material {
+    // Drawn in slices: a draw for every batch, each with its own pipeline.
+    if let Some(batches) = &prepared.batches {
+        for batch in &batches.draws {
+            match batch.material {
                 Some(key) => {
                     let (Some(Some(pipeline)), Some(lighting)) =
                         (stage.materials.get(&key), stage.lighting_bind_group(false))
@@ -32,8 +32,8 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared)
                     pass.set_pipeline(&pipeline.pipeline);
                 }
             }
-            pass.set_bind_group(0, &group.bind_group, &[]);
-            record(pass, &prepared.draw, group.block);
+            pass.set_bind_group(0, &batch.bind_group, &[]);
+            record(pass, &prepared.draw, batch.block);
         }
         return;
     }
@@ -60,23 +60,23 @@ fn draw(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared)
 /// Draws the depth of what was prepared for a view of the shadow map, if
 /// its pipeline is ready: until then it casts no shadow.
 fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Prepared) {
-    if let Some(groups) = &prepared.groups {
-        for group in &groups.draws {
-            let Some(key) = group.material else {
+    if let Some(batches) = &prepared.batches {
+        for batch in &batches.draws {
+            let Some(key) = batch.material else {
                 continue;
             };
             let Some(Some(pipeline)) = stage.materials.get(&key) else {
                 continue;
             };
             pass.set_pipeline(&pipeline.pipeline);
-            pass.set_bind_group(0, &group.bind_group, &[]);
+            pass.set_bind_group(0, &batch.bind_group, &[]);
             if key.reads_material() {
                 let Some(lighting) = stage.lighting_bind_group(true) else {
                     continue;
                 };
                 pass.set_bind_group(1, lighting, &[]);
             }
-            record(pass, &prepared.draw, group.block);
+            record(pass, &prepared.draw, batch.block);
         }
         return;
     }
@@ -99,7 +99,7 @@ fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Pre
 }
 
 /// The draw call of what was prepared, its pipeline and bind groups set,
-/// of the group whose state starts at byte `block`.
+/// of the batch whose state starts at byte `block`.
 fn record(pass: &mut wgpu::RenderPass<'_>, draw: &Draw, block: u64) {
     match draw {
         Draw::Vertices {

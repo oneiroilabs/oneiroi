@@ -26,7 +26,7 @@ use oneiroi_graph::{Context, Graph, JOINED, NodeId, NodeKind, Value};
 use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 use oneiroi_wgpu::{
     AutoDetail, DrawSource, DrawStage, DrawView, GpuExecutor, PipelineCache, SharedMaterial,
-    ViewMaterial, ViewRun, light::HDR_FORMAT, orbit::OrbitCamera,
+    ViewMaterial, ViewSlice, light::HDR_FORMAT, orbit::OrbitCamera,
 };
 
 const USAGE: &str = "\
@@ -42,8 +42,8 @@ Usage: materials [options]
                     joined-distinct, joined-shared, edit, bake
   --cache <dir>     keep the pipeline cache here and measure a warm start
                     too (Vulkan only)
-  --one-view        draw the runs of a joined value in one view, a draw
-                    for each shader, instead of a view for each run
+  --one-view        draw the slices of a joined value in one view, a draw
+                    for each shader, instead of a view for each slice
 
 WGPU_BACKEND picks the backend.";
 
@@ -132,7 +132,7 @@ enum Kind {
     /// Standard Materials of random values, all one shader.
     Standard,
     /// One Standard Material for all tubes of a graph: joined, they are
-    /// one run, what drawing runs of one shader together at best gets.
+    /// one slice, what drawing slices of one shader together at best gets.
     Shared,
 }
 
@@ -259,7 +259,7 @@ fn random_standard(graph: &mut Graph, rng: &mut Rng) -> NodeId {
 
 /// Graph `g` of `per` tubes in a row of the grid, each drawn with a
 /// material of its own, and the nodes which make the materials. With
-/// `joined`, the tubes are joined into one output, drawn in runs.
+/// `joined`, the tubes are joined into one output, drawn in slices.
 fn graph(g: u32, per: u32, kind: Kind, joined: bool, rng: &mut Rng) -> (Graph, Vec<NodeId>) {
     let mut materials = Vec::new();
     let mut graph = Graph::new(format!("graph {g}"));
@@ -388,7 +388,7 @@ struct Bench {
     registry: NodeRegistry,
     target: wgpu::TextureView,
     view: DrawView,
-    /// Whether the runs of a joined value are drawn in one view.
+    /// Whether the slices of a joined value are drawn in one view.
     one_view: bool,
 }
 
@@ -466,8 +466,8 @@ impl Bench {
                 from = at;
             }
         }
-        for (index, runs) in views.iter().enumerate() {
-            let constants: Vec<Vec<_>> = runs
+        for (index, slices) in views.iter().enumerate() {
+            let constants: Vec<Vec<_>> = slices
                 .iter()
                 .map(|shown| {
                     shown
@@ -477,12 +477,12 @@ impl Bench {
                         .collect()
                 })
                 .collect();
-            let first = &runs[0];
+            let first = &slices[0];
             let words = first.drawable.ty.words;
-            let materials: Vec<_> = runs
+            let materials: Vec<_> = slices
                 .iter()
                 .zip(&constants)
-                .map(|(shown, constants)| ViewRun {
+                .map(|(shown, constants)| ViewSlice {
                     first: (shown.handle.offset - first.handle.offset) / words,
                     material: Some(ViewMaterial {
                         wgsl: &shown.wgsl,
@@ -493,8 +493,8 @@ impl Bench {
                     }),
                 })
                 .collect();
-            stage.use_runs(index, &materials);
-            let last = &runs[runs.len() - 1];
+            stage.use_slices(index, &materials);
+            let last = &slices[slices.len() - 1];
             let handle = Handle {
                 len: last.handle.offset + last.handle.len - first.handle.offset,
                 ..first.handle

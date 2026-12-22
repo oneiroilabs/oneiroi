@@ -298,9 +298,9 @@ impl DrawStage {
         if self.used.len() <= index {
             self.used.resize_with(index + 1, || None);
         }
-        // One material for all of the value: no runs.
-        if let Some(runs) = self.runs.get_mut(index) {
-            runs.clear();
+        // One material for all of the value: no slices.
+        if let Some(slices) = self.slices.get_mut(index) {
+            slices.clear();
         }
         let Some(material) = material else {
             self.used[index] = None;

@@ -53,7 +53,7 @@ pub enum LodMethod {
 ///    done here.
 /// 3. `cs_split_done`, a single invocation per view: workgroups for the
 ///    listed records, at [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) for
-///    `cs_look`, and for all of them at [`LOD_SCATTER_ARGS`](super::LOD_SCATTER_ARGS) for
+///    `cs_look`, and for all of them at [`LOD_SORT_ARGS`](super::LOD_SORT_ARGS) for
 ///    `cs_scatter`.
 /// 4. `cs_look`, indirect from there, three records in a workgroup of
 ///    64 whose invocations each evaluate one of the points it looks at: how
@@ -243,7 +243,7 @@ const LOD_BUCKETS: u32 = {LOD_BUCKETS}u;
 const LOD_BUCKET_SHIFT: u32 = {LOD_BUCKET_SHIFT}u;
 const LOD_SPLIT_ARGS: u32 = {LOD_SPLIT_ARGS}u;
 const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
-const LOD_SCATTER_ARGS: u32 = {LOD_SCATTER_ARGS}u;
+const LOD_SORT_ARGS: u32 = {LOD_SORT_ARGS}u;
 const LOD_MESH_ARGS: u32 = {LOD_MESH_ARGS}u;
 const LOD_DRAW_ARGS: u32 = {LOD_DRAW_ARGS}u;
 const LOD_EXTRA: u32 = {LOD_EXTRA}u;
@@ -255,8 +255,8 @@ const LOD_COUNTS: u32 = {LOD_COUNTS}u;
 const LOD_CURSORS: u32 = {LOD_CURSORS}u;
 const LOD_BASES: u32 = {LOD_BASES}u;
 const LOD_MESH_FIRST: u32 = {LOD_MESH_FIRST}u;
-const LOD_RUN_WORDS: u32 = {LOD_RUN_WORDS}u;
-const LOD_GROUP_WORDS: u32 = {LOD_GROUP_WORDS}u;
+const LOD_SLICE_WORDS: u32 = {LOD_SLICE_WORDS}u;
+const LOD_BATCH_WORDS: u32 = {LOD_BATCH_WORDS}u;
 "
     );
 }
