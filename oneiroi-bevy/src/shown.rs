@@ -17,6 +17,7 @@ use oneiroi::{
     },
     material::{MaterialSettings, TextureDecl},
     node::NodeRegistry,
+    program::ProgramId,
     store::{self, ContentKey, Store},
 };
 
@@ -72,6 +73,9 @@ struct Scene {
 /// What an instance shows and is about to.
 #[derive(Default)]
 pub struct Shown {
+    /// What the latest scene is of: another program with the same values can
+    /// still have other materials.
+    program: Option<ProgramId>,
     /// The values the latest scene is made of, and the shapes they copy.
     keys: Vec<(Option<ContentKey>, Option<ShapeKey>)>,
     /// The scene of the last change, until it is waited for.
@@ -100,7 +104,9 @@ impl Shown {
                 engine.prototype_keys_at(instance, index),
             )
         });
-        if !self.keys.iter().copied().eq(keys.clone()) {
+        let program = Some(instance.program());
+        if self.program != program || !self.keys.iter().copied().eq(keys.clone()) {
+            self.program = program;
             self.keys.clear();
             self.keys.extend(keys);
             let items = DrawItems::of(engine, registry, instance);

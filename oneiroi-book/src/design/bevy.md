@@ -5,6 +5,9 @@ out in Bevy's main pass, straight from the pages it was computed in. No mesh is
 made and nothing goes over the CPU. It uses the same wgpu as Bevy, so the device
 is handed over as it is.
 
+A graph saved in the editor is shown with an `OneiroiGraph`, and follows its file
+while a game runs: see [Files](./files.md).
+
 ## A frame
 
 1. **Main world:** all instances are evaluated together, and the work is
@@ -215,6 +218,7 @@ drawn whole, and coarser up close.
 - A file is read as colours or as numbers. Bevy keeps one image for each path, so
   a file which is used as both is what it was asked for first.
 - Not in the prepass, so no SSAO, TAA or contact shadows, see above.
+- What the editor only shows after a conversion, a Rectangle, is not drawn.
 - An entity is a view of its own even where many show the same. Drawing those as
   copies of one is the next step.
 

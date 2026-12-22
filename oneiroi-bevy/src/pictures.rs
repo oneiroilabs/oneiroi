@@ -24,7 +24,7 @@ use bevy::{
 };
 use oneiroi::{
     glam as math,
-    graph::{Context, Graph, Value},
+    graph::{Context, Graph, Library, Value},
     material::{ColorSpace, Lighting},
     node::NodeRegistry,
     nodes::{
@@ -36,7 +36,9 @@ use oneiroi::{
     program::{ProgramBuilder, ProgramId},
 };
 
-use crate::{Oneiroi, OneiroiInstance, OneiroiPlugin, ShowAsMesh, render};
+use crate::{
+    GraphLibrary, Oneiroi, OneiroiGraph, OneiroiInstance, OneiroiPlugin, ShowAsMesh, render,
+};
 
 const SIZE: usize = 128;
 
@@ -507,6 +509,45 @@ fn a_camera_without_hdr_shows_the_colours_of_a_mesh() {
     assert_lit_alike(sun_without_hdr, true);
 }
 
+/// A graph of a library is drawn like a program, and a library which changes
+/// is seen without anything done to the entity.
+#[test]
+fn a_changed_library_changes_the_picture() {
+    let library = |radius: f32| {
+        let mut graph = Graph::new("ball");
+        let sphere = graph.add("surface.sphere");
+        graph.set(sphere, "radius", radius).unwrap();
+        graph.add_output("surface", sphere, "surface").unwrap();
+        let mut library = Library::new();
+        library.insert(graph);
+        GraphLibrary(library)
+    };
+    let covered = |picture: &Picture| picture.iter().filter(|pixel| is_lit(pixel)).count();
+
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let sphere = sphere(&mut studio.oneiroi());
+    let entity = studio.spawn(sphere, Transform::default());
+    let program = studio.picture();
+    studio.app.world_mut().despawn(entity);
+
+    let world = studio.app.world_mut();
+    let handle = world
+        .resource_mut::<Assets<GraphLibrary>>()
+        .add(library(1.0));
+    world.spawn(OneiroiGraph::new(handle.clone(), "ball"));
+    let graph = studio.picture();
+    assert!(graph == program, "the graph is drawn unlike the program");
+
+    let world = studio.app.world_mut();
+    let mut libraries = world.resource_mut::<Assets<GraphLibrary>>();
+    *libraries.get_mut(&handle).unwrap() = library(0.5);
+    let smaller = studio.picture();
+    let (before, after) = (covered(&graph), covered(&smaller));
+    // Half as wide, a bit less for how close the sphere is.
+    assert!(after * 3 < before && after * 6 > before, "{before} {after}");
+}
+
 /// Of a sphere which is drawn coarsely, all that faces away from the sun
 /// looks as it does without one. Along the outline triangles which face the
 /// camera have normals which point a little away from it.
@@ -701,7 +742,7 @@ fn image(side: u32, format: TextureFormat, pixel: impl Fn(u32, u32) -> [u8; 4]) 
 
 /// A sphere with a radius of 1 whose colour is the file at `path`, once for
 /// every unit of x and y.
-fn sphere_with(oneiroi: &mut Oneiroi, path: &str, color: ColorSpace, lit: Lighting) -> ProgramId {
+fn sphere_graph(path: &str, color: ColorSpace, lit: Lighting) -> Graph {
     let mut graph = Graph::new("sphere with an image");
     let sphere = graph.add(SPHERE.id);
     graph.set(sphere, "radius", 1.0f32).unwrap();
@@ -718,7 +759,12 @@ fn sphere_with(oneiroi: &mut Oneiroi, path: &str, color: ColorSpace, lit: Lighti
     graph.connect(sphere, "surface", set, "shape").unwrap();
     graph.connect(look, "material", set, "material").unwrap();
     graph.add_output("surface", set, "shape").unwrap();
+    graph
+}
 
+/// The program of [`sphere_graph`].
+fn sphere_with(oneiroi: &mut Oneiroi, path: &str, color: ColorSpace, lit: Lighting) -> ProgramId {
+    let graph = sphere_graph(path, color, lit);
     let mut registry = NodeRegistry::new();
     oneiroi::nodes::register(&mut registry);
     let context = Context {
@@ -825,6 +871,40 @@ fn a_surface_throws_the_shadow_of_a_mesh() {
         let bevys = studio.picture();
         assert_alike(&ours, &bevys, name);
     }
+}
+
+/// A graph which is saved with nothing but another image is seen with it, though
+/// none of its values changed.
+#[test]
+fn another_image_in_a_library_is_seen() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    for (path, pixel) in [
+        ("red.png", [200, 0, 0, 255]),
+        ("green.png", [0, 200, 0, 255]),
+    ] {
+        let format = TextureFormat::Rgba8UnormSrgb;
+        save(&studio, path, &image(4, format, |_, _| pixel));
+    }
+    let library = |path| {
+        let mut library = Library::new();
+        library.insert(sphere_graph(path, ColorSpace::Srgb, Lighting::Unlit));
+        GraphLibrary(library)
+    };
+    oneiroi::nodes::material::register(&mut studio.oneiroi().registry);
+
+    let world = studio.app.world_mut();
+    let mut libraries = world.resource_mut::<Assets<GraphLibrary>>();
+    let handle = libraries.add(library("red.png"));
+    world.spawn(OneiroiGraph::new(handle.clone(), "sphere with an image"));
+    let middle = SIZE / 2 * SIZE + SIZE / 2;
+    assert_eq!(studio.picture()[middle], [200, 0, 0, 255]);
+    let mut libraries = studio
+        .app
+        .world_mut()
+        .resource_mut::<Assets<GraphLibrary>>();
+    *libraries.get_mut(&handle).unwrap() = library("green.png");
+    assert_eq!(studio.picture()[middle], [0, 200, 0, 255]);
 }
 
 /// Black and white pixels far smaller than those of the camera are grey, and

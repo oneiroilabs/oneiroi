@@ -327,3 +327,41 @@ fn a_program_in_the_place_of_another_is_planned_as_itself() {
     }
     assert!(places.len() <= 2, "{places:?}");
 }
+
+#[test]
+fn an_instance_of_an_edited_program_keeps_what_was_set() {
+    fn edited(values: &[f32], offset: f32) -> crate::program::Program {
+        let mut b = ProgramBuilder::new("edited");
+        // In another order, and `scale` is of another type now.
+        let offset = b.param::<f32>("offset", &[offset]);
+        b.param::<u32>("scale", &[7]);
+        let values = b.param::<f32>("values", values);
+        let out = b.node(&OFFSET, &[values, offset]).unwrap()[0];
+        b.output("out", out);
+        b.finish()
+    }
+
+    let mut engine = Engine::default();
+    let old = engine.add_program(program());
+    let new = engine.add_program(edited(&[5.0], 100.0));
+    let mut before = engine.instantiate(old);
+    engine
+        .set_param(&mut before, "values", &[1f32, 2.0])
+        .unwrap();
+    engine.set_param(&mut before, "scale", &[3f32]).unwrap();
+
+    let mut after = engine.instantiate_like(new, &before);
+    // What was set is still there once nothing but the new one needs it.
+    drop(before);
+    // The first frame still keeps what was used in it.
+    engine.end_frame(0);
+    engine.end_frame(0);
+    engine.evaluate([&mut after]);
+    // `values` was set and stays, `offset` was not and has its new default.
+    assert_eq!(engine.read::<f32>(&after, "out"), Some(&[101.0, 102.0][..]));
+
+    // It is an instance like any other.
+    engine.set_param(&mut after, "offset", &[0f32]).unwrap();
+    engine.evaluate([&mut after]);
+    assert_eq!(engine.read::<f32>(&after, "out"), Some(&[1.0, 2.0][..]));
+}
