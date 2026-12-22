@@ -11,6 +11,7 @@ use oneiroi_core::{
     types::{DataType, DistributeRecipe, InstanceRow},
 };
 
+use super::lod::LOD_EXTRA_RECORDS;
 use crate::background::PipelineCache;
 
 /// What is drawn of points spread over a shape with a shape put on each:
@@ -50,6 +51,19 @@ pub(super) const ROW_WORDS: u32 = <InstanceRow as DataType>::INFO.words;
 /// `source`: the element, the recipe, and the scale and align of copies.
 pub(super) fn scattered_words(source: &Drawable) -> u32 {
     source.ty.words + <DistributeRecipe as DataType>::INFO.words + 2
+}
+
+/// How many patches the copies of one view have at most. Each needs a record
+/// of the LOD prepass, and those have to fit into a binding of 128 MiB, all
+/// a device has by default.
+const MOST_PATCHES: u32 = (1 << 20) - LOD_EXTRA_RECORDS;
+
+/// How many rows a view has room for: a whole number of copies of `groups`
+/// rows each within `budget`, and fewer of a shape whose groups have many
+/// patches, up to `slots`. The generator fades points until they fit.
+pub(super) fn scattered_rows(budget: u32, groups: u32, slots: u32) -> u32 {
+    let groups = groups.max(1);
+    budget.min(MOST_PATCHES / slots.max(1)) / groups * groups
 }
 
 /// How large the lists of the work are, for `capacity` rows.
@@ -209,3 +223,26 @@ pub(super) fn reach(spheres: &[[f32; 4]]) -> f32 {
 /// The words of the indirect arguments the passes after the first two
 /// read, copied out of the work: see [`SCATTER_CELLS_ARGS`].
 pub(super) const DISPATCH_WORDS: u64 = SCATTER_TILES_ARGS + 4 - SCATTER_CELLS_ARGS;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draw::lod::LodBuffers;
+
+    /// The records of a view fit into one binding however many patches the
+    /// shape on the points has, and a simple shape keeps all of its budget.
+    #[test]
+    fn copies_of_any_shape_fit_into_a_binding() {
+        let limit = wgpu::Limits::default().max_storage_buffer_binding_size;
+        let budget = 1 << 18;
+        for slots in [1, 2, 3, 19, 64, 1000] {
+            for groups in [1, 3, 7] {
+                let rows = scattered_rows(budget, groups, slots);
+                assert!(rows > 0 && rows <= budget && rows.is_multiple_of(groups));
+                let bytes = LodBuffers::record_bytes(rows * slots + LOD_EXTRA_RECORDS, 0);
+                assert!(bytes <= limit, "{slots} patches: {bytes} bytes");
+            }
+        }
+        assert_eq!(scattered_rows(budget, 1, 3), budget);
+    }
+}
