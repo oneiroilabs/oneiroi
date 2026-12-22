@@ -2,7 +2,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat3A, Mat4, Quat, Vec3, Vec3A, Vec4, Vec4Swizzles};
 use oneiroi_core::types::{DataType, Field, FieldType, Layout, Scalar};
 
-use crate::lanes::{LANES, Lanes, Lanes3};
+use crate::lanes::{LANES, Lanes, Lanes3, Quads, with_widest_lanes};
 
 // 5-Point Gauss–Legendre Quadrature
 const GAUSS_NODES: [f32; 5] = [0.0, -0.538_469_3, 0.538_469_3, -0.906_179_85, 0.906_179_85];
@@ -232,14 +232,15 @@ impl CurveSegment {
             return 0.0;
         }
 
-        self.length_and_speed(u).0
+        // Too little work for the call `with_widest_lanes` adds.
+        self.length_and_speed::<Quads>(u).0
     }
 
     /// The length of the segment between `0` and `u`, and how fast it runs at
     /// `u`.
     #[inline(always)]
-    fn length_and_speed(&self, u: f32) -> (f32, f32) {
-        let samples = Lanes::from_array(GAUSS_LANES) * Lanes::splat(u);
+    fn length_and_speed<L: Lanes>(&self, u: f32) -> (f32, f32) {
+        let samples = L::from_array(GAUSS_LANES) * L::splat(u);
         let speeds = self.evaluate_lanes(samples).1.length().to_array();
         let integral: f32 = GAUSS_WEIGHTS
             .iter()
@@ -251,17 +252,15 @@ impl CurveSegment {
 
     /// Position and velocity at eight `u` at once.
     #[inline(always)]
-    fn evaluate_lanes(&self, u: Lanes) -> (Lanes3, Lanes3) {
+    fn evaluate_lanes<L: Lanes>(&self, u: L) -> (Lanes3<L>, Lanes3<L>) {
         let [a, b, c, d] = self.coefficients;
         // One component of the homogeneous point and of its derivative.
         let point = |i: usize| {
-            ((Lanes::splat(a[i]) * u + Lanes::splat(b[i])) * u + Lanes::splat(c[i])) * u
-                + Lanes::splat(d[i])
+            ((L::splat(a[i]) * u + L::splat(b[i])) * u + L::splat(c[i])) * u + L::splat(d[i])
         };
-        let derivative = |i: usize| {
-            (Lanes::splat(3.0 * a[i]) * u + Lanes::splat(2.0 * b[i])) * u + Lanes::splat(c[i])
-        };
-        let per_weight = Lanes::splat(1.0) / point(3);
+        let derivative =
+            |i: usize| (L::splat(3.0 * a[i]) * u + L::splat(2.0 * b[i])) * u + L::splat(c[i]);
+        let per_weight = L::splat(1.0) / point(3);
         let position = Lanes3([0, 1, 2].map(point)).scaled(per_weight);
         let velocity = Lanes3([0, 1, 2].map(derivative))
             .minus(position.scaled(derivative(3)))
@@ -271,9 +270,9 @@ impl CurveSegment {
 
     /// Position and unit tangent at eight `u` at once.
     #[inline(always)]
-    fn positions_and_tangents(&self, u: [f32; LANES]) -> (Lanes3, Lanes3) {
-        let (positions, velocities) = self.evaluate_lanes(Lanes::from_array(u));
-        let per_speed = Lanes::splat(1.0) / velocities.length();
+    fn positions_and_tangents<L: Lanes>(&self, u: [f32; LANES]) -> (Lanes3<L>, Lanes3<L>) {
+        let (positions, velocities) = self.evaluate_lanes(L::from_array(u));
+        let per_speed = L::splat(1.0) / velocities.length();
         let tangents = velocities.scaled(per_speed);
         let stands_still = |per_speed: &f32| !(per_speed.is_finite() && *per_speed > 0.0);
         let per_speed = per_speed.to_array();
@@ -290,11 +289,21 @@ impl CurveSegment {
                 }
             }
         }
-        (positions, Lanes3(arrays.map(Lanes::from_array)))
+        (positions, Lanes3(arrays.map(L::from_array)))
     }
 
     /// The `u` at which the segment is `distance` long.
     pub fn u_at_distance(&self, distance: f32) -> f32 {
+        #[inline(always)]
+        fn u_at<L: Lanes>(segment: &CurveSegment, distance: f32) -> f32 {
+            segment.u_at_distance_lanes::<L>(distance)
+        }
+        let segment = self;
+        with_widest_lanes!(u_at, (segment: &CurveSegment, distance: f32) -> f32)
+    }
+
+    #[inline(always)]
+    fn u_at_distance_lanes<L: Lanes>(&self, distance: f32) -> f32 {
         if self.length <= 0.0 {
             return 0.0;
         }
@@ -303,7 +312,7 @@ impl CurveSegment {
         // The start is a guess which assumes the segment is as fast
         // everywhere. Where it is not, a few steps are needed.
         for _ in 0..NEWTON_STEPS {
-            let (length, speed) = self.length_and_speed(u);
+            let (length, speed) = self.length_and_speed::<L>(u);
             if speed < 1e-5 {
                 break;
             }
@@ -492,15 +501,23 @@ impl Transport {
     /// Each lane takes a run of steps on its own, one after the other, and the
     /// runs are put together at the end. The last lane has fewer, and stays at
     /// the end of the segment then, which changes nothing.
-    #[inline(always)]
     fn along(segment: &CurveSegment) -> Self {
+        #[inline(always)]
+        fn along<L: Lanes>(segment: &CurveSegment) -> Transport {
+            Transport::along_lanes::<L>(segment)
+        }
+        with_widest_lanes!(along, (segment: &CurveSegment) -> Transport)
+    }
+
+    #[inline(always)]
+    fn along_lanes<L: Lanes>(segment: &CurveSegment) -> Self {
         let samples = |step: usize| {
-            segment.positions_and_tangents(std::array::from_fn(|lane| {
+            segment.positions_and_tangents::<L>(std::array::from_fn(|lane| {
                 let sample = (lane * STEPS_PER_LANE + step).min(RMF_STEPS as usize);
                 sample as f32 / RMF_STEPS as f32
             }))
         };
-        let (zero, one) = (Lanes::splat(0.0), Lanes::splat(1.0));
+        let (zero, one) = (L::splat(0.0), L::splat(1.0));
         let mut columns = [
             Lanes3([one, zero, zero]),
             Lanes3([zero, one, zero]),
@@ -514,11 +531,11 @@ impl Transport {
             // its length, or 0 for one which leaves everything as it is.
             let v1 = next_position.minus(position);
             let c1 = v1.dot(v1);
-            let k1 = (Lanes::splat(2.0) / c1).where_above(c1, 1e-8);
+            let k1 = (L::splat(2.0) / c1).where_above(c1, 1e-8);
             let v2 = next_tangent.minus(tangent.mirrored(v1, k1));
             let c2 = v2.dot(v2);
             // A step of no length does not turn anything.
-            let k2 = (Lanes::splat(2.0) / c2)
+            let k2 = (L::splat(2.0) / c2)
                 .where_above(c2, 1e-8)
                 .where_above(c1, 1e-8);
             columns = columns.map(|column| column.mirrored(v1, k1).mirrored(v2, k2));
