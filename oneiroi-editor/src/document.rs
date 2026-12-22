@@ -14,7 +14,7 @@ use oneiroi_core::program::ProgramId;
 use oneiroi_core::{
     engine::{Engine, Instance, Metrics, Overflow},
     material::{IMAGE, MaterialSettings, TextureDecl},
-    node::{Card, Drawable, Items, NodeRegistry, PortType},
+    node::{Card, Drawable, Items, NodeRegistry, PortType, SingleStep},
     store::ContentKey,
     tasks::RayonPool,
     types::{DataType, InstanceRow, Scalar, Trait, TypeInfo},
@@ -387,8 +387,8 @@ pub struct ShapeSummary {
     /// Center and radius around each group, a negative radius for an
     /// empty one.
     pub spheres: Vec<[f32; 4]>,
-    /// See [`Drawable::longest_line`].
-    pub longest_line: Option<f32>,
+    /// See [`Drawable::single_step`].
+    pub single_step: Option<SingleStep>,
     pub elements: u32,
     /// How many elements the longest group has.
     pub slots: u32,
@@ -728,7 +728,7 @@ impl Session {
             self.summaries.push(ShapeSummary {
                 key,
                 spheres,
-                longest_line: (drawable.longest_line)(&words),
+                single_step: (drawable.single_step)(&words),
                 elements: len as u32,
                 slots: ranges
                     .iter()

@@ -28,6 +28,7 @@ var<workgroup> mesh_output: MeshOutput;
 // once for all of their vertices.
 var<workgroup> mesh_records: array<u32, MOST_BUNDLED>;
 var<workgroup> mesh_lods: array<Lod, MOST_BUNDLED>;
+var<workgroup> mesh_mirrored: array<u32, MOST_BUNDLED>;
 
 // What the points of each ring share, worked out once for all of them.
 // Every ring has at least two vertices, so there are at most 40 rings in
@@ -112,6 +113,7 @@ fn ms_main(
         let record = lod_order[start + lane];
         mesh_records[lane] = record;
         mesh_lods[lane] = lod_record_lod(record);
+        mesh_mirrored[lane] = u32(lod_record_mirrored(record));
     }
     workgroupBarrier();
 
@@ -159,6 +161,10 @@ fn ms_main(
         var indices = vec3<u32>(a + 1u, c + 1u, c);
         if (local_triangle % 2u == 0u) {
             indices = vec3<u32>(a, a + 1u, c);
+        }
+        // What faces the camera goes around the same way for all.
+        if (mesh_mirrored[k] != 0u) {
+            indices = indices.xzy;
         }
         mesh_output.primitives[triangle] = PrimitiveOutput(indices);
     }

@@ -7,8 +7,8 @@ fn lod_hue(hash: u32) -> vec3<f32> {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    // Both sides are lit the same, a preview should never hide a surface
-    // just because it faces the wrong way.
+    // Both sides are lit the same: the back is only seen where the colours
+    // show which way surfaces face.
     let diffuse = abs(dot(normalize(input.normal), normalize(args.light.xyz)));
     var color = args.color.rgb;
     if (args.debug == LodColors_Detail) {

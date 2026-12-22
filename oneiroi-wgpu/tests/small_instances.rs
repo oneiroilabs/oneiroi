@@ -10,7 +10,7 @@ mod common;
 use glam::{Mat3, Mat4, Quat, Vec3};
 use oneiroi_core::{
     material::{Faces, Lighting, MaterialSettings},
-    node::{Drawable, NodeRegistry},
+    node::{Drawable, NodeRegistry, SingleStep},
     shader::LodColors,
     store::Handle,
     types::{InstanceRow, Similarity},
@@ -19,6 +19,7 @@ use oneiroi_nodes::{
     instance::{Placement, Shape},
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Plane, Sphere, Torus},
+    surface::Surface,
 };
 use oneiroi_wgpu::{AutoDetail, DrawStage, DrawView, Instanced, ViewMaterial};
 use wgpu::util::DeviceExt;
@@ -96,7 +97,7 @@ impl<'a> Scene<'a> {
         }
     }
 
-    fn draw(&self, view_projection: Mat4, longest_line: Option<f32>) -> Drawn {
+    fn draw(&self, view_projection: Mat4, single_step: Option<SingleStep>) -> Drawn {
         let mut stage = DrawStage::new(self.device, FORMAT);
         let view = DrawView {
             view_projection,
@@ -105,7 +106,7 @@ impl<'a> Scene<'a> {
             rings: 1,
             sides: 1,
             auto: Some(AutoDetail {
-                pixels: 8.0,
+                error: 1.0,
                 max_level: 6,
                 viewport: (WIDTH as f32, HEIGHT as f32),
                 colors: LodColors::Shaded,
@@ -156,25 +157,30 @@ impl<'a> Scene<'a> {
                 images: &[],
             }),
         );
-        stage.prepare_instances_view(
-            0,
-            self.device,
-            self.queue,
-            (WIDTH, HEIGHT),
-            self.drawable,
-            &self.shape_page,
-            handle(self.shape.len() as u32),
-            Instanced {
-                rows: (&self.rows, handle(self.rows_len)),
-                groups: (&self.rows, handle(0)),
-                spheres: &[center.extend(radius).to_array()],
-                longest_line,
-                elements,
-                slots: elements,
-                min_pixels: 0.0,
-            },
-            &view,
-        );
+        // The first time only asks for the pipeline of the material.
+        for _ in 0..2 {
+            stage.clear();
+            stage.prepare_instances_view(
+                0,
+                self.device,
+                self.queue,
+                (WIDTH, HEIGHT),
+                self.drawable,
+                &self.shape_page,
+                handle(self.shape.len() as u32),
+                Instanced {
+                    rows: (&self.rows, handle(self.rows_len)),
+                    groups: (&self.rows, handle(0)),
+                    spheres: &[center.extend(radius).to_array()],
+                    single_step,
+                    elements,
+                    slots: elements,
+                    min_pixels: 0.0,
+                },
+                &view,
+            );
+            stage.wait_for_pipelines();
+        }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -252,7 +258,7 @@ fn small_instances_are_drawn_as_if_looked_at() {
 }
 
 /// Draws sheets of `patches` from several views with and without knowing
-/// how long their longest line is. `flat` ones can face away.
+/// how long their single step is off. `flat` ones can face away.
 fn compare<S: Shape>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -262,8 +268,8 @@ fn compare<S: Shape>(
 ) {
     let drawable = registry.drawable(&S::INSTANCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(patches);
-    let longest_line = (drawable.longest_line)(&shape);
-    assert!(longest_line.is_some(), "no patch goes around anything");
+    let single_step = (drawable.single_step)(&shape);
+    assert!(single_step.is_some(), "no patch goes around anything");
     let mut scene = Scene::new(device, queue, drawable, &sheets(), shape);
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let perspective = |eye, target| {
@@ -285,16 +291,19 @@ fn compare<S: Shape>(
     for (name, view) in views {
         scene.faces = Faces::Both;
         let all = scene.draw(view, None);
-        let some = scene.draw(view, longest_line);
+        let some = scene.draw(view, single_step);
         let covered = all.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
         eprintln!(
             "{name_of} {name}: looked at {} of {}, {} triangles, {covered} pixels",
             some.looked_at, all.looked_at, all.triangles
         );
         assert!(covered > 300, "{name}: little was drawn, {covered}");
-        assert!(
-            all.triangles > 2 * all.looked_at || name == "far",
-            "{name}: nothing took more than one step"
+        // Flat ones take a single step however large they are.
+        assert_eq!(
+            all.triangles == 2 * all.looked_at,
+            flat || name == "far",
+            "{name}: {} triangles",
+            all.triangles
         );
         assert!(
             some.looked_at < all.looked_at * 3 / 4,
@@ -307,7 +316,7 @@ fn compare<S: Shape>(
 
         // Seen from one side only, what faces away has to be found.
         scene.faces = Faces::Front;
-        let front = scene.draw(view, longest_line);
+        let front = scene.draw(view, single_step);
         assert_eq!(front.looked_at, all.looked_at, "{name}");
         assert_eq!(front.triangles < all.triangles, flat, "{name}");
     }
@@ -335,7 +344,7 @@ fn small_patches_of_a_large_instance_are_still_left_out() {
         .collect();
     let drawable = registry.drawable(&NurbsPatch::INSTANCES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&spread);
-    let longest_line = (drawable.longest_line)(&shape);
+    let single_step = (drawable.single_step)(&shape);
     let mut row: InstanceRow = bytemuck::Zeroable::zeroed();
     row.transform = Similarity {
         rotation: Quat::IDENTITY.into(),
@@ -349,37 +358,66 @@ fn small_patches_of_a_large_instance_are_still_left_out() {
     };
     // All of it in view.
     let all = scene.draw(from(Vec3::ZERO, 800.0), None);
-    let some = scene.draw(from(Vec3::ZERO, 800.0), longest_line);
+    let some = scene.draw(from(Vec3::ZERO, 800.0), single_step);
     assert_eq!(some.looked_at, 0);
     assert_eq!(some.triangles, all.triangles);
     // Only one end of it.
     let aside = from(Vec3::X * 40.0, 400.0);
     let end = scene.draw(aside, None);
-    let known = scene.draw(aside, longest_line);
+    let known = scene.draw(aside, single_step);
     assert!(0 < end.triangles && end.triangles < all.triangles);
     assert_eq!(known.triangles, end.triangles);
 }
 
-/// How long the longest line of a shape is, and that shapes which go around
+/// How far a shape is off with a single step, and that shapes which go around
 /// something or from point to point have none.
 #[test]
-fn only_open_patches_have_a_longest_line() {
+fn only_open_patches_have_a_single_step() {
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let longest = |shape: &oneiroi_core::types::TypeInfo, words: &[u32]| {
-        (registry.drawable(shape).unwrap().longest_line)(words)
+    let single_step_of = |shape: &oneiroi_core::types::TypeInfo, words: &[u32]| {
+        (registry.drawable(shape).unwrap().single_step)(words)
     };
     let planes = [Plane::new(1.0, 0.5), Plane::new(3.0, 2.0)];
-    let found = longest(&Plane::INSTANCES, bytemuck::cast_slice(&planes)).unwrap();
-    assert!((found - 3.0).abs() < 1e-5, "{found}");
+    let found = single_step_of(&Plane::INSTANCES, bytemuck::cast_slice(&planes));
+    let longest_line = 3.0;
+    let flat = SingleStep {
+        error: 0.0,
+        longest_line,
+    };
+    assert_eq!(found, Some(flat));
+    // At least as far as the two triangles really are off, at the same
+    // place of the patch, and not much further.
+    let (patches, _) = NurbsPatch::examples().remove(0);
+    for patch in &patches {
+        let [a, b, c, d] =
+            [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)].map(|(u, v)| patch.point(u, v).0);
+        let mut off = 0.0f32;
+        for (i, j) in (0..=16).flat_map(|i| (0..=16).map(move |j| (i, j))) {
+            let (u, v) = (i as f32 / 16.0, j as f32 / 16.0);
+            let drawn = match u + v <= 1.0 {
+                true => a + (c - a) * u + (b - a) * v,
+                false => d + (b - d) * (1.0 - u) + (c - d) * (1.0 - v),
+            };
+            off = off.max(drawn.distance(patch.point(u, v).0));
+        }
+        let words: Vec<u32> = bytemuck::pod_collect_to_vec(std::slice::from_ref(patch));
+        let found = single_step_of(&NurbsPatch::INSTANCES, &words)
+            .unwrap()
+            .error;
+        assert!(
+            off <= found && found < 2.5 * off,
+            "off by {off}, not by {found}"
+        );
+    }
     let sphere = [Sphere::new(Vec3::ONE)];
     assert_eq!(
-        longest(&Sphere::INSTANCES, bytemuck::cast_slice(&sphere)),
+        single_step_of(&Sphere::INSTANCES, bytemuck::cast_slice(&sphere)),
         None
     );
     let (tori, _) = Torus::examples().remove(0);
     assert_eq!(
-        longest(&Torus::INSTANCES, bytemuck::cast_slice(&tori)),
+        single_step_of(&Torus::INSTANCES, bytemuck::cast_slice(&tori)),
         None
     );
 }

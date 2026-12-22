@@ -9,11 +9,12 @@ struct InstanceArgs {
     // How many elements the shape has, and its longest group.
     elements: u32,
     slots: u32,
-    // How far from its origin the shape reaches, and how long the longest
-    // line is which is looked along to find its detail, both at scale 1.
-    // 0 where the shape has patches which take more than one step however
-    // small they are.
+    // How far from its origin the shape reaches, and how far it is off
+    // when each of its patches is drawn with a single step, both at scale
+    // 1: less than 0 where some patch takes more however small it is. Then
+    // how long the longest line is which its detail is found along.
     reach: f32,
+    single_step_error: f32,
     longest_line: f32,
     // Whether the view made the rows, in another order every frame.
     scattered: u32,

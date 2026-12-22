@@ -117,6 +117,22 @@ fn lod_line_point(line: u32, step: u32) -> vec2<f32> {
     return mix(a, b, f32(step) / f32(LOD_LINE_POINTS - 1u));
 }
 
+// How far a line is from going on straight and evenly at `b`, between its
+// neighbours `a` and `c` a quarter of the line either way: the difference
+// of its two steps, in pixels. A line which is straight but uneven counts
+// as well: what is drawn with it slides along, texture and shading. Each
+// point comes with its `lod_scale`.
+fn lod_bend(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> f32 {
+    return length(a.xyz - 2.0 * b.xyz + c.xyz) * max(a.w, max(b.w, c.w));
+}
+
+// The most a line bends anywhere, where `most` is what it was before
+// `after`, the bend a quarter of the line behind `before`: a line like an
+// S bends most where it ends, which is as much further on as it was here.
+fn lod_most_bend(most: f32, before: f32, after: f32) -> f32 {
+    return max(most, max(2.0 * before - after, 2.0 * after - before));
+}
+
 // How many different points there are on all lines: the edges share the
 // corners of the piece, and the lines through its middle cross there and
 // end in the middles of the edges.
@@ -157,39 +173,60 @@ fn lod_look_point_of(line: u32, step: u32) -> u32 {
 }
 
 // What `lod_edge_of` adds up of a line, point by point: where it starts,
-// where the point before is, on screen as well, and how long it is so
-// far, in space and on screen. Kept as it goes instead of holding all of
-// its points, which would take more registers than there are.
+// the two points before, how long it is so far, in space and in pixels,
+// and the most it bends.
+// Kept as it goes instead of holding all of its points, which would take
+// more registers than there are.
 struct LodLine {
     first: vec3<f32>,
-    last: vec3<f32>,
-    last_pixels: vec2<f32>,
+    before: vec4<f32>,
+    last: vec4<f32>,
     length: f32,
-    on_screen: f32,
+    pixels: f32,
+    // At `last`, and the most so far.
+    bend: f32,
+    most: f32,
 }
 
 fn lod_line_start(point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> LodLine {
-    *beyond &= lod_beyond(point.position);
+    let clip = lod_clip(point.position);
+    *beyond &= lod_beyond(clip);
     lod_face(facing, point, true);
-    return LodLine(point.position, point.position, lod_pixels(point.position), 0.0, 0.0);
+    let at = vec4<f32>(point.position, lod_scale(clip));
+    return LodLine(point.position, at, at, 0.0, 0.0, 0.0, 0.0);
 }
 
-fn lod_line_step(line: ptr<function, LodLine>, point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) {
-    let next = point.position;
-    let pixels = lod_pixels(next);
-    *beyond &= lod_beyond(next);
+fn lod_line_step(line: ptr<function, LodLine>, step: u32, point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) {
+    let clip = lod_clip(point.position);
+    let next = vec4<f32>(point.position, lod_scale(clip));
+    *beyond &= lod_beyond(clip);
     lod_face(facing, point, false);
-    (*line).length += distance((*line).last, next);
-    (*line).on_screen += distance((*line).last_pixels, pixels);
+    let long = distance((*line).last.xyz, next.xyz);
+    (*line).length += long;
+    (*line).pixels += long * max((*line).last.w, next.w);
+    // The first step has no bend yet, and the second none before. Without
+    // an `if`: with one in the loop of `lod_edge`, `beyond` was lost with
+    // Vulkan on a Radeon RX 7800 XT.
+    let bend = lod_bend((*line).before, (*line).last, next);
+    let before = select(bend, (*line).bend, step > 2u);
+    (*line).most = select((*line).most, lod_most_bend((*line).most, before, bend), step > 1u);
+    (*line).bend = bend;
+    (*line).before = (*line).last;
     (*line).last = next;
-    (*line).last_pixels = pixels;
 }
+
+// With `n` steps along it a line is off by its second derivative over
+// `8 n^2` in the middle of a step. A quarter of the line apart, the
+// difference of two steps is a sixteenth of that derivative, so off by
+// `2 bend / n^2`. For a line which goes all the way around a circle that
+// is a little less than it really is, this makes up for it.
+const LOD_OFF: f32 = 2.4674011;
 
 // How many steps the edge from `first` to `last` gets, `length` long and
-// `on_screen` pixels long on screen, how many it would like to get: its
-// length on screen in steps of the size which was asked for, and that
-// length in pixels.
-fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, on_screen: f32) -> vec3<f32> {
+// `pixels` on screen, how many it would like to get so that it is nowhere
+// further off than was asked for, its length, and its `lod_most_steps`.
+// `bend` is the most it bends, see `lod_bend`.
+fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, pixels: f32, bend: f32) -> vec4<f32> {
     // An edge which ends where it starts goes around something. With
     // fewer than four steps there would be nothing left of that.
     var least = 1.0;
@@ -197,20 +234,51 @@ fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, on_screen: f32) -
         least = 4.0;
     }
     let most = f32(1u << args.max_level);
-    let wanted = max(on_screen / max(args.pixels, 1.0), least);
-    return vec3<f32>(min(wanted, most), wanted, on_screen);
+    let limit = lod_most_steps(pixels);
+    let wanted = max(min(sqrt(LOD_OFF * bend / args.error), limit), least);
+    return vec4<f32>(min(wanted, most), wanted, length, limit);
 }
 
 // `lod_edge_of` line `line` of `sub`, through `LOD_LINE_POINTS` points of
 // it. `beyond` keeps the sides of what the camera sees which all points
 // looked at so far are beyond, `facing` which way they face, see
 // `lod_look`.
-fn lod_edge(sub: Sub, line: u32, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec3<f32> {
+fn lod_edge(sub: Sub, line: u32, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec4<f32> {
     var along = lod_line_start(sub_point(sub, lod_line_point(line, 0u)), beyond, facing);
     for (var step = 1u; step < LOD_LINE_POINTS; step++) {
-        lod_line_step(&along, sub_point(sub, lod_line_point(line, step)), beyond, facing);
+        lod_line_step(&along, step, sub_point(sub, lod_line_point(line, step)), beyond, facing);
     }
-    return lod_edge_of(along.first, along.last, along.length, along.on_screen);
+    return lod_edge_of(along.first, along.last.xyz, along.length, along.pixels, along.most);
+}
+
+// How far a quarter of a piece is from a parallelogram, from its corners:
+// `a` and `b` at one end, `c` and `d` across from them at the other. In
+// pixels. A piece can be twisted while all lines along and across it are
+// straight, or narrower at one end, like the side of a cone, whose texture
+// and shading would be bent at the diagonal of every cell.
+fn lod_twist(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>) -> f32 {
+    return length(a.xyz - b.xyz - c.xyz + d.xyz) * max(max(a.w, b.w), max(c.w, d.w));
+}
+
+// The steps a piece needs which needs `steps` for the lines along and
+// across it, so that it is nowhere further off for `twist`, the most
+// `lod_twist` finds of its quarters. The triangles of a cell are off by a
+// quarter of the twist of the cell, and the whole piece is twisted four
+// times as much as a quarter: so that many cells it takes. The way with
+// fewer steps gets more of them first, up to `limit`, see
+// `lod_most_steps`.
+fn lod_twist_steps(steps: vec2<f32>, twist: f32, limit: vec2<f32>) -> vec2<f32> {
+    let cells = twist / args.error;
+    let even = sqrt(cells);
+    return max(steps, min(min(vec2<f32>(even), cells / steps.yx), limit));
+}
+
+// Whether the triangles of a piece go around the other way than those of
+// a piece whose normal is `cross(across, along)`, as of one which is
+// mirrored: `along` and `across` lead through its middle, which has
+// `normal`.
+fn lod_mirrored(along: vec3<f32>, across: vec3<f32>, normal: vec3<f32>) -> bool {
+    return dot(cross(across, along), normal) < 0.0;
 }
 
 // How fine a piece has to be, whether nothing of it can be on screen, and
@@ -225,9 +293,22 @@ struct LodLook {
     turned_away: bool,
 }
 
-// Looks at the four edges of a piece and at the lines through its middle
-// both ways. The edges say how many steps each of them gets, so that a
-// piece next to it agrees. The middle lines tell how large the inside is
+// The points at v = 0, 0.5 and 1 of a piece at `u`, with their `lod_scale`.
+fn lod_look_across(sub: Sub, u: f32) -> array<vec4<f32>, 3> {
+    let row = sub_row(sub, u);
+    let low = sub_at(sub, row, vec2<f32>(u, 0.0)).position;
+    let middle = sub_at(sub, row, vec2<f32>(u, 0.5)).position;
+    let high = sub_at(sub, row, vec2<f32>(u, 1.0)).position;
+    return array<vec4<f32>, 3>(
+        vec4<f32>(low, lod_scale(lod_clip(low))),
+        vec4<f32>(middle, lod_scale(lod_clip(middle))),
+        vec4<f32>(high, lod_scale(lod_clip(high))),
+    );
+}
+
+// Looks at the four edges of a piece, at the lines through its middle both
+// ways, and at how twisted its quarters are. The edges say how many steps
+// each of them gets, so that a piece next to it agrees. The middle lines tell how large the inside is
 // where that is more than the edges: a sphere of a single patch has its
 // poles for edges, which are points, and its equator in the middle.
 //
@@ -247,23 +328,39 @@ fn lod_look(sub: Sub) -> LodLook {
     let across_to = lod_edge(sub, 3u, &beyond, &facing);
     let middle_along = lod_edge(sub, 4u, &beyond, &facing);
     let middle_across = lod_edge(sub, 5u, &beyond, &facing);
+    // Quarter by quarter, from the lines across it at both ends and in the
+    // middle.
+    let near = lod_look_across(sub, 0.0);
+    let middle = lod_look_across(sub, 0.5);
+    let far = lod_look_across(sub, 1.0);
+    let twist = max(
+        max(
+            lod_twist(near[0], near[1], middle[0], middle[1]),
+            lod_twist(near[1], near[2], middle[1], middle[2]),
+        ),
+        max(
+            lod_twist(middle[0], middle[1], far[0], far[1]),
+            lod_twist(middle[1], middle[2], far[1], far[2]),
+        ),
+    );
     return lod_look_of(
-        array<vec3<f32>, LOD_LINES>(along_from, along_to, across_from, across_to, middle_along, middle_across),
+        array<vec4<f32>, LOD_LINES>(along_from, along_to, across_from, across_to, middle_along, middle_across),
+        twist,
         beyond,
         facing,
     );
 }
 
-// Whether two opposite edges, `first` and `second` pixels long on screen,
-// are both points, next to the line through the middle between them,
-// `middle` pixels long.
+// Whether two opposite edges, `first` and `second` long, are both points,
+// next to the line through the middle between them, `middle` long.
 fn lod_pointed(first: f32, second: f32, middle: f32) -> bool {
     return max(first, second) <= 1e-3 * middle;
 }
 
 // `lod_look` from what `lod_edge_of` says of each of `LOD_LINES`, in turn,
-// and what `beyond` and `facing` are after all of them.
-fn lod_look_of(lines: array<vec3<f32>, LOD_LINES>, beyond: u32, facing: LodFacing) -> LodLook {
+// the most `lod_twist` does of its quarters, and what `beyond` and `facing` are after all of
+// them.
+fn lod_look_of(lines: array<vec4<f32>, LOD_LINES>, twist: f32, beyond: u32, facing: LodFacing) -> LodLook {
     let along_from = lines[0];
     let along_to = lines[1];
     let across_from = lines[2];
@@ -280,17 +377,38 @@ fn lod_look_of(lines: array<vec3<f32>, LOD_LINES>, beyond: u32, facing: LodFacin
         select(1.0, 2.0, lod_pointed(across_from.z, across_to.z, middle_across.z)),
         select(1.0, 2.0, lod_pointed(along_from.z, along_to.z, middle_along.z)),
     );
-    let along = max(vec2<f32>(along_from.x, along_to.x), vec2<f32>(least.x));
-    let across = max(vec2<f32>(across_from.x, across_to.x), vec2<f32>(least.y));
-    let inside = max(
+    var along = max(vec2<f32>(along_from.x, along_to.x), vec2<f32>(least.x));
+    var across = max(vec2<f32>(across_from.x, across_to.x), vec2<f32>(least.y));
+    var inside = max(
         vec2<f32>(max(along.x, along.y), max(across.x, across.y)),
         vec2<f32>(middle_along.x, middle_across.x),
     );
-    let wanted = max(
+    var wanted = max(
         vec2<f32>(max(along_from.y, along_to.y), max(across_from.y, across_to.y)),
         vec2<f32>(middle_along.y, middle_across.y),
     );
+    // The edges stay as they are: a twist does not bend them.
+    let limit = vec2<f32>(
+        max(middle_along.w, max(along_from.w, along_to.w)),
+        max(middle_across.w, max(across_from.w, across_to.w)),
+    );
+    inside = min(lod_twist_steps(inside, twist, limit), vec2<f32>(f32(1u << args.max_level)));
+    wanted = lod_twist_steps(wanted, twist, limit);
+    // An edge which is a point, like the tip of a cone, meets what is next
+    // to it however many steps it has. With those of the inside, each cell
+    // has the normal and texture there of where it goes around the point.
+    along = select(along, inside.xx, vec2<f32>(along_from.z, along_to.z) <= vec2<f32>(1e-3 * middle_along.z));
+    across = select(across, inside.yy, vec2<f32>(across_from.z, across_to.z) <= vec2<f32>(1e-3 * middle_across.z));
     return LodLook(Lod(along, across, inside), beyond != 0u, wanted, lod_turned_away(facing));
+}
+
+// Set in the word of a record which says which piece it is, where its
+// triangles have to go around the other way than the grid does: where
+// either the piece is mirrored, see `lod_mirrored`, or the camera is.
+const LOD_MIRRORED: u32 = 1u << 24u;
+
+fn lod_record_mirrored(record: u32) -> bool {
+    return (lod_records[record * LOD_RECORD_WORDS + 1u] & LOD_MIRRORED) != 0u;
 }
 
 // Record `record` of the prepass: the piece it is, and how fine it is

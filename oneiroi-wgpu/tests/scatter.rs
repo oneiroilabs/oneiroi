@@ -218,7 +218,7 @@ impl Scene {
             rings: 1,
             sides: 1,
             auto: Some(AutoDetail {
-                pixels: 4.0,
+                error: 0.25,
                 max_level: 6,
                 viewport: (SIZE as f32, SIZE as f32),
                 colors: LodColors::Shaded,
@@ -250,7 +250,7 @@ impl Scene {
             ),
             spheres: &self.spheres,
             // Spheres go from pole to pole, which takes two steps.
-            longest_line: None,
+            single_step: None,
             shape_elements: self.shape_len / Sphere::INFO.words,
             slots: self.slots,
             budget,
@@ -678,7 +678,9 @@ fn a_copy_keeps_its_number_while_the_view_moves() {
             let covered = points
                 .iter()
                 .any(|other| other != point && to_pixels(*other).distance(center) < near);
-            let at = center.lerp(edge, 0.75).floor().as_ivec2();
+            // Outside of the smaller one, and inside of the larger one even
+            // where it is so small that it is drawn with four corners.
+            let at = center.lerp(edge, 0.65).floor().as_ivec2();
             let inside = at.cmpge(glam::IVec2::ZERO).all()
                 && at.cmplt(glam::IVec2::splat(SIZE as i32)).all();
             (inside && !covered)

@@ -250,6 +250,34 @@ fn the_eye_is_found_from_where_the_camera_looks() {
     assert_eq!(eye_of(Mat4::ZERO), [0.0; 4]);
 }
 
+/// Seen by a camera, a triangle which turns against the clock turns the
+/// other way exactly where the camera is said to mirror.
+#[test]
+fn a_camera_mirrors_where_triangles_turn_the_other_way() {
+    use glam::{Mat4, Vec3};
+    let eye = Vec3::new(3.0, -2.0, 5.0);
+    let (left, right) = (
+        Mat4::look_at_lh(eye, Vec3::ZERO, Vec3::Y),
+        Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y),
+    );
+    let flipped = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+    let cameras = [
+        Mat4::perspective_infinite_reverse_lh(0.8, 1.5, 0.1) * left,
+        Mat4::perspective_infinite_reverse_rh(0.8, 1.5, 0.1) * right,
+        flipped * Mat4::perspective_infinite_reverse_rh(0.8, 1.5, 0.1) * right,
+        Mat4::orthographic_lh(-4.0, 4.0, -3.0, 3.0, 50.0, 0.1) * left,
+        Mat4::orthographic_rh(-4.0, 4.0, -3.0, 3.0, 50.0, 0.1) * right,
+    ];
+    // Around the way back to the camera, so its front is what is seen.
+    let (x, y) = eye.normalize().any_orthonormal_pair();
+    let triangle = [Vec3::ZERO, x, y];
+    for (camera, mirrored) in cameras.into_iter().zip([true, false, true, true, false]) {
+        let [a, b, c] = triangle.map(|corner| camera.project_point3(corner).truncate());
+        assert_eq!((b - a).perp_dot(c - a) < 0.0, mirrored, "{camera}");
+        assert_eq!(mirrors(camera), mirrored, "{camera}");
+    }
+}
+
 /// The draw of every bucket starts where `cs_buckets` says, after all
 /// buckets before it, and finds its own bucket and each of its vertices
 /// there in turn.
@@ -285,7 +313,7 @@ fn surface_at(piece: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
 }
 ",
     bounds: |_| None,
-    longest_line: |_| None,
+    single_step: |_| None,
     split: false,
     meters: false,
     scatter: None,
@@ -363,6 +391,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             elements,
             slots,
             reach,
+            single_step_error,
             longest_line,
             scattered; _padding
         }
@@ -383,7 +412,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             color,
             eye,
             viewport,
-            pixels,
+            error,
             offset,
             max_level,
             debug,
@@ -392,7 +421,9 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             extra,
             max_split,
             runs,
-            groups
+            groups,
+            mirrored;
+            _padding
         }
     );
 }

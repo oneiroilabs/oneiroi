@@ -15,9 +15,15 @@ fn vs_main(@location(0) bucket_and_vertex: u32, @builtin(instance_index) instanc
         vec2<u32>(0u, 0u), vec2<u32>(0u, 1u), vec2<u32>(1u, 0u),
         vec2<u32>(0u, 1u), vec2<u32>(1u, 1u), vec2<u32>(1u, 0u),
     );
-    let index = vec2<u32>(cell / across, cell % across) + corners[vertex % 6u];
-
     let record = lod_order[lod_state[LOD_BASES + bucket] + instance];
+    // What faces the camera goes around the same way for all: a mirrored
+    // piece takes the corners of each triangle the other way round.
+    var corner = vertex % 6u;
+    if (lod_record_mirrored(record)) {
+        corner = corner - corner % 3u + (3u - corner % 3u) % 3u;
+    }
+    let index = vec2<u32>(cell / across, cell % across) + corners[corner];
+
     let lod = lod_record_lod(record);
     let sub = lod_record_sub(record);
     let uv = lod_uv(lod, levels, index);

@@ -61,10 +61,13 @@ pub struct InstanceArgs {
     pub slots: u32,
     /// How far from its origin the shape reaches at scale 1.
     pub reach: f32,
-    /// [`Drawable::longest_line`](crate::node::Drawable::longest_line) of
-    /// the shape, or `0` if it has none: instances whose lines are all
-    /// shorter than a step on screen are drawn with a single step for
-    /// every patch, without looking at any.
+    /// [`SingleStep::error`](crate::node::SingleStep::error) of the shape,
+    /// or less than 0 if it has none: instances which are close enough with
+    /// a single step for every patch, or too small for more, are drawn like
+    /// that, without looking at any.
+    pub single_step_error: f32,
+    /// [`SingleStep::longest_line`](crate::node::SingleStep::longest_line)
+    /// of the shape.
     pub longest_line: f32,
     /// Not zero if the view made the rows for itself, see [`scatter`]. They
     /// are in another order every frame, so [`InstanceRow::first`] is the
@@ -73,7 +76,7 @@ pub struct InstanceArgs {
     /// [`scatter`]: super::scatter
     /// [`InstanceRow::first`]: crate::types::InstanceRow::first
     pub scattered: u32,
-    pub _padding: [u32; 3],
+    pub _padding: [u32; 2],
 }
 
 /// The uniform of [`cull`].
@@ -152,8 +155,9 @@ pub struct LodArgs {
     pub eye: [f32; 4],
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
-    /// How long a step along an edge should be on screen, in pixels.
-    pub pixels: f32,
+    /// How far what is drawn may be off from the surface on screen, in
+    /// pixels: more than 0.
+    pub error: f32,
     /// The word the first patch starts at in the page.
     pub offset: u32,
     /// Patches never get finer than `2^max_level` steps along a side.
@@ -183,6 +187,18 @@ pub struct LodArgs {
     /// with a pipeline of its own: at least 1, at most [`LOD_MAX_GROUPS`].
     /// Each has a block of [`LOD_GROUP_WORDS`] in the state.
     pub groups: u32,
+    /// Whether the camera [mirrors](mirrors) what it sees, 1 or 0.
+    pub mirrored: u32,
+    pub _padding: [u32; 3],
+}
+
+/// Whether a camera which sees through `view_projection`, with reversed
+/// depth like everything drawn here, mirrors the world: what turns
+/// against the clock seen from in front turns with it on screen. One
+/// which looks along its own positive z does, a left-handed one, since
+/// the world is right-handed.
+pub fn mirrors(view_projection: glam::Mat4) -> bool {
+    view_projection.determinant() < 0.0
 }
 
 /// [`LodArgs::eye`] of a camera which sees through `view_projection`,

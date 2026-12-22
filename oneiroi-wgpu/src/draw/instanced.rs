@@ -1,6 +1,6 @@
 //! What is drawn of instances besides the elements of their shape.
 
-use oneiroi_core::store::Handle;
+use oneiroi_core::{node::SingleStep, store::Handle};
 
 /// What is drawn of instances besides the elements of their shape: the
 /// rows, and the offsets of the groups of the shape, each in the buffer of
@@ -12,10 +12,10 @@ pub struct Instanced<'a> {
     /// A sphere around each group of the shape: center and radius, a
     /// negative radius for a group without anything in it.
     pub spheres: &'a [[f32; 4]],
-    /// [`Drawable::longest_line`](oneiroi_core::node::Drawable::longest_line)
+    /// [`Drawable::single_step`](oneiroi_core::node::Drawable::single_step)
     /// of the shape, which lets small instances be drawn without looking
     /// at their patches first. `None` looks at all of them.
-    pub longest_line: Option<f32>,
+    pub single_step: Option<SingleStep>,
     /// How many elements the shape has, and its longest group.
     pub elements: u32,
     pub slots: u32,

@@ -41,9 +41,9 @@ use crate::textures::{Textures, wake};
 /// How finely surfaces are drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Detail {
-    /// Every step along a surface is about this long on screen, in pixels.
-    /// The finer it is, the more triangles everything gets.
-    Pixels(f32),
+    /// Surfaces are drawn at most about this far off on screen, in pixels.
+    /// The less it is, the more triangles everything curved gets.
+    Error(f32),
     /// As fine as this many triangles allow, whatever is in view.
     Triangles(u32),
 }
@@ -66,9 +66,9 @@ const SCATTER_FADE: f32 = 6.0;
 /// A patch of a surface gets at most `2^MAX_LEVEL` steps along a side.
 const MAX_LEVEL: u32 = 6;
 
-/// How long a step of a surface is in the sun's shadow map, in its texels:
-/// coarser than on screen, since a shadow is blurred over a few anyway.
-const SHADOW_PIXELS: f32 = 8.0;
+/// How far a surface may be off in the sun's shadow map, in its texels:
+/// more than on screen, since a shadow is blurred over a few anyway.
+const SHADOW_ERROR: f32 = 1.0;
 
 /// Shows what a [`Session`] shows. Drag with the middle mouse button to
 /// orbit, scroll to zoom.
@@ -466,7 +466,7 @@ impl Pipeline for PreviewPipeline {
             uploaded: None,
             bounds: (0.0, 0.0, 1.0, 1.0),
             hdr: None,
-            budget: DetailBudget::new(0, 8.0),
+            budget: DetailBudget::new(0, 0.5),
             textures: Textures::new(),
             bakes: Bakes::default(),
             materials: FrameMaterials::default(),
@@ -656,11 +656,11 @@ impl Shot {
             sides: 1,
             // A surface gets as much detail as there is to see of it.
             auto: Some(AutoDetail {
-                pixels: match self.detail {
-                    Detail::Pixels(pixels) => pixels,
+                error: match self.detail {
+                    Detail::Error(error) => error,
                     Detail::Triangles(triangles) => {
                         pipeline.budget.triangles = triangles;
-                        pipeline.budget.pixels()
+                        pipeline.budget.error()
                     }
                 },
                 max_level: MAX_LEVEL,
@@ -730,7 +730,7 @@ impl Shot {
                     view_projection: shadow.view_projection,
                     rings: 1,
                     auto: view.auto.map(|auto| AutoDetail {
-                        pixels: SHADOW_PIXELS,
+                        error: SHADOW_ERROR,
                         viewport: (SHADOW_SIZE as f32, SHADOW_SIZE as f32),
                         colors: LodColors::Shaded,
                         count: false,
@@ -853,7 +853,7 @@ impl Shot {
                                     elements: (points_page, points),
                                     groups: (groups_page, groups),
                                     spheres: &summary.spheres,
-                                    longest_line: summary.longest_line,
+                                    single_step: summary.single_step,
                                     shape_elements: summary.elements,
                                     slots: summary.slots,
                                     budget: SCATTER_BUDGET,
@@ -881,7 +881,7 @@ impl Shot {
                                     rows: (rows_page, rows),
                                     groups: (groups_page, groups),
                                     spheres: &summary.spheres,
-                                    longest_line: summary.longest_line,
+                                    single_step: summary.single_step,
                                     elements: summary.elements,
                                     slots: summary.slots,
                                     // Smaller than a pixel across is too small

@@ -7,7 +7,7 @@ use std::{
 };
 
 use oneiroi_core::{
-    material::MaterialSettings,
+    material::{Faces, MaterialSettings},
     node::{Drawable, Topology},
     shader::{
         self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodMethod, MATERIAL_BINDING,
@@ -32,6 +32,20 @@ use crate::{
 pub(super) enum Kind {
     Fixed,
     Lod(LodMethod),
+    /// [`Kind::Lod`] with the back of everything drawn as well, for
+    /// [`LodColors::Facing`](oneiroi_core::shader::LodColors::Facing).
+    /// Compiled once it is asked for, never with a material.
+    LodBothSides(LodMethod),
+}
+
+impl Kind {
+    /// How it picks its own detail, if it does.
+    pub(super) fn lod(self) -> Option<LodMethod> {
+        match self {
+            Self::Fixed => None,
+            Self::Lod(method) | Self::LodBothSides(method) => Some(method),
+        }
+    }
 }
 
 /// The pipeline of the shader `kind` of `drawable`, or why it has none.
@@ -42,9 +56,9 @@ pub(super) fn compile(
     drawable: &Drawable,
     kind: Kind,
 ) -> Result<Pipeline, ShaderError> {
-    let (wgsl, prepass) = match kind {
-        Kind::Fixed => shader::draw(drawable).map(|shader| (shader.wgsl, None)),
-        Kind::Lod(method) => shader::draw_lod(drawable, method).map(|shader| {
+    let (wgsl, prepass) = match kind.lod() {
+        None => shader::draw(drawable).map(|shader| (shader.wgsl, None)),
+        Some(method) => shader::draw_lod(drawable, method).map(|shader| {
             let prepass = match prepass_views(device) {
                 Some(_) => shader.prepass,
                 None => shader.prepass_alone,
@@ -60,6 +74,10 @@ pub(super) fn compile(
         kind,
         &wgsl,
         Variant::Default(prepass.as_deref()),
+        match kind {
+            Kind::Lod(_) => Faces::Front,
+            Kind::Fixed | Kind::LodBothSides(_) => Faces::Both,
+        },
     )
     .map_err(|message| ShaderError::Invalid {
         node: drawable.ty.name,
@@ -175,23 +193,32 @@ pub(super) fn compile_material(
         (Pass::Depth, OPAQUE_DEPTH) => Variant::OpaqueDepth,
         (Pass::Depth, _) => Variant::MaskDepth(job.images, slots),
     };
-    let wgsl = match (kind, variant) {
-        (Kind::Fixed, Variant::OpaqueDepth) => {
-            shader::draw(&job.drawable).map(|shader| shader.wgsl)
-        }
-        (Kind::Lod(method), Variant::OpaqueDepth) => {
+    let wgsl = match (kind.lod(), variant) {
+        (None, Variant::OpaqueDepth) => shader::draw(&job.drawable).map(|shader| shader.wgsl),
+        (Some(method), Variant::OpaqueDepth) => {
             shader::draw_lod(&job.drawable, method).map(|shader| shader.wgsl)
         }
-        (Kind::Fixed, _) => {
-            shader::draw_with(&job.drawable, Some(material)).map(|shader| shader.wgsl)
-        }
-        (Kind::Lod(method), _) => shader::draw_lod_with(&job.drawable, method, material),
+        (None, _) => shader::draw_with(&job.drawable, Some(material)).map(|shader| shader.wgsl),
+        (Some(method), _) => shader::draw_lod_with(&job.drawable, method, material),
     }?;
-    try_build(device, format, cache, &job.drawable, kind, &wgsl, variant).map_err(|message| {
-        ShaderError::Invalid {
-            node: job.drawable.ty.name,
-            message,
-        }
+    // The depth of opaque materials is shared by those of either faces.
+    let faces = match (kind, variant) {
+        (Kind::Fixed | Kind::LodBothSides(_), _) | (_, Variant::OpaqueDepth) => Faces::Both,
+        (Kind::Lod(_), _) => job.settings.faces,
+    };
+    try_build(
+        device,
+        format,
+        cache,
+        &job.drawable,
+        kind,
+        &wgsl,
+        variant,
+        faces,
+    )
+    .map_err(|message| ShaderError::Invalid {
+        node: job.drawable.ty.name,
+        message,
     })
 }
 
@@ -342,10 +369,11 @@ fn try_build(
     kind: Kind,
     wgsl: &str,
     variant: Variant<'_>,
+    faces: Faces,
 ) -> Result<Pipeline, String> {
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipeline = build(device, format, cache, drawable, kind, wgsl, variant);
+    let pipeline = build(device, format, cache, drawable, kind, wgsl, variant, faces);
     let errors = [
         pollster::block_on(validation.pop()),
         pollster::block_on(internal.pop()),
@@ -364,8 +392,9 @@ fn build(
     kind: Kind,
     wgsl: &str,
     variant: Variant<'_>,
+    faces: Faces,
 ) -> Pipeline {
-    let mesh = kind == Kind::Lod(LodMethod::MeshShader);
+    let mesh = kind.lod() == Some(LodMethod::MeshShader);
     let visibility = match mesh {
         true => wgpu::ShaderStages::TASK | wgpu::ShaderStages::MESH | wgpu::ShaderStages::FRAGMENT,
         false => wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -395,7 +424,7 @@ fn build(
         entries.extend(instanced_entries(buffer));
     }
     // What the prepass found, only read.
-    if let Kind::Lod(_) = kind {
+    if kind.lod().is_some() {
         entries.extend(lod_entries(buffer, true));
     }
     // The constants and images of the material, only for its fragments.
@@ -487,7 +516,13 @@ fn build(
             Topology::Surface => wgpu::PrimitiveTopology::TriangleList,
             Topology::Line => wgpu::PrimitiveTopology::LineList,
         },
-        cull_mode: None,
+        // What picks its own detail draws triangles which go around
+        // against the clock where their front is seen, see `lod_mirrored`.
+        front_face: wgpu::FrontFace::Ccw,
+        cull_mode: match faces {
+            Faces::Front => Some(wgpu::Face::Back),
+            Faces::Both => None,
+        },
         ..Default::default()
     };
     let depth_stencil = Some(wgpu::DepthStencilState {
@@ -524,7 +559,7 @@ fn build(
             depth_stencil,
             multisample: wgpu::MultisampleState::default(),
             multiview: None,
-            cache: cache.map(|cache| cache.get((wgsl, format, "ms_main", tag))),
+            cache: cache.map(|cache| cache.get((wgsl, format, "ms_main", tag, faces))),
         })
     } else {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -534,7 +569,8 @@ fn build(
                 module: &module,
                 entry_point: Some("vs_main"),
                 buffers: match kind {
-                    Kind::Lod(LodMethod::VertexPulling) => &BUCKET_VERTEX_LAYOUT,
+                    Kind::Lod(LodMethod::VertexPulling)
+                    | Kind::LodBothSides(LodMethod::VertexPulling) => &BUCKET_VERTEX_LAYOUT,
                     _ => &[],
                 },
                 compilation_options: Default::default(),
@@ -544,7 +580,7 @@ fn build(
             depth_stencil,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: cache.map(|cache| cache.get((wgsl, format, "vs_main", tag))),
+            cache: cache.map(|cache| cache.get((wgsl, format, "vs_main", tag, faces))),
         })
     };
     let lod = match variant {
@@ -743,7 +779,7 @@ impl DrawStage {
                 self.pipelines.insert(key, Some(pipeline));
             }
             (Job::Draw(key), Built::Draw(Err(error)))
-                if key.kind == Kind::Lod(LodMethod::MeshShader) =>
+                if key.kind.lod() == Some(LodMethod::MeshShader) =>
             {
                 // Drawn with vertex shaders instead, which are compiled
                 // where they are needed.

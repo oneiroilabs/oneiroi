@@ -154,7 +154,7 @@ pub const CIRCLE_LINE: Drawable = Drawable {
             .reduce(f32::max)?;
         Some((glam::Vec3::ZERO, radius))
     },
-    longest_line: |_| None,
+    single_step: |_| None,
     split: false,
     meters: false,
     scatter: None,

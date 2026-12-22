@@ -4,7 +4,7 @@ use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{
         CullArgs, DrawArgs, InstanceArgs, LOD_RECORD_WORDS, LodArgs, LodColors, LodMethod,
-        LodShader, MAX_LOD_LEVEL, ScatterArgs, eye_of,
+        LodShader, MAX_LOD_LEVEL, ScatterArgs, eye_of, mirrors,
     },
     store::Handle,
 };
@@ -186,9 +186,15 @@ impl DrawStage {
         // shaders where the device has them.
         let auto = view.auto.filter(|_| drawable.topology == Topology::Surface);
         let kind = loop {
-            let kind = match auto {
-                Some(_) if self.mesh_shaders => Kind::Lod(LodMethod::MeshShader),
-                Some(_) => Kind::Lod(LodMethod::VertexPulling),
+            let method = match self.mesh_shaders {
+                true => LodMethod::MeshShader,
+                false => LodMethod::VertexPulling,
+            };
+            let kind = match auto.map(|auto| auto.colors) {
+                Some(LodColors::Facing) => Kind::LodBothSides(method),
+                Some(LodColors::Shaded | LodColors::Detail | LodColors::Meshlets) => {
+                    Kind::Lod(method)
+                }
                 None => Kind::Fixed,
             };
             let key = DrawKey::new(drawable, kind);
@@ -220,7 +226,7 @@ impl DrawStage {
                 }
                 // Where the backend can not take the mesh shaders, every
                 // surface is drawn with vertex shaders instead.
-                Err(error) if kind == Kind::Lod(LodMethod::MeshShader) => {
+                Err(error) if kind.lod() == Some(LodMethod::MeshShader) => {
                     eprintln!("oneiroi: drawing without mesh shaders: {error}");
                     self.errors.push(error);
                     self.mesh_shaders = false;
@@ -326,7 +332,7 @@ impl DrawStage {
                     ),
                     groups: scattered.groups,
                     spheres: scattered.spheres,
-                    longest_line: scattered.longest_line,
+                    single_step: scattered.single_step,
                     elements: scattered.shape_elements,
                     slots: scattered.slots,
                     min_pixels: scattered.min_pixels,
@@ -356,9 +362,10 @@ impl DrawStage {
                 elements: instanced.elements,
                 slots: instanced.slots,
                 reach: reach(instanced.spheres),
-                longest_line: instanced.longest_line.unwrap_or(0.0),
+                single_step_error: instanced.single_step.map_or(-1.0, |step| step.error),
+                longest_line: instanced.single_step.map_or(0.0, |step| step.longest_line),
                 scattered: scattered.is_some() as u32,
-                _padding: [0; 3],
+                _padding: [0; 2],
             };
             let args = self.uniforms.get_mut().expect("never poisoned").set(
                 index,
@@ -380,8 +387,8 @@ impl DrawStage {
 
         // How many patches there can be, each with a record of its own.
         let capacity = instanced.map_or(instances, |instanced| instances * instanced.slots);
-        let (uniform, mut draw, vertices, count) = match (kind, auto) {
-            (Kind::Lod(method), Some(auto)) => {
+        let (uniform, mut draw, vertices, count) = match (kind.lod(), auto) {
+            (Some(method), Some(auto)) => {
                 let max_level = auto.max_level.min(match method {
                     LodMethod::MeshShader => LodShader::MESH_MAX_LEVEL,
                     LodMethod::VertexPulling => MAX_LOD_LEVEL,
@@ -402,7 +409,8 @@ impl DrawStage {
                         false => [0.0; 4],
                     },
                     viewport: [auto.viewport.0.max(1.0), auto.viewport.1.max(1.0)],
-                    pixels: auto.pixels,
+                    // 0 would ask for more steps than any number.
+                    error: auto.error.max(1e-3),
                     offset: handle.offset,
                     max_level,
                     debug: auto.colors as u32,
@@ -412,6 +420,8 @@ impl DrawStage {
                     max_split,
                     runs: grouping.as_ref().map_or(0, |grouping| grouping.runs()),
                     groups: grouping.as_ref().map_or(1, |grouping| grouping.groups()),
+                    mirrored: mirrors(view.view_projection) as u32,
+                    _padding: [0; 3],
                 };
                 let args = self.uniforms.get_mut().expect("never poisoned").set(
                     index,
