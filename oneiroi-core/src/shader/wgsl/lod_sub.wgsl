@@ -117,6 +117,45 @@ fn lod_line_point(line: u32, step: u32) -> vec2<f32> {
     return mix(a, b, f32(step) / f32(LOD_LINE_POINTS - 1u));
 }
 
+// How many different points there are on all lines: the edges share the
+// corners of the piece, and the lines through its middle cross there and
+// end in the middles of the edges.
+const LOD_LOOK_POINTS: u32 = 21u;
+
+// Point `index` of `LOD_LOOK_POINTS`: 5 along each of the lines which run
+// along the piece, at v = 0, 1 and 0.5, then the 2 which are left of each
+// of the lines across it, at u = 0, 0.5 and 1.
+fn lod_look_point(index: u32) -> vec2<f32> {
+    if (index < 3u * LOD_LINE_POINTS) {
+        let row = index / LOD_LINE_POINTS;
+        return vec2<f32>(
+            f32(index % LOD_LINE_POINTS) / f32(LOD_LINE_POINTS - 1u),
+            select(f32(row), 0.5, row == 2u),
+        );
+    }
+    let left = index - 3u * LOD_LINE_POINTS;
+    return vec2<f32>(f32(left / 2u) * 0.5, 0.25 + 0.5 * f32(left % 2u));
+}
+
+// Which of those `lod_line_point(line, step)` is.
+fn lod_look_point_of(line: u32, step: u32) -> u32 {
+    // Lines 0, 1 and 4 run along the piece.
+    if (line < 2u) {
+        return line * LOD_LINE_POINTS + step;
+    }
+    if (line == 4u) {
+        return 2u * LOD_LINE_POINTS + step;
+    }
+    // Lines 2, 5 and 3 run across it, from the point at `u` of the first
+    // row through the one of the middle row to the one of the second.
+    let across = select(select(0u, 2u, line == 3u), 1u, line == 5u);
+    if ((step & 1u) == 1u) {
+        return 3u * LOD_LINE_POINTS + across * 2u + step / 2u;
+    }
+    let row = select(select(0u, 2u, step == 2u), 1u, step == 4u);
+    return row * LOD_LINE_POINTS + across * 2u;
+}
+
 // What `lod_edge_of` adds up of a line, point by point: where it starts,
 // where the point before is, on screen as well, and how long it is so
 // far, in space and on screen. Kept as it goes instead of holding all of

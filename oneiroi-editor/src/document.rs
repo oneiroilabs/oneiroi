@@ -330,6 +330,8 @@ pub struct ShapeSummary {
     /// Center and radius around each group, a negative radius for an
     /// empty one.
     pub spheres: Vec<[f32; 4]>,
+    /// See [`Drawable::longest_line`].
+    pub longest_line: Option<f32>,
     pub elements: u32,
     /// How many elements the longest group has.
     pub slots: u32,
@@ -569,6 +571,7 @@ impl Session {
             self.summaries.push(ShapeSummary {
                 key,
                 spheres,
+                longest_line: (drawable.longest_line)(&words),
                 elements: len as u32,
                 slots: ranges
                     .iter()
