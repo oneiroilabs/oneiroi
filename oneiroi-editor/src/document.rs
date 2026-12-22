@@ -2044,7 +2044,7 @@ impl Document {
             // Nothing can be typed in, so it is linked or it is nothing.
             let unset = match port.required || !port.default.is_empty() {
                 true => "needs a link",
-                false => "none",
+                false => crate::look::unlinked(port).unwrap_or("none"),
             };
             return Some((unset.into(), false));
         }
@@ -2945,6 +2945,24 @@ mod tests {
         );
         let json = document.to_json();
         assert!(json.contains("textures/bricks 2.png"), "{json}");
+    }
+
+    #[test]
+    fn an_unlinked_uv_is_told_to_be_the_surface_uv() {
+        let (mut document, [_, _, sweep, _]) = meshed();
+        let texture = document.add_node("material.texture", [0.0, 0.0]);
+        let tip = |document: &Document, node, name: &str| {
+            let view = document.view(node).unwrap();
+            let port = view.inputs.iter().find(|port| port.name == name).unwrap();
+            crate::look::input_tip(document, port)
+        };
+        assert_eq!(
+            document.input_text(texture, "uv").unwrap(),
+            ("Surface UV".into(), false)
+        );
+        assert!(tip(&document, texture, "uv").contains("without a link it is the Surface UV"));
+        // Other inputs which are left out are still nothing.
+        assert!(tip(&document, sweep, "scale").contains("does without it"));
     }
 
     #[test]
