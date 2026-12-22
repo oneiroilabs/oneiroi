@@ -25,6 +25,7 @@ mod lanes;
 pub mod material;
 pub mod nurbs_surface;
 mod parallel;
+pub mod points;
 pub mod primitive;
 pub mod surface;
 pub mod value;
@@ -33,6 +34,7 @@ pub mod value;
 pub fn register(registry: &mut NodeRegistry) {
     curve::register(registry);
     value::register(registry);
+    points::register(registry);
     instance::register(registry);
     nurbs_surface::register(registry);
     primitive::dim3::register(registry);
@@ -62,6 +64,10 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &value::SEPARATE_XYZ_META,
         &value::MIX_META,
         &value::NOISE_META,
+        &value::RANDOM_META,
+        &value::MAP_RANGE_META,
+        &value::VECTOR_MATH_META,
+        &value::DISTANCE_META,
         &value::TO_WHOLE_META,
         &value::TO_NUMBER_META,
         &curve::NURBS_META,
@@ -77,6 +83,9 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &curve::TO_CONTROL_POINTS_META,
         &curve::CURVE_2D_META,
         &surface::MESH_META,
+        &points::LINE_META,
+        &points::GRID_META,
+        &points::CIRCLE_META,
         &instance::INSTANCE_META,
         &instance::TRANSFORM_META,
         &instance::REALIZE_META,

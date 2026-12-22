@@ -1,6 +1,9 @@
 //! Values as nodes, so a list typed in once can be linked to many places.
 
 mod noise;
+mod random;
+mod range;
+mod vector;
 
 use glam::Vec3;
 use oneiroi_core::{
@@ -16,6 +19,15 @@ use oneiroi_core::{
 #[cfg(feature = "meta")]
 pub use noise::NOISE_META;
 pub use noise::{NOISE, NOISE_PIXELS, NOISE_VALUES, noise};
+pub use random::RANDOM;
+#[cfg(feature = "meta")]
+pub use random::RANDOM_META;
+pub use range::MAP_RANGE;
+#[cfg(feature = "meta")]
+pub use range::MAP_RANGE_META;
+pub use vector::{DISTANCE, VECTOR_MATH, VectorOperation};
+#[cfg(feature = "meta")]
+pub use vector::{DISTANCE_META, VECTOR_MATH_META};
 
 fn pass<T: DataType>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     outputs.set(0, inputs.get::<T>(0));
@@ -84,11 +96,25 @@ pub enum MathOperation {
     Divide = 3,
     Minimum = 4,
     Maximum = 5,
+    /// Of what is below `0`, as of `0`: only whole powers of it exist.
+    Power = 6,
+    /// What is left of `a` after taking away `b` as often as it fits. It
+    /// counts up from `0` below `0` too, so patterns go on through it.
+    Modulo = 7,
+    /// `a` rounded down to a multiple of `b`.
+    Snap = 8,
+    /// `a` without its sign.
+    Absolute = 9,
+    /// The sine of `a` degrees, times `b`.
+    Sine = 10,
+    /// The cosine of `a` degrees, times `b`.
+    Cosine = 11,
 }
 
 impl MathOperation {
     pub const CHOICES: &[&str] = &[
-        "add", "subtract", "multiply", "divide", "minimum", "maximum",
+        "add", "subtract", "multiply", "divide", "minimum", "maximum", "power", "modulo", "snap",
+        "absolute", "sine", "cosine",
     ];
 
     const WGSL: &str = wgsl_words!(MathOperation {
@@ -98,6 +124,12 @@ impl MathOperation {
         Divide,
         Minimum,
         Maximum,
+        Power,
+        Modulo,
+        Snap,
+        Absolute,
+        Sine,
+        Cosine,
     });
 
     /// The operation of choice `index`. Like the shader, anything beyond
@@ -109,7 +141,13 @@ impl MathOperation {
             2 => Self::Multiply,
             3 => Self::Divide,
             4 => Self::Minimum,
-            _ => Self::Maximum,
+            5 => Self::Maximum,
+            6 => Self::Power,
+            7 => Self::Modulo,
+            8 => Self::Snap,
+            9 => Self::Absolute,
+            10 => Self::Sine,
+            _ => Self::Cosine,
         }
     }
 
@@ -121,6 +159,15 @@ impl MathOperation {
             Self::Divide => a / b,
             Self::Minimum => a.min(b),
             Self::Maximum => a.max(b),
+            Self::Power if b == 0.0 => 1.0,
+            Self::Power => a.max(0.0).powf(b),
+            Self::Modulo if b == 0.0 => 0.0,
+            Self::Modulo => a - b * (a / b).floor(),
+            Self::Snap if b == 0.0 => a,
+            Self::Snap => b * (a / b).floor(),
+            Self::Absolute => a.abs(),
+            Self::Sine => a.to_radians().sin() * b,
+            Self::Cosine => a.to_radians().cos() * b,
         }
     }
 }
@@ -137,7 +184,28 @@ fn value_math(a: f32, b: f32, operation: u32) -> f32 {
         case MathOperation_Multiply: { return a * b; }
         case MathOperation_Divide: { return a / b; }
         case MathOperation_Minimum: { return min(a, b); }
-        default: { return max(a, b); }
+        case MathOperation_Maximum: { return max(a, b); }
+        case MathOperation_Power: {
+            if (b == 0.0) {
+                return 1.0;
+            }
+            return pow(max(a, 0.0), b);
+        }
+        case MathOperation_Modulo: {
+            if (b == 0.0) {
+                return 0.0;
+            }
+            return a - b * floor(a / b);
+        }
+        case MathOperation_Snap: {
+            if (b == 0.0) {
+                return a;
+            }
+            return b * floor(a / b);
+        }
+        case MathOperation_Absolute: { return abs(a); }
+        case MathOperation_Sine: { return sin(radians(a)) * b; }
+        default: { return cos(radians(a)) * b; }
     }
 }
 "
@@ -178,8 +246,13 @@ const VECTOR_PIXELS: TypeInfo = Shaded::VEC3_INFO;
 
 generic_node! {
     /// Numbers worked out of two lists of them, element by element: `a` plus,
-    /// minus, times or divided by `b`, or the smaller or the larger of both.
-    /// The shorter list repeats its last number.
+    /// minus, times or divided by `b`, the smaller or the larger of both, and
+    /// more. The shorter list repeats its last number.
+    ///
+    /// Power is `a` times itself `b` times, Modulo what is left of `a` after
+    /// taking away `b` as often as it fits, Snap the multiple of `b` below `a`,
+    /// and Absolute `a` without its sign. Sine and Cosine are waves which are
+    /// `b` high and repeat after 360, so `a` is in degrees.
     ///
     /// Given a number per pixel, like a Noise of the position of a surface,
     /// it works out a number for every pixel, in the material it ends up in.
@@ -205,7 +278,7 @@ generic_node! {
 /// [`MATH`] of lists of numbers.
 pub static MATH_VALUES: NodeDef = NodeDef {
     id: "value.math<f32>",
-    version: 1,
+    version: 2,
     inputs: &MATH.inputs_of::<3>(&[f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<f32>("values").follows(&[0, 1])],
     cpu: math,
@@ -236,6 +309,30 @@ fn math(index: u32) -> f32 {
             || vec![words(&[3.0f32, -9.0]), words(&[2.0f32]), vec![4]],
             || vec![words(&[3.0f32, -9.0]), words(&[2.0f32]), vec![5]],
             || vec![Vec::new(), words(&[2.0f32]), vec![0]],
+            || {
+                vec![
+                    words(&[2.0f32, 0.0, -3.0]),
+                    words(&[1.5f32, 0.0, 2.0]),
+                    vec![6],
+                ]
+            },
+            || {
+                vec![
+                    words(&[5.5f32, -5.5, 5.5]),
+                    words(&[2.0f32, 2.0, 0.0]),
+                    vec![7],
+                ]
+            },
+            || {
+                vec![
+                    words(&[5.5f32, -5.5, 5.5]),
+                    words(&[2.0f32, 2.0, 0.0]),
+                    vec![8],
+                ]
+            },
+            || vec![words(&[3.0f32, -9.0]), words(&[0.0f32]), vec![9]],
+            || vec![words(&[30.0f32, -90.0, 200.0]), words(&[2.0f32]), vec![10]],
+            || vec![words(&[30.0f32, -90.0, 200.0]), words(&[2.0f32]), vec![11]],
         ],
         stages: &[],
     }],
@@ -244,7 +341,7 @@ fn math(index: u32) -> f32 {
 /// [`MATH`] of numbers per pixel.
 pub static MATH_PIXELS: NodeDef = NodeDef {
     id: "value.math<shaded<f32>>",
-    version: 1,
+    version: 2,
     inputs: &MATH.inputs_of::<3>(&[NUMBER_PIXELS, NUMBER_PIXELS]),
     outputs: &[PortDecl::of("values", NUMBER_PIXELS)],
     cpu: per_pixel,
@@ -693,7 +790,8 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
             f32::INFINITY
         },
     };
-    match MathOperation::from_choice(operation as usize) {
+    let operation = MathOperation::from_choice(operation as usize);
+    match operation {
         MathOperation::Add => sum(fold(|x, y| x + y)),
         MathOperation::Subtract => sum(fold(|x, y| x - y)),
         MathOperation::Multiply => Fineness {
@@ -720,6 +818,21 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
         },
         MathOperation::Minimum => bent(fold(f32::min)),
         MathOperation::Maximum => bent(fold(f32::max)),
+        MathOperation::Absolute => bent(match x {
+            Some(x) => Known::Value(Vec3::new(x.abs(), 0.0, 0.0)),
+            None => Known::No,
+        }),
+        // These bend or jump, how finely depends on what they are given.
+        MathOperation::Power
+        | MathOperation::Modulo
+        | MathOperation::Snap
+        | MathOperation::Sine
+        | MathOperation::Cosine => match (x, y) {
+            (Some(x), Some(y)) => {
+                Fineness::single(Known::Value(Vec3::new(operation.of(x, y), 0.0, 0.0)))
+            }
+            _ => Fineness::UNKNOWN,
+        },
     }
 }
 
@@ -799,7 +912,7 @@ pub fn register(registry: &mut NodeRegistry) {
         &'static NodeDef,
         &'static NodeDef,
         ShaderOp,
-    ); 5] = [
+    ); 8] = [
         (
             &MATH,
             &MATH_VALUES,
@@ -842,7 +955,38 @@ pub fn register(registry: &mut NodeRegistry) {
                 noise::noise_fineness,
             ),
         ),
+        (
+            &range::MAP_RANGE,
+            &range::MAP_RANGE_VALUES,
+            &range::MAP_RANGE_PIXELS,
+            call(
+                "value_map_range",
+                &[range::MAP_RANGE_WGSL],
+                range::map_range_fineness,
+            ),
+        ),
+        (
+            &vector::VECTOR_MATH,
+            &vector::VECTOR_MATH_VALUES,
+            &vector::VECTOR_MATH_PIXELS,
+            call(
+                "value_vector_math",
+                &[vector::VECTOR_MATH_WGSL],
+                vector::vector_math_fineness,
+            ),
+        ),
+        (
+            &vector::DISTANCE,
+            &vector::DISTANCE_VALUES,
+            &vector::DISTANCE_PIXELS,
+            call(
+                "value_distance",
+                &[vector::DISTANCE_WGSL],
+                vector::distance_fineness,
+            ),
+        ),
     ];
+    registry.register(&random::RANDOM);
     for (generic, values, pixels, op) in variants {
         registry.register_variant(generic, values);
         registry.register_variant(generic, pixels);
@@ -870,12 +1014,33 @@ mod tests {
             (Divide, "divide", 3.0),
             (Minimum, "minimum", 2.0),
             (Maximum, "maximum", 6.0),
+            (Power, "power", 36.0),
+            (Modulo, "modulo", 0.0),
+            (Snap, "snap", 6.0),
+            (Absolute, "absolute", 6.0),
+            (Sine, "sine", 2.0 * 6.0f32.to_radians().sin()),
+            (Cosine, "cosine", 2.0 * 6.0f32.to_radians().cos()),
         ];
         assert_eq!(MathOperation::CHOICES.len(), named.len());
         for (operation, name, result) in named {
             assert_eq!(MathOperation::CHOICES[operation as usize], name);
             assert_eq!(MathOperation::from_choice(operation as usize), operation);
             assert_eq!(operation.of(6.0, 2.0), result, "{name}");
+        }
+    }
+
+    /// Where a formula has no answer the result is still a number, so one
+    /// `0` in a list does not take a copy away. Patterns made by Modulo and
+    /// Snap go on below `0` without a mirror there.
+    #[test]
+    fn math_has_an_answer_for_zero_and_below() {
+        use MathOperation::*;
+        assert_eq!(Modulo.of(-0.5, 2.0), 1.5);
+        assert_eq!(Snap.of(-0.5, 2.0), -2.0);
+        for operation in [Power, Modulo, Snap] {
+            for (a, b) in [(-2.0, 0.5), (0.0, 0.0), (3.0, 0.0), (-3.0, 0.0)] {
+                assert!(operation.of(a, b).is_finite(), "{operation:?} {a} {b}");
+            }
         }
     }
 
@@ -943,7 +1108,7 @@ mod tests {
         assert_eq!(math_of(&[1.0, 5.0], &[3.0], 4), [1.0, 3.0]);
         assert_eq!(math_of(&[1.0, 5.0], &[3.0], 5), [3.0, 5.0]);
         // Past the last operation is the last one, and nothing gives nothing.
-        assert_eq!(math_of(&[1.0, 5.0], &[3.0], 99), [3.0, 5.0]);
+        assert_eq!(math_of(&[0.0, 180.0], &[3.0], 99), [3.0, -3.0]);
         assert!(math_of(&[], &[3.0], 0).is_empty());
     }
 

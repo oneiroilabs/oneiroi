@@ -279,6 +279,49 @@ fn single_values_pick_the_kernel_and_values_per_pixel_the_shader() {
     validate(wgsl).unwrap();
 }
 
+/// A ring around a place, which fades out: everything works on numbers and
+/// vectors per pixel the way it does on lists.
+#[test]
+fn math_per_pixel_is_part_of_the_shader() {
+    let mut graph = Graph::new("rings");
+    let ball = graph.add("surface.sphere");
+    let at = graph.add("material.position");
+    let flat = graph.add("value.vector_math");
+    graph.connect(at, "position", flat, "a").unwrap();
+    graph
+        .set(flat, "b", Value::F32(vec![1.0, 0.0, 1.0]))
+        .unwrap();
+    graph.set(flat, "operation", 2u32).unwrap();
+    let away = graph.add("value.distance");
+    graph.connect(flat, "vectors", away, "a").unwrap();
+    let wave = graph.add("value.math");
+    graph.connect(away, "values", wave, "a").unwrap();
+    graph.set(wave, "operation", 10u32).unwrap();
+    let range = graph.add("value.map_range");
+    graph.connect(wave, "values", range, "value").unwrap();
+    let mix = graph.add("value.mix");
+    graph.connect(range, "values", mix, "factor").unwrap();
+    let output = graph.add("material.output");
+    graph.connect(mix, "vectors", output, "base_color").unwrap();
+    let set = graph.add("material.set");
+    graph.connect(ball, "surface", set, "shape").unwrap();
+    graph.connect(output, "material", set, "material").unwrap();
+    graph.add_output("ball", set, "shape").unwrap();
+
+    let program = lower(&graph, &ProgramSet::default()).unwrap();
+    let wgsl = &program.material(0).unwrap().wgsl;
+    validate(wgsl).unwrap();
+    for called in [
+        "value_vector_math(",
+        "value_distance(",
+        "value_math(",
+        "value_map_range(",
+    ] {
+        // Once where it is defined and once where it is called.
+        assert_eq!(wgsl.matches(called).count(), 2, "{called}");
+    }
+}
+
 #[test]
 fn a_list_is_no_value_per_pixel() {
     let (mut graph, nodes) = tube(true);
@@ -1000,7 +1043,7 @@ fn every_part_of_the_examples_is_drawn_with_a_material() {
     let lowered = meadow.lower_into(&registry, &mut programs).unwrap();
     let program = programs.get(lowered["meadow"]);
     let shaders = shaders_of(program);
-    assert_eq!(shaders.len(), 6 + 7 + 7 + 9);
+    assert_eq!(shaders.len(), 6 + 7 + 9);
     let mut own = std::collections::BTreeSet::new();
     for (index, (name, shader)) in shaders.iter().enumerate() {
         let shader = shader.unwrap_or_else(|| panic!("meadow {name} has no material"));

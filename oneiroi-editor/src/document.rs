@@ -16,6 +16,7 @@ use oneiroi_core::{
     engine::{Engine, Instance, Metrics, Overflow},
     material::IMAGE,
     node::{Cardinality, Drawable, Items, NodeRegistry, PortType},
+    shader::SCATTER_COPY_WORDS,
     store::ContentKey,
     tasks::RayonPool,
     types::{CopyRow, DataType, Scalar, Trait, TypeInfo},
@@ -753,15 +754,16 @@ impl Session {
             .map(|[x, y, z, radius]| Vec3::new(*x, *y, *z).length() + radius)
             .fold(0.0, f32::max);
         let words = self.engine.fetch_key::<u32>(key)?;
-        // Each element is its source, its recipe, and then the scale and
-        // align of its copies.
+        // Each element is its source, its recipe, and then what is said of its
+        // copies: the largest scale they have, first of all.
         let stride = drawable.ty.words as usize;
         let source_words = source.ty.words as usize;
+        let at = stride - SCATTER_COPY_WORDS as usize;
         let mut sources = Vec::with_capacity(words.len() / stride * source_words);
         let mut scale = 0.0f32;
         for element in words.chunks_exact(stride) {
             sources.extend_from_slice(&element[..source_words]);
-            scale = scale.max(f32::from_bits(element[stride - 2]).abs());
+            scale = scale.max(f32::from_bits(element[at]).abs());
         }
         let (center, radius) = (source.bounds)(&sources)?;
         Some((center, radius + reach * scale))
@@ -3394,6 +3396,39 @@ mod tests {
         assert_eq!(drawn(&document), (mesh, false));
     }
 
+    /// Around the ground and what stands on it, however the copies there are
+    /// scaled and turned: the shadows are drawn for this sphere.
+    #[test]
+    fn bounds_of_scattered_copies_go_as_far_as_they_do() {
+        let mut document = Document::example();
+        let plane = document.add_node("surface.plane", [0.0, 0.0]);
+        let points = document.add_node("distribute.points", [0.0, 0.0]);
+        let sphere = document.add_node("surface.sphere", [0.0, 0.0]);
+        let placed = document.add_node("instance.on_points", [0.0, 0.0]);
+        assert!(document.connect(plane, "surface", points, "shape"));
+        assert!(document.connect(points, "points", placed, "points"));
+        assert!(document.connect(sphere, "surface", placed, "shape"));
+        for (node, port, value) in [
+            (plane, "width", "6"),
+            (plane, "depth", "8"),
+            (sphere, "radius", "1"),
+            (placed, "scale", "0.5"),
+        ] {
+            assert!(document.set_input(node, port, value), "{port}");
+        }
+        document.set_display(Some(placed));
+        let mut radius = |port: &str, value: &str| {
+            assert!(document.set_input(placed, port, value), "{port}");
+            document.session().lock().unwrap().bounds().unwrap().1
+        };
+        let alike = radius("seed", "1");
+        // At least from the middle to a corner, and half of the sphere.
+        assert!(alike > 5.5 && alike < 12.0, "{alike}");
+        assert_eq!(radius("random_turn", "180"), alike);
+        assert_eq!(radius("random_scale", "0.9"), alike);
+        assert!(radius("scale", "4") > alike + 3.0);
+    }
+
     /// Values only the GPU has are asked for and nothing waits for them.
     /// What is shown in the meantime does not start over: the sphere around
     /// what was shown before arrives first, then the current one.
@@ -4032,7 +4067,6 @@ mod tests {
                 "Curve / Sample Curve",
                 "Curve / Sweep",
                 "Curve / Translate Curve",
-                "Instance / Distribute Points",
                 "Instance / Instance on Points",
                 "Instance / Transform",
                 "Material / Image Texture",
@@ -4047,6 +4081,10 @@ mod tests {
                 "Material / Surface UV",
                 "Material / Triplanar Texture",
                 "Material / UV in Meters",
+                "Points / Distribute Points",
+                "Points / Points on Circle",
+                "Points / Points on Grid",
+                "Points / Points on Line",
                 "Surface / Cone",
                 "Surface / Cylinder",
                 "Surface / Disk",
@@ -4056,11 +4094,15 @@ mod tests {
                 "Surface / Sphere",
                 "Surface / Torus",
                 "Value / Combine XYZ",
+                "Value / Distance",
+                "Value / Map Range",
                 "Value / Math",
                 "Value / Mix",
                 "Value / Noise",
                 "Value / Numbers",
+                "Value / Random Value",
                 "Value / Separate XYZ",
+                "Value / Vector Math",
                 "Value / Vectors",
                 "Graph / Input",
                 "Graph / Output",
@@ -4079,7 +4121,6 @@ mod tests {
                 "Graph / palace",
                 "Graph / portico",
                 "Graph / roof ring",
-                "Graph / spot",
                 "Graph / wildflower",
                 "Graph / window",
                 "Graph / wing"
@@ -4322,7 +4363,6 @@ mod tests {
                 "palace",
                 "portico",
                 "roof ring",
-                "spot",
                 "tube",
                 "wildflower",
                 "window",
@@ -4467,7 +4507,7 @@ mod tests {
 
     /// The second example puts rings onto points along its curve.
     /// The graphs of [`Document::example`], by name.
-    const EXAMPLES: [&str; 19] = [
+    const EXAMPLES: [&str; 18] = [
         "apple tree",
         "baluster",
         "bay",
@@ -4482,7 +4522,6 @@ mod tests {
         "palace",
         "portico",
         "roof ring",
-        "spot",
         "tube",
         "wildflower",
         "window",
@@ -4523,13 +4562,13 @@ mod tests {
         let outputs = &document.view(tree).unwrap().outputs;
         assert_eq!(outputs.len(), 1, "{outputs:?}");
         assert_eq!(outputs[0].name, "tree");
-        // Every part of it is drawn: 7 for each kind of cherry and 9 of the
+        // Every part of it is drawn: 7 of the cherries and 9 of the
         // apple trees, next to the ground, the grass, 3 of a flower and the
         // fallen petals.
         let PreviewContent::Items(drawn) = document.shown() else {
             panic!("{:?}", document.shown());
         };
-        assert_eq!(drawn.len(), 2 * 7 + 9 + 6);
+        assert_eq!(drawn.len(), 7 + 9 + 6);
     }
 
     #[test]

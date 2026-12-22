@@ -16,7 +16,7 @@ use oneiroi_core::{
         DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
-    shader::{ALIGNED_WGSL, ROTATE_WGSL, SIMILARITY_WGSL},
+    shader::{ALIGNED_WGSL, PCG, ROTATE_WGSL, SIMILARITY_WGSL, VARIED_WGSL},
     tasks::TaskPool,
     types::{CopyRow, CopyTotal, DataType, Similarity, TypeInfo},
     wgsl,
@@ -29,6 +29,7 @@ use crate::{
         EvaluatedFrame, Profile, SweptPatch, TubePatch,
         nurbs::{CurveSegment, MovingFrame},
     },
+    distribute::{pcg, unit},
     generic::variant,
     parallel::{self, Cost},
     primitive::Circle,
@@ -133,6 +134,103 @@ pub fn aligned(frame: &EvaluatedFrame, scale: f32, align: Align) -> Similarity {
         Align::Position => Quat::IDENTITY,
     };
     Similarity::new(rotation, scale, frame.position)
+}
+
+/// How the copies of a shape differ from each other: each by numbers of its
+/// own, which come from the seed and which copy it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Variation {
+    /// By how much the smallest copies are smaller, from `0` to `1`. None
+    /// gets larger than it would be, so bounds stay what they are.
+    pub scale: f32,
+    /// How far they are turned at most either way, in degrees.
+    pub turn: f32,
+    pub seed: u32,
+}
+
+impl Variation {
+    /// Whether all copies are the same.
+    pub fn is_none(&self) -> bool {
+        self.scale == 0.0 && self.turn == 0.0
+    }
+
+    /// `transform` of the copy on point `index`, varied. The same as
+    /// `copy_frame` on the GPU.
+    pub fn stored(&self, transform: Similarity, align: Align, index: u32) -> Similarity {
+        if self.is_none() {
+            return transform;
+        }
+        self.of(transform, align, pcg(index ^ pcg(self.seed)))
+    }
+
+    /// `transform` as the copy which `hash` belongs to alone has it. The
+    /// same as `varied_scale` and `varied_rotation` on the GPU.
+    pub fn of(&self, transform: Similarity, align: Align, hash: u32) -> Similarity {
+        let random = |salt: u32| unit(pcg(hash ^ salt));
+        let scale = transform.scale * (1.0 - self.scale.clamp(0.0, 1.0) * random(1));
+        if self.turn == 0.0 {
+            return Similarity { scale, ..transform };
+        }
+        let up = match align {
+            // The x of the shape goes along the normal.
+            Align::Frame => Vec3::X,
+            Align::Upright | Align::Position => Vec3::Y,
+        };
+        let turn = Quat::from_axis_angle(up, self.turn.to_radians() * 2.0 * (random(2) - 0.5));
+        let rotation = (transform.rotation() * turn).normalize();
+        Similarity::new(rotation, scale, transform.offset)
+    }
+}
+
+/// How each point gets its copy, as the inputs of [`INSTANCE`] say.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Placing {
+    pub scale: f32,
+    pub align: Align,
+    pub variation: Variation,
+}
+
+impl Placing {
+    pub fn given(inputs: &Inputs<'_>) -> Self {
+        let number =
+            |port: usize, default: f32| inputs.get::<f32>(port).first().copied().unwrap_or(default);
+        Self {
+            scale: number(2, 1.0),
+            align: Align::from_choice(inputs.choice(3)),
+            variation: Variation {
+                scale: number(4, 0.0),
+                turn: number(5, 0.0),
+                seed: inputs.get::<u32>(6).first().copied().unwrap_or(0),
+            },
+        }
+    }
+
+    /// Writes the `each` rows of the copy on every one of `points`, given
+    /// where it goes. Whether the copies vary is asked once and not for each
+    /// of them, so the ones which do not cost nothing for it.
+    fn write(
+        &self,
+        tasks: &dyn TaskPool,
+        points: &[EvaluatedFrame],
+        each: usize,
+        rows: &mut [CopyRow],
+        write: impl Fn(usize, Similarity, &mut [CopyRow]) + Sync,
+    ) {
+        let Self {
+            scale,
+            align,
+            variation,
+        } = *self;
+        match variation.is_none() {
+            true => for_points(tasks, points.len(), each, rows, |point, rows| {
+                write(point, aligned(&points[point], scale, align), rows)
+            }),
+            false => for_points(tasks, points.len(), each, rows, |point, rows| {
+                let placed = aligned(&points[point], scale, align);
+                write(point, variation.stored(placed, align, point as u32), rows)
+            }),
+        }
+    }
 }
 
 /// A shape which can be placed by reference.
@@ -385,12 +483,24 @@ generic_node! {
             /// every point together. Each group of the shape is an instance of
             /// its own.
             port GenericPort::implementing("shape", PLACEABLE).grouped();
-            /// How large the copies are, the same for all of them.
+            /// How large the copies are: all of them, or the largest where
+            /// `random_scale` makes some smaller.
             port GenericPort::exact::<f32>("scale").with_default(&[1.0f32]).one();
             /// How the copies are turned: as the frame is (`frame`), upright with
             /// their `x` where the curve heads and their `y` up, like the posts of
             /// a fence along a path (`upright`), or not at all (`position`).
             port GenericPort::exact::<u32>("align").choices(Align::CHOICES);
+            /// How different the copies are in size: with `0.3` each is up to
+            /// 30% smaller than `scale`, with `0` they are all the same.
+            port GenericPort::exact::<f32>("random_scale").with_default(&[0.0f32]).one();
+            /// How far each copy is turned at random, in degrees either way:
+            /// `180` turns them every way. Upright and unturned copies turn
+            /// about their `y`, which is up, others about their `x`, which goes
+            /// along the normal of the frame.
+            port GenericPort::exact::<f32>("random_turn").with_default(&[0.0f32]).one();
+            /// Another seed gives other random sizes and turns. The copy on a
+            /// point keeps its own when more points come after it.
+            port GenericPort::exact::<u32>("seed").with_default(&[0u32]).one();
         }
         outputs {
             /// The copies, a group of them per point.
@@ -527,17 +637,15 @@ fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let groups = inputs.groups(1);
     let covered = covered(inputs, 1);
     let starts = group_firsts(&groups);
-    let scale = inputs.get::<f32>(2).first().copied().unwrap_or(1.0);
-    let align = Align::from_choice(inputs.choice(3));
+    let placing = Placing::given(inputs);
     // A row per point and group, written right where it is kept.
     let rows = outputs.alloc_unset::<CopyRow>(0, points.len() * starts.len());
-    for_points(
+    placing.write(
         inputs.tasks(),
-        points.len(),
+        points,
         starts.len(),
         rows,
-        |point, rows| {
-            let transform = aligned(&points[point], scale, align);
+        |point, transform, rows| {
             for ((group, start), row) in starts.iter().enumerate().zip(rows) {
                 *row = CopyRow {
                     transform,
@@ -629,17 +737,15 @@ fn per_point(points: usize, each: usize) -> Vec<u32> {
 fn copies_of_copies(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<EvaluatedFrame>(0);
     let given = inputs.get::<CopyRow>(1);
-    let scale = inputs.get::<f32>(2).first().copied().unwrap_or(1.0);
-    let align = Align::from_choice(inputs.choice(3));
+    let placing = Placing::given(inputs);
     let total = inputs.total(1).elements;
     let rows = outputs.alloc_unset::<CopyRow>(0, points.len() * given.len());
-    for_points(
+    placing.write(
         inputs.tasks(),
-        points.len(),
+        points,
         given.len(),
         rows,
-        |point, rows| {
-            let frame = aligned(&points[point], scale, align);
+        |point, frame, rows| {
             for (given, row) in given.iter().zip(rows) {
                 *row = CopyRow {
                     transform: frame.then(&given.transform),
@@ -743,9 +849,9 @@ struct Ports<S>(PhantomData<S>);
 
 impl<S: Shape> Ports<S> {
     const INSTANCE: &'static [PortDecl] =
-        &INSTANCE.inputs_of::<4>(&[EvaluatedFrame::INFO, S::INFO]);
+        &INSTANCE.inputs_of::<7>(&[EvaluatedFrame::INFO, S::INFO]);
     const COPIES_OF_COPIES: &'static [PortDecl] =
-        &INSTANCE.inputs_of::<4>(&[EvaluatedFrame::INFO, S::COPIES]);
+        &INSTANCE.inputs_of::<7>(&[EvaluatedFrame::INFO, S::COPIES]);
     const INSTANCE_OUT: &'static [PortDecl] =
         &[PortDecl::of("instances", S::COPIES).grouped().copies_of(1)];
 
@@ -764,6 +870,8 @@ impl<S: Shape> Ports<S> {
             ROTATE_WGSL,
             SIMILARITY_WGSL,
             ALIGNED_WGSL,
+            PCG,
+            VARIED_WGSL,
             include_str!("instance/frame.wgsl"),
             "
 fn copy_rows(index: u32) -> CopyRow {
@@ -798,24 +906,24 @@ fn copy_offsets(point: u32) -> u32 {
         ],
         requires: DeviceCaps::NONE,
         // The offsets of the shape, for the total.
-        reads: &[4],
+        reads: &[7],
         accepts: None,
         examples: &[
             || {
                 let (shape, offsets) = S::examples().remove(0);
-                vec![words(&example_frames(3)), words(&shape), words(&[1.5f32]), vec![Align::Frame as u32], offsets]
+                vec![words(&example_frames(3)), words(&shape), words(&[1.5f32]), vec![Align::Frame as u32], Vec::new(), Vec::new(), Vec::new(), offsets]
             },
             || {
                 let (shape, _) = S::examples().remove(0);
-                vec![words(&example_frames(2)), words(&shape), Vec::new(), vec![Align::Upright as u32], Vec::new()]
+                vec![words(&example_frames(2)), words(&shape), Vec::new(), vec![Align::Upright as u32], words(&[0.0f32]), words(&[25.0f32]), vec![0], Vec::new()]
             },
             || {
                 let (shape, offsets) = S::examples().remove(0);
-                vec![Vec::new(), words(&shape), Vec::new(), vec![Align::Position as u32], offsets]
+                vec![Vec::new(), words(&shape), Vec::new(), vec![Align::Position as u32], words(&[0.4f32]), words(&[180.0f32]), vec![5], offsets]
             },
             || {
                 let (shape, offsets) = S::examples().remove(0);
-                vec![words(&example_frames(4)), words(&shape), words(&[0.5f32]), vec![Align::Upright as u32], offsets]
+                vec![words(&example_frames(4)), words(&shape), words(&[0.5f32]), vec![Align::Upright as u32], Vec::new(), Vec::new(), Vec::new(), offsets]
             },
         ],
         stages: &[],
@@ -826,6 +934,8 @@ fn copy_offsets(point: u32) -> u32 {
             ROTATE_WGSL,
             SIMILARITY_WGSL,
             ALIGNED_WGSL,
+            PCG,
+            VARIED_WGSL,
             include_str!("instance/frame.wgsl"),
             "
 fn copy_rows(index: u32) -> CopyRow {
@@ -859,20 +969,20 @@ fn copy_offsets(point: u32) -> u32 {
         ],
         requires: DeviceCaps::NONE,
         // The total of the copies which are put onto the points.
-        reads: &[7],
+        reads: &[10],
         accepts: None,
         examples: &[
             || {
                 let (rows, groups, shape, offsets, total) = copies_example::<S>(0);
-                vec![words(&example_frames(3)), rows, words(&[2.0f32]), vec![Align::Frame as u32], groups, shape, offsets, total]
+                vec![words(&example_frames(3)), rows, words(&[2.0f32]), vec![Align::Frame as u32], words(&[0.0f32]), words(&[25.0f32]), vec![0], groups, shape, offsets, total]
             },
             || {
                 let (rows, groups, shape, offsets, total) = copies_example::<S>(1);
-                vec![words(&example_frames(1)), rows, Vec::new(), vec![Align::Upright as u32], groups, shape, offsets, total]
+                vec![words(&example_frames(1)), rows, Vec::new(), vec![Align::Upright as u32], words(&[0.4f32]), words(&[180.0f32]), vec![5], groups, shape, offsets, total]
             },
             || {
                 let (rows, groups, shape, offsets, total) = copies_example::<S>(0);
-                vec![words(&example_frames(2)), rows, Vec::new(), vec![Align::Position as u32], groups, shape, offsets, total]
+                vec![words(&example_frames(2)), rows, Vec::new(), vec![Align::Position as u32], Vec::new(), Vec::new(), Vec::new(), groups, shape, offsets, total]
             },
         ],
         stages: &[],
@@ -1068,6 +1178,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::INSTANCE_OUT,
             instance as fn(&Inputs<'_>, &mut Outputs),
             Ports::<S>::INSTANCE_GPU,
+            2,
         ),
         (
             &INSTANCE,
@@ -1076,6 +1187,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::INSTANCE_OUT,
             copies_of_copies,
             Ports::<S>::COPIES_OF_COPIES_GPU,
+            2,
         ),
         (
             &TRANSFORM,
@@ -1084,6 +1196,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::TRANSFORM_OUT,
             transform,
             Ports::<S>::TRANSFORM_GPU,
+            1,
         ),
         (
             &TRANSFORM,
@@ -1092,14 +1205,15 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::TRANSFORM_COPIES_OUT,
             transform_copies,
             Ports::<S>::TRANSFORM_COPIES_GPU,
+            1,
         ),
     ];
-    for (generic, ty, inputs, outputs, cpu, gpu) in variants {
+    for (generic, ty, inputs, outputs, cpu, gpu, version) in variants {
         let node = variant(generic, ty, |id| NodeDef {
             id,
             inputs,
             outputs,
-            version: 1,
+            version,
             cpu,
             gpu,
         });
@@ -1228,6 +1342,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Every copy of a variation is somewhere between the smallest and the
+    /// largest size, stands as upright as before, and they are all
+    /// different. The first copies do not change when more come.
+    #[test]
+    fn copies_vary_within_what_is_asked_for() {
+        let varied = Variation {
+            scale: 0.25,
+            turn: 60.0,
+            seed: 3,
+        };
+        let placed = Similarity::new(Quat::from_rotation_y(0.4), 2.0, Vec3::ONE);
+        let copies: Vec<_> = (0..200)
+            .map(|index| varied.stored(placed, Align::Upright, index))
+            .collect();
+        let mut turns: Vec<f32> = Vec::new();
+        for copy in &copies {
+            assert!((1.5..=2.0).contains(&copy.scale), "{}", copy.scale);
+            assert_eq!(copy.offset, placed.offset);
+            assert!((copy.rotation() * Vec3::Y).distance(Vec3::Y) < 1e-5);
+            let heading = placed.rotation().inverse() * copy.rotation() * Vec3::X;
+            turns.push((-heading.z).atan2(heading.x).to_degrees());
+        }
+        let (least, most) = turns
+            .iter()
+            .fold((0.0f32, 0.0f32), |(a, b), t| (a.min(*t), b.max(*t)));
+        assert!(least >= -60.01 && most <= 60.01, "{least} {most}");
+        assert!(least < -50.0 && most > 50.0, "both ways: {least} {most}");
+        turns.sort_by(f32::total_cmp);
+        turns.dedup();
+        assert!(turns.len() > 190, "{} different turns", turns.len());
+
+        let other = Variation { seed: 4, ..varied };
+        assert_ne!(other.stored(placed, Align::Upright, 0), copies[0]);
+        let still = Variation {
+            scale: 0.0,
+            turn: 0.0,
+            ..varied
+        };
+        assert_eq!(still.stored(placed, Align::Upright, 7), placed);
     }
 
     /// The rotation of a frame takes x, y and z to its normal, binormal and

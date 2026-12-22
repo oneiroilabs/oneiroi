@@ -26,6 +26,7 @@
     - [Work on the CPU](./design/cpu-work.md)
     - [Surfaces](./design/surfaces.md)
     - [Drawing](./design/drawing.md)
+    - [Placing and varying](./design/placing.md)
     - [Scatter](./design/scatter.md)
     - [Materials](./design/materials.md)
     - [Editor](./design/editor.md)

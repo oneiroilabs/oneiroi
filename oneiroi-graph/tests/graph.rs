@@ -2060,13 +2060,13 @@ fn the_meadow_grows() {
     // room for the trunks, and they are not all turned alike.
     let trees = |engine: &Engine, instance: &Instance| -> Vec<CopyRow> {
         // The trunk is the first part of a tree.
-        ["cherries", "young cherries", "apple trees"]
+        ["cherries", "apple trees"]
             .into_iter()
             .flat_map(|trees| engine.read::<CopyRow>(instance, trees).unwrap().to_vec())
             .collect()
     };
     let stand = trees(&engine, &instance);
-    assert_eq!(stand.len(), 5 + 3 + 4);
+    assert_eq!(stand.len(), 6 + 6);
     for (index, tree) in stand.iter().enumerate() {
         let at = tree.transform.offset;
         assert_eq!(at.y, 0.0);
@@ -2077,6 +2077,11 @@ fn the_meadow_grows() {
         }
     }
     let ahead = |tree: &CopyRow| tree.transform.rotation() * Vec3::X;
+    // Some are smaller than others.
+    let mut sizes: Vec<_> = stand.iter().map(|tree| tree.transform.scale).collect();
+    sizes.sort_by(f32::total_cmp);
+    assert!(sizes[0] >= 0.6 && sizes[11] <= 1.0, "{sizes:?}");
+    assert!(sizes[11] - sizes[0] > 0.2, "{sizes:?}");
     let turned = |tree: &&CopyRow| ahead(tree).dot(ahead(&stand[0])) < 0.0;
     assert!((3..=9).contains(&stand.iter().filter(turned).count()));
 
@@ -2084,13 +2089,13 @@ fn the_meadow_grows() {
     let shade = engine
         .read::<Scattered<Disk>>(&instance, "fallen petals")
         .unwrap();
-    assert_eq!(shade.len(), 5);
+    assert_eq!(shade.len(), 6);
     for (disk, tree) in shade.iter().zip(&stand) {
         use oneiroi_nodes::surface::Surface;
         for v in [0.0, 0.25, 0.5, 0.75] {
             let edge = disk.points.source.point(0.0, v).0;
             assert!(edge.abs().max_element() < 13.0, "{edge}");
-            assert!(edge.distance(tree.transform.offset) < 2.3);
+            assert!(edge.distance(tree.transform.offset) < 2.3 * tree.transform.scale);
         }
     }
 

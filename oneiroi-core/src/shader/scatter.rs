@@ -9,10 +9,10 @@ use std::fmt::Write;
 use crate::{
     node::{Drawable, Topology},
     shader::{
-        ALIGNED_WGSL, FRUSTUM, SIMILARITY_WGSL, ShaderError, WORKGROUPS_PER_ROW, declare,
-        read_element, validate,
+        ALIGNED_WGSL, FRUSTUM, SIMILARITY_WGSL, ShaderError, VARIED_WGSL, WORKGROUPS_PER_ROW,
+        declare, read_element, validate,
     },
-    types::{CopyRow, DataType, DistributeRecipe},
+    types::{CopyRow, DataType, DistributeRecipe, TypeInfo},
 };
 
 use super::distribute::distribute_surface;
@@ -44,12 +44,22 @@ pub const SCATTER_HEADER_WORDS: u64 = 16;
 /// item, level, first cell, the part of the cell it is in).
 pub const SCATTER_ITEM_WORDS: u64 = 4;
 
+/// Words of an element after the source and its recipe: the scale and the
+/// align of its copies, how much smaller and how far turned they are at
+/// random, and the seed of that.
+pub const SCATTER_COPY_WORDS: u32 = 5;
+
+/// How many words an element of points spread over `source` has.
+pub fn scatter_words(source: &TypeInfo) -> u32 {
+    source.words + DistributeRecipe::INFO.words + SCATTER_COPY_WORDS
+}
+
 /// How many cells of one level of a tree a tile holds.
 pub const SCATTER_TILE: u32 = 64;
 
 /// The generator for points spread over `source`, a surface: the type of
-/// the elements is `Scattered` of it, the source with its recipe, the
-/// scale and the align of its copies.
+/// the elements is `Scattered` of it, the source with its recipe, and
+/// [`SCATTER_COPY_WORDS`] which say how each point gets its copy.
 ///
 /// Bound in group 0: binding 0 the page of the elements (`array<u32>`),
 /// 1 a uniform [`ScatterArgs`](super::ScatterArgs), 2 the spheres around
@@ -72,8 +82,7 @@ pub fn scatter(source: &Drawable) -> Result<String, ShaderError> {
     }
     let recipe = &DistributeRecipe::INFO;
     let row = &CopyRow::INFO;
-    // The source, its recipe, and the scale and align of its copies.
-    let stride = ty.words + recipe.words + 2;
+    let stride = scatter_words(ty);
     let mut wgsl = String::new();
     let out = &mut wgsl;
     let _ = writeln!(out, "// Generated to scatter over `{}`.\n", ty.name);
@@ -140,6 +149,17 @@ fn scale_of(index: u32) -> f32 {{
     return bitcast<f32>(page[base_of(index) + SOURCE_WORDS + RECIPE_WORDS]);
 }}
 
+struct CopyRandom {{
+    scale: f32,
+    turn: f32,
+    seed: u32,
+}}
+
+fn random_of(index: u32) -> CopyRandom {{
+    let base = base_of(index) + SOURCE_WORDS + RECIPE_WORDS + 2u;
+    return CopyRandom(bitcast<f32>(page[base]), bitcast<f32>(page[base + 1u]), page[base + 2u]);
+}}
+
 fn align_of(index: u32) -> u32 {{
     return min(page[base_of(index) + SOURCE_WORDS + RECIPE_WORDS + 1u], Align_Position);
 }}
@@ -169,6 +189,7 @@ fn align_of(index: u32) -> u32 {{
 const SCATTER: &str = crate::wgsl!(
     SIMILARITY_WGSL,
     ALIGNED_WGSL,
+    VARIED_WGSL,
     FRUSTUM,
     include_str!("wgsl/scatter.wgsl"),
 );
