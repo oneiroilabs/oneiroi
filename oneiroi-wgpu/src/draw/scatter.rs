@@ -5,10 +5,10 @@ use oneiroi_core::{
     node::Drawable,
     shader::{
         self, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
-        SCATTER_TILES_ARGS, ScatterArgs, ShaderError,
+        SCATTER_TILES_ARGS, ScatterArgs, ShaderError, scatter_words,
     },
     store::Handle,
-    types::{CopyRow, DataType, DistributeRecipe},
+    types::{CopyRow, DataType},
 };
 
 use super::{
@@ -50,12 +50,6 @@ pub struct Scattered<'a> {
 
 /// How many words a row of a copy has.
 const ROW_WORDS: u32 = <CopyRow as DataType>::INFO.words;
-
-/// How many words an element with its recipe has, of points spread over
-/// `source`: the element, the recipe, and the scale and align of copies.
-fn scattered_words(source: &Drawable) -> u32 {
-    source.ty.words + <DistributeRecipe as DataType>::INFO.words + 2
-}
 
 /// How many patches the copies of one view have at most. Each needs a record
 /// of the LOD prepass, and those have to fit into a binding of 128 MiB, all
@@ -261,7 +255,7 @@ impl DrawStage {
     ) -> ScatterWork {
         let index = preparing.index;
         let source = scattered.source;
-        let elements = scattered.elements.1.len / scattered_words(source);
+        let elements = scattered.elements.1.len / scatter_words(&source.ty);
         let slot = &self.views[index];
         let scattering = slot.scattering.as_ref().expect("made with the rows");
         let args = ScatterArgs {

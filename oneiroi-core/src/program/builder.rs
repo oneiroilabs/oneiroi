@@ -546,8 +546,9 @@ impl ProgramBuilder {
             let decl = self.slot_mut(*slot);
             decl.groups = groups;
             decl.cardinality = match groups {
-                Some(_) => Cardinality::Grouped,
-                None => cardinality,
+                // One shape can come with the offsets of its one group.
+                Some(_) if each || cardinality != Cardinality::One => Cardinality::Grouped,
+                _ => cardinality,
             };
         }
         // The shapes of copies come back behind all offsets.
@@ -768,6 +769,27 @@ impl ProgramBuilder {
             outputs: outputs.clone().into(),
         });
         outputs
+    }
+
+    /// Whether `slot` is worked out of a shape or a part of one, like a place
+    /// on a curve. The device may have made it, so the CPU would have to wait
+    /// for it. What a parameter is given is not known here.
+    pub fn is_measured(&self, slot: SlotId) -> bool {
+        let mut open = vec![slot];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(slot) = open.pop() {
+            if !seen.insert(slot) {
+                continue;
+            }
+            let decl = self.slot(slot);
+            if matches!(decl.ty.layout, crate::types::Layout::Struct(_)) {
+                return true;
+            }
+            if let SlotSource::Op { op, .. } = decl.source {
+                open.extend(self.ops[op as usize].inputs.iter());
+            }
+        }
+        false
     }
 
     pub fn slot_type(&self, slot: SlotId) -> TypeInfo {

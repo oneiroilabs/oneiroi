@@ -61,7 +61,7 @@ impl DataType for Disk {
 describe_type! {
     /// A flat round disk, exact: every point of it is computed where it is
     /// needed.
-    Disk { label: "Disk", hue: Teal }
+    Disk { label: "Disk", kind: Surface }
 }
 
 impl Surface for Disk {
@@ -176,7 +176,7 @@ impl DataType for Plane {
 
 describe_type! {
     /// A flat rectangle, like a floor or a wall.
-    Plane { label: "Plane", hue: Teal }
+    Plane { label: "Plane", kind: Surface }
 }
 
 impl Surface for Plane {

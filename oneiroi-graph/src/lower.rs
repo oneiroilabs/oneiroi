@@ -5,6 +5,7 @@ use std::{
     fmt,
 };
 
+mod carried;
 mod material;
 mod slices;
 
@@ -12,10 +13,11 @@ use oneiroi_core::{
     material::{Expr, IMAGE, Shaded},
     node::{Cardinality, GenericNode, NodeDef, NodeRegistry, PortType},
     program::{BuildError, Program, ProgramBuilder, ProgramId, ProgramSet, SlotId},
-    types::{Scalar, TypeInfo},
+    types::{DataType, Scalar, TypeInfo},
 };
 
 use crate::{Graph, Inline, Input, NodeId, NodeKind, Value};
+pub use carried::Carried;
 use material::{Lowered, MaterialId};
 use slices::{Slices, SlicesId};
 
@@ -86,6 +88,8 @@ pub enum LowerErrorKind {
     MaterialForEach,
     /// An image is linked: it has to be named right at the input.
     LinkedImage,
+    /// A whole number is measured from a shape, which only the device may know.
+    MeasuredCount,
     /// A material reads more images than a draw can bind.
     TooManyImages,
     Build(BuildError),
@@ -144,6 +148,10 @@ impl fmt::Display for LowerError {
             LowerErrorKind::LinkedImage => write!(
                 f,
                 "an image has to be named right here, by the path of its file"
+            ),
+            LowerErrorKind::MeasuredCount => write!(
+                f,
+                "a number measured from a shape can not say how many there are"
             ),
             LowerErrorKind::TooManyImages => write!(
                 f,
@@ -476,101 +484,101 @@ impl<'a> Lowerer<'a> {
                 }
             };
 
-            let slot =
-                match node.inputs.get(&port.name) {
-                    // A graph fills in its own defaults.
-                    None if matches!(target, Target::Graph(..)) => None,
-                    None if port.required => {
-                        return Err(at(Some(&port.name), LowerErrorKind::NeedsLink));
+            let slot = match node.inputs.get(&port.name) {
+                // A graph fills in its own defaults.
+                None if matches!(target, Target::Graph(..)) => None,
+                None if port.required => {
+                    return Err(at(Some(&port.name), LowerErrorKind::NeedsLink));
+                }
+                None => {
+                    let ty = exact(LowerErrorKind::NeedsLink)?;
+                    let slot = self.builder.constant_words(ty, &port.default);
+                    Some(vec![Arg::Slot(slot, None)])
+                }
+                Some(Input::Value(Value::Text(text))) => {
+                    let ty = exact(LowerErrorKind::NeedsLink)?;
+                    if ty != IMAGE {
+                        return Err(at(
+                            Some(&port.name),
+                            LowerErrorKind::Value { expected: ty.name },
+                        ));
                     }
-                    None => {
-                        let ty = exact(LowerErrorKind::NeedsLink)?;
-                        let slot = self.builder.constant_words(ty, &port.default);
-                        Some(vec![Arg::Slot(slot, None)])
-                    }
-                    Some(Input::Value(Value::Text(text))) => {
-                        let ty = exact(LowerErrorKind::NeedsLink)?;
-                        if ty != IMAGE {
-                            return Err(at(
-                                Some(&port.name),
-                                LowerErrorKind::Value { expected: ty.name },
-                            ));
-                        }
-                        let word = self.text(text);
-                        let slot = self.builder.constant_words(ty, &[word]);
-                        Some(vec![Arg::Slot(slot, None)])
-                    }
-                    Some(Input::Value(value)) => {
-                        let ty = exact(LowerErrorKind::NeedsLink)?;
-                        let slot = self.builder.constant_words(ty, words(value, &ty)?);
-                        Some(vec![Arg::Slot(slot, None)])
-                    }
-                    Some(Input::Inline(inline)) => Some(vec![
-                        self.inline(inline, port)
-                            .map_err(|kind| at(Some(&port.name), kind))?,
-                    ]),
-                    Some(Input::Link {
-                        node,
-                        output,
-                        each: per_element,
-                    }) => {
-                        if *per_element {
-                            let kind = match (&target, each) {
-                                (Target::Graph(..), None) => None,
-                                (Target::Graph(..), Some(_)) => Some(LowerErrorKind::EachTwice),
-                                _ => Some(LowerErrorKind::EachOnNode),
-                            };
-                            if let Some(kind) = kind {
-                                return Err(at(Some(&port.name), kind));
-                            }
-                            each = Some(slots.len());
-                        }
-                        if self.graph.node(*node).is_none() {
-                            return Err(at(Some(&port.name), LowerErrorKind::MissingNode(*node)));
-                        }
-                        self.node(*node)?;
-                        let mut members = self.members(*node, output);
-                        if members.len() > 1
-                            && let Some(ordered) = self.ordered.get(node)
-                        {
-                            members.clone_from(ordered);
-                        }
-                        if members.is_empty() {
-                            let kind = match self.graph.node(*node).map(|node| &node.kind) {
-                                Some(NodeKind::Input) if self.graph.param(output).is_some() => {
-                                    LowerErrorKind::ParamType(output.clone())
-                                }
-                                _ => LowerErrorKind::UnknownOutput {
-                                    node: *node,
-                                    output: output.clone(),
-                                },
-                            };
+                    let word = self.text(text);
+                    let slot = self.builder.constant_words(ty, &[word]);
+                    Some(vec![Arg::Slot(slot, None)])
+                }
+                Some(Input::Value(value)) => {
+                    let ty = exact(LowerErrorKind::NeedsLink)?;
+                    let slot = self.builder.constant_words(ty, words(value, &ty)?);
+                    Some(vec![Arg::Slot(slot, None)])
+                }
+                Some(Input::Inline(inline)) => Some(vec![
+                    self.inline(inline, port)
+                        .map_err(|kind| at(Some(&port.name), kind))?,
+                ]),
+                Some(Input::Link {
+                    node,
+                    output,
+                    each: per_element,
+                }) => {
+                    if *per_element {
+                        let kind = match (&target, each) {
+                            (Target::Graph(..), None) => None,
+                            (Target::Graph(..), Some(_)) => Some(LowerErrorKind::EachTwice),
+                            _ => Some(LowerErrorKind::EachOnNode),
+                        };
+                        if let Some(kind) = kind {
                             return Err(at(Some(&port.name), kind));
                         }
-                        // Only a node which keeps its elements where they are
-                        // gets a value of several materials as it is, and
-                        // Set Material, which draws all of it with one.
-                        let keeps = members.len() == 1
-                            && match target {
-                                Target::Node(node) => Self::keeps_elements(node, slots.len()),
-                                Target::Generic(generic) => slots.is_empty() && self.binds(generic),
-                                Target::Graph(..) => false,
-                            };
-                        if !keeps {
-                            members = self.split(members);
-                        }
-                        let mut realized = Vec::with_capacity(members.len());
-                        for arg in members {
-                            realized.push(self.realized(arg, port).map_err(|error| {
-                                at(Some(&port.name), LowerErrorKind::Build(error))
-                            })?);
-                        }
-                        Some(
-                            self.unified(realized)
-                                .map_err(|kind| at(Some(&port.name), kind))?,
-                        )
+                        each = Some(slots.len());
                     }
-                };
+                    if self.graph.node(*node).is_none() {
+                        return Err(at(Some(&port.name), LowerErrorKind::MissingNode(*node)));
+                    }
+                    self.node(*node)?;
+                    let mut members = self.members(*node, output);
+                    if members.len() > 1
+                        && let Some(ordered) = self.ordered.get(node)
+                    {
+                        members.clone_from(ordered);
+                    }
+                    if members.is_empty() {
+                        let kind = match self.graph.node(*node).map(|node| &node.kind) {
+                            Some(NodeKind::Input) if self.graph.param(output).is_some() => {
+                                LowerErrorKind::ParamType(output.clone())
+                            }
+                            _ => LowerErrorKind::UnknownOutput {
+                                node: *node,
+                                output: output.clone(),
+                            },
+                        };
+                        return Err(at(Some(&port.name), kind));
+                    }
+                    // Only a node which keeps its elements where they are
+                    // gets a value of several materials as it is, and
+                    // Set Material, which draws all of it with one.
+                    let keeps = members.len() == 1
+                        && match target {
+                            Target::Node(node) => Self::keeps_elements(node, slots.len()),
+                            Target::Generic(generic) => slots.is_empty() && self.binds(generic),
+                            Target::Graph(..) => false,
+                        };
+                    if !keeps {
+                        members = self.split(members);
+                    }
+                    let mut realized = Vec::with_capacity(members.len());
+                    for arg in members {
+                        realized.push(
+                            self.realized(arg, port)
+                                .map_err(|kind| at(Some(&port.name), kind))?,
+                        );
+                    }
+                    Some(
+                        self.unified(realized)
+                            .map_err(|kind| at(Some(&port.name), kind))?,
+                    )
+                }
+            };
             slots.push(slot);
         }
 
@@ -696,7 +704,11 @@ impl<'a> Lowerer<'a> {
             match groups
                 .iter_mut()
                 .find(|(other, other_ty, other_material, _)| {
-                    *other == name && *other_ty == ty && *other_material == material
+                    // Copies stay side by side, see `Lowerer::by_material`.
+                    *other == name
+                        && *other_ty == ty
+                        && *other_material == material
+                        && ty.prototype.is_none()
                 }) {
                 Some((_, _, _, slots)) => slots.push(slot),
                 None => groups.push((name, ty, material, vec![slot])),
@@ -815,13 +827,12 @@ impl<'a> Lowerer<'a> {
             .first()
             .ok_or_else(|| LowerErrorKind::UnknownNode(inline.node.clone()))?;
         self.realized(Arg::Slot(first, None), port)
-            .map_err(LowerErrorKind::Build)
     }
 
     /// `slot` as `port` takes it: a value of a type the port does not take
     /// goes through a conversion into one it does, like instances linked
     /// to a port which takes their shape.
-    fn realized(&mut self, arg: Arg, port: &Port) -> Result<Arg, BuildError> {
+    fn realized(&mut self, arg: Arg, port: &Port) -> Result<Arg, LowerErrorKind> {
         let registry = self.context.registry;
         let Arg::Slot(slot, material) = arg else {
             return Ok(arg);
@@ -835,12 +846,30 @@ impl<'a> Lowerer<'a> {
             return Ok(arg);
         }
         match registry.conversion(&ty, takes) {
-            Some((conversion, _)) => {
-                let made = self.builder.generic(registry, conversion, &[slot])?[0];
-                Ok(Arg::Slot(made, self.kept(material, &ty, &made)))
+            // How much there is of something is set by the CPU, which must not
+            // wait for the device to know it.
+            Some((_, to)) if to == u32::INFO && self.builder.is_measured(slot) => {
+                Err(LowerErrorKind::MeasuredCount)
             }
+            Some((conversion, _)) => self.converted(conversion, slot, material),
             None => Ok(arg),
         }
+    }
+
+    /// `slot` turned into another type by `conversion`, drawn with `material` if it
+    /// is still of the same shape.
+    fn converted(
+        &mut self,
+        conversion: &'static GenericNode,
+        slot: SlotId,
+        material: Option<MaterialId>,
+    ) -> Result<Arg, LowerErrorKind> {
+        let ty = self.builder.slot_type(slot);
+        let made = self
+            .builder
+            .generic(self.context.registry, conversion, &[slot])
+            .map_err(LowerErrorKind::Build)?[0];
+        Ok(Arg::Slot(made, self.kept(material, &ty, &made)))
     }
 
     /// Makes `output` of `node` an output of the program called `name`.

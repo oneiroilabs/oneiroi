@@ -334,6 +334,9 @@ impl Meadow {
                 },
                 scale: 1.0,
                 align: Align::Frame as u32,
+                random_scale: 0.0,
+                random_turn: 0.0,
+                seed: 0,
             })
             .collect();
         let flowers = [Sphere::new(Vec3::splat(FLOWER))];

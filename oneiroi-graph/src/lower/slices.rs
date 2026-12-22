@@ -44,6 +44,17 @@ enum Split {
 }
 
 impl Lowerer<'_> {
+    /// The materials a value of several is drawn with, each once.
+    pub(super) fn materials_of(&self, slices: SlicesId) -> Vec<MaterialId> {
+        let mut materials: Vec<MaterialId> = Vec::new();
+        for material in self.slices[slices].slices.iter().filter_map(|(_, m)| *m) {
+            if !materials.contains(&material) {
+                materials.push(material);
+            }
+        }
+        materials
+    }
+
     /// Members of one type each, in the order the inputs first come: a
     /// join of the inputs of a type, which are drawn with the materials
     /// that were set on them, each on its own slice.
@@ -65,8 +76,8 @@ impl Lowerer<'_> {
         for (ty, inputs) in groups {
             let material = inputs[0].1;
             let slots: Vec<SlotId> = inputs.iter().map(|(slot, _)| *slot).collect();
-            // Instances are of their shape, which a join cannot put
-            // together: each material is a member of its own.
+            // Copies are of their shape, which a join cannot put together:
+            // each input is a member of its own.
             if inputs.iter().all(|(_, other)| *other == material) || ty.prototype.is_some() {
                 joined.extend(self.by_material(inputs)?);
                 continue;
@@ -94,13 +105,19 @@ impl Lowerer<'_> {
     }
 
     /// `inputs` of one type, a member for each material, each joined in
-    /// the order they come.
+    /// the order they come. Copies are a member each.
     fn by_material(
         &mut self,
         inputs: Vec<(SlotId, Option<MaterialId>)>,
     ) -> Result<Vec<Arg>, LowerErrorKind> {
         let mut materials: Vec<(Option<MaterialId>, Vec<SlotId>)> = Vec::new();
         for (slot, material) in inputs {
+            // Copies refer to a shape of their own each, so they stay side by
+            // side: a node after them is made once for each.
+            if self.builder.slot_type(slot).prototype.is_some() {
+                materials.push((material, vec![slot]));
+                continue;
+            }
             match materials.iter_mut().find(|(other, _)| *other == material) {
                 Some((_, slots)) => slots.push(slot),
                 None => materials.push((material, vec![slot])),

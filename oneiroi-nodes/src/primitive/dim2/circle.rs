@@ -37,7 +37,7 @@ impl DataType for Circle {
 
 describe_type! {
     /// A circle around the origin, given by its radius.
-    Circle { label: "Circle", hue: Orange }
+    Circle { label: "Circle", kind: Curve }
 }
 
 impl Profile for Circle {

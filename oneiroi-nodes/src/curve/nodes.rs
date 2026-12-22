@@ -42,7 +42,7 @@ describe_type! {
     /// A place on a curve: where it is, the direction the curve heads
     /// there, and its normal and binormal across. Frames along a curve
     /// twist as little as they can.
-    EvaluatedFrame { label: "Frame", hue: Yellow }
+    EvaluatedFrame { label: "Frame", kind: Points }
 }
 
 /// A control point of a curve: where it is, and how strongly it pulls
@@ -99,7 +99,7 @@ impl DataType for ControlPoint {
 describe_type! {
     /// A control point of a curve: its `position`, and its `weight`, the
     /// larger the closer the curve comes to it.
-    ControlPoint { label: "Control point", hue: Purple }
+    ControlPoint { label: "Control point", kind: Points }
 }
 
 impl From<MovingFrame> for EvaluatedFrame {
@@ -805,6 +805,149 @@ fn to_frame(index: u32) -> EvaluatedFrame {
     }],
 };
 
+generic_node! {
+    /// Where frames are, without which way they are turned.
+    ///
+    /// Frames linked to a port which takes vectors go through this on their
+    /// own.
+    pub static TO_POINTS = "curve.to_points" {
+        label: "Frames to Points",
+        category: "Curve",
+        inputs {
+            /// The frames.
+            port GenericPort::exact::<EvaluatedFrame>("frames").required();
+        }
+        outputs {
+            /// The point of each frame.
+            port GenericPort::exact::<Vec3>("points");
+        }
+    }
+}
+
+/// The only variant of [`TO_POINTS`].
+static TO_POINTS_FRAME: NodeDef = NodeDef {
+    id: "curve.to_points<evaluated_frame>",
+    version: 1,
+    inputs: &[PortDecl::new::<EvaluatedFrame>("frames").required()],
+    outputs: &[PortDecl::new::<Vec3>("points").follows(&[0])],
+    cpu: |inputs, outputs| {
+        let frames = inputs.get::<EvaluatedFrame>(0);
+        let points: Vec<Vec3> = frames.iter().map(|frame| frame.position).collect();
+        outputs.set(0, &points);
+    },
+    gpu: &[GpuKernel {
+        wgsl: "fn to_point(index: u32) -> vec3<f32> { return in_frames(index).position; }",
+        outputs: &[GpuOutput {
+            entry: "to_point",
+            len: |inputs| inputs.len(0),
+            words: None,
+        }],
+        requires: DeviceCaps::NONE,
+        reads: &[],
+        accepts: None,
+        examples: &[|| vec![example_frames()], || vec![Vec::new()]],
+        stages: &[],
+    }],
+};
+
+generic_node! {
+    /// Control points of weight `1` at points, which pull a curve as strongly
+    /// as each other.
+    ///
+    /// Points linked to the control points of a NURBS Curve go through this
+    /// on their own.
+    pub static TO_CONTROL_POINTS = "curve.to_control_points" {
+        label: "Points to Control Points",
+        category: "Curve",
+        inputs {
+            /// Vectors, or frames.
+            port GenericPort::implementing("points", LOCATED).required();
+        }
+        outputs {
+            /// A control point at each.
+            port GenericPort::exact::<ControlPoint>("control_points");
+        }
+    }
+}
+
+describe_trait! {
+    /// Something which is at a place: a vector or a frame.
+    pub const LOCATED = "located" { kinds: [Points] }
+}
+
+/// [`TO_CONTROL_POINTS`] of vectors.
+static TO_CONTROL_POINTS_VEC3: NodeDef = NodeDef {
+    id: "curve.to_control_points<vec3>",
+    version: 1,
+    inputs: &[PortDecl::new::<Vec3>("points").required()],
+    outputs: &[PortDecl::new::<ControlPoint>("control_points").follows(&[0])],
+    cpu: |inputs, outputs| {
+        let points = inputs.get::<Vec3>(0);
+        let points: Vec<_> = points
+            .iter()
+            .map(|point| ControlPoint::at(*point))
+            .collect();
+        outputs.set(0, &points);
+    },
+    gpu: &[GpuKernel {
+        wgsl: "
+fn to_control_point(index: u32) -> ControlPoint {
+    return ControlPoint(in_points(index), 1.0);
+}",
+        outputs: &[GpuOutput {
+            entry: "to_control_point",
+            len: |inputs| inputs.len(0),
+            words: None,
+        }],
+        requires: DeviceCaps::NONE,
+        reads: &[],
+        accepts: None,
+        examples: &[
+            || vec![bytemuck::cast_slice(&[Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO]).to_vec()],
+            || vec![Vec::new()],
+        ],
+        stages: &[],
+    }],
+};
+
+/// [`TO_CONTROL_POINTS`] of frames.
+static TO_CONTROL_POINTS_FRAME: NodeDef = NodeDef {
+    id: "curve.to_control_points<evaluated_frame>",
+    version: 1,
+    inputs: &[PortDecl::new::<EvaluatedFrame>("points").required()],
+    outputs: &[PortDecl::new::<ControlPoint>("control_points").follows(&[0])],
+    cpu: |inputs, outputs| {
+        let frames = inputs.get::<EvaluatedFrame>(0);
+        let points: Vec<_> = frames
+            .iter()
+            .map(|frame| ControlPoint::at(frame.position))
+            .collect();
+        outputs.set(0, &points);
+    },
+    gpu: &[GpuKernel {
+        wgsl: "
+fn to_control_point(index: u32) -> ControlPoint {
+    return ControlPoint(in_points(index).position, 1.0);
+}",
+        outputs: &[GpuOutput {
+            entry: "to_control_point",
+            len: |inputs| inputs.len(0),
+            words: None,
+        }],
+        requires: DeviceCaps::NONE,
+        reads: &[],
+        accepts: None,
+        examples: &[|| vec![example_frames()], || vec![Vec::new()]],
+        stages: &[],
+    }],
+};
+
+/// Two frames as words, to compare kernels with.
+fn example_frames() -> Vec<u32> {
+    let frames = [Vec3::new(1.0, 2.0, 3.0), Vec3::NEG_Y].map(EvaluatedFrame::at);
+    bytemuck::cast_slice(&frames).to_vec()
+}
+
 impl EvaluatedFrame {
     /// The frame at `position` which is not turned, see [`TO_FRAMES`].
     pub fn at(position: Vec3) -> Self {
@@ -851,6 +994,15 @@ pub fn register(registry: &mut NodeRegistry) {
     registry.register(&TRANSLATE);
     registry.register_variant(&TO_FRAMES, &TO_FRAMES_VEC3);
     registry.add_conversion(&TO_FRAMES);
+    registry.register_variant(&TO_POINTS, &TO_POINTS_FRAME);
+    registry.add_conversion(&TO_POINTS);
+    registry.register_variant(&TO_CONTROL_POINTS, &TO_CONTROL_POINTS_VEC3);
+    registry.register_variant(&TO_CONTROL_POINTS, &TO_CONTROL_POINTS_FRAME);
+    registry.add_conversion(&TO_CONTROL_POINTS);
+    // Links do these on their own, nobody has to place them.
+    registry.hide(TO_FRAMES.id);
+    registry.hide(TO_POINTS.id);
+    registry.hide(TO_CONTROL_POINTS.id);
     registry.register(&crate::primitive::CIRCLE);
     super::register_profile::<crate::primitive::Circle>(registry);
     super::register_profile::<CurveSegment>(registry);
@@ -1024,8 +1176,15 @@ mod tests {
         // the 6 primitives has its node, the same 5 and To NURBS Surface.
         // Polyline came later, then Distribute Points for each of the 9
         // surfaces and Instance on Points of each of the 11 shapes on them,
-        // and Separate XYZ, Mix and Noise of lists.
-        assert_eq!(checked, 32 + 2 + 5 + 6 * (1 + 5 + 1) + 1 + 9 * (1 + 11) + 3);
+        // and Separate XYZ, Mix and Noise of lists. Then what links do on
+        // their own: points of frames, control points of vectors and of
+        // frames, and the curve of placed circles. Then points on a line, a
+        // grid and a circle, Random Value, and Map Range, Vector Math and
+        // Distance of lists.
+        assert_eq!(
+            checked,
+            32 + 2 + 5 + 6 * (1 + 5 + 1) + 1 + 9 * (1 + 11) + 3 + 4 + 3 + 4
+        );
 
         // And so does everything which says it can be drawn as it is: the
         // three kinds of surface, the curve and the circle.
@@ -1079,10 +1238,15 @@ mod tests {
         // Noise come of lists and per pixel, which adds 8 values, and there
         // are 7 inputs of materials, Material Output, Standard Material,
         // Image Texture, Triplanar Texture and Set Material for each of the
-        // 121 types which can be drawn.
+        // 121 types which can be drawn. The conversions which only links use
+        // are points of frames, control points of 2 types, the curve of placed
+        // circles, whole numbers and numbers of them. Points come on 3 simple
+        // shapes, and of values there are Random Value, and Map Range, Vector
+        // Math and Distance of lists and per pixel.
         assert_eq!(
             registry.iter().count(),
-            22 + 4 * 4
+            6 + 22
+                + 4 * 4
                 + 3
                 + 3
                 + 1
@@ -1096,6 +1260,8 @@ mod tests {
                 + 1
                 + 1
                 + 1
+                + 3
+                + (1 + 3 * 2)
                 + (10 + 12 + 9 * 11)
         );
         assert!(registry.get("curve.nurbs").is_some());
