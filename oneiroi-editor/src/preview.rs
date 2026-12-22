@@ -1260,3 +1260,368 @@ mod tests {
         assert_eq!(seen(taken_over), seen(turned));
     }
 }
+
+#[cfg(test)]
+mod meadow_bench {
+    //! Temporary: how long frames of the example meadow take, drawn the way
+    //! the editor draws them, on a device like the one of iced.
+    //!
+    //! `cargo test --release -p oneiroi-editor --lib meadow_bench -- --ignored --nocapture`
+
+    use std::{
+        collections::BTreeMap,
+        time::{Duration, Instant},
+    };
+
+    use iced::wgpu;
+
+    use super::*;
+    use crate::document::Document;
+
+    fn device() -> (wgpu::Device, wgpu::Queue, wgpu::AdapterInfo) {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .expect("a Vulkan adapter");
+        let wanted = wgpu::Features::EXPERIMENTAL_MESH_SHADER
+            | oneiroi_wgpu::FEATURES
+            | oneiroi_wgpu::images::IMAGE_FEATURES
+            | wgpu::Features::PIPELINE_CACHE
+            | wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        let limits = adapter.limits();
+        let descriptor = wgpu::DeviceDescriptor {
+            required_features: adapter.features() & wanted,
+            required_limits: wgpu::Limits {
+                max_bind_groups: 2,
+                max_non_sampler_bindings: 2048,
+                max_binding_array_elements_per_shader_stage: limits
+                    .max_binding_array_elements_per_shader_stage,
+                max_task_workgroup_total_count: limits.max_task_workgroup_total_count,
+                max_task_workgroups_per_dimension: limits.max_task_workgroups_per_dimension,
+                max_mesh_workgroup_total_count: limits.max_mesh_workgroup_total_count,
+                max_mesh_workgroups_per_dimension: limits.max_mesh_workgroups_per_dimension,
+                max_task_invocations_per_workgroup: limits.max_task_invocations_per_workgroup,
+                max_task_invocations_per_dimension: limits.max_task_invocations_per_dimension,
+                max_mesh_invocations_per_workgroup: limits.max_mesh_invocations_per_workgroup,
+                max_mesh_invocations_per_dimension: limits.max_mesh_invocations_per_dimension,
+                max_task_payload_size: limits.max_task_payload_size,
+                max_mesh_output_vertices: limits.max_mesh_output_vertices,
+                max_mesh_output_primitives: limits.max_mesh_output_primitives,
+                max_mesh_output_layers: limits.max_mesh_output_layers,
+                max_mesh_multiview_view_count: limits.max_mesh_multiview_view_count,
+                ..wgpu::Limits::default()
+            },
+            // SAFETY: the editor draws with mesh shaders as well.
+            experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+            ..Default::default()
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).unwrap();
+        (device, queue, adapter.get_info())
+    }
+
+    /// What one frame took.
+    struct Frame {
+        /// Evaluating and preparing, recording and submitting.
+        cpu: Duration,
+        /// From the first to the last command of the frame.
+        gpu: Duration,
+        /// Until the device was done.
+        wall: Duration,
+        passes: Vec<(&'static str, Duration)>,
+    }
+
+    struct Bench {
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        pipeline: PreviewPipeline,
+        session: Arc<Mutex<Session>>,
+        queries: wgpu::QuerySet,
+        resolved: wgpu::Buffer,
+        read: wgpu::Buffer,
+        metrics: Metrics,
+    }
+
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+    impl Bench {
+        fn frame(&mut self, camera: OrbitCamera, pixels: f32, target: &wgpu::Texture) -> Frame {
+            let size = (target.width(), target.height());
+            let view = target.create_view(&Default::default());
+            let shot = Shot {
+                session: self.session.clone(),
+                camera,
+                frame: None,
+                detail: Detail::Error(pixels),
+                colors: LodColors::Shaded,
+                metrics: self.metrics,
+            };
+            let viewport = shader::Viewport::with_physical_size(
+                iced::Size::new(size.0, size.1),
+                Default::default(),
+            );
+            let bounds = Rectangle::with_size(iced::Size::new(size.0 as f32, size.1 as f32));
+            let start = Instant::now();
+            shot.prepare(
+                &mut self.pipeline,
+                &self.device,
+                &self.queue,
+                &bounds,
+                &viewport,
+            );
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.write_timestamp(&self.queries, 0);
+            let clip = Rectangle::with_size(iced::Size::new(size.0, size.1));
+            shot.render(&self.pipeline, &mut encoder, &view, &clip);
+            encoder.write_timestamp(&self.queries, 1);
+            encoder.resolve_query_set(&self.queries, 0..2, &self.resolved, 0);
+            encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.read, 0, 16);
+            self.pipeline.stage.resolve_pass_times(&mut encoder);
+            self.queue.submit([encoder.finish()]);
+            let cpu = start.elapsed();
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            let wall = start.elapsed();
+            let passes = self
+                .pipeline
+                .stage
+                .take_pass_times(&self.device)
+                .iter()
+                .map(|pass| (pass.label, pass.length()))
+                .collect();
+            let ticks: Vec<u64> =
+                bytemuck::pod_collect_to_vec(&self.mapped(&self.read, |bytes| bytes.to_vec()));
+            let ns = (ticks[1] - ticks[0]) as f64 * self.queue.get_timestamp_period() as f64;
+            Frame {
+                cpu,
+                gpu: Duration::from_nanos(ns as u64),
+                wall,
+                passes,
+            }
+        }
+
+        fn mapped<T>(&self, buffer: &wgpu::Buffer, with: impl Fn(&[u8]) -> T) -> T {
+            buffer.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .unwrap();
+            let out = with(&buffer.get_mapped_range(..).unwrap());
+            buffer.unmap();
+            out
+        }
+
+        fn save(&self, target: &wgpu::Texture, path: &str) {
+            let (width, height) = (target.width(), target.height());
+            let row = (width * 4).next_multiple_of(256);
+            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: (row * height) as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                target.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: None,
+                    },
+                },
+                target.size(),
+            );
+            self.queue.submit([encoder.finish()]);
+            let rgba: Vec<u8> = self.mapped(&buffer, |bytes| {
+                bytes
+                    .chunks(row as usize)
+                    .flat_map(|line| line[..width as usize * 4].to_vec())
+                    .collect()
+            });
+            let file = std::fs::File::create(path).unwrap();
+            let mut png = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+            png.set_color(png::ColorType::Rgba);
+            png.set_depth(png::BitDepth::Eight);
+            png.write_header().unwrap().write_image_data(&rgba).unwrap();
+            println!("  image {path}");
+        }
+    }
+
+    /// The median and the 95th percentile, in ms.
+    fn spread(mut all: Vec<Duration>) -> String {
+        all.sort();
+        let at = |share: f32| all[((all.len() - 1) as f32 * share) as usize].as_secs_f64() * 1e3;
+        format!("{:6.2} / {:6.2}", at(0.5), at(0.95))
+    }
+
+    #[test]
+    #[ignore = "a benchmark"]
+    fn meadow_bench() {
+        let number = |name: &str, otherwise: usize| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(otherwise)
+        };
+        let frames = number("FRAMES", 300);
+        let graph = std::env::var("GRAPH").unwrap_or_else(|_| "meadow".into());
+        let (device, queue, info) = device();
+        println!("{} {:?} {}", info.name, info.backend, info.driver_info);
+        let mut document = Document::example();
+        assert!(document.open(&graph) || document.current() == graph);
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let mut bench = Bench {
+            pipeline: PreviewPipeline::new(&device, &queue, FORMAT),
+            session: document.session(),
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: None,
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }),
+            resolved: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+            device,
+            queue,
+            metrics: Metrics::Off,
+        };
+        // Target, distance, yaw, pitch.
+        let views = [
+            ("overview", Vec3::new(0.0, 1.0, 0.0), 34.0, 0.6, 0.45),
+            ("across", Vec3::new(0.0, 1.4, 0.0), 12.0, 0.6, 0.06),
+            ("close", Vec3::new(0.0, 0.5, 0.0), 3.0, 0.6, 0.2),
+        ];
+        let camera = |view: (&str, Vec3, f32, f32, f32), turn: f32| {
+            let mut camera = OrbitCamera::new(view.1, view.2);
+            camera.yaw_pitch_delta(view.3 + turn, -view.4);
+            camera
+        };
+        let texture = |device: &wgpu::Device, (width, height): (u32, u32)| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        // Until every shader is made.
+        let small = texture(&bench.device, (640, 360));
+        let start = Instant::now();
+        let mut done = 0;
+        while done < 5 {
+            bench.frame(camera(views[0], 0.0), 0.5, &small);
+            let session = bench.session.lock().unwrap();
+            done = match bench.pipeline.stage.compiling() || session.baking {
+                true => 0,
+                false => done + 1,
+            };
+        }
+        println!("everything compiled after {:.1?}", start.elapsed());
+        for error in bench.pipeline.stage.errors() {
+            println!("ERROR {error}");
+        }
+        assert!(document.error().is_none(), "{:?}", document.error());
+        println!(
+            "mesh shaders: {}, bounds {:?}",
+            bench.pipeline.stage.uses_mesh_shaders(),
+            bench.session.lock().unwrap().bounds()
+        );
+        let sizes = match std::env::var("SMALL") {
+            Ok(_) => vec![(640, 360)],
+            Err(_) => vec![(2560, 1440)],
+        };
+        for size in sizes {
+            let target = texture(&bench.device, size);
+            for (at, view) in views.into_iter().enumerate() {
+                for moving in [false, true] {
+                    let turn = |frame: usize| match moving {
+                        true => frame as f32 * 0.01,
+                        false => 0.0,
+                    };
+                    // For the detail and the fading of copies to settle.
+                    bench.metrics = Metrics::Off;
+                    for _ in 0..frames.min(30) {
+                        bench.frame(camera(view, 0.0), 0.5, &target);
+                    }
+                    let mut all = Vec::new();
+                    for frame in 0..frames {
+                        all.push(bench.frame(camera(view, turn(frame)), 0.5, &target));
+                    }
+                    println!(
+                        "\n{} {}x{} {}: gpu {} ms, cpu {} ms, wall {} ms (median / p95), {:?} triangles",
+                        view.0,
+                        size.0,
+                        size.1,
+                        if moving { "orbiting" } else { "still" },
+                        spread(all.iter().map(|frame| frame.gpu).collect()),
+                        spread(all.iter().map(|frame| frame.cpu).collect()),
+                        spread(all.iter().map(|frame| frame.wall).collect()),
+                        bench.session.lock().unwrap().triangles,
+                    );
+                    if moving {
+                        continue;
+                    }
+                    bench.save(&target, &format!("meadow-{at}-{}-{}.png", view.0, size.1));
+                    // Where the time goes, measured apart: the timestamps of
+                    // the passes keep them from overlapping.
+                    bench.metrics = Metrics::Gpu;
+                    let mut passes: BTreeMap<&str, Vec<Duration>> = BTreeMap::new();
+                    for _ in 0..frames.min(100) {
+                        let frame = bench.frame(camera(view, 0.0), 0.5, &target);
+                        let mut sums: BTreeMap<&str, Duration> = BTreeMap::new();
+                        for (label, length) in frame.passes {
+                            *sums.entry(label).or_default() += length;
+                        }
+                        for (label, sum) in sums {
+                            passes.entry(label).or_default().push(sum);
+                        }
+                    }
+                    for (label, lengths) in passes {
+                        println!("  {label:28} {}", spread(lengths));
+                    }
+                }
+            }
+            // A new seed every frame, as while its value is dragged.
+            bench.metrics = Metrics::Off;
+            let mut all = Vec::new();
+            let mut lowering = Vec::new();
+            for frame in 0..frames.min(100) {
+                let start = Instant::now();
+                assert!(document.set_param("seed", &format!("{}", frame + 10)));
+                lowering.push(start.elapsed());
+                all.push(bench.frame(camera(views[1], 0.0), 0.5, &target));
+            }
+            println!(
+                "\nacross {}x{}, a new seed every frame: planned in {} ms, gpu {} ms, cpu {} ms, wall {} ms",
+                size.0,
+                size.1,
+                spread(lowering),
+                spread(all.iter().map(|frame| frame.gpu).collect()),
+                spread(all.iter().map(|frame| frame.cpu).collect()),
+                spread(all.iter().map(|frame| frame.wall).collect()),
+            );
+            assert!(document.set_param("seed", "3"));
+        }
+    }
+}
