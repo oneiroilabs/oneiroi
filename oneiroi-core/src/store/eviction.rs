@@ -88,8 +88,7 @@ impl Store {
         }
     }
 
-    /// A part has no words of its own, so holding it holds what it is a
-    /// part of.
+    /// An alias has no words of its own, so holding it holds its parent.
     fn add_hold(&mut self, key: ContentKey) {
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.holds += 1;
@@ -109,7 +108,7 @@ impl Store {
         if entry.holds > 0 {
             return;
         }
-        if std::mem::take(&mut entry.out_of_line) {
+        if std::mem::take(&mut entry.protected) {
             match entry.last_used == self.frame {
                 true => self.used.push_back((entry.last_used, key)),
                 false => self.used.push_front((entry.last_used, key)),
@@ -161,7 +160,7 @@ impl Store {
                 continue;
             }
             if entry.holds > 0 {
-                entry.out_of_line = true;
+                entry.protected = true;
                 continue;
             }
             evicted += self.remove_entry(key);
