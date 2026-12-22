@@ -15,6 +15,7 @@
 
 - [Design decisions](./design/overview.md)
     - [Crates](./design/crates.md)
+    - [Bevy](./design/bevy.md)
     - [One item per node](./design/one-item-per-node.md)
     - [Joins](./design/joins.md)
     - [Constants](./design/constants.md)

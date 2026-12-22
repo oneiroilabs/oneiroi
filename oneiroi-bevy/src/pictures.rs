@@ -1,0 +1,409 @@
+//! Pictures of what oneiroi draws in Bevy's main pass, next to what Bevy
+//! draws itself.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use bevy::{
+    asset::RenderAssetUsages,
+    camera::{Hdr, RenderTarget},
+    core_pipeline::tonemapping::Tonemapping,
+    prelude::*,
+    render::{
+        RenderApp, RenderPlugin,
+        gpu_readback::{Readback, ReadbackComplete},
+        pipelined_rendering::PipelinedRenderingPlugin,
+        render_resource::{TextureFormat, TextureUsages},
+    },
+    window::ExitCondition,
+    winit::WinitPlugin,
+};
+use oneiroi::{
+    glam as math,
+    node::NodeRegistry,
+    nodes::{
+        curve::{EvaluatedFrame, nurbs::MovingFrame},
+        instance::{self, INSTANCE},
+        primitive::dim3::{self, SPHERE},
+        surface, with_defaults,
+    },
+    program::{ProgramBuilder, ProgramId},
+};
+
+use crate::{Oneiroi, OneiroiInstance, OneiroiPlugin, ShowAsMesh, render};
+
+const SIZE: usize = 128;
+
+/// In lux, so that nothing is brighter than a picture can show.
+const ILLUMINANCE: f32 = 1500.0;
+
+type Picture = Vec<[u8; 4]>;
+
+/// A device in software takes every core there is, so one at a time.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// An app with a camera whose pictures come back.
+struct Studio {
+    app: App,
+    latest: Arc<Mutex<Option<Picture>>>,
+}
+
+impl Studio {
+    /// With a sun from the right, a dim blue light from around and a camera
+    /// at `z = 4` which looks at the origin.
+    fn new(msaa: Msaa) -> Self {
+        Self::rendering(msaa, false)
+    }
+
+    /// [`Studio::new`], with the render world a frame behind the main world
+    /// on a thread of its own if it is `pipelined`, as in a game.
+    fn rendering(msaa: Msaa, pipelined: bool) -> Self {
+        let mut app = App::new();
+        let mut plugins = DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .set(RenderPlugin {
+                synchronous_pipeline_compilation: true,
+                ..default()
+            })
+            .disable::<WinitPlugin>();
+        if !pipelined {
+            plugins = plugins.disable::<PipelinedRenderingPlugin>();
+        }
+        app.add_plugins((plugins, OneiroiPlugin))
+            .insert_resource(ClearColor(Color::BLACK))
+            .insert_resource(GlobalAmbientLight {
+                color: Color::linear_rgb(0.5, 0.7, 1.0),
+                brightness: 150.0,
+                ..default()
+            });
+        app.finish();
+        app.cleanup();
+
+        let size = SIZE as u32;
+        let mut target = Image::new_target_texture(size, size, TextureFormat::Rgba8UnormSrgb, None);
+        target.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        target.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+        let world = app.world_mut();
+        let target = world.resource_mut::<Assets<Image>>().add(target);
+        world.spawn((
+            Camera3d::default(),
+            Hdr,
+            Tonemapping::None,
+            msaa,
+            RenderTarget::from(target.clone()),
+            Transform::from_xyz(0.0, 0.0, 4.0),
+        ));
+        world.spawn((
+            DirectionalLight {
+                color: Color::linear_rgb(1.0, 0.9, 0.8),
+                illuminance: ILLUMINANCE,
+                ..default()
+            },
+            Transform::from_xyz(3.0, 2.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        let latest = Arc::new(Mutex::new(None));
+        let picture = latest.clone();
+        world
+            .spawn(Readback::texture(target))
+            .observe(move |read: On<ReadbackComplete>| {
+                *picture.lock().unwrap() = Some(read.data.as_chunks().0.to_vec());
+            });
+
+        let mut studio = Self { app, latest };
+        // Only what is drawn here, or every shader there is gets compiled.
+        let mut registry = NodeRegistry::new();
+        registry.register(&SPHERE);
+        surface::register_surface::<dim3::Sphere>(&mut registry);
+        instance::register_shape::<dim3::Sphere>(&mut registry);
+        studio.oneiroi().registry = registry;
+        // As round as the finest mesh.
+        studio.oneiroi().error = 0.05;
+        // The engine has the device after the first frame. Everything with a
+        // kernel runs on it from then on, however little it is.
+        studio.app.update();
+        let mut oneiroi = studio.oneiroi();
+        let gpu = oneiroi.engine.executor_mut().gpu_mut();
+        let gpu = gpu.expect("there is a device");
+        gpu.wait_for_pipelines();
+        gpu.set_small_on_cpu(0);
+        studio
+    }
+
+    /// What the camera sees once every shader is there and nothing changes
+    /// anymore.
+    fn picture(&mut self) -> Picture {
+        let mut before: Option<Picture> = None;
+        let mut same = 0;
+        let start = std::time::Instant::now();
+        // A render world on its own thread doesn't tell what it waits for.
+        let rests = match self.app.get_sub_app(RenderApp) {
+            Some(_) => 6,
+            None => 60,
+        };
+        while same < rests {
+            assert!(start.elapsed().as_secs() < 300, "it never came to rest");
+            self.app.update();
+            let latest = self.latest.lock().unwrap().take();
+            let Some(latest) = latest else {
+                continue;
+            };
+            let compiling = render::compiling(&self.app);
+            same = match before.as_ref() == Some(&latest) && !compiling && latest.iter().any(is_lit)
+            {
+                true => same + 1,
+                false => 0,
+            };
+            before = Some(latest);
+            if compiling || rests > 6 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        before.expect("it is the same as the one before")
+    }
+
+    fn oneiroi(&mut self) -> Mut<'_, Oneiroi> {
+        self.app.world_mut().resource_mut::<Oneiroi>()
+    }
+
+    fn spawn(&mut self, program: ProgramId, at: Transform) -> Entity {
+        let instance = self.oneiroi().instantiate(program);
+        self.app.world_mut().spawn((instance, at)).id()
+    }
+
+    fn spawn_mesh(&mut self, mesh: Mesh, look: StandardMaterial, at: Transform) -> Entity {
+        let world = self.app.world_mut();
+        let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+        let look = world.resource_mut::<Assets<StandardMaterial>>().add(look);
+        world.spawn((Mesh3d(mesh), MeshMaterial3d(look), at)).id()
+    }
+}
+
+/// The default material of oneiroi, as one of Bevy.
+fn default_look() -> StandardMaterial {
+    StandardMaterial {
+        base_color: Color::linear_rgb(0.8, 0.8, 0.8),
+        perceptual_roughness: 0.5,
+        ..default()
+    }
+}
+
+/// A sphere with a radius of 1, and its mesh.
+fn sphere(oneiroi: &mut Oneiroi) -> ProgramId {
+    let mut b = ProgramBuilder::new("sphere");
+    let radius = b.constant(&[1.0f32]);
+    let scale = b.constant(&[math::Vec3::ONE]);
+    let sphere = b.node(&SPHERE, &[radius, scale]).unwrap()[0];
+    let tolerance = b.constant(&[0.0005f32]);
+    let mesh = surface::mesh(&mut b, oneiroi.registry(), sphere, tolerance).unwrap();
+    b.output("surface", sphere);
+    for (name, slot) in mesh {
+        b.output(name, slot);
+    }
+    oneiroi.add_program(b.finish())
+}
+
+fn is_lit(pixel: &[u8; 4]) -> bool {
+    pixel[..3].iter().any(|&channel| channel > 8)
+}
+
+/// Asserts that `ours` shows what `bevys` does: covers the same pixels but
+/// for a few along the edge, and is as bright.
+fn assert_alike(ours: &Picture, bevys: &Picture, what: &str) {
+    let covered = bevys.iter().filter(|pixel| is_lit(pixel)).count();
+    assert!(covered > SIZE * SIZE / 20, "{what}: {covered} covered");
+    let pairs = || ours.iter().zip(bevys);
+    let edge = pairs().filter(|(a, b)| is_lit(a) != is_lit(b)).count();
+    let (mut sum, mut off) = (0, 0);
+    for (a, b) in pairs().filter(|(a, b)| is_lit(a) && is_lit(b)) {
+        let by = (0..3).map(|channel| a[channel].abs_diff(b[channel])).max();
+        let by = u32::from(by.expect("there are three channels"));
+        sum += by;
+        off += usize::from(by > 12);
+    }
+    let mean = sum as f32 / covered as f32;
+    let found = format!("{what}: {mean} off, {off} far off, {edge} at the edge of {covered}");
+    println!("{found}");
+    assert!(edge * 50 < covered, "{found}");
+    assert!(mean < 4.0 && off * 25 < covered, "{found}");
+}
+
+/// The same sphere under the same lights, once from oneiroi and once from
+/// Bevy: as it is, stretched and turned, where a normal turned like a point
+/// is lit wrong, and mirrored, where triangles go the other way around.
+#[test]
+fn a_surface_is_lit_like_the_same_mesh_of_bevy() {
+    let _one = one_at_a_time();
+    let places = [
+        ("as it is", Transform::default()),
+        (
+            "stretched and turned",
+            Transform {
+                translation: Vec3::new(0.3, -0.2, -0.5),
+                rotation: Quat::from_euler(EulerRot::XYZ, 0.4, 0.3, 0.8),
+                scale: Vec3::new(0.4, 1.5, 0.7),
+            },
+        ),
+        (
+            "mirrored",
+            Transform {
+                translation: Vec3::new(-0.3, 0.1, 0.0),
+                rotation: Quat::from_rotation_z(-0.6),
+                scale: Vec3::new(-0.5, 1.2, 1.0),
+            },
+        ),
+    ];
+    for msaa in [Msaa::Off, Msaa::Sample4] {
+        let mut studio = Studio::new(msaa);
+        let sphere = sphere(&mut studio.oneiroi());
+        for (name, at) in places {
+            let entity = studio.spawn(sphere, at);
+            let ours = studio.picture();
+            let stats = studio.oneiroi().stats();
+            assert_eq!((stats.drawn, stats.meshes), (1, 0));
+            studio.app.world_mut().despawn(entity);
+
+            let mesh = Sphere::new(1.0).mesh().uv(128, 64);
+            // A sphere is its own mirror image, and Bevy culls the wrong side
+            // of a mesh which is mirrored.
+            let at = Transform {
+                scale: at.scale.abs(),
+                ..at
+            };
+            let entity = studio.spawn_mesh(mesh, default_look(), at);
+            let bevys = studio.picture();
+            studio.app.world_mut().despawn(entity);
+            assert_alike(&ours, &bevys, &format!("{name}, {msaa:?}"));
+        }
+    }
+}
+
+/// A wall of Bevy in front of the left half of a sphere and one behind the
+/// right half: each hides the other where it is nearer.
+#[test]
+fn surfaces_and_meshes_hide_each_other() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Sample4);
+    let sphere = sphere(&mut studio.oneiroi());
+    studio.spawn(sphere, Transform::default());
+    let red = StandardMaterial {
+        base_color: Color::linear_rgb(1.0, 0.0, 0.0),
+        unlit: true,
+        ..default()
+    };
+    let wall = Mesh::from(Rectangle::new(4.0, 8.0));
+    let in_front = Transform::from_xyz(-2.0, 0.0, 1.5);
+    studio.spawn_mesh(wall.clone(), red.clone(), in_front);
+    studio.spawn_mesh(wall, red, Transform::from_xyz(2.0, 0.0, -1.5));
+
+    let picture = studio.picture();
+    let at = |x: usize| picture[SIZE / 2 * SIZE + x];
+    let is_red = |[r, g, b, _]: [u8; 4]| r > 200 && g < 8 && b < 8;
+    let middle = SIZE / 2;
+    assert!(is_red(at(middle - 20)), "the wall in front is hidden");
+    assert!(is_red(at(SIZE - 8)), "the wall behind is missing");
+    let sphere = at(middle + 20);
+    assert!(is_lit(&sphere) && !is_red(sphere), "the sphere is hidden");
+}
+
+/// To draw copies the CPU has to know how large their shape is, which the GPU
+/// computed. It comes back some frames later, and what was drawn before stays
+/// until then, also when the shape changes in every frame.
+#[test]
+fn copies_of_what_changes_in_every_frame_are_always_there() {
+    let _one = one_at_a_time();
+    for pipelined in [false, true] {
+        follow_copies(Studio::rendering(Msaa::Off, pipelined));
+    }
+}
+
+fn follow_copies(mut studio: Studio) {
+    let program = {
+        let mut oneiroi = studio.oneiroi();
+        let mut b = ProgramBuilder::new("copies");
+        let radius = b.param_one_of::<f32>("radius", 0.4);
+        let scale = b.constant(&[math::Vec3::ONE]);
+        let sphere = b.node(&SPHERE, &[radius, scale]).unwrap()[0];
+        let points = [-1.0, 1.0].map(|x| {
+            EvaluatedFrame::from(MovingFrame {
+                position: math::Vec3::new(x, 0.0, 0.0),
+                tangent: math::Vec3::Z,
+                normal: math::Vec3::X,
+                binormal: math::Vec3::Y,
+            })
+        });
+        let points = b.constant(&points);
+        let registry = oneiroi.registry();
+        let copies = with_defaults(&mut b, registry, &INSTANCE, &[points, sphere]).unwrap()[0];
+        b.output("copies", copies);
+        oneiroi.add_program(b.finish())
+    };
+    let entity = studio.spawn(program, Transform::default());
+    let picture = studio.picture();
+    let covered = |picture: &Picture, from: usize, to: usize| {
+        let row = &picture[SIZE / 2 * SIZE..][from..to];
+        row.iter().filter(|pixel| is_lit(pixel)).count()
+    };
+    let half = SIZE / 2;
+    let (left, right) = (covered(&picture, 0, half), covered(&picture, half, SIZE));
+    assert!(left > 15 && left.abs_diff(right) <= 1, "{left} and {right}");
+    assert!(!is_lit(&picture[half * SIZE + half]), "both are one");
+
+    let mut widths = Vec::new();
+    for frame in 1..=40 {
+        let world = studio.app.world_mut();
+        let mut instance = world.entity_mut(entity).take::<OneiroiInstance>().unwrap();
+        let radius = 0.4 + 0.008 * frame as f32;
+        let mut oneiroi = world.resource_mut::<Oneiroi>();
+        oneiroi.set(&mut instance, "radius", &[radius]).unwrap();
+        world.entity_mut(entity).insert(instance);
+        studio.app.update();
+        if let Some(picture) = studio.latest.lock().unwrap().take() {
+            widths.push(covered(&picture, 0, half));
+        }
+    }
+    let first = widths.first().expect("some came back");
+    assert!(first + 1 >= left, "{left}, then {widths:?}");
+    let grows = widths.windows(2).all(|pair| pair[1] + 1 >= pair[0]);
+    let last = *widths.last().expect("some came back");
+    let oneiroi = studio.oneiroi();
+    let gpu = oneiroi.engine.executor().gpu().expect("there is a device");
+    assert!(gpu.stats().downloads > 4, "the CPU knew the shape already");
+    assert!(grows && last > left + 8, "{left}, then {widths:?}");
+}
+
+/// The same instance as a mesh of Bevy and back again, drawn once either way.
+#[test]
+fn an_instance_is_a_mesh_where_it_is_asked_for() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let sphere = sphere(&mut studio.oneiroi());
+    let entity = studio.spawn(sphere, Transform::default());
+    let world = studio.app.world_mut();
+    let look = world
+        .resource_mut::<Assets<StandardMaterial>>()
+        .add(default_look());
+    world.entity_mut(entity).insert(MeshMaterial3d(look));
+
+    let drawn = studio.picture();
+    assert!(!studio.app.world().entity(entity).contains::<Mesh3d>());
+    studio.app.world_mut().entity_mut(entity).insert(ShowAsMesh);
+    let mesh = studio.picture();
+    assert!(studio.app.world().entity(entity).contains::<Mesh3d>());
+    let stats = studio.oneiroi().stats();
+    assert_eq!((stats.drawn, stats.meshes), (0, 1));
+    assert_alike(&drawn, &mesh, "as a mesh");
+
+    studio
+        .app
+        .world_mut()
+        .entity_mut(entity)
+        .remove::<ShowAsMesh>();
+    assert_eq!(studio.picture(), drawn);
+    assert!(!studio.app.world().entity(entity).contains::<Mesh3d>());
+}
