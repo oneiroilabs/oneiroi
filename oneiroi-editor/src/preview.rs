@@ -32,7 +32,7 @@ use oneiroi_wgpu::{
     orbit::OrbitCamera,
 };
 
-use crate::document::{Drawn, Session, Shown};
+use crate::document::{Drawn, Scene, Session, Shown};
 use crate::environment::EnvironmentLoader;
 use crate::textures::{Textures, wake};
 
@@ -148,7 +148,7 @@ impl<Message> shader::Program<Message> for Preview {
                 session.settling -= 1;
                 return Some(Action::request_redraw());
             }
-            if session.baking || session.awaiting_bounds {
+            if session.baking || session.awaiting() {
                 return Some(Action::request_redraw());
             }
             return None;
@@ -339,10 +339,11 @@ impl Bakes {
         stage: &mut DrawStage,
         textures: &mut Textures,
         session: &mut Session,
+        scene: &Scene,
         images_changed: bool,
     ) {
         let baker = self.baker.get_or_insert_with(|| Baker::new(device));
-        let wanted: Vec<(u64, BakePlan)> = session
+        let wanted: Vec<(u64, BakePlan)> = scene
             .materials
             .iter()
             .enumerate()
@@ -350,9 +351,9 @@ impl Bakes {
             .collect();
         let images = stage.images(device, queue);
         let room = baker.admit(images, &wanted);
-        self.states.resize(session.materials.len(), BakeState::Live);
-        self.states.truncate(session.materials.len());
-        for (index, material) in session.materials.iter().enumerate() {
+        self.states.resize(scene.materials.len(), BakeState::Live);
+        self.states.truncate(scene.materials.len());
+        for (index, material) in scene.materials.iter().enumerate() {
             if material
                 .as_ref()
                 .is_none_or(|material| material.bake.is_none())
@@ -367,7 +368,7 @@ impl Bakes {
                 self.states[index] = BakeState::Live;
                 continue;
             }
-            let Some((material, constants)) = session.material(index as u32) else {
+            let Some((material, constants)) = session.material(scene, index as u32) else {
                 continue;
             };
             if baker.is_broken(material.structure) {
@@ -602,11 +603,15 @@ impl Shot {
         // Only asked for where they are used, and before the work of the
         // frame is handed over: what they need comes back with it.
         let sun = pipeline.environment.sky().sun_illuminance > 0.0;
-        let awaited = std::mem::take(&mut session.awaiting_bounds);
+        let awaited = session.awaiting();
         let bounds_shown = (sun || self.frame.is_some())
             .then(|| session.bounds())
             .flatten();
-        if session.awaiting_bounds && !awaited {
+        if !(sun || self.frame.is_some()) {
+            session.forget_awaited_bounds();
+        }
+        let scene = session.scene_to_draw();
+        if session.awaiting() && !awaited {
             wake();
         }
         let mut camera = self.camera;
@@ -673,21 +678,21 @@ impl Shot {
 
         pipeline.drawing = Drawing::Nothing;
         let _span = crate::profile::span("prepare.views");
-        match session.shown() {
+        // What the CPU wrote and the kernels recorded is handed over once,
+        // before any view reads it.
+        {
+            let (store, executor) = session.engine_mut().parts_mut();
+            let Some(gpu) = executor.gpu_mut() else {
+                return;
+            };
+            let _span = crate::profile::span("views.sync");
+            gpu.sync(store);
+        }
+        match &scene.shown {
             Shown::Nothing => {}
             Shown::Drawn(drawn) => {
                 // Every value into a view of its own, all seen the same way.
                 pipeline.stage.clear();
-                // What the CPU wrote and the kernels recorded is handed over
-                // once, before any view reads it.
-                {
-                    let (store, executor) = session.engine_mut().parts_mut();
-                    let Some(gpu) = executor.gpu_mut() else {
-                        return;
-                    };
-                    let _span = crate::profile::span("views.sync");
-                    gpu.sync(store);
-                }
                 // Materials which can be baked are, before anything is drawn
                 // with them: again whenever their values or images changed.
                 {
@@ -698,6 +703,7 @@ impl Shot {
                         &mut pipeline.stage,
                         &mut pipeline.textures,
                         session,
+                        &scene,
                         images_changed,
                     );
                 }
@@ -729,7 +735,7 @@ impl Shot {
                 // their materials.
                 let spans = {
                     let store = session.engine_mut().parts_mut().0;
-                    runs_of(&drawn, |key| store.get(key))
+                    runs_of(drawn, |key| store.get(key))
                 };
                 let shown = spans.len();
                 let casting = shadow_view.iter().flat_map(|_| {
@@ -777,6 +783,7 @@ impl Shot {
                                 &mut pipeline.bakes,
                                 &mut pipeline.textures,
                                 session,
+                                &scene,
                                 drawn,
                             )
                         })
@@ -937,9 +944,9 @@ impl Shot {
                 }
             }
             Shown::Mesh { .. } => {
-                if pipeline.uploaded != Some(session.generation()) {
-                    pipeline.uploaded = Some(session.generation());
-                    let mesh = session.mesh();
+                if pipeline.uploaded != Some(scene.generation) {
+                    pipeline.uploaded = Some(scene.generation);
+                    let mesh = session.mesh(&scene);
                     let mesh = mesh.as_ref().map(|mesh| MeshData {
                         positions: &mesh.positions,
                         normals: mesh.normals.as_deref(),
@@ -984,6 +991,7 @@ fn run_material(
     bakes: &mut Bakes,
     textures: &mut Textures,
     session: &Session,
+    scene: &Scene,
     drawn: &Drawn,
 ) -> Option<RunMaterial> {
     let material_index = drawn.material;
@@ -991,7 +999,7 @@ fn run_material(
         .and_then(|material| bakes.states.get(material as usize))
         .copied()
         .unwrap_or(BakeState::Live);
-    let material = material_index.and_then(|material| session.material(material));
+    let material = material_index.and_then(|material| session.material(scene, material));
     let default = default_material();
     let images = match (&material, bake) {
         (_, BakeState::Baked { ids, .. }) => ids.to_vec(),
