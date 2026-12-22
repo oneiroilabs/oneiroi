@@ -490,19 +490,16 @@ impl Session {
         index: u32,
     ) -> Option<(
         &'a ShownMaterial,
-        Vec<(&'a iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
+        impl Iterator<Item = (&'a iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
     )> {
         let material = scene.materials.get(index as usize)?.as_ref()?;
         let gpu = self.engine.executor().gpu()?;
-        let constants = material
-            .constants
-            .iter()
-            .map(|&key| {
-                let handle = self.engine.store().get(key)?;
-                Some((gpu.page(handle.page)?, handle))
-            })
-            .collect::<Option<Vec<_>>>()?;
-        Some((material, constants))
+        let place = move |&key: &ContentKey| {
+            let handle = self.engine.store().get(key)?;
+            Some((gpu.page(handle.page)?, handle))
+        };
+        let placed = material.constants.iter().all(|key| place(key).is_some());
+        placed.then(|| (material, material.constants.iter().filter_map(place)))
     }
 
     /// What the materials shown and their light are missing, if anything.
