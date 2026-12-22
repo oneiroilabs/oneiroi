@@ -2,14 +2,15 @@
 //! points, side by side. What it finds has to be what looking at the
 //! piece one point after the other finds, `lod_look`, which is what
 //! decides how patches are cut: how fine each piece is drawn, whether it is
-//! seen at all and whether it faces away.
+//! seen at all and whether it faces away. And what is drawn like that has
+//! to be as close to the surface as was asked for.
 //!
 //! This needs a graphics adapter. A software one is enough. Without any it
 //! passes without having checked anything, unless `ONEIROI_REQUIRE_GPU=1`.
 
 mod common;
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use oneiroi_core::{
     node::NodeRegistry,
     shader::{
@@ -21,7 +22,7 @@ use oneiroi_nodes::{
     curve::TubePatch,
     instance::Placeable,
     nurbs_surface::NurbsPatch,
-    primitive::dim3::{Plane, Sphere, Torus},
+    primitive::dim3::{Frame, Plane, Sphere, Torus},
     surface::Surface,
 };
 use wgpu::util::DeviceExt;
@@ -88,6 +89,115 @@ struct Seen {
     hidden: usize,
     turned_away: usize,
     drawn: usize,
+    /// Drawn, and no finer than it has to be.
+    close: usize,
+    mirrored: usize,
+}
+
+/// `LOD_MIRRORED` of the shaders.
+const MIRRORED: u32 = 1 << 24;
+
+/// How many times further off than asked for something may be drawn: how it
+/// bends along and how it bends across are each held to that, and add up.
+const MOST_OFF: f32 = 2.5;
+
+/// How far a piece is off where it is drawn, in pixels, at most: the
+/// triangles of its record against the surface at the same place of it,
+/// measured the way `lod_scale` does. Like `lod_uv` and `lod_morph` place
+/// them. They turn against the clock seen from where the surface
+/// faces, once those of a mirrored piece are turned over.
+fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32]) -> f32 {
+    let level = |factor: f32| (factor.max(1.0).log2().ceil() as u32).min(MAX_LOD_LEVEL);
+    let morph = |index: u32, grid: u32, factor: f32| {
+        let level = level(factor).min(grid);
+        let shift = grid - level;
+        let k = (index + ((1 << shift) >> 1)) >> shift;
+        let steps = (1u32 << level) as f32;
+        let place = k as f32 / steps;
+        if k % 2 == 0 {
+            return place;
+        }
+        let coarser = steps * 0.5;
+        let slid = ((factor - coarser) / coarser).clamp(0.0, 1.0);
+        place - (1.0 - slid) / steps
+    };
+    let lod: Vec<f32> = record[2..8]
+        .iter()
+        .map(|word| f32::from_bits(*word))
+        .collect();
+    let levels = (level(lod[4]), level(lod[5]));
+    let cells = (1u32 << levels.0, 1u32 << levels.1);
+    let vertex = |x: u32, y: u32| {
+        let along = match y {
+            0 => lod[0],
+            _ if y == cells.1 => lod[1],
+            _ => lod[4],
+        };
+        let across = match x {
+            0 => lod[2],
+            _ if x == cells.0 => lod[3],
+            _ => lod[5],
+        };
+        (morph(x, levels.0, along), morph(y, levels.1, across))
+    };
+    let sub = record[1];
+    let cut = |at: f32, place: u32, cuts: u32| (place as f32 + at) / (1u32 << cuts) as f32;
+    let point = |(u, v): (f32, f32)| {
+        let u = cut(u, sub & 0xff, (sub >> 16) & 0xf);
+        let v = cut(v, (sub >> 8) & 0xff, (sub >> 20) & 0xf);
+        patch.point(u, v)
+    };
+    let rows = Mat4::from_cols_array_2d(&args.view_projection).transpose();
+    let scale = |at: Vec3| {
+        let depth = rows.w_axis.dot(at.extend(1.0)).max(1e-4);
+        rows.y_axis.truncate().length() * 0.5 * args.viewport[1] / depth
+    };
+    let mirrored = sub & MIRRORED != 0;
+    let (mut most, mut turn) = (0.0f32, 0.0f32);
+    // Some of the cells of fine ones, the first and the last among them.
+    let some = |cells: u32| {
+        (0..cells).filter(move |cell| cell % (cells / 8).max(1) == 0 || cell + 1 == cells)
+    };
+    for x in some(cells.0) {
+        for y in some(cells.1) {
+            // Next to an edge with fewer steps than the inside what is
+            // drawn slides along the surface, but is not off it.
+            let rim = x == 0 || y == 0 || x + 1 == cells.0 || y + 1 == cells.1;
+            let corners =
+                [(x, y), (x, y + 1), (x + 1, y), (x + 1, y + 1)].map(|(x, y)| vertex(x, y));
+            // The sides and the middle of both triangles.
+            for (a, b, c) in [
+                (0.5, 0.5, 0.0),
+                (0.5, 0.0, 0.5),
+                (0.0, 0.5, 0.5),
+                (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
+            ] {
+                for [i, j, k] in [[0, 1, 2], [1, 3, 2]] {
+                    let (i, j, k) = (corners[i], corners[j], corners[k]);
+                    // At the pole of a sphere two corners are one point,
+                    // whose place around it says nothing.
+                    let sides =
+                        [(i, j), (j, k), (k, i)].map(|(a, b)| point(a).0.distance(point(b).0));
+                    if sides.iter().any(|side| *side < 1e-5) {
+                        continue;
+                    }
+                    let uv = (i.0 * a + j.0 * b + k.0 * c, i.1 * a + j.1 * b + k.1 * c);
+                    let drawn = point(i).0 * a + point(j).0 * b + point(k).0 * c;
+                    let (there, normal) = point(uv);
+                    let sides = (point(j).0 - point(i).0, point(k).0 - point(i).0);
+                    turn += sides.0.cross(sides.1).dot(normal);
+                    let off = drawn - there;
+                    let off = match rim {
+                        true => off.dot(normal).abs(),
+                        false => off.length(),
+                    };
+                    most = most.max(off * scale(there));
+                }
+            }
+        }
+    }
+    assert_eq!(turn < 0.0, mirrored, "triangles turn by {turn}");
+    most
 }
 
 fn storage(device: &wgpu::Device, label: &str, words: &[u32]) -> wgpu::Buffer {
@@ -327,6 +437,15 @@ fn compare<S: Surface>(
                 "{what}: hidden {hidden}, turned away {turned_away}"
             );
         } else {
+            let off = drawn_off(&args, &patches[got[0] as usize], got);
+            let limit = MOST_OFF * args.error;
+            // What is as fine as it gets may be off as far as it likes.
+            let finest = got[2..8]
+                .iter()
+                .any(|&steps| f32::from_bits(steps) >= (1 << MAX_LOD_LEVEL) as f32);
+            assert!(finest || off <= limit, "{what}: drawn {off} pixels off");
+            seen.mirrored += usize::from(got[1] & MIRRORED != 0);
+            seen.close += usize::from(off > 0.5 * args.error);
             let level = |inside: u32| {
                 let inside = f32::from_bits(inside).max(1.0);
                 (inside.log2().ceil() as u32).min(MAX_LOD_LEVEL)
@@ -406,6 +525,12 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
         compare(&gpu, &nurbs.1, &nurbs.0, camera, &mut seen);
         compare(&gpu, &tube.1, &tube.0, camera, &mut seen);
     }
+    // Of a negative size, which mirrors it.
+    let mirrored = [Plane::at(Frame::IDENTITY, Vec2::new(-2.0, 1.5))];
+    let above = (Vec3::new(1.0, 3.0, 2.0), origin);
+    assert_eq!(seen.mirrored, 0);
+    compare(&gpu, &plane.1, &mirrored, above, &mut seen);
+    assert_eq!(seen.mirrored, 1, "{seen:?}");
     // A flat square seen from below, from beyond one corner, lower and
     // lower: whether it faces away is decided by the corner furthest
     // away, which no line starts at, until it does not.
@@ -423,5 +548,6 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
     assert!(seen.cut > 0, "nothing was cut: {seen:?}");
     assert!(seen.hidden > 0, "nothing was hidden: {seen:?}");
     assert!(seen.turned_away > 0, "nothing faced away: {seen:?}");
+    assert!(seen.close > seen.drawn / 4, "finer than needed: {seen:?}");
     assert!(seen.drawn > seen.pieces / 4, "little was drawn: {seen:?}");
 }

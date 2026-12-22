@@ -465,7 +465,7 @@ impl Scene {
         }
     }
 
-    /// As fine as it appears, with steps of `pixels` on screen.
+    /// As fine as it appears, about `error` pixels off.
     fn auto(&self, error: f32, colors: LodColors) -> DrawView {
         DrawView {
             auto: Some(AutoDetail {
@@ -1294,9 +1294,9 @@ fn there_are_no_cracks_between_patches() {
         );
 
         for (name, mut stage) in stages(&scene) {
-            for pixels in [3.0, 6.0, 10.0, 17.0, 30.0, 60.0] {
-                let drawn = scene.drawn(&mut stage, scene.auto(pixels, LodColors::Detail));
-                assert_eq!(open_in_the_middle(&drawn), 0, "{name} at {pixels}");
+            for error in [0.1, 0.3, 1.0, 3.0, 10.0, 60.0] {
+                let drawn = scene.drawn(&mut stage, scene.auto(error, LodColors::Detail));
+                assert_eq!(open_in_the_middle(&drawn), 0, "{name} at {error}");
             }
         }
     }
@@ -1331,13 +1331,13 @@ fn both_ways_draw_the_same_picture() {
     // From close by and at an angle, where the patches differ in detail.
     scene.camera.yaw_pitch_delta(0.9, 0.2);
     scene.camera.frame(Vec3::new(1.0, 0.0, 0.0), 4.0);
-    for pixels in [4.0, 12.0, 40.0] {
-        let pulled = scene.drawn(&mut stages[0].1, scene.auto(pixels, LodColors::Shaded));
-        let meshed = scene.drawn(&mut stages[1].1, scene.auto(pixels, LodColors::Shaded));
+    for error in [0.25, 2.0, 20.0] {
+        let pulled = scene.drawn(&mut stages[0].1, scene.auto(error, LodColors::Shaded));
+        let meshed = scene.drawn(&mut stages[1].1, scene.auto(error, LodColors::Shaded));
         let lit = covered(&pulled);
         assert!(lit > 500);
         let off = different(&pulled, &meshed);
-        assert!(off * 50 < lit, "{off} of {lit} pixels differ at {pixels}");
+        assert!(off * 50 < lit, "{off} of {lit} pixels differ at {error}");
     }
 }
 
@@ -1365,18 +1365,18 @@ fn what_is_out_of_view_is_not_drawn() {
 
 /// Prepares view `index` of `stage` with what the scene shows and counts
 /// its triangles once they arrived.
-fn counted(scene: &mut Scene, stage: &mut DrawStage, pixels: f32) -> u32 {
-    counted_with(scene, stage, pixels, LodColors::Shaded).0
+fn counted(scene: &mut Scene, stage: &mut DrawStage, error: f32) -> u32 {
+    counted_with(scene, stage, error, LodColors::Shaded).0
 }
 
 /// [`counted`] in `colors`, and the triangles which were turned away.
 fn counted_with(
     scene: &mut Scene,
     stage: &mut DrawStage,
-    pixels: f32,
+    error: f32,
     colors: LodColors,
 ) -> (u32, u32) {
-    let view = scene.auto(pixels, colors);
+    let view = scene.auto(error, colors);
     scene.drawn(stage, view);
     arrived(scene, stage);
     (
@@ -1726,17 +1726,17 @@ fn many_patches_are_drawn_alike_both_ways() {
         }
         // Close by, where some patches are cut into blocks, and far away,
         // where many small ones share a mesh shader.
-        for (distance, pixels) in [(4.0, 4.0), (9.0, 8.0), (40.0, 6.0)] {
+        for (distance, error) in [(4.0, 0.25), (9.0, 1.0), (40.0, 0.5)] {
             scene.camera.frame(Vec3::ZERO, distance);
-            let pulled = scene.drawn(&mut stages[0].1, scene.auto(pixels, LodColors::Shaded));
-            let meshed = scene.drawn(&mut stages[1].1, scene.auto(pixels, LodColors::Shaded));
+            let pulled = scene.drawn(&mut stages[0].1, scene.auto(error, LodColors::Shaded));
+            let meshed = scene.drawn(&mut stages[1].1, scene.auto(error, LodColors::Shaded));
             let lit = covered(&pulled);
             assert!(lit > 100, "{lit}");
             let off = different(&pulled, &meshed);
             assert!(off * 50 < lit, "{off} of {lit} pixels differ at {distance}");
 
-            let a = counted(&mut scene, &mut stages[0].1, pixels);
-            let b = counted(&mut scene, &mut stages[1].1, pixels);
+            let a = counted(&mut scene, &mut stages[0].1, error);
+            let b = counted(&mut scene, &mut stages[1].1, error);
             assert_eq!(a, b);
         }
         assert!(stages[1].1.errors().is_empty());
@@ -3274,6 +3274,35 @@ fn a_material_seen_from_both_sides_turns_nothing_away() {
     }
 }
 
+/// From inside a sphere all there is to see is its back, which is only
+/// drawn for a material seen from both sides, or to show which way
+/// surfaces face. As coarse as it gets it is a single piece, which is too
+/// bent to be left out as a whole.
+#[test]
+fn the_back_of_a_sphere_is_not_drawn() {
+    let Some(mut scene) = primitive_scene(&oneiroi_nodes::primitive::dim3::SPHERE) else {
+        return;
+    };
+    scene.camera.frame(Vec3::ZERO, 0.1);
+    let all = (SIZE * SIZE) as usize;
+    for (name, mut stage) in stages(&scene) {
+        let shaded = scene.auto(4096.0, LodColors::Shaded);
+        let (drawn, _) = counted_with(&mut scene, &mut stage, 4096.0, LodColors::Shaded);
+        assert!(drawn > 0, "{name}: nothing was left to cull");
+        assert_eq!(covered(&scene.drawn(&mut stage, shaded)), 0, "{name}");
+        let facing = scene.auto(4096.0, LodColors::Facing);
+        assert_eq!(covered(&scene.drawn(&mut stage, facing)), all, "{name}");
+        for (faces, expected) in [(Faces::Front, 0), (Faces::Both, all)] {
+            scene.material(&mut stage, "red", faces);
+            scene.drawn(&mut stage, shaded);
+            stage.wait_for_pipelines();
+            let drawn = covered(&scene.drawn(&mut stage, shaded));
+            assert_eq!(drawn, expected, "{name} {faces:?}");
+        }
+        assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+    }
+}
+
 /// Shaders compiled ahead of time on another thread are the ones a stage
 /// would build itself, and while they compile a frame still goes through.
 #[test]
@@ -3745,9 +3774,9 @@ fn primitives_close_up_are_cut_into_as_many_pieces_as_they_need() {
 
             // Without a gap between the pieces, nor between the cap and
             // the side which are cut alike.
-            for pixels in [1.0, 2.0, 5.0, 12.0] {
-                let drawn = scene.drawn(&mut stage, scene.auto(pixels, LodColors::Detail));
-                assert_eq!(holes(&drawn, &meshed), 0, "{} {way} {pixels}", node.id);
+            for error in [0.02, 0.1, 0.5, 2.0] {
+                let drawn = scene.drawn(&mut stage, scene.auto(error, LodColors::Detail));
+                assert_eq!(holes(&drawn, &meshed), 0, "{} {way} {error}", node.id);
             }
             assert!(stage.errors().is_empty(), "{:?}", stage.errors());
         }
@@ -3800,11 +3829,11 @@ fn nothing_is_drawn_outside_the_bounds_of_the_surface() {
             return;
         };
         for (name, mut stage) in stages(&scene) {
-            for pixels in [2.0, 4.0, 12.0, 40.0] {
-                let drawn = scene.drawn(&mut stage, scene.auto(pixels, LodColors::Shaded));
-                assert!(covered(&drawn) > 300, "{name} at {pixels}");
+            for error in [0.1, 0.25, 2.0, 20.0] {
+                let drawn = scene.drawn(&mut stage, scene.auto(error, LodColors::Shaded));
+                assert!(covered(&drawn) > 300, "{name} at {error}");
                 let outside = outside_bounds(&mut scene, &drawn, 1.0);
-                assert_eq!(outside, 0, "{name} at {pixels}: lit outside the bounds");
+                assert_eq!(outside, 0, "{name} at {error}: lit outside the bounds");
             }
         }
     }

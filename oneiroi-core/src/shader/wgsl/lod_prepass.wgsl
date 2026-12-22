@@ -334,7 +334,12 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
         for (var at = steps; at < steps + LOOK_LINE_STEPS; at++) {
             let taken = look_steps[at];
             length += taken.x;
-            off = max(off, taken.y);
+            // The first step has no bend where it starts, and the second
+            // none before.
+            if (at > steps) {
+                let before = select(look_steps[at - 1u].y, taken.y, at == steps + 1u);
+                off = lod_most_bend(off, before, taken.y);
+            }
             turns = min(turns, taken.zw);
         }
         look_edges[slot * LOD_LINES + lane] = lod_edge_of(

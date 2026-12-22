@@ -399,7 +399,7 @@ fn only_open_patches_have_a_single_step_error() {
         let words: Vec<u32> = bytemuck::pod_collect_to_vec(std::slice::from_ref(patch));
         let found = error_of(&NurbsPatch::INSTANCES, &words).unwrap();
         assert!(
-            off <= found && found < 2.0 * off,
+            off <= found && found < 2.5 * off,
             "off by {off}, not by {found}"
         );
     }

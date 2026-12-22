@@ -147,9 +147,12 @@ fn single_step_error<S: Surface>(words: &[u32]) -> Option<f32> {
                 return None;
             }
             for line in lines {
-                for around in line.windows(3) {
-                    let bend = around[0] - 2.0 * around[1] + around[2];
-                    most = most.max(OFF * bend.length());
+                let bend = |at: usize| (line[at - 1] - 2.0 * line[at] + line[at + 1]).length();
+                let bends = [bend(1), bend(2), bend(3)];
+                // As `lod_most_bend`.
+                for pair in bends.windows(2) {
+                    let ends = [2.0 * pair[0] - pair[1], 2.0 * pair[1] - pair[0]];
+                    most = most.max(OFF * ends[0].max(ends[1]));
                 }
             }
         }
