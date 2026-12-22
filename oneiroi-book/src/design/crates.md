@@ -1,0 +1,44 @@
+# Crates
+
+A host, like the Bevy plugin, depends on `oneiroi` and on no other crate of the
+engine. `oneiroi` has no code of its own. It only says what of the engine is for
+hosts:
+
+| Path | Crate | Feature |
+|---|---|---|
+| `oneiroi::{engine, key, material, node, program, shader, store, tasks, types}` | `oneiroi-core` | always |
+| `oneiroi::nodes` | `oneiroi-nodes` | always |
+| `oneiroi::graph` | `oneiroi-graph` | `graph`, on by default |
+| `oneiroi::gpu` | `oneiroi-wgpu` | `gpu`; `dxc` adds DXC for DX12 |
+| `oneiroi::nodes::meta` | `oneiroi-meta` | `meta`, for editors |
+| `oneiroi::glam` | `glam` | always |
+
+- The modules of `oneiroi-core` are at the root. A module called `core` would
+  shadow Rust's own for whoever imports everything.
+- The GPU part is called `gpu`, so that it is not mistaken for the `wgpu` crate.
+- wgpu is off by default. A host which only runs graphs on the CPU, or an engine
+  with a renderer of its own, does not build it.
+- `glam` is passed on because hosts often have another version of it, as Bevy
+  does. Values go across as plain arrays.
+
+## Who depends on what
+
+- Hosts depend on `oneiroi`.
+- The crates of the engine depend on each other directly, never on `oneiroi`:
+  that would be a cycle.
+- The editor and the benchmarks use the crates directly as well. They need
+  parts which are not meant for hosts.
+
+## Godot and C++
+
+Both hosts were written for the first engine, which used to be the `oneiroi`
+crate. Its types are part of all of their code, so they need a port and not only
+another dependency. Until then they are outside of the workspace and take the
+old engine from the last commit which has it. They still build, on their own.
+
+## Tried or rejected
+
+| Idea | Why not |
+|---|---|
+| All of the code in one crate | Crates are what Cargo builds side by side and again after an edit: an edit of a kernel would build the wgpu backend again too. The kernels are optimized in dev so that drags stay smooth, which Cargo sets per crate. And the compiler could no longer check that the core does not use wgpu |
+| Keeping the old engine as a crate of its own | Only the unported Godot and C++ hosts use it, and Git has it. Everyone would build and maintain its dependencies |

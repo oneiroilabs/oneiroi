@@ -9,59 +9,25 @@ readme.workspace = true
 description.workspace = true
 publish = true
 
-[dependencies]
-#slotmap = {package = "slotmap",version = "1.0"}
-#bytes = {package = "bytes",version = "1.7"}
-
-#Concurrent HashMap
-dashmap = "7.0.0-rc2"
-
-#Math Library
-glam = { workspace = true, features = ["serde"] }
-
-itertools = "0.14"
-
-#Immutable Data Structures
-im = { package = "imbl", version = "6", features = ["serde", "triomphe"] }
-
-#Efficent Vecs for Mesh
-smallvec = { version = "=2.0.0-alpha.10", features = ['serde'] }
-
-#Graph Library
-petgraph.workspace = true
-
-#Serialization
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-
-rustc-hash = "2"
-
-oneiroi-core.workspace = true
-
-#Parallel computation
-#rayon =" 1.10"
-
-#Parsing for scripts
-chumsky = "0"
-
-color = { version = "0", features = ["serde"] }
-
-fixedbitset = "0"
-
-#Convenient Error Handling
-thiserror = "2"
-
-[dev-dependencies]
-criterion = { version = "0.5", features = ["html_reports"] }
-insta = { version = "1.38.0", features = ["yaml"] }
-cargo-insta = "1.41.1"
-# TODO explore the possibilities with this
-rstest = "0.24"
-
-[[bench]]
-name = "my_benchmark"
-harness = false
-
 [features]
-default = ["editor"]
-editor = []
+default = ["graph"]
+# Graphs as they are authored, saved and loaded.
+graph = ["dep:oneiroi-graph"]
+# Runs nodes and draws surfaces on the GPU with wgpu.
+gpu = ["dep:oneiroi-wgpu"]
+# DXC for DX12, see the feature of the same name of `oneiroi-wgpu`.
+dxc = ["gpu", "oneiroi-wgpu/dxc"]
+# What people see of the nodes and types, for editors.
+meta = ["oneiroi-nodes/meta"]
+# A thread pool for applications which have the cores to themselves.
+rayon = ["oneiroi-core/rayon"]
+
+[dependencies]
+glam.workspace = true
+oneiroi-core.workspace = true
+oneiroi-nodes.workspace = true
+oneiroi-graph = { workspace = true, optional = true }
+oneiroi-wgpu = { workspace = true, optional = true }
+
+[lints]
+workspace = true

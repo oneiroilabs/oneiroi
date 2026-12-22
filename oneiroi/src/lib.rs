@@ -1,15 +1,20 @@
-use dashmap::DashMap;
-use im::{GenericHashMap, GenericHashSet, GenericVector, shared_ptr::RcK};
-use rustc_hash::FxBuildHasher;
+//! Everything a host needs of oneiroi, under one name.
+//!
+//! The parts of the engine are crates of their own, to build side by side.
+//! This crate has no code: it only says what of them is for hosts.
 
-pub mod asset;
-pub mod nodes;
-pub mod property;
-pub mod serialization;
-pub mod type_system;
-
-pub type ImVec<T> = GenericVector<T, RcK>;
-pub type ImHashMap<K, V> = GenericHashMap<K, V, FxBuildHasher, RcK>;
-pub type ImHashSet<K> = GenericHashSet<K, FxBuildHasher, RcK>;
-
-pub type ParHashMap<K, V> = DashMap<K, V, FxBuildHasher>;
+/// The math library of the values which flow between nodes. A host with
+/// another version of it converts through arrays.
+pub use glam;
+#[doc(inline)]
+pub use oneiroi_core::{
+    engine, key, material, node, program, shader, store, tasks, types, wgsl, wgsl_words,
+};
+#[cfg(feature = "graph")]
+#[doc(inline)]
+pub use oneiroi_graph as graph;
+#[doc(inline)]
+pub use oneiroi_nodes as nodes;
+#[cfg(feature = "gpu")]
+#[doc(inline)]
+pub use oneiroi_wgpu as gpu;

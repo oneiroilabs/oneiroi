@@ -12,12 +12,12 @@ use bevy::{
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     prelude::*,
 };
-use oneiroi_bevy::{Oneiroi, OneiroiInstance, OneiroiPlugin};
-use oneiroi_core::program::{ProgramBuilder, ProgramId};
-use oneiroi_nodes::{
+use oneiroi::nodes::{
     curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots, swept, tube},
     surface,
 };
+use oneiroi::program::{ProgramBuilder, ProgramId};
+use oneiroi_bevy::{Oneiroi, OneiroiInstance, OneiroiPlugin};
 
 fn main() {
     App::new()
