@@ -33,6 +33,11 @@ similar.opt-level = 3
 [profile.dev.package."*"]
 opt-level = 3
 
+# The kernels too, a little: unoptimized they take ten times as long, which an
+# editor built for debugging feels in every drag.
+[profile.dev.package.oneiroi-nodes]
+opt-level = 1
+
 [profile.release]
 strip = "symbols"
 lto = "fat"
