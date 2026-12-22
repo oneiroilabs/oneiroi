@@ -289,7 +289,7 @@ pub fn measure<D: Distributable>(element: &D, domain: Domain, dims: u32) -> Meas
         ((piece as f32 + at) / PIECES as f32, weight / PIECES as f32)
     };
     let mut size = 0.0;
-    let mut most = 0.0f32;
+    let mut largest = 0.0f32;
     let count = per_axis.pow(dims);
     for index in 0..count {
         let mut p = Vec3::ZERO;
@@ -303,7 +303,7 @@ pub fn measure<D: Distributable>(element: &D, domain: Domain, dims: u32) -> Meas
         }
         let s = stretch(element, domain, dims, p);
         size += s * weight;
-        most = most.max(s);
+        largest = largest.max(s);
     }
 
     // The length along each parameter, through the middle of the others.
@@ -323,7 +323,7 @@ pub fn measure<D: Distributable>(element: &D, domain: Domain, dims: u32) -> Meas
     Measure {
         size,
         // The samples can miss the most between them.
-        stretch: most * 1.1,
+        stretch: largest * 1.1,
         extent,
     }
 }

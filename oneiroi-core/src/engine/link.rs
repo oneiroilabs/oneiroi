@@ -66,7 +66,7 @@ pub enum LinkError {
     },
     /// What comes along with the parameter, like the shape instances refer
     /// to, does not come along with the output.
-    Along {
+    MissingCompanions {
         param: String,
         output: String,
     },
@@ -87,7 +87,7 @@ impl fmt::Display for LinkError {
                 f,
                 "`{param}` expects `{expected}` but the output is `{found}`"
             ),
-            Self::Along { param, output } => {
+            Self::MissingCompanions { param, output } => {
                 write!(
                     f,
                     "what `{param}` needs along with it does not come with `{output}`"
@@ -251,7 +251,7 @@ impl<E: Executor> Engine<E> {
         }
 
         // The parameter and what comes along with it.
-        let along = LinkError::Along {
+        let missing = LinkError::MissingCompanions {
             param: param.into(),
             output: output.into(),
         };
@@ -262,12 +262,12 @@ impl<E: Executor> Engine<E> {
             links.push((groups, decl.groups));
         }
         if let Some((elements, groups)) = program.prototype_of_param(index) {
-            let prototype = decl.prototype.ok_or(along.clone())?;
+            let prototype = decl.prototype.ok_or(missing.clone())?;
             links.push((elements, Some(prototype.elements)));
             links.push((groups, Some(prototype.groups)));
         }
         if let Some(total) = program.total_of_param(index) {
-            links.push((total, Some(decl.total.ok_or(along)?)));
+            links.push((total, Some(decl.total.ok_or(missing)?)));
         }
 
         let params: Vec<usize> = links.iter().map(|(param, _)| *param).collect();

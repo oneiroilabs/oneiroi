@@ -270,8 +270,8 @@ impl Program {
             .map(|output| output.slot)
             .chain(slots.clone().filter_map(|slot| slot.groups))
             .chain(slots.flat_map(|slot| {
-                let along = slot.prototype.zip(slot.total);
-                along
+                let companions = slot.prototype.zip(slot.total);
+                companions
                     .map(|(p, total)| [p.elements, p.groups, total])
                     .into_iter()
                     .flatten()

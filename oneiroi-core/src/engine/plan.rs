@@ -132,7 +132,7 @@ impl<E: Executor> Engine<E> {
         let program = self.programs.get(instance.program);
         let statics = self.statics.get(instance.program).unwrap();
         let keys = instance.keys.as_ref().unwrap();
-        // Once its edge is pinned, the constant part is there for sure.
+        // Once its boundary is pinned, the constant part is there for sure.
         let constant = statics.pinned.then_some(statics.dynamic.as_slice());
         let scope = Scope {
             program,
@@ -148,7 +148,7 @@ impl<E: Executor> Engine<E> {
             work: &mut self.work,
             scheduled: &mut self.scheduled,
         };
-        // Once the edge is pinned, the constant outputs are there.
+        // Once the boundary is pinned, the constant outputs are there.
         let all: Vec<usize>;
         let outputs = match constant {
             Some(_) => &statics.dynamic_outputs,
@@ -161,9 +161,13 @@ impl<E: Executor> Engine<E> {
         for output in outputs.iter().map(|index| &program.outputs[*index]) {
             // What comes along with it is needed by whoever reads it.
             let slot = program.slot(output.slot);
-            let along = slot.prototype.map(|p| [p.elements, p.groups]);
-            let along = along.into_iter().flatten().chain(slot.total);
-            for slot in [output.slot].into_iter().chain(slot.groups).chain(along) {
+            let companions = slot.prototype.map(|p| [p.elements, p.groups]);
+            let companions = companions.into_iter().flatten().chain(slot.total);
+            for slot in [output.slot]
+                .into_iter()
+                .chain(slot.groups)
+                .chain(companions)
+            {
                 planner.ensure(&scope, slot);
                 wanted.push(keys.slots[slot.0 as usize]);
             }

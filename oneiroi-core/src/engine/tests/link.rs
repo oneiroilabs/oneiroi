@@ -89,13 +89,13 @@ fn what_is_followed_is_made_again_even_without_its_instance() {
     engine.end_frame(0);
     engine.end_frame(0);
     engine.end_frame(0);
-    // Only the edges of the constant parts are left.
-    let edges: usize = engine
+    // Only the boundary of the constant parts are left.
+    let boundary: usize = engine
         .statics
         .iter()
-        .map(|statics| statics.edge.len())
+        .map(|statics| statics.constant_boundary.len())
         .sum();
-    assert_eq!(engine.store().len(), edges);
+    assert_eq!(engine.store().len(), boundary);
 }
 
 #[test]

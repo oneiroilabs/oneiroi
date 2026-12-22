@@ -73,7 +73,7 @@ impl GpuExecutor {
         let max_rows = (CALL_WINDOW as usize / GATHER_CALL_WORDS).min(max_groups as usize);
         let mut level = std::mem::take(&mut self.level);
         for chunk in calls.chunks(max_rows) {
-            let most = chunk.iter().map(|call| call[2]).max().unwrap_or(0);
+            let longest = chunk.iter().map(|call| call[2]).max().unwrap_or(0);
             let start = level.calls.len() as u32;
             level.calls.extend(chunk.iter().flatten());
             level.dispatches.push(Dispatch {
@@ -81,7 +81,7 @@ impl GpuExecutor {
                 label: "Oneiroi Gather",
                 pipeline: pipeline.clone(),
                 calls: start..level.calls.len() as u32,
-                groups: (most.div_ceil(64), chunk.len() as u32),
+                groups: (longest.div_ceil(64), chunk.len() as u32),
             });
         }
         self.level = level;

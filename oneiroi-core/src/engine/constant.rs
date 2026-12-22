@@ -15,7 +15,7 @@ use crate::{
 /// Values a host does not expose are constants of the program, so most of
 /// a graph is usually constant. Its keys are derived here once, an edit of
 /// a parameter derives again only what depends on that parameter, and the
-/// edge of the constant part, which everything else reads of it, is
+/// boundary of the constant part, which everything else reads of it, is
 /// pinned in the store for as long as the program is there: it is never
 /// computed twice, and planning does not even look at it anymore.
 pub(super) struct Statics {
@@ -28,15 +28,15 @@ pub(super) struct Statics {
     /// The operations which depend on some parameter, in their order.
     pub(super) dynamic_ops: Vec<u32>,
     /// The outputs which depend on some parameter: the only ones planned
-    /// once the edge is pinned.
+    /// once the boundary is pinned.
     pub(super) dynamic_outputs: Vec<usize>,
     /// The constant slots the rest reads, and the constant outputs with
     /// what comes along with them: all of the constant part that is ever
     /// needed once it ran.
-    pub(super) edge: Vec<SlotId>,
+    pub(super) constant_boundary: Vec<SlotId>,
     /// Lives as long as the program: what it pins stays for that long.
     alive: Arc<()>,
-    /// Whether the edge is in the store and pinned there.
+    /// Whether the boundary is in the store and pinned there.
     pub(super) pinned: bool,
 }
 
@@ -79,9 +79,9 @@ impl Statics {
 
         // What of the constant part is read by what is not, and the
         // constant outputs with the values they come along with.
-        let mut edge = Vec::new();
+        let mut constant_boundary = Vec::new();
         for op in &dynamic_ops {
-            edge.extend(
+            constant_boundary.extend(
                 program.ops[*op as usize]
                     .inputs
                     .iter()
@@ -90,20 +90,20 @@ impl Statics {
         }
         for output in &program.outputs {
             let slot = program.slot(output.slot);
-            let along = slot
+            let companions = slot
                 .prototype
                 .map(|p| [p.elements, p.groups])
                 .into_iter()
                 .flatten();
-            let along = [output.slot]
+            let companions = [output.slot]
                 .into_iter()
                 .chain(slot.groups)
-                .chain(along)
+                .chain(companions)
                 .chain(slot.total);
-            edge.extend(along.filter(|slot| !dynamic[slot.0 as usize]));
+            constant_boundary.extend(companions.filter(|slot| !dynamic[slot.0 as usize]));
         }
-        edge.sort_unstable_by_key(|slot| slot.0);
-        edge.dedup();
+        constant_boundary.sort_unstable_by_key(|slot| slot.0);
+        constant_boundary.dedup();
 
         let dynamic_outputs = (0..program.outputs.len())
             .filter(|index| dynamic[program.outputs[*index].slot.0 as usize])
@@ -114,7 +114,7 @@ impl Statics {
             calls: keys.calls,
             dynamic_ops,
             dynamic_outputs,
-            edge,
+            constant_boundary,
             alive: Arc::new(()),
             pinned: false,
         }
@@ -159,7 +159,7 @@ impl AllStatics {
 }
 
 impl<E: Executor> Engine<E> {
-    /// Pins the edge of the constant part of every program which ran for
+    /// Pins the boundary of the constant part of every program which ran for
     /// the first time, now that it is in the store.
     pub(super) fn pin_edges(&mut self) {
         for id in std::mem::take(&mut self.to_pin) {
@@ -168,7 +168,7 @@ impl<E: Executor> Engine<E> {
             }
             let statics = self.statics.find(&self.programs, id);
             let keys: Vec<ContentKey> = statics
-                .edge
+                .constant_boundary
                 .iter()
                 .map(|slot| statics.keys[slot.0 as usize])
                 .collect();
