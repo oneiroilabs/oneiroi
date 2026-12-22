@@ -222,6 +222,14 @@ drawn whole, and coarser up close.
 - An entity is a view of its own even where many show the same. Drawing those as
   copies of one is the next step.
 - On DX12 many entities are far slower than on Vulkan, and we don't know why yet.
+- On DX12 a first start takes long to look right, though nothing waits for it. In
+  the example `tube` (RX 7800 XT) the surfaces were there after 18 s, their materials
+  after 22 to 74 s and their shadows after 138 s; on Vulkan after 2, 4 and 12 s.
+  About 50 s of that are the shaders which pick the level of detail. Whether DXC is
+  faster is not measured, and neither is the start since the shader of the sky is
+  gone, see the end of this page.
+- The editor and any other host with a sky of ours still compile that shader, which
+  can freeze their start on DX12 without DXC.
 
 ## What it costs
 
