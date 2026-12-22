@@ -5,6 +5,7 @@
 //! This needs a graphics adapter. A software one is enough. Without any it
 //! passes without having checked anything, unless `ONEIROI_REQUIRE_GPU=1`.
 
+#[path = "../../oneiroi-wgpu/tests/common/mod.rs"]
 mod common;
 
 use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
@@ -21,7 +22,8 @@ use oneiroi_nodes::{
     primitive::dim3::{Plane, Sphere, Torus},
     surface::Surface,
 };
-use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, Renderer, ViewMaterial};
+use oneiroi_render::Renderer;
+use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;

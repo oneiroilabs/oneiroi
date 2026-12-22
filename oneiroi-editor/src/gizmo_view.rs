@@ -15,7 +15,7 @@ use iced::{
     window,
 };
 use oneiroi_nodes::meta::gizmo::{Constraint, Gizmo, Guide, Point as Point3};
-use oneiroi_wgpu::orbit::OrbitCamera;
+use oneiroi_render::orbit::OrbitCamera;
 
 use crate::document::Session;
 

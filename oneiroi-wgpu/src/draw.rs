@@ -96,8 +96,8 @@ pub struct AutoDetail {
 ///
 /// It has no passes, no light and no shadow map of its own: it records its
 /// compute work with [`DrawStage::record_before`] and draws into the passes of
-/// whoever has them, like [`Renderer`](crate::Renderer) or a game engine, with
-/// reversed depth.
+/// whoever has them, like the renderer of `oneiroi-render` or a game engine,
+/// with reversed depth.
 pub struct DrawStage {
     target: Target,
     /// See [`DrawStage::share_split_room`].

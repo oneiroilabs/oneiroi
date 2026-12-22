@@ -4,6 +4,7 @@
 //! any they pass without having checked anything, unless
 //! `ONEIROI_REQUIRE_GPU=1`, as on CI.
 
+#[path = "../../oneiroi-wgpu/tests/common/mod.rs"]
 mod common;
 
 use glam::Vec3;
@@ -12,7 +13,7 @@ use oneiroi_nodes::{
     curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots, tube},
     surface::MESH,
 };
-use oneiroi_wgpu::{MeshData, MeshPreview, orbit::OrbitCamera};
+use oneiroi_render::{MeshData, MeshPreview, orbit::OrbitCamera};
 
 const SIZE: u32 = 128;
 const BACKGROUND: [u8; 4] = [0, 0, 255, 255];

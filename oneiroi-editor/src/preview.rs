@@ -25,14 +25,16 @@ use oneiroi_core::{
     shader::LodColors,
     store::Handle,
 };
+use oneiroi_render::{
+    DetailBudget, MeshData, MeshPreview, Renderer,
+    light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
+    orbit::OrbitCamera,
+};
 use oneiroi_wgpu::{
-    AutoDetail, DetailBudget, DrawStage, DrawView, MeshData, MeshPreview, PipelineCache, Renderer,
-    SharedMaterial, ViewMaterial, ViewSlice,
+    AutoDetail, DrawStage, DrawView, PipelineCache, SharedMaterial, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::ImageId,
     items::{DrawItem, Placed, slices_of},
-    light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
-    orbit::OrbitCamera,
 };
 
 use crate::document::{PreviewContent, Scene, Session};

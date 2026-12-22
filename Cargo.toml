@@ -4,6 +4,7 @@ members = [
     "oneiroi",
     "oneiroi-bevy",
     "oneiroi-wgpu",
+    "oneiroi-render",
     "oneiroi-core",
     "oneiroi-editor",
     "oneiroi-nodes",
@@ -67,6 +68,7 @@ oneiroi-core = { path = "./oneiroi-core" }
 oneiroi-nodes = { path = "./oneiroi-nodes", default-features = false }
 oneiroi-graph = { path = "./oneiroi-graph" }
 oneiroi-wgpu = { path = "./oneiroi-wgpu" }
+oneiroi-render = { path = "./oneiroi-render" }
 oneiroi-meta = { path = "./oneiroi-meta" }
 oneiroi-rgp = { path = "./oneiroi-rgp" }
 oneiroi-perf = { path = "./oneiroi-perf" }

@@ -1,0 +1,30 @@
+[package]
+name = "oneiroi-render"
+description = "The look of the editor: light, shadows and tonemapping for what oneiroi-wgpu draws"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = true
+
+[features]
+# DXC for DX12, see the feature of the same name of `oneiroi-wgpu`.
+dxc = ["oneiroi-wgpu/dxc"]
+
+[dependencies]
+oneiroi-core.workspace = true
+oneiroi-wgpu.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+half.workspace = true
+wgpu.workspace = true
+
+[dev-dependencies]
+oneiroi-nodes.workspace = true
+oneiroi-perf.workspace = true
+pollster = "0.4"
+
+[lints]
+workspace = true

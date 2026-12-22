@@ -5,7 +5,7 @@ mesh is made: every vertex is worked out in the shader from its patch and its
 index.
 
 It has no light and no passes of its own. Whoever draws with it brings both: the
-`Renderer` of the editor, or a game engine like [Bevy](./bevy.md).
+`Renderer` of `oneiroi-render`, which the editor uses, or a game engine like [Bevy](./bevy.md).
 
 | | `DrawStage` | `Renderer` |
 |---|---|---|

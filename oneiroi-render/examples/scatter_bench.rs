@@ -2,7 +2,7 @@
 //! on points spread over a ground plane, from 10 thousand to a million,
 //! seen from close by and from above it all.
 //!
-//! `cargo run --release -p oneiroi-wgpu --example scatter_bench`
+//! `cargo run --release -p oneiroi-render --example scatter_bench`
 //!
 //! Every frame is submitted and waited for, so a frame is the time the GPU
 //! takes plus a little for submitting. The view out of sight shows that
@@ -31,9 +31,8 @@ use oneiroi_nodes::{
     primitive::dim3::{Plane, Sphere},
 };
 use oneiroi_perf::times::{HOLD, TIMES, Times};
-use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, DrawSource, DrawView, Renderer, Scattered, orbit::OrbitCamera,
-};
+use oneiroi_render::{Renderer, orbit::OrbitCamera};
+use oneiroi_wgpu::{AutoDetail, CopiedShape, DrawSource, DrawView, Scattered};
 use wgpu::util::DeviceExt;
 
 const WIDTH: u32 = 1920;
