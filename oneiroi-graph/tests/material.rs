@@ -264,8 +264,17 @@ fn single_values_pick_the_kernel_and_values_per_pixel_the_shader() {
         .unwrap();
     let program = lower(&graph, engine.programs()).unwrap();
     let wgsl = &program.materials[0].wgsl;
-    assert!(wgsl.contains("value_math("), "{wgsl}");
-    assert!(wgsl.contains(", 5u)"), "{wgsl}");
+    // The operation is a number in the shader, and what the call is given.
+    let operation = wgsl
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("let ")?.strip_suffix(" = 5u;"))
+        .unwrap_or_else(|| panic!("{wgsl}"));
+    assert!(
+        wgsl.lines()
+            .any(|line| line.contains("= value_math(")
+                && line.ends_with(&format!(", {operation});"))),
+        "{wgsl}"
+    );
     assert!(wgsl.contains(".y;"), "{wgsl}");
     validate(wgsl).unwrap();
 }
