@@ -355,7 +355,7 @@ fn parts_go_with_what_they_are_part_of() {
     store.touch(key(1));
     store.evict(0);
     assert_eq!(store.len(), 1);
-    assert!(store.entries[&key(1)].parts.len() <= 100);
+    assert!(store.parts[&key(1)].len() <= 100);
 
     store.alias(key(1000), key(1), 0, 1);
     store.alias(key(2000), key(1000), 0, 1);

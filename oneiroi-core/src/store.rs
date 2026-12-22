@@ -43,17 +43,32 @@ struct Entry {
     /// Whether the words in the page are the value. If not, only the
     /// backend which computed it has them so far.
     resident: bool,
-    /// The entry this one is a part of. It owns no memory of its own.
-    alias_of: Option<ContentKey>,
+    /// Whether it is a part of another entry, see [`Store::parents`]. It
+    /// owns no memory of its own.
+    alias: bool,
+    /// Whether it ever had parts, see [`Store::parts`].
+    has_parts: bool,
     /// How many holders and held parts need the value to stay, like an
     /// instance whose parameter it is: it is never evicted before it is 0.
     holds: u32,
     /// Whether it was found held while evicting, and is out of the line of
     /// eviction until nobody holds it anymore.
     out_of_line: bool,
-    /// The entries which are a part of this one, and go with it. Some may
-    /// be gone already, or be there twice.
-    parts: Vec<ContentKey>,
+}
+
+impl Entry {
+    fn new(handle: Handle, frame: u64) -> Self {
+        Self {
+            handle,
+            last_used: frame,
+            // Nothing is as good on one side as on the other.
+            resident: handle.len == 0,
+            alias: false,
+            has_parts: false,
+            holds: 0,
+            out_of_line: false,
+        }
+    }
 }
 
 pub struct Store {
@@ -69,6 +84,12 @@ pub struct Store {
     page_words: u32,
     used_words: u64,
     frame: u64,
+    /// What each alias is a part of. Next to the entries and not in them:
+    /// few are aliases, and every look at a value reads its entry.
+    parents: KeyMap<ContentKey>,
+    /// The aliases of an entry, which go with it. Some may be gone already,
+    /// or be there twice.
+    parts: KeyMap<Vec<ContentKey>>,
     /// What every holder keeps, by its address.
     held: HashMap<usize, Held>,
     /// How many holders there have to be to look for dead ones again.
@@ -96,6 +117,8 @@ impl Store {
             page_words,
             used_words: 0,
             frame: 0,
+            parents: KeyMap::default(),
+            parts: KeyMap::default(),
             held: HashMap::new(),
             next_sweep: 0,
         }
@@ -113,15 +136,15 @@ impl Store {
     /// the current frame.
     pub fn touch(&mut self, key: ContentKey) -> Option<Handle> {
         let entry = self.entries.get_mut(&key)?;
-        let (handle, parent) = (entry.handle, entry.alias_of);
+        let (handle, alias) = (entry.handle, entry.alias);
         if entry.last_used != self.frame {
             entry.last_used = self.frame;
             entry.out_of_line = false;
             self.mark_used(key);
         }
         // A part keeps what it is a part of.
-        if let Some(parent) = parent {
-            self.touch(parent);
+        if alias {
+            self.touch(self.parents[&key]);
         }
         Some(handle)
     }
@@ -131,14 +154,11 @@ impl Store {
     pub fn is_resident(&self, key: ContentKey) -> bool {
         self.entries
             .get(&key)
-            .is_some_and(|entry| self.resident(entry))
+            .is_some_and(|entry| self.resident(key, entry))
     }
 
-    fn resident(&self, entry: &Entry) -> bool {
-        entry.resident
-            || entry
-                .alias_of
-                .is_some_and(|parent| self.is_resident(parent))
+    fn resident(&self, key: ContentKey, entry: &Entry) -> bool {
+        entry.resident || entry.alias && self.is_resident(self.parents[&key])
     }
 
     /// Stores the words `start..start + len` of the value of `parent` under
@@ -168,13 +188,9 @@ impl Store {
         self.add(
             key,
             Entry {
-                handle,
-                last_used: self.frame,
+                alias: true,
                 resident: false,
-                alias_of: Some(parent),
-                holds: 0,
-                out_of_line: false,
-                parts: Vec::new(),
+                ..Entry::new(handle, self.frame)
             },
         );
         self.add_part(parent, key);
@@ -241,13 +257,8 @@ impl Store {
         self.add(
             key,
             Entry {
-                handle,
-                last_used: self.frame,
                 resident: true,
-                alias_of: None,
-                holds: 0,
-                out_of_line: false,
-                parts: Vec::new(),
+                ..Entry::new(handle, self.frame)
             },
         );
         (key, handle)
@@ -265,13 +276,9 @@ impl Store {
         self.add(
             key,
             Entry {
-                handle,
-                last_used: self.frame,
                 resident: false,
-                alias_of: None,
                 holds,
-                out_of_line: false,
-                parts: Vec::new(),
+                ..Entry::new(handle, self.frame)
             },
         );
         handle
@@ -331,24 +338,26 @@ impl Store {
         let Some(entry) = self.entries.remove(&key) else {
             return 0;
         };
-        match entry.alias_of {
-            None => {
+        match entry.alias {
+            false => {
                 self.free(entry.handle);
                 self.used_words -= entry.handle.len as u64;
             }
-            Some(parent) if entry.holds > 0 => self.remove_hold(parent),
-            Some(_) => {}
+            true => {
+                let parent = self.parents.remove(&key);
+                if entry.holds > 0 {
+                    self.remove_hold(parent.expect("an alias has a parent"));
+                }
+            }
         }
         let mut removed = 1;
-        for part in entry.parts {
-            // Only what is still a part of it: a key can come back as
-            // something else.
-            if self
-                .entries
-                .get(&part)
-                .is_some_and(|entry| entry.alias_of == Some(key))
-            {
-                removed += self.remove_entry(part);
+        if entry.has_parts {
+            for part in self.parts.remove(&key).into_iter().flatten() {
+                // Only what is still a part of it: a key can come back as
+                // something else.
+                if self.parents.get(&part) == Some(&key) {
+                    removed += self.remove_entry(part);
+                }
             }
         }
         removed
@@ -365,20 +374,17 @@ impl Store {
         let Some(entry) = self.entries.get_mut(&parent) else {
             return;
         };
+        entry.has_parts = true;
+        self.parents.insert(part, parent);
+        let parts = self.parts.entry(parent).or_default();
         // Parts which are gone, or there twice, are only cleared out when
         // the list would grow anyway, so it costs as much as it grew.
-        if entry.parts.len() == entry.parts.capacity() && !entry.parts.is_empty() {
-            let mut parts = std::mem::take(&mut entry.parts);
+        if parts.len() == parts.capacity() && !parts.is_empty() {
             parts.sort_unstable();
             parts.dedup();
-            parts.retain(|part| {
-                self.entries
-                    .get(part)
-                    .is_some_and(|entry| entry.alias_of == Some(parent))
-            });
-            self.entries.get_mut(&parent).unwrap().parts = parts;
+            parts.retain(|part| self.parents.get(part) == Some(&parent));
         }
-        self.entries.get_mut(&parent).unwrap().parts.push(part);
+        parts.push(part);
     }
 
     /// Makes room for a value of `len` words which a backend computes and
@@ -391,19 +397,7 @@ impl Store {
 
         let handle = self.alloc(len);
         self.used_words += len as u64;
-        self.add(
-            key,
-            Entry {
-                handle,
-                last_used: self.frame,
-                // Nothing is as good on one side as on the other.
-                resident: len == 0,
-                alias_of: None,
-                holds: 0,
-                out_of_line: false,
-                parts: Vec::new(),
-            },
-        );
+        self.add(key, Entry::new(handle, self.frame));
         handle
     }
 
@@ -480,18 +474,7 @@ impl Store {
                     continue;
                 }
                 handles[start + at] = handle;
-                self.add(
-                    key,
-                    Entry {
-                        handle,
-                        last_used: self.frame,
-                        resident: len == 0,
-                        alias_of: None,
-                        holds: 0,
-                        out_of_line: false,
-                        parts: Vec::new(),
-                    },
-                );
+                self.add(key, Entry::new(handle, self.frame));
             }
             index = end;
         }
@@ -532,7 +515,7 @@ impl Store {
         let entry = self
             .entries
             .get(&key)
-            .filter(|entry| self.resident(entry))?;
+            .filter(|entry| self.resident(key, entry))?;
         Some(self.slice(entry.handle))
     }
 
