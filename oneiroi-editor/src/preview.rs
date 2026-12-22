@@ -123,7 +123,7 @@ impl Preview {
             return None;
         }
         match state.framed {
-            None => Some(session.camera.unwrap_or(aimed)),
+            None => Some(session.resting.unwrap_or(aimed)),
             Some(_) => Some(aimed),
         }
     }
@@ -218,6 +218,7 @@ impl<Message> shader::Program<Message> for Preview {
                 None => (state.camera, Some(self.frame)),
             }
         };
+        let resting = camera;
         let mut camera = camera;
         if let Some((yaw, closer)) = self.orbit {
             let distance = (camera.position() - camera.target()).length();
@@ -225,7 +226,10 @@ impl<Message> shader::Program<Message> for Preview {
             camera.radius_delta(distance * closer);
         }
         // Gizmos are drawn over the preview with the same camera.
-        self.session.lock().unwrap().camera = Some(camera);
+        let mut session = self.session.lock().unwrap();
+        session.camera = Some(camera);
+        session.resting = Some(resting);
+        drop(session);
         Shot {
             session: self.session.clone(),
             camera,
@@ -1135,5 +1139,40 @@ fn compiled(session: &mut Session, stage: &DrawStage) {
             "shaders compiled, mesh shaders: {}",
             stage.uses_mesh_shaders()
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What brings the camera closer adds to where it rests, once: drawn
+    /// again and again, a preview nobody touches shows the same.
+    #[test]
+    fn an_orbit_does_not_add_up_from_frame_to_frame() {
+        let session = crate::document::Document::example().session();
+        let mut aimed = OrbitCamera::default();
+        aimed.yaw_pitch_delta(0.3, -0.2);
+        session.lock().unwrap().framed = Some((1, aimed));
+        let preview = Preview {
+            session,
+            frame: 1,
+            detail: Detail::Triangles(1),
+            colors: LodColors::Shaded,
+            orbit: Some((0.5, 0.4)),
+            metrics: Metrics::Off,
+        };
+        let distance = |camera: OrbitCamera| (camera.position() - camera.target()).length();
+        let state = CameraState::default();
+        for _ in 0..3 {
+            let shot = shader::Program::<()>::draw(
+                &preview,
+                &state,
+                mouse::Cursor::Unavailable,
+                Rectangle::default(),
+            );
+            let share = distance(shot.camera) / distance(aimed);
+            assert!((share - 0.6).abs() < 1e-3, "{share}");
+        }
     }
 }

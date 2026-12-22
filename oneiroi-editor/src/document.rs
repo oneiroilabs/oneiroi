@@ -340,6 +340,9 @@ pub struct Session {
     bounds: Bounds,
     /// The camera the preview drew with last, which gizmos are drawn with.
     pub camera: Option<OrbitCamera>,
+    /// That camera without what [`Preview::orbit`](crate::preview::Preview::orbit)
+    /// adds to it, where the next preview goes on from.
+    pub resting: Option<OrbitCamera>,
     /// How long the last frames took, for the performance monitor.
     pub times: FrameTimes,
     /// Why images of materials could not be loaded, by their path, also of
@@ -455,6 +458,7 @@ impl Session {
             summaries: Vec::new(),
             bounds: Bounds::default(),
             camera: None,
+            resting: None,
             times: FrameTimes::default(),
             image_errors: Vec::new(),
             bake_errors: Vec::new(),
