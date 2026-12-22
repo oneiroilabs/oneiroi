@@ -27,6 +27,7 @@ env:
     -p oneiroi-editor
     -p oneiroi-bench
     -p oneiroi-rgp
+    -p oneiroi-perf
 
 jobs:
   fmt:

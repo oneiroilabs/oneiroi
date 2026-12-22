@@ -287,9 +287,9 @@ pub fn event_table(capture: &Capture, filter: &str, all: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "| # | start µs | duration µs | api | label | dispatches | waves |"
+        "| # | start µs | duration µs | api | label | dispatches | waves | pipeline |"
     );
-    let _ = writeln!(out, "|---:|---:|---:|---|---|---:|---:|");
+    let _ = writeln!(out, "|---:|---:|---:|---|---|---:|---:|---|");
     for (index, event) in capture.events.iter().enumerate() {
         let label = capture.labels[event.label].join(" / ");
         if !(label.contains(filter) || event.api.contains(filter)) || (!all && event.waves == 0) {
@@ -407,22 +407,11 @@ pub fn instruction_table(capture: &Capture, filter: &str, top: usize) -> String 
 /// How the clocks of `instructions` split by kind of instruction, most
 /// first, such as "wait 41%, valu 22%".
 fn kind_shares(code: &[u8], instructions: &[crate::capture::Instruction], total: u64) -> String {
-    use crate::isa::{self, Class};
+    use crate::isa;
     let mut kinds: Vec<(&str, u64)> = Vec::new();
     for i in instructions {
         let at = &code[i.offset as usize..];
-        let class = isa::length(at).map(|length| isa::class(at, i.offset, length));
-        let kind = match class {
-            Some(Class::Wait) => "wait",
-            Some(Class::Valu) => "valu",
-            Some(Class::Salu) => "salu",
-            Some(Class::Smem) => "smem",
-            Some(Class::Vmem) => "vmem",
-            Some(Class::Lds) => "lds",
-            Some(Class::Branch { .. }) => "branch",
-            Some(Class::Immediate) => "other",
-            Some(Class::Silent | Class::Indirect) | None => "?",
-        };
+        let kind = isa::length(at).map_or("?", |length| isa::class(at, i.offset, length).name());
         match kinds.iter_mut().find(|(k, _)| *k == kind) {
             Some((_, cycles)) => *cycles += i.cycles,
             None => kinds.push((kind, i.cycles)),
