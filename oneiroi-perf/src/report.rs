@@ -96,6 +96,15 @@ fn capture_line(out: &mut String, record: &Record) {
         record.length,
         100.0 * record.busy / record.length.max(f64::MIN_POSITIVE)
     );
+    let barriers = &record.barriers;
+    let compute = barriers.iter().filter(|b| b.waits.compute).count();
+    let flushes = barriers.iter().filter(|b| b.caches.flushed).count();
+    let _ = writeln!(
+        out,
+        "  {} barriers, {compute} wait for compute, {flushes} write back a cache; shaders at {:.0} MHz",
+        barriers.len(),
+        record.clock_mhz
+    );
     if !record.clean {
         let _ = writeln!(
             out,
@@ -117,6 +126,7 @@ pub fn comparison(a: &Run, b: &Run, comparison: &Comparison) -> String {
             match doubt {
                 Doubt::Device => "the runs are of different GPUs",
                 Doubt::Clocks => "the clocks were held differently",
+                Doubt::Speed => "the shaders ran at different clocks",
                 Doubt::Benchmark => "the runs are of different cases",
                 Doubt::NoTimestamps => {
                     "a run has no timestamps, so times are of the captures"
@@ -269,6 +279,9 @@ pub fn title(rule: Rule) -> &'static str {
         Rule::Memory => "bound by memory",
         Rule::LdsConflicts => "LDS bank conflicts",
         Rule::Hotspot => "hot instruction",
+        Rule::FewWaves => "mostly empty GPU",
+        Rule::Uneven => "uneven shader engines",
+        Rule::CostlyBarriers => "costly barriers",
     }
 }
 
@@ -288,7 +301,10 @@ fn place(record: &Record, finding: &Finding) -> String {
         | Evidence::EmptyLanes { .. }
         | Evidence::Memory { .. }
         | Evidence::LdsConflicts { .. }
-        | Evidence::Hotspot { .. } => pass_name(record, finding.pass),
+        | Evidence::Hotspot { .. }
+        | Evidence::FewWaves { .. }
+        | Evidence::Uneven { .. }
+        | Evidence::CostlyBarriers { .. } => pass_name(record, finding.pass),
     };
     if let Some(pipeline) = finding.pipeline {
         let _ = write!(place, ", pipeline {:016x}", record.pipelines[pipeline].hash);
@@ -342,6 +358,15 @@ fn problem(record: &Record, evidence: &Evidence) -> String {
             "{:.0}% of the clocks of {traced_waves} traced waves on one `{kind}` at {stage} {offset:#x}",
             100.0 * share
         ),
+        Evidence::FewWaves { time, waves, simds } => {
+            format!("{time:.1} µs with {waves:.0} waves on {simds} SIMDs on average")
+        }
+        Evidence::Uneven { apart, engines } => {
+            format!("{engines} engines are done {apart:.1} µs apart")
+        }
+        Evidence::CostlyBarriers { driver, rewriting } => {
+            format!("{driver} added by the driver, {rewriting} rewrite an image")
+        }
     };
     format!("**{title}**: {detail}")
 }
@@ -372,6 +397,13 @@ fn advice(evidence: &Evidence) -> &'static str {
         }
         Evidence::Hotspot { .. } => {
             "`oneiroi-rgp --hotspots` lists the code around it; a `wait` waits for the memory or export before it"
+        }
+        Evidence::FewWaves { .. } => {
+            "more work per dispatch, or let independent work overlap instead of waiting for the last waves (RDNA guide: keep barriers few)"
+        }
+        Evidence::Uneven { .. } => "more, smaller pieces of work of about the same cost each",
+        Evidence::CostlyBarriers { .. } => {
+            "keep images in one layout, and use them as storage and as targets apart (RDNA guide: compression)"
         }
     }
 }

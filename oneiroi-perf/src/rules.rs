@@ -5,7 +5,7 @@
 //! do not add up. A rule which lacks what it needs says so instead of
 //! finding nothing.
 
-use oneiroi_rgp::{counters::Unit, pipeline::Stage};
+use oneiroi_rgp::{counters::Unit, marker::Reason, pipeline::Stage};
 use serde::{Deserialize, Serialize};
 
 use crate::record::Record;
@@ -29,10 +29,16 @@ pub enum Rule {
     LdsConflicts = 6,
     /// One instruction takes much of the time.
     Hotspot = 7,
+    /// Waves run, but so few that most of the GPU does nothing.
+    FewWaves = 8,
+    /// One shader engine works longer than the others.
+    Uneven = 9,
+    /// Barriers the driver added, or which rewrite an image.
+    CostlyBarriers = 10,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 8] = [
+    pub const ALL: [Rule; 11] = [
         Rule::Starved,
         Rule::HeldBack,
         Rule::Spill,
@@ -41,6 +47,9 @@ impl Rule {
         Rule::Memory,
         Rule::LdsConflicts,
         Rule::Hotspot,
+        Rule::FewWaves,
+        Rule::Uneven,
+        Rule::CostlyBarriers,
     ];
 }
 
@@ -104,6 +113,23 @@ pub enum Evidence {
         share: f64,
         traced_waves: u32,
     },
+    FewWaves {
+        /// For how long, in µs, and how many waves ran then on average.
+        time: f64,
+        waves: f64,
+        simds: u32,
+    },
+    Uneven {
+        /// From the first shader engine being done to the last, in µs.
+        apart: f64,
+        engines: u32,
+    },
+    CostlyBarriers {
+        /// Added by the driver.
+        driver: u32,
+        /// With a layout transition which rewrites the image.
+        rewriting: u32,
+    },
 }
 
 impl Evidence {
@@ -117,6 +143,9 @@ impl Evidence {
             Evidence::Memory { .. } => Rule::Memory,
             Evidence::LdsConflicts { .. } => Rule::LdsConflicts,
             Evidence::Hotspot { .. } => Rule::Hotspot,
+            Evidence::FewWaves { .. } => Rule::FewWaves,
+            Evidence::Uneven { .. } => Rule::Uneven,
+            Evidence::CostlyBarriers { .. } => Rule::CostlyBarriers,
         }
     }
 
@@ -194,6 +223,10 @@ const FULL: f64 = 0.6;
 const HOT: f64 = 0.15;
 /// The waves which have to be followed for a share to mean something.
 const TRACED: u32 = 16;
+/// The share of an event one engine has to work on alone.
+const UNEVEN: f64 = 0.1;
+/// The waves an event needs per engine to be spread evenly at all.
+const SPREAD: u64 = 32;
 
 pub fn analyze(record: &Record) -> Analysis {
     let mut out = Analysis::default();
@@ -201,6 +234,8 @@ pub fn analyze(record: &Record) -> Analysis {
     pipelines(record, &mut out);
     counters(record, &mut out);
     hotspots(record, &mut out);
+    spread(record, &mut out);
+    barriers(record, &mut out);
     out.merge();
     out
 }
@@ -487,4 +522,95 @@ fn hotspots(record: &Record, out: &mut Analysis) {
         });
     }
     out.miss_some(Rule::Hotspot, few, Missing::FewTraced);
+}
+
+/// Whether the work fills the GPU: over time, and over shader engines.
+fn spread(record: &Record, out: &mut Analysis) {
+    let simds = record.simds();
+    for (index, pass) in record.passes.iter().enumerate() {
+        if pass.few_time == 0.0 || !record.is_innermost(index) {
+            continue;
+        }
+        out.findings.push(Finding {
+            evidence: Evidence::FewWaves {
+                time: pass.few_time,
+                waves: pass.few_waves,
+                simds,
+            },
+            pass: Some(index),
+            pipeline: None,
+            events: 0,
+            // The same work at only one wave per SIMD.
+            at_stake: pass.few_time * (1.0 - pass.few_waves / simds as f64),
+            confidence: Confidence::Estimated,
+        });
+    }
+    for event in &record.events {
+        let ends = &event.engine_ends;
+        let engines = ends.len();
+        if engines < 2 || event.waves < SPREAD * engines as u64 {
+            continue;
+        }
+        // With the same work moved around, all would be done at the mean.
+        let mean = ends.iter().sum::<f64>() / engines as f64;
+        let at_stake = event.end - mean;
+        if at_stake < UNEVEN * event.length() {
+            continue;
+        }
+        let first = ends.iter().copied().fold(f64::INFINITY, f64::min);
+        out.findings.push(Finding {
+            evidence: Evidence::Uneven {
+                apart: event.end - first,
+                engines: engines as u32,
+            },
+            pass: event.pass,
+            pipeline: event.pipeline,
+            events: 1,
+            at_stake,
+            confidence: match event.approximate {
+                true => Confidence::ByTime,
+                false => Confidence::Measured,
+            },
+        });
+    }
+}
+
+/// Barriers nobody asked for, or which do more than wait. What the others
+/// cost shows as time without waves, or with few.
+fn barriers(record: &Record, out: &mut Analysis) {
+    for barrier in &record.barriers {
+        let driver = barrier.reason == Reason::Driver;
+        let rewriting = barrier.rewrites > 0;
+        if !driver && !rewriting {
+            continue;
+        }
+        let same = out.findings.iter_mut().find_map(|known| {
+            let same = known.pass == barrier.pass;
+            match &mut known.evidence {
+                Evidence::CostlyBarriers { driver, rewriting } if same => {
+                    Some((driver, rewriting, &mut known.at_stake))
+                }
+                _ => None,
+            }
+        });
+        let length = barrier.end - barrier.start;
+        match same {
+            Some((drivers, rewrites, at_stake)) => {
+                *drivers += driver as u32;
+                *rewrites += rewriting as u32;
+                *at_stake += length;
+            }
+            None => out.findings.push(Finding {
+                evidence: Evidence::CostlyBarriers {
+                    driver: driver as u32,
+                    rewriting: rewriting as u32,
+                },
+                pass: barrier.pass,
+                pipeline: None,
+                events: 0,
+                at_stake: length,
+                confidence: Confidence::Measured,
+            }),
+        }
+    }
 }
