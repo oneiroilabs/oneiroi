@@ -2,10 +2,11 @@
 
 use super::{
     DrawStage,
+    bound::Bound,
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
     material::MaterialDraw,
-    pipelines::Kind,
+    pipelines::DrawKey,
     scatter::Scattering,
     uniforms::Slice,
 };
@@ -34,7 +35,7 @@ pub(super) enum Draw {
 }
 
 pub(super) struct Prepared {
-    pub(super) key: (&'static str, Kind),
+    pub(super) key: DrawKey,
     pub(super) bind_group: wgpu::BindGroup,
     /// What it is drawn with instead, if it has a material whose pipeline
     /// is ready.
@@ -80,30 +81,22 @@ pub(super) struct View {
     /// Shared with every view of the same size: each pass clears it first.
     pub(super) depth: wgpu::TextureView,
     pub(super) prepared: Option<Prepared>,
-    /// The bind group of the culling of the last frame, and the buffers
-    /// it was made for: the page of the rows, the spheres and where the
-    /// visible ones go.
-    pub(super) cull_bound: Option<(([wgpu::Buffer; 3], Slice), wgpu::BindGroup)>,
-    /// The bind group of the last frame, and what it was made for. Pages
-    /// and uniforms stay, so it can almost always be used again.
-    pub(super) bound: Option<(BindKey, wgpu::BindGroup)>,
+    pub(super) cull_bound: Bound<CullKey>,
+    /// What it is drawn with without a material.
+    pub(super) bound: Bound<BindKey>,
     pub(super) culling: Option<Culling>,
     pub(super) lod: Option<LodBuffers>,
-    /// What makes copies on points, and the bind group of it of the last
-    /// frame with what it was made for.
+    /// What makes copies on points.
     pub(super) scattering: Option<Scattering>,
-    pub(super) scatter_bound: Option<(([wgpu::Buffer; 5], Slice), wgpu::BindGroup)>,
+    pub(super) scatter_bound: Bound<ScatterKey>,
     /// Where the constants of its materials are, an entry each, see
     /// [`MATERIAL_BINDING`](oneiroi_core::shader::MATERIAL_BINDING), and
     /// what was last written into it.
     pub(super) table: Option<wgpu::Buffer>,
     pub(super) written: Vec<super::material::Entry>,
-    /// The bind group of the material of the last frame, and what it was
-    /// made for.
-    pub(super) material_bound: Option<(super::material::MaterialBindKey, wgpu::BindGroup)>,
-    /// The bind groups of the groups of its runs of the last frame, see
-    /// [`DrawStage::use_runs`].
-    pub(super) groups_bound: super::runs::GroupsBound,
+    pub(super) material_bound: Bound<super::material::MaterialBindKey>,
+    /// One for every group of its runs, see [`DrawStage::use_runs`].
+    pub(super) groups_bound: Vec<Bound<super::runs::GroupBindKey>>,
     /// The run table, where it was written to: the records, and the word
     /// it starts at.
     pub(super) run_table: Option<(wgpu::Buffer, u64, Vec<u32>)>,
@@ -113,7 +106,7 @@ pub(super) struct View {
 /// page it reads, and where its arguments are.
 #[derive(Clone, PartialEq)]
 pub(super) struct BindKey {
-    pub(super) pipeline: (&'static str, Kind),
+    pub(super) pipeline: DrawKey,
     pub(super) page: wgpu::Buffer,
     pub(super) args: Slice,
     /// The pages of the rows and of the offsets of instances, and where
@@ -124,20 +117,45 @@ pub(super) struct BindKey {
     pub(super) records: Option<(wgpu::Buffer, wgpu::Buffer)>,
 }
 
+/// What the bind group of the culling of instances is made of.
+#[derive(PartialEq)]
+pub(super) struct CullKey {
+    /// The page of the rows.
+    pub(super) rows: wgpu::Buffer,
+    pub(super) args: Slice,
+    pub(super) spheres: wgpu::Buffer,
+    /// Where the instances which are seen go. The arguments of the draw are
+    /// made anew together with it.
+    pub(super) visible: wgpu::Buffer,
+}
+
+/// What the bind group of the generator of copies on points is made of.
+#[derive(PartialEq)]
+pub(super) struct ScatterKey {
+    /// The page of what the points are spread over.
+    pub(super) elements: wgpu::Buffer,
+    pub(super) args: Slice,
+    pub(super) spheres: wgpu::Buffer,
+    pub(super) work: wgpu::Buffer,
+    pub(super) rows: wgpu::Buffer,
+    /// See [`CullKey::visible`].
+    pub(super) visible: wgpu::Buffer,
+}
+
 impl View {
     pub(super) fn new(depth: wgpu::TextureView) -> Self {
         Self {
             depth,
             prepared: None,
-            cull_bound: None,
-            bound: None,
+            cull_bound: Bound::default(),
+            bound: Bound::default(),
             culling: None,
             lod: None,
             scattering: None,
-            scatter_bound: None,
+            scatter_bound: Bound::default(),
             table: None,
             written: Vec::new(),
-            material_bound: None,
+            material_bound: Bound::default(),
             groups_bound: Vec::new(),
             run_table: None,
         }

@@ -7,17 +7,20 @@
 //! pixel reads the constants of its own material, whose entries start
 //! where the prepass wrote into its record.
 
+use std::ops::Range;
+
 use oneiroi_core::{
     node::Drawable,
-    shader::{
-        IMAGE_SLOTS_BINDING, Images as Access, LOD_GROUP_WORDS, LOD_MAX_GROUPS, MATERIAL_BINDING,
-    },
+    shader::{Images as Access, LOD_GROUP_WORDS, LOD_MAX_GROUPS, MATERIAL_BINDING},
 };
 
 use super::{
     DrawStage,
-    material::{ENTRY_BYTES, Entry, UsedMaterial, ViewMaterial, page_slots},
-    pipelines::{Kind, MaterialKey, OPAQUE_DEPTH, Pass},
+    bound::Bound,
+    material::{
+        ENTRY_BYTES, Entry, MaterialRead, UsedMaterial, ViewMaterial, image_slots, page_slots,
+    },
+    pipelines::{Kind, MaterialKey, Pass},
     view::BindKey,
 };
 use crate::images::{ImageId, Images, page_count};
@@ -47,7 +50,7 @@ struct Group {
     key: Option<MaterialKey>,
     images: Vec<ImageId>,
     pages: Vec<wgpu::Buffer>,
-    entries: std::ops::Range<u32>,
+    entries: Range<u32>,
 }
 
 /// How the runs of a view are drawn this frame: the groups and the run
@@ -92,20 +95,22 @@ pub(super) struct Groups {
     pub(super) draws: Vec<GroupDraw>,
 }
 
-/// What a bind group of a group was made for: the bind group of the view
-/// without a material, the pipeline, the table and pages of the constants,
-/// the images it binds and their version, and the group.
-type GroupBindKey = (
-    BindKey,
-    Option<MaterialKey>,
-    Option<(wgpu::Buffer, Vec<wgpu::Buffer>, u32)>,
-    Vec<ImageId>,
-    u64,
-    u32,
-);
+/// What the bind group of a group is made of.
+#[derive(PartialEq)]
+pub(super) struct GroupBindKey {
+    /// What the view binds without a material.
+    base: BindKey,
+    pipeline: Option<MaterialKey>,
+    read: Option<GroupRead>,
+}
 
-/// The bind groups of the groups of a view of the last frame.
-pub(super) type GroupsBound = Vec<(GroupBindKey, wgpu::BindGroup)>;
+/// What a group reads its constants and images from.
+#[derive(PartialEq)]
+struct GroupRead {
+    material: MaterialRead,
+    /// The entries of the table which are its own.
+    entries: Range<u32>,
+}
 
 impl DrawStage {
     /// Draws the value of view `index` in runs from the next time it is
@@ -193,7 +198,7 @@ impl DrawStage {
             let material = run.material.as_ref();
             // What reads no constants: the type's own pipeline, and the
             // depth every opaque material shares.
-            let reads = key.is_some_and(|key| key.2 != OPAQUE_DEPTH);
+            let reads = key.is_some_and(|key| key.reads_material());
             let images = match (access, material) {
                 (Access::Slots, Some(material)) if reads => material.images.clone(),
                 _ => Vec::new(),
@@ -263,10 +268,15 @@ impl DrawStage {
         let images = self.images.as_ref().expect("made above");
         let slot = &mut self.views[index];
         let own = base.pipeline;
-        let mut bound = std::mem::take(&mut slot.groups_bound);
-        let mut kept = Vec::with_capacity(grouping.groups.len());
+        slot.groups_bound
+            .resize_with(grouping.groups.len(), Bound::default);
         let mut draws = Vec::with_capacity(grouping.groups.len());
-        for (at, group) in grouping.groups.iter().enumerate() {
+        for ((at, group), bound) in grouping
+            .groups
+            .iter()
+            .enumerate()
+            .zip(&mut slot.groups_bound)
+        {
             let Group {
                 key,
                 images: slots,
@@ -274,7 +284,7 @@ impl DrawStage {
                 entries: range,
             } = group;
             let block = at as u64 * LOD_GROUP_WORDS * 4;
-            let reads = key.is_some_and(|key| key.2 != OPAQUE_DEPTH);
+            let reads = key.is_some_and(|key| key.reads_material());
             let layout = match key {
                 Some(key) => match self.materials.get(key) {
                     Some(Some(pipeline)) => &pipeline.layout,
@@ -285,69 +295,63 @@ impl DrawStage {
                     _ => continue,
                 },
             };
-            let bind_key: GroupBindKey = (
-                base.clone(),
-                *key,
-                reads.then(|| (table.clone(), pages.clone(), range.start)),
-                slots.clone(),
-                images.version(),
-                at as u32,
-            );
-            let bind_group = match bound.iter().position(|(of, _)| *of == bind_key) {
-                Some(at) => bound.swap_remove(at).1,
-                None => {
-                    let mut entries: Vec<_> = entries
-                        .iter()
-                        .map(|entry| match entry.binding {
-                            // The state of its group, as if it were all.
-                            9 => wgpu::BindGroupEntry {
-                                binding: 9,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: state,
-                                    offset: block,
-                                    size: wgpu::BufferSize::new(LOD_GROUP_WORDS * 4),
-                                }),
-                            },
-                            _ => entry.clone(),
-                        })
-                        .collect();
-                    if reads {
-                        entries.push(wgpu::BindGroupEntry {
-                            binding: MATERIAL_BINDING,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &table,
-                                offset: u64::from(range.start) * ENTRY_BYTES,
-                                size: wgpu::BufferSize::new(
-                                    u64::from((range.end - range.start).max(1)) * ENTRY_BYTES,
-                                ),
-                            }),
-                        });
-                        if access == Access::Slots {
-                            entries.extend(page_slots(pages, &table));
-                        }
-                        entries.extend(slots.iter().enumerate().map(|(at, image)| {
-                            wgpu::BindGroupEntry {
-                                binding: IMAGE_SLOTS_BINDING + at as u32,
-                                resource: wgpu::BindingResource::TextureView(images.view(*image)),
-                            }
-                        }));
-                    }
-                    self.bind_groups += 1;
-                    device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Oneiroi Group"),
-                        layout,
-                        entries: &entries,
-                    })
-                }
+            let bind_key = GroupBindKey {
+                base: base.clone(),
+                pipeline: *key,
+                read: reads.then(|| GroupRead {
+                    material: MaterialRead {
+                        table: table.clone(),
+                        pages: pages.clone(),
+                        images: slots.clone(),
+                        version: images.version(),
+                    },
+                    entries: range.clone(),
+                }),
             };
-            kept.push((bind_key, bind_group.clone()));
+            let bind_group = bound.get(bind_key, &mut self.bind_groups, |_| {
+                let mut entries: Vec<_> = entries
+                    .iter()
+                    .map(|entry| match entry.binding {
+                        // The state of its group, as if it were all.
+                        9 => wgpu::BindGroupEntry {
+                            binding: 9,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: state,
+                                offset: block,
+                                size: wgpu::BufferSize::new(LOD_GROUP_WORDS * 4),
+                            }),
+                        },
+                        _ => entry.clone(),
+                    })
+                    .collect();
+                if reads {
+                    entries.push(wgpu::BindGroupEntry {
+                        binding: MATERIAL_BINDING,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &table,
+                            offset: u64::from(range.start) * ENTRY_BYTES,
+                            size: wgpu::BufferSize::new(
+                                u64::from((range.end - range.start).max(1)) * ENTRY_BYTES,
+                            ),
+                        }),
+                    });
+                    if access == Access::Slots {
+                        entries.extend(page_slots(pages, &table));
+                    }
+                    entries.extend(image_slots(images, slots));
+                }
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Oneiroi Group"),
+                    layout,
+                    entries: &entries,
+                })
+            });
             draws.push(GroupDraw {
                 material: *key,
                 bind_group,
                 block,
             });
         }
-        slot.groups_bound = kept;
         Groups { draws }
     }
 }
