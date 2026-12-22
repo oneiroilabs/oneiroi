@@ -12,6 +12,8 @@ use crate::{
     record::Record,
     report::report,
     rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked, analyze},
+    run::{self, Basis, Clocks, Run},
+    times::Times,
 };
 
 /// A compute stage with nothing wrong with it.
@@ -432,4 +434,239 @@ fn the_report_counts_what_it_hides_and_warns_of_a_doubtful_capture() {
     capture.checks.lost_packets = 1;
     let (record, analysis) = run(&capture);
     assert!(report(&record, &analysis, 10.0).contains("did not decode"));
+}
+
+/// Frames of `Prepass` and `Draw Pass`: how long the first takes, how long
+/// nothing happens, how long the second takes.
+fn times(frames: &[(f64, f64, f64)]) -> Times {
+    let mut times = Times::default();
+    for (prepass, idle, draw) in frames {
+        let draw_at = prepass + idle;
+        times.push([
+            ("Prepass", 0.0, *prepass),
+            ("Draw Pass", draw_at, draw_at + draw),
+        ]);
+    }
+    times
+}
+
+fn run_of(times: Option<Times>, captures: &[Capture]) -> Run {
+    Run {
+        version: run::VERSION,
+        benchmark: "test".into(),
+        commit: "abc".into(),
+        clocks: Clocks::Stable,
+        times,
+        captures: captures
+            .iter()
+            .map(|capture| Record::new("frame", capture))
+            .collect(),
+    }
+}
+
+#[test]
+fn times_take_the_median_frame_and_the_whole_of_a_pass_run_twice() {
+    let mut times = times(&[(10.0, 1.0, 5.0), (90.0, 9.0, 5.0), (20.0, 3.0, 5.0)]);
+    assert_eq!(times.length("Prepass"), Some(20.0));
+    assert_eq!(times.idle_before("Draw Pass"), Some(3.0));
+    // Nothing is before the first pass, and nothing known of others.
+    assert_eq!(times.idle_before("Prepass"), None);
+    assert_eq!(times.length("Shadow"), None);
+    // As the capture's label, from its first start to its last end.
+    times.push([
+        ("Shadow", 0.0, 5.0),
+        ("Prepass", 5.0, 6.0),
+        ("Shadow", 10.0, 12.0),
+    ]);
+    assert_eq!(times.length("Shadow"), Some(12.0));
+    // Only after all before it are done is the device idle.
+    let mut overlapping = Times::default();
+    overlapping.push([("A", 0.0, 9.0), ("B", 1.0, 2.0), ("C", 10.0, 11.0)]);
+    assert_eq!(overlapping.idle_before("C"), Some(1.0));
+}
+
+#[test]
+fn a_gap_the_profiler_stretched_is_weighed_by_the_timestamps() {
+    // The gap before the draw of 17 December 2026: 893 µs in the capture,
+    // 105 without the profiler. A spill of 200 real µs is worse.
+    let spilling = Stage {
+        scratch: 128,
+        ..stage()
+    };
+    let mut capture = with_gap(893.0, 880.0);
+    capture.pipelines[0].stages = vec![spilling];
+    let first = |times: Option<Times>| {
+        let summary = run_of(times, std::slice::from_ref(&capture)).summarize();
+        let found = &summary.findings[0];
+        (found.finding.evidence.rule(), found.at_stake, found.basis)
+    };
+    assert_eq!(first(None), (Rule::Starved, 893.0, Basis::Capture));
+    let real = times(&[(200.0, 105.0, 100.0)]);
+    assert_eq!(
+        first(Some(real.clone())),
+        (Rule::Spill, 200.0, Basis::Timestamps)
+    );
+    let summary = run_of(Some(real), &[capture]).summarize();
+    near(summary.findings[1].at_stake, 105.0);
+}
+
+#[test]
+fn a_run_counts_the_captures_which_agree_and_takes_their_median() {
+    let captures = [
+        with_gap(30.0, 29.0),
+        with_gap(500.0, 499.0),
+        with_gap(40.0, 39.0),
+        frame(stage()),
+        with_gap(20.0, 19.0),
+    ];
+    let summary = run_of(None, &captures).summarize();
+    let [starved] = &summary.findings[..] else {
+        panic!("{summary:?}")
+    };
+    assert_eq!((starved.seen, starved.of), (4, 5));
+    near(starved.at_stake, 35.0);
+}
+
+#[test]
+fn a_traced_capture_only_counts_for_what_needs_it() {
+    let traced = || {
+        let mut traced = with_trace(100, 400);
+        traced.pipelines[0].stages[0].scratch = 128;
+        traced
+    };
+    let plain = || with_counters(NAMES, [82.1, 3.0, 0.0]);
+    let summary = run_of(None, &[plain(), plain(), traced()]).summarize();
+    let found: Vec<(Rule, u32, u32)> = summary
+        .findings
+        .iter()
+        .map(|f| (f.finding.evidence.rule(), f.seen, f.of))
+        .collect();
+    // Its spill is not looked at, as the others are there for that.
+    assert_eq!(found, [(Rule::Memory, 2, 2), (Rule::Hotspot, 1, 1)]);
+    // Nothing is missing which another capture has.
+    assert!(
+        !summary
+            .unchecked
+            .iter()
+            .any(|u| matches!(u.missing, Missing::Counters | Missing::Instructions))
+    );
+    // On its own it is looked at for everything.
+    let summary = run_of(None, &[traced()]).summarize();
+    assert_eq!(summary.findings[0].finding.evidence.rule(), Rule::Spill);
+}
+
+#[test]
+fn a_label_two_passes_share_is_not_weighed_by_timestamps() {
+    let mut capture = frame(Stage {
+        scratch: 128,
+        ..stage()
+    });
+    // The draw is a `Prepass` too, inside of something else.
+    capture.labels[1] = vec!["Shadow".into(), "Prepass".into()];
+    let real = times(&[(10.0, 0.0, 10.0)]);
+    let summary = run_of(Some(real), &[capture]).summarize();
+    let spill = &summary.findings[0];
+    assert_eq!((spill.at_stake, spill.basis), (100.0, Basis::Capture));
+}
+
+/// Stand-ins for the panel and a benchmark: shell scripts which log how
+/// they were called.
+#[cfg(unix)]
+mod driving {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        time::Duration,
+    };
+
+    use crate::{
+        drive::{Job, drive},
+        run::Clocks,
+    };
+
+    fn script(path: &Path, body: &str) {
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A directory of its own for test `name`, with both scripts.
+    fn job(name: &str, panel: &str) -> (Job, PathBuf) {
+        let root = std::env::temp_dir().join(format!("oneiroi-perf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let log = root.join("log");
+        let logged = |body: &str| format!("LOG='{}'\n{body}", log.display());
+        script(&root.join("panel"), &logged(panel));
+        script(
+            &root.join("bench"),
+            &logged(
+                r#"echo "bench $* times=${ONEIROI_PERF_TIMES:+yes} hold=${ONEIROI_PERF_HOLD:+yes}" >> "$LOG"
+[ -n "$ONEIROI_PERF_TIMES" ] && echo times > "$ONEIROI_PERF_TIMES" && exit 0
+exec sleep "$ONEIROI_PERF_HOLD""#,
+            ),
+        );
+        let job = Job {
+            benchmark: root.join("bench"),
+            args: vec!["--case".into(), "1000".into()],
+            panel: root.join("panel"),
+            out: root.join("out"),
+            captures: 1,
+            dispatches: 100,
+            warm: Duration::from_millis(100),
+            patience: Duration::from_secs(20),
+        };
+        (job, log)
+    }
+
+    #[test]
+    fn a_run_measures_then_captures_and_gives_the_clocks_back() {
+        // Holds the clocks for as long as it lives, and writes captures in
+        // two parts, staying around after.
+        let (job, log) = job(
+            "whole",
+            r#"echo "panel $*" >> "$LOG"
+case "$*" in
+  *normal*) exit 0;;
+  *clocks*) exec sleep 60;;
+esac
+while [ "$1" != "-o" ]; do shift; done
+printf half > "$2"; sleep 1; printf whole >> "$2"
+exec sleep 60"#,
+        );
+        let files = drive(&job).unwrap();
+        assert_eq!(files.clocks, Clocks::Stable);
+        assert!(files.times.is_some());
+        assert_eq!(files.captures.len(), 2);
+        for capture in &files.captures {
+            assert_eq!(std::fs::read_to_string(capture).unwrap(), "halfwhole");
+        }
+        let log = std::fs::read_to_string(log).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines[0].contains("--clock-mode stable"), "{log}");
+        assert_eq!(lines[1], "bench --case 1000 times=yes hold=");
+        assert!(lines.last().unwrap().contains("--clock-mode normal"));
+        let count = |what: &str| lines.iter().filter(|line| line.contains(what)).count();
+        assert_eq!(count("bench --case 1000 times= hold=yes"), 2, "{log}");
+        assert_eq!(count("--rgp-counter-collection"), 1, "{log}");
+        assert_eq!(count("--rgp-instruction-tracing"), 1, "{log}");
+    }
+
+    #[test]
+    fn a_panel_which_gives_up_ends_the_run_and_still_frees_the_clocks() {
+        let (job, log) = job(
+            "gives-up",
+            r#"echo "panel $*" >> "$LOG"
+case "$*" in *clocks*) exit 0;; esac
+exit 0"#,
+        );
+        // Those of an earlier run must not pass for new ones.
+        std::fs::create_dir_all(&job.out).unwrap();
+        for capture in ["capture-0.rgp", "capture-1.rgp"] {
+            std::fs::write(job.out.join(capture), "stale").unwrap();
+        }
+        let why = drive(&job).err().unwrap();
+        assert!(why.contains("without a capture"), "{why}");
+        let log = std::fs::read_to_string(log).unwrap();
+        assert!(log.lines().last().unwrap().contains("normal"), "{log}");
+    }
 }

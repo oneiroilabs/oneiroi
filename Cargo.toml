@@ -65,6 +65,7 @@ oneiroi-godot = { path = "./oneiroi-godot" }
 oneiroi-wgpu = { path = "./oneiroi-wgpu" }
 oneiroi-meta = { path = "./oneiroi-meta" }
 oneiroi-rgp = { path = "./oneiroi-rgp" }
+oneiroi-perf = { path = "./oneiroi-perf" }
 
 wgpu = { version = "30.0.2", features = ["trace"] }
 glam = { version = "=0.32.1", features = ["bytemuck"] }

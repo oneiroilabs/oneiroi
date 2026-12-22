@@ -4,15 +4,94 @@ use std::fmt::Write;
 
 use crate::{
     record::Record,
-    rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule},
+    rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked},
+    run::{Basis, Clocks, Run, Summary},
+    times::median,
 };
 
-/// The findings with at least `min` µs at stake, what each was seen by and
-/// what to try, and what could not be checked.
+/// The findings of one capture with at least `min` µs at stake, what each
+/// was seen by and what to try, and what could not be checked.
 pub fn report(record: &Record, analysis: &Analysis, min: f64) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# {}", record.name);
     let _ = writeln!(out);
+    capture_line(&mut out, record);
+    let _ = writeln!(out);
+    let rows = analysis.findings.iter().map(|finding| Row {
+        at_stake: finding.at_stake,
+        known: known(finding).to_string(),
+        record,
+        finding,
+    });
+    let note = "Times are of the capture, which slows down submits.";
+    table(&mut out, rows.collect(), min, note);
+    not_checked(&mut out, &analysis.unchecked);
+    out
+}
+
+/// The findings the captures of a run agree on, as [`report`] shows those
+/// of one, after how long each pass took with and without the profiler.
+pub fn run_report(run: &Run, summary: &Summary, min: f64) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# {} at {}", run.benchmark, run.commit);
+    let _ = writeln!(out);
+    for record in &run.captures {
+        let _ = write!(out, "- {}: ", record.name);
+        capture_line(&mut out, record);
+    }
+    if run.clocks == Clocks::Normal {
+        let _ = writeln!(
+            out,
+            "- The clocks were not held stable: times vary with the load."
+        );
+    }
+    let _ = writeln!(out);
+    match &run.times {
+        Some(times) => {
+            let _ = writeln!(out, "| pass | µs | with the profiler µs |");
+            let _ = writeln!(out, "|---|---:|---:|");
+            for label in &times.labels {
+                let real = times.length(label).unwrap_or(0.0);
+                let captured = run.captures.iter().filter_map(|record| {
+                    let mut own = record.passes.iter();
+                    let pass = own.find(|pass| pass.path.last() == Some(label))?;
+                    Some(pass.end - pass.start)
+                });
+                let captured = median(captured.collect());
+                let captured = captured.map_or(String::new(), |length| format!("{length:.1}"));
+                let _ = writeln!(out, "| {} | {real:.1} | {captured} |", cell(label));
+            }
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "No timestamps: times are of the captures, which slow down submits."
+            );
+        }
+    }
+    let _ = writeln!(out);
+    let rows = summary.findings.iter().map(|agreed| Row {
+        at_stake: agreed.at_stake,
+        known: format!(
+            "{} of {}, {}, {}",
+            agreed.seen,
+            agreed.of,
+            known(&agreed.finding),
+            match agreed.basis {
+                Basis::Timestamps => "timestamps",
+                Basis::Capture => "captures only",
+            }
+        ),
+        record: &run.captures[agreed.capture],
+        finding: &agreed.finding,
+    });
+    let note = "The numbers in a problem are of the capture in the middle, what is at stake is the median, brought to the length of the timestamps where they cover it.";
+    table(&mut out, rows.collect(), min, note);
+    not_checked(&mut out, &summary.unchecked);
+    out
+}
+
+fn capture_line(out: &mut String, record: &Record) {
     let _ = writeln!(
         out,
         "{}: {:.1} µs from the first wave to the last, busy {:.0}% of it",
@@ -26,50 +105,63 @@ pub fn report(record: &Record, analysis: &Analysis, min: f64) -> String {
             "**The capture did not decode cleanly**, `oneiroi-rgp` says why: do not trust the numbers."
         );
     }
-    let _ = writeln!(out);
-    let shown: Vec<&Finding> = analysis
-        .findings
-        .iter()
-        .filter(|finding| finding.at_stake >= min)
-        .collect();
-    if shown.is_empty() {
+}
+
+fn known(finding: &Finding) -> &'static str {
+    match finding.confidence {
+        Confidence::Measured => "measured",
+        Confidence::ByTime => "by time",
+        Confidence::Estimated => "estimated",
+    }
+}
+
+struct Row<'a> {
+    at_stake: f64,
+    known: String,
+    record: &'a Record,
+    finding: &'a Finding,
+}
+
+fn table(out: &mut String, mut rows: Vec<Row>, min: f64, note: &str) {
+    let all = rows.len();
+    rows.retain(|row| row.at_stake >= min);
+    if rows.is_empty() {
         let _ = writeln!(out, "No problem found with {min:.1} µs or more at stake.");
     } else {
         let _ = writeln!(
             out,
-            "At stake is the most a fix could save. Findings overlap, so they don't add up. Times are of the capture, which slows down submits."
+            "At stake is the most a fix could save. Findings overlap, so they don't add up. {note}"
         );
         let _ = writeln!(out);
         let _ = writeln!(out, "| at stake µs | known | where | problem | try |");
         let _ = writeln!(out, "|---:|---|---|---|---|");
     }
-    for finding in &shown {
+    for row in &rows {
         let _ = writeln!(
             out,
             "| {:.1} | {} | {} | {} | {} |",
-            finding.at_stake,
-            match finding.confidence {
-                Confidence::Measured => "measured",
-                Confidence::ByTime => "by time",
-                Confidence::Estimated => "estimated",
-            },
-            place(record, finding),
-            problem(record, &finding.evidence),
-            advice(&finding.evidence),
+            row.at_stake,
+            row.known,
+            place(row.record, row.finding),
+            problem(row.record, &row.finding.evidence),
+            advice(&row.finding.evidence),
         );
     }
-    let hidden = analysis.findings.len() - shown.len();
+    let hidden = all - rows.len();
     if hidden > 0 {
         let _ = writeln!(out);
         let _ = writeln!(out, "{hidden} more with less than {min:.1} µs at stake.");
     }
     let _ = writeln!(out);
-    if analysis.unchecked.is_empty() {
+}
+
+fn not_checked(out: &mut String, unchecked: &[Unchecked]) {
+    if unchecked.is_empty() {
         let _ = writeln!(out, "Every rule could check everything.");
     } else {
         let _ = writeln!(out, "Not checked:");
     }
-    for unchecked in &analysis.unchecked {
+    for unchecked in unchecked {
         let _ = writeln!(
             out,
             "- {}: {}",
@@ -77,7 +169,11 @@ pub fn report(record: &Record, analysis: &Analysis, min: f64) -> String {
             why(&unchecked.missing)
         );
     }
-    out
+}
+
+/// A label in a table: a pipe would end its cell.
+fn cell(text: &str) -> String {
+    text.replace('|', "\\|")
 }
 
 pub fn title(rule: Rule) -> &'static str {
@@ -95,8 +191,7 @@ pub fn title(rule: Rule) -> &'static str {
 
 fn pass_name(record: &Record, pass: Option<usize>) -> String {
     match pass {
-        // A pipe in a label would end its cell.
-        Some(pass) => record.passes[pass].path.join(" / ").replace('|', "\\|"),
+        Some(pass) => cell(&record.passes[pass].path.join(" / ")),
         None => "outside of any pass".into(),
     }
 }

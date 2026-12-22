@@ -10,6 +10,8 @@
 //!
 //! `-- --hold <thousands> <view> <seconds>`, such as `--hold 1000 0 60`,
 //! keeps drawing that one case, for a profiler to capture a frame of it.
+//! `-- --case <thousands> <view>` measures only that one, which is what
+//! `oneiroi-perf run` takes.
 
 use std::time::{Duration, Instant};
 
@@ -28,6 +30,7 @@ use oneiroi_nodes::{
     instance::Align,
     primitive::dim3::{Plane, Sphere},
 };
+use oneiroi_perf::times::{HOLD, TIMES, Times};
 use oneiroi_wgpu::{AutoDetail, DrawStage, DrawView, Scattered, orbit::OrbitCamera};
 use wgpu::util::DeviceExt;
 
@@ -100,16 +103,30 @@ fn main() {
     let target = target.create_view(&Default::default());
 
     let args: Vec<String> = std::env::args().collect();
-    let hold = match args.iter().position(|arg| arg == "--hold") {
-        Some(at) => {
-            let number = |offset: usize| -> u64 {
-                args.get(at + offset)
-                    .and_then(|arg| arg.parse().ok())
-                    .expect("--hold <thousands> <view> <seconds>")
-            };
-            Some((number(1) as u32, number(2) as usize, number(3)))
+    let numbers = |name: &str| {
+        let at = args.iter().position(|arg| arg == name)?;
+        let numbers = args[at + 1..].iter();
+        Some(
+            numbers
+                .map_while(|arg| arg.parse().ok())
+                .collect::<Vec<u64>>(),
+        )
+    };
+    // `oneiroi-perf` asks for one case, either to hold or to measure.
+    let held = std::env::var(HOLD).ok();
+    let times_file = std::env::var_os(TIMES);
+    let hold = match (numbers("--hold").as_deref(), numbers("--case").as_deref()) {
+        (Some(&[thousands, view, seconds]), None) => {
+            Some((thousands as u32, view as usize, seconds))
         }
-        None => None,
+        (None, Some(&[thousands, view])) => {
+            let seconds = held.as_ref().map_or(0, |held| {
+                held.parse().expect("seconds to hold the case for")
+            });
+            Some((thousands as u32, view as usize, seconds))
+        }
+        (None, None) if held.is_none() && times_file.is_none() => None,
+        _ => panic!("--hold <thousands> <view> <seconds> or --case <thousands> <view>"),
     };
 
     println!();
@@ -147,7 +164,7 @@ fn main() {
         for (view, (name, camera)) in views.into_iter().enumerate() {
             let frames_wanted = match hold {
                 Some((_, held, _)) if held != view => continue,
-                Some((_, _, seconds)) => {
+                Some((_, _, seconds)) if seconds > 0 => {
                     println!("holding {thousands}k, {name}, for {seconds} s");
                     let until = Instant::now() + Duration::from_secs(seconds);
                     while Instant::now() < until {
@@ -158,9 +175,12 @@ fn main() {
                         queue.submit([encoder.finish()]);
                         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     }
+                    if held.is_some() {
+                        return;
+                    }
                     FRAMES
                 }
-                None => FRAMES,
+                _ => FRAMES,
             };
             let mut frames = Vec::with_capacity(frames_wanted);
             let mut prepares = Vec::with_capacity(FRAMES);
@@ -193,6 +213,7 @@ fn main() {
             // the timestamps waits for the device.
             if stage.time_passes(&device, &queue) {
                 let mut times: Vec<(&'static str, Vec<Duration>)> = Vec::new();
+                let mut frames = Times::default();
                 for _ in 0..FRAMES {
                     meadow.prepare(&mut stage, &device, &queue, &registry, &camera);
                     let mut encoder = device.create_command_encoder(&Default::default());
@@ -201,6 +222,8 @@ fn main() {
                     stage.resolve_pass_times(&mut encoder);
                     queue.submit([encoder.finish()]);
                     let taken = stage.take_pass_times(&device);
+                    let us = |time: Duration| time.as_secs_f64() * 1e6;
+                    frames.push(taken.iter().map(|p| (p.label, us(p.start), us(p.end))));
                     // How long the device had nothing of the stage to do
                     // between its passes, and from the start of the first
                     // to the end of the last.
@@ -221,6 +244,11 @@ fn main() {
                     }
                 }
                 stage.stop_timing_passes();
+                if let Some(file) = &times_file {
+                    frames
+                        .save(file.as_ref())
+                        .expect("the times can be written");
+                }
                 passes.push((
                     format!("{thousands}k | {name}"),
                     times

@@ -5,10 +5,16 @@
 //! machine code. The [`rules`] only read records and make findings, ranked
 //! by the time a fix could save at most, and say what they could not
 //! check. [`report`] writes them as Markdown.
+//!
+//! A [`run`] puts several captures and the timestamps of the benchmark
+//! itself ([`times`]) together, which [`drive`] takes unattended.
 
+pub mod drive;
 pub mod record;
 pub mod report;
 pub mod rules;
+pub mod run;
+pub mod times;
 
 #[cfg(test)]
 mod tests;
