@@ -7,11 +7,13 @@ mod tonemap;
 
 use std::{
     fmt::Write,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 use glam::{Mat4, Vec3};
 use oneiroi_core::shader::{Images as Access, LightingArgs};
+
+use crate::draw::ShadowContent;
 
 pub use hdr::{Equirect, HdrError, read_hdr, to_rgbe};
 pub use tonemap::{HDR_FORMAT, Tonemapper, tonemapped_at_texel};
@@ -137,6 +139,9 @@ pub struct Environment {
     /// The shadow map of the sun, which [`DrawStage`](crate::DrawStage)
     /// draws into.
     shadow: wgpu::TextureView,
+    /// What `shadow` was drawn from, `None` if it has to be drawn again.
+    /// Shared by clones like the map.
+    shadow_content: Arc<Mutex<Option<ShadowContent>>>,
     /// What stands in for the shadow map while it is drawn into: one texel,
     /// so that masks read their images in the same group as they are lit.
     no_shadow: wgpu::TextureView,
@@ -365,6 +370,7 @@ impl Environment {
             glossy,
             sampler,
             shadow,
+            shadow_content: Arc::new(Mutex::new(None)),
             no_shadow,
             shadow_sampler,
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -620,6 +626,11 @@ impl Environment {
     /// The shadow map of the sun, [`SHADOW_SIZE`] square, reversed depth.
     pub fn shadow_map(&self) -> &wgpu::TextureView {
         &self.shadow
+    }
+
+    /// What [`Environment::shadow_map`] was drawn from.
+    pub(crate) fn shadow_content(&self) -> MutexGuard<'_, Option<ShadowContent>> {
+        self.shadow_content.lock().expect("never poisoned")
     }
 
     /// What it binds of group [`LIGHTING_GROUP`](oneiroi_core::shader::LIGHTING_GROUP),

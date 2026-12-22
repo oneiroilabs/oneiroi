@@ -18,7 +18,7 @@ use iced::{
 use oneiroi_core::{
     engine::Metrics,
     material::{
-        BAKED_ORDER, BakeDomain, BakePlan, Generated, MaterialSettings, baked_material,
+        AlphaMode, BAKED_ORDER, BakeDomain, BakePlan, Generated, MaterialSettings, baked_material,
         default_baked_material, default_material, standard_material,
     },
     node::{NodeRegistry, Topology},
@@ -791,7 +791,10 @@ impl PreviewPipeline {
         let shadow = (self.sun().then(|| session.last_bounds()).flatten())
             .map(|(center, radius)| SunShadow::around(&sky, center, radius));
         self.stage.cast_shadows(shadow);
-        let shadow_view = shadow.map(|shadow| DrawView {
+        // Nothing in the shadow map moves with the camera: while it is there,
+        // only what the camera sees is prepared.
+        let kept = self.stage.keep_shadows(self.materials.casters);
+        let shadow_view = shadow.filter(|_| !kept).map(|shadow| DrawView {
             view_projection: shadow.view_projection,
             rings: 1,
             auto: view.auto.map(|auto| AutoDetail {
@@ -830,8 +833,7 @@ impl PreviewPipeline {
                 let slices = &drawn[span.clone()];
                 let first = &slices[0];
                 let surface = first.drawable.topology == Topology::Surface;
-                // Copies on points cast no shadow yet.
-                if casts && (!surface || first.source.is_some()) {
+                if casts && !casts_shadow(first) {
                     continue;
                 }
                 let index = index + if casts { spans.len() } else { 0 };
@@ -865,6 +867,8 @@ impl PreviewPipeline {
                     self.stage
                         .prepare_view(index, device, queue, size, drawable, source, &view);
                     self.draw_state = DrawState::Value;
+                } else if casts {
+                    self.stage.redraw_shadows();
                 }
                 // What was counted arrives a few frames later, for every
                 // surface which is drawn.
@@ -910,6 +914,12 @@ impl PreviewPipeline {
             .prepare(device, queue, size, view.view_projection, view.light);
         self.draw_state = DrawState::Mesh;
     }
+}
+
+/// Whether `drawn` is drawn into the shadow map. Copies on points are not
+/// yet.
+fn casts_shadow(drawn: &DrawItem) -> bool {
+    drawn.drawable.topology == Topology::Surface && drawn.source.is_none()
 }
 
 /// Where what a view draws is: all of `slices`, one after the other in the
@@ -976,6 +986,9 @@ struct FrameMaterials {
     constants: Vec<(iced::wgpu::Buffer, Handle)>,
     /// The images of all of them, one after the other.
     images: Vec<ImageId>,
+    /// Says whether the shadow map still shows the scene, see
+    /// [`DrawStage::keep_shadows`].
+    casters: u64,
 }
 
 struct FrameMaterial {
@@ -1044,6 +1057,40 @@ impl FrameMaterials {
                 images: first_image..self.images.len(),
             }));
         }
+        self.casters = self.casters_of(scene, &bakes.states);
+    }
+
+    /// A number for all that `scene` casts shadows with: the same as long as
+    /// their shadows are. Of an opaque material only its faces count: what
+    /// is turned away from the sun is left out unless both are drawn.
+    fn casters_of(&self, scene: &Scene, bakes: &[BakeState]) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        let PreviewContent::Items(drawn) = &scene.shown else {
+            return hasher.finish();
+        };
+        for drawn in drawn.iter().filter(|drawn| casts_shadow(drawn)) {
+            (drawn.key, drawn.drawable.ty.name, drawn.shape).hash(&mut hasher);
+            let material = drawn.material.and_then(|index| {
+                let index = index as usize;
+                Some((index, self.materials.get(index)?.as_ref()?))
+            });
+            let settings = material.map_or(default_material().settings, |(_, of)| of.settings);
+            (settings.faces, settings.alpha_mode).hash(&mut hasher);
+            let Some((index, material)) =
+                material.filter(|_| settings.alpha_mode == AlphaMode::Mask)
+            else {
+                continue;
+            };
+            let constants = scene.materials[index].as_ref().map(|of| &of.constants);
+            // A bake is drawn again into the images it has.
+            let print = match bakes.get(index) {
+                Some(BakeState::Baked { print, .. }) => Some(*print),
+                _ => None,
+            };
+            let images = &self.images[material.images.clone()];
+            (material.structure, constants, print, images).hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     /// The constants of all materials the way [`FrameMaterials::of`] takes
@@ -1188,6 +1235,76 @@ mod tests {
             let share = distance(shot.camera) / distance(aimed);
             assert!((share - 0.6).abs() < 1e-3, "{share}");
         }
+    }
+
+    /// The shadow map is kept while only the look of an opaque material
+    /// changes, and drawn anew with another shape or faces. Of a mask everything
+    /// counts: any of its constants may move its holes.
+    #[test]
+    fn a_shadow_map_is_kept_for_what_does_not_change_shadows() {
+        use crate::document::Document;
+        use oneiroi_graph::NodeKind;
+
+        let mut document = Document::example();
+        let find = |document: &Document, id: &str| {
+            let mut nodes = document.graph().nodes();
+            nodes
+                .find(|(_, node)| node.kind == NodeKind::Node(id.into()))
+                .unwrap()
+                .0
+        };
+        let circle = find(&document, "curve.circle");
+        let sweep = find(&document, "curve.sweep");
+        let output = document.add_node("material.output", [540.0, 300.0]);
+        let set = document.add_node("material.set", [700.0, 110.0]);
+        assert!(document.connect(sweep, "surface", set, "shape"));
+        assert!(document.connect(output, "material", set, "material"));
+        document.set_display(Some(set));
+
+        let casters = |document: &Document| {
+            let session = document.session();
+            let mut session = session.lock().unwrap();
+            session.run();
+            let scene = session.scene().clone();
+            let materials = scene.materials.iter().flatten();
+            let materials = FrameMaterials {
+                materials: materials
+                    .map(|material| {
+                        Some(FrameMaterial {
+                            wgsl: material.wgsl.clone(),
+                            structure: material.structure,
+                            settings: material.settings,
+                            constants: 0..0,
+                            images: 0..0,
+                        })
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            assert_eq!(materials.materials.len(), scene.materials.len());
+            materials.casters_of(&scene, &[])
+        };
+        let mut edit = |node, input: &str, value: &str| {
+            assert!(document.set_input(node, input, value), "{input}");
+            casters(&document)
+        };
+        let red = edit(output, "base_color", "1, 0, 0");
+        assert_eq!(edit(output, "base_color", "0, 1, 0"), red);
+        assert_eq!(edit(output, "alpha", "0.25"), red);
+        let wider = edit(circle, "radius", "0.5");
+        assert_ne!(wider, red);
+        assert_eq!(edit(circle, "radius", "0.25"), red);
+
+        assert!(document.choose(output, "faces", "both"));
+        assert_ne!(casters(&document), red);
+        assert!(document.choose(output, "faces", "front"));
+        assert_eq!(casters(&document), red);
+
+        assert!(document.choose(output, "alpha_mode", "mask"));
+        let mask = casters(&document);
+        assert_ne!(mask, red);
+        assert!(document.set_input(output, "alpha", "0.75"));
+        assert_ne!(casters(&document), mask);
     }
 
     /// What `draw` hands to the renderer, and the camera in it.

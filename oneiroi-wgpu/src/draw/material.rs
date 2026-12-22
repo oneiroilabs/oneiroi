@@ -346,9 +346,11 @@ impl DrawStage {
 
     /// Lets the sun cast shadows with `shadow`, or none with `None`: the
     /// views marked with [`DrawStage::shadow_view`] are drawn into its
-    /// shadow map by [`DrawStage::render_all`], before the others.
+    /// shadow map by [`DrawStage::render_all`], before the others: every
+    /// frame, unless [`DrawStage::keep_shadows`] is called after this.
     pub fn cast_shadows(&mut self, shadow: Option<SunShadow>) {
         self.shadow = shadow;
+        self.redraw_shadows();
     }
 
     /// Marks view `index` as one of the sun's shadow map, or not: it is

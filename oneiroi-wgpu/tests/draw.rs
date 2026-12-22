@@ -2861,8 +2861,13 @@ const ABOVE: [[f32; 4]; 4] = [
 
 /// The tube along [`ABOVE`], wide enough to shadow all of the one below.
 fn above() -> Option<Scene> {
+    above_of(true)
+}
+
+/// [`above`], round or square.
+fn above_of(circle: bool) -> Option<Scene> {
     scene_scaled(
-        true,
+        circle,
         &ABOVE,
         &[Vec3::new(0.0, 4.0, 0.0), Vec3::new(1.0, 4.0, 0.0)],
     )
@@ -2905,6 +2910,189 @@ fn what_is_in_the_way_of_the_sun_shadows_what_is_behind_it() {
         let (_, under) = shadowed(&mut scene, &mut stage, &sky, true, Some(&mut above));
         assert!(lit > 300, "{name}: {lit}");
         assert!(under * 50 < lit, "{name}: {under} of {lit} still lit");
+    }
+}
+
+/// A frame of `receiver` in the shadows of `shadow`, cast by itself and by
+/// `occluder`, both prepared only if the shadow map of `values` is not there
+/// yet. Returns whether it was, the picture, and how many pixels are lit.
+fn kept_frame(
+    receiver: &mut Scene,
+    occluder: Option<&mut Scene>,
+    stage: &mut DrawStage,
+    shadow: SunShadow,
+    values: u64,
+) -> (bool, Vec<[u8; 4]>, usize) {
+    let view = receiver.auto(0.25, LodColors::Shaded);
+    let shadow_size = (SHADOW_SIZE, SHADOW_SIZE);
+    stage.clear();
+    stage.cast_shadows(Some(shadow));
+    let kept = stage.keep_shadows(values);
+    receiver.prepare_at(stage, 0, "surface", (SIZE, SIZE), view);
+    if !kept {
+        receiver.prepare_at(stage, 1, "surface", shadow_size, shadow_view(&shadow));
+        if let Some(occluder) = occluder {
+            occluder.prepare_at(stage, 2, "surface", shadow_size, shadow_view(&shadow));
+        }
+    }
+    // Prepared without the shaders which are not there yet, drawn with all.
+    stage.wait_for_pipelines();
+    let pixels = picture(&receiver.device, &receiver.queue, |encoder, target| {
+        stage.render_all(encoder, target, None)
+    });
+    let lit = pixels
+        .iter()
+        .filter(|pixel| **pixel != BACKGROUND && pixel[1] > 60)
+        .count();
+    (kept, pixels, lit)
+}
+
+/// A stage which draws `receiver` white, lit by `sky`, with views 1 and 2 in
+/// the shadow map.
+fn casting_stage(receiver: &mut Scene, stage: &mut DrawStage, sky: &Sky) {
+    stage.use_environment(Environment::new(&receiver.device, &receiver.queue, sky));
+    // Made later, images would have the map drawn anew themselves.
+    stage.images(&receiver.device, &receiver.queue);
+    receiver.material_lit(stage, "white", Faces::Front, Lighting::Lit);
+    stage.shadow_view(1, true);
+    stage.shadow_view(2, true);
+}
+
+/// The shadow map stays while its values do, wherever the camera goes: with
+/// none of its views prepared, the shadows are where they would be drawn.
+/// It is not kept from a frame which lacked the shader of the material.
+#[test]
+fn a_shadow_map_is_kept_while_its_values_stay() {
+    let (Some(mut scene), Some(mut above)) = (scene(true), above()) else {
+        return;
+    };
+    let sky = sun_only(Vec3::Y);
+    let shadow = SunShadow::around(&sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
+    let camera = scene.camera;
+    for (name, mut stage) in stages(&scene) {
+        scene.camera = camera;
+        casting_stage(&mut scene, &mut stage, &sky);
+        let mut frame = |scene: &mut Scene, stage: &mut DrawStage| {
+            kept_frame(scene, Some(&mut above), stage, shadow, 1)
+        };
+        frame(&mut scene, &mut stage);
+        let (kept, ..) = frame(&mut scene, &mut stage);
+        assert!(!kept, "{name}: kept without all shaders");
+        for turn in 0..3 {
+            scene.camera.yaw_pitch_delta(0.3 * turn as f32, 0.0);
+            let (kept, with, _) = frame(&mut scene, &mut stage);
+            assert!(kept, "{name}: turn {turn}");
+            // The same drawn anew, by a stage which has kept nothing.
+            let (mut fresh, mut anew) = (shared_stage(&scene.device), Vec::new());
+            if !stage.uses_mesh_shaders() {
+                fresh = fresh.without_mesh_shaders();
+            }
+            casting_stage(&mut scene, &mut fresh, &sky);
+            for _ in 0..2 {
+                let (kept, pixels, _) = frame(&mut scene, &mut fresh);
+                assert!(!kept);
+                anew = pixels;
+            }
+            let off = different(&with, &anew);
+            assert!(off < 10, "{name}: turn {turn}: {off} pixels differ");
+            // Without the tube above it looks different, so it is seen.
+            let (_, alone, _) = kept_frame(&mut scene, None, &mut fresh, shadow, 2);
+            assert!(different(&with, &alone) > 100, "{name}: turn {turn}");
+        }
+    }
+    scene.camera = camera;
+}
+
+/// What is in the way of the sun but has no shader yet is missing in the
+/// shadow map, which is not kept then: once the shader is there, so is the
+/// shadow.
+#[test]
+fn a_shadow_map_which_lacks_a_shader_is_not_kept() {
+    // Square, so of another type than the round one below.
+    let (Some(mut scene), Some(mut above)) = (scene(true), above_of(false)) else {
+        return;
+    };
+    let sky = sun_only(Vec3::Y);
+    let shadow = SunShadow::around(&sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
+    // Shares no pipelines, which other tests may have made already.
+    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
+    casting_stage(&mut scene, &mut stage, &sky);
+    let mut lit = 0;
+    let settled = (0..4).any(|_| {
+        let (kept, _, now) = kept_frame(&mut scene, None, &mut stage, shadow, 1);
+        lit = now;
+        kept
+    });
+    assert!(settled && lit > 300, "{lit}");
+
+    let square = scene
+        .registry
+        .drawable(&<SweptPatch as oneiroi_core::types::DataType>::INFO)
+        .unwrap();
+    stage.compile_in_background(&scene.device, [square]);
+    let mut frame = || kept_frame(&mut scene, Some(&mut above), &mut stage, shadow, 2);
+    frame();
+    assert!(!frame().0, "kept without the shader");
+    let under = (0..4).find_map(|_| {
+        let (kept, _, lit) = frame();
+        kept.then_some(lit)
+    });
+    let under = under.expect("it is kept at last");
+    assert!(under * 50 < lit, "{under} of {lit} still lit");
+}
+
+/// The shadow map is drawn anew when anything in it changes: its values, the
+/// sun, the environment it belongs to, or an image a mask may read.
+#[test]
+fn a_shadow_map_is_drawn_anew_when_something_in_it_changes() {
+    let (Some(mut scene), Some(mut above)) = (scene(true), above()) else {
+        return;
+    };
+    let sky = sun_only(Vec3::Y);
+    let shadow = SunShadow::around(&sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
+    for (name, mut stage) in stages(&scene) {
+        casting_stage(&mut scene, &mut stage, &sky);
+        // Frames until the map is kept; how many it was drawn in first, and
+        // the pixels which are lit.
+        let mut settle =
+            |scene: &mut Scene, stage: &mut DrawStage, shadow, occluded: bool, values| {
+                (0..4)
+                    .find_map(|drawn| {
+                        let above = occluded.then_some(&mut above);
+                        let (kept, _, lit) = kept_frame(scene, above, stage, shadow, values);
+                        kept.then_some((drawn, lit))
+                    })
+                    .expect("it is kept at last")
+            };
+        let (_, dark) = settle(&mut scene, &mut stage, shadow, true, 1);
+        let (drawn, lit) = settle(&mut scene, &mut stage, shadow, false, 2);
+        assert_eq!(drawn, 1, "{name}: other values");
+        assert!(lit > 300 && dark * 50 < lit, "{name}: {dark} of {lit}");
+        // There is one map: what it held before is gone.
+        let (drawn, again) = settle(&mut scene, &mut stage, shadow, true, 1);
+        assert_eq!((drawn, again), (1, dark), "{name}: the first values");
+
+        let wider = SunShadow::around(&sky, Vec3::new(0.0, 0.5, 0.0), 5.0);
+        let (drawn, _) = settle(&mut scene, &mut stage, wider, true, 1);
+        assert_eq!(drawn, 1, "{name}: another view of the sun");
+
+        stage.use_environment(Environment::new(&scene.device, &scene.queue, &sky));
+        let (drawn, again) = settle(&mut scene, &mut stage, wider, true, 1);
+        assert_eq!(drawn, 1, "{name}: another environment");
+        assert!(again * 50 < lit, "{name}: {again} of {lit}");
+
+        let images = stage.images(&scene.device, &scene.queue);
+        images.add(&scene.device, &scene.queue, &Image::checker());
+        let (drawn, _) = settle(&mut scene, &mut stage, wider, true, 1);
+        assert_eq!(drawn, 1, "{name}: another image");
+
+        // A frame which does not ask for it leaves nothing to keep.
+        stage.cast_shadows(Some(wider));
+        picture(&scene.device, &scene.queue, |encoder, target| {
+            stage.render_all(encoder, target, None)
+        });
+        let (drawn, _) = settle(&mut scene, &mut stage, wider, true, 1);
+        assert_eq!(drawn, 1, "{name}: drawn without being kept");
     }
 }
 
