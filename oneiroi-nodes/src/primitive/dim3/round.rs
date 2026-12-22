@@ -6,6 +6,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     node::{GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
+    wgsl, wgsl_words,
 };
 
 use super::{Frame, corners, turn, union};
@@ -29,6 +30,8 @@ pub enum Face {
 }
 
 impl Face {
+    pub(crate) const WGSL: &str = wgsl_words!(Face { Side, Bottom, Top });
+
     /// The face a stored word says. Like the shader, anything which is not
     /// the side or the bottom is the top.
     pub fn from_word(word: u32) -> Self {
@@ -52,6 +55,13 @@ pub enum Caps {
 }
 
 impl Caps {
+    pub(crate) const WGSL: &str = wgsl_words!(Caps {
+        Both,
+        Bottom,
+        Top,
+        None
+    });
+
     pub(super) const CHOICES: &[&str] = &["both", "bottom", "top", "none"];
 
     /// The caps an input says. Like the shader, a choice which is not
@@ -316,7 +326,8 @@ impl Surface for Cylinder {
     /// large the side looks: see [`Surface::SPLIT`].
     const SPLIT: bool = true;
 
-    const WGSL: &'static str = concat!(
+    const WGSL: &'static str = wgsl!(
+        Face::WGSL,
         include_str!("frame.wgsl"),
         include_str!("round.wgsl"),
         "
@@ -338,8 +349,8 @@ fn surface_row(piece: Cylinder, u: f32) -> RoundRow {
 fn surface_at(piece: Cylinder, row: RoundRow, uv: vec2<f32>) -> SurfacePoint {
     let point = round_at(piece.radius, piece.radius, piece.height, piece.face, row, uv.y);
     return SurfacePoint(
-        primitive_rotate(piece.rotation, point.position) + piece.origin,
-        primitive_rotate(piece.rotation, point.normal),
+        quat_rotate(piece.rotation, point.position) + piece.origin,
+        quat_rotate(piece.rotation, point.normal),
     );
 }
 "
@@ -453,7 +464,8 @@ impl Surface for Cone {
     /// Like a cylinder's, see [`Surface::SPLIT`].
     const SPLIT: bool = true;
 
-    const WGSL: &'static str = concat!(
+    const WGSL: &'static str = wgsl!(
+        Face::WGSL,
         include_str!("frame.wgsl"),
         include_str!("round.wgsl"),
         "
@@ -475,8 +487,8 @@ fn surface_row(piece: Cone, u: f32) -> RoundRow {
 fn surface_at(piece: Cone, row: RoundRow, uv: vec2<f32>) -> SurfacePoint {
     let point = round_at(piece.bottom, piece.top, piece.height, piece.face, row, uv.y);
     return SurfacePoint(
-        primitive_rotate(piece.rotation, point.position) + piece.origin,
-        primitive_rotate(piece.rotation, point.normal),
+        quat_rotate(piece.rotation, point.position) + piece.origin,
+        quat_rotate(piece.rotation, point.normal),
     );
 }
 "
@@ -564,21 +576,21 @@ fn placed(value: Shape, place: Placement) -> Shape {
 
 /// Which face element `index` of something round with `caps` is: the same
 /// as [`Caps::face`].
-macro_rules! face_wgsl {
-    () => {
-        "
+const ROUND_FACE: &str = wgsl!(
+    Face::WGSL,
+    Caps::WGSL,
+    "
 fn round_face(caps: u32, index: u32) -> u32 {
     if (index == 0u) {
-        return 0u;
+        return Face_Side;
     }
-    if (index == 1u && caps != 2u) {
-        return 1u;
+    if (index == 1u && caps != Caps_Top) {
+        return Face_Bottom;
     }
-    return 2u;
+    return Face_Top;
 }
 "
-    };
-}
+);
 
 /// How many elements the Cylinder and Cone nodes make: none without a
 /// size, else one per face.
@@ -610,7 +622,7 @@ node! {
         }
         cpu: cylinder_node,
         gpu: &[GpuKernel {
-            wgsl: concat!(face_wgsl!(), "
+            wgsl: wgsl!(ROUND_FACE, "
 fn cylinder(index: u32) -> Cylinder {
     let face = round_face(in_caps(0u), index);
     return Cylinder(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), abs(in_radius(0u)), abs(in_height(0u)), face);
@@ -662,7 +674,7 @@ node! {
         }
         cpu: cone_node,
         gpu: &[GpuKernel {
-            wgsl: concat!(face_wgsl!(), "
+            wgsl: wgsl!(ROUND_FACE, "
 fn cone(index: u32) -> Cone {
     let face = round_face(in_caps(0u), index);
     return Cone(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), abs(in_bottom(0u)), abs(in_top(0u)), abs(in_height(0u)), face);

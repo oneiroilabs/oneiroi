@@ -3,8 +3,12 @@
 use std::marker::PhantomData;
 
 use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
-use oneiroi_core::node::{
-    Caps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl,
+use oneiroi_core::{
+    node::{
+        Caps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl,
+    },
+    shader::ROTATE_WGSL,
+    wgsl,
 };
 
 use super::{Cone, Cylinder, Disk, Frame, Plane, Sphere, Torus, rotate, round::Face};
@@ -50,7 +54,9 @@ pub trait ToNurbs: Surface + Placeable {
 /// The WGSL every kernel of [`TO_NURBS`] starts with, then `$body`.
 macro_rules! kernel {
     ($body:literal) => {
-        concat!(
+        wgsl!(
+            ROTATE_WGSL,
+            Face::WGSL,
             include_str!("frame.wgsl"),
             include_str!("../../nurbs_arc.wgsl"),
             include_str!("to_nurbs.wgsl"),
@@ -252,7 +258,7 @@ fn to_nurbs_patch(index: u32) -> NurbsPatch {
             let u = f32(i) / 3.0;
             let v = f32(j) / 3.0;
             let local = vec3<f32>(plane.size.x * (v - 0.5), 0.0, plane.size.y * (0.5 - u));
-            rows[i][j] = vec4<f32>(primitive_rotate(plane.rotation, local) + plane.origin, 1.0);
+            rows[i][j] = vec4<f32>(quat_rotate(plane.rotation, local) + plane.origin, 1.0);
         }
     }
     return NurbsPatch(rows[0], rows[1], rows[2], rows[3], vec2<f32>(0.0, plane.size.y), vec2<f32>(0.0, plane.size.x));

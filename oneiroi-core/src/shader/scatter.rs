@@ -8,8 +8,10 @@ use std::fmt::Write;
 
 use crate::{
     node::{Drawable, Topology},
-    shader::{FOLD, ShaderError, declare, read_element, validate},
-    types::{DataType, DistributeRecipe, InstanceRow, Strategy},
+    shader::{
+        ALIGNED_WGSL, FOLD, FRUSTUM, SIMILARITY_WGSL, ShaderError, declare, read_element, validate,
+    },
+    types::{DataType, DistributeRecipe, InstanceRow},
 };
 
 use super::distribute::distribute_surface;
@@ -118,7 +120,6 @@ const WANTED: u32 = {wanted}u;
 const FADE: u32 = {fade}u;
 const HEADER: u32 = {header}u;
 const ITEM: u32 = {item}u;
-const RANDOM: u32 = {random}u;
 
 fn base_of(index: u32) -> u32 {{
     return args.offset + index * STRIDE;
@@ -139,7 +140,7 @@ fn scale_of(index: u32) -> f32 {{
 }}
 
 fn align_of(index: u32) -> u32 {{
-    return min(page[base_of(index) + SOURCE_WORDS + RECIPE_WORDS + 1u], 2u);
+    return min(page[base_of(index) + SOURCE_WORDS + RECIPE_WORDS + 1u], Align_Position);
 }}
 ",
         source_words = ty.words,
@@ -154,7 +155,6 @@ fn align_of(index: u32) -> u32 {{
         fade = SCATTER_FADE,
         header = SCATTER_HEADER_WORDS,
         item = SCATTER_ITEM_WORDS,
-        random = Strategy::Random as u32,
         piece = ty.wgsl,
         read_source = read_element(ty, "page", "base"),
         read_recipe = read_element(recipe, "page", "base"),
@@ -165,4 +165,9 @@ fn align_of(index: u32) -> u32 {{
     Ok(wgsl)
 }
 
-const SCATTER: &str = include_str!("wgsl/scatter.wgsl");
+const SCATTER: &str = crate::wgsl!(
+    SIMILARITY_WGSL,
+    ALIGNED_WGSL,
+    FRUSTUM,
+    include_str!("wgsl/scatter.wgsl"),
+);

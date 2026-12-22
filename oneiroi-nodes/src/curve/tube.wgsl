@@ -8,7 +8,7 @@ fn surface_at(piece: TubePatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
     let angle = uv.y * 6.2831855;
     let frame = row.frame;
     let outwards = frame.normal * cos(angle) + frame.binormal * sin(angle);
-    if (piece.kind != 0u) {
+    if (piece.kind != PatchKind_Side) {
         return SurfacePoint(frame.position + outwards * piece.radius * row.scale * piece.scale.x, row.facing);
     }
     let offset = outwards * piece.radius * row.scale;
@@ -24,7 +24,7 @@ fn surface_at(piece: TubePatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
 // The same as `TubePatch::meters`.
 fn surface_meters(piece: TubePatch, uv: vec2<f32>) -> vec2<f32> {
     let scale = sweep_row_scale(piece.kind, piece.scale, uv.x);
-    if (piece.kind != 0u) {
+    if (piece.kind != PatchKind_Side) {
         let angle = uv.y * 6.2831855;
         return vec2<f32>(cos(angle), sin(angle)) * abs(piece.radius) * scale * piece.scale.x;
     }

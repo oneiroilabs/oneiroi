@@ -303,6 +303,40 @@ impl DataType for Similarity {
     ]);
 }
 
+/// How a shape is turned where it is put onto a point.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    /// As the frame there is turned.
+    Frame = 0,
+    /// Upright: its `x` along where the curve heads, seen from above, and
+    /// its `y` up, like a fence along a path.
+    Upright = 1,
+    /// Not at all: only moved.
+    Position = 2,
+}
+
+impl Align {
+    pub const CHOICES: &[&str] = &["frame", "upright", "position"];
+
+    pub const WGSL: &str = crate::wgsl_words!(Align {
+        Frame,
+        Upright,
+        Position,
+    });
+
+    /// The alignment of choice `index`, see
+    /// [`Inputs::choice`](crate::node::Inputs::choice). Like the
+    /// shader, anything beyond the last is the last.
+    pub fn from_choice(index: usize) -> Self {
+        match index {
+            0 => Self::Frame,
+            1 => Self::Upright,
+            _ => Self::Position,
+        }
+    }
+}
+
 /// One instance of a shape: where a group of the shape goes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]

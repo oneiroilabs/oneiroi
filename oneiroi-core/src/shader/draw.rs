@@ -8,7 +8,10 @@ use crate::{
         MaterialSettings, SAMPLERS,
     },
     node::{Drawable, Topology},
-    shader::{ShaderError, declare, read_element, validate, validate_with},
+    shader::{
+        FRUSTUM, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate,
+        validate_with,
+    },
     types::{DataType, InstanceRow},
 };
 
@@ -53,6 +56,10 @@ const INSTANCED: &str = include_str!("wgsl/instanced.wgsl");
 /// works on pieces, like choosing their detail, then sees each instance
 /// where it is.
 pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &'static str {
+    let _ = writeln!(out, "{ROTATE_WGSL}");
+    if drawable.topology == Topology::Surface {
+        let _ = writeln!(out, "{SURFACE_POINT}");
+    }
     let ty = &drawable.ty;
     let mut declared = Vec::new();
     let Some(shape) = ty.prototype else {
@@ -156,7 +163,7 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
     let point = shape_surface_at(placed.piece, row, uv);
     return SurfacePoint(
         instance_place(placed.transform, point.position),
-        instance_rotate(placed.transform.rotation, point.normal),
+        quat_rotate(placed.transform.rotation, point.normal),
     );
 }
 ",
@@ -249,20 +256,8 @@ fn row_at(index: u32) -> {name} {{
     return {read};
 }}
 
-fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {{
-    let t = 2.0 * cross(q.xyz, v);
-    return v + q.w * t + cross(q.xyz, t);
-}}
-
-fn matrix_row(m: mat4x4<f32>, i: u32) -> vec4<f32> {{
-    return vec4<f32>(m[0][i], m[1][i], m[2][i], m[3][i]);
-}}
-
-// Whether a sphere is entirely beyond a plane of what the camera sees.
-fn beyond(plane: vec4<f32>, center: vec3<f32>, radius: f32) -> bool {{
-    return dot(plane.xyz, center) + plane.w < -radius * length(plane.xyz);
-}}
-
+{ROTATE_WGSL}
+{FRUSTUM}
 @compute @workgroup_size(64)
 fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     if (id.x >= args.rows) {{
@@ -275,21 +270,18 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
         return;
     }}
     let t = row.transform;
-    let center = rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
+    let center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
     // Some room for what bulges out between the points the sphere was
     // found with.
     let radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
 
     let m = args.view_projection;
-    let x = matrix_row(m, 0u);
-    let y = matrix_row(m, 1u);
-    let w = matrix_row(m, 3u);
-    if (beyond(w + x, center, radius) || beyond(w - x, center, radius)
-        || beyond(w + y, center, radius) || beyond(w - y, center, radius)
-        || beyond(w, center, radius)) {{
+    if (outside(m, center, radius)) {{
         return;
     }}
     // How large it is on screen, where its center is in front.
+    let y = matrix_row(m, 1u);
+    let w = matrix_row(m, 3u);
     let depth = dot(w.xyz, center) + w.w;
     if (depth > radius) {{
         let pixels = radius * length(y.xyz) / depth * args.viewport.y;
@@ -344,12 +336,6 @@ pub fn draw_with(
     super::material_enables(out, material);
 
     let _ = writeln!(out, "// Generated to draw `{}`.\n", ty.name);
-    if drawable.topology == Topology::Surface {
-        let _ = writeln!(
-            out,
-            "struct SurfacePoint {{\n    position: vec3<f32>,\n    normal: vec3<f32>,\n}}\n"
-        );
-    }
     let _ = writeln!(out, "{DRAW_ARGS}");
     let piece = draw_pieces(out, drawable, false);
     match drawable.topology {
@@ -475,12 +461,12 @@ pub(super) fn vertex_output(
     if lod {
         let _ = writeln!(
             out,
-            "    // How fine the patch is drawn, from 0 to 1, or for `LOD_FACING` how
+            "    // How fine the patch is drawn, from 0 to 1, or for `LodColors_Facing` how
     // much it faces the camera, from -1 to 1.
     @location(1) detail: f32,
     // What it was drawn as a part of: the meshlet of a mesh shader, or
     // the patch when vertices are pulled. Only for the colours of
-    // `LOD_MESHLETS`.
+    // `LodColors_Meshlets`.
     @location(2) @interpolate(flat) group: u32,"
         );
     }
@@ -520,9 +506,9 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
             true =>
                 "    let t = piece.transform;
     let turned_back = vec4<f32>(-t.rotation.xyz, t.rotation.w);
-    (*out).rest = instance_rotate(turned_back, point.position - t.offset) / t.scale;
+    (*out).rest = quat_rotate(turned_back, point.position - t.offset) / t.scale;
     // Scaling by a negative number turns the normal around as well.
-    (*out).rest_normal = instance_rotate(turned_back, point.normal) * t.scale;
+    (*out).rest_normal = quat_rotate(turned_back, point.normal) * t.scale;
     (*out).instance = piece.row;
     (*out).origin = t.offset;
 }
@@ -804,11 +790,6 @@ pub fn probe_surface(drawable: &Drawable) -> Result<String, ShaderError> {
     let _ = writeln!(
         out,
         "// Generated to probe `{}`.
-
-struct SurfacePoint {{
-    position: vec3<f32>,
-    normal: vec3<f32>,
-}}
 
 struct ProbeArgs {{
     offset: u32,

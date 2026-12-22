@@ -19,12 +19,12 @@ struct SweepCap {
 // Where a cap is and how far out its point at `u` is, the same as `cap` on
 // the CPU.
 fn sweep_cap(segment: CubicNurbsSegmentCache, kind: u32, u: f32) -> SweepCap {
-    let at_end = kind == 2u;
+    let at_end = kind == PatchKind_End;
     let frame = curve_frame(segment, select(0.0, 1.0, at_end));
     var scale = 0.0;
-    if (kind == 1u) {
+    if (kind == PatchKind_Start) {
         scale = u;
-    } else if (kind == 2u) {
+    } else if (kind == PatchKind_End) {
         scale = 1.0 - u;
     }
     return SweepCap(frame, scale, select(-frame.tangent, frame.tangent, at_end));
@@ -63,7 +63,7 @@ struct SweepRow {
 
 // The ring at `u` of a patch of `kind` which covers `span` of `spine`.
 fn sweep_row(spine: CubicNurbsSegmentCache, kind: u32, span: vec2<f32>, scale: vec4<f32>, u: f32) -> SweepRow {
-    if (kind != 0u) {
+    if (kind != PatchKind_Side) {
         let cap = sweep_cap(spine, kind, u);
         return SweepRow(cap.frame, 0.0, cap.scale, 0.0, cap.facing);
     }
@@ -87,13 +87,13 @@ fn sweep_spine_meters(spine: CubicNurbsSegmentCache, span: vec2<f32>, u: f32) ->
 // The scale of `sweep_row` alone, without the frame of the spine: how
 // large the profile is at `u` of a side, how far out a ring of a cap is.
 fn sweep_row_scale(kind: u32, scale: vec4<f32>, u: f32) -> f32 {
-    if (kind == 1u) {
+    if (kind == PatchKind_Start) {
         return u;
     }
-    if (kind == 2u) {
+    if (kind == PatchKind_End) {
         return 1.0 - u;
     }
-    if (kind != 0u) {
+    if (kind != PatchKind_Side) {
         return 0.0;
     }
     return sweep_scale(scale, u).x;

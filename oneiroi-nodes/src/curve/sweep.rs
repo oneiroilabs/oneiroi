@@ -11,6 +11,7 @@ use oneiroi_core::{
     },
     program::{BuildError, Program, ProgramBuilder, SlotId},
     types::{DataType, Field, FieldType, Layout, Scalar},
+    wgsl, wgsl_words,
 };
 
 use super::{
@@ -42,6 +43,13 @@ pub enum PatchKind {
 }
 
 impl PatchKind {
+    pub(crate) const WGSL: &str = wgsl_words!(PatchKind {
+        Side,
+        Start,
+        End,
+        None
+    });
+
     /// The kind a stored word says. Like the shader, a cap which is
     /// neither at the start nor at the end is not there.
     pub fn from_word(word: u32) -> Self {
@@ -341,8 +349,9 @@ impl Surface for TubePatch {
         )
     }
 
-    const WGSL: &'static str = concat!(
+    const WGSL: &'static str = wgsl!(
         include_str!("curve.wgsl"),
+        PatchKind::WGSL,
         include_str!("cut.wgsl"),
         include_str!("tube.wgsl")
     );
@@ -510,8 +519,9 @@ impl Surface for SweptPatch {
         )
     }
 
-    const WGSL: &'static str = concat!(
+    const WGSL: &'static str = wgsl!(
         include_str!("curve.wgsl"),
+        PatchKind::WGSL,
         include_str!("cut.wgsl"),
         include_str!("swept.wgsl")
     );

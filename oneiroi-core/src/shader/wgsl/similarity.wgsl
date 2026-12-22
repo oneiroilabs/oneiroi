@@ -1,13 +1,9 @@
 // Similarities and the quaternions they turn with, the same as
-// `Similarity` and `quat_from_basis` on the CPU. Needs `Similarity`.
+// `Similarity` and `quat_from_basis` on the CPU. Needs `Similarity`
+// and `rotate.wgsl`.
 
 fn quat_mul(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz));
-}
-
-fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
-    let t = 2.0 * cross(q.xyz, v);
-    return v + q.w * t + cross(q.xyz, t);
 }
 
 // `inner` first and then `outer`.
