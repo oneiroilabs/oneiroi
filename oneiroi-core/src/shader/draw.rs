@@ -8,10 +8,7 @@ use crate::{
         MaterialSettings, SAMPLERS,
     },
     node::{Drawable, Topology},
-    shader::{
-        CULL_COUNT, CULL_DRAW, CULL_TASKS, FOLD, LodShader, ShaderError, declare, read_element,
-        validate, validate_with,
-    },
+    shader::{ShaderError, declare, read_element, validate, validate_with},
     types::{DataType, InstanceRow},
 };
 
@@ -241,10 +238,6 @@ pub fn cull() -> Result<String, ShaderError> {
     vertices: u32,
 }}
 
-const FOLD: u32 = {FOLD}u;
-const PATCHES: u32 = {patches}u;
-const COUNT_GROUP: u32 = {count}u;
-
 @group(0) @binding(0) var<storage, read> page: array<u32>;
 @group(0) @binding(1) var<uniform> args: CullArgs;
 @group(0) @binding(2) var<storage, read> spheres: array<vec4<f32>>;
@@ -308,37 +301,18 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     atomicStore(&visible[1u + slot], id.x);
 }}
 
-// Workgroups for `count` invocations which each take `per` of them, folded.
-fn folded(count: u32, per: u32) -> vec2<u32> {{
-    let groups = (count + per - 1u) / per;
-    return vec2<u32>(min(groups, FOLD), (groups + FOLD - 1u) / FOLD);
-}}
-
 @compute @workgroup_size(1)
 fn cs_finish() {{
     let pieces = atomicLoad(&visible[0]) * args.slots;
-    let tasks = folded(pieces, PATCHES);
-    indirect[{tasks_at}] = tasks.x;
-    indirect[{tasks_at} + 1] = tasks.y;
-    indirect[{tasks_at} + 2] = 1u;
-    indirect[{draw_at}] = args.vertices;
-    indirect[{draw_at} + 1] = pieces;
-    indirect[{draw_at} + 2] = 0u;
-    indirect[{draw_at} + 3] = 0u;
-    let count = folded(pieces, COUNT_GROUP);
-    indirect[{count_at}] = count.x;
-    indirect[{count_at} + 1] = count.y;
-    indirect[{count_at} + 2] = 1u;
+    indirect[0] = args.vertices;
+    indirect[1] = pieces;
+    indirect[2] = 0u;
+    indirect[3] = 0u;
 }}
 ",
-        patches = LodShader::TASK_GROUP,
-        count = LodShader::COUNT_GROUP,
         name = row.wgsl,
         words = row.words,
         read = read_element(row, "page", "base"),
-        tasks_at = CULL_TASKS,
-        draw_at = CULL_DRAW,
-        count_at = CULL_COUNT,
     );
     validate("cull", &wgsl)?;
     Ok(wgsl)

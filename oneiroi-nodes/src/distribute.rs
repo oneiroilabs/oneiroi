@@ -198,8 +198,6 @@ unsafe impl<D: DataType> Zeroable for Distributed<D> {}
 unsafe impl<D: DataType> Pod for Distributed<D> {}
 
 impl<D: Distributable> DataType for Distributed<D> {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = D::DISTRIBUTION.0;
     const WGSL: &'static str = D::DISTRIBUTION.1;
     const SCALAR: Scalar = D::SCALAR;

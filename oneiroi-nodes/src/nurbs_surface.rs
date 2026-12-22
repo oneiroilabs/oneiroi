@@ -36,8 +36,6 @@ pub struct NurbsPatch {
 }
 
 impl DataType for NurbsPatch {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "nurbs_patch";
     const WGSL: &'static str = "NurbsPatch";
     /// A surface is all of its patches.

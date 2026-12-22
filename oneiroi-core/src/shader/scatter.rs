@@ -8,10 +8,7 @@ use std::fmt::Write;
 
 use crate::{
     node::{Drawable, Topology},
-    shader::{
-        CULL_COUNT, CULL_DRAW, CULL_TASKS, FOLD, LodShader, ShaderError, declare, read_element,
-        validate,
-    },
+    shader::{FOLD, ShaderError, declare, read_element, validate},
     types::{DataType, DistributeRecipe, InstanceRow, Strategy},
 };
 
@@ -163,16 +160,7 @@ fn align_of(index: u32) -> u32 {{
         read_recipe = read_element(recipe, "page", "base"),
     );
     let _ = writeln!(out, "{}", distribute_surface(source.wgsl, ty.wgsl));
-    let _ = writeln!(
-        out,
-        "{SCATTER}",
-        SCATTER = SCATTER
-            .replace("{TASK_GROUP}", &LodShader::TASK_GROUP.to_string())
-            .replace("{COUNT_GROUP}", &LodShader::COUNT_GROUP.to_string())
-            .replace("{TASKS_AT}", &CULL_TASKS.to_string())
-            .replace("{DRAW_AT}", &CULL_DRAW.to_string())
-            .replace("{COUNT_AT}", &CULL_COUNT.to_string())
-    );
+    let _ = writeln!(out, "{SCATTER}");
     validate(ty.name, &wgsl)?;
     Ok(wgsl)
 }

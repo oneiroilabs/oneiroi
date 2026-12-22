@@ -187,15 +187,12 @@ pub struct Trait {
     pub name: &'static str,
 }
 
-/// The main way to declare a DataType.
-/// Can afterwards be used as a `Property<T>` and flow between nodes.
+/// A type whose values can flow between nodes.
 ///
 /// Every value is stored as a slice of `Self` inside the word pages of the
 /// [`Store`](crate::store::Store), so a type must be made of whole 32-bit
 /// words and must not need more than 4 byte alignment.
 pub trait DataType: Pod {
-    type ConfigurationOptions: Clone;
-
     const NAME: &'static str;
     const WGSL: &'static str;
     const SCALAR: Scalar;
@@ -227,8 +224,6 @@ pub trait DataType: Pod {
 macro_rules! data_type {
     ($ty:ty, $name:literal, $wgsl:literal, $scalar:ident, $field:ident) => {
         impl DataType for $ty {
-            type ConfigurationOptions = ();
-
             const NAME: &'static str = $name;
             const WGSL: &'static str = $wgsl;
             const SCALAR: Scalar = Scalar::$scalar;
@@ -298,8 +293,6 @@ impl Similarity {
 }
 
 impl DataType for Similarity {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "similarity";
     const WGSL: &'static str = "Similarity";
     const SCALAR: Scalar = Scalar::F32;
@@ -372,8 +365,6 @@ impl InstanceTotal {
 }
 
 impl DataType for InstanceRow {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "instance_row";
     const WGSL: &'static str = "InstanceRow";
     const SCALAR: Scalar = Scalar::F32;

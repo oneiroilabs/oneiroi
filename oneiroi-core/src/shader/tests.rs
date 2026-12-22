@@ -14,8 +14,6 @@ struct Particle {
 }
 
 impl DataType for Particle {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "particle";
     const WGSL: &'static str = "Particle";
     const SCALAR: Scalar = Scalar::F32;
@@ -95,8 +93,6 @@ struct Pair {
 }
 
 impl DataType for Pair {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "pair";
     const WGSL: &'static str = "Pair";
     const SCALAR: Scalar = Scalar::F32;

@@ -430,16 +430,8 @@ fn cs_finish() {
     atomicStore(&work[FADE], bitcast<u32>(min(scale, 1e6)));
 
     let pieces = count * args.slots;
-    let tasks = folded(pieces, {TASK_GROUP}u);
-    indirect[{TASKS_AT}] = tasks.x;
-    indirect[{TASKS_AT} + 1] = tasks.y;
-    indirect[{TASKS_AT} + 2] = 1u;
-    indirect[{DRAW_AT}] = args.vertices;
-    indirect[{DRAW_AT} + 1] = pieces;
-    indirect[{DRAW_AT} + 2] = 0u;
-    indirect[{DRAW_AT} + 3] = 0u;
-    let counted = folded(pieces, {COUNT_GROUP}u);
-    indirect[{COUNT_AT}] = counted.x;
-    indirect[{COUNT_AT} + 1] = counted.y;
-    indirect[{COUNT_AT} + 2] = 1u;
+    indirect[0] = args.vertices;
+    indirect[1] = pieces;
+    indirect[2] = 0u;
+    indirect[3] = 0u;
 }
