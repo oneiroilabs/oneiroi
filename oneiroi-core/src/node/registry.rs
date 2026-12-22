@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::{
     material::ShaderOp,
-    node::{Card, NodeDef, PortDecl},
+    node::{Cardinality, NodeDef, PortDecl},
     types::{DataType, PortDefault, Trait, TypeInfo},
 };
 
@@ -26,7 +26,7 @@ pub struct GenericPort {
     pub default: PortDefault,
     /// Every version has the same. Where the groups of an output come
     /// from can differ between the versions.
-    pub card: Card,
+    pub cardinality: Cardinality,
     /// See [`PortDecl::choices`]. Every version has the same.
     pub choices: &'static [&'static str],
 }
@@ -37,7 +37,7 @@ impl GenericPort {
             name,
             ty: PortType::Exact(T::INFO),
             default: PortDefault::EMPTY,
-            card: Card::Many,
+            cardinality: Cardinality::Many,
             choices: &[],
         }
     }
@@ -49,7 +49,7 @@ impl GenericPort {
             name,
             ty: PortType::Exact(ty),
             default: PortDefault::EMPTY,
-            card: Card::Many,
+            cardinality: Cardinality::Many,
             choices: &[],
         }
     }
@@ -59,7 +59,7 @@ impl GenericPort {
             name,
             ty: PortType::Trait(tr),
             default: PortDefault::EMPTY,
-            card: Card::Many,
+            cardinality: Cardinality::Many,
             choices: &[],
         }
     }
@@ -91,18 +91,18 @@ impl GenericPort {
     }
 
     pub const fn one(mut self) -> Self {
-        self.card = Card::One;
+        self.cardinality = Cardinality::One;
         self
     }
 
     pub const fn grouped(mut self) -> Self {
-        self.card = Card::Grouped;
+        self.cardinality = Cardinality::Grouped;
         self
     }
 
     /// See [`PortDecl::choices`].
     pub const fn choices(mut self, choices: &'static [&'static str]) -> Self {
-        self.card = Card::One;
+        self.cardinality = Cardinality::One;
         self.choices = choices;
         if self.default.is_empty() {
             self.default = PortDefault::of::<u32>(&[0]);
@@ -117,7 +117,7 @@ impl GenericPort {
         if self.default.fits(&ty) {
             port.default = self.default;
         }
-        port.card = self.card;
+        port.cardinality = self.cardinality;
         port.choices = self.choices;
         port
     }
@@ -287,7 +287,7 @@ impl NodeRegistry {
     pub fn register(&mut self, node: &'static NodeDef) {
         for port in node.inputs.iter().filter(|port| !port.choices.is_empty()) {
             assert!(
-                port.ty == u32::INFO && port.card == Card::One,
+                port.ty == u32::INFO && port.cardinality == Cardinality::One,
                 "`{}` of `{}` has choices, so it has to be a single `u32`",
                 port.name,
                 node.id
@@ -314,7 +314,7 @@ impl NodeRegistry {
             generic.len() == node.len()
                 && generic.iter().zip(node).all(|(generic, port)| {
                     generic.name == port.name
-                        && generic.card == port.card
+                        && generic.cardinality == port.cardinality
                         && generic.choices == port.choices
                         && match generic.ty {
                             PortType::Exact(ty) => ty == port.ty,

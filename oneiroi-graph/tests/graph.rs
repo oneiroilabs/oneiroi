@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use glam::Vec3;
 use oneiroi_core::{
     engine::{Engine, Instance},
-    node::{Card, NodeRegistry},
+    node::{Cardinality, NodeRegistry},
     program::{BuildError, ProgramBuilder, ProgramId},
 };
 use oneiroi_graph::{
@@ -732,12 +732,12 @@ fn exposed_inputs_keep_what_they_carry() {
     // In the order they were made.
     assert_eq!(names, ["radius", "points", "tolerance"]);
     assert_eq!(program.params.len(), 3);
-    let card = |name: &str| {
+    let cardinality = |name: &str| {
         let param = program.params.iter().find(|p| p.name == name).unwrap();
-        program.slot(param.slot).card
+        program.slot(param.slot).cardinality
     };
-    assert_eq!(card("points"), Card::Many);
-    assert_eq!(card("tolerance"), Card::One);
+    assert_eq!(cardinality("points"), Cardinality::Many);
+    assert_eq!(cardinality("tolerance"), Cardinality::One);
 
     // A graph used as a node shows only those three.
     let mut outer = Graph::new("outer");
@@ -1013,7 +1013,7 @@ fn a_file_of_before_gets_input_and_output_nodes() {
 
 #[test]
 fn parameters_have_a_type_and_an_order_of_their_own() {
-    use oneiroi_core::node::Card;
+    use oneiroi_core::node::Cardinality;
     use oneiroi_graph::{GraphParam, NodeKind};
 
     let mut graph = Graph::new("params");
@@ -1023,7 +1023,7 @@ fn parameters_have_a_type_and_an_order_of_their_own() {
     graph
         .add_param(GraphParam {
             ty: Some("u32".into()),
-            card: Some(Card::One),
+            cardinality: Some(Cardinality::One),
             default: Some(Value::U32(vec![7])),
             ..GraphParam::new("count")
         })
@@ -1032,6 +1032,8 @@ fn parameters_have_a_type_and_an_order_of_their_own() {
     assert!(graph.add_param(GraphParam::new("radius")).is_err());
     graph.connect(input, "radius", circle, "radius").unwrap();
     graph.add_output("circle", circle, "circle").unwrap();
+    // Files name the cardinality `card`.
+    assert!(graph.to_json().contains("\"card\": \"one\""));
 
     let mut engine = Engine::default();
     let id = lower(&graph, &mut engine);

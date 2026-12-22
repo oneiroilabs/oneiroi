@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use glam::{Mat3, Quat, Vec3};
 use oneiroi_core::{
     engine::{Engine, Executor},
-    node::{Card, NodeRegistry},
+    node::{Cardinality, NodeRegistry},
     program::{ProgramBuilder, groups_param},
     shader::{DISTRIBUTE_PROBE_WORDS, probe_distribute},
 };
@@ -87,10 +87,10 @@ fn recipes<S: Distributable, E: Executor>(
     let inputs: Vec<_> = node
         .inputs
         .iter()
-        .map(|port| match port.card {
-            Card::One => b.param_one(port.name, port.ty, port.default.words()),
-            Card::Many => b.param_words(port.name, port.ty, port.default.words()),
-            Card::Grouped => b.param_grouped(port.name, port.ty, port.default.words()),
+        .map(|port| match port.cardinality {
+            Cardinality::One => b.param_one(port.name, port.ty, port.default.words()),
+            Cardinality::Many => b.param_words(port.name, port.ty, port.default.words()),
+            Cardinality::Grouped => b.param_grouped(port.name, port.ty, port.default.words()),
         })
         .collect();
     let outputs = b.node(node, &inputs).unwrap();

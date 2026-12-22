@@ -45,7 +45,7 @@ fn built(error: BuildError) -> Failed {
     let port = match &error {
         BuildError::Type { port, .. }
         | BuildError::Trait { port, .. }
-        | BuildError::Card { port, .. } => Some(port.clone()),
+        | BuildError::Cardinality { port, .. } => Some(port.clone()),
         _ => None,
     };
     (port, LowerErrorKind::Build(error))

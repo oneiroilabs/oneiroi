@@ -2,7 +2,7 @@ use glam::Vec2;
 
 use super::{groups::SPLIT, *};
 use crate::{
-    node::Card,
+    node::Cardinality,
     program::SlotId,
     types::{DataType, TypeInfo},
 };
@@ -56,8 +56,8 @@ fn a_join_of_lists_is_one_list() {
     let joined = b.join(&parts).unwrap();
     // Nothing after it can tell that it was several.
     assert_eq!(
-        (b.slot(joined).card, b.slot(joined).groups),
-        (Card::Many, None)
+        (b.slot(joined).cardinality, b.slot(joined).groups),
+        (Cardinality::Many, None)
     );
     b.output("joined", joined);
 
@@ -180,7 +180,7 @@ fn a_join_of_shapes_is_a_list_of_them() {
     let two = b.param_grouped("two", SEGMENT, bytemuck::cast_slice(&[3f32, 4., 5., 6.]));
     let three = segments(&mut b, &[7.]);
     let joined = b.join(&[one, two, three]).unwrap();
-    assert_eq!(b.slot(joined).card, Card::Grouped);
+    assert_eq!(b.slot(joined).cardinality, Cardinality::Grouped);
     b.output("joined", joined);
 
     let mut engine = Engine::default();

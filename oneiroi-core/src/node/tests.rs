@@ -57,7 +57,10 @@ fn a_required_input_has_no_default_and_an_optional_one_no_elements() {
 #[test]
 fn a_choice_starts_at_the_first_and_ends_at_the_last() {
     let port = &PICK.inputs[0];
-    assert_eq!((port.card, port.default.words()), (Card::One, &[0][..]));
+    assert_eq!(
+        (port.cardinality, port.default.words()),
+        (Cardinality::One, &[0][..])
+    );
 
     let mut store = Store::new();
     for (value, picked) in [(0, 0), (2, 2), (7, 2)] {
@@ -136,9 +139,9 @@ fn a_version_has_the_ports_of_its_generic_node() {
     assert_eq!(types, ["f32", "f32", "u32", "u32"]);
     assert_eq!(ports[0].default.words(), [1.0f32.to_bits()]);
     assert_eq!(ports[1].default.words(), [2.0f32.to_bits()]);
-    assert_eq!(ports[1].card, Card::One);
+    assert_eq!(ports[1].cardinality, Cardinality::One);
     assert!(ports[2].default.is_none());
-    assert_eq!(ports[2].card, Card::Grouped);
+    assert_eq!(ports[2].cardinality, Cardinality::Grouped);
     assert_eq!(ports[3].choices, ["one", "two"]);
 
     // The default is a float, so a version of integers has none.

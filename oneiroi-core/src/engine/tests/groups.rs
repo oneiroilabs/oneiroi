@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    node::{Card, NodeDef},
+    node::{Cardinality, NodeDef},
     program::SlotId,
     types::DataType,
 };
@@ -73,7 +73,7 @@ fn split(b: &mut ProgramBuilder, values: &[f32], size: u32) -> SlotId {
 fn groups_go_from_node_to_node() {
     let mut b = ProgramBuilder::new("groups");
     let split = split(&mut b, &[1., 2., 3., 4., 5.], 2);
-    assert_eq!(b.slot(split).card, Card::Grouped);
+    assert_eq!(b.slot(split).cardinality, Cardinality::Grouped);
     let doubled = b.node(&DOUBLE, &[split]).unwrap()[0];
     // Groups which are passed along are the very same slot.
     assert_eq!(b.slot(doubled).groups, b.slot(split).groups);
@@ -113,12 +113,12 @@ fn a_list_without_groups_is_a_single_group() {
 
 #[test]
 fn a_single_value_is_not_a_list() {
-    let mut b = ProgramBuilder::new("cards");
+    let mut b = ProgramBuilder::new("cardinalities");
     let values = b.constant::<f32>(&[1., 2.]);
     let sizes = b.constant::<u32>(&[1, 2]);
     assert_eq!(
         b.node(&SPLIT, &[values, sizes]),
-        Err(BuildError::Card {
+        Err(BuildError::Cardinality {
             target: "test.split".into(),
             port: "size".into()
         })
@@ -144,7 +144,7 @@ fn a_program_runs_for_each_group() {
     let each = b
         .for_each(engine.programs(), inner, &[Some(split)], 0, 100)
         .unwrap();
-    assert_eq!(b.slot(each[0]).card, Card::Grouped);
+    assert_eq!(b.slot(each[0]).cardinality, Cardinality::Grouped);
     b.output("sums", each[0]);
     let id = engine.add_program(b.finish());
 

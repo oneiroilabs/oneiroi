@@ -18,7 +18,7 @@ use std::hash::Hash;
 
 use crate::{
     material::MaterialDecl,
-    node::{Card, Items, NodeDef},
+    node::{Cardinality, Items, NodeDef},
     store::ContentKey,
     types::TypeInfo,
 };
@@ -50,7 +50,7 @@ pub enum SlotSource {
 pub struct SlotDecl {
     pub ty: TypeInfo,
     pub source: SlotSource,
-    pub card: Card,
+    pub cardinality: Cardinality,
     /// The offsets of its groups, a `u32` slot, if it is grouped.
     pub groups: Option<SlotId>,
     /// For instances: the shape they refer to.
@@ -191,10 +191,10 @@ impl Program {
         &self.slots[slot.0 as usize]
     }
 
-    /// How many things `slot` holds, see [`Card::items`].
+    /// How many things `slot` holds, see [`Cardinality::items`].
     pub fn items(&self, slot: SlotId) -> Items {
         let slot = self.slot(slot);
-        slot.card.items(&slot.ty)
+        slot.cardinality.items(&slot.ty)
     }
 
     /// The outputs somebody reads, without the hidden ones.

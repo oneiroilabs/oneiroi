@@ -12,7 +12,7 @@ mod tests;
 
 pub use io::{Inputs, Outputs};
 pub use kernel::{Caps, CpuKernel, GpuKernel, GpuOutput, GpuStage};
-pub use port::{Card, Groups, Items, PortDecl};
+pub use port::{Cardinality, Groups, Items, PortDecl};
 pub(crate) use port::{hidden_input, hidden_output, hidden_prototype, hidden_total};
 pub use registry::{
     Drawable, GenericNode, GenericPort, NodeRegistry, PortType, ScatterTypes, SingleStep, Topology,

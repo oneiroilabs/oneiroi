@@ -32,17 +32,17 @@ points. This had two costs:
   - for most types, an element;
   - for a type made of parts, a whole shape.
 
-A port has a `Card`, which says how its kernel sees the elements:
+A port has a `Cardinality`, which says how its kernel sees the elements:
 
-| `Card`    | The kernel gets |
+| `Cardinality`    | The kernel gets |
 |-----------|-----------------|
 | `One`     | a single element |
 | `Many`    | a list of elements |
 | `Grouped` | elements, plus the offsets where each group starts |
 
-What that means to whoever links it is `Card::items`:
+What that means to whoever links it is `Cardinality::items`:
 
-| `Card`    | Most types            | Types made of parts  |
+| `Cardinality`    | Most types            | Types made of parts  |
 |-----------|-----------------------|----------------------|
 | `One`     | one item              | one shape            |
 | `Many`    | a list                | one shape            |

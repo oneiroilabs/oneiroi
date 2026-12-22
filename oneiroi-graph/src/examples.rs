@@ -1,6 +1,6 @@
 //! Graphs which show what can be made, and which benchmarks measure.
 
-use oneiroi_core::{material::LayerMask, node::Card};
+use oneiroi_core::{material::LayerMask, node::Cardinality};
 
 use crate::{Graph, GraphParam, Inline, NodeId, NodeKind, Value};
 
@@ -155,7 +155,7 @@ fn params(graph: &mut Graph, position: [f32; 2], params: &[(&str, f32)]) -> Node
     for &(name, default) in params {
         let param = GraphParam {
             ty: Some("f32".into()),
-            card: Some(Card::One),
+            cardinality: Some(Cardinality::One),
             default: Some(Value::F32(vec![default])),
             ..GraphParam::new(name)
         };
@@ -201,7 +201,7 @@ pub fn fence() -> Graph {
     for (name, default) in [("length", 4.0), ("height", 1.6), ("spacing", 0.4)] {
         let param = GraphParam {
             ty: Some("f32".into()),
-            card: Some(Card::One),
+            cardinality: Some(Cardinality::One),
             default: Some(Value::F32(vec![default])),
             ..GraphParam::new(name)
         };

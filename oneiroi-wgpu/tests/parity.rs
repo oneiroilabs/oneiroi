@@ -8,7 +8,7 @@ mod common;
 
 use oneiroi_core::{
     engine::{Engine, Executor, Instance},
-    node::{Card, NodeDef, NodeRegistry},
+    node::{Cardinality, NodeDef, NodeRegistry},
     program::{ProgramBuilder, ProgramId, groups_param, prototype_param, total_param},
     types::Scalar,
 };
@@ -53,10 +53,10 @@ fn program<E: Executor>(engine: &mut Engine<E>, node: &'static NodeDef) -> Progr
         .iter()
         .map(|port| {
             let default = port.default.words();
-            match port.card {
-                Card::One => b.param_one(port.name, port.ty, default),
-                Card::Many => b.param_words(port.name, port.ty, default),
-                Card::Grouped => b.param_grouped(port.name, port.ty, default),
+            match port.cardinality {
+                Cardinality::One => b.param_one(port.name, port.ty, default),
+                Cardinality::Many => b.param_words(port.name, port.ty, default),
+                Cardinality::Grouped => b.param_grouped(port.name, port.ty, default),
             }
         })
         .collect();
@@ -75,7 +75,10 @@ fn set<E: Executor>(
     node: &NodeDef,
     example: &[Vec<u32>],
 ) {
-    let grouped = node.inputs.iter().filter(|port| port.card == Card::Grouped);
+    let grouped = node
+        .inputs
+        .iter()
+        .filter(|port| port.cardinality == Cardinality::Grouped);
     // The shapes of instances come behind all offsets, see `NodeDef::all_inputs`.
     let shapes = node
         .inputs

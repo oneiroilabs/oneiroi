@@ -10,7 +10,7 @@ mod runs;
 
 use oneiroi_core::{
     material::{Expr, IMAGE, Shaded},
-    node::{Card, GenericNode, NodeDef, NodeRegistry, PortType},
+    node::{Cardinality, GenericNode, NodeDef, NodeRegistry, PortType},
     program::{BuildError, Program, ProgramBuilder, ProgramId, ProgramSet, SlotId},
     types::{Scalar, TypeInfo},
 };
@@ -191,7 +191,7 @@ enum Target<'a> {
 struct Port {
     name: String,
     ty: PortType,
-    card: Card,
+    cardinality: Cardinality,
     default: Vec<u32>,
     /// The type of the default, and of a value written out for the port.
     value_ty: Option<TypeInfo>,
@@ -208,7 +208,7 @@ impl Target<'_> {
                 .map(|port| Port {
                     name: port.name.into(),
                     ty: PortType::Exact(port.ty),
-                    card: port.card,
+                    cardinality: port.cardinality,
                     default: port.default.words().into(),
                     value_ty: Some(port.ty),
                     required: port.default.is_none(),
@@ -220,7 +220,7 @@ impl Target<'_> {
                 .map(|port| Port {
                     name: port.name.into(),
                     ty: port.ty,
-                    card: port.card,
+                    cardinality: port.cardinality,
                     default: port.default.words().into(),
                     value_ty: match port.ty {
                         PortType::Exact(ty) => Some(ty),
@@ -239,7 +239,7 @@ impl Target<'_> {
                 .map(|param| Port {
                     name: param.name.clone(),
                     ty: PortType::Exact(program.slot(param.slot).ty),
-                    card: program.slot(param.slot).card,
+                    cardinality: program.slot(param.slot).cardinality,
                     default: param.default.to_vec(),
                     value_ty: Some(program.slot(param.slot).ty),
                     required: false,
@@ -352,27 +352,27 @@ impl<'a> Lowerer<'a> {
                         .find(|input| input.name == port)
                 });
             let registry = self.context.registry;
-            let (ty, card) = match (&param.ty, source.as_ref()) {
+            let (ty, cardinality) = match (&param.ty, source.as_ref()) {
                 (Some(name), _) => {
                     let ty = registry.type_named(name).ok_or_else(|| {
                         at(LowerErrorKind::Value {
                             expected: "a known type",
                         })
                     })?;
-                    let card = param
-                        .card
-                        .or(source.as_ref().map(|port| port.card))
-                        .unwrap_or(Card::Many);
-                    (ty, card)
+                    let cardinality = param
+                        .cardinality
+                        .or(source.as_ref().map(|port| port.cardinality))
+                        .unwrap_or(Cardinality::Many);
+                    (ty, cardinality)
                 }
                 (
                     None,
                     Some(Port {
                         ty: PortType::Exact(ty),
-                        card,
+                        cardinality,
                         ..
                     }),
-                ) => (*ty, *card),
+                ) => (*ty, *cardinality),
                 // A port of a trait with a default of one type takes values
                 // of that type written out for it, so a parameter too.
                 (
@@ -380,10 +380,10 @@ impl<'a> Lowerer<'a> {
                     Some(Port {
                         ty: PortType::Trait(_),
                         value_ty: Some(ty),
-                        card,
+                        cardinality,
                         ..
                     }),
-                ) => (*ty, *card),
+                ) => (*ty, *cardinality),
                 // Nothing to tell its type by, so it can not be made. Where
                 // something takes it anyway, that is an error there.
                 (None, _) => continue,
@@ -398,18 +398,18 @@ impl<'a> Lowerer<'a> {
                     .map(|port| port.default.clone())
                     .unwrap_or_default(),
             };
-            let default = match (card, default.is_empty()) {
-                (Card::One, true) => vec![0; ty.words as usize],
-                (Card::One, false) if default.len() != ty.words as usize => {
+            let default = match (cardinality, default.is_empty()) {
+                (Cardinality::One, true) => vec![0; ty.words as usize],
+                (Cardinality::One, false) if default.len() != ty.words as usize => {
                     return Err(at(LowerErrorKind::NotOne));
                 }
                 _ => default,
             };
             let name = param.name.clone();
-            let slot = match card {
-                Card::One => self.builder.param_one(name.clone(), ty, &default),
-                Card::Many => self.builder.param_words(name.clone(), ty, &default),
-                Card::Grouped => self.builder.param_grouped(name.clone(), ty, &default),
+            let slot = match cardinality {
+                Cardinality::One => self.builder.param_one(name.clone(), ty, &default),
+                Cardinality::Many => self.builder.param_words(name.clone(), ty, &default),
+                Cardinality::Grouped => self.builder.param_grouped(name.clone(), ty, &default),
             };
             self.params.push((name, Arg::Slot(slot, None)));
         }
@@ -470,7 +470,7 @@ impl<'a> Lowerer<'a> {
                         LowerErrorKind::Value { expected: ty.name },
                     )
                 })?;
-                match port.card == Card::One && words.len() != ty.words as usize {
+                match port.cardinality == Cardinality::One && words.len() != ty.words as usize {
                     true => Err(at(Some(&port.name), LowerErrorKind::NotOne)),
                     false => Ok(words),
                 }
@@ -802,7 +802,7 @@ impl<'a> Lowerer<'a> {
                 None if input.default.is_none() => return Err(LowerErrorKind::NeedsLink),
                 None => input.default.words(),
             };
-            if input.card == Card::One && words.len() != input.ty.words as usize {
+            if input.cardinality == Cardinality::One && words.len() != input.ty.words as usize {
                 return Err(LowerErrorKind::NotOne);
             }
             inputs.push(self.builder.constant_words(input.ty, words));

@@ -62,10 +62,10 @@ static DOUBLE: NodeDef = NodeDef {
 
 #[test]
 fn a_shape_of_parts_is_one_item() {
-    assert_eq!(Card::Many.items(&Part::INFO), Items::One);
-    assert_eq!(Card::Grouped.items(&Part::INFO), Items::Many);
-    assert_eq!(Card::Many.items(&f32::INFO), Items::Many);
-    assert_eq!(Card::Grouped.items(&f32::INFO), Items::Nested);
+    assert_eq!(Cardinality::Many.items(&Part::INFO), Items::One);
+    assert_eq!(Cardinality::Grouped.items(&Part::INFO), Items::Many);
+    assert_eq!(Cardinality::Many.items(&f32::INFO), Items::Many);
+    assert_eq!(Cardinality::Grouped.items(&f32::INFO), Items::Nested);
 
     // However many parts, a constant of them is one shape.
     let mut b = ProgramBuilder::new("parts");
@@ -80,7 +80,7 @@ fn only_one_item_goes_where_one_is_wanted() {
     let sizes = b.constant(&[1.0f32, 2.0]);
     assert!(matches!(
         b.node(&SHAPE, &[sizes]),
-        Err(BuildError::Card { .. })
+        Err(BuildError::Cardinality { .. })
     ));
     let size = b.constant(&[1.0f32]);
     let shape = b.node(&SHAPE, &[size]).unwrap()[0];
@@ -91,7 +91,7 @@ fn only_one_item_goes_where_one_is_wanted() {
     assert_eq!(b.items(shapes), Items::Many);
     assert!(matches!(
         b.node(&TAKE_ONE, &[shapes]),
-        Err(BuildError::Card { .. })
+        Err(BuildError::Cardinality { .. })
     ));
 }
 
