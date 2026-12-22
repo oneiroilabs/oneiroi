@@ -10,6 +10,7 @@ mod record;
 mod requests;
 mod transfer;
 
+pub use batch::DISPATCH_IN_WORKGROUPS;
 pub use deferred::DeferredExecutor;
 
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -167,6 +168,8 @@ pub struct GpuExecutor {
     phases: Phases,
     /// See [`GpuExecutor::set_small_on_cpu`].
     small_on_cpu: usize,
+    /// See [`GpuExecutor::set_dispatch_in_workgroups`].
+    dispatch_in_workgroups: u64,
     /// The levels of the last run, see [`GpuExecutor::levels`].
     levels: Vec<LevelStats>,
     /// What the device was measured for of each of `levels`.
@@ -248,6 +251,7 @@ impl GpuExecutor {
             gpu_nanoseconds: 0.0,
             phases: Phases::default(),
             small_on_cpu: SMALL_ON_CPU,
+            dispatch_in_workgroups: DISPATCH_IN_WORKGROUPS,
             levels: Vec::new(),
             level_times: Vec::new(),
             run: 0,
@@ -264,6 +268,13 @@ impl GpuExecutor {
     /// is brought back for it. 0 sends all the device can take to it.
     pub fn set_small_on_cpu(&mut self, words: usize) {
         self.small_on_cpu = words;
+    }
+
+    /// How many workgroups with nothing to do cost as much as another
+    /// dispatch: calls of one node which differ in size are split into
+    /// dispatches where that saves more of them. `u64::MAX` never splits.
+    pub fn set_dispatch_in_workgroups(&mut self, workgroups: u64) {
+        self.dispatch_in_workgroups = workgroups;
     }
 
     /// Where the kernels which run on the CPU split their work up, see

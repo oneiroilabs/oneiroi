@@ -13,9 +13,10 @@ use oneiroi_core::{
 use super::{GpuExecutor, pipelines::passes, record::Dispatch};
 
 /// How many workgroups without anything to do cost about as much as
-/// another dispatch. wgpu puts a barrier between any two, which waits until
+/// another dispatch by default, see
+/// [`GpuExecutor::set_dispatch_in_workgroups`]. wgpu puts a barrier between any two, which waits until
 /// the first is done, so this is what the device starts in that time.
-const DISPATCH_IN_WORKGROUPS: u64 = 4096;
+pub const DISPATCH_IN_WORKGROUPS: u64 = 4096;
 
 /// Calls of one node to run on the GPU together, with what is known before
 /// they do. Kept flat, so that a call costs no allocation of its own.
@@ -79,10 +80,10 @@ type Sized = (u32, usize);
 /// ones would start too many workgroups for nothing: then they are sorted,
 /// largest first, and a dispatch ends where a call takes at most half of
 /// what its largest does, if that saves more than the dispatch costs.
-fn split(calls: &mut [Sized]) -> Vec<Range<usize>> {
+fn split(calls: &mut [Sized], dispatch: u64) -> Vec<Range<usize>> {
     let largest = calls.iter().map(|call| call.0).max().unwrap_or(0);
     let padding: u64 = calls.iter().map(|call| u64::from(largest - call.0)).sum();
-    if padding <= DISPATCH_IN_WORKGROUPS {
+    if padding <= dispatch {
         return vec![0..calls.len()];
     }
     calls.sort_by_key(|call| Reverse(call.0));
@@ -91,7 +92,7 @@ fn split(calls: &mut [Sized]) -> Vec<Range<usize>> {
     for at in 1..calls.len() {
         let (first, next) = (calls[start].0, calls[at].0);
         let saved = u64::from(first - next) * (calls.len() - at) as u64;
-        if next <= first / 2 && saved > DISPATCH_IN_WORKGROUPS {
+        if next <= first / 2 && saved > dispatch {
             dispatches.push(start..at);
             start = at;
         }
@@ -278,7 +279,7 @@ impl GpuExecutor {
             if sized.is_empty() {
                 continue;
             }
-            for dispatch in split(&mut sized) {
+            for dispatch in split(&mut sized, self.dispatch_in_workgroups) {
                 let start = level.calls.len();
                 let calls = &sized[dispatch];
                 for &(_, call) in calls {
@@ -329,7 +330,7 @@ mod tests {
     /// each call is in one of them, and gets all it takes.
     fn started(calls: &[u32]) -> (usize, u64) {
         let mut sized: Vec<Sized> = calls.iter().copied().zip(0..).collect();
-        let dispatches = split(&mut sized);
+        let dispatches = split(&mut sized, DISPATCH_IN_WORKGROUPS);
         let mut seen = vec![false; calls.len()];
         let mut started = 0;
         for dispatch in &dispatches {

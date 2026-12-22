@@ -16,8 +16,8 @@ pub use draw::{
     SharedPipelines, ViewMaterial, ViewRun,
 };
 pub use executor::{
-    DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, SMALL_ON_CPU,
-    compute_disabled,
+    DISPATCH_IN_WORKGROUPS, DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats,
+    MAX_PAGES, SMALL_ON_CPU, compute_disabled,
 };
 pub use light::{Environment, HDR_FORMAT, Sky, Tonemapper};
 pub use mesh::{MeshData, MeshPreview};
