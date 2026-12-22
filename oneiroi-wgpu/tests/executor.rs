@@ -375,7 +375,7 @@ fn a_large_call_does_not_pad_the_small_ones() {
     let programs = (program(&mut gpu, 6), program(&mut cpu, 6));
     let (mut on_gpu, mut on_cpu) = (Vec::new(), Vec::new());
     for index in 0..40u32 {
-        let samples = if index == 17 { 20_000 } else { 2 + index };
+        let samples = if index == 17 { 40_000 } else { 2 + index };
         let mut a = gpu.instantiate(programs.0);
         let mut b = cpu.instantiate(programs.1);
         gpu.set_param(&mut a, "samples", &[samples]).unwrap();
