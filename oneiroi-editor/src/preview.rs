@@ -855,6 +855,7 @@ impl Shot {
                                     elements: (points_page, points),
                                     groups: (groups_page, groups),
                                     spheres: &summary.spheres,
+                                    longest_line: summary.longest_line,
                                     shape_elements: summary.elements,
                                     slots: summary.slots,
                                     budget: SCATTER_BUDGET,
@@ -882,6 +883,7 @@ impl Shot {
                                     rows: (rows_page, rows),
                                     groups: (groups_page, groups),
                                     spheres: &summary.spheres,
+                                    longest_line: summary.longest_line,
                                     elements: summary.elements,
                                     slots: summary.slots,
                                     // Smaller than a pixel across is too small
