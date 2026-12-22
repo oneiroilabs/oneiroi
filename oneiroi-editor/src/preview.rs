@@ -28,7 +28,7 @@ use oneiroi_core::{
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawSource, DrawStage, DrawView, GpuExecutor, Instanced,
     InstancedShape, MeshData, MeshPreview, PipelineCache, Scattered, SharedMaterial, ViewMaterial,
-    ViewRun,
+    ViewSlice,
     bake::{BakeMaterial, Baker},
     images::ImageId,
     light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
@@ -777,7 +777,7 @@ impl PreviewPipeline {
     }
 
     /// Prepares the views of `drawn`, all seen the way `view` is: one for
-    /// every value, or for all runs of a joined one. Every surface is drawn
+    /// every value, or for all slices of a joined one. Every surface is drawn
     /// into the shadow map of the sun too, in views after those.
     fn prepare_values(
         &mut self,
@@ -820,7 +820,7 @@ impl PreviewPipeline {
             return;
         };
         let constants = self.materials.constants();
-        let spans = runs_of(drawn, |key| store.get(key));
+        let spans = slices_of(drawn, |key| store.get(key));
         let (mut triangles, mut turned_away) = (Some(0), Some(0));
         let views = [
             Some((*view, size)),
@@ -828,8 +828,8 @@ impl PreviewPipeline {
         ];
         for (casts, (view, size)) in [false, true].into_iter().zip(views.into_iter().flatten()) {
             for (index, span) in spans.iter().enumerate() {
-                let runs = &drawn[span.clone()];
-                let first = &runs[0];
+                let slices = &drawn[span.clone()];
+                let first = &slices[0];
                 let surface = first.drawable.topology == Topology::Surface;
                 // Copies on points cast no shadow yet.
                 if casts && (!surface || first.source.is_some()) {
@@ -837,7 +837,7 @@ impl PreviewPipeline {
                 }
                 let index = index + if casts { spans.len() } else { 0 };
                 self.stage.shadow_view(index, casts);
-                match runs {
+                match slices {
                     [drawn] => {
                         let material = self.materials.of(drawn, &constants);
                         self.stage.use_material(index, material);
@@ -845,22 +845,22 @@ impl PreviewPipeline {
                     _ => {
                         let offset = |drawn: &DrawItem| store.get(drawn.key).map(|at| at.offset);
                         let start = offset(first).unwrap_or(0);
-                        let runs: Vec<ViewRun> = runs
+                        let slices: Vec<ViewSlice> = slices
                             .iter()
-                            .map(|run| ViewRun {
-                                first: offset(run)
-                                    .map_or(0, |at| (at - start) / run.drawable.ty.words),
-                                material: self.materials.of(run, &constants),
+                            .map(|slice| ViewSlice {
+                                first: offset(slice)
+                                    .map_or(0, |at| (at - start) / slice.drawable.ty.words),
+                                material: self.materials.of(slice, &constants),
                             })
                             .collect();
-                        self.stage.use_runs(index, &runs);
+                        self.stage.use_slices(index, &slices);
                     }
                 }
                 let mut view = view;
                 if !surface {
                     view.color = Vec3::new(1.0, 0.75, 0.3);
                 }
-                if let Some(source) = draw_source(session, gpu, runs) {
+                if let Some(source) = draw_source(session, gpu, slices) {
                     let _span = crate::profile::span("views.prepare_view");
                     let drawable = &first.drawable;
                     self.stage
@@ -913,22 +913,22 @@ impl PreviewPipeline {
     }
 }
 
-/// Where what a view draws is: all of `runs`, one after the other in the
+/// Where what a view draws is: all of `slices`, one after the other in the
 /// same page. `None` while any of it is missing.
 fn draw_source<'a>(
     session: &'a Session,
     gpu: &'a GpuExecutor,
-    runs: &'a [DrawItem],
+    slices: &'a [DrawItem],
 ) -> Option<DrawSource<'a>> {
     let store = session.engine().store();
     let placed = |key| {
         let handle = store.get(key)?;
         Some((gpu.page(handle.page)?, handle))
     };
-    let first = &runs[0];
+    let first = &slices[0];
     let (page, handle) = placed(first.key)?;
     let Some((elements, groups)) = first.shape else {
-        let last = store.get(runs[runs.len() - 1].key).unwrap_or(handle);
+        let last = store.get(slices[slices.len() - 1].key).unwrap_or(handle);
         let all = Handle {
             len: last.offset + last.len - handle.offset,
             ..handle
@@ -1084,10 +1084,10 @@ impl FrameMaterials {
     }
 }
 
-/// The views `drawn` is drawn in: runs of a surface next to each other in
+/// The views `drawn` is drawn in: slices of a surface next to each other in
 /// the same page, of one value which was joined, share a view; anything
 /// else has a view of its own. `handle` says where a value is.
-pub(crate) fn runs_of(
+pub(crate) fn slices_of(
     drawn: &[DrawItem],
     handle: impl Fn(oneiroi_core::store::ContentKey) -> Option<Handle>,
 ) -> Vec<std::ops::Range<usize>> {

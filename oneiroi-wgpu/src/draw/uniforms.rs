@@ -50,14 +50,14 @@ const LARGEST: u64 = {
 /// A range of a buffer which a binding reads: a slot of the arguments,
 /// or all of a buffer.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Slice {
+pub(super) struct BufferRange {
     pub(super) buffer: wgpu::Buffer,
     pub(super) offset: u64,
     /// `None` for the rest of the buffer.
     pub(super) size: Option<wgpu::BufferSize>,
 }
 
-impl Slice {
+impl BufferRange {
     pub(super) fn whole(buffer: &wgpu::Buffer) -> Self {
         Self {
             buffer: buffer.clone(),
@@ -126,7 +126,7 @@ impl Uniforms {
         CHUNK_VIEWS * UniformSlot::COUNT as usize * self.stride as usize
     }
 
-    /// Makes room for the blocks of `views` views, leaving every [`Slice`]
+    /// Makes room for the blocks of `views` views, leaving every [`BufferRange`]
     /// handed out before where it is.
     pub(super) fn fit(&mut self, device: &wgpu::Device, views: usize) {
         if self.stride == 0 {
@@ -164,9 +164,9 @@ impl Uniforms {
 
     /// Where slot `slot` of view `view` is, `size` bytes of it. Only after
     /// [`Uniforms::fit`] for the view.
-    pub(super) fn slice(&self, view: usize, slot: UniformSlot, size: usize) -> Slice {
+    pub(super) fn slice(&self, view: usize, slot: UniformSlot, size: usize) -> BufferRange {
         let (chunk, offset) = self.at(view, slot);
-        Slice {
+        BufferRange {
             buffer: self.buffers[chunk].clone(),
             offset,
             size: wgpu::BufferSize::new(size as u64),
@@ -180,7 +180,7 @@ impl Uniforms {
         view: usize,
         slot: UniformSlot,
         args: &T,
-    ) -> Slice {
+    ) -> BufferRange {
         let bytes = bytemuck::bytes_of(args);
         let (chunk, offset) = self.at(view, slot);
         let at = chunk * self.chunk_bytes() + offset as usize;

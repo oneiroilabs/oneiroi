@@ -30,7 +30,7 @@ use oneiroi_nodes::{
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawSource, DrawStage, DrawView, GpuExecutor, Instanced,
     InstancedShape, MeshData, MeshPreview, PassKind, SharedMaterial, SharedPipelines, ViewMaterial,
-    ViewRun,
+    ViewSlice,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
     light::{
@@ -2241,9 +2241,9 @@ fn a_material_colours_what_it_is_on() {
 }
 
 /// Two tubes, "a" and "b" behind it, and both joined: "first" and
-/// "second" are their runs of the join, which are parts of it.
+/// "second" are their slices of the join, which are parts of it.
 fn joined_tubes(registry: &NodeRegistry) -> oneiroi_core::program::Program {
-    let mut b = ProgramBuilder::new("runs");
+    let mut b = ProgramBuilder::new("slices");
     let tube = |b: &mut ProgramBuilder, by: f32| {
         let points: Vec<ControlPoint> = BENT
             .iter()
@@ -2311,7 +2311,7 @@ fn runs_of_a_join_are_drawn_like_their_parts() {
 
 /// Runs of a joined value drawn in one view, each with its material, look
 /// like what they were joined of, each drawn on its own: the prepass finds
-/// the run of every patch, and draws each material once, so that all
+/// the slice of every patch, and draws each material once, so that all
 /// pixels of a draw read the same constants. Runs of the same material
 /// are one draw.
 #[test]
@@ -2370,8 +2370,8 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
                 of.iter().map(|(page, handle)| (page, *handle)).collect()
             }
             let (red_constants, green_constants) = (constants(&red.1), constants(&green.1));
-            let runs = [
-                ViewRun {
+            let slices = [
+                ViewSlice {
                     first: 0,
                     material: Some(ViewMaterial {
                         wgsl: &red.0.wgsl,
@@ -2381,7 +2381,7 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
                         images: &[],
                     }),
                 },
-                ViewRun {
+                ViewSlice {
                     first: split,
                     material: Some(ViewMaterial {
                         wgsl: &green.0.wgsl,
@@ -2393,7 +2393,7 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
                 },
             ];
             stage.clear();
-            stage.use_runs(0, &runs);
+            stage.use_slices(0, &slices);
             scene.prepare_at(&mut stage, 0, "joined", (SIZE, SIZE), view);
             stage.wait_for_pipelines();
             scene.prepare_at(&mut stage, 0, "joined", (SIZE, SIZE), view);
@@ -2404,7 +2404,7 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
             assert_eq!(stage.draws(0), draws, "{name}");
         }
 
-        // Both runs of the same material: one draw, all of it red.
+        // Both slices of the same material: one draw, all of it red.
         let (red, constants) = scene.material_of("red", "one", unlit);
         let constants: Vec<_> = constants.iter().map(|(page, at)| (page, *at)).collect();
         let material = ViewMaterial {
@@ -2414,18 +2414,18 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
             constants: &constants,
             images: &[],
         };
-        let runs = [
-            ViewRun {
+        let slices = [
+            ViewSlice {
                 first: 0,
                 material: Some(material),
             },
-            ViewRun {
+            ViewSlice {
                 first: split,
                 material: Some(material),
             },
         ];
         stage.clear();
-        stage.use_runs(0, &runs);
+        stage.use_slices(0, &slices);
         scene.prepare_at(&mut stage, 0, "joined", (SIZE, SIZE), view);
         let red_only = picture(&scene.device, &scene.queue, |encoder, target| {
             stage.render_all(encoder, target, None)

@@ -14,7 +14,7 @@ use glam::{Mat4, Vec2, Vec3};
 use oneiroi_core::{
     node::NodeRegistry,
     shader::{
-        LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SCATTER_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS,
+        LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS,
         LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, eye_of,
     },
 };
@@ -407,8 +407,8 @@ fn compare<S: Surface>(
         capacity: count,
         extra,
         max_split,
-        runs: 0,
-        groups: 1,
+        slices: 0,
+        batches: 1,
         mirrored: 0,
         _padding: [0; 3],
     };
@@ -471,7 +471,7 @@ fn compare<S: Surface>(
     step(&mut encoder, "cs_split_done", None);
     encoder.copy_buffer_to_buffer(&views, 0, &dispatch, 0, LOD_VIEWS_WORDS * 4);
     step(&mut encoder, "cs_look", Some(LOD_LOOK_ARGS));
-    step(&mut encoder, "cs_reference", Some(LOD_SCATTER_ARGS));
+    step(&mut encoder, "cs_reference", Some(LOD_SORT_ARGS));
     queue.submit([encoder.finish()]);
 
     let found = read(device, queue, &record_buffer);

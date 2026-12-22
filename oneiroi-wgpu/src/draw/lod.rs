@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use oneiroi_core::{
     node::Drawable,
     shader::{
-        LOD_GROUP_WORDS, LOD_RECORD_WORDS, LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader,
+        LOD_BATCH_WORDS, LOD_RECORD_WORDS, LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader,
         MAX_LOD_LEVEL, eye_of, mirrors,
     },
 };
@@ -14,8 +14,8 @@ use super::{
     AutoDetail, DrawStage,
     pipelines::{DrawKey, bucket_vertices},
     prepare::{Preparing, ViewMaterials},
-    runs::Grouping,
-    uniforms::{Slice, UniformSlot},
+    slices::DrawBatches,
+    uniforms::{BufferRange, UniformSlot},
     view::Draw,
 };
 use crate::background::PipelineCache;
@@ -82,17 +82,17 @@ pub(super) struct LodBuffers {
 /// state.
 pub(super) struct ViewPrepass {
     pub(super) page: wgpu::Buffer,
-    pub(super) buffers: Vec<Slice>,
+    pub(super) buffers: Vec<BufferRange>,
 }
 
 /// The views of a type which go through the LOD prepass together, each
 /// step of all of them a single dispatch, and what they share. Kept from
 /// one frame to the next while the same views go through it.
-pub(super) struct PrepassGroup {
+pub(super) struct PrepassViews {
     key: DrawKey,
     page: wgpu::Buffer,
     /// What each of the views binds, see [`ViewPrepass`].
-    views: Vec<Vec<Slice>>,
+    views: Vec<Vec<BufferRange>>,
     pub(super) bind_group: wgpu::BindGroup,
     /// How many workgroups each step takes, [`LOD_VIEWS_WORDS`].
     pub(super) args: wgpu::Buffer,
@@ -177,11 +177,11 @@ impl LodBuffers {
         }
     }
 
-    /// The state of `groups` groups, see [`LOD_GROUP_WORDS`].
-    fn state(device: &wgpu::Device, groups: u32) -> wgpu::Buffer {
+    /// The state of `batches` batches, see [`LOD_BATCH_WORDS`].
+    fn state(device: &wgpu::Device, batches: u32) -> wgpu::Buffer {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Oneiroi Lod State"),
-            size: 4 * LOD_GROUP_WORDS * u64::from(groups.max(1)),
+            size: 4 * LOD_BATCH_WORDS * u64::from(batches.max(1)),
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::INDIRECT
                 | wgpu::BufferUsages::COPY_SRC
@@ -194,29 +194,29 @@ impl LodBuffers {
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
-            // The records take the run table behind them.
+            // The records take the slice table behind them.
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         })
     }
 
-    /// How large the buffer of `records` with a run table of `table` words
+    /// How large the buffer of `records` with a slice table of `table` words
     /// behind them is.
     pub(super) fn record_bytes(records: u32, table: u32) -> u64 {
         4 * (u64::from(records.max(1)) * LOD_RECORD_WORDS + u64::from(table)).next_power_of_two()
     }
 
-    /// Makes the buffers large enough for `records`, the run table of
-    /// `table` words behind them, and the state of `groups` groups.
-    pub(super) fn fit(&mut self, device: &wgpu::Device, records: u32, table: u32, groups: u32) {
+    /// Makes the buffers large enough for `records`, the slice table of
+    /// `table` words behind them, and the state of `batches` batches.
+    pub(super) fn fit(&mut self, device: &wgpu::Device, records: u32, table: u32, batches: u32) {
         let bytes = Self::record_bytes(records, table);
         let records = (records.max(1) as u64).next_power_of_two();
         if self.order.size() < 4 * records || self.records.size() < bytes {
             self.records = Self::storage(device, "Oneiroi Lod Records", bytes);
             self.order = Self::storage(device, "Oneiroi Lod Order", 4 * records);
         }
-        if self.state.size() < 4 * LOD_GROUP_WORDS * u64::from(groups.max(1)) {
-            self.state = Self::state(device, groups);
+        if self.state.size() < 4 * LOD_BATCH_WORDS * u64::from(batches.max(1)) {
+            self.state = Self::state(device, batches);
         }
     }
 
@@ -254,7 +254,7 @@ impl DrawStage {
         materials: &ViewMaterials,
         offset: u32,
         (patches, capacity): (u32, u32),
-    ) -> (Slice, Draw) {
+    ) -> (BufferRange, Draw) {
         let (index, view) = (preparing.index, preparing.view);
         // Room for the pieces of patches which are cut: a patch which has
         // none left stays whole.
@@ -262,7 +262,7 @@ impl DrawStage {
             true => (LOD_EXTRA_RECORDS, LodShader::MAX_SPLIT),
             false => (0, 1),
         };
-        let groups = materials.groups();
+        let batches = materials.batch_count();
         let args = LodArgs {
             view_projection: view.view_projection.to_cols_array_2d(),
             light: view.light.extend(0.0).to_array(),
@@ -285,8 +285,8 @@ impl DrawStage {
             capacity,
             extra,
             max_split,
-            runs: materials.grouping.as_ref().map_or(0, Grouping::runs),
-            groups,
+            slices: materials.batches.as_ref().map_or(0, DrawBatches::slices),
+            batches,
             mirrored: mirrors(view.view_projection) as u32,
             _padding: [0; 3],
         };
@@ -296,25 +296,28 @@ impl DrawStage {
         let buffers = slot
             .lod
             .get_or_insert_with(|| LodBuffers::new(preparing.device));
-        let table = match &materials.grouping {
-            Some(grouping) => &grouping.table[..],
+        let table = match &materials.batches {
+            Some(batches) => &batches.table[..],
             None => &[],
         };
         let records = capacity + extra;
-        buffers.fit(preparing.device, records, table.len() as u32, groups);
-        // The run table behind the records, written again only when it or
+        buffers.fit(preparing.device, records, table.len() as u32, batches);
+        // The slice table behind the records, written again only when it or
         // where it goes changes.
         if !table.is_empty() {
             let at = u64::from(records) * LOD_RECORD_WORDS;
-            let written = slot.run_table.as_ref().is_some_and(|(records, of, words)| {
-                *records == buffers.records && *of == at && words[..] == *table
-            });
+            let written = slot
+                .slice_table
+                .as_ref()
+                .is_some_and(|(records, of, words)| {
+                    *records == buffers.records && *of == at && words[..] == *table
+                });
             if !written {
                 let words = bytemuck::cast_slice(table);
                 preparing
                     .queue
                     .write_buffer(&buffers.records, at * 4, words);
-                slot.run_table = Some((buffers.records.clone(), at, table.to_vec()));
+                slot.slice_table = Some((buffers.records.clone(), at, table.to_vec()));
             }
         }
         let state = buffers.state.clone();
@@ -332,7 +335,7 @@ impl DrawStage {
     }
 }
 
-impl PrepassGroup {
+impl PrepassViews {
     pub(super) fn new(
         device: &wgpu::Device,
         prepass: &Prepass,

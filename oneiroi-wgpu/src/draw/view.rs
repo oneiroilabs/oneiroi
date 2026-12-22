@@ -9,7 +9,7 @@ use super::{
     material::MaterialDraw,
     pipelines::DrawKey,
     scatter::Scattering,
-    uniforms::Slice,
+    uniforms::BufferRange,
 };
 use crate::mesh::depth_texture;
 
@@ -41,9 +41,9 @@ pub(super) struct Prepared {
     /// What it is drawn with instead, if it has a material whose pipeline
     /// is ready.
     pub(super) material: Option<MaterialDraw>,
-    /// What it is drawn with if it is drawn in runs, one draw for every
-    /// group, see [`DrawStage::use_runs`].
-    pub(super) groups: Option<super::runs::Groups>,
+    /// What it is drawn with if it is drawn in slices, one draw for every
+    /// batch, see [`DrawStage::use_slices`].
+    pub(super) batches: Option<super::slices::BatchDraws>,
     pub(super) draw: Draw,
     /// Compute work handed over right before the draw.
     pub(super) work: Work,
@@ -61,8 +61,8 @@ pub(super) struct Work {
     pub(super) prepass: Option<ViewPrepass>,
     /// Whether the counts of the prepass are copied for the CPU this frame.
     pub(super) count: bool,
-    /// How many groups the prepass sorts the patches into.
-    pub(super) groups: u32,
+    /// How many batches the prepass sorts the patches into.
+    pub(super) batches: u32,
 }
 
 /// What makes the copies on points of a view: the generator of which type
@@ -96,11 +96,11 @@ pub(super) struct View {
     pub(super) table: Option<wgpu::Buffer>,
     pub(super) written: Vec<super::material::Entry>,
     pub(super) material_bound: Bound<super::material::MaterialBindKey>,
-    /// One for every group of its runs, see [`DrawStage::use_runs`].
-    pub(super) groups_bound: Vec<Bound<super::runs::GroupBindKey>>,
-    /// The run table, where it was written to: the records, and the word
+    /// One for every batch of its slices, see [`DrawStage::use_slices`].
+    pub(super) batches_bound: Vec<Bound<super::slices::BatchBindKey>>,
+    /// The slice table, where it was written to: the records, and the word
     /// it starts at.
-    pub(super) run_table: Option<(wgpu::Buffer, u64, Vec<u32>)>,
+    pub(super) slice_table: Option<(wgpu::Buffer, u64, Vec<u32>)>,
 }
 
 /// What a bind group of a view is made of: the pipeline it is for, the
@@ -109,10 +109,10 @@ pub(super) struct View {
 pub(super) struct BindKey {
     pub(super) pipeline: DrawKey,
     pub(super) page: wgpu::Buffer,
-    pub(super) args: Slice,
+    pub(super) args: BufferRange,
     pub(super) instances: Option<InstanceBindings>,
     /// The records of the prepass, which are made anew with the sorted
-    /// list when they grow, and the state, made anew for more groups.
+    /// list when they grow, and the state, made anew for more batches.
     pub(super) records: Option<(wgpu::Buffer, wgpu::Buffer)>,
 }
 
@@ -121,7 +121,7 @@ pub(super) struct BindKey {
 pub(super) struct CullKey {
     /// The page of the rows.
     pub(super) rows: wgpu::Buffer,
-    pub(super) args: Slice,
+    pub(super) args: BufferRange,
     pub(super) spheres: wgpu::Buffer,
     /// Where the instances which are seen go. The arguments of the draw are
     /// made anew together with it.
@@ -133,7 +133,7 @@ pub(super) struct CullKey {
 pub(super) struct ScatterKey {
     /// The page of what the points are spread over.
     pub(super) elements: wgpu::Buffer,
-    pub(super) args: Slice,
+    pub(super) args: BufferRange,
     pub(super) spheres: wgpu::Buffer,
     pub(super) work: wgpu::Buffer,
     pub(super) rows: wgpu::Buffer,
@@ -155,8 +155,8 @@ impl View {
             table: None,
             written: Vec::new(),
             material_bound: Bound::default(),
-            groups_bound: Vec::new(),
-            run_table: None,
+            batches_bound: Vec::new(),
+            slice_table: None,
         }
     }
 }

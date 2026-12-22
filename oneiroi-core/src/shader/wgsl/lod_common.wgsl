@@ -14,8 +14,8 @@ struct LodArgs {
     capacity: u32,
     extra: u32,
     max_split: u32,
-    runs: u32,
-    groups: u32,
+    slices: u32,
+    batches: u32,
     mirrored: u32,
 }
 
