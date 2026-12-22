@@ -870,6 +870,9 @@ impl ProgramBuilder {
             ops: self.ops.into(),
             outputs: self.outputs.into(),
             materials: materials.into(),
+            call_outputs: Box::default(),
+            param_ops: Box::default(),
         }
+        .indexed()
     }
 }
