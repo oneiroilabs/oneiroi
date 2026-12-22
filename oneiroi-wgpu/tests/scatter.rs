@@ -23,7 +23,10 @@ use oneiroi_nodes::{
     instance::{Align, Shape},
     primitive::dim3::{Plane, Sphere},
 };
-use oneiroi_wgpu::{AutoDetail, DrawStage, DrawView, Scattered, ViewMaterial, orbit::OrbitCamera};
+use oneiroi_wgpu::{
+    AutoDetail, DrawSource, DrawStage, DrawView, InstancedShape, Scattered, ViewMaterial,
+    orbit::OrbitCamera,
+};
 use wgpu::util::DeviceExt;
 
 const SIZE: u32 = 128;
@@ -240,36 +243,39 @@ impl Scene {
                     len: self.elements_len,
                 },
             ),
-            groups: (
-                &self.offsets,
-                Handle {
-                    page: 0,
-                    offset: 0,
-                    len: self.offsets_len,
-                },
-            ),
-            spheres: &self.spheres,
-            // Spheres go from pole to pole, which takes two steps.
-            single_step: None,
-            shape_elements: self.shape_len / Sphere::INFO.words,
-            slots: self.slots,
+            shape: InstancedShape {
+                elements: (
+                    &self.shape,
+                    Handle {
+                        page: 0,
+                        offset: 0,
+                        len: self.shape_len,
+                    },
+                ),
+                groups: (
+                    &self.offsets,
+                    Handle {
+                        page: 0,
+                        offset: 0,
+                        len: self.offsets_len,
+                    },
+                ),
+                spheres: &self.spheres,
+                // Spheres go from pole to pole, which takes two steps.
+                single_step: None,
+                slots: self.slots,
+            },
             budget,
             fade,
             min_pixels: 0.0,
         };
-        stage.prepare_scattered_view(
+        stage.prepare_view(
             0,
             &self.device,
             &self.queue,
             (SIZE, SIZE),
             instances,
-            &self.shape,
-            Handle {
-                page: 0,
-                offset: 0,
-                len: self.shape_len,
-            },
-            scattered,
+            DrawSource::Scattered(scattered),
             &view,
         );
         let pixels = self.render(stage);

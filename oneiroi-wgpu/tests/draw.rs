@@ -28,8 +28,9 @@ use oneiroi_nodes::{
     surface,
 };
 use oneiroi_wgpu::{
-    AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
-    MeshPreview, PassKind, SharedMaterial, SharedPipelines, ViewMaterial, ViewRun,
+    AutoDetail, DeferredExecutor, DrawSource, DrawStage, DrawView, GpuExecutor, Instanced,
+    InstancedShape, MeshData, MeshPreview, PassKind, SharedMaterial, SharedPipelines, ViewMaterial,
+    ViewRun,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
     light::{
@@ -950,8 +951,7 @@ impl Scene {
             &self.queue,
             size,
             &drawable,
-            page,
-            handle,
+            DrawSource::Elements(page, handle),
             &view,
         );
     }
@@ -1551,8 +1551,7 @@ fn several_views_draw_the_same_patches() {
                 &scene.queue,
                 (SIZE, SIZE),
                 &drawable,
-                page,
-                handle,
+                DrawSource::Elements(page, handle),
                 view,
             );
         }
@@ -1612,8 +1611,7 @@ fn the_arguments_of_views_are_written_once_and_only_when_they_change() {
                     &scene.queue,
                     (SIZE, SIZE),
                     &drawable,
-                    page,
-                    handle,
+                    DrawSource::Elements(page, handle),
                     view,
                 );
             }
@@ -1689,8 +1687,7 @@ fn several_views_count_their_own_triangles() {
                 &scene.queue,
                 (SIZE, SIZE),
                 &drawable,
-                page,
-                handle,
+                DrawSource::Elements(page, handle),
                 view,
             );
         }
@@ -1862,23 +1859,22 @@ impl Scene {
         let rows_page = executor.page(rows.page).unwrap();
         let instanced = Instanced {
             rows: (rows_page, rows),
-            groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
-            spheres: &spheres,
-            single_step: (drawable.single_step)(&shape),
-            elements: len as u32,
-            slots,
+            shape: InstancedShape {
+                elements: (executor.page(elements.page).unwrap(), elements),
+                groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
+                spheres: &spheres,
+                single_step: (drawable.single_step)(&shape),
+                slots,
+            },
             min_pixels,
         };
-        let page = executor.page(elements.page).unwrap();
-        stage.prepare_instances_view(
+        stage.prepare_view(
             0,
             &self.device,
             &self.queue,
             (SIZE, SIZE),
             &drawable,
-            page,
-            elements,
-            instanced,
+            DrawSource::Instances(instanced),
             &view,
         );
         picture(&self.device, &self.queue, |encoder, target| {
@@ -1998,8 +1994,7 @@ fn values_drawn_together_hide_each_other() {
                 &scene.queue,
                 (SIZE, SIZE),
                 drawable,
-                page,
-                handle,
+                DrawSource::Elements(page, handle),
                 &view,
             );
         }

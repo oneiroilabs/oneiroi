@@ -2,46 +2,111 @@
 
 use oneiroi_core::{
     node::{Drawable, Topology},
-    shader::{
-        CullArgs, DrawArgs, InstanceArgs, LOD_RECORD_WORDS, LodArgs, LodColors, LodMethod,
-        LodShader, MAX_LOD_LEVEL, ScatterArgs, eye_of, mirrors,
-    },
+    shader::{DrawArgs, LodColors, eye_of},
     store::Handle,
 };
 
 use super::{
-    DrawStage, DrawView,
+    AutoDetail, DrawStage, DrawView,
     bound::whole,
-    cull::Culling,
-    instanced::{Instanced, instanced_bindings},
-    lod::{LOD_EXTRA_RECORDS, LodBuffers, ViewPrepass},
+    instanced::{InstanceBindings, Instanced, InstancedShape},
+    lod::ViewPrepass,
     material::UsedMaterial,
-    pipelines::{DrawKey, Job, Kind, Pass, bucket_vertices},
-    scatter::{ROW_WORDS, Scattered, Scattering, reach, scattered_rows, scattered_words},
+    pipelines::{DrawKey, Kind, MaterialKey, Pass},
+    runs::Grouping,
+    scatter::Scattered,
     uniforms::{Slice, UniformSlot},
-    view::{BindKey, CullKey, Draw, Prepared, ScatterKey, ScatterWork, View, Work},
+    view::{BindKey, Draw, Prepared, View, Work},
 };
 
-impl DrawStage {
-    /// [`DrawStage::prepare_view`] for the first view.
-    #[allow(clippy::too_many_arguments)]
-    pub fn prepare(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        target_size: (u32, u32),
-        drawable: &Drawable,
-        page: &wgpu::Buffer,
-        handle: Handle,
-        view: &DrawView,
-    ) {
-        self.prepare_view(0, device, queue, target_size, drawable, page, handle, view);
+/// What a view draws, and where that is.
+#[derive(Debug, Clone, Copy)]
+pub enum DrawSource<'a> {
+    /// Elements of the type of the drawable, in the buffer which mirrors
+    /// their page of the store.
+    Elements(&'a wgpu::Buffer, Handle),
+    /// Instances of a shape, of the type of the drawable. Each is drawn
+    /// with the detail it needs where it is.
+    Instances(Instanced<'a>),
+    /// Copies of a shape on points spread over another, whose drawable has
+    /// [`Drawable::scatter`]. Every view makes its own, as many as can be
+    /// seen and the budget allows, and draws them like instances.
+    Scattered(Scattered<'a>),
+}
+
+impl<'a> DrawSource<'a> {
+    fn shape(&self) -> Option<InstancedShape<'a>> {
+        match self {
+            Self::Elements(..) => None,
+            Self::Instances(instanced) => Some(instanced.shape),
+            Self::Scattered(scattered) => Some(scattered.shape),
+        }
     }
 
-    /// Call once per frame before [`DrawStage::render_view`], with the
-    /// value to draw: `handle` says where its elements are inside `page`,
-    /// the buffer which mirrors that page of the store. `target_size` is
-    /// the size of the whole target in pixels. Views are numbered from 0.
+    /// The elements which are drawn, those of the shape if there is one.
+    fn elements(&self) -> (&'a wgpu::Buffer, Handle) {
+        match self {
+            Self::Elements(page, handle) => (page, *handle),
+            Self::Instances(instanced) => instanced.shape.elements,
+            Self::Scattered(scattered) => scattered.shape.elements,
+        }
+    }
+}
+
+/// The view being prepared, the same for every step.
+pub(super) struct Preparing<'a> {
+    pub(super) index: usize,
+    pub(super) device: &'a wgpu::Device,
+    pub(super) queue: &'a wgpu::Queue,
+    /// How large the whole target is, in pixels.
+    pub(super) target_size: (u32, u32),
+    /// What is drawn in the end, see [`Drawable::drawn`].
+    pub(super) drawable: Drawable,
+    pub(super) view: &'a DrawView,
+}
+
+impl Preparing<'_> {
+    /// The detail it picks itself, which only surfaces do.
+    pub(super) fn auto(&self) -> Option<AutoDetail> {
+        self.view
+            .auto
+            .filter(|_| self.drawable.topology == Topology::Surface)
+    }
+
+    /// The size of the area which is drawn into, in pixels.
+    pub(super) fn viewport(&self) -> [f32; 2] {
+        let (width, height) = match self.view.auto {
+            Some(auto) => auto.viewport,
+            None => (self.target_size.0 as f32, self.target_size.1 as f32),
+        };
+        [width.max(1.0), height.max(1.0)]
+    }
+}
+
+/// The materials of a view, as far as their pipelines are ready.
+pub(super) struct ViewMaterials {
+    /// The pipeline of the one material of all of it.
+    key: Option<MaterialKey>,
+    /// How its runs are drawn instead, if it has any.
+    pub(super) grouping: Option<Grouping>,
+    /// Whether what faces away from the camera may be skipped.
+    pub(super) one_sided: bool,
+}
+
+impl ViewMaterials {
+    fn any(&self) -> bool {
+        self.key.is_some() || self.grouping.as_ref().is_some_and(Grouping::has_material)
+    }
+
+    pub(super) fn groups(&self) -> u32 {
+        self.grouping.as_ref().map_or(1, Grouping::groups)
+    }
+}
+
+impl DrawStage {
+    /// Prepares view `index`, numbered from 0, to draw `source`: once a
+    /// frame before [`DrawStage::render_view`]. `target_size` is the size
+    /// of the whole target in pixels.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_view(
         &mut self,
@@ -50,118 +115,130 @@ impl DrawStage {
         queue: &wgpu::Queue,
         target_size: (u32, u32),
         drawable: &Drawable,
-        page: &wgpu::Buffer,
-        handle: Handle,
+        source: DrawSource<'_>,
         view: &DrawView,
     ) {
-        self.prepare_any(
+        let preparing = &Preparing {
             index,
             device,
             queue,
             target_size,
-            drawable,
-            page,
-            handle,
-            None,
-            None,
+            drawable: drawable.drawn(),
             view,
-        );
+        };
+        self.fit_view(preparing);
+        let Some(kind) = self.pick_kind(preparing) else {
+            return;
+        };
+        let ready = match &source {
+            DrawSource::Elements(..) => true,
+            DrawSource::Instances(_) => self.cull_ready(device),
+            DrawSource::Scattered(scattered) => self.scatter_ready(device, scattered.source),
+        };
+        let key = DrawKey::new(&preparing.drawable, kind);
+        if !ready || self.pipelines[&key].is_none() {
+            return;
+        }
+        let in_runs = matches!(source, DrawSource::Elements(..));
+        let materials = self.view_materials(preparing, kind, in_runs);
+
+        // Copies on points are instances whose rows the view makes.
+        let made;
+        let instanced = match &source {
+            DrawSource::Elements(..) => None,
+            DrawSource::Instances(instanced) => Some(*instanced),
+            DrawSource::Scattered(scattered) => {
+                made = self.fit_scattering(preparing, scattered);
+                Some(Instanced {
+                    rows: (&made.0, made.1),
+                    shape: scattered.shape,
+                    min_pixels: scattered.min_pixels,
+                })
+            }
+        };
+        let (page, elements) = source.elements();
+        let count = match &instanced {
+            Some(instanced) if instanced.shape.slots == 0 => 0,
+            Some(instanced) => instanced.rows.1.len / preparing.drawable.ty.words,
+            None => elements.len / preparing.drawable.ty.words,
+        };
+        if count == 0 {
+            return;
+        }
+        let scattered = matches!(source, DrawSource::Scattered(_));
+        let instances = instanced
+            .as_ref()
+            .map(|instanced| self.bind_instances(preparing, instanced, count, scattered));
+
+        let (args, draw) = match (kind.lod(), preparing.auto()) {
+            (Some(method), Some(auto)) => {
+                let capacity = count * source.shape().map_or(1, |shape| shape.slots);
+                let patches = (count, capacity);
+                self.lod_draw(
+                    preparing,
+                    method,
+                    auto,
+                    &materials,
+                    elements.offset,
+                    patches,
+                )
+            }
+            _ => self.fixed_draw(preparing, elements.offset, count),
+        };
+        let vertices = match draw {
+            Draw::Vertices { vertices, .. } => vertices,
+            _ => 0,
+        };
+        let (cull, scatter) = match &source {
+            DrawSource::Elements(..) => (None, None),
+            DrawSource::Instances(instanced) => {
+                let cull = self.cull_work(preparing, instanced, count, vertices);
+                (Some((cull, count)), None)
+            }
+            DrawSource::Scattered(scattered) => (
+                None,
+                Some(self.scatter_work(preparing, scattered, vertices)),
+            ),
+        };
+        let draw = match (draw, &self.views[index].culling) {
+            (Draw::Vertices { .. }, Some(culling)) if instances.is_some() => Draw::Indirect {
+                buffer: culling.indirect.clone(),
+            },
+            (draw, _) => draw,
+        };
+        let work = Work {
+            cull,
+            scatter,
+            prepass: None,
+            count: false,
+            groups: materials.groups(),
+        };
+        self.bind_view(preparing, key, page, args, instances, materials, draw, work);
     }
 
-    /// [`DrawStage::prepare_view`] for instances, whose `drawable` is the
-    /// one of their type: `page` and `handle` are where the elements of
-    /// their shape are, `instanced` where the rows and the groups of the
-    /// shape are. Every instance is drawn where it is, with the detail it
-    /// needs there.
-    #[allow(clippy::too_many_arguments)]
-    pub fn prepare_instances_view(
-        &mut self,
-        index: usize,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        target_size: (u32, u32),
-        drawable: &Drawable,
-        page: &wgpu::Buffer,
-        handle: Handle,
-        instanced: Instanced<'_>,
-        view: &DrawView,
-    ) {
-        self.prepare_any(
+    /// Makes everything a view needs whatever it draws, and forgets what it
+    /// drew before.
+    fn fit_view(&mut self, preparing: &Preparing<'_>) {
+        let Preparing {
             index,
             device,
             queue,
             target_size,
-            drawable,
-            page,
-            handle,
-            Some(instanced),
-            None,
-            view,
-        );
-    }
-
-    /// [`DrawStage::prepare_view`] for copies of a shape on points spread
-    /// over another, see [`Scattered`]. `drawable` is the one of their type,
-    /// see [`Drawable::scatter`], `page` and `handle` are where the elements
-    /// of the shape are. The copies are made in this view for this view, as many as can
-    /// be seen and the budget allows, and then drawn like instances.
-    #[allow(clippy::too_many_arguments)]
-    pub fn prepare_scattered_view(
-        &mut self,
-        index: usize,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        target_size: (u32, u32),
-        drawable: &Drawable,
-        page: &wgpu::Buffer,
-        handle: Handle,
-        scattered: Scattered<'_>,
-        view: &DrawView,
-    ) {
-        self.prepare_any(
-            index,
-            device,
-            queue,
-            target_size,
-            &drawable.drawn(),
-            page,
-            handle,
-            None,
-            Some(scattered),
-            view,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn prepare_any(
-        &mut self,
-        index: usize,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        target_size: (u32, u32),
-        drawable: &Drawable,
-        page: &wgpu::Buffer,
-        handle: Handle,
-        instanced: Option<Instanced<'_>>,
-        scattered: Option<Scattered<'_>>,
-        view: &DrawView,
-    ) {
+            ..
+        } = *preparing;
         self.receive_pipelines();
-        if self.device.is_none() {
-            self.device = Some(device.clone());
-        }
-        if self.queue.is_none() {
-            self.queue = Some(queue.clone());
-        }
+        self.device.get_or_insert_with(|| device.clone());
+        self.queue.get_or_insert_with(|| queue.clone());
         self.counts.receive();
         self.counts.fit(device, index + 1);
         let size = (target_size.0.max(1), target_size.1.max(1));
         // A view of the shadow map draws into it, with no depth of its own.
-        let casting = self.is_shadow_view(index);
-        let shadow_map = casting.then(|| self.lighting(device, queue).shadow_map().clone());
+        let shadow_map = self
+            .is_shadow_view(index)
+            .then(|| self.lighting(device, queue).shadow_map().clone());
         while self.views.len() <= index {
             let depth = match &shadow_map {
-                Some(_) if self.views.len() == index => shadow_map.clone().expect("matched"),
+                Some(shadow_map) if self.views.len() == index => shadow_map.clone(),
                 _ => self.depth(device, size),
             };
             self.views.push(View::new(depth));
@@ -181,116 +258,59 @@ impl DrawStage {
                 }
             }
         }
+    }
 
-        // A surface picks its own detail if it is asked to, with mesh
-        // shaders where the device has them.
-        let auto = view.auto.filter(|_| drawable.topology == Topology::Surface);
-        let kind = loop {
-            let method = match self.mesh_shaders {
-                true => LodMethod::MeshShader,
-                false => LodMethod::VertexPulling,
-            };
-            let kind = match auto.map(|auto| auto.colors) {
-                Some(LodColors::Facing) => Kind::LodBothSides(method),
-                Some(LodColors::Shaded | LodColors::Detail | LodColors::Meshlets) => {
-                    Kind::Lod(method)
-                }
-                None => Kind::Fixed,
-            };
-            let key = DrawKey::new(drawable, kind);
-            if self.pipelines.contains_key(&key) {
-                break kind;
-            }
-            if self.is_pending(Job::Draw(key)) {
-                // What is on screen is compiled before everything else: the
-                // shader of fixed steps, then the one which picks its own
-                // detail.
-                self.hurry(Job::Draw(key));
-                let fixed = DrawKey {
-                    kind: Kind::Fixed,
-                    ..key
-                };
-                self.hurry(Job::Draw(fixed));
-                // While the shader which picks its own detail compiles, the
-                // one of fixed steps draws. Until that one is there as well,
-                // nothing is drawn.
-                if kind != Kind::Fixed && self.pipelines.contains_key(&fixed) {
-                    break Kind::Fixed;
-                }
-                return;
-            }
-            match self.source().draw(device, drawable, kind) {
-                Ok(pipeline) => {
-                    self.pipelines.insert(key, Some(pipeline));
-                    break kind;
-                }
-                // Where the backend can not take the mesh shaders, every
-                // surface is drawn with vertex shaders instead.
-                Err(error) if kind.lod() == Some(LodMethod::MeshShader) => {
-                    eprintln!("oneiroi: drawing without mesh shaders: {error}");
-                    self.errors.push(error);
-                    self.mesh_shaders = false;
-                }
-                Err(error) => {
-                    self.errors.push(error);
-                    self.pipelines.insert(key, None);
-                    break kind;
-                }
-            }
-        };
-        // The generator of copies on points, made where it is first needed.
-        if let Some(scattered) = &scattered {
-            let name = scattered.source.ty.name;
-            if !self.scatter.contains_key(name) {
-                let pipelines = self
-                    .source()
-                    .scatter(device, scattered.source)
-                    .map_err(|error| self.errors.push(error))
-                    .ok();
-                self.scatter.insert(name, pipelines);
-            }
-            if self.scatter[name].is_none() {
-                return;
-            }
-        }
-        if instanced.is_some() && self.cull.is_none() {
-            if self.is_pending(Job::Cull) {
-                self.hurry(Job::Cull);
-                return;
-            }
-            self.cull = Some(self.source().cull(device));
-        }
-        let key = DrawKey::new(drawable, kind);
-        if self.pipelines[&key].is_none() {
-            return;
-        }
-        // A material is drawn with its own pipeline once it is ready, but
-        // only in its own colours: the colours of LOD are of the type. A
-        // view of the shadow map draws only depth, which it needs a
+    /// The materials a view is drawn with, and what lights them. Runs are
+    /// sorted into the groups of their pipelines by the LOD prepass:
+    /// anything else, or what is not `in_runs`, is drawn without the
+    /// materials of its runs.
+    fn view_materials(
+        &mut self,
+        preparing: &Preparing<'_>,
+        kind: Kind,
+        in_runs: bool,
+    ) -> ViewMaterials {
+        let Preparing {
+            index,
+            device,
+            queue,
+            ref drawable,
+            view,
+            ..
+        } = *preparing;
+        let casting = self.is_shadow_view(index);
+        let has_runs = self.has_runs(index);
+        // Only in its own colours: the colours of LOD are of the type. A
+        // view of the shadow map draws only depth, which a material needs a
         // pipeline of its own for.
-        let in_colors = auto.is_none_or(|auto| auto.colors == LodColors::Shaded);
+        let in_colors = preparing
+            .auto()
+            .is_none_or(|auto| auto.colors == LodColors::Shaded);
         let pass = match (casting, in_colors) {
             (true, _) => Some(Pass::Depth),
             (false, true) => Some(Pass::Color),
             (false, false) => None,
         };
-        // Runs are sorted into the groups of their pipelines by the LOD
-        // prepass. Anything else is drawn without their materials.
-        let grouping = match (pass, kind, &instanced, &scattered) {
-            (Some(pass), Kind::Lod(_), None, None) if self.has_runs(index) => {
-                Some(self.grouping(index, device, drawable, kind, pass))
+        let (key, grouping) = match (pass, kind) {
+            (None, _) => (None, None),
+            (Some(pass), Kind::Lod(_)) if in_runs && has_runs => {
+                let grouping = self.grouping(index, device, drawable, kind, pass);
+                (None, Some(grouping))
             }
-            _ => None,
+            (Some(pass), _) => (
+                self.material_pipeline(index, device, drawable, kind, pass),
+                None,
+            ),
         };
-        let material = match (pass, &grouping) {
-            (Some(pass), None) => self.material_pipeline(index, device, drawable, kind, pass),
-            _ => None,
+        let materials = ViewMaterials {
+            key,
+            grouping,
+            one_sided: match has_runs {
+                true => self.runs_one_sided(index),
+                false => UsedMaterial::one_sided(self.used(index)),
+            },
         };
-        let with_material = material.is_some()
-            || grouping
-                .as_ref()
-                .is_some_and(|grouping| grouping.has_material());
-        match (with_material, casting) {
+        match (materials.any(), casting) {
             (true, false) => {
                 self.environment(device, queue, eye_of(view.view_projection));
             }
@@ -300,340 +320,82 @@ impl DrawStage {
             }
             (false, _) => {}
         }
-        let one_sided = match self.has_runs(index) {
-            true => self.runs_one_sided(index),
-            false => UsedMaterial::one_sided(self.used(index)),
+        materials
+    }
+
+    /// Draws `count` elements from `offset` on with the steps of the view.
+    fn fixed_draw(&mut self, preparing: &Preparing<'_>, offset: u32, count: u32) -> (Slice, Draw) {
+        let view = preparing.view;
+        let (rings, sides) = (view.rings.max(1), view.sides.max(1));
+        let args = DrawArgs {
+            view_projection: view.view_projection.to_cols_array_2d(),
+            light: view.light.extend(0.0).to_array(),
+            color: view.color.extend(1.0).to_array(),
+            offset,
+            rings,
+            sides,
+            _padding: 0,
         };
+        let args = self.set_args(preparing.index, UniformSlot::Args, &args);
+        let vertices = match preparing.drawable.topology {
+            Topology::Surface => rings * sides * 6,
+            Topology::Line => rings * 2,
+        };
+        let draw = Draw::Vertices {
+            vertices,
+            instances: count,
+        };
+        (args, draw)
+    }
+
+    /// Sets a slot of the arguments of view `index`.
+    pub(super) fn set_args<T: bytemuck::Pod>(
+        &mut self,
+        index: usize,
+        slot: UniformSlot,
+        args: &T,
+    ) -> Slice {
+        let uniforms = self.uniforms.get_mut().expect("never poisoned");
+        uniforms.set(index, slot, args)
+    }
+
+    /// Binds what the steps before made, for the draw and for the LOD
+    /// prepass. The view is ready after it.
+    #[allow(clippy::too_many_arguments)]
+    fn bind_view(
+        &mut self,
+        preparing: &Preparing<'_>,
+        key: DrawKey,
+        page: &wgpu::Buffer,
+        args: Slice,
+        instances: Option<InstanceBindings>,
+        materials: ViewMaterials,
+        draw: Draw,
+        mut work: Work,
+    ) {
+        let Preparing {
+            index,
+            device,
+            queue,
+            ..
+        } = *preparing;
         let Some(pipeline) = &self.pipelines[&key] else {
             return;
         };
         let slot = &mut self.views[index];
-
-        // Copies on points are rows the view makes, as many as there is
-        // room for, a whole number of points.
-        let rows;
-        let instanced = match &scattered {
-            Some(scattered) => {
-                let groups = scattered.spheres.len() as u32;
-                let capacity = scattered_rows(scattered.budget, groups, scattered.slots);
-                let scattering = slot
-                    .scattering
-                    .get_or_insert_with(|| Scattering::new(device));
-                scattering.fit(device, capacity);
-                rows = scattering.rows.clone();
-                Some(Instanced {
-                    rows: (
-                        &rows,
-                        Handle {
-                            page: 0,
-                            offset: 0,
-                            len: capacity * ROW_WORDS,
-                        },
-                    ),
-                    groups: scattered.groups,
-                    spheres: scattered.spheres,
-                    single_step: scattered.single_step,
-                    elements: scattered.shape_elements,
-                    slots: scattered.slots,
-                    min_pixels: scattered.min_pixels,
-                })
-            }
-            None => instanced,
-        };
-
-        let instances = match &instanced {
-            Some(instanced) => match instanced.slots {
-                0 => 0,
-                _ => instanced.rows.1.len / drawable.ty.words,
-            },
-            None => handle.len / drawable.ty.words,
-        };
-        if instances == 0 {
-            return;
-        }
-        // Where the rows of instances and the groups of their shape are,
-        // and where the culling puts the visible ones.
-        let extra = instanced.map(|instanced| {
-            let args = InstanceArgs {
-                rows_offset: instanced.rows.1.offset,
-                rows: instances,
-                groups_offset: instanced.groups.1.offset,
-                groups: instanced.groups.1.len,
-                elements: instanced.elements,
-                slots: instanced.slots,
-                reach: reach(instanced.spheres),
-                single_step_error: instanced.single_step.map_or(-1.0, |step| step.error),
-                longest_line: instanced.single_step.map_or(0.0, |step| step.longest_line),
-                scattered: scattered.is_some() as u32,
-                _padding: [0; 2],
-            };
-            let args = self.uniforms.get_mut().expect("never poisoned").set(
-                index,
-                UniformSlot::Instance,
-                &args,
-            );
-            let culling = slot.culling.get_or_insert_with(|| Culling::new(device));
-            culling.fit(device, instances, instanced.spheres.len());
-            (
-                instanced.rows.0.clone(),
-                instanced.groups.0.clone(),
-                args,
-                culling.visible.clone(),
-            )
-        });
-        let view_projection = view.view_projection.to_cols_array_2d();
-        let light = view.light.extend(0.0).to_array();
-        let color = view.color.extend(1.0).to_array();
-
-        // How many patches there can be, each with a record of its own.
-        let capacity = instanced.map_or(instances, |instanced| instances * instanced.slots);
-        let (uniform, mut draw, vertices, count) = match (kind.lod(), auto) {
-            (Some(method), Some(auto)) => {
-                let max_level = auto.max_level.min(match method {
-                    LodMethod::MeshShader => LodShader::MESH_MAX_LEVEL,
-                    LodMethod::VertexPulling => MAX_LOD_LEVEL,
-                });
-                // Room for the pieces of patches which are cut: a patch
-                // which has none left stays whole.
-                let (extra, max_split) = match drawable.split {
-                    true => (LOD_EXTRA_RECORDS, LodShader::MAX_SPLIT),
-                    false => (0, 1),
-                };
-                let args = LodArgs {
-                    view_projection,
-                    light,
-                    color,
-                    // A material seen from both sides turns nothing away.
-                    eye: match one_sided {
-                        true => eye_of(view.view_projection),
-                        false => [0.0; 4],
-                    },
-                    viewport: [auto.viewport.0.max(1.0), auto.viewport.1.max(1.0)],
-                    // 0 would ask for more steps than any number.
-                    error: auto.error.max(1e-3),
-                    offset: handle.offset,
-                    max_level,
-                    debug: auto.colors as u32,
-                    patches: instances,
-                    capacity,
-                    extra,
-                    max_split,
-                    runs: grouping.as_ref().map_or(0, |grouping| grouping.runs()),
-                    groups: grouping.as_ref().map_or(1, |grouping| grouping.groups()),
-                    mirrored: mirrors(view.view_projection) as u32,
-                    _padding: [0; 3],
-                };
-                let args = self.uniforms.get_mut().expect("never poisoned").set(
-                    index,
-                    UniformSlot::Args,
-                    &args,
-                );
-                let buffers = slot.lod.get_or_insert_with(|| LodBuffers::new(device));
-                let table = grouping
-                    .as_ref()
-                    .map_or(&[][..], |grouping| &grouping.table[..]);
-                buffers.fit(
-                    device,
-                    capacity + extra,
-                    table.len() as u32,
-                    grouping.as_ref().map_or(1, |grouping| grouping.groups()),
-                );
-                // The run table behind the records, written again only when
-                // it or where it goes changes.
-                if !table.is_empty() {
-                    let at = u64::from(capacity + extra) * LOD_RECORD_WORDS;
-                    let written = slot.run_table.as_ref().is_some_and(|(records, of, words)| {
-                        *records == buffers.records && *of == at && words[..] == *table
-                    });
-                    if !written {
-                        queue.write_buffer(&buffers.records, at * 4, bytemuck::cast_slice(table));
-                        slot.run_table = Some((buffers.records.clone(), at, table.to_vec()));
-                    }
-                }
-                let state = buffers.state.clone();
-                let draw = match method {
-                    LodMethod::MeshShader => Draw::Tasks { state },
-                    LodMethod::VertexPulling => Draw::Buckets {
-                        state,
-                        vertices: self
-                            .bucket_vertices
-                            .get_or_insert_with(|| bucket_vertices(device))
-                            .clone(),
-                    },
-                };
-                (args, draw, 0, auto.count)
-            }
-            _ => {
-                let (rings, sides) = (view.rings.max(1), view.sides.max(1));
-                let args = DrawArgs {
-                    view_projection,
-                    light,
-                    color,
-                    offset: handle.offset,
-                    rings,
-                    sides,
-                    _padding: 0,
-                };
-                let args = self.uniforms.get_mut().expect("never poisoned").set(
-                    index,
-                    UniformSlot::Args,
-                    &args,
-                );
-                let vertices = match drawable.topology {
-                    Topology::Surface => rings * sides * 6,
-                    Topology::Line => rings * 2,
-                };
-                (
-                    args,
-                    Draw::Vertices {
-                        vertices,
-                        instances,
-                    },
-                    vertices,
-                    false,
-                )
-            }
-        };
-
-        // Instances are culled first, and copies on points made, and then
-        // drawn as many as are left.
-        let mut cull = None;
-        let mut scatter = None;
-        if let (Some(instanced), Some(culling)) = (instanced, &mut slot.culling) {
-            let viewport = view
-                .auto
-                .map_or((target_size.0 as f32, target_size.1 as f32), |auto| {
-                    auto.viewport
-                });
-            let viewport = [viewport.0.max(1.0), viewport.1.max(1.0)];
-            // The shape of instances seldom changes while they are drawn.
-            if !instanced.spheres.is_empty() && culling.uploaded != instanced.spheres {
-                queue.write_buffer(&culling.spheres, 0, bytemuck::cast_slice(instanced.spheres));
-                culling.uploaded.clear();
-                culling.uploaded.extend_from_slice(instanced.spheres);
-            }
-            match (&scattered, slot.scattering.as_ref()) {
-                (Some(scattered), Some(scattering)) => {
-                    let elements = scattered.elements.1.len / scattered_words(scattered.source);
-                    let args = ScatterArgs {
-                        view_projection,
-                        viewport,
-                        fade: scattered.fade,
-                        min_pixels: scattered.min_pixels,
-                        offset: scattered.elements.1.offset,
-                        elements,
-                        capacity: scattering.capacity,
-                        groups: (instanced.spheres.len() as u32).max(1),
-                        slots: instanced.slots,
-                        vertices,
-                        reach: reach(instanced.spheres),
-                        cells_capacity: scattering.lists.0,
-                        tiles_capacity: scattering.lists.1,
-                        _padding: [0; 3],
-                    };
-                    let args = self.uniforms.get_mut().expect("never poisoned").set(
-                        index,
-                        UniformSlot::Cull,
-                        &args,
-                    );
-                    let pipelines = self.scatter[scattered.source.ty.name]
-                        .as_ref()
-                        .expect("only made with its pipelines");
-                    let key = ScatterKey {
-                        elements: scattered.elements.0.clone(),
-                        args,
-                        spheres: culling.spheres.clone(),
-                        work: scattering.work.clone(),
-                        rows: scattering.rows.clone(),
-                        visible: culling.visible.clone(),
-                    };
-                    let made = &mut self.bind_groups;
-                    let bind_group = slot.scatter_bound.get(key, made, |key| {
-                        device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("Oneiroi Scatter"),
-                            layout: &pipelines.layout,
-                            entries: &[
-                                whole(0, &key.elements),
-                                key.args.entry(1),
-                                whole(2, &key.spheres),
-                                whole(3, &key.work),
-                                whole(4, &key.rows),
-                                whole(5, &key.visible),
-                                whole(6, &culling.indirect),
-                            ],
-                        })
-                    });
-                    scatter = Some(ScatterWork {
-                        source: scattered.source.ty.name,
-                        bind_group,
-                        elements,
-                        work: scattering.work.clone(),
-                        dispatch: scattering.dispatch.clone(),
-                        visible: culling.visible.clone(),
-                    });
-                }
-                _ => {
-                    let Some(pipelines) = &self.cull else {
-                        return;
-                    };
-                    let args = CullArgs {
-                        view_projection,
-                        viewport,
-                        min_pixels: instanced.min_pixels,
-                        rows_offset: instanced.rows.1.offset,
-                        rows: instances,
-                        slots: instanced.slots,
-                        vertices,
-                        _padding: 0,
-                    };
-                    let args = self.uniforms.get_mut().expect("never poisoned").set(
-                        index,
-                        UniformSlot::Cull,
-                        &args,
-                    );
-                    let key = CullKey {
-                        rows: instanced.rows.0.clone(),
-                        args,
-                        spheres: culling.spheres.clone(),
-                        visible: culling.visible.clone(),
-                    };
-                    let made = &mut self.bind_groups;
-                    let bind_group = slot.cull_bound.get(key, made, |key| {
-                        device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("Oneiroi Cull"),
-                            layout: &pipelines.layout,
-                            entries: &[
-                                whole(0, &key.rows),
-                                key.args.entry(1),
-                                whole(2, &key.spheres),
-                                whole(3, &key.visible),
-                                whole(4, &culling.indirect),
-                            ],
-                        })
-                    });
-                    cull = Some((bind_group, instances));
-                }
-            }
-            if let Draw::Vertices { .. } = draw {
-                draw = Draw::Indirect {
-                    buffer: culling.indirect.clone(),
-                };
-            }
-        }
-
         let lod_buffers = pipeline.lod.as_ref().and(slot.lod.clone());
         let bind_key = BindKey {
             pipeline: key,
             page: page.clone(),
-            args: uniform.clone(),
-            instanced: extra.clone(),
+            args: args.clone(),
+            instances: instances.clone(),
             records: lod_buffers
                 .as_ref()
                 .map(|buffers| (buffers.records.clone(), buffers.state.clone())),
         };
-        let mut entries = vec![whole(0, page), uniform.entry(1)];
-        if let Some((rows, groups, args, visible)) = &extra {
-            entries.extend(instanced_bindings(rows, groups, args, visible));
+        let mut entries = vec![whole(0, page), args.entry(1)];
+        if let Some(instances) = &instances {
+            entries.extend(instances.entries());
         }
         if let Some(buffers) = &lod_buffers {
             entries.extend(buffers.entries());
@@ -646,10 +408,10 @@ impl DrawStage {
                 entries: &entries,
             })
         });
-        let material = material.and_then(|material| {
+        let material = materials.key.and_then(|material| {
             self.material_draw(index, device, queue, material, &entries, &bind_key)
         });
-        let groups = match (&grouping, &lod_buffers) {
+        let groups = match (&materials.grouping, &lod_buffers) {
             (Some(grouping), Some(buffers)) => Some(self.group_draws(
                 index,
                 device,
@@ -662,42 +424,30 @@ impl DrawStage {
             _ => None,
         };
         // Pages constants are read from first, in the array of the lighting.
-        if with_material {
+        if materials.any() {
             self.bind_lighting(device, queue);
         }
 
-        // Which pieces every patch is cut into, how fine each is drawn and
-        // which are seen, sorted into buckets: recorded with the draw.
-        let prepass = lod_buffers.map(|buffers| {
-            let mut bound = vec![uniform.clone()];
-            if let Some((rows, groups, args, visible)) = &extra {
-                bound.extend([
-                    Slice::whole(rows),
-                    Slice::whole(groups),
-                    args.clone(),
-                    Slice::whole(visible),
-                ]);
-            }
+        work.prepass = lod_buffers.map(|buffers| {
+            let mut bound = vec![args.clone()];
+            bound.extend(instances.iter().flat_map(InstanceBindings::slices));
             bound.extend(buffers.buffers().map(Slice::whole));
             ViewPrepass {
                 page: page.clone(),
                 buffers: bound,
             }
         });
-        let count = prepass.is_some() && count && !casting && self.counts.mark(index);
+        work.count = work.prepass.is_some()
+            && preparing.auto().is_some_and(|auto| auto.count)
+            && !self.is_shadow_view(index)
+            && self.counts.mark(index);
         self.views[index].prepared = Some(Prepared {
             key,
             bind_group,
             material,
             groups,
             draw,
-            work: Work {
-                cull,
-                scatter,
-                prepass,
-                count,
-                groups: grouping.as_ref().map_or(1, |grouping| grouping.groups()),
-            },
+            work,
         });
     }
 }

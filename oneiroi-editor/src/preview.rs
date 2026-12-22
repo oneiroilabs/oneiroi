@@ -26,8 +26,9 @@ use oneiroi_core::{
     store::Handle,
 };
 use oneiroi_wgpu::{
-    AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
-    Scattered, SharedMaterial, ViewMaterial, ViewRun,
+    AutoDetail, DetailBudget, DrawSource, DrawStage, DrawView, GpuExecutor, Instanced,
+    InstancedShape, MeshData, MeshPreview, PipelineCache, Scattered, SharedMaterial, ViewMaterial,
+    ViewRun,
     bake::{BakeMaterial, Baker},
     images::ImageId,
     light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
@@ -531,117 +532,24 @@ impl Shot {
         let mut session = self.session.lock().unwrap();
         let session = &mut *session;
 
-        // From here on the graph runs on the device the interface draws with.
-        // Every kernel and shader there is gets compiled on threads of their
-        // own right away, so that no graph waits for them when it is loaded.
-        if session.engine_mut().executor().gpu().is_none() {
-            let executor = session.engine_mut().executor_mut();
-            executor.attach(device.clone(), queue.clone());
-            let gpu = executor.gpu_mut().expect("it was just attached");
-            let mut registry = NodeRegistry::new();
-            oneiroi_nodes::register(&mut registry);
-            if let Some(cache) =
-                pipeline_cache_dir().and_then(|dir| PipelineCache::open(device, &dir))
-            {
-                gpu.use_pipeline_cache(cache.clone());
-                pipeline.stage.use_pipeline_cache(cache);
-            }
-            let _span = crate::profile::span("prepare.start compiling");
-            crate::profile::mark(format!("device attached: {:?}", device.adapter_info()));
-            gpu.compile_in_background(registry.iter());
-            pipeline
-                .stage
-                .compile_in_background(device, registry.drawables());
-            // The materials most surfaces are drawn with: the default one and
-            // every Standard Material of the usual settings.
-            let default = default_material();
-            let standard = standard_material(&MaterialSettings::default());
-            let tiled = baked_material(&MaterialSettings::default(), BakeDomain::Meters);
-            pipeline.stage.compile_materials_in_background(
-                device,
-                registry.drawables(),
-                &[
-                    SharedMaterial {
-                        wgsl: default.wgsl.clone(),
-                        structure: default.structure,
-                        settings: default.settings,
-                        constants: 0,
-                        textures: 0,
-                    },
-                    SharedMaterial::new(&standard, MaterialSettings::default()),
-                    SharedMaterial::new(default_baked_material(), MaterialSettings::default()),
-                    SharedMaterial::new(&tiled, MaterialSettings::default()),
-                ],
-            );
+        if session.engine().executor().gpu().is_none() {
+            pipeline.attach(session, device, queue);
         }
         compiled(session, &pipeline.stage);
         // What arrived of what was measured of earlier frames, before this
         // one is measured the way the monitor asks.
         session.set_metrics(self.metrics);
         pipeline.stage.set_metrics(device, queue, self.metrics);
-        pipeline.stage.receive_pass_times();
-        session.draw_times.clear();
-        session
-            .draw_times
-            .extend_from_slice(pipeline.stage.pass_times());
-        session.measures_gpu = pipeline.stage.measures_gpu();
+        pipeline.receive_pass_times(session);
         {
             let _span = crate::profile::span("prepare.run");
             session.run();
         }
         session.receive_times();
+        pipeline.update_light(session, device, queue);
+        let (scene, camera) = self.aimed_scene(session, pipeline.sun());
 
-        // The light which was picked, once it is ready.
-        if let Some(environment) = pipeline.lights.update(
-            session.environment.as_ref(),
-            &pipeline.environment,
-            device,
-            queue,
-        ) {
-            pipeline.stage.use_environment(environment.clone());
-            pipeline.environment = environment;
-        }
-        if session.light != *pipeline.lights.light() {
-            session.light = pipeline.lights.light().clone();
-            wake();
-        }
-
-        // Only asked for where they are used, and before the work of the
-        // frame is handed over: what they need comes back with it.
-        let sun = pipeline.environment.sky().sun_illuminance > 0.0;
-        let awaited = session.awaiting();
-        let bounds_shown = (sun || self.frame.is_some())
-            .then(|| session.bounds())
-            .flatten();
-        if !(sun || self.frame.is_some()) {
-            session.forget_awaited_bounds();
-        }
-        let scene = session.scene_to_draw();
-        if session.awaiting() && !awaited {
-            wake();
-        }
-        let mut camera = self.camera;
-        if let Some(request) = self.frame
-            && let Some((center, radius)) = bounds_shown
-        {
-            camera.frame(center, (radius * 3.0).max(0.1));
-            session.framed = Some((request, camera));
-        }
-
-        let scale = viewport.scale_factor();
-        pipeline.bounds = (
-            bounds.x * scale,
-            bounds.y * scale,
-            bounds.width * scale,
-            bounds.height * scale,
-        );
-        // Drawn into light of the size of the widget, which the tonemapper
-        // brings to where the widget is.
-        let size = (
-            (pipeline.bounds.2.round() as u32).max(1),
-            (pipeline.bounds.3.round() as u32).max(1),
-        );
-        pipeline.hdr = Some(pipeline.tonemapper.hdr(device, size));
+        let size = pipeline.fit(device, bounds, viewport.scale_factor());
         let view_projection = camera.view_projection(bounds.width / bounds.height.max(1.0));
         pipeline
             .tonemapper
@@ -667,20 +575,7 @@ impl Shot {
                 count: true,
             }),
         };
-
-        // Images decoded since the last frame, in place of their checker
-        // or of what their file was before it was saved again.
-        let images = pipeline.stage.images(device, queue);
-        let images_changed = pipeline.textures.update(images, device, queue);
-        if images_changed {
-            session.bake_errors.clear();
-        }
-        // What went wrong is shown by the interface, which was laid out
-        // before this was known.
-        if session.image_errors != pipeline.textures.errors() {
-            session.image_errors = pipeline.textures.errors().to_vec();
-            wake();
-        }
+        let images_changed = pipeline.update_images(session, device, queue);
 
         pipeline.drawing = Drawing::Nothing;
         let _span = crate::profile::span("prepare.views");
@@ -697,7 +592,6 @@ impl Shot {
         match &scene.shown {
             Shown::Nothing => {}
             Shown::Drawn(drawn) => {
-                // Every value into a view of its own, all seen the same way.
                 pipeline.stage.clear();
                 // Materials which can be baked are, before anything is drawn
                 // with them: again whenever their values or images changed.
@@ -713,211 +607,15 @@ impl Shot {
                         images_changed,
                     );
                 }
-                let mut counted = Some(0);
-                let mut turned_away = Some(0);
-                // The sun casts the shadows of every surface, each drawn
-                // into its shadow map in a view of its own after the views
-                // of the camera. Copies on points cast none yet.
-                let sky = *pipeline.environment.sky();
-                let shadow = sun
-                    .then(|| session.last_bounds())
-                    .flatten()
-                    .map(|(center, radius)| SunShadow::around(&sky, center, radius));
-                pipeline.stage.cast_shadows(shadow);
-                let shadow_view = shadow.map(|shadow| DrawView {
-                    view_projection: shadow.view_projection,
-                    rings: 1,
-                    auto: view.auto.map(|auto| AutoDetail {
-                        error: SHADOW_ERROR,
-                        viewport: (SHADOW_SIZE as f32, SHADOW_SIZE as f32),
-                        colors: LodColors::Shaded,
-                        count: false,
-                        ..auto
-                    }),
-                    ..view
-                });
                 pipeline.materials.update(
                     &mut pipeline.bakes,
                     &mut pipeline.textures,
                     session,
                     &scene,
                 );
-                let materials = &pipeline.materials;
-                let constants = materials.constants();
-                // Runs of a joined value, next to each other in the same
-                // page, are drawn in one view: a draw for every shader of
-                // their materials.
-                let spans = {
-                    let store = session.engine_mut().parts_mut().0;
-                    runs_of(drawn, |key| store.get(key))
-                };
-                let shown = spans.len();
-                let casting = shadow_view.iter().flat_map(|_| {
-                    spans.iter().enumerate().filter_map(|(index, span)| {
-                        let drawn = drawn[span.start];
-                        let casts =
-                            drawn.drawable.topology == Topology::Surface && drawn.source.is_none();
-                        casts.then_some((shown + index, span.clone(), true))
-                    })
-                });
-                let views = spans
-                    .iter()
-                    .enumerate()
-                    .map(|(index, span)| (index, span.clone(), false))
-                    .chain(casting);
-                for (index, span, casts) in views {
-                    let Drawn {
-                        key,
-                        drawable,
-                        shape,
-                        source,
-                        ..
-                    } = drawn[span.start];
-                    pipeline.stage.shadow_view(index, casts);
-                    let (view, size) = match (casts, shadow_view) {
-                        (true, Some(shadow_view)) => (shadow_view, (SHADOW_SIZE, SHADOW_SIZE)),
-                        _ => (view, size),
-                    };
-                    // What is known of the shape of instances, which the GPU
-                    // culls them with.
-                    let summary = {
-                        let _span = crate::profile::span("views.shape_summary");
-                        shape
-                            .and_then(|(elements, groups)| {
-                                session.shape_summary(&drawable, elements, groups)
-                            })
-                            .cloned()
-                    };
-                    match &drawn[span.clone()] {
-                        [drawn] => pipeline
-                            .stage
-                            .use_material(index, materials.of(drawn, &constants)),
-                        _ => {
-                            let store = session.engine_mut().parts_mut().0;
-                            let start = store.get(key).map_or(0, |handle| handle.offset);
-                            let runs: Vec<ViewRun> = drawn[span.clone()]
-                                .iter()
-                                .map(|run| ViewRun {
-                                    first: store.get(run.key).map_or(0, |handle| {
-                                        (handle.offset - start) / drawable.ty.words
-                                    }),
-                                    material: materials.of(run, &constants),
-                                })
-                                .collect();
-                            pipeline.stage.use_runs(index, &runs);
-                        }
-                    }
-
-                    let (store, executor) = session.engine_mut().parts_mut();
-                    let Some(gpu) = executor.gpu() else {
-                        return;
-                    };
-                    let _span = crate::profile::span("views.prepare_view");
-                    let mut view = view;
-                    if drawable.topology == Topology::Line {
-                        view.color = Vec3::new(1.0, 0.75, 0.3);
-                    }
-                    match shape {
-                        None => {
-                            // All runs of the span, from the first to the end
-                            // of the last.
-                            let handle = store.get(key).map(|handle| {
-                                let last = store.get(drawn[span.end - 1].key).unwrap_or(handle);
-                                Handle {
-                                    len: last.offset + last.len - handle.offset,
-                                    ..handle
-                                }
-                            });
-                            if let Some(handle) = handle
-                                && let Some(page) = gpu.page(handle.page)
-                            {
-                                pipeline.stage.prepare_view(
-                                    index, device, queue, size, &drawable, page, handle, &view,
-                                );
-                                pipeline.drawing = Drawing::Value;
-                            }
-                        }
-                        Some((elements, groups)) if source.is_some() => {
-                            let handles = (store.get(key), store.get(elements), store.get(groups));
-                            if let (Some(points), Some(elements), Some(groups), Some(summary)) =
-                                (handles.0, handles.1, handles.2, &summary)
-                                && let (Some(points_page), Some(page)) =
-                                    (gpu.page(points.page), gpu.page(elements.page))
-                                && let Some(source) = &source
-                            {
-                                let groups_page = gpu.page(groups.page).unwrap_or(points_page);
-                                let scattered = Scattered {
-                                    source,
-                                    elements: (points_page, points),
-                                    groups: (groups_page, groups),
-                                    spheres: &summary.spheres,
-                                    single_step: summary.single_step,
-                                    shape_elements: summary.elements,
-                                    slots: summary.slots,
-                                    budget: SCATTER_BUDGET,
-                                    fade: SCATTER_FADE,
-                                    min_pixels: 1.0,
-                                };
-                                pipeline.stage.prepare_scattered_view(
-                                    index, device, queue, size, &drawable, page, elements,
-                                    scattered, &view,
-                                );
-                                pipeline.drawing = Drawing::Value;
-                            }
-                        }
-                        Some((elements, groups)) => {
-                            let handles = (store.get(key), store.get(elements), store.get(groups));
-                            if let (Some(rows), Some(elements), Some(groups), Some(summary)) =
-                                (handles.0, handles.1, handles.2, &summary)
-                                && let (Some(rows_page), Some(page)) =
-                                    (gpu.page(rows.page), gpu.page(elements.page))
-                            {
-                                // Offsets which are empty may live in no page,
-                                // nothing reads them then.
-                                let groups_page = gpu.page(groups.page).unwrap_or(rows_page);
-                                let instanced = Instanced {
-                                    rows: (rows_page, rows),
-                                    groups: (groups_page, groups),
-                                    spheres: &summary.spheres,
-                                    single_step: summary.single_step,
-                                    elements: summary.elements,
-                                    slots: summary.slots,
-                                    // Smaller than a pixel across is too small
-                                    // to see.
-                                    min_pixels: 1.0,
-                                };
-                                pipeline.stage.prepare_instances_view(
-                                    index, device, queue, size, &drawable, page, elements,
-                                    instanced, &view,
-                                );
-                                pipeline.drawing = Drawing::Value;
-                            }
-                        }
-                    }
-                    // What was counted arrives a few frames later, for every
-                    // surface which is drawn.
-                    if drawable.topology == Topology::Surface && !casts {
-                        counted = counted
-                            .zip(pipeline.stage.triangles(index))
-                            .map(|(a, b)| a + b);
-                        turned_away = turned_away
-                            .zip(pipeline.stage.turned_away(index))
-                            .map(|(a, b)| a + b);
-                    }
-                }
-
-                session.drawn_with = Some(match pipeline.stage.uses_mesh_shaders() {
-                    true => "mesh shaders",
-                    false => "vertex shaders",
-                });
-
-                // The budget adjusts the detail a little every time.
-                let surfaces = drawn
-                    .iter()
-                    .any(|drawn| drawn.drawable.topology == Topology::Surface);
-                session.triangles = counted.filter(|_| surfaces);
-                session.turned_away = turned_away.filter(|_| surfaces);
+                pipeline.prepare_values(session, device, queue, size, drawn, &view);
                 if let (Detail::Triangles(_), Some(triangles)) = (self.detail, session.triangles) {
+                    // The budget adjusts the detail a little every time.
                     pipeline.budget.update(triangles);
                     if !pipeline.budget.settled(triangles) {
                         session.settling = session.settling.max(SETTLE_FRAMES / 3);
@@ -925,23 +623,346 @@ impl Shot {
                 }
             }
             Shown::Mesh { .. } => {
-                if pipeline.uploaded != Some(scene.generation) {
-                    pipeline.uploaded = Some(scene.generation);
-                    let mesh = session.mesh(&scene);
-                    let mesh = mesh.as_ref().map(|mesh| MeshData {
-                        positions: &mesh.positions,
-                        normals: mesh.normals.as_deref(),
-                        indices: &mesh.indices,
-                    });
-                    pipeline.mesh.set_mesh(device, queue, mesh);
-                }
-                pipeline
-                    .mesh
-                    .prepare(device, queue, size, view.view_projection, view.light);
-                pipeline.drawing = Drawing::Mesh;
+                pipeline.prepare_mesh(session, device, queue, size, &scene, &view)
             }
         }
     }
+
+    /// The scene to draw, and the camera to draw it with: aimed at what the
+    /// last edit made if that was asked for and is known. `sun` says
+    /// whether its shadows need the bounds as well.
+    fn aimed_scene(&self, session: &mut Session, sun: bool) -> (Arc<Scene>, OrbitCamera) {
+        // Only asked for where they are used, and before the work of the
+        // frame is handed over: what they need comes back with it.
+        let awaited = session.awaiting();
+        let bounds = match sun || self.frame.is_some() {
+            true => session.bounds(),
+            false => {
+                session.forget_awaited_bounds();
+                None
+            }
+        };
+        let scene = session.scene_to_draw();
+        if session.awaiting() && !awaited {
+            wake();
+        }
+        let mut camera = self.camera;
+        if let (Some(request), Some((center, radius))) = (self.frame, bounds) {
+            camera.frame(center, (radius * 3.0).max(0.1));
+            session.framed = Some((request, camera));
+        }
+        (scene, camera)
+    }
+}
+
+impl PreviewPipeline {
+    /// Runs the graph on the device the interface draws with from here on.
+    /// Every kernel and shader there is gets compiled on threads of their
+    /// own right away, so that no graph waits for them when it is loaded.
+    fn attach(
+        &mut self,
+        session: &mut Session,
+        device: &iced::wgpu::Device,
+        queue: &iced::wgpu::Queue,
+    ) {
+        let executor = session.engine_mut().executor_mut();
+        executor.attach(device.clone(), queue.clone());
+        let gpu = executor.gpu_mut().expect("it was just attached");
+        let mut registry = NodeRegistry::new();
+        oneiroi_nodes::register(&mut registry);
+        if let Some(cache) = pipeline_cache_dir().and_then(|dir| PipelineCache::open(device, &dir))
+        {
+            gpu.use_pipeline_cache(cache.clone());
+            self.stage.use_pipeline_cache(cache);
+        }
+        let _span = crate::profile::span("prepare.start compiling");
+        crate::profile::mark(format!("device attached: {:?}", device.adapter_info()));
+        gpu.compile_in_background(registry.iter());
+        self.stage
+            .compile_in_background(device, registry.drawables());
+        // The materials most surfaces are drawn with: the default one and
+        // every Standard Material of the usual settings.
+        let default = default_material();
+        let standard = standard_material(&MaterialSettings::default());
+        let tiled = baked_material(&MaterialSettings::default(), BakeDomain::Meters);
+        self.stage.compile_materials_in_background(
+            device,
+            registry.drawables(),
+            &[
+                SharedMaterial {
+                    wgsl: default.wgsl.clone(),
+                    structure: default.structure,
+                    settings: default.settings,
+                    constants: 0,
+                    textures: 0,
+                },
+                SharedMaterial::new(&standard, MaterialSettings::default()),
+                SharedMaterial::new(default_baked_material(), MaterialSettings::default()),
+                SharedMaterial::new(&tiled, MaterialSettings::default()),
+            ],
+        );
+    }
+
+    /// Hands what arrived of the passes of earlier frames to the monitor.
+    fn receive_pass_times(&mut self, session: &mut Session) {
+        self.stage.receive_pass_times();
+        session.draw_times.clear();
+        session
+            .draw_times
+            .extend_from_slice(self.stage.pass_times());
+        session.measures_gpu = self.stage.measures_gpu();
+    }
+
+    /// Lights with what was picked, once it is ready.
+    fn update_light(
+        &mut self,
+        session: &mut Session,
+        device: &iced::wgpu::Device,
+        queue: &iced::wgpu::Queue,
+    ) {
+        let picked = session.environment.as_ref();
+        if let Some(environment) = self.lights.update(picked, &self.environment, device, queue) {
+            self.stage.use_environment(environment.clone());
+            self.environment = environment;
+        }
+        if session.light != *self.lights.light() {
+            session.light = self.lights.light().clone();
+            wake();
+        }
+    }
+
+    /// Whether there is a sun, which casts shadows.
+    fn sun(&self) -> bool {
+        self.environment.sky().sun_illuminance > 0.0
+    }
+
+    /// Fits what is drawn into to `bounds`, the widget, whose size in pixels
+    /// it returns: light, which the tonemapper brings to where the widget is.
+    fn fit(&mut self, device: &iced::wgpu::Device, bounds: &Rectangle, scale: f32) -> (u32, u32) {
+        self.bounds = (
+            bounds.x * scale,
+            bounds.y * scale,
+            bounds.width * scale,
+            bounds.height * scale,
+        );
+        let size = (
+            (self.bounds.2.round() as u32).max(1),
+            (self.bounds.3.round() as u32).max(1),
+        );
+        self.hdr = Some(self.tonemapper.hdr(device, size));
+        size
+    }
+
+    /// Takes over images decoded since the last frame, in place of their
+    /// checker or of what their file was before it was saved again, and
+    /// says whether there were any.
+    fn update_images(
+        &mut self,
+        session: &mut Session,
+        device: &iced::wgpu::Device,
+        queue: &iced::wgpu::Queue,
+    ) -> bool {
+        let images = self.stage.images(device, queue);
+        let changed = self.textures.update(images, device, queue);
+        if changed {
+            session.bake_errors.clear();
+        }
+        // What went wrong is shown by the interface, which was laid out
+        // before this was known.
+        if session.image_errors != self.textures.errors() {
+            session.image_errors = self.textures.errors().to_vec();
+            wake();
+        }
+        changed
+    }
+
+    /// Prepares the views of `drawn`, all seen the way `view` is: one for
+    /// every value, or for all runs of a joined one. Every surface is drawn
+    /// into the shadow map of the sun too, in views after those.
+    fn prepare_values(
+        &mut self,
+        session: &mut Session,
+        device: &iced::wgpu::Device,
+        queue: &iced::wgpu::Queue,
+        size: (u32, u32),
+        drawn: &[Drawn],
+        view: &DrawView,
+    ) {
+        let sky = *self.environment.sky();
+        let shadow = (self.sun().then(|| session.last_bounds()).flatten())
+            .map(|(center, radius)| SunShadow::around(&sky, center, radius));
+        self.stage.cast_shadows(shadow);
+        let shadow_view = shadow.map(|shadow| DrawView {
+            view_projection: shadow.view_projection,
+            rings: 1,
+            auto: view.auto.map(|auto| AutoDetail {
+                error: SHADOW_ERROR,
+                viewport: (SHADOW_SIZE as f32, SHADOW_SIZE as f32),
+                colors: LodColors::Shaded,
+                count: false,
+                ..auto
+            }),
+            ..*view
+        });
+
+        // What is known of the shapes of instances, which the GPU culls them
+        // with.
+        {
+            let _span = crate::profile::span("views.shape_summary");
+            for drawn in drawn {
+                if let Some((elements, groups)) = drawn.shape {
+                    session.shape_summary(&drawn.drawable, elements, groups);
+                }
+            }
+        }
+        let store = session.engine().store();
+        let Some(gpu) = session.engine().executor().gpu() else {
+            return;
+        };
+        let constants = self.materials.constants();
+        let spans = runs_of(drawn, |key| store.get(key));
+        let (mut triangles, mut turned_away) = (Some(0), Some(0));
+        let views = [
+            Some((*view, size)),
+            shadow_view.map(|view| (view, (SHADOW_SIZE, SHADOW_SIZE))),
+        ];
+        for (casts, (view, size)) in [false, true].into_iter().zip(views.into_iter().flatten()) {
+            for (index, span) in spans.iter().enumerate() {
+                let runs = &drawn[span.clone()];
+                let first = &runs[0];
+                let surface = first.drawable.topology == Topology::Surface;
+                // Copies on points cast no shadow yet.
+                if casts && (!surface || first.source.is_some()) {
+                    continue;
+                }
+                let index = index + if casts { spans.len() } else { 0 };
+                self.stage.shadow_view(index, casts);
+                match runs {
+                    [drawn] => {
+                        let material = self.materials.of(drawn, &constants);
+                        self.stage.use_material(index, material);
+                    }
+                    _ => {
+                        let offset = |drawn: &Drawn| store.get(drawn.key).map(|at| at.offset);
+                        let start = offset(first).unwrap_or(0);
+                        let runs: Vec<ViewRun> = runs
+                            .iter()
+                            .map(|run| ViewRun {
+                                first: offset(run)
+                                    .map_or(0, |at| (at - start) / run.drawable.ty.words),
+                                material: self.materials.of(run, &constants),
+                            })
+                            .collect();
+                        self.stage.use_runs(index, &runs);
+                    }
+                }
+                let mut view = view;
+                if !surface {
+                    view.color = Vec3::new(1.0, 0.75, 0.3);
+                }
+                if let Some(source) = draw_source(session, gpu, runs) {
+                    let _span = crate::profile::span("views.prepare_view");
+                    let drawable = &first.drawable;
+                    self.stage
+                        .prepare_view(index, device, queue, size, drawable, source, &view);
+                    self.drawing = Drawing::Value;
+                }
+                // What was counted arrives a few frames later, for every
+                // surface which is drawn.
+                if surface && !casts {
+                    let sum = |sum: Option<u32>, of: Option<u32>| Some(sum? + of?);
+                    triangles = sum(triangles, self.stage.triangles(index));
+                    turned_away = sum(turned_away, self.stage.turned_away(index));
+                }
+            }
+        }
+
+        session.drawn_with = Some(match self.stage.uses_mesh_shaders() {
+            true => "mesh shaders",
+            false => "vertex shaders",
+        });
+        let surfaces = drawn
+            .iter()
+            .any(|drawn| drawn.drawable.topology == Topology::Surface);
+        session.triangles = triangles.filter(|_| surfaces);
+        session.turned_away = turned_away.filter(|_| surfaces);
+    }
+
+    fn prepare_mesh(
+        &mut self,
+        session: &mut Session,
+        device: &iced::wgpu::Device,
+        queue: &iced::wgpu::Queue,
+        size: (u32, u32),
+        scene: &Scene,
+        view: &DrawView,
+    ) {
+        if self.uploaded != Some(scene.generation) {
+            self.uploaded = Some(scene.generation);
+            let mesh = session.mesh(scene);
+            let mesh = mesh.as_ref().map(|mesh| MeshData {
+                positions: &mesh.positions,
+                normals: mesh.normals.as_deref(),
+                indices: &mesh.indices,
+            });
+            self.mesh.set_mesh(device, queue, mesh);
+        }
+        self.mesh
+            .prepare(device, queue, size, view.view_projection, view.light);
+        self.drawing = Drawing::Mesh;
+    }
+}
+
+/// Where what a view draws is: all of `runs`, one after the other in the
+/// same page. `None` while any of it is missing.
+fn draw_source<'a>(
+    session: &'a Session,
+    gpu: &'a GpuExecutor,
+    runs: &'a [Drawn],
+) -> Option<DrawSource<'a>> {
+    let store = session.engine().store();
+    let placed = |key| {
+        let handle = store.get(key)?;
+        Some((gpu.page(handle.page)?, handle))
+    };
+    let first = &runs[0];
+    let (page, handle) = placed(first.key)?;
+    let Some((elements, groups)) = first.shape else {
+        let last = store.get(runs[runs.len() - 1].key).unwrap_or(handle);
+        let all = Handle {
+            len: last.offset + last.len - handle.offset,
+            ..handle
+        };
+        return Some(DrawSource::Elements(page, all));
+    };
+    let summary = session.known_summary((elements, groups))?;
+    let groups = store.get(groups)?;
+    let shape = InstancedShape {
+        elements: placed(elements)?,
+        // Offsets which are empty may live in no page, nothing reads them
+        // then.
+        groups: (gpu.page(groups.page).unwrap_or(page), groups),
+        spheres: &summary.spheres,
+        single_step: summary.single_step,
+        slots: summary.slots,
+    };
+    // Smaller than a pixel across is too small to see.
+    let min_pixels = 1.0;
+    Some(match &first.source {
+        Some(source) => DrawSource::Scattered(Scattered {
+            source,
+            elements: (page, handle),
+            shape,
+            budget: SCATTER_BUDGET,
+            fade: SCATTER_FADE,
+            min_pixels,
+        }),
+        None => DrawSource::Instances(Instanced {
+            rows: (page, handle),
+            shape,
+            min_pixels,
+        }),
+    })
 }
 
 /// What the materials of the session are drawn with this frame. Found once

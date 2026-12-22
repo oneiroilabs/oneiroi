@@ -4,10 +4,20 @@ use std::num::NonZeroU32;
 
 use oneiroi_core::{
     node::Drawable,
-    shader::{LOD_GROUP_WORDS, LOD_RECORD_WORDS, LOD_VIEWS_WORDS},
+    shader::{
+        LOD_GROUP_WORDS, LOD_RECORD_WORDS, LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader,
+        MAX_LOD_LEVEL, eye_of, mirrors,
+    },
 };
 
-use super::{pipelines::DrawKey, uniforms::Slice};
+use super::{
+    AutoDetail, DrawStage,
+    pipelines::{DrawKey, bucket_vertices},
+    prepare::{Preparing, ViewMaterials},
+    runs::Grouping,
+    uniforms::{Slice, UniformSlot},
+    view::Draw,
+};
 use crate::background::PipelineCache;
 
 /// How many records the LOD prepass has for the pieces of patches which
@@ -229,6 +239,96 @@ impl LodBuffers {
                 resource: self.state.as_entire_binding(),
             },
         ]
+    }
+}
+
+impl DrawStage {
+    /// Draws elements from `offset` on, each patch as fine as `auto` asks
+    /// for where it is. `patches` is how many elements or instances the
+    /// prepass goes over, and how many patches those can have.
+    pub(super) fn lod_draw(
+        &mut self,
+        preparing: &Preparing<'_>,
+        method: LodMethod,
+        auto: AutoDetail,
+        materials: &ViewMaterials,
+        offset: u32,
+        (patches, capacity): (u32, u32),
+    ) -> (Slice, Draw) {
+        let (index, view) = (preparing.index, preparing.view);
+        // Room for the pieces of patches which are cut: a patch which has
+        // none left stays whole.
+        let (extra, max_split) = match preparing.drawable.split {
+            true => (LOD_EXTRA_RECORDS, LodShader::MAX_SPLIT),
+            false => (0, 1),
+        };
+        let groups = materials.groups();
+        let args = LodArgs {
+            view_projection: view.view_projection.to_cols_array_2d(),
+            light: view.light.extend(0.0).to_array(),
+            color: view.color.extend(1.0).to_array(),
+            // A material seen from both sides turns nothing away.
+            eye: match materials.one_sided {
+                true => eye_of(view.view_projection),
+                false => [0.0; 4],
+            },
+            viewport: preparing.viewport(),
+            // 0 would ask for more steps than any number.
+            error: auto.error.max(1e-3),
+            offset,
+            max_level: auto.max_level.min(match method {
+                LodMethod::MeshShader => LodShader::MESH_MAX_LEVEL,
+                LodMethod::VertexPulling => MAX_LOD_LEVEL,
+            }),
+            debug: auto.colors as u32,
+            patches,
+            capacity,
+            extra,
+            max_split,
+            runs: materials.grouping.as_ref().map_or(0, Grouping::runs),
+            groups,
+            mirrored: mirrors(view.view_projection) as u32,
+            _padding: [0; 3],
+        };
+        let args = self.set_args(index, UniformSlot::Args, &args);
+
+        let slot = &mut self.views[index];
+        let buffers = slot
+            .lod
+            .get_or_insert_with(|| LodBuffers::new(preparing.device));
+        let table = match &materials.grouping {
+            Some(grouping) => &grouping.table[..],
+            None => &[],
+        };
+        let records = capacity + extra;
+        buffers.fit(preparing.device, records, table.len() as u32, groups);
+        // The run table behind the records, written again only when it or
+        // where it goes changes.
+        if !table.is_empty() {
+            let at = u64::from(records) * LOD_RECORD_WORDS;
+            let written = slot.run_table.as_ref().is_some_and(|(records, of, words)| {
+                *records == buffers.records && *of == at && words[..] == *table
+            });
+            if !written {
+                let words = bytemuck::cast_slice(table);
+                preparing
+                    .queue
+                    .write_buffer(&buffers.records, at * 4, words);
+                slot.run_table = Some((buffers.records.clone(), at, table.to_vec()));
+            }
+        }
+        let state = buffers.state.clone();
+        let draw = match method {
+            LodMethod::MeshShader => Draw::Tasks { state },
+            LodMethod::VertexPulling => Draw::Buckets {
+                state,
+                vertices: self
+                    .bucket_vertices
+                    .get_or_insert_with(|| bucket_vertices(preparing.device))
+                    .clone(),
+            },
+        };
+        (args, draw)
     }
 }
 

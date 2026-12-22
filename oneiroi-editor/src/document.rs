@@ -389,7 +389,6 @@ pub struct ShapeSummary {
     pub spheres: Vec<[f32; 4]>,
     /// See [`Drawable::single_step`].
     pub single_step: Option<SingleStep>,
-    pub elements: u32,
     /// How many elements the longest group has.
     pub slots: u32,
 }
@@ -519,6 +518,10 @@ impl Session {
                 Light::Ready | Light::Loading => None,
             })
             .cloned()
+    }
+
+    pub fn engine(&self) -> &Engine<DeferredExecutor> {
+        &self.engine
     }
 
     pub fn engine_mut(&mut self) -> &mut Engine<DeferredExecutor> {
@@ -729,7 +732,6 @@ impl Session {
                 key,
                 spheres,
                 single_step: (drawable.single_step)(&words),
-                elements: len as u32,
                 slots: ranges
                     .iter()
                     .map(|range| range.len() as u32)
@@ -737,7 +739,12 @@ impl Session {
                     .unwrap_or(0),
             });
         }
-        self.summaries.iter().find(|summary| summary.key == key)
+        self.known_summary(key)
+    }
+
+    /// The [`Session::shape_summary`] of a shape which was asked for before.
+    pub fn known_summary(&self, shape: (ContentKey, ContentKey)) -> Option<&ShapeSummary> {
+        self.summaries.iter().find(|summary| summary.key == shape)
     }
 
     /// A sphere around all instances: the one around each group of the

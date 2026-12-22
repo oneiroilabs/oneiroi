@@ -1,7 +1,11 @@
 //! Finding the instances worth drawing.
 
-use oneiroi_core::shader::{self, CULL_WORDS};
+use oneiroi_core::shader::{self, CULL_WORDS, CullArgs};
 
+use super::{
+    DrawStage, bound::whole, instanced::Instanced, pipelines::Job, prepare::Preparing,
+    uniforms::UniformSlot, view::CullKey,
+};
 use crate::background::PipelineCache;
 
 /// The pipelines which find the instances worth drawing, see
@@ -19,7 +23,7 @@ pub(super) struct CullPipelines {
 pub(super) struct Culling {
     pub(super) spheres: wgpu::Buffer,
     /// What `spheres` holds, so they are only uploaded when they change.
-    pub(super) uploaded: Vec<[f32; 4]>,
+    uploaded: Vec<[f32; 4]>,
     pub(super) visible: wgpu::Buffer,
     pub(super) indirect: wgpu::Buffer,
 }
@@ -111,5 +115,77 @@ impl Culling {
             self.spheres = Self::storage(device, "Oneiroi Spheres", spheres.next_power_of_two());
             self.uploaded.clear();
         }
+    }
+
+    /// Uploads the spheres of a shape, unless it still is the last one: it
+    /// seldom changes while its instances are drawn.
+    pub(super) fn upload(&mut self, queue: &wgpu::Queue, spheres: &[[f32; 4]]) {
+        if !spheres.is_empty() && self.uploaded != spheres {
+            queue.write_buffer(&self.spheres, 0, bytemuck::cast_slice(spheres));
+            self.uploaded.clear();
+            self.uploaded.extend_from_slice(spheres);
+        }
+    }
+}
+
+impl DrawStage {
+    /// Whether instances can be culled. Compiles what does it, at once if
+    /// no other thread is at it already.
+    pub(super) fn cull_ready(&mut self, device: &wgpu::Device) -> bool {
+        if self.cull.is_none() {
+            if self.is_pending(Job::Cull) {
+                self.hurry(Job::Cull);
+                return false;
+            }
+            self.cull = Some(self.source().cull(device));
+        }
+        true
+    }
+
+    /// The bind group which finds the ones worth drawing among `count`
+    /// instances, each drawn with `vertices` if its detail is fixed.
+    pub(super) fn cull_work(
+        &mut self,
+        preparing: &Preparing<'_>,
+        instanced: &Instanced<'_>,
+        count: u32,
+        vertices: u32,
+    ) -> wgpu::BindGroup {
+        let index = preparing.index;
+        let args = CullArgs {
+            view_projection: preparing.view.view_projection.to_cols_array_2d(),
+            viewport: preparing.viewport(),
+            min_pixels: instanced.min_pixels,
+            rows_offset: instanced.rows.1.offset,
+            rows: count,
+            slots: instanced.shape.slots,
+            vertices,
+            _padding: 0,
+        };
+        let args = self.set_args(index, UniformSlot::Cull, &args);
+        let pipelines = self.cull.as_ref().expect("the view waited for it");
+        let slot = &mut self.views[index];
+        let culling = slot.culling.as_ref().expect("made with the instances");
+        let key = CullKey {
+            rows: instanced.rows.0.clone(),
+            args,
+            spheres: culling.spheres.clone(),
+            visible: culling.visible.clone(),
+        };
+        slot.cull_bound.get(key, &mut self.bind_groups, |key| {
+            preparing
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Oneiroi Cull"),
+                    layout: &pipelines.layout,
+                    entries: &[
+                        whole(0, &key.rows),
+                        key.args.entry(1),
+                        whole(2, &key.spheres),
+                        whole(3, &key.visible),
+                        whole(4, &culling.indirect),
+                    ],
+                })
+        })
     }
 }
