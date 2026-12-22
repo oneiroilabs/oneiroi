@@ -87,6 +87,8 @@ struct Seen {
     pieces: usize,
     cut: usize,
     hidden: usize,
+    /// Whether it is hidden does not depend on rounding.
+    sure: usize,
     turned_away: usize,
     drawn: usize,
     /// Drawn, and no finer than it has to be.
@@ -225,6 +227,39 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32], small: f32) 
     }
     assert_eq!(turn < 0.0, mirrored, "triangles turn by {turn}");
     (most, left_out)
+}
+
+/// Whether all points a piece is looked at are beyond the same side of what
+/// the camera sees, as `lod_beyond` finds out, worked out here. `None`
+/// where a point is so close to a side that rounding decides.
+fn is_hidden<S: Surface>(args: &LodArgs, patch: &S, sub: u32) -> Option<bool> {
+    let view_projection = Mat4::from_cols_array_2d(&args.view_projection);
+    let cut = |at: f32, place: u32, cuts: u32| (place as f32 + at) / (1u32 << cuts) as f32;
+    // How far the point which is least beyond each side is beyond it.
+    let mut least = [f32::INFINITY; 5];
+    for (row, step) in (0..3).flat_map(|row| (0..5).map(move |step| (row, step))) {
+        for (u, v) in [
+            (step as f32 / 4.0, row as f32 / 2.0),
+            (row as f32 / 2.0, step as f32 / 4.0),
+        ] {
+            let u = cut(u, sub & 0xff, (sub >> 16) & 0xf);
+            let v = cut(v, (sub >> 8) & 0xff, (sub >> 20) & 0xf);
+            let clip = view_projection * patch.point(u, v).0.extend(1.0);
+            let reach = clip.w * 1.5;
+            let beyond = [
+                -clip.x - reach,
+                clip.x - reach,
+                -clip.y - reach,
+                clip.y - reach,
+                -clip.w,
+            ];
+            for (least, beyond) in least.iter_mut().zip(beyond) {
+                *least = least.min(beyond);
+            }
+        }
+    }
+    let most = least.into_iter().fold(f32::NEG_INFINITY, f32::max);
+    (most.abs() > 1e-4).then_some(most > 0.0)
 }
 
 fn storage(device: &wgpu::Device, label: &str, words: &[u32]) -> wgpu::Buffer {
@@ -457,6 +492,10 @@ fn compare<S: Surface>(
             );
         }
         let (hidden, turned_away) = (flags & 1 != 0, flags & 2 != 0);
+        if let Some(is_hidden) = is_hidden(&args, &patches[got[0] as usize], got[1]) {
+            assert_eq!(hidden, is_hidden, "{what}: beyond what is seen");
+            seen.sure += 1;
+        }
         let bucket = got[8];
         if hidden || turned_away {
             assert_eq!(
@@ -577,6 +616,7 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
     );
     eprintln!("{seen:?}");
     assert!(seen.cut > 0, "nothing was cut: {seen:?}");
+    assert!(seen.sure > seen.pieces * 9 / 10, "too close: {seen:?}");
     assert!(seen.hidden > 0, "nothing was hidden: {seen:?}");
     assert!(seen.turned_away > 0, "nothing faced away: {seen:?}");
     assert!(seen.tight > 0, "nothing was too small: {seen:?}");
