@@ -157,25 +157,25 @@ fn distribute_points(index: u32) -> {distributed} {{
     if (in_seed_len() > 0u) {{
         seed = in_seed(0u);
     }}
-    var strategy = 0u;
+    var strategy = Strategy_Random;
     if (in_strategy_len() > 0u) {{
-        strategy = min(in_strategy(0u), 2u);
+        strategy = min(in_strategy(0u), Strategy_GridRandom);
     }}
-    var spacing = 0u;
+    var spacing = Spacing_Even;
     if (in_spacing_len() > 0u) {{
-        spacing = min(in_spacing(0u), 1u);
+        spacing = min(in_spacing(0u), Spacing_FollowSurface);
     }}
     var jitter = 1.0;
     if (in_jitter_len() > 0u) {{
         jitter = in_jitter(0u);
     }}
-    var domain = 0u;
+    var domain = Domain_Outline;
     if (in_domain_len() > 0u) {{
-        domain = min(in_domain(0u), 2u);
+        domain = min(in_domain(0u), Domain_Edges);
     }}
     var recipe = DistributeRecipe(group, index - in_shape_start(group), seed, strategy, domain, jitter, density, 0.0, 0.0, 1u, 1u, 1u, 0u, 0.0);
     // A surface has only its outline so far.
-    if (domain == 0u) {{
+    if (domain == Domain_Outline) {{
         let measure = distribute_measure(index, density, strategy, spacing);
         recipe.size = measure.size;
         recipe.stretch = measure.stretch;
@@ -261,8 +261,6 @@ unsafe impl<D: DataType> Zeroable for Scattered<D> {}
 unsafe impl<D: DataType> Pod for Scattered<D> {}
 
 impl<D: Distributable> DataType for Scattered<D> {
-    type ConfigurationOptions = ();
-
     /// Only how the elements are laid out: a value of it is of a type of
     /// [`scattered_type`], which names the shape as well.
     const NAME: &'static str = D::DISTRIBUTION.2;
@@ -416,12 +414,8 @@ impl<D: Distributable + Shape, S: Shape> Pair<D, S> {
 fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static [PortDecl]) {
     struct Inputs<D, S>(PhantomData<(D, S)>);
     impl<D: Distributable, S: Shape> Inputs<D, S> {
-        const PORTS: &'static [PortDecl] = &[
-            PortDecl::new::<Distributed<D>>("points").required(),
-            PortDecl::new::<S>("shape").grouped(),
-            PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-            PortDecl::new::<u32>("align").choices(Align::CHOICES),
-        ];
+        const PORTS: &'static [PortDecl] =
+            &INSTANCE.inputs_of::<4>(&[Distributed::<D>::INFO, S::INFO]);
     }
     let output = PortDecl::of("instances", scattered_type::<D, S>())
         .grouped()
@@ -434,17 +428,7 @@ fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static
 fn register_distributable<D: Surface + Distributable + Shape>(registry: &mut NodeRegistry) {
     struct Ports<D>(PhantomData<D>);
     impl<D: Distributable> Ports<D> {
-        const INPUTS: &'static [PortDecl] = &[
-            PortDecl::new::<D>("shape").grouped().required(),
-            PortDecl::new::<f32>("density")
-                .with_default(&[DEFAULT_DENSITY])
-                .one(),
-            PortDecl::new::<u32>("seed").with_default(&[0u32]).one(),
-            PortDecl::new::<u32>("strategy").choices(Strategy::CHOICES),
-            PortDecl::new::<u32>("spacing").choices(Spacing::CHOICES),
-            PortDecl::new::<f32>("jitter").with_default(&[1.0f32]).one(),
-            PortDecl::new::<u32>("domain").choices(Domain::CHOICES),
-        ];
+        const INPUTS: &'static [PortDecl] = &DISTRIBUTE.inputs_of::<7>(&[D::INFO]);
         const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<Distributed<D>>("points")];
     }
     let node = version(&DISTRIBUTE, D::NAME, |id| NodeDef {

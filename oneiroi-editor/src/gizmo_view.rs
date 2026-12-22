@@ -12,6 +12,7 @@ use glam::{Mat4, Vec2, Vec3};
 use iced::{
     Color, Point, Rectangle, Renderer, Size, Theme, keyboard, mouse,
     widget::canvas::{self, Event, Frame, Geometry, Path, Stroke},
+    window,
 };
 use oneiroi_nodes::meta::gizmo::{Constraint, Gizmo, Guide, Point as Point3};
 use oneiroi_wgpu::orbit::OrbitCamera;
@@ -22,7 +23,8 @@ use crate::document::Session;
 const PICK: f32 = 8.0;
 
 /// The gizmo of the selected node, over the preview. It publishes which
-/// handle is dragged where.
+/// handle is dragged where, once a frame at most: every edit runs the graph
+/// again, and a mouse moves many times between two frames.
 pub struct GizmoOverlay {
     pub gizmo: Gizmo,
     pub session: Arc<Mutex<Session>>,
@@ -42,6 +44,8 @@ struct Drag {
 #[derive(Debug, Default)]
 pub struct State {
     drag: Option<Drag>,
+    /// Whether the cursor moved since where it drags to was published.
+    moved: bool,
     /// Shift locks a free handle to the axis it is dragged most along.
     shift: bool,
 }
@@ -175,6 +179,33 @@ impl GizmoOverlay {
     }
 }
 
+impl State {
+    /// Where the handle is dragged to, if it moved since this was asked.
+    fn take_move(
+        &mut self,
+        gizmo: &Gizmo,
+        lens: &Lens,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+    ) -> Option<(usize, Point3)> {
+        let drag = self.drag?;
+        if !std::mem::take(&mut self.moved) {
+            return None;
+        }
+        // Outside the canvas too, so a handle can be dragged as far as the
+        // window goes.
+        let position = cursor.position()?;
+        let position = Vec2::new(position.x - bounds.x, position.y - bounds.y);
+        let mut to = drag.from + lens.on(drag.space, drag.from, position)? - drag.grab;
+        let free = gizmo.handles.get(drag.handle)?.constraint == Constraint::Free;
+        if self.shift && free {
+            let axis = main_axis(to - drag.from);
+            to = drag.from + axis * (to - drag.from).dot(axis);
+        }
+        Some((drag.handle, to.to_array()))
+    }
+}
+
 impl canvas::Program<(usize, Point3)> for GizmoOverlay {
     type State = State;
 
@@ -204,25 +235,29 @@ impl canvas::Program<(usize, Point3)> for GizmoOverlay {
                     grab,
                     space,
                 });
+                state.moved = false;
                 Some(canvas::Action::request_redraw().and_capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let drag = state.drag?;
-                // Outside the canvas too, so a handle can be dragged as far
-                // as the window goes.
-                let position = cursor.position()?;
-                let position = Vec2::new(position.x - bounds.x, position.y - bounds.y);
-                let mut to = drag.from + lens.on(drag.space, drag.from, position)? - drag.grab;
-                let free = self.gizmo.handles[drag.handle].constraint == Constraint::Free;
-                if state.shift && free {
-                    let axis = main_axis(to - drag.from);
-                    to = drag.from + axis * (to - drag.from).dot(axis);
-                }
-                Some(canvas::Action::publish((drag.handle, to.to_array())).and_capture())
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.drag.take()?;
+                state.drag?;
+                state.moved = true;
                 Some(canvas::Action::request_redraw().and_capture())
+            }
+            // What this publishes is still part of the frame about to be
+            // drawn, so the handle is where the cursor is.
+            Event::Window(window::Event::RedrawRequested(_)) => state
+                .take_move(&self.gizmo, &lens, bounds, cursor)
+                .map(canvas::Action::publish),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                state.drag?;
+                // Where it was let go, if no frame came after it moved there.
+                let last = state.take_move(&self.gizmo, &lens, bounds, cursor);
+                state.drag = None;
+                let action = match last {
+                    Some(last) => canvas::Action::publish(last),
+                    None => canvas::Action::request_redraw(),
+                };
+                Some(action.and_capture())
             }
             _ => None,
         }
@@ -328,6 +363,8 @@ impl canvas::Program<(usize, Point3)> for GizmoOverlay {
 
 #[cfg(test)]
 mod tests {
+    use oneiroi_nodes::meta::gizmo::Handle;
+
     use super::*;
 
     fn lens() -> Lens {
@@ -379,5 +416,78 @@ mod tests {
     fn shift_takes_the_axis_moved_along_the_most() {
         assert_eq!(main_axis(Vec3::new(0.1, -0.5, 0.2)), Vec3::Y);
         assert_eq!(main_axis(Vec3::new(2.0, 1.0, -1.0)), Vec3::X);
+    }
+
+    /// A gizmo of one handle at `at`, seen through [`lens`].
+    fn overlay(at: Vec3) -> GizmoOverlay {
+        let document = crate::document::Document::example();
+        let session = document.session();
+        let mut camera = OrbitCamera::default();
+        camera.yaw_pitch_delta(0.4, -0.3);
+        session.lock().unwrap().camera = Some(camera);
+        GizmoOverlay {
+            gizmo: Gizmo {
+                handles: vec![Handle {
+                    at: at.to_array(),
+                    port: "points",
+                    element: 0,
+                    constraint: Constraint::Plane([0.0, 0.0, 1.0]),
+                }],
+                guides: Vec::new(),
+            },
+            session,
+        }
+    }
+
+    #[test]
+    fn a_drag_is_published_once_a_frame_where_the_cursor_is_then() {
+        use canvas::Program;
+        let at = Vec3::new(0.2, 0.1, 0.0);
+        let overlay = overlay(at);
+        let bounds = Rectangle::new(Point::new(30.0, 20.0), Size::new(800.0, 600.0));
+        let mut state = State::default();
+        let mut send = |event: Event, over: Vec3| {
+            let seen = lens().project(over).unwrap();
+            let cursor = mouse::Cursor::Available(Point::new(bounds.x + seen.x, bounds.y + seen.y));
+            overlay
+                .update(&mut state, &event, bounds, cursor)
+                .and_then(|action| action.into_inner().0)
+        };
+        let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let moved = || {
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::ORIGIN,
+            })
+        };
+        let redraw = || Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+        let near = |published: Option<(usize, Point3)>, to: Vec3| {
+            let (handle, at) = published.expect("the drag is published");
+            assert_eq!(handle, 0);
+            assert!(
+                Vec3::from_array(at).distance(to) < 1e-3,
+                "{at:?} is not {to}"
+            );
+        };
+
+        // A cursor which only passes by drags nothing.
+        assert_eq!(send(moved(), at), None);
+        assert_eq!(send(redraw(), at), None);
+
+        assert_eq!(send(press(), at), None);
+        assert_eq!(send(redraw(), at), None, "nothing moved yet");
+        let path = [0.3, 0.4, 0.5].map(|x| Vec3::new(x, 0.1, 0.0));
+        for point in path {
+            assert_eq!(send(moved(), point), None);
+        }
+        near(send(redraw(), path[2]), path[2]);
+        assert_eq!(send(redraw(), path[2]), None, "published already");
+
+        // Let go before the next frame, it still ends up under the cursor.
+        let last = Vec3::new(0.6, -0.2, 0.0);
+        assert_eq!(send(moved(), last), None);
+        near(send(release(), last), last);
+        assert_eq!(send(moved(), at), None);
+        assert_eq!(send(redraw(), at), None, "it was let go");
     }
 }

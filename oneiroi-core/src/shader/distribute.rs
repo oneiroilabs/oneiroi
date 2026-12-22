@@ -5,10 +5,17 @@ use std::fmt::Write;
 
 use crate::{
     node::{Drawable, Topology},
-    shader::{ShaderError, draw::draw_pieces, validate},
+    shader::{PCG, ROTATE_WGSL, SURFACE_POINT, ShaderError, draw::draw_pieces, validate},
+    types::{Domain, Spacing, Strategy},
 };
 
-const DISTRIBUTE: &str = include_str!("wgsl/distribute.wgsl");
+const DISTRIBUTE: &str = crate::wgsl!(
+    Domain::WGSL,
+    Strategy::WGSL,
+    Spacing::WGSL,
+    PCG,
+    include_str!("wgsl/distribute.wgsl"),
+);
 
 /// How many words [`probe_distribute`] writes for a point: where it is in
 /// the tree (group, element, base cell, level and cell), then its
@@ -25,14 +32,6 @@ fn distribute_common(out: &mut String, drawable: &Drawable) -> Result<(), Shader
             message: "only points on surfaces are spread on the GPU so far".into(),
         });
     }
-    let _ = writeln!(
-        out,
-        "struct SurfacePoint {{
-    position: vec3<f32>,
-    normal: vec3<f32>,
-}}
-"
-    );
     draw_pieces(out, drawable, false);
     surface_glue(out);
     Ok(())
@@ -76,11 +75,8 @@ pub fn distribute_surface(surface: &str, piece: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "struct SurfacePoint {{
-    position: vec3<f32>,
-    normal: vec3<f32>,
-}}
-
+        "{SURFACE_POINT}
+{ROTATE_WGSL}
 {}
 
 fn surface_point(piece: {piece}, uv: vec2<f32>) -> SurfacePoint {{

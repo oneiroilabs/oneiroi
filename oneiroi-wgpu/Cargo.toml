@@ -27,6 +27,7 @@ wgpu.workspace = true
 
 [dev-dependencies]
 oneiroi-nodes.workspace = true
+oneiroi-perf.workspace = true
 
 [lints]
 workspace = true

@@ -186,6 +186,23 @@ pub enum Class {
     Indirect,
 }
 
+impl Class {
+    /// A short name for the kind of instruction.
+    pub fn name(self) -> &'static str {
+        match self {
+            Class::Wait => "wait",
+            Class::Valu => "valu",
+            Class::Salu => "salu",
+            Class::Smem => "smem",
+            Class::Vmem => "vmem",
+            Class::Lds => "lds",
+            Class::Branch { .. } => "branch",
+            Class::Immediate => "other",
+            Class::Silent | Class::Indirect => "?",
+        }
+    }
+}
+
 /// How the instruction of `length` bytes at the start of `code`, at byte
 /// `at` of its code, shows in the trace.
 pub fn class(code: &[u8], at: u64, length: usize) -> Class {

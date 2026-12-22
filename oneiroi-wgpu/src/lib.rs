@@ -7,12 +7,13 @@ pub mod images;
 pub mod light;
 pub mod mesh;
 pub mod orbit;
+mod timestamps;
 
 pub use background::PipelineCache;
 pub use budget::DetailBudget;
 pub use draw::{
-    AutoDetail, DrawStage, DrawView, Instanced, Scattered, SharedMaterial, SharedPipelines,
-    ViewMaterial, ViewRun,
+    AutoDetail, DrawStage, DrawView, Instanced, PassKind, PassTime, Scattered, SharedMaterial,
+    SharedPipelines, ViewMaterial, ViewRun,
 };
 pub use executor::{
     DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, SMALL_ON_CPU,

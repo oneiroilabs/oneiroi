@@ -44,6 +44,11 @@ pub fn regions(capture: &Capture) -> Vec<Region> {
     out
 }
 
+/// The longest the command processor takes from one barrier to the next or
+/// to an event, in µs. Within a submit, 11 captures of the scatter bench
+/// have at most 2.4, and at least 9.3 between two.
+const BETWEEN_BARRIERS: f64 = 5.0;
+
 /// A time between two waves when none ran, and the events on either side.
 #[derive(Debug, PartialEq)]
 pub struct Gap {
@@ -60,14 +65,25 @@ impl Gap {
         self.span.1 - self.span.0
     }
 
-    /// Whether the command processor reached the event after the gap only
-    /// in its second half: then the GPU sat idle because nothing was
-    /// handed to it yet (the CPU between submits, or a wait before the
-    /// submit), not because it held back work it had (a barrier, a cache
-    /// flush).
-    pub fn issued_late(&self, capture: &Capture) -> Option<bool> {
+    /// Whether the GPU sat idle because nothing was handed to it yet (the
+    /// CPU between submits, or a wait before the submit), not because it
+    /// held back work it had (a barrier, a cache flush).
+    ///
+    /// The command processor reaches the next event only once the barriers
+    /// before it are done, so an event issued late says nothing by itself:
+    /// without work, it is not at a barrier either.
+    pub fn starved(&self, capture: &Capture) -> Option<bool> {
         let issued = capture.events[self.after?].issued;
-        Some(issued > self.span.0 + self.idle() / 2.0)
+        let (start, end) = self.span;
+        let (mut longest, mut done) = (0.0f64, start);
+        for barrier in &capture.barriers {
+            if barrier.end > done && barrier.start < end {
+                longest = longest.max(barrier.start - done);
+                done = barrier.end;
+            }
+        }
+        longest = longest.max(end.min(issued) - done);
+        Some(longest > BETWEEN_BARRIERS)
     }
 }
 
@@ -135,7 +151,7 @@ pub fn gap_table(capture: &Capture, min: f64) -> String {
         let issued = gap.after.map_or(String::new(), |index| {
             format!("{:.1}", capture.events[index].issued)
         });
-        let why = match gap.issued_late(capture) {
+        let why = match gap.starved(capture) {
             Some(true) => "not handed over yet (CPU, submit)",
             Some(false) => "held back (barrier, flush)",
             None => "",
@@ -287,9 +303,9 @@ pub fn event_table(capture: &Capture, filter: &str, all: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "| # | start µs | duration µs | api | label | dispatches | waves |"
+        "| # | start µs | duration µs | api | label | dispatches | waves | pipeline |"
     );
-    let _ = writeln!(out, "|---:|---:|---:|---|---|---:|---:|");
+    let _ = writeln!(out, "|---:|---:|---:|---|---|---:|---:|---|");
     for (index, event) in capture.events.iter().enumerate() {
         let label = capture.labels[event.label].join(" / ");
         if !(label.contains(filter) || event.api.contains(filter)) || (!all && event.waves == 0) {
@@ -407,22 +423,11 @@ pub fn instruction_table(capture: &Capture, filter: &str, top: usize) -> String 
 /// How the clocks of `instructions` split by kind of instruction, most
 /// first, such as "wait 41%, valu 22%".
 fn kind_shares(code: &[u8], instructions: &[crate::capture::Instruction], total: u64) -> String {
-    use crate::isa::{self, Class};
+    use crate::isa;
     let mut kinds: Vec<(&str, u64)> = Vec::new();
     for i in instructions {
         let at = &code[i.offset as usize..];
-        let class = isa::length(at).map(|length| isa::class(at, i.offset, length));
-        let kind = match class {
-            Some(Class::Wait) => "wait",
-            Some(Class::Valu) => "valu",
-            Some(Class::Salu) => "salu",
-            Some(Class::Smem) => "smem",
-            Some(Class::Vmem) => "vmem",
-            Some(Class::Lds) => "lds",
-            Some(Class::Branch { .. }) => "branch",
-            Some(Class::Immediate) => "other",
-            Some(Class::Silent | Class::Indirect) | None => "?",
-        };
+        let kind = isa::length(at).map_or("?", |length| isa::class(at, i.offset, length).name());
         match kinds.iter_mut().find(|(k, _)| *k == kind) {
             Some((_, cycles)) => *cycles += i.cycles,
             None => kinds.push((kind, i.cycles)),

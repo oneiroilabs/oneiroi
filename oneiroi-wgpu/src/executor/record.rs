@@ -3,7 +3,7 @@
 
 use oneiroi_core::shader::CALL_WINDOW;
 
-use super::{GpuExecutor, profiler::PROFILED_PASSES};
+use super::GpuExecutor;
 
 /// How many words of calls the ring holds before work is handed over.
 pub(super) const RING_WORDS: u32 = 1 << 18;
@@ -51,7 +51,7 @@ impl GpuExecutor {
 
     /// Hands over all work which was recorded.
     pub(super) fn hand_over(&mut self) {
-        let start = std::time::Instant::now();
+        let start = self.phases.start();
         self.submit_untimed();
         self.phases.since("submit", start);
     }
@@ -61,22 +61,10 @@ impl GpuExecutor {
         self.record_level();
         self.end_pass();
         if let Some(mut encoder) = self.encoder.take() {
-            let measured = self.profiler.as_ref().map_or(0, |profiler| profiler.used);
-            if let Some(profiler) = self.profiler.as_ref().filter(|_| measured > 0) {
-                encoder.resolve_query_set(&profiler.queries, 0..measured, &profiler.resolved, 0);
-                encoder.copy_buffer_to_buffer(
-                    &profiler.resolved,
-                    0,
-                    &profiler.read,
-                    0,
-                    measured as u64 * 8,
-                );
-            }
+            self.resolve_times(&mut encoder);
             self.queue.submit([encoder.finish()]);
             self.stats.submits += 1;
-            if measured > 0 {
-                self.read_timestamps(measured);
-            }
+            self.submitted_times();
         }
         self.ring_cursor = 0;
     }
@@ -110,7 +98,7 @@ impl GpuExecutor {
         if self.level.dispatches.is_empty() {
             return;
         }
-        let start = std::time::Instant::now();
+        let start = self.phases.start();
         let submitted = self.phases.get("submit");
         let mut level = std::mem::take(&mut self.level);
         // Stable, so that each pass keeps the order the dispatches were
@@ -131,8 +119,10 @@ impl GpuExecutor {
         self.level = level;
         // A full ring is handed over on the way, which counts as submitting.
         let submitting = self.phases.get("submit") - submitted;
-        self.phases
-            .add("record", start.elapsed().saturating_sub(submitting));
+        if let Some(start) = start {
+            self.phases
+                .add("record", start.elapsed().saturating_sub(submitting));
+        }
     }
 
     /// Records a dispatch which runs `pipeline` for every call into the
@@ -164,34 +154,24 @@ impl GpuExecutor {
     }
 
     fn begin_pass(&mut self, label: &str) {
-        if self
-            .profiler
-            .as_ref()
-            .is_some_and(|profiler| profiler.used == PROFILED_PASSES * 2)
-        {
+        if self.timestamps_full() {
             self.hand_over();
         }
-        let encoder = self.encoder.get_or_insert_with(|| {
-            self.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        if self.encoder.is_none() {
+            self.encoder = Some(self.device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
                     label: Some("Oneiroi"),
-                })
-        });
-        let timestamp_writes = self.profiler.as_mut().map(|profiler| {
-            let first = profiler.used;
-            profiler.used += 2;
-            wgpu::ComputePassTimestampWrites {
-                query_set: &profiler.queries,
-                beginning_of_pass_write_index: Some(first),
-                end_of_pass_write_index: Some(first + 1),
-            }
-        });
+                },
+            ));
+        }
+        let mut encoder = self.encoder.take().expect("made right above");
         let pass = encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(label),
-                timestamp_writes,
+                timestamp_writes: self.pass_timestamps(),
             })
             .forget_lifetime();
+        self.encoder = Some(encoder);
         self.pass = Some(pass);
         self.stats.passes += 1;
     }

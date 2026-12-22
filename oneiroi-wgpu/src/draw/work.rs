@@ -13,6 +13,7 @@ use super::{
     lod::{Prepass, PrepassGroup, ViewPrepass},
     pipelines::Kind,
     scatter::DISPATCH_WORDS,
+    times::PassKind,
     view::View,
 };
 
@@ -66,7 +67,7 @@ impl DrawStage {
             }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Cull"),
-                timestamp_writes: self.compute_times("Oneiroi Cull"),
+                timestamp_writes: self.compute_times(PassKind::Cull, "Oneiroi Cull"),
             });
             for (_, bind_group, instances) in culled {
                 pass.set_bind_group(0, bind_group, &[]);
@@ -110,7 +111,8 @@ impl DrawStage {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Oneiroi Scatter Elements"),
-                    timestamp_writes: self.compute_times("Oneiroi Scatter Elements"),
+                    timestamp_writes: self
+                        .compute_times(PassKind::Scatter, "Oneiroi Scatter Elements"),
                 });
                 for (scatter, pipelines) in scattered.clone() {
                     pass.set_bind_group(0, &scatter.bind_group, &[]);
@@ -125,7 +127,8 @@ impl DrawStage {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Oneiroi Scatter Cells"),
-                    timestamp_writes: self.compute_times("Oneiroi Scatter Cells"),
+                    timestamp_writes: self
+                        .compute_times(PassKind::Scatter, "Oneiroi Scatter Cells"),
                 });
                 for (scatter, pipelines) in scattered.clone() {
                     pass.set_bind_group(0, &scatter.bind_group, &[]);
@@ -139,7 +142,8 @@ impl DrawStage {
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Oneiroi Scatter Points"),
-                    timestamp_writes: self.compute_times("Oneiroi Scatter Points"),
+                    timestamp_writes: self
+                        .compute_times(PassKind::Scatter, "Oneiroi Scatter Points"),
                 });
                 for (scatter, pipelines) in scattered {
                     pass.set_bind_group(0, &scatter.bind_group, &[]);
@@ -238,7 +242,7 @@ impl DrawStage {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Split Args"),
-                timestamp_writes: self.compute_times("Oneiroi Lod Split Args"),
+                timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Split Args"),
             });
             for (prepass, (views, _), bind_group, _, _) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
@@ -250,7 +254,7 @@ impl DrawStage {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Split"),
-                timestamp_writes: self.compute_times("Oneiroi Lod Split"),
+                timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Split"),
             });
             for (prepass, (views, _), bind_group, _, dispatch) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
@@ -264,7 +268,7 @@ impl DrawStage {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Look"),
-                timestamp_writes: self.compute_times("Oneiroi Lod Look"),
+                timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Look"),
             });
             for (prepass, _, bind_group, _, dispatch) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);
@@ -275,7 +279,7 @@ impl DrawStage {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Sort"),
-                timestamp_writes: self.compute_times("Oneiroi Lod Sort"),
+                timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Sort"),
             });
             for (prepass, (views, most), bind_group, _, dispatch) in &groups {
                 pass.set_bind_group(0, bind_group, &[]);

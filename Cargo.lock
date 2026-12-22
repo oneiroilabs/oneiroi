@@ -3973,7 +3973,7 @@ dependencies = [
 [[package]]
 name = "iced"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "iced_core",
  "iced_debug",
@@ -3990,7 +3990,7 @@ dependencies = [
 [[package]]
 name = "iced_beacon"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "bincode",
  "futures",
@@ -4005,7 +4005,7 @@ dependencies = [
 [[package]]
 name = "iced_core"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "bitflags 2.13.1",
  "bytes",
@@ -4024,7 +4024,7 @@ dependencies = [
 [[package]]
 name = "iced_debug"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "iced_beacon",
  "iced_core",
@@ -4035,7 +4035,7 @@ dependencies = [
 [[package]]
 name = "iced_devtools"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "iced_debug",
  "iced_program",
@@ -4046,7 +4046,7 @@ dependencies = [
 [[package]]
 name = "iced_futures"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "futures",
  "iced_core",
@@ -4059,7 +4059,7 @@ dependencies = [
 [[package]]
 name = "iced_graphics"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "bitflags 2.13.1",
  "bytemuck",
@@ -4104,7 +4104,7 @@ dependencies = [
 [[package]]
 name = "iced_program"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "iced_graphics",
  "iced_runtime",
@@ -4113,7 +4113,7 @@ dependencies = [
 [[package]]
 name = "iced_renderer"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "iced_graphics",
  "iced_tiny_skia",
@@ -4125,7 +4125,7 @@ dependencies = [
 [[package]]
 name = "iced_runtime"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "bytes",
  "iced_core",
@@ -4136,7 +4136,7 @@ dependencies = [
 [[package]]
 name = "iced_tiny_skia"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "bytemuck",
  "cosmic-text",
@@ -4152,7 +4152,7 @@ dependencies = [
 [[package]]
 name = "iced_wgpu"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "bitflags 2.13.1",
  "bytemuck",
@@ -4171,7 +4171,7 @@ dependencies = [
 [[package]]
 name = "iced_widget"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "iced_renderer",
  "iced_runtime",
@@ -4186,7 +4186,7 @@ dependencies = [
 [[package]]
 name = "iced_winit"
 version = "0.15.0-dev"
-source = "git+https://github.com/kistz/iced.git?rev=2f6f271070c2104c23af9f6b921217a63d99e581#2f6f271070c2104c23af9f6b921217a63d99e581"
+source = "git+https://github.com/kistz/iced.git?rev=20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e#20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e"
 dependencies = [
  "arboard",
  "iced_debug",
@@ -5002,15 +5002,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
 
 [[package]]
-name = "luau0-src"
-version = "0.20.7+luau728"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6aa644236297645ba62215330b2a2d60cf7ee6263c33578baf8e54662868ed59"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "lyon"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5158,34 +5149,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "mlua"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad72ffa037cf5970c9860674f32f703fda25d86cf217475fe7a79c5f9961bcaa"
-dependencies = [
- "bstr",
- "either",
- "libc",
- "mlua-sys",
- "num-traits",
- "parking_lot",
- "rustc-hash 2.1.3",
-]
-
-[[package]]
-name = "mlua-sys"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "92136787b906d4e55cfe96cd6c62e010bb1a56889d0d6cf83eb016dbad07576b"
-dependencies = [
- "cc",
- "cfg-if",
- "libc",
- "luau0-src",
- "pkg-config",
 ]
 
 [[package]]
@@ -5918,21 +5881,11 @@ version = "0.0.0"
 dependencies = [
  "bytemuck",
  "glam 0.32.1",
- "mlua",
  "naga",
  "nohash-hasher",
  "rayon",
  "serde",
  "xxhash-rust",
-]
-
-[[package]]
-name = "oneiroi-core-macro"
-version = "0.0.0"
-dependencies = [
- "oneiroi-core",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -5993,10 +5946,17 @@ dependencies = [
  "bytemuck",
  "glam 0.32.1",
  "oneiroi-core",
- "oneiroi-core-macro",
  "oneiroi-meta",
  "paste",
+]
+
+[[package]]
+name = "oneiroi-perf"
+version = "0.0.0"
+dependencies = [
+ "oneiroi-rgp",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6017,6 +5977,7 @@ dependencies = [
  "image",
  "oneiroi-core",
  "oneiroi-nodes",
+ "oneiroi-perf",
  "pollster 0.4.0",
  "wgpu",
 ]

@@ -1,10 +1,11 @@
 //! Drawing the views.
 
-use oneiroi_core::shader::{CULL_DRAW, LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
+use oneiroi_core::shader::{LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
 
 use super::{
     DrawStage,
     pipelines::OPAQUE_DEPTH,
+    times::PassKind,
     view::{Draw, Prepared},
 };
 use crate::mesh::restrict;
@@ -106,7 +107,7 @@ fn record(pass: &mut wgpu::RenderPass<'_>, draw: &Draw, block: u64) {
             vertices,
             instances,
         } => pass.draw(0..*vertices, 0..*instances),
-        Draw::Indirect { buffer } => pass.draw_indirect(buffer, CULL_DRAW * 4),
+        Draw::Indirect { buffer } => pass.draw_indirect(buffer, 0),
         Draw::Tasks { state } => pass.draw_mesh_tasks_indirect(state, block + LOD_MESH_ARGS * 4),
         // Every bucket a draw of its own, most of them without anything in
         // it, handed over at once.
@@ -167,7 +168,7 @@ impl DrawStage {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self.render_times("Oneiroi Draw Pass"),
+            timestamp_writes: self.render_times(PassKind::Draw, "Oneiroi Draw Pass"),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -222,7 +223,7 @@ impl DrawStage {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self.render_times("Oneiroi Draw All Pass"),
+            timestamp_writes: self.render_times(PassKind::Draw, "Oneiroi Draw All Pass"),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -255,7 +256,7 @@ impl DrawStage {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self.render_times("Oneiroi Shadow Pass"),
+            timestamp_writes: self.render_times(PassKind::Shadow, "Oneiroi Shadow Pass"),
             occlusion_query_set: None,
             multiview_mask: None,
         });

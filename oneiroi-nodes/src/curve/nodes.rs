@@ -27,8 +27,6 @@ pub struct EvaluatedFrame {
 }
 
 impl DataType for EvaluatedFrame {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "evaluated_frame";
     const WGSL: &'static str = "EvaluatedFrame";
     const SCALAR: Scalar = Scalar::F32;
@@ -89,8 +87,6 @@ impl From<[f32; 4]> for ControlPoint {
 }
 
 impl DataType for ControlPoint {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "control_point";
     const WGSL: &'static str = "ControlPoint";
     const SCALAR: Scalar = Scalar::F32;
@@ -1035,7 +1031,7 @@ mod tests {
         // and every surface can have points spread over it where it is
         // drawn.
         for ty in registry.implementors(crate::surface::SURFACE) {
-            let drawable = registry.drawable(&ty);
+            let drawable = registry.drawable(ty);
             assert!(drawable.is_some(), "every surface can be drawn");
             oneiroi_core::shader::scatter(drawable.unwrap()).unwrap_or_else(|e| panic!("{e}"));
         }

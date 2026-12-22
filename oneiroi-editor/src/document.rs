@@ -4,6 +4,7 @@
 //! tested without opening a window.
 
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     sync::{Arc, LazyLock, Mutex},
 };
@@ -11,7 +12,7 @@ use std::{
 use glam::{Vec2, Vec3};
 use oneiroi_core::program::ProgramId;
 use oneiroi_core::{
-    engine::{Engine, Instance, Overflow},
+    engine::{Engine, Instance, Metrics, Overflow},
     material::{IMAGE, MaterialSettings, TextureDecl},
     node::{Card, Drawable, Items, NodeRegistry, PortType},
     store::ContentKey,
@@ -34,7 +35,7 @@ use oneiroi_nodes::{
         label_of, markdown,
     },
 };
-use oneiroi_wgpu::{DeferredExecutor, LevelStats, orbit::OrbitCamera};
+use oneiroi_wgpu::{DeferredExecutor, LevelStats, PassTime, orbit::OrbitCamera};
 
 use crate::environment::Light;
 use crate::monitor::FrameTimes;
@@ -252,8 +253,14 @@ pub struct Session {
     ran: usize,
     /// How many of those ran on the GPU.
     ran_on_gpu: usize,
-    /// The levels of the last run which ran something, in order.
+    /// The levels of the last run which ran something, in order, with
+    /// the device's time once it arrived, see [`Session::receive_times`].
     pub levels: Vec<LevelStats>,
+    /// The passes of the draw of the latest frame whose timestamps
+    /// arrived, while the device is measured.
+    pub draw_times: Vec<PassTime>,
+    /// Whether the draw measures the device's time, see [`Metrics::Gpu`].
+    pub measures_gpu: bool,
     /// What the preview draws surfaces with, once it drew one.
     pub drawn_with: Option<&'static str>,
     /// How many triangles the preview drew the last time they were counted.
@@ -348,6 +355,8 @@ impl Session {
             ran: 0,
             ran_on_gpu: 0,
             levels: Vec::new(),
+            draw_times: Vec::new(),
+            measures_gpu: false,
             drawn_with: None,
             triangles: None,
             turned_away: None,
@@ -467,10 +476,6 @@ impl Session {
         self.ran_on_gpu += on_gpu(&self.engine) - before;
         self.overflows = self.engine.overflows().to_vec();
         if ran > 0 {
-            if let Some(gpu) = self.engine.executor().gpu() {
-                self.levels.clear();
-                self.levels.extend_from_slice(gpu.levels());
-            }
             self.engine.end_frame(BUDGET_WORDS);
         }
         let took = start.elapsed();
@@ -482,6 +487,27 @@ impl Session {
             took.as_secs_f64() * 1e3
         ));
         ran
+    }
+
+    /// What the graph measures of itself from now on, see
+    /// [`DeferredExecutor::set_metrics`].
+    pub fn set_metrics(&mut self, metrics: Metrics) {
+        let executor = self.engine.executor_mut();
+        if executor.metrics() != metrics {
+            executor.set_metrics(metrics);
+        }
+    }
+
+    /// Takes over the levels of the last run, and the device's time of
+    /// those whose timestamps arrived since. Never waits for the device.
+    pub fn receive_times(&mut self) {
+        if let Some(gpu) = self.engine.executor_mut().gpu_mut() {
+            gpu.receive_times();
+            // Only a run which ran something has levels, so they are those
+            // of the last run which did.
+            self.levels.clear();
+            self.levels.extend_from_slice(gpu.levels());
+        }
     }
 
     /// The mesh which is shown, brought over from the GPU if need be.
@@ -866,14 +892,25 @@ pub struct Document {
     library: Library,
     /// The name of the graph which is being edited.
     current: String,
-    /// What the graphs lowered to the last time, the ones which could be.
+    /// What the graphs the current one uses lowered to, the ones which
+    /// could be.
     programs: HashMap<String, ProgramId>,
     library_errors: Vec<LibraryError>,
+    /// The graph `programs` is for and the graphs it used then, sorted.
+    /// While neither changes, no edit changes `programs`: only the current
+    /// graph is ever edited.
+    lowered_for: Option<(String, Vec<String>)>,
     registry: NodeRegistry,
     /// What people see of the nodes: their names and documentation.
     meta: MetaRegistry,
     session: Arc<Mutex<Session>>,
     error: Option<LowerError>,
+    /// How the nodes of the current graph are shown, made when it is asked
+    /// for. An edit which changes only values keeps it, see
+    /// [`Document::graph_for_value`], any other forgets it.
+    views: OnceCell<HashMap<NodeId, NodeView>>,
+    /// What can be added to the current graph, kept like `views`.
+    palette: OnceCell<Vec<PaletteEntry>>,
 }
 
 impl Default for Document {
@@ -919,10 +956,13 @@ impl Document {
             current,
             programs: HashMap::new(),
             library_errors: Vec::new(),
+            lowered_for: None,
             registry,
             meta,
             session: Arc::new(Mutex::new(session)),
             error: None,
+            views: OnceCell::new(),
+            palette: OnceCell::new(),
         };
         document.refresh();
         document
@@ -1047,10 +1087,41 @@ impl Document {
             .expect("the current graph is in the library")
     }
 
+    /// The graph which is being edited, for an edit which can change how
+    /// its nodes are shown.
     fn graph_mut(&mut self) -> &mut Graph {
+        self.forget_views();
+        self.graph_unshown_mut()
+    }
+
+    /// The graph which is being edited, for an edit which changes nothing a
+    /// [`NodeView`] says.
+    fn graph_unshown_mut(&mut self) -> &mut Graph {
         self.library
             .get_mut(&self.current)
             .expect("the current graph is in the library")
+    }
+
+    fn forget_views(&mut self) {
+        self.views.take();
+        self.palette.take();
+    }
+
+    /// The graph which is being edited, to put a value into `input` of
+    /// `node`. A node looks the same with another value, unless that takes
+    /// the place of a link, or the node is one nobody knows, whose pins are
+    /// what is set on it.
+    fn graph_for_value(&mut self, node: NodeId, input: &str) -> &mut Graph {
+        let linked = matches!(self.graph().input_of(node, input), Some(Input::Link { .. }));
+        let known = self.view(node).is_some_and(|view| view.known);
+        let ports_of_its_own = matches!(
+            self.graph().node(node).map(|node| &node.kind),
+            Some(NodeKind::Node(_) | NodeKind::Graph(_))
+        );
+        match known && ports_of_its_own && !linked {
+            true => self.graph_unshown_mut(),
+            false => self.graph_mut(),
+        }
     }
 
     /// The names of all graphs of the document.
@@ -1071,6 +1142,7 @@ impl Document {
         let known = self.library.get(name).is_some();
         if known {
             self.current = name.into();
+            self.forget_views();
             self.refresh();
         }
         known
@@ -1100,7 +1172,11 @@ impl Document {
     /// as long as they do not use this one themselves.
     /// Sorted by category and label, so that what belongs together is
     /// next to each other.
-    pub fn palette(&self) -> Vec<PaletteEntry> {
+    pub fn palette(&self) -> &[PaletteEntry] {
+        self.palette.get_or_init(|| self.make_palette())
+    }
+
+    fn make_palette(&self) -> Vec<PaletteEntry> {
         let ids = self.registry.palette();
         let mut nodes: Vec<_> = ids
             .into_iter()
@@ -1165,7 +1241,16 @@ impl Document {
 
     /// Node `id` of the open graph as it is shown: its pins, and what they
     /// are called and do.
-    pub fn view(&self, id: NodeId) -> Option<NodeView> {
+    pub fn view(&self, id: NodeId) -> Option<&NodeView> {
+        let views = self.views.get_or_init(|| {
+            let ids = self.graph().nodes().map(|(id, _)| id);
+            ids.filter_map(|id| Some((id, self.make_view(id)?)))
+                .collect()
+        });
+        views.get(&id)
+    }
+
+    fn make_view(&self, id: NodeId) -> Option<NodeView> {
         let mut view = self.pins(id)?;
         let graph = self.graph();
         let kind = &graph.node(id)?.kind;
@@ -1661,8 +1746,8 @@ impl Document {
     fn link(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> Option<bool> {
         let port = |id, name: &str, outputs: bool| {
             let view = self.view(id)?;
-            let ports = if outputs { view.outputs } else { view.inputs };
-            ports.into_iter().find(|port| port.name == name)
+            let ports = if outputs { &view.outputs } else { &view.inputs };
+            ports.iter().find(|port| port.name == name)
         };
         let (source, target) = (port(from, output, true)?, port(to, input, false)?);
         // A join takes values of any type, lowering says if they do not go
@@ -1713,7 +1798,7 @@ impl Document {
 
     pub fn move_nodes(&mut self, nodes: &[NodeId], delta: [f32; 2]) {
         for node in nodes {
-            if let Some(node) = self.graph_mut().node_mut(*node) {
+            if let Some(node) = self.graph_unshown_mut().node_mut(*node) {
                 node.meta.position[0] += delta[0];
                 node.meta.position[1] += delta[1];
             }
@@ -1781,7 +1866,8 @@ impl Document {
             (Some(NodeKind::Input), _) if output == NEW_PORT => {
                 let Some(port) = self
                     .view(to)
-                    .and_then(|view| view.inputs.into_iter().find(|p| p.name == input))
+                    .and_then(|view| view.inputs.iter().find(|p| p.name == input))
+                    .cloned()
                 else {
                     return false;
                 };
@@ -2005,7 +2091,7 @@ impl Document {
         match target {
             Target::Input(node, input) => {
                 let view = self.view(*node)?;
-                let port = view.inputs.into_iter().find(|port| port.name == *input)?;
+                let port = view.inputs.iter().find(|port| port.name == *input)?;
                 let ty = port.typed()?;
                 // An image is a path, typed in as text, no number.
                 if ty == IMAGE {
@@ -2014,7 +2100,7 @@ impl Document {
                 let words = match self.graph().node(*node)?.inputs.get(input) {
                     Some(Input::Link { .. } | Input::Inline(_)) => return None,
                     Some(Input::Value(value)) => value_words(value),
-                    None => port.default,
+                    None => port.default.clone(),
                 };
                 Some((ty, port.card, words))
             }
@@ -2039,7 +2125,8 @@ impl Document {
         let value = words_to_value(words, ty.scalar);
         match target {
             Target::Input(node, input) => {
-                if self.graph_mut().set(*node, input, value).is_err() {
+                let graph = self.graph_for_value(*node, input);
+                if graph.set(*node, input, value).is_err() {
                     return false;
                 }
             }
@@ -2123,8 +2210,8 @@ impl Document {
         let default = match target {
             Target::Input(node, input) => self
                 .view(*node)
-                .and_then(|view| view.inputs.into_iter().find(|port| port.name == *input))
-                .map(|port| port.default)
+                .and_then(|view| view.inputs.iter().find(|port| port.name == *input))
+                .map(|port| port.default.clone())
                 .unwrap_or_default(),
             Target::Param(_) => Vec::new(),
         };
@@ -2207,7 +2294,7 @@ impl Document {
     pub fn can_draw_curve(&self, node: NodeId, input: &str) -> bool {
         let Some(port) = self
             .view(node)
-            .and_then(|view| view.inputs.into_iter().find(|port| port.name == input))
+            .and_then(|view| view.inputs.iter().find(|port| port.name == input))
         else {
             return false;
         };
@@ -2244,15 +2331,20 @@ impl Document {
         );
         let done = match is_curve_2d && input == "points" {
             true => {
-                let graph = self.graph_mut();
-                graph.set(node, "points", flat).is_ok()
-                    && graph.set(node, "interpolation", interpolation).is_ok()
+                let points = self.graph_for_value(node, "points");
+                points.set(node, "points", flat).is_ok()
+                    && self
+                        .graph_for_value(node, "interpolation")
+                        .set(node, "interpolation", interpolation)
+                        .is_ok()
             }
             false => {
                 let inline = Inline::new(CURVE_2D.id)
                     .with("points", flat)
                     .with("interpolation", interpolation);
-                self.graph_mut().set_inline(node, input, inline).is_ok()
+                self.graph_for_value(node, input)
+                    .set_inline(node, input, inline)
+                    .is_ok()
             }
         };
         if done {
@@ -2276,13 +2368,13 @@ impl Document {
         let meta = *self.meta.gizmo(id)?;
         let stored = &self.graph().node(node)?.inputs;
         let mut inputs = GizmoInputs::new();
-        for port in self.view(node)?.inputs {
+        for port in &self.view(node)?.inputs {
             let words = match stored.get(&port.name) {
                 Some(Input::Value(value)) => value_words(value),
-                None => port.default,
+                None => port.default.clone(),
                 Some(Input::Link { .. } | Input::Inline(_)) => continue,
             };
-            inputs = inputs.with(port.name, words);
+            inputs = inputs.with(port.name.clone(), words);
         }
         Some((meta, inputs))
     }
@@ -2293,15 +2385,11 @@ impl Document {
         let Some((meta, inputs)) = self.gizmo_inputs(node) else {
             return false;
         };
-        let Some(view) = self.view(node) else {
-            return false;
-        };
         let mut changed = false;
         for edit in (meta.drag)(&inputs, handle, to) {
-            let Some(ty) = view
-                .inputs
-                .iter()
-                .find(|port| port.name == edit.port)
+            let Some(ty) = self
+                .view(node)
+                .and_then(|view| view.inputs.iter().find(|port| port.name == edit.port))
                 .and_then(PortView::typed)
             else {
                 continue;
@@ -2310,7 +2398,7 @@ impl Document {
                 continue;
             }
             changed |= self
-                .graph_mut()
+                .graph_for_value(node, edit.port)
                 .set(node, edit.port, words_to_value(&edit.words, ty.scalar))
                 .is_ok();
         }
@@ -2324,7 +2412,7 @@ impl Document {
     /// it is one and nothing is linked to it.
     pub fn input_choice(&self, node: NodeId, input: &str) -> Option<(Vec<String>, usize)> {
         let view = self.view(node)?;
-        let port = view.inputs.into_iter().find(|port| port.name == input)?;
+        let port = view.inputs.iter().find(|port| port.name == input)?;
         if port.choices.is_empty() {
             return None;
         }
@@ -2334,7 +2422,10 @@ impl Document {
             _ => port.default.first().copied(),
         };
         let last = port.choices.len() - 1;
-        Some((port.choices, (picked.unwrap_or(0) as usize).min(last)))
+        Some((
+            port.choices.clone(),
+            (picked.unwrap_or(0) as usize).min(last),
+        ))
     }
 
     /// Picks `choice` for an input to pick from. Returns whether it is one
@@ -2353,7 +2444,7 @@ impl Document {
     /// the type of the input.
     pub fn set_input(&mut self, node: NodeId, input: &str, text: &str) -> bool {
         let port = self.view(node).and_then(|view| {
-            let port = view.inputs.into_iter().find(|port| port.name == input)?;
+            let port = view.inputs.iter().find(|port| port.name == input)?;
             Some((port.typed()?, port.card))
         });
         let Some((ty, card)) = port else {
@@ -2361,7 +2452,11 @@ impl Document {
         };
         if ty == IMAGE {
             let path = Value::Text(text.trim().to_string());
-            if self.graph_mut().set(node, input, path).is_err() {
+            if self
+                .graph_for_value(node, input)
+                .set(node, input, path)
+                .is_err()
+            {
                 return false;
             }
             self.refresh();
@@ -2417,18 +2512,28 @@ impl Document {
         let session = &mut *session;
         session.instance = None;
 
-        // Every graph first, so the ones used as nodes are there.
-        let (programs, errors) = self
-            .library
-            .lower_all(&self.registry, session.engine.programs_mut());
-        self.programs = programs;
-        self.library_errors = errors;
+        // The graphs used as nodes first, unless they are there already.
+        let lowering = crate::profile::span("refresh.lower graphs");
+        let graph = self.library.get(&self.current).unwrap();
+        let mut uses: Vec<String> = graph.dependencies().map(str::to_string).collect();
+        uses.sort_unstable();
+        uses.dedup();
+        let lowered_for = Some((self.current.clone(), uses));
+        if self.lowered_for != lowered_for {
+            (self.programs, self.library_errors) = self.library.lower_used(
+                &self.current,
+                &self.registry,
+                session.engine.programs_mut(),
+            );
+            self.lowered_for = lowered_for;
+        }
+        drop(lowering);
         let keep: Vec<_> = self.programs.values().copied().collect();
 
-        let graph = self.library.get(&self.current).unwrap();
         // What the preview can not draw goes through a conversion into
         // something it can, if there is one.
         let drawable = |ty: &TypeInfo| self.registry.drawable(ty).is_some();
+        let lowering = crate::profile::span("refresh.lower preview");
         let lowered = graph.display.or(graph.output_node()).map(|display| {
             graph.lower_preview(
                 Context {
@@ -2440,6 +2545,7 @@ impl Document {
                 drawable,
             )
         });
+        drop(lowering);
         let program = match lowered {
             Some(Ok(program)) => program,
             Some(Err(error)) => {
@@ -2463,10 +2569,12 @@ impl Document {
             .programs_mut()
             .retain(keep.into_iter().chain([id]));
 
+        let planning = crate::profile::span("refresh.plan");
         let mut instance = session.engine.instantiate(id);
         // What was planned for before the edit is of no use anymore.
         session.engine.discard();
         session.engine.plan([&mut instance]);
+        drop(planning);
         session.ran = 0;
         session.ran_on_gpu = 0;
         session.overflows.clear();
@@ -2585,10 +2693,12 @@ impl Document {
         if let Some(error) = self.session.lock().unwrap().complaint() {
             return Some(error);
         }
-        match (self.shown(), self.displayed()) {
-            (Shown::Drawn(_) | Shown::Mesh { .. }, _) => None,
-            (Shown::Nothing, Some(_)) => Some("the displayed node has nothing to show".into()),
-            (Shown::Nothing, None) => Some("no node is displayed".into()),
+        // Looked at in place: this is asked every frame.
+        let nothing = matches!(self.session.lock().unwrap().shown, Shown::Nothing);
+        match (nothing, self.displayed()) {
+            (false, _) => None,
+            (true, Some(_)) => Some("the displayed node has nothing to show".into()),
+            (true, None) => Some("no node is displayed".into()),
         }
     }
 
@@ -3217,12 +3327,8 @@ mod tests {
         let [curve, _, sweep] = nodes(&document);
         let required = |node, name: &str| {
             let view = document.view(node).unwrap();
-            let port = view
-                .inputs
-                .into_iter()
-                .find(|port| port.name == name)
-                .unwrap();
-            (port.required, crate::look::optional(&port))
+            let port = view.inputs.iter().find(|port| port.name == name).unwrap();
+            (port.required, crate::look::optional(port))
         };
         // Linked or not, the spine and the profile are needed, the scale
         // and the knots are not, and the ends always have one.
@@ -3256,12 +3362,33 @@ mod tests {
         for step in 1..20 {
             assert!(document.set_input(mesh, "tolerance", &(step as f32 * 0.01).to_string()));
         }
-        // The one of each of the graphs and the one of the preview.
-        let session = document.session();
-        assert_eq!(
-            session.lock().unwrap().engine_mut().programs().len(),
-            EXAMPLES.len() + 1
-        );
+        // The one of the preview, the graph uses no others.
+        let programs = |document: &Document| {
+            let session = document.session();
+            let mut session = session.lock().unwrap();
+            session.engine_mut().programs().len()
+        };
+        assert_eq!(programs(&document), 1);
+
+        // The palace also has one for each graph it uses, however indirect.
+        let mut document = Document::example();
+        assert!(document.open("palace"));
+        let used = document
+            .graphs()
+            .iter()
+            .filter(|name| *name != "palace" && document.library.uses("palace", name))
+            .count();
+        assert!(used > 1);
+        assert_eq!(programs(&document), used + 1);
+        let (node, handle) = document
+            .graph()
+            .nodes()
+            .find_map(|(id, _)| Some((id, document.gizmo(id)?.handles.first()?.clone())))
+            .unwrap();
+        for step in 1..20 {
+            assert!(document.drag_gizmo(node, &handle, [step as f32, 0.0, 0.0]));
+        }
+        assert_eq!(programs(&document), used + 1);
     }
 
     #[test]
@@ -3363,11 +3490,7 @@ mod tests {
         assert_eq!(ports(&view.outputs), [("surface".to_string(), "surface")]);
         assert_eq!(document.view(mesh).unwrap().outputs.len(), 4);
 
-        let labels: Vec<_> = document
-            .palette()
-            .into_iter()
-            .map(|e| e.to_string())
-            .collect();
+        let labels: Vec<_> = document.palette().iter().map(|e| e.to_string()).collect();
         assert_eq!(
             labels,
             [
@@ -3608,10 +3731,10 @@ mod tests {
         assert!(document.open("tube"));
         let entry = document
             .palette()
-            .into_iter()
+            .iter()
             .find(|entry| entry.to_string() == "Graph / graph")
             .unwrap();
-        let used = document.add(entry.kind, [0.0, 0.0]);
+        let used = document.add(entry.kind.clone(), [0.0, 0.0]);
         let view = document.view(used).unwrap();
         assert_eq!((view.title.as_str(), view.known), ("graph", true));
         assert_eq!(view.inputs[0].name, "radius");
@@ -4278,6 +4401,108 @@ mod tests {
         assert_eq!(document.gizmo(points).unwrap().handles.len(), 1);
     }
 
+    /// What is kept from edit to edit has to be what a document which was
+    /// just opened makes of the same graphs.
+    fn assert_like_new(document: &Document, edit: &str) {
+        let mut new = Document::from_json(&document.to_json()).unwrap();
+        assert!(new.open(document.current()));
+        for (id, _) in document.graph().nodes() {
+            assert_eq!(document.view(id), new.view(id), "{edit}: node {id:?}");
+        }
+        let entries = |document: &Document| -> Vec<String> {
+            document.palette().iter().map(|e| e.to_string()).collect()
+        };
+        assert_eq!(entries(document), entries(&new), "{edit}");
+        // By their content keys, so also what is inside them.
+        assert!(document.shown() == new.shown(), "{edit}");
+        assert_eq!(document.error(), new.error(), "{edit}");
+    }
+
+    #[test]
+    fn what_is_kept_between_edits_is_what_a_new_document_makes() {
+        let mut document = Document::example();
+        let [curve, circle, sweep] = nodes(&document);
+        assert_like_new(&document, "nothing");
+
+        let handle = document.gizmo(curve).unwrap().handles[2].clone();
+        assert!(document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+        assert!(document.views.get().is_some(), "a drag keeps the views");
+        assert_like_new(&document, "a gizmo");
+        document.move_nodes(&[curve], [5.0, 5.0]);
+        assert!(document.views.get().is_some(), "a move keeps the views");
+        assert!(document.set_input(circle, "radius", "0.4"));
+        assert_like_new(&document, "a value");
+
+        // A join is named after what is linked to it.
+        let join = document.add(NodeKind::Join, [0.0, 0.0]);
+        assert!(document.connect(circle, "circle", join, NEW_PORT));
+        assert_like_new(&document, "a link");
+        let note = Note {
+            label: Some("Around".into()),
+            doc: None,
+        };
+        document.set_note(sweep, Side::Input, "profile", note);
+        assert_like_new(&document, "a note");
+
+        // A parameter is like the input it is linked to, until a value
+        // takes the place of the link.
+        assert!(document.toggle_exposed(circle, "radius"));
+        assert_like_new(&document, "a parameter");
+        let radius = document.graph_for_value(circle, "radius");
+        assert!(radius.set(circle, "radius", 0.3f32).is_ok());
+        document.refresh();
+        assert_like_new(&document, "a value in place of a link");
+        document.remove_nodes(&[join]);
+        assert_like_new(&document, "a node less");
+    }
+
+    #[test]
+    fn graphs_used_as_nodes_are_lowered_again_when_they_changed() {
+        let mut document = Document::example();
+        assert!(document.open("palace"));
+        assert_like_new(&document, "opened");
+        let (user, used) = document
+            .graph()
+            .nodes()
+            .find_map(|(id, node)| match &node.kind {
+                NodeKind::Graph(name) => Some((id, name.clone())),
+                _ => None,
+            })
+            .unwrap();
+
+        // An edit of the graph which uses them lowers none of them again.
+        let before = document.programs.clone();
+        let input = document
+            .view(user)
+            .unwrap()
+            .inputs
+            .iter()
+            .find(|port| document.input_text(user, &port.name).is_some_and(|t| t.1))
+            .map(|port| port.name.clone())
+            .unwrap();
+        let shown = document.shown();
+        assert!(document.set_input(user, &input, "1.75"));
+        assert_eq!(document.programs, before);
+        assert!(document.shown() != shown);
+        assert_like_new(&document, "a value of a graph");
+
+        // One inside a graph it uses does, seen once it is open again.
+        let shown = document.shown();
+        assert!(document.open(&used));
+        let param = document.graph().params()[0].name.clone();
+        assert!(document.rename_param(&param, "renamed"));
+        assert_like_new(&document, "inside");
+        assert!(document.open("palace"));
+        assert_ne!(document.programs, before);
+        assert!(document.shown() != shown);
+        assert_like_new(&document, "opened again");
+
+        // Another graph as a node is lowered as it is added.
+        document.add(NodeKind::Graph("tube".into()), [0.0, 0.0]);
+        assert!(document.programs.contains_key("tube"));
+        assert_like_new(&document, "a graph more");
+    }
+
     #[test]
     fn values_are_read_and_written_as_text() {
         assert_eq!(
@@ -4300,7 +4525,7 @@ mod tests {
         let join = document.add(NodeKind::Join, [0.0, 0.0]);
         let names = |document: &Document| -> Vec<String> {
             let view = document.view(join).unwrap();
-            view.inputs.into_iter().map(|port| port.name).collect()
+            view.inputs.iter().map(|port| port.name.clone()).collect()
         };
         assert_eq!(names(&document), [NEW_PORT]);
 

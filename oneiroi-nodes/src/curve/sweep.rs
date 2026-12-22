@@ -11,6 +11,7 @@ use oneiroi_core::{
     },
     program::{BuildError, Program, ProgramBuilder, SlotId},
     types::{DataType, Field, FieldType, Layout, Scalar},
+    wgsl, wgsl_words,
 };
 
 use super::{
@@ -42,6 +43,13 @@ pub enum PatchKind {
 }
 
 impl PatchKind {
+    pub(crate) const WGSL: &str = wgsl_words!(PatchKind {
+        Side,
+        Start,
+        End,
+        None
+    });
+
     /// The kind a stored word says. Like the shader, a cap which is
     /// neither at the start nor at the end is not there.
     pub fn from_word(word: u32) -> Self {
@@ -259,8 +267,6 @@ impl TubePatch {
 }
 
 impl DataType for TubePatch {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "tube_patch";
     const WGSL: &'static str = "TubePatch";
     /// A surface is all of its patches.
@@ -343,8 +349,9 @@ impl Surface for TubePatch {
         )
     }
 
-    const WGSL: &'static str = concat!(
+    const WGSL: &'static str = wgsl!(
         include_str!("curve.wgsl"),
+        PatchKind::WGSL,
         include_str!("cut.wgsl"),
         include_str!("tube.wgsl")
     );
@@ -426,8 +433,6 @@ impl SweptPatch {
 }
 
 impl DataType for SweptPatch {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "swept_patch";
     const WGSL: &'static str = "SweptPatch";
     /// A surface is all of its patches.
@@ -514,8 +519,9 @@ impl Surface for SweptPatch {
         )
     }
 
-    const WGSL: &'static str = concat!(
+    const WGSL: &'static str = wgsl!(
         include_str!("curve.wgsl"),
+        PatchKind::WGSL,
         include_str!("cut.wgsl"),
         include_str!("swept.wgsl")
     );
@@ -833,14 +839,7 @@ pub fn swept_batch(
 struct Ports<P>(PhantomData<P>);
 
 impl<P: Profile> Ports<P> {
-    const SINGLE: &'static [PortDecl] = &[
-        PortDecl::new::<CubicNurbsSegmentCache>("spine")
-            .required()
-            .one(),
-        PortDecl::new::<P>("profile").one(),
-        PortDecl::new::<u32>("ends").choices(&["capped", "open"]),
-        PortDecl::new::<CubicNurbsSegmentCache>("scale").one(),
-    ];
+    const SINGLE: &'static [PortDecl] = &SWEEP.inputs_of::<4>(&[P::INFO]);
     const SINGLE_OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<P::Patch>("surface").one()];
     const SINGLE_GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: P::SWEEP_WGSL,
@@ -862,14 +861,7 @@ impl<P: Profile> Ports<P> {
         examples: P::SWEEP_SINGLE_EXAMPLES,
         stages: &[],
     }];
-    const INPUTS: &'static [PortDecl] = &[
-        PortDecl::new::<CubicNurbsSegmentCache>("spine")
-            .required()
-            .grouped(),
-        PortDecl::new::<P>("profile"),
-        PortDecl::new::<u32>("ends").choices(&["capped", "open"]),
-        PortDecl::new::<CubicNurbsSegmentCache>("scale").grouped(),
-    ];
+    const INPUTS: &'static [PortDecl] = &SWEEP_BATCH.inputs_of::<4>(&[P::INFO]);
     const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<P::Patch>("surface").grouped()];
     const GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: P::SWEEP_WGSL,

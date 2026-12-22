@@ -5,10 +5,19 @@ use crate::program::{OpKind, Program, ProgramId};
 /// Every program of an application. A program can only call programs which
 /// were added before it, so calls can never form a cycle.
 ///
-/// An id is never handed out twice, also not after its program was removed.
+/// An id is never handed out twice, also not after its program was removed:
+/// only its place is, so all of it stays as small as the programs there are.
 #[derive(Debug, Default)]
 pub struct ProgramSet {
-    programs: Vec<Option<Program>>,
+    places: Vec<Place>,
+    /// The places without a program.
+    free: Vec<u32>,
+}
+
+#[derive(Debug, Default)]
+struct Place {
+    generation: u32,
+    program: Option<Program>,
 }
 
 impl ProgramSet {
@@ -17,8 +26,16 @@ impl ProgramSet {
     }
 
     pub fn add(&mut self, program: Program) -> ProgramId {
-        self.programs.push(Some(program));
-        ProgramId(self.programs.len() as u32 - 1)
+        let index = self.free.pop().unwrap_or_else(|| {
+            self.places.push(Place::default());
+            self.places.len() as u32 - 1
+        });
+        let place = &mut self.places[index as usize];
+        place.program = Some(program);
+        ProgramId {
+            index,
+            generation: place.generation,
+        }
     }
 
     /// The program with this [`Program::hash`], if there is one.
@@ -34,7 +51,11 @@ impl ProgramSet {
     }
 
     pub fn try_get(&self, id: ProgramId) -> Option<&Program> {
-        self.programs.get(id.0 as usize)?.as_ref()
+        let place = self.places.get(id.index as usize)?;
+        place
+            .program
+            .as_ref()
+            .filter(|_| place.generation == id.generation)
     }
 
     pub fn contains(&self, id: ProgramId) -> bool {
@@ -42,10 +63,13 @@ impl ProgramSet {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (ProgramId, &Program)> {
-        self.programs
-            .iter()
-            .enumerate()
-            .filter_map(|(index, program)| Some((ProgramId(index as u32), program.as_ref()?)))
+        self.places.iter().enumerate().filter_map(|(index, place)| {
+            let id = ProgramId {
+                index: index as u32,
+                generation: place.generation,
+            };
+            Some((id, place.program.as_ref()?))
+        })
     }
 
     /// The programs `id` calls directly.
@@ -66,28 +90,27 @@ impl ProgramSet {
     /// the ones with instances, and the ones graphs currently lower to.
     /// An instance of a removed program must not be evaluated again.
     pub fn retain(&mut self, roots: impl IntoIterator<Item = ProgramId>) -> usize {
-        let mut used = vec![false; self.programs.len()];
+        let mut used = vec![false; self.places.len()];
         let mut open: Vec<_> = roots.into_iter().collect();
         while let Some(id) = open.pop() {
-            let seen = used.get_mut(id.0 as usize);
-            if let Some(seen @ false) = seen {
-                *seen = true;
+            if self.contains(id) && !std::mem::replace(&mut used[id.index as usize], true) {
                 open.extend(self.callees(id));
             }
         }
 
-        let mut removed = 0;
-        for (program, used) in self.programs.iter_mut().zip(used) {
-            if !used && program.take().is_some() {
-                removed += 1;
+        let before = self.free.len();
+        for (index, (place, used)) in self.places.iter_mut().zip(used).enumerate() {
+            if !used && place.program.take().is_some() {
+                place.generation += 1;
+                self.free.push(index as u32);
             }
         }
-        removed
+        self.free.len() - before
     }
 
     /// How many programs there are right now.
     pub fn len(&self) -> usize {
-        self.iter().count()
+        self.places.len() - self.free.len()
     }
 
     pub fn is_empty(&self) -> bool {

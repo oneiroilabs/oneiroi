@@ -18,14 +18,14 @@ mod planner;
 #[cfg(test)]
 mod tests;
 
-pub use executor::{CpuExecutor, Executor, Phases, Piece, Work};
+pub use executor::{CpuExecutor, Executor, Metrics, Phases, Piece, Work};
 pub use for_each::Overflow;
 pub use instance::{Instance, ParamError};
 pub use link::LinkError;
 
 use crate::{
     engine::{
-        constant::Statics,
+        constant::AllStatics,
         for_each::Expansion,
         join::{Join, Run},
     },
@@ -50,8 +50,7 @@ pub struct Engine<E: Executor = CpuExecutor> {
     work: Vec<Step>,
     scheduled: KeySet,
     overflows: Vec<Overflow>,
-    /// The constant part of every program which was planned, by its id.
-    statics: Vec<Option<Statics>>,
+    statics: AllStatics,
     /// The programs whose constant edge is pinned once what was planned ran.
     to_pin: Vec<ProgramId>,
     /// How many times anything was planned: whether an instance was given
@@ -78,7 +77,7 @@ impl<E: Executor> Engine<E> {
             work: Vec::new(),
             scheduled: KeySet::default(),
             overflows: Vec::new(),
-            statics: Vec::new(),
+            statics: AllStatics::default(),
             to_pin: Vec::new(),
             plans: 0,
         }

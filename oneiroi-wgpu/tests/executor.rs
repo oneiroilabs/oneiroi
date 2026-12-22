@@ -8,7 +8,7 @@ mod common;
 
 use oneiroi_core::program::SlotId;
 use oneiroi_core::{
-    engine::{Engine, Executor, Instance},
+    engine::{Engine, Executor, Instance, Metrics},
     program::{ProgramBuilder, ProgramId},
 };
 use oneiroi_nodes::curve::{
@@ -38,7 +38,8 @@ fn executor() -> Option<GpuExecutor> {
         return None;
     };
     let descriptor = wgpu::DeviceDescriptor {
-        required_features: adapter.features() & oneiroi_wgpu::FEATURES,
+        required_features: adapter.features()
+            & (oneiroi_wgpu::FEATURES | wgpu::Features::TIMESTAMP_QUERY),
         required_limits: adapter.limits(),
         ..Default::default()
     };
@@ -198,6 +199,59 @@ fn each_run_says_what_its_levels_ran() {
     gpu.set_param(&mut instance, "samples", &[3u32]).unwrap();
     frames(&mut gpu, &mut instance);
     assert_eq!(levels(&gpu), [(0, 1, 1, 1, 0)]);
+}
+
+#[test]
+fn levels_get_the_device_time_once_it_arrived() {
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    gpu.executor_mut().set_metrics(Metrics::Gpu);
+    if !gpu.executor().measures_gpu() {
+        common::unchecked("no timestamps, levels were not timed");
+        return;
+    }
+    let program = program(&mut gpu, 9);
+    let mut instance = gpu.instantiate(program);
+    gpu.evaluate([&mut instance]);
+    // Handed over, and nobody waited for the device.
+    let levels = gpu.executor().levels();
+    assert_eq!(levels.len(), 2);
+    assert!(levels.iter().all(|level| level.gpu.is_none()), "{levels:?}");
+
+    gpu.executor_mut().wait();
+    gpu.executor_mut().receive_times();
+    let levels = gpu.executor().levels();
+    assert!(levels.iter().all(|level| level.gpu.is_some()), "{levels:?}");
+
+    // The next run starts without them; what is left of the one before
+    // arriving late is not taken for its levels.
+    gpu.set_param(&mut instance, "samples", &[3u32]).unwrap();
+    gpu.evaluate([&mut instance]);
+    gpu.executor_mut().wait();
+    gpu.executor_mut().receive_times();
+    let levels = gpu.executor().levels();
+    assert_eq!(levels.len(), 1);
+    assert!(levels[0].gpu.is_some(), "{levels:?}");
+}
+
+#[test]
+fn metrics_off_measure_nothing_and_change_nothing() {
+    let (Some(mut off), Some(mut on)) = (gpu(), gpu()) else {
+        return;
+    };
+    off.executor_mut().set_metrics(Metrics::Off);
+    let (a, b) = (program(&mut off, 9), program(&mut on, 9));
+    let (mut a, mut b) = (off.instantiate(a), on.instantiate(b));
+    let off_frames = frames(&mut off, &mut a);
+    let on_frames = frames(&mut on, &mut b);
+    assert_eq!(off_frames, on_frames);
+    // What is counted anyway is, what has to be timed is not.
+    assert_eq!(off.executor().stats(), on.executor().stats());
+    assert!(off.executor().levels().is_empty());
+    assert!(off.executor_mut().take_phases().is_empty());
+    assert!(!on.executor().levels().is_empty());
+    assert!(!on.executor_mut().take_phases().is_empty());
 }
 
 #[test]

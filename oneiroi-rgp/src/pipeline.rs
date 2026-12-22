@@ -7,7 +7,7 @@
 //! `CodeObject` chunks. A code object is an ELF whose `AMDGPU` note holds
 //! the PAL metadata as MessagePack.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::rdf::{self, u32_at, u64_at};
 
@@ -90,7 +90,7 @@ impl Pipeline {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stage {
     /// The hardware stage: `cs`, `gs` (also mesh shaders), `ps`...
     pub name: String,
@@ -107,11 +107,12 @@ pub struct Stage {
 }
 
 /// What occupancy depends on, from the `AsicInfo` chunk.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub vgprs_per_simd: u32,
     pub waves_per_simd: u32,
     pub simds_per_cu: u32,
+    pub cus_per_engine: u32,
     pub vgpr_granule: u32,
     pub min_vgprs: u32,
     pub lds_per_cu: u32,
@@ -124,6 +125,7 @@ impl Default for Limits {
             vgprs_per_simd: 1536,
             waves_per_simd: 16,
             simds_per_cu: 2,
+            cus_per_engine: 20,
             vgpr_granule: 24,
             min_vgprs: 24,
             lds_per_cu: 64 * 1024,
@@ -141,6 +143,7 @@ impl Limits {
         if asic.len() >= 48 + 40 {
             let at = |i: usize| u32_at(asic, 48 + 4 * i);
             limits.vgprs_per_simd = at(2);
+            limits.cus_per_engine = at(5);
             limits.simds_per_cu = at(6);
             limits.waves_per_simd = at(7);
             limits.min_vgprs = at(8);
@@ -156,9 +159,10 @@ impl Stage {
     /// occupancy, not a measurement.
     pub fn occupancy(&self, limits: &Limits) -> u32 {
         let granule = limits.vgpr_granule.max(1);
-        let vgprs = self.vgprs.max(limits.min_vgprs).div_ceil(granule) * granule;
-        // A wave of 64 takes two lanes' worth of each register.
-        let per_wave = vgprs * if self.wave_size == 64 { 2 } else { 1 };
+        // A wave of 64 takes two lanes' worth of each register. Both sizes
+        // are allocated in the same steps, so 12 registers at a time.
+        let vgprs = self.vgprs * if self.wave_size == 64 { 2 } else { 1 };
+        let per_wave = vgprs.max(limits.min_vgprs).div_ceil(granule) * granule;
         let mut waves = limits
             .waves_per_simd
             .min(limits.vgprs_per_simd / per_wave.max(1));

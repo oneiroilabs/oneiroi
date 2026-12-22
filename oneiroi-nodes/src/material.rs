@@ -298,22 +298,15 @@ generic_node! {
 pub static OUTPUT_PIXELS: NodeDef = NodeDef {
     id: "material.output<shaded>",
     version: 2,
-    inputs: &[
-        PortDecl::of("base_color", Shaded::VEC3_INFO).one(),
-        PortDecl::of("alpha", Shaded::F32_INFO).one(),
-        PortDecl::new::<f32>("alpha_cutoff")
-            .with_default(&[0.5f32])
-            .one(),
-        PortDecl::of("metallic", Shaded::F32_INFO).one(),
-        PortDecl::of("perceptual_roughness", Shaded::F32_INFO).one(),
-        PortDecl::of("reflectance", Shaded::F32_INFO).one(),
-        PortDecl::of("emissive", Shaded::VEC3_INFO).one(),
-        PortDecl::of("occlusion", Shaded::F32_INFO).one(),
-        PortDecl::new::<u32>("alpha_mode").choices(AlphaMode::CHOICES),
-        PortDecl::new::<u32>("faces").choices(Faces::CHOICES),
-        PortDecl::new::<u32>("lighting").choices(Lighting::CHOICES),
-        PortDecl::new::<u32>("baking").choices(Baking::CHOICES),
-    ],
+    inputs: &OUTPUT.inputs_of::<12>(&[
+        Shaded::VEC3_INFO,
+        Shaded::F32_INFO,
+        Shaded::F32_INFO,
+        Shaded::F32_INFO,
+        Shaded::F32_INFO,
+        Shaded::VEC3_INFO,
+        Shaded::F32_INFO,
+    ]),
     outputs: &[PortDecl::of("material", MATERIAL)],
     cpu: per_pixel,
     gpu: &[],

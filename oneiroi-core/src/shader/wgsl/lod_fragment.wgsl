@@ -1,11 +1,3 @@
-// A hash which scatters neighbouring numbers, so neighbouring meshlets get
-// hues far apart (PCG).
-fn lod_hash(value: u32) -> u32 {
-    let state = value * 747796405u + 2891336453u;
-    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
 // A bright colour of a hue picked by `hash`.
 fn lod_hue(hash: u32) -> vec3<f32> {
     let hue = f32(hash & 0xffffu) / 65535.0;
@@ -19,11 +11,11 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     // just because it faces the wrong way.
     let diffuse = abs(dot(normalize(input.normal), normalize(args.light.xyz)));
     var color = args.color.rgb;
-    if (args.debug == LOD_DETAIL) {
+    if (args.debug == LodColors_Detail) {
         color = mix(vec3<f32>(0.0, 0.2, 1.0), vec3<f32>(1.0, 0.2, 0.0), input.detail);
-    } else if (args.debug == LOD_MESHLETS) {
-        color = lod_hue(lod_hash(input.group));
-    } else if (args.debug == LOD_FACING) {
+    } else if (args.debug == LodColors_Meshlets) {
+        color = lod_hue(pcg(input.group));
+    } else if (args.debug == LodColors_Facing) {
         // Blue where it faces the camera, red where it faces away. A
         // surface which shows red faces the wrong way: in the other
         // colours its pieces are not drawn wherever all of them face away.

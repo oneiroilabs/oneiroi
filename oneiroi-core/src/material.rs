@@ -428,6 +428,13 @@ pub enum LayerMask {
 }
 
 impl LayerMask {
+    const WGSL: &str = crate::wgsl_words!(LayerMask {
+        None,
+        Facing,
+        Height,
+        Part,
+    });
+
     pub const CHOICES: &[&str] = &["none", "facing", "height", "part"];
 
     pub fn of_choice(choice: u32) -> Self {
@@ -449,7 +456,9 @@ impl LayerMask {
 /// - The second layer has a colour, metallic and roughness of its own and
 ///   covers the first by `mask`, see [`LayerMask`]: fully above
 ///   `threshold + softness`, not at all below `threshold - softness`.
-pub const STANDARD_WGSL: &str = "
+pub const STANDARD_WGSL: &str = crate::wgsl!(
+    LayerMask::WGSL,
+    "
 fn standard_hash(instance: u32, salt: u32) -> f32 {
     var h = (instance ^ (salt * 2654435769u)) * 747796405u + 2891336453u;
     h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
@@ -510,15 +519,15 @@ fn standard_material(
     surface.reflectance = reflectance;
     surface.emissive = emissive;
     surface.occlusion = occlusion;
-    if (mask != 0u) {
+    if (mask != LayerMask_None) {
         var at = 0.0;
         switch mask {
-            case 1u: { at = normalize(normal).y; }
-            case 2u: { at = world.y; }
+            case LayerMask_Facing: { at = normalize(normal).y; }
+            case LayerMask_Height: { at = world.y; }
             default: { at = 1.0 - abs(part - threshold); }
         }
         let edge = max(softness, 1e-4);
-        let center = select(threshold, 0.5, mask == 3u);
+        let center = select(threshold, 0.5, mask == LayerMask_Part);
         let cover = smoothstep(center - edge, center + edge, at);
         surface.base_color = mix(surface.base_color, layer_color, cover);
         surface.metallic = mix(surface.metallic, layer_metallic, cover);
@@ -538,7 +547,8 @@ fn standard_material(
     }
     return surface;
 }
-";
+"
+);
 
 /// The constants [`STANDARD_WGSL`] reads after [`STANDARD_INPUTS`], the
 /// inputs of Standard Material but its settings, in their order.

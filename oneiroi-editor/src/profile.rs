@@ -3,8 +3,8 @@
 //! printed every few seconds and when the editor closes.
 //!
 //! `ONEIROI_PROFILE=script` also drives the editor by itself: it opens the
-//! fence, waits until it is drawn, then pans and zooms the graph and drags
-//! a node, and quits. The same run every time, to compare builds.
+//! fence, waits until it is drawn, then pans and zooms the graph, drags a
+//! node and the handle of a gizmo, and quits. The same run every time, to compare builds.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};

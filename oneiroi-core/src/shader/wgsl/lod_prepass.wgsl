@@ -325,7 +325,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
         }
         // Coloured by which way they face, the pieces which face away are
         // drawn too, so that what is turned away can be seen.
-        if (!look.turned_away || args.debug == LOD_FACING) {
+        if (!look.turned_away || args.debug == LodColors_Facing) {
             let level_bucket = levels.x * (LOD_MAX_LEVEL + 1u) + levels.y;
             atomicAdd(&lod_state[block + LOD_COUNTS + level_bucket], 1u);
             atomicAdd(&lod_state[LOD_TRIANGLES], triangles);
