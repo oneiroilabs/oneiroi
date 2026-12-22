@@ -2744,6 +2744,27 @@ fn a_white_surface_in_a_furnace_is_as_bright_as_the_furnace() {
     }
 }
 
+/// Without light a surface is drawn, and black.
+#[test]
+fn a_dark_environment_lights_nothing() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        stage.use_environment(Environment::dark(&scene.device, &scene.queue));
+        let view = scene.auto(0.25, LodColors::Shaded);
+        scene.material_lit(&mut stage, "white", Faces::Front, Lighting::Lit);
+        scene.drawn(&mut stage, view);
+        stage.wait_for_pipelines();
+        let lit = scene.drawn(&mut stage, view);
+        assert!(stage.errors().is_empty(), "{name}: {:?}", stage.errors());
+        let surface: Vec<_> = lit.iter().filter(|pixel| **pixel != BACKGROUND).collect();
+        assert!(surface.len() > 500, "{name}");
+        let bright = surface.iter().find(|pixel| pixel[..3] != [0; 3]);
+        assert_eq!(bright, None, "{name}");
+    }
+}
+
 /// The sun lights what faces it: from behind the camera everything which
 /// can be seen, from behind the surface nothing which can.
 #[test]

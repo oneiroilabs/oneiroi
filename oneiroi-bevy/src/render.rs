@@ -22,7 +22,7 @@ use bevy::{
 use oneiroi::{
     glam as math,
     gpu::{
-        AutoDetail, DrawStage, DrawView, Environment, HostLight, SharedMaterial, Sky, ViewMaterial,
+        AutoDetail, DrawStage, DrawView, Environment, HostLight, SharedMaterial, ViewMaterial,
         ViewSlice, images::ImageId, light::HDR_FORMAT,
     },
     material::{MaterialSettings, default_material, standard_material},
@@ -137,11 +137,7 @@ impl Stage {
         let mut stage = DrawStage::new(device, format).in_host(samples);
         // The shaders with a material need it for where the camera is, and none
         // of its light.
-        stage.use_environment(Environment::new(
-            device,
-            queue,
-            &Sky::uniform(math::Vec3::ZERO),
-        ));
+        stage.use_environment(Environment::dark(device, queue));
         stage.use_host_light(Some(light.clone()));
         stage.compile_in_background(device, drawables);
         let (default, settings) = (default_material(), MaterialSettings::default());
