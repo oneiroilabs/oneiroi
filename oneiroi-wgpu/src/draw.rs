@@ -20,7 +20,7 @@ pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::SharedPipelines;
 pub use runs::ViewRun;
 pub use scatter::Scattered;
-pub use times::PassTime;
+pub use times::{PassKind, PassTime};
 
 use std::{collections::HashMap, sync::Mutex};
 

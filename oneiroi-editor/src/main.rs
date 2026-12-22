@@ -2,15 +2,16 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{
-    button, canvas, checkbox, column, container, markdown, mouse_area, pane_grid, pick_list, row,
-    scrollable, shader, slider, space, stack, text, text_input, tooltip,
+    button, canvas, checkbox, column, container, markdown, mouse_area, pane_grid, pick_list,
+    responsive, row, scrollable, shader, slider, space, stack, text, text_input, tooltip,
 };
-use iced::{Center, Color, Element, Fill, Length, Point, Theme, Vector};
+use iced::{Center, Color, Element, Fill, Length, Point, Shrink, Theme, Vector};
 use iced::{Subscription, Task, window};
 use iced_nodegraph::{
     ColorQuad, EdgeStyle, Keymap, NodeGraph, NodeStyle, Pattern, PinDirection, PinRef,
     default_can_connect, default_edge_style, default_node_style, edge, node, node_header, pin,
 };
+use oneiroi_core::engine::Metrics;
 use oneiroi_core::material::IMAGE;
 use oneiroi_core::node::Card;
 use oneiroi_core::shader::LodColors;
@@ -413,6 +414,9 @@ struct Script {
     /// When the current phase began.
     phase: Option<std::time::Instant>,
     orbit: Option<(f32, f32)>,
+    /// The node, handle and where the handle started, of the gizmo the run
+    /// drags to edit the graph.
+    edit: Option<(u32, usize, [f32; 3])>,
 }
 
 /// Saves a screenshot of the window as `profile-<name>.png` where the
@@ -577,7 +581,6 @@ impl Editor {
         }
     }
 
-    /// `doc` rendered, in a box to float over the graph.
     /// What the preview or the last edit has to say, on one line so the
     /// toolbar, and the graph under it, keep their height whatever it
     /// says. A message too long for it is cut, and shown whole on hover.
@@ -594,10 +597,20 @@ impl Editor {
         )
         .width(Fill)
         .clip(true);
-        tooltip(line, self.tip(&message), tooltip::Position::Bottom).into()
+        let tip = self.tip(move || message.clone());
+        tooltip(line, tip, tooltip::Position::Bottom).into()
     }
 
-    fn tip(&self, doc: &str) -> Element<'_, Message> {
+    /// `doc` rendered, in a box to float over the graph. Both are only made once it is shown:
+    /// there is one for every pin of the graph, and one at most is seen.
+    fn tip<'a>(&'a self, doc: impl Fn() -> String + 'a) -> Element<'a, Message> {
+        responsive(move |_| self.tip_box(&doc()))
+            .width(Shrink)
+            .height(Shrink)
+            .into()
+    }
+
+    fn tip_box(&self, doc: &str) -> Element<'_, Message> {
         let content: Element<'_, Message> = match self.docs.get(doc) {
             Some(content) => markdown::view(
                 content.items(),
@@ -831,6 +844,7 @@ impl Editor {
         let name = match &message {
             Message::Panned(..) => "update Panned",
             Message::Moved(..) => "update Moved",
+            Message::GizmoDragged(..) => "update GizmoDragged",
             Message::Open(..) => "update Open",
             Message::Script => "update Script",
             _ => "update other",
@@ -951,13 +965,15 @@ impl Editor {
 
     /// One frame of the scripted run: settle, open a graph
     /// (`ONEIROI_PROFILE_GRAPH`, the fence if unset) and wait until it is
-    /// drawn, pan, zoom, drag a node, orbit the preview close up, quit.
+    /// drawn, pan, zoom, drag a node, edit the graph with a gizmo, orbit
+    /// the preview close up, quit.
     /// Screenshots are saved of the whole graph and of the close up.
     fn script(&mut self) -> Task<Message> {
         use std::time::{Duration, Instant};
         const PAN: u32 = 240;
         const ZOOM: u32 = 120;
         const DRAG: u32 = 120;
+        const EDIT: u32 = 120;
         const ORBIT: u32 = 360;
         /// Frames to wait before a screenshot, for the detail to settle.
         const HOLD: u32 = 60;
@@ -973,7 +989,8 @@ impl Editor {
         let panned = held + 1 + PAN;
         let zoomed = panned + 1 + ZOOM;
         let dragged = zoomed + 1 + DRAG;
-        let close = dragged + 1 + HOLD;
+        let edited = dragged + 1 + EDIT;
+        let close = edited + 1 + HOLD;
         let orbited = close + 1 + ORBIT;
         let mut report = |title: &str| {
             profile::report(title);
@@ -1044,6 +1061,35 @@ impl Editor {
             }
             step if step == dragged => {
                 report("drag a node");
+                // The first gizmo with a handle, its node selected as if
+                // it was clicked.
+                let found = self.document.graph().nodes().find_map(|(id, _)| {
+                    let gizmo = self.document.gizmo(id)?;
+                    Some((id.raw(), gizmo.handles.first()?.at))
+                });
+                match found {
+                    Some((node, at)) => {
+                        profile::mark(format!("script: edit the gizmo of node {node}"));
+                        self.script.edit = Some((node, 0, at));
+                        self.update(Message::Selected(vec![node]))
+                    }
+                    None => {
+                        profile::mark("script: there is no gizmo to edit");
+                        Task::none()
+                    }
+                }
+            }
+            step if step < edited => {
+                let Some((node, handle, at)) = self.script.edit else {
+                    return Task::none();
+                };
+                // Back and forth along x by up to a tenth of a unit.
+                let turned = (step - dragged) as f32 / EDIT as f32 * std::f32::consts::TAU;
+                let to = [at[0] + 0.1 * turned.sin(), at[1], at[2]];
+                self.update(Message::GizmoDragged(node, handle, to))
+            }
+            step if step == edited => {
+                report("edit with a gizmo");
                 // Close up, at a third of the distance.
                 self.script.orbit = Some((0.0, 0.65));
                 Task::none()
@@ -1587,6 +1633,11 @@ impl Editor {
             detail: DETAIL[self.detail].1,
             colors: self.colors,
             orbit: self.script.orbit,
+            // Measured only while the monitor shows it.
+            metrics: match self.monitor {
+                true => Metrics::Gpu,
+                false => Metrics::Off,
+            },
         })
         .width(Fill)
         .height(Fill);
@@ -1749,7 +1800,7 @@ impl Editor {
                     row![
                         tooltip(
                             text(view.title.clone()).size(13).color(Color::WHITE),
-                            self.tip(&node_tip(&view.title, &view.doc)),
+                            self.tip(|| node_tip(&view.title, &view.doc)),
                             tooltip::Position::Top,
                         ),
                         space::horizontal(),
@@ -1770,7 +1821,7 @@ impl Editor {
 
             let mut pins = column![].spacing(4);
             for port in &view.inputs {
-                let tip = self.tip(&look::input_tip(document, port));
+                let tip = self.tip(move || look::input_tip(document, port));
                 let missing = port.required && !data.inputs.contains_key(&port.name);
                 let label = text(port.label.clone()).size(12);
                 let label = match missing {
@@ -1787,7 +1838,7 @@ impl Editor {
                 );
             }
             for port in &view.outputs {
-                let tip = self.tip(&look::port_tip(document, port));
+                let tip = self.tip(move || look::port_tip(document, port));
                 let label = container(text(port.label.clone()).size(12))
                     .padding(iced::Padding::ZERO.right(6));
                 let label = tooltip(label, tip, tooltip::Position::Right);
@@ -1899,13 +1950,13 @@ impl Editor {
 
         let title = tooltip(
             text(view.title.clone()).size(15),
-            self.tip(&node_tip(&view.title, &view.doc)),
+            self.tip(|| node_tip(&view.title, &view.doc)),
             tooltip::Position::Bottom,
         );
         let mut rows = column![row![title, space::horizontal(), notes].align_y(Center)].spacing(6);
         if let Some(NodeKind::Join) = self.kind(node) {
             return container(scrollable(
-                self.parts_of_join(node, &view, rows)
+                self.parts_of_join(node, view, rows)
                     .padding(iced::Padding::ZERO.right(14)),
             ))
             .height(Fill)
@@ -1927,7 +1978,7 @@ impl Editor {
                 .unwrap_or_default();
             let label = tooltip(
                 text(port.label.clone()).size(12).width(150),
-                self.tip(&look::input_tip(&self.document, port)),
+                self.tip(move || look::input_tip(&self.document, port)),
                 tooltip::Position::Right,
             );
 
@@ -2018,7 +2069,7 @@ impl Editor {
         for port in &view.outputs {
             let label = tooltip(
                 text(port.label.clone()).size(12).width(Fill),
-                self.tip(&look::port_tip(&self.document, port)),
+                self.tip(move || look::port_tip(&self.document, port)),
                 tooltip::Position::Right,
             );
             // An exported output is one of the whole graph.

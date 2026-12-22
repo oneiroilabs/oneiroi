@@ -4,8 +4,8 @@ mod batch;
 mod bindless;
 mod deferred;
 mod gather;
+mod metrics;
 mod pipelines;
-mod profiler;
 mod record;
 mod transfer;
 
@@ -14,19 +14,22 @@ pub use deferred::DeferredExecutor;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use oneiroi_core::{
-    engine::{CpuExecutor, Executor, Phases, Piece, Work},
+    engine::{CpuExecutor, Executor, Metrics, Phases, Piece, Work},
     node::{Caps, NodeDef},
     shader::ShaderError,
     store::{ContentKey, KeyMap, Store},
     tasks::TaskPool,
 };
 
-use crate::background::{Background, PipelineCache};
+use crate::{
+    background::{Background, PipelineCache},
+    timestamps::Timestamps,
+};
 
 use self::{
     bindless::Bindless,
+    metrics::{LevelTiming, PassOf},
     pipelines::Pipeline,
-    profiler::Profiler,
     record::{Level, RING_WORDS},
 };
 
@@ -55,8 +58,8 @@ pub struct GpuStats {
 
 /// What one level of the last run did, for monitors. A level is work
 /// which reads nothing else of its batch that has not run before it, and
-/// a batch is what runs between two joins. Measured on the CPU only:
-/// nothing is read back from the device for it.
+/// a batch is what runs between two joins. Kept while the executor
+/// measures at least [`Metrics::Cpu`], see [`GpuExecutor::set_metrics`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LevelStats {
     /// Which batch of the run the level is in, from 0.
@@ -73,6 +76,12 @@ pub struct LevelStats {
     /// How long the CPU took for the level: running the nodes which run
     /// there and recording the dispatches of the others.
     pub cpu: Duration,
+    /// How long the device worked on the level, from where its first pass
+    /// began to where its last ended, waiting between them included. Only
+    /// with [`Metrics::Gpu`], for levels with dispatches, and only once
+    /// their timestamps arrived, a frame or two after they ran: `None`
+    /// until then, and for good if some of its passes had to go without.
+    pub gpu: Option<Duration>,
 }
 
 /// The features a device needs for an executor to run anything on it.
@@ -142,13 +151,27 @@ pub struct GpuExecutor {
     cache: Option<PipelineCache>,
     stats: GpuStats,
     errors: Vec<ShaderError>,
-    /// Timestamps around every compute pass, while profiling.
-    profiler: Option<Profiler>,
+    /// What is measured, see [`GpuExecutor::set_metrics`].
+    metrics: Metrics,
+    /// Timestamps around every compute pass, with [`Metrics::Gpu`].
+    times: Option<Timestamps<PassOf>>,
+    /// Whether every submit waits for its timestamps, for benchmarks.
+    wait_for_times: bool,
+    /// The time of all passes measured since it was last taken, see
+    /// [`GpuExecutor::take_gpu_time`].
+    gpu_nanoseconds: f64,
     phases: Phases,
     /// See [`GpuExecutor::set_small_on_cpu`].
     small_on_cpu: usize,
     /// The levels of the last run, see [`GpuExecutor::levels`].
     levels: Vec<LevelStats>,
+    /// What the device was measured for of each of `levels`.
+    level_times: Vec<LevelTiming>,
+    /// Counts the runs, so that timestamps which arrive late find their
+    /// levels, or find that those are gone.
+    run: u32,
+    /// The level whose passes are being recorded, `None` between levels.
+    timing_level: Option<u32>,
     /// The batch the next work is in.
     batch: u32,
     /// Whether everything so far was handed over, so that the next work
@@ -214,10 +237,16 @@ impl GpuExecutor {
                 ..GpuStats::default()
             },
             errors: Vec::new(),
-            profiler: None,
+            metrics: Metrics::default(),
+            times: None,
+            wait_for_times: false,
+            gpu_nanoseconds: 0.0,
             phases: Phases::default(),
             small_on_cpu: SMALL_ON_CPU,
             levels: Vec::new(),
+            level_times: Vec::new(),
+            run: 0,
+            timing_level: None,
             batch: 0,
             handed_over: true,
         }
@@ -295,6 +324,8 @@ impl Executor for GpuExecutor {
         }
         if std::mem::take(&mut self.handed_over) {
             self.levels.clear();
+            self.level_times.clear();
+            self.run = self.run.wrapping_add(1);
             self.batch = 0;
         }
         // The joins before this batch, which it may read, in a pass of
@@ -321,9 +352,14 @@ impl Executor for GpuExecutor {
             levels[level].push(item);
         }
 
+        let measured = self.metrics.cpu();
         for level in levels {
-            let start = std::time::Instant::now();
+            let start = measured.then(std::time::Instant::now);
             let before = self.stats;
+            if measured {
+                self.timing_level = Some(self.levels.len() as u32);
+                self.level_times.push(LevelTiming::default());
+            }
             let mut nodes: Vec<(&'static NodeDef, Vec<&Work>)> = Vec::new();
             for item in level {
                 match nodes
@@ -338,6 +374,10 @@ impl Executor for GpuExecutor {
                 self.run_node(store, node, &items);
             }
             self.record_level();
+            self.timing_level = None;
+            let Some(start) = start else {
+                continue;
+            };
             let ran = |after: usize, before: usize| (after - before) as u32;
             self.levels.push(LevelStats {
                 batch: self.batch,
@@ -346,6 +386,7 @@ impl Executor for GpuExecutor {
                 dispatches: ran(self.stats.dispatches, before.dispatches),
                 downloads: ran(self.stats.downloads, before.downloads),
                 cpu: start.elapsed(),
+                gpu: None,
             });
         }
         self.batch += 1;

@@ -244,6 +244,11 @@ struct Generic {
 pub struct NodeRegistry {
     nodes: HashMap<&'static str, &'static NodeDef>,
     generics: HashMap<&'static str, Generic>,
+    /// The data types of the ports of all nodes, by name.
+    types: HashMap<&'static str, TypeInfo>,
+    /// The data types which implement a trait, by the name of the trait.
+    /// Lowering asks for every link, so they are not looked for each time.
+    implementors: HashMap<&'static str, Vec<TypeInfo>>,
     /// By the name of the data type.
     drawables: HashMap<&'static str, Drawable>,
     /// What the versions of material nodes which work per pixel are to
@@ -278,6 +283,9 @@ impl NodeRegistry {
                 node.id
             );
         }
+        for port in node.inputs.iter().chain(node.outputs) {
+            self.types.entry(port.ty.name).or_insert(port.ty);
+        }
     }
 
     /// Registers `node` as the version of `generic` for the data types of
@@ -305,6 +313,15 @@ impl NodeRegistry {
         );
 
         self.register(node);
+        let inputs = generic.inputs.iter().zip(node.inputs);
+        for (port, version) in inputs.chain(generic.outputs.iter().zip(node.outputs)) {
+            if let PortType::Trait(tr) = port.ty {
+                let types = self.implementors.entry(tr.name).or_default();
+                if !types.contains(&version.ty) {
+                    types.push(version.ty);
+                }
+            }
+        }
         let entry = self.generics.entry(generic.id).or_insert(Generic {
             node: generic,
             instances: Vec::new(),
@@ -401,11 +418,7 @@ impl NodeRegistry {
     /// The data type called `name`, if any port of a registered node has
     /// it.
     pub fn type_named(&self, name: &str) -> Option<TypeInfo> {
-        self.nodes
-            .values()
-            .flat_map(|node| node.inputs.iter().chain(node.outputs))
-            .map(|port| port.ty)
-            .find(|ty| ty.name == name)
+        self.types.get(name).copied()
     }
 
     /// Says how values of a data type can be drawn.
@@ -482,27 +495,9 @@ impl NodeRegistry {
             .map_or(&[], |generic| generic.instances.as_slice())
     }
 
-    /// Every data type that implements `tr`, in no particular order.
-    pub fn implementors(&self, tr: Trait) -> Vec<TypeInfo> {
-        let mut types: Vec<TypeInfo> = Vec::new();
-        for generic in self.generics.values() {
-            for instance in &generic.instances {
-                let implementing = generic
-                    .node
-                    .inputs
-                    .iter()
-                    .zip(instance.inputs)
-                    .chain(generic.node.outputs.iter().zip(instance.outputs))
-                    .filter(|(port, _)| port.ty == PortType::Trait(tr))
-                    .map(|(_, port)| port.ty);
-                for ty in implementing {
-                    if !types.contains(&ty) {
-                        types.push(ty);
-                    }
-                }
-            }
-        }
-        types
+    /// Every data type that implements `tr`, in the order they came.
+    pub fn implementors(&self, tr: Trait) -> &[TypeInfo] {
+        self.implementors.get(tr.name).map_or(&[], Vec::as_slice)
     }
 
     pub fn implements(&self, ty: &TypeInfo, tr: Trait) -> bool {

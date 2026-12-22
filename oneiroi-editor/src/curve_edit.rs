@@ -6,6 +6,7 @@ use glam::Vec2;
 use iced::{
     Color, Point, Rectangle, Renderer, Size, Theme, mouse,
     widget::canvas::{self, Event, Frame, Geometry, Path, Stroke, Text},
+    window,
 };
 
 use crate::document::CurveDrawing;
@@ -17,7 +18,9 @@ const PICK: f32 = 7.0;
 /// A curve keeps at least this many points.
 const FEWEST: usize = 2;
 
-/// The editor of `drawing`. It publishes the points whenever they change.
+/// The editor of `drawing`. It publishes the points whenever they change,
+/// once a frame at most while one is dragged: every edit runs the graph
+/// again, and a mouse moves many times between two frames.
 pub struct CurveEdit {
     pub drawing: CurveDrawing,
 }
@@ -26,6 +29,8 @@ pub struct CurveEdit {
 #[derive(Debug, Default)]
 pub struct State {
     dragged: Option<usize>,
+    /// Whether the cursor moved since the points were published.
+    moved: bool,
 }
 
 /// Where the graph is drawn: the part of the plane it shows, and the
@@ -80,6 +85,27 @@ impl View {
 }
 
 impl CurveEdit {
+    /// The points with the dragged one under the cursor, if that moved
+    /// since this was asked.
+    fn take_move(
+        &self,
+        state: &mut State,
+        view: &View,
+        cursor: mouse::Cursor,
+    ) -> Option<Vec<Vec2>> {
+        let index = state.dragged?;
+        if !std::mem::take(&mut state.moved) {
+            return None;
+        }
+        // Also outside of the canvas, so a point can be dragged beyond what
+        // it shows, which then shows more.
+        let position = cursor.position()?;
+        let position = Point::new(position.x - view.bounds.x, position.y - view.bounds.y);
+        let mut points = self.drawing.points.clone();
+        *points.get_mut(index)? = kept_in(view.to_plane(position));
+        Some(points)
+    }
+
     /// The point under `position`, if there is one close enough.
     fn picked(&self, view: &View, position: Point) -> Option<usize> {
         self.drawing
@@ -115,6 +141,7 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
                 let position = cursor.position_in(bounds)?;
                 if let Some(index) = self.picked(&view, position) {
                     state.dragged = Some(index);
+                    state.moved = false;
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
                 // A new point, among the others by its `x`.
@@ -123,6 +150,7 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
                 let index = points.partition_point(|other| other.x <= point.x);
                 points.insert(index, point);
                 state.dragged = Some(index);
+                state.moved = false;
                 Some(canvas::Action::publish(points).and_capture())
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
@@ -136,18 +164,23 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
                 Some(canvas::Action::publish(points).and_capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
-                let index = state.dragged?;
-                // Also outside of the canvas, so a point can be dragged
-                // beyond what it shows, which then shows more.
-                let position = cursor.position()?;
-                let position = Point::new(position.x - bounds.x, position.y - bounds.y);
-                let mut points = self.drawing.points.clone();
-                *points.get_mut(index)? = kept_in(view.to_plane(position));
-                Some(canvas::Action::publish(points).and_capture())
+                state.dragged?;
+                state.moved = true;
+                Some(canvas::Action::request_redraw().and_capture())
             }
+            // Still part of the frame about to be drawn.
+            Event::Window(window::Event::RedrawRequested(_)) => self
+                .take_move(state, &view, cursor)
+                .map(canvas::Action::publish),
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.dragged.take()?;
-                Some(canvas::Action::request_redraw())
+                state.dragged?;
+                // Where it was let go, if no frame came after it moved there.
+                let last = self.take_move(state, &view, cursor);
+                state.dragged = None;
+                Some(match last {
+                    Some(points) => canvas::Action::publish(points),
+                    None => canvas::Action::request_redraw(),
+                })
             }
             _ => None,
         }
@@ -267,5 +300,52 @@ mod tests {
         }
         // Up is up.
         assert!(view.to_screen(Vec2::Y).y < view.to_screen(Vec2::ZERO).y);
+    }
+
+    #[test]
+    fn a_dragged_point_is_published_once_a_frame() {
+        use canvas::Program;
+        let bounds = Rectangle::new(Point::new(10.0, 40.0), Size::new(220.0, 120.0));
+        let points = vec![Vec2::new(0.0, 0.5), Vec2::new(1.0, 0.5)];
+        let view = View::of(&points, bounds);
+        let edit = CurveEdit {
+            drawing: CurveDrawing {
+                points: points.clone(),
+                interpolation: 0,
+                inline: false,
+            },
+        };
+        let mut state = State::default();
+        let mut send = |event: Event, over: Vec2| {
+            let at = view.to_screen(over);
+            let cursor = mouse::Cursor::Available(Point::new(bounds.x + at.x, bounds.y + at.y));
+            edit.update(&mut state, &event, bounds, cursor)
+                .and_then(|action| action.into_inner().0)
+        };
+        let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let release = || Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let moved = || {
+            Event::Mouse(mouse::Event::CursorMoved {
+                position: Point::ORIGIN,
+            })
+        };
+        let redraw = || Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+        let near = |published: Option<Vec<Vec2>>, to: Vec2| {
+            let published = published.expect("the drag is published");
+            assert_eq!(published[0], points[0], "only the dragged point moves");
+            assert!(published[1].distance(to) < 1e-4, "{published:?}");
+        };
+
+        assert_eq!(send(press(), points[1]), None);
+        for y in [0.6, 0.7, 0.8] {
+            assert_eq!(send(moved(), Vec2::new(0.9, y)), None);
+        }
+        let to = Vec2::new(0.9, 0.8);
+        near(send(redraw(), to), to);
+        assert_eq!(send(redraw(), to), None, "published already");
+        let last = Vec2::new(0.7, 0.2);
+        assert_eq!(send(moved(), last), None);
+        near(send(release(), last), last);
+        assert_eq!(send(redraw(), last), None, "it was let go");
     }
 }

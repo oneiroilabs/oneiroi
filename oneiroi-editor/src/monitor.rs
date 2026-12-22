@@ -1,9 +1,12 @@
 //! The performance monitor over the preview: how long frames take, and
 //! what the preview drew and ran for them.
 //!
-//! Everything it shows is on the CPU already. Frame times are measured
-//! there, and the triangles are the counts the preview reads back a few
-//! frames late for its budget anyway: the monitor adds no readback.
+//! Frame times are measured on the CPU, and the triangles are the counts
+//! the preview reads back a few frames late for its budget anyway. While
+//! the monitor is shown, the graph and the draw also put timestamps around
+//! their passes on the device, which arrive a frame or two late without
+//! anybody waiting for them: a few hundred bytes a frame, the only
+//! readback the monitor adds. Hidden, nothing is measured at all.
 //!
 //! It is a canvas on top of the preview which draws whatever the session
 //! holds every time the window is drawn, so it stays current while the
@@ -18,7 +21,7 @@ use iced::{
     widget::canvas::{self, Frame, Geometry, Path, Text},
 };
 
-use oneiroi_wgpu::LevelStats;
+use oneiroi_wgpu::{LevelStats, PassKind, PassTime};
 
 use crate::document::{Compute, Counts, Session};
 
@@ -240,6 +243,15 @@ fn grouped(n: u32) -> String {
     out
 }
 
+/// How long the device worked on the levels of the last run, once the
+/// timestamps of every level which dispatched anything arrived. `None`
+/// until then, and when no level ran on the device.
+pub fn levels_gpu(levels: &[LevelStats]) -> Option<Duration> {
+    let mut dispatched = levels.iter().filter(|level| level.dispatches > 0);
+    dispatched.clone().next()?;
+    dispatched.try_fold(Duration::ZERO, |sum, level| Some(sum + level.gpu?))
+}
+
 /// The line over the levels of the last run of the graph.
 pub fn levels_line(levels: &[LevelStats]) -> String {
     if levels.is_empty() {
@@ -257,6 +269,83 @@ pub fn levels_line(levels: &[LevelStats]) -> String {
         line += &format!("  {downloads} read back");
     }
     line
+}
+
+/// How long the device worked on the passes of the draw of one frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DrawGpu {
+    /// From where the first pass began to where the last ended, in ms:
+    /// the gaps between them included.
+    pub span: f32,
+    /// Culling, copies on points and the LOD prepass, in ms.
+    pub prepare: f32,
+    /// Drawing into the shadow map, in ms.
+    pub shadow: f32,
+    /// Drawing what is seen, in ms.
+    pub draw: f32,
+}
+
+impl DrawGpu {
+    /// Adds up `passes`, the passes of one frame in order. `None` without.
+    pub fn of(passes: &[PassTime]) -> Option<Self> {
+        let first = passes.first()?;
+        let last = passes.iter().map(|pass| pass.end).max()?;
+        let mut gpu = DrawGpu {
+            span: ms(last.saturating_sub(first.start)),
+            ..DrawGpu::default()
+        };
+        for pass in passes {
+            let length = ms(pass.length());
+            match pass.kind {
+                PassKind::Cull | PassKind::Scatter | PassKind::Prepass => gpu.prepare += length,
+                PassKind::Shadow => gpu.shadow += length,
+                PassKind::Draw => gpu.draw += length,
+            }
+        }
+        Some(gpu)
+    }
+}
+
+/// What the device was measured for, see [`gpu_lines`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Measured {
+    /// The device can not put timestamps around passes.
+    No,
+    /// The latest of what arrived: the draw of a frame, and the levels of
+    /// the last run of the graph.
+    Yes {
+        draw: Option<DrawGpu>,
+        graph: Option<Duration>,
+    },
+}
+
+/// The lines on what the device worked on: the draw and the graph in
+/// total, like the line on the CPU, and the passes of the draw.
+pub fn gpu_lines(measured: Measured) -> [String; 2] {
+    let Measured::Yes { draw, graph } = measured else {
+        return [
+            "gpu    not measured, no timestamps".into(),
+            "passes -".into(),
+        ];
+    };
+    let graph = graph.map_or("-".into(), |graph| format!("{:.3} ms", ms(graph)));
+    let Some(draw) = draw else {
+        return [format!("gpu    draw -  graph {graph}"), "passes -".into()];
+    };
+    // Three figures, so that the line fits even where the draw is slow.
+    let short = |ms: f32| match ms < 10.0 {
+        true => format!("{ms:.2}"),
+        false => format!("{ms:.1}"),
+    };
+    let mut passes = format!("passes prep {}", short(draw.prepare));
+    if draw.shadow > 0.0 {
+        passes += &format!("  shadow {}", short(draw.shadow));
+    }
+    passes += &format!("  draw {}", short(draw.draw));
+    [
+        format!("gpu    draw {:.2} ms  graph {graph}", draw.span),
+        passes,
+    ]
 }
 
 /// The lines of the monitor, for a graph of `nodes` nodes.
@@ -309,8 +398,13 @@ const LINE: f32 = 14.0;
 const PAD: f32 = 6.0;
 const WIDTH: f32 = 280.0;
 const LINES: usize = 5;
+/// The lines on the device, after the others.
+const GPU_LINES: usize = 2;
 /// How tall the levels of the last run are drawn, under their line.
 const LEVELS: f32 = 20.0;
+/// How tall the CPU's and the device's time of each level are drawn,
+/// each in a row of its own under the levels.
+const LEVEL_TIMES: f32 = 10.0;
 /// How many levels are drawn at most; more are left out.
 const MOST_LEVELS: usize = 64;
 /// How wide a level is drawn at most.
@@ -340,9 +434,16 @@ impl<Message> canvas::Program<Message> for Monitor {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut levels = [LevelStats::default(); MOST_LEVELS];
-        let (summary, counts, recent, shown) = {
+        let (summary, counts, recent, shown, measured) = {
             let session = self.session.lock().unwrap();
             let shown = session.levels.len().min(MOST_LEVELS);
+            let measured = match session.measures_gpu {
+                true => Measured::Yes {
+                    draw: DrawGpu::of(&session.draw_times),
+                    graph: levels_gpu(&session.levels),
+                },
+                false => Measured::No,
+            };
             levels[..shown].copy_from_slice(&session.levels[..shown]);
             let mut recent = [(f32::NAN, 0.0); SAMPLES];
             let mut len = 0;
@@ -355,19 +456,32 @@ impl<Message> canvas::Program<Message> for Monitor {
                 session.counts(),
                 (recent, len),
                 shown,
+                measured,
             )
         };
         let levels = &levels[..shown];
-        let lines = lines(&summary, &counts, self.nodes);
+        let [frame_line, cpu_line, rest @ ..] = lines(&summary, &counts, self.nodes);
+        let [gpu_line, passes_line] = gpu_lines(measured);
+        let lines = [frame_line, cpu_line, gpu_line, passes_line]
+            .into_iter()
+            .chain(rest);
+        let text_lines = (LINES + GPU_LINES) as f32;
 
-        let height = 2.0 * PAD + LINES as f32 * LINE + 4.0 + CHART + 4.0 + LINE + LEVELS;
+        let height = 2.0 * PAD
+            + text_lines * LINE
+            + 4.0
+            + CHART
+            + 4.0
+            + LINE
+            + LEVELS
+            + 2.0 * (2.0 + LEVEL_TIMES);
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill(
             &Path::rectangle(Point::new(PAD, PAD), Size::new(WIDTH, height)),
             Color::from_rgba(0.08, 0.08, 0.1, 0.75),
         );
         let left = 2.0 * PAD;
-        for (i, line) in lines.into_iter().enumerate() {
+        for (i, line) in lines.enumerate() {
             frame.fill_text(Text {
                 content: line,
                 position: Point::new(left, 2.0 * PAD + i as f32 * LINE),
@@ -382,7 +496,7 @@ impl<Message> canvas::Program<Message> for Monitor {
         // whether they keep 60 and 30 frames a second; the CPU time of the
         // views of each in front of them. Twice the budget fills the
         // height, longer frames are cut.
-        let bottom = 2.0 * PAD + LINES as f32 * LINE + 4.0 + CHART;
+        let bottom = 2.0 * PAD + text_lines * LINE + 4.0 + CHART;
         let scale = CHART / (2.0 * BUDGET_MS);
         let (recent, len) = recent;
         let start = WIDTH - (len as f32 * BAR);
@@ -458,6 +572,34 @@ impl<Message> canvas::Program<Message> for Monitor {
             }
         }
         for (part, color) in parts.into_iter().zip([ON_GPU, CPU, BAD]) {
+            frame.fill(&part.build(), color);
+        }
+        // Under each level how long the CPU took for it, and under that
+        // how long the device did, each row as tall as its longest level:
+        // the device takes microseconds where the CPU takes tens of them,
+        // on one scale it would not show. The lines above say how long.
+        // Whatever took any time at all shows.
+        let rows: [fn(&LevelStats) -> Duration; 2] =
+            [|level| level.cpu, |level| level.gpu.unwrap_or_default()];
+        let mut times = [canvas::path::Builder::new(), canvas::path::Builder::new()];
+        for (row, (times, took_of)) in times.iter_mut().zip(rows).enumerate() {
+            let floor = floor + (row + 1) as f32 * (2.0 + LEVEL_TIMES);
+            let longest = levels.iter().map(took_of).max().unwrap_or_default();
+            let scale = LEVEL_TIMES / ms(longest).max(1e-6);
+            for (i, level) in levels.iter().enumerate() {
+                let took = took_of(level);
+                if took.is_zero() {
+                    continue;
+                }
+                let x = left + i as f32 * width + level.batch as f32 * JOIN;
+                let h = (ms(took) * scale).max(1.0);
+                times.rectangle(
+                    Point::new(x, floor - h),
+                    Size::new((width - 1.0).max(1.0), h),
+                );
+            }
+        }
+        for (part, color) in times.into_iter().zip([CPU, ON_GPU]) {
             frame.fill(&part.build(), color);
         }
         vec![frame.into_geometry()]
@@ -685,12 +827,102 @@ mod test {
             dispatches: 2,
             downloads,
             cpu: Duration::from_micros(125),
+            gpu: None,
         };
         assert_eq!(levels_line(&[level(0, 0)]), "levels 1  cpu 0.12 ms");
         // Two batches, a join between them, and a value brought back.
         assert_eq!(
             levels_line(&[level(0, 0), level(0, 0), level(1, 1)]),
             "levels 3 in 2 batches  cpu 0.38 ms  1 read back"
+        );
+    }
+
+    fn level(dispatches: u32, gpu: Option<u64>) -> LevelStats {
+        LevelStats {
+            nodes: 1,
+            on_gpu: dispatches.min(1),
+            dispatches,
+            cpu: Duration::from_micros(40),
+            gpu: gpu.map(Duration::from_micros),
+            ..LevelStats::default()
+        }
+    }
+
+    #[test]
+    fn the_graph_takes_the_device_only_once_every_level_on_it_arrived() {
+        // Levels which ran on the CPU have no time on the device and do
+        // not hold up the others.
+        let arrived = [level(2, Some(3)), level(0, None), level(1, Some(5))];
+        assert_eq!(levels_gpu(&arrived), Some(Duration::from_micros(8)));
+        // One level on the device still on its way: no partial sum, which
+        // would look like the graph got faster.
+        let waiting = [level(2, Some(3)), level(1, None)];
+        assert_eq!(levels_gpu(&waiting), None);
+        // Nothing ran on the device: there is no time of it, not 0 ms.
+        assert_eq!(levels_gpu(&[level(0, None)]), None);
+        assert_eq!(levels_gpu(&[]), None);
+    }
+
+    fn pass(kind: PassKind, start: u64, end: u64) -> PassTime {
+        PassTime {
+            kind,
+            label: "",
+            start: Duration::from_micros(start),
+            end: Duration::from_micros(end),
+        }
+    }
+
+    #[test]
+    fn the_draw_on_the_device_is_split_by_what_its_passes_do() {
+        // Cull, two prepass steps, the shadow map, then what is seen, with
+        // 10 us where the device had nothing of the draw to do.
+        let passes = [
+            pass(PassKind::Cull, 0, 10),
+            pass(PassKind::Prepass, 10, 30),
+            pass(PassKind::Prepass, 30, 60),
+            pass(PassKind::Shadow, 60, 160),
+            pass(PassKind::Draw, 170, 420),
+        ];
+        let draw = DrawGpu::of(&passes).unwrap();
+        assert!((draw.span - 0.42).abs() < 1e-6, "{draw:?}");
+        assert!((draw.prepare - 0.06).abs() < 1e-6, "{draw:?}");
+        assert!((draw.shadow - 0.10).abs() < 1e-6, "{draw:?}");
+        assert!((draw.draw - 0.25).abs() < 1e-6, "{draw:?}");
+        assert_eq!(DrawGpu::of(&[]), None);
+
+        let graph = Some(Duration::from_micros(18));
+        assert_eq!(
+            gpu_lines(Measured::Yes {
+                draw: Some(draw),
+                graph
+            }),
+            [
+                "gpu    draw 0.42 ms  graph 0.018 ms",
+                "passes prep 0.06  shadow 0.10  draw 0.25",
+            ]
+        );
+        // Without a sun nothing goes into the shadow map, and the line
+        // leaves it out.
+        let unshadowed = DrawGpu::of(&[passes[0], passes[4]]).unwrap();
+        assert_eq!(
+            gpu_lines(Measured::Yes {
+                draw: Some(unshadowed),
+                graph: None
+            })[1],
+            "passes prep 0.01  draw 0.25"
+        );
+        // Measured, but nothing arrived yet; and a device without
+        // timestamps, which is never measured.
+        assert_eq!(
+            gpu_lines(Measured::Yes {
+                draw: None,
+                graph: None
+            }),
+            ["gpu    draw -  graph -", "passes -"]
+        );
+        assert_eq!(
+            gpu_lines(Measured::No)[0],
+            "gpu    not measured, no timestamps"
         );
     }
 
