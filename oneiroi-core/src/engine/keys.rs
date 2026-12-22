@@ -76,7 +76,6 @@ impl Keys {
     /// says: only the operations which depend on one of them again.
     pub(super) fn update(
         &mut self,
-        statics: &Statics,
         programs: &ProgramSet,
         program: &Program,
         params: &[ContentKey],
@@ -85,7 +84,7 @@ impl Keys {
         let mut ops: Vec<u32> = Vec::new();
         for param in changed {
             self.slots[program.params[*param].slot.0 as usize] = params[*param];
-            ops.extend(&statics.param_ops[*param]);
+            ops.extend(program.param_ops(*param));
         }
         // Operations only read earlier slots, so in their order each sees
         // the keys of what it reads already updated.
@@ -125,18 +124,33 @@ impl Keys {
             }
             OpKind::Call(callee) => {
                 let callee = programs.get(callee);
-                let keys = Keys::derive(programs, callee, inputs);
-                for (output, slot) in op.outputs.iter().enumerate() {
-                    let inner = callee.call_output_slot(output);
-                    slots[slot.0 as usize] = keys.slots[inner.0 as usize];
-                }
-                let keys = Arc::new(keys);
-                match self
+                let at = match self
                     .calls
                     .binary_search_by_key(&(index as u32), |(op, _)| *op)
                 {
-                    Ok(at) => self.calls[at].1 = keys,
-                    Err(at) => self.calls.insert(at, (index as u32, keys)),
+                    // Only what depends on the arguments which changed.
+                    Ok(at) => {
+                        let keys = &mut self.calls[at].1;
+                        let before =
+                            |param: usize| keys.slots[callee.params[param].slot.0 as usize];
+                        let changed: Vec<usize> = (0..inputs.len())
+                            .filter(|param| before(*param) != inputs[*param])
+                            .collect();
+                        if !changed.is_empty() {
+                            Arc::make_mut(keys).update(programs, callee, inputs, &changed);
+                        }
+                        at
+                    }
+                    Err(at) => {
+                        let keys = Arc::new(Keys::derive(programs, callee, inputs));
+                        self.calls.insert(at, (index as u32, keys));
+                        at
+                    }
+                };
+                let keys = &self.calls[at].1;
+                for (output, slot) in op.outputs.iter().enumerate() {
+                    let inner = callee.call_output_slot(output);
+                    slots[slot.0 as usize] = keys.slots[inner.0 as usize];
                 }
             }
             OpKind::ForEach {

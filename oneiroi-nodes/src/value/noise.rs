@@ -11,6 +11,7 @@ use glam::{IVec3, Vec3};
 use oneiroi_core::{
     material::{Fineness, Known, Shaded},
     node::{Caps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
+    types::DataType,
 };
 
 use super::{NUMBER, VECTOR, per_pixel, words};
@@ -142,15 +143,7 @@ generic_node! {
 pub static NOISE_VALUES: NodeDef = NodeDef {
     id: "value.noise<vec3>",
     version: 2,
-    inputs: &[
-        PortDecl::new::<Vec3>("vectors").required(),
-        PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-        PortDecl::new::<f32>("detail").with_default(&[2.0f32]).one(),
-        PortDecl::new::<f32>("roughness")
-            .with_default(&[0.5f32])
-            .one(),
-        PortDecl::new::<f32>("tile").with_default(&[0.0f32]).one(),
-    ],
+    inputs: &NOISE.inputs_of::<5>(&[Vec3::INFO, f32::INFO, f32::INFO, f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<f32>("values").follows(&[0])],
     cpu: noise_kernel,
     gpu: &[GpuKernel {
@@ -207,13 +200,13 @@ fn noise(index: u32) -> f32 {
 pub static NOISE_PIXELS: NodeDef = NodeDef {
     id: "value.noise<shaded<vec3>>",
     version: 2,
-    inputs: &[
-        PortDecl::of("vectors", Shaded::VEC3_INFO),
-        PortDecl::of("scale", Shaded::F32_INFO).one(),
-        PortDecl::of("detail", Shaded::F32_INFO).one(),
-        PortDecl::of("roughness", Shaded::F32_INFO).one(),
-        PortDecl::of("tile", Shaded::F32_INFO).one(),
-    ],
+    inputs: &NOISE.inputs_of::<5>(&[
+        Shaded::VEC3_INFO,
+        Shaded::F32_INFO,
+        Shaded::F32_INFO,
+        Shaded::F32_INFO,
+        Shaded::F32_INFO,
+    ]),
     outputs: &[PortDecl::of("values", Shaded::F32_INFO)],
     cpu: per_pixel,
     gpu: &[],

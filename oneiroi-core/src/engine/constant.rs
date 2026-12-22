@@ -27,8 +27,6 @@ pub(super) struct Statics {
     pub(super) calls: Vec<(u32, Arc<Keys>)>,
     /// The operations which depend on some parameter, in their order.
     pub(super) dynamic_ops: Vec<u32>,
-    /// For each parameter, the operations which depend on it, in order.
-    pub(super) param_ops: Vec<Vec<u32>>,
     /// The outputs which depend on some parameter: the only ones planned
     /// once the edge is pinned.
     pub(super) dynamic_outputs: Vec<usize>,
@@ -44,39 +42,23 @@ pub(super) struct Statics {
 
 impl Statics {
     pub(super) fn new(programs: &ProgramSet, program: &Program) -> Self {
-        let params = program.params.len();
-        let words = params.div_ceil(64).max(1);
-        // The parameters each slot depends on, a bit for each.
-        let mut depends = vec![0u64; program.slots.len() * words];
-        for (index, param) in program.params.iter().enumerate() {
-            depends[param.slot.0 as usize * words + index / 64] |= 1 << (index % 64);
-        }
-        let mut param_ops = vec![Vec::new(); params];
-        let mut dynamic_ops = Vec::new();
-        let mut mask = vec![0u64; words];
-        for (index, op) in program.ops.iter().enumerate() {
-            mask.iter_mut().for_each(|word| *word = 0);
-            for input in &op.inputs {
-                let from = &depends[input.0 as usize * words..][..words];
-                mask.iter_mut()
-                    .zip(from)
-                    .for_each(|(word, from)| *word |= from);
-            }
-            for output in &op.outputs {
-                depends[output.0 as usize * words..][..words].copy_from_slice(&mask);
-            }
-            if mask.iter().any(|word| *word != 0) {
-                dynamic_ops.push(index as u32);
-                for (param, ops) in param_ops.iter_mut().enumerate() {
-                    if mask[param / 64] & (1 << (param % 64)) != 0 {
-                        ops.push(index as u32);
-                    }
-                }
+        let mut depends = vec![false; program.ops.len()];
+        for param in 0..program.params.len() {
+            for op in program.param_ops(param) {
+                depends[*op as usize] = true;
             }
         }
-        let dynamic: Vec<bool> = depends
-            .chunks(words)
-            .map(|slot| slot.iter().any(|word| *word != 0))
+        let dynamic_ops: Vec<u32> = (0..program.ops.len() as u32)
+            .filter(|op| depends[*op as usize])
+            .collect();
+        let dynamic: Vec<bool> = program
+            .slots
+            .iter()
+            .map(|slot| match slot.source {
+                SlotSource::Param(_) => true,
+                SlotSource::Const { .. } => false,
+                SlotSource::Op { op, .. } => depends[op as usize],
+            })
             .collect();
 
         // The keys of the constant part, which need no parameter.
@@ -91,11 +73,8 @@ impl Statics {
                 .collect(),
             calls: Vec::new(),
         };
-        let mut dynamic_op = dynamic_ops.iter().peekable();
-        for index in 0..program.ops.len() {
-            if dynamic_op.next_if(|op| **op == index as u32).is_none() {
-                keys.derive_op(programs, program, index);
-            }
+        for index in (0..program.ops.len()).filter(|op| !depends[*op]) {
+            keys.derive_op(programs, program, index);
         }
 
         // What of the constant part is read by what is not, and the
@@ -134,7 +113,6 @@ impl Statics {
             keys: keys.slots,
             calls: keys.calls,
             dynamic_ops,
-            param_ops,
             dynamic_outputs,
             edge,
             alive: Arc::new(()),
@@ -143,14 +121,52 @@ impl Statics {
     }
 }
 
+/// The [`Statics`] of every program which was planned, by its place in the
+/// [`ProgramSet`].
+#[derive(Default)]
+pub(super) struct AllStatics(Vec<Option<(ProgramId, Statics)>>);
+
+impl AllStatics {
+    /// Those of program `id`, found the first time they are asked for.
+    pub(super) fn find(&mut self, programs: &ProgramSet, id: ProgramId) -> &mut Statics {
+        let index = id.index as usize;
+        if self.0.len() <= index {
+            self.0.resize_with(index + 1, || None);
+        }
+        let place = &mut self.0[index];
+        // Another program can have had the place before.
+        if place.as_ref().is_some_and(|(of, _)| *of != id) {
+            *place = None;
+        }
+        let (_, statics) =
+            place.get_or_insert_with(|| (id, Statics::new(programs, programs.get(id))));
+        statics
+    }
+
+    /// Those of program `id`, once they were [found](Self::find).
+    pub(super) fn get(&self, id: ProgramId) -> Option<&Statics> {
+        self.0
+            .get(id.index as usize)?
+            .as_ref()
+            .filter(|(of, _)| *of == id)
+            .map(|(_, statics)| statics)
+    }
+
+    #[cfg(test)]
+    pub(super) fn iter(&self) -> impl Iterator<Item = &Statics> {
+        self.0.iter().flatten().map(|(_, statics)| statics)
+    }
+}
+
 impl<E: Executor> Engine<E> {
     /// Pins the edge of the constant part of every program which ran for
     /// the first time, now that it is in the store.
     pub(super) fn pin_edges(&mut self) {
         for id in std::mem::take(&mut self.to_pin) {
-            let Some(Some(statics)) = self.statics.get_mut(id.0 as usize) else {
+            if !self.programs.contains(id) {
                 continue;
-            };
+            }
+            let statics = self.statics.find(&self.programs, id);
             let keys: Vec<ContentKey> = statics
                 .edge
                 .iter()
@@ -159,7 +175,7 @@ impl<E: Executor> Engine<E> {
             // Only once all of it is there: what was not planned yet is
             // pinned the next time.
             if keys.iter().all(|key| self.store.contains(*key)) {
-                self.store.pin(keys, &statics.alive);
+                self.store.hold_all(keys, &statics.alive);
                 statics.pinned = true;
             }
         }
@@ -168,9 +184,12 @@ impl<E: Executor> Engine<E> {
     /// Lets go of the constant part of programs which were removed, so what
     /// they pinned can be evicted.
     pub(super) fn forget_removed(&mut self) {
-        for (index, statics) in self.statics.iter_mut().enumerate() {
-            if statics.is_some() && !self.programs.contains(ProgramId(index as u32)) {
-                *statics = None;
+        for place in &mut self.statics.0 {
+            if place
+                .as_ref()
+                .is_some_and(|(id, _)| !self.programs.contains(*id))
+            {
+                *place = None;
             }
         }
     }

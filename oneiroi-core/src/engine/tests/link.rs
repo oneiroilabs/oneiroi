@@ -93,7 +93,6 @@ fn what_is_followed_is_made_again_even_without_its_instance() {
     let edges: usize = engine
         .statics
         .iter()
-        .flatten()
         .map(|statics| statics.edge.len())
         .sum();
     assert_eq!(engine.store().len(), edges);

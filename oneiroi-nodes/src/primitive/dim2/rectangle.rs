@@ -39,8 +39,6 @@ impl Rectangle {
 }
 
 impl DataType for Rectangle {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "rectangle";
     const WGSL: &'static str = "Rectangle";
     const SCALAR: Scalar = Scalar::F32;

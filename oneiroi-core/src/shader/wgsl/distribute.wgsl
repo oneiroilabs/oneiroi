@@ -42,20 +42,8 @@ const DISTRIBUTE_MAX_LEVEL: u32 = 16u;
 const DISTRIBUTE_MAX_BASE: u32 = 256u;
 const DISTRIBUTE_PIECES: u32 = 4u;
 
-// What `Strategy` and `Spacing` are as words.
-const DISTRIBUTE_RANDOM: u32 = 0u;
-const DISTRIBUTE_GRID: u32 = 1u;
-const DISTRIBUTE_GRID_RANDOM: u32 = 2u;
-const DISTRIBUTE_FOLLOW_SURFACE: u32 = 1u;
-
-fn distribute_pcg(value: u32) -> u32 {
-    let state = value * 747796405u + 2891336453u;
-    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
 fn distribute_mix(hash: u32, word: u32) -> u32 {
-    return distribute_pcg(hash ^ word);
+    return pcg(hash ^ word);
 }
 
 fn distribute_hash(id: DistributeId, seed: u32) -> u32 {
@@ -180,7 +168,7 @@ fn distribute_measure(index: u32, density: f32, strategy: u32, spacing: u32) -> 
     measure.stretch = most * 1.1;
     measure.extent = extent;
     measure.base = vec3<u32>(1u);
-    if (spacing != DISTRIBUTE_FOLLOW_SURFACE) {
+    if (spacing != Spacing_FollowSurface) {
         var shortest = 3.4028235e38;
         for (var axis = 0u; axis < DISTRIBUTE_DIMS; axis++) {
             shortest = min(shortest, extent[axis]);
@@ -196,7 +184,7 @@ fn distribute_measure(index: u32, density: f32, strategy: u32, spacing: u32) -> 
         cells *= measure.base[axis];
     }
     var wanted = density * size;
-    if (strategy == DISTRIBUTE_RANDOM) {
+    if (strategy == Strategy_Random) {
         wanted = density * measure.stretch;
     }
     wanted = wanted / f32(cells);
@@ -214,14 +202,14 @@ fn distribute_place(cell: vec3<u32>, level: u32, hash: u32, strategy: u32, jitte
     var local = vec3<f32>(0.0);
     for (var axis = 0u; axis < DISTRIBUTE_DIMS; axis++) {
         let corner = f32(cell[axis]) * size;
-        let random = distribute_unit(distribute_pcg(hash ^ (2u + axis)));
-        if (strategy == DISTRIBUTE_RANDOM) {
+        let random = distribute_unit(pcg(hash ^ (2u + axis)));
+        if (strategy == Strategy_Random) {
             if (level == 0u) {
                 local[axis] = random;
             } else {
                 local[axis] = f32(cell[axis] >> 1u) * size * 2.0 + random * size * 2.0;
             }
-        } else if (strategy == DISTRIBUTE_GRID) {
+        } else if (strategy == Strategy_Grid) {
             local[axis] = corner;
         } else {
             local[axis] = corner + (random - 0.5) * clamp(jitter, 0.0, 1.0) * size;
@@ -257,7 +245,7 @@ fn distribute_candidate(
         }
     }
     let hash = distribute_hash(id, seed);
-    if (id.level == measure.deepest && distribute_unit(distribute_pcg(hash ^ 1u)) >= measure.fraction) {
+    if (id.level == measure.deepest && distribute_unit(pcg(hash ^ 1u)) >= measure.fraction) {
         return candidate;
     }
     let local = distribute_place(id.cell, id.level, hash, strategy, jitter);
@@ -265,9 +253,9 @@ fn distribute_candidate(
     for (var axis = 0u; axis < DISTRIBUTE_DIMS; axis++) {
         p[axis] = clamp((f32(id.base[axis]) + local[axis]) / f32(measure.base[axis]), 0.0, 1.0);
     }
-    if (strategy == DISTRIBUTE_RANDOM) {
+    if (strategy == Strategy_Random) {
         let s = distribute_stretch(index, p);
-        if (distribute_unit(distribute_pcg(hash ^ 5u)) * measure.stretch >= s) {
+        if (distribute_unit(pcg(hash ^ 5u)) * measure.stretch >= s) {
             return candidate;
         }
     }

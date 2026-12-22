@@ -27,7 +27,13 @@ use crate::{
 pub struct SlotId(pub(crate) u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ProgramId(pub(crate) u32);
+pub struct ProgramId {
+    /// Its place in the [`ProgramSet`], which another program can take once
+    /// it is removed.
+    pub(crate) index: u32,
+    /// How many programs had the place before.
+    generation: u32,
+}
 
 /// Where the value of a slot comes from.
 #[derive(Debug)]
@@ -166,6 +172,10 @@ pub struct Program {
     pub outputs: Box<[OutputDecl]>,
     /// The materials outputs are drawn with.
     pub materials: Box<[MaterialDecl]>,
+    /// See [`Program::call_output_slot`].
+    call_outputs: Box<[SlotId]>,
+    /// For each parameter, the operations which depend on it, in order.
+    param_ops: Box<[Box<[u32]>]>,
 }
 
 impl Program {
@@ -208,14 +218,51 @@ impl Program {
     /// of its outputs, behind those the offsets of a grouped one, and then
     /// the shape and its offsets of one which is instances.
     pub fn call_output_slot(&self, index: usize) -> SlotId {
-        self.call_output_slots()
-            .nth(index)
-            .expect("a call has outputs for the callee's outputs and what comes along")
+        self.call_outputs[index]
     }
 
-    /// Every slot a call of this program gives back, see
-    /// [`Program::call_output_slot`].
-    fn call_output_slots(&self) -> impl Iterator<Item = SlotId> + '_ {
+    /// The operations which depend on parameter `param`, in order.
+    pub(crate) fn param_ops(&self, param: usize) -> &[u32] {
+        &self.param_ops[param]
+    }
+
+    /// Fills in what is found once from the rest of the program.
+    fn indexed(mut self) -> Self {
+        self.call_outputs = self.find_call_outputs();
+        self.param_ops = self.find_param_ops();
+        self
+    }
+
+    fn find_param_ops(&self) -> Box<[Box<[u32]>]> {
+        // The parameters each slot depends on, a bit for each.
+        let words = self.params.len().div_ceil(64).max(1);
+        let mut depends = vec![0u64; self.slots.len() * words];
+        for (index, param) in self.params.iter().enumerate() {
+            depends[param.slot.0 as usize * words + index / 64] |= 1 << (index % 64);
+        }
+        let mut param_ops = vec![Vec::new(); self.params.len()];
+        let mut mask = vec![0u64; words];
+        for (index, op) in self.ops.iter().enumerate() {
+            mask.fill(0);
+            for input in &op.inputs {
+                let from = &depends[input.0 as usize * words..][..words];
+                for (word, from) in mask.iter_mut().zip(from) {
+                    *word |= from;
+                }
+            }
+            for output in &op.outputs {
+                depends[output.0 as usize * words..][..words].copy_from_slice(&mask);
+            }
+            for (param, ops) in param_ops.iter_mut().enumerate() {
+                if mask[param / 64] & (1 << (param % 64)) != 0 {
+                    ops.push(index as u32);
+                }
+            }
+        }
+        param_ops.into_iter().map(Vec::into_boxed_slice).collect()
+    }
+
+    fn find_call_outputs(&self) -> Box<[SlotId]> {
         let slots = self.outputs.iter().map(|output| self.slot(output.slot));
         self.outputs
             .iter()
@@ -228,26 +275,39 @@ impl Program {
                     .into_iter()
                     .flatten()
             }))
+            .collect()
+    }
+
+    /// The parameter `slot` holds.
+    fn param_of(&self, slot: SlotId) -> Option<usize> {
+        match self.slot(slot).source {
+            SlotSource::Param(index) => Some(index as usize),
+            SlotSource::Const { .. } | SlotSource::Op { .. } => None,
+        }
+    }
+
+    fn param_slot(&self, param: usize) -> &SlotDecl {
+        self.slot(self.params[param].slot)
     }
 
     /// The hidden parameters which hold the shape of `param` and its
     /// offsets, if it is a parameter of instances.
     pub fn prototype_of_param(&self, param: usize) -> Option<(usize, usize)> {
-        let name = prototype_param(&self.params[param].name);
+        let prototype = self.param_slot(param).prototype?;
         Some((
-            self.param_index(&name)?,
-            self.param_index(&groups_param(&name))?,
+            self.param_of(prototype.elements)?,
+            self.param_of(prototype.groups)?,
         ))
     }
 
     /// The hidden parameter which holds the total of `param`, if it is a
     /// parameter of instances.
     pub fn total_of_param(&self, param: usize) -> Option<usize> {
-        self.param_index(&total_param(&self.params[param].name))
+        self.param_of(self.param_slot(param).total?)
     }
 
     /// The hidden parameter which holds the groups of `param`, if any.
     pub fn groups_of_param(&self, param: usize) -> Option<usize> {
-        self.param_index(&groups_param(&self.params[param].name))
+        self.param_of(self.param_slot(param).groups?)
     }
 }

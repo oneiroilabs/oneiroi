@@ -16,9 +16,13 @@ use oneiroi_core::{
         Caps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
         PortDecl,
     },
+    shader::{ALIGNED_WGSL, ROTATE_WGSL, SIMILARITY_WGSL},
     tasks::TaskPool,
     types::{DataType, InstanceRow, InstanceTotal, Similarity, TypeInfo},
+    wgsl,
 };
+
+pub use oneiroi_core::types::Align;
 
 use crate::{
     curve::{
@@ -113,35 +117,6 @@ pub fn onto_frame(frame: &EvaluatedFrame, scale: f32) -> Similarity {
     aligned(frame, scale, Align::Frame)
 }
 
-/// How [`INSTANCE`] turns a shape it puts onto a point, the `align` input
-/// as a choice.
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Align {
-    /// As the frame there is turned.
-    Frame = 0,
-    /// Upright: its `x` along where the curve heads, seen from above, and
-    /// its `y` up, like a fence along a path.
-    Upright = 1,
-    /// Not at all: only moved.
-    Position = 2,
-}
-
-impl Align {
-    pub const CHOICES: &[&str] = &["frame", "upright", "position"];
-
-    /// The alignment of choice `index`, see
-    /// [`Inputs::choice`](oneiroi_core::node::Inputs::choice). Like the
-    /// shader, anything beyond the last is the last.
-    pub fn from_choice(index: usize) -> Self {
-        match index {
-            0 => Self::Frame,
-            1 => Self::Upright,
-            _ => Self::Position,
-        }
-    }
-}
-
 /// Where a shape put onto `frame` goes, turned as `align` says. The same as
 /// `instance_frame` on the GPU.
 pub fn aligned(frame: &EvaluatedFrame, scale: f32, align: Align) -> Similarity {
@@ -190,7 +165,7 @@ pub trait Placeable: Shape {
 /// root of the crate, so it works from any module.
 macro_rules! realize_wgsl {
     ($body:literal) => {
-        concat!(
+        oneiroi_core::wgsl!(
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/curve/curve.wgsl")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/curve/place.wgsl")),
@@ -198,20 +173,21 @@ macro_rules! realize_wgsl {
         )
     };
     (without_curves $body:literal) => {
-        concat!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")), $crate::instance::realize_wgsl!(@entries $body))
+        oneiroi_core::wgsl!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")), $crate::instance::realize_wgsl!(@entries $body))
     };
     // A primitive, which has `frame_rotation_placed` and
     // `frame_origin_placed` to place its frame with.
     (primitive $body:literal) => {
-        concat!(
+        oneiroi_core::wgsl!(
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/primitive/dim3/placed.wgsl")),
             $crate::instance::realize_wgsl!(@entries $body)
         )
     };
     (@entries $body:literal) => {
-        concat!(
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/similarity.wgsl")),
+        oneiroi_core::wgsl!(
+            oneiroi_core::shader::ROTATE_WGSL,
+            oneiroi_core::shader::SIMILARITY_WGSL,
             $body,
             "
 fn placement_of(t: Similarity) -> Placement {
@@ -768,42 +744,16 @@ fn realize<P: Placeable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 struct Ports<S>(PhantomData<S>);
 
 impl<S: Shape> Ports<S> {
-    const INSTANCE: &'static [PortDecl] = &[
-        PortDecl::new::<EvaluatedFrame>("points").required(),
-        PortDecl::new::<S>("shape").grouped(),
-        PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-        PortDecl::new::<u32>("align").choices(Align::CHOICES),
-    ];
-    const INSTANCE_INSTANCES: &'static [PortDecl] = &[
-        PortDecl::new::<EvaluatedFrame>("points").required(),
-        PortDecl::of("shape", S::INSTANCES).grouped(),
-        PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-        PortDecl::new::<u32>("align").choices(Align::CHOICES),
-    ];
+    const INSTANCE: &'static [PortDecl] =
+        &INSTANCE.inputs_of::<4>(&[EvaluatedFrame::INFO, S::INFO]);
+    const INSTANCE_INSTANCES: &'static [PortDecl] =
+        &INSTANCE.inputs_of::<4>(&[EvaluatedFrame::INFO, S::INSTANCES]);
     const INSTANCE_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES)
         .grouped()
         .instances_of(1)];
 
-    const TRANSFORM: &'static [PortDecl] = &[
-        PortDecl::new::<S>("shape").grouped(),
-        PortDecl::new::<Vec3>("translate")
-            .with_default(&[Vec3::ZERO])
-            .one(),
-        PortDecl::new::<Vec3>("rotate")
-            .with_default(&[Vec3::ZERO])
-            .one(),
-        PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-    ];
-    const TRANSFORM_INSTANCES: &'static [PortDecl] = &[
-        PortDecl::of("shape", S::INSTANCES).grouped(),
-        PortDecl::new::<Vec3>("translate")
-            .with_default(&[Vec3::ZERO])
-            .one(),
-        PortDecl::new::<Vec3>("rotate")
-            .with_default(&[Vec3::ZERO])
-            .one(),
-        PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-    ];
+    const TRANSFORM: &'static [PortDecl] = &TRANSFORM.inputs_of::<4>(&[S::INFO]);
+    const TRANSFORM_INSTANCES: &'static [PortDecl] = &TRANSFORM.inputs_of::<4>(&[S::INSTANCES]);
     const TRANSFORM_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES)
         .grouped()
         .instances_of(0)];
@@ -812,8 +762,10 @@ impl<S: Shape> Ports<S> {
         .instances_of(0)];
 
     const INSTANCE_GPU: &'static [GpuKernel] = &[GpuKernel {
-        wgsl: concat!(
-            include_str!("similarity.wgsl"),
+        wgsl: wgsl!(
+            ROTATE_WGSL,
+            SIMILARITY_WGSL,
+            ALIGNED_WGSL,
             include_str!("instance/frame.wgsl"),
             "
 fn instance_rows(index: u32) -> InstanceRow {
@@ -872,8 +824,10 @@ fn instance_offsets(point: u32) -> u32 {
     }];
 
     const INSTANCE_INSTANCES_GPU: &'static [GpuKernel] = &[GpuKernel {
-        wgsl: concat!(
-            include_str!("similarity.wgsl"),
+        wgsl: wgsl!(
+            ROTATE_WGSL,
+            SIMILARITY_WGSL,
+            ALIGNED_WGSL,
             include_str!("instance/frame.wgsl"),
             "
 fn instance_rows(index: u32) -> InstanceRow {
@@ -927,8 +881,9 @@ fn instance_offsets(point: u32) -> u32 {
     }];
 
     const TRANSFORM_GPU: &'static [GpuKernel] = &[GpuKernel {
-        wgsl: concat!(
-            include_str!("similarity.wgsl"),
+        wgsl: wgsl!(
+            ROTATE_WGSL,
+            SIMILARITY_WGSL,
             include_str!("instance/given.wgsl"),
             "
 fn transform_rows(group: u32) -> InstanceRow {
@@ -989,8 +944,9 @@ fn transform_offsets(group: u32) -> u32 {
     }];
 
     const TRANSFORM_INSTANCES_GPU: &'static [GpuKernel] = &[GpuKernel {
-        wgsl: concat!(
-            include_str!("similarity.wgsl"),
+        wgsl: wgsl!(
+            ROTATE_WGSL,
+            SIMILARITY_WGSL,
             include_str!("instance/given.wgsl"),
             "
 fn transform_rows(index: u32) -> InstanceRow {
