@@ -900,8 +900,8 @@ fn runs_of_different_setups_are_doubted() {
 #[cfg(unix)]
 mod driving {
     use std::{
-        os::unix::fs::PermissionsExt,
         path::{Path, PathBuf},
+        process::Command,
         time::Duration,
     };
 
@@ -910,9 +910,16 @@ mod driving {
         run::Clocks,
     };
 
+    /// Written by a shell: a process which another test starts would inherit
+    /// the file while it is open here, and a file open for writing can't run.
     fn script(path: &Path, body: &str) {
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let status = Command::new("sh")
+            .args(["-c", r#"printf '%s' "$1" > "$0" && chmod +x "$0""#])
+            .arg(path)
+            .arg(format!("#!/bin/sh\n{body}\n"))
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     /// A directory of its own for test `name`, with both scripts.
