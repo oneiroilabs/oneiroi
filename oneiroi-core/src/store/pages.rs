@@ -7,6 +7,9 @@ use crate::store::{Handle, Store};
 /// Default page size: 1 MiB.
 pub const PAGE_WORDS: u32 = 1 << 18;
 
+/// Values start at whole blocks of this many words: 16 bytes.
+pub const BLOCK_WORDS: u32 = 4;
+
 /// The words of a page. They never move while the page lives, so a part of
 /// them can be written while other parts are read, see
 /// [`Store::output_words`].
@@ -94,6 +97,9 @@ impl Page {
     }
 
     pub(super) fn mark_dirty(&mut self, start: u32, end: u32) {
+        // To the end of its block, which is of no other value: values next to
+        // each other are uploaded as one.
+        let end = end.next_multiple_of(BLOCK_WORDS).min(self.words.len as u32);
         self.dirty.push((start, end));
         if self.dirty.len() > self.merge_at {
             self.merge_dirty();
@@ -147,13 +153,18 @@ impl Store {
                 len,
             };
         }
+        let (wanted, len) = (len, len.next_multiple_of(BLOCK_WORDS));
         if let Some(&(found, page, offset)) = self.free_ranges.range((len, 0, 0)..).next() {
             self.free_ranges.remove(&(found, page, offset));
             self.pages[page as usize].free.remove(&offset);
             if found > len {
                 self.add_free_range(page, offset + len, found - len);
             }
-            return Handle { page, offset, len };
+            return Handle {
+                page,
+                offset,
+                len: wanted,
+            };
         }
 
         let page = self.pages.len() as u32;
@@ -165,7 +176,7 @@ impl Store {
         Handle {
             page,
             offset: 0,
-            len,
+            len: wanted,
         }
     }
 
@@ -178,8 +189,9 @@ impl Store {
         let Handle {
             page,
             mut offset,
-            mut len,
+            len,
         } = handle;
+        let mut len = len.next_multiple_of(BLOCK_WORDS);
         let free = &mut self.pages[page as usize].free;
         if let Some((&before, &before_len)) = free.range(..offset).next_back()
             && before + before_len == offset
@@ -189,9 +201,8 @@ impl Store {
             offset = before;
             len += before_len;
         }
-        if let Some(after_len) = free.remove(&(handle.offset + handle.len)) {
-            self.free_ranges
-                .remove(&(after_len, page, handle.offset + handle.len));
+        if let Some(after_len) = free.remove(&(offset + len)) {
+            self.free_ranges.remove(&(after_len, page, offset + len));
             len += after_len;
         }
         self.add_free_range(page, offset, len);

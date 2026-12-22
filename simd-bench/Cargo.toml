@@ -1,0 +1,13 @@
+[package]
+name = "simd-bench"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+oneiroi-nodes = { path = "../oneiroi-nodes" }
+glam = { version = "=0.32.1", features = ["bytemuck"] }
+bytemuck = "1.25"
+wide = "1"
+[profile.release]
+codegen-units = 1
+lto = "fat"

@@ -6,8 +6,8 @@ use std::fmt::Write;
 use crate::{
     node::{GpuKernel, NodeDef},
     shader::{
-        BINDLESS, ShaderError, WORKGROUP_SIZE, bindless, declare, layout::write_element,
-        read_element, validate_with,
+        BINDLESS, ShaderError, WORKGROUP_SIZE, bindless, declare, element_base,
+        layout::write_element, read_element, validate_with,
     },
     types::{CopyRow, DataType, TypeInfo},
 };
@@ -115,7 +115,8 @@ pub fn compute(node: &NodeDef, kernel: &GpuKernel) -> Result<ComputeShader, Shad
         let element = read_element(&port.ty, "pages[page].words", "base");
         let _ = writeln!(
             out,
-            "fn in_{name}(index: u32) -> {ty} {{\n    let page = calls[call + {page}u];\n    let base = calls[call + {offset}u] + index * {words}u;\n    return {element};\n}}\n"
+            "fn in_{name}(index: u32) -> {ty} {{\n    let page = calls[call + {page}u];\n    let base = {base};\n    return {element};\n}}\n",
+            base = element_base(&format!("calls[call + {offset}u]"), "index", words)
         );
     }
 
@@ -220,7 +221,7 @@ fn in_{name}_group_of(index: u32) -> u32 {{
 
 fn in_{name}_prototype(index: u32) -> {ty} {{
     let page = calls[call + {at}u];
-    let base = calls[call + {offset}u] + index * {words}u;
+    let base = {base};
     return {element};
 }}
 
@@ -288,7 +289,7 @@ fn in_{name}_row_of(index: u32) -> u32 {{
 }}
 ",
             len = at + 2,
-            offset = at + 1,
+            base = element_base(&format!("calls[call + {}u]", at + 1), "index", words),
             groups_len = groups + 2,
             groups_offset = groups + 1,
             total_len = total + 2,
@@ -312,8 +313,8 @@ fn in_{name}_row_of(index: u32) -> u32 {{
         let element = read_element(&stage.ty, "pages[page].words", "base");
         let _ = writeln!(
             out,
-            "fn stage_{name}(index: u32) -> {ty} {{\n    let page = calls[call + {at}u];\n    let base = calls[call + {}u] + index * {words}u;\n    return {element};\n}}\n",
-            at + 1
+            "fn stage_{name}(index: u32) -> {ty} {{\n    let page = calls[call + {at}u];\n    let base = {};\n    return {element};\n}}\n",
+            element_base(&format!("calls[call + {}u]", at + 1), "index", words)
         );
     }
 
@@ -356,9 +357,8 @@ fn in_{name}_row_of(index: u32) -> u32 {{
         let _ = writeln!(out, "    let page = calls[call + {output}u];");
         let _ = writeln!(
             out,
-            "    let base = calls[call + {}u] + id.x * {}u;",
-            output + 1,
-            ty.words
+            "    let base = {};",
+            element_base(&format!("calls[call + {}u]", output + 1), "id.x", ty.words)
         );
         write_element(out, ty, "value", "pages[page].words", "base");
         let _ = writeln!(out, "}}\n");

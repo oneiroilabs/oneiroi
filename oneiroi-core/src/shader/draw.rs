@@ -9,8 +9,8 @@ use crate::{
     },
     node::{Drawable, Topology},
     shader::{
-        FRUSTUM, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate,
-        validate_with,
+        FRUSTUM, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, element_base, read_element,
+        validate, validate_with,
     },
     types::{CopyRow, DataType},
 };
@@ -66,9 +66,9 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
         declare(out, &mut declared, ty);
         let _ = writeln!(
             out,
-            "fn element(index: u32) -> {} {{\n    let base = args.offset + index * {}u;\n    return {};\n}}\n",
+            "fn element(index: u32) -> {} {{\n    let base = {};\n    return {};\n}}\n",
             ty.wgsl,
-            ty.words,
+            element_base("args.offset", "index", ty.words),
             read_element(ty, "page", "base")
         );
         let _ = writeln!(
@@ -124,7 +124,7 @@ fn element_present(index: u32) -> bool {{
 fn element(index: u32) -> Placed {{
     let at = visible_copies[1u + index / copy_args.slots];
     let row = copy_row(at);
-    let base = args.offset + (copy_group_start(row.group) + index % copy_args.slots) * {words}u;
+    let base = {base};
     let number = select(at, row.first, copy_args.scattered != 0u);
     return Placed({read}, row.transform, number);
 }}
@@ -133,7 +133,11 @@ fn element(index: u32) -> Placed {{
         row = ty.wgsl,
         row_words = ty.words,
         read_row = read_element(ty, "copy_rows", "base"),
-        words = shape.words,
+        base = element_base(
+            "args.offset",
+            "copy_group_start(row.group) + index % copy_args.slots",
+            shape.words
+        ),
         read = read_element(shape, "page", "base"),
     );
     if lod {

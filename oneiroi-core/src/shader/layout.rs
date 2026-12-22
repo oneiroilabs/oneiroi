@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use crate::store::BLOCK_WORDS;
 use crate::types::{Field, FieldType, Layout, TypeInfo};
 
 /// The expression which reads a field out of `page` at word `base + offset`.
@@ -84,6 +85,21 @@ fn write(out: &mut String, ty: FieldType, value: &str, page: &str, base: &str, o
             }
         }
         FieldType::Struct { fields, .. } => write_struct(out, fields, value, page, base, offset),
+    }
+}
+
+/// The word element `index` of `words` words starts at in a value at `offset`.
+///
+/// Where both are whole blocks of four words, it is written as a multiple of
+/// four: a compiler then knows that `base + 3u` can not wrap around, and
+/// reads four words with one load, also where accesses are bounds checked.
+pub(crate) fn element_base(offset: &str, index: &str, words: u32) -> String {
+    match words.is_multiple_of(BLOCK_WORDS) {
+        true => format!(
+            "(({offset}) / {BLOCK_WORDS}u + ({index}) * {}u) * {BLOCK_WORDS}u",
+            words / BLOCK_WORDS
+        ),
+        false => format!("{offset} + ({index}) * {words}u"),
     }
 }
 

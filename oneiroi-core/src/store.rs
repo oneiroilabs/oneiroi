@@ -13,7 +13,7 @@ mod pages;
 mod tests;
 
 pub use crate::key::{ContentKey, KeyMap, KeySet};
-pub use pages::PAGE_WORDS;
+pub use pages::{BLOCK_WORDS, PAGE_WORDS};
 
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -441,7 +441,7 @@ impl Store {
             while end < wanted.len() {
                 let handle = handles[start + end];
                 let len = if handle.page == u32::MAX {
-                    handle.len
+                    handle.len.next_multiple_of(BLOCK_WORDS)
                 } else {
                     0
                 };
@@ -452,7 +452,6 @@ impl Store {
                 end += 1;
             }
             let room = self.alloc(total);
-            self.used_words += total as u64;
             let mut offset = room.offset;
             for at in index..end {
                 if handles[start + at].page != u32::MAX {
@@ -464,15 +463,15 @@ impl Store {
                     offset,
                     len,
                 };
-                offset += len;
+                offset += len.next_multiple_of(BLOCK_WORDS);
                 // Wanted twice: the first one has it.
                 if let Some(entry) = self.entries.get(&key) {
                     handles[start + at] = entry.handle;
                     self.free(handle);
-                    self.used_words -= len as u64;
                     continue;
                 }
                 handles[start + at] = handle;
+                self.used_words += len as u64;
                 self.add(key, Entry::new(handle, self.frame));
             }
             index = end;

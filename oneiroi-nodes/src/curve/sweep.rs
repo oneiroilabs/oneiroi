@@ -216,6 +216,7 @@ pub struct TubePatch {
     /// See [`SweepSpan`].
     span: [f32; 2],
     scale: [f32; 4],
+    _padding: [u32; 2],
 }
 
 impl TubePatch {
@@ -235,6 +236,7 @@ impl TubePatch {
             miters: span.miters,
             span: span.span,
             scale: span.scale,
+            _padding: [0; 2],
         }
     }
 
@@ -275,6 +277,7 @@ impl DataType for TubePatch {
         Field::new("miter_end", FieldType::Vec4),
         Field::new("span", FieldType::Vec2),
         Field::new("scale", FieldType::Vec4),
+        Field::pad(2),
     ]);
 }
 
@@ -373,6 +376,7 @@ pub struct SweptPatch {
     /// See [`SweepSpan`].
     span: [f32; 2],
     scale: [f32; 4],
+    _padding: [u32; 1],
 }
 
 impl SweptPatch {
@@ -418,6 +422,7 @@ impl SweptPatch {
             kind: span.kind as u32,
             span: span.span,
             scale: span.scale,
+            _padding: [0; 1],
         }
     }
 
@@ -442,6 +447,7 @@ impl DataType for SweptPatch {
         Field::new("kind", FieldType::U32),
         Field::new("span", FieldType::Vec2),
         Field::new("scale", FieldType::Vec4),
+        Field::pad(1),
     ]);
 }
 

@@ -31,7 +31,7 @@ pub use draw::{
     MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, MATERIAL_PAGES_BINDING,
     SAMPLERS_BINDING, bake, cull, draw, draw_with, probe_surface,
 };
-pub(crate) use layout::{declare, read_element};
+pub(crate) use layout::{declare, element_base, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
 pub use scatter::{
     SCATTER_CELLS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_FADE, SCATTER_HEADER_WORDS,
