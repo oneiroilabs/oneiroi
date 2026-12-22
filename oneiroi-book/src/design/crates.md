@@ -36,6 +36,11 @@ crate. Its types are part of all of their code, so they need a port and not only
 another dependency. Until then they are outside of the workspace and take the
 old engine from the last commit which has it. They still build, on their own.
 
+The old engine is worth a look for what the new one does not have yet: Box,
+Polygon, Extrude and Bevel, colliders, and scripts on properties. It is in
+`oneiroi/src` at commit `ecdb00b`:
+`git show ecdb00b:oneiroi/src/nodes/modifiers/extrude.rs`.
+
 ## Tried or rejected
 
 | Idea | Why not |
