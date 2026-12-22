@@ -429,6 +429,8 @@ fn barriers_keep_who_asked_and_what_they_did() {
     // One of the driver, with two transitions, one of which decompresses.
     e0.markers(&[3, 0xc000_0001, 9 | 1 << 10, 0, 9 | 1 << 14, 0]);
     e0.until(&mut now, 300).markers(&[4 | 1 << 29, 2 << 10]);
+    // Another end without a start: not a barrier of its own.
+    e0.markers(&[4, 0]);
     // A wave, for the time line to start at: clock 400.
     e0.markers(&[6 << 7, 1, 0]).issue((0, 0)).launch();
     e0.until(&mut now, 400).wave_start((0, 0, 0, 1), 6);
