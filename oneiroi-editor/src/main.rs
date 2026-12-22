@@ -1885,10 +1885,11 @@ impl Editor {
                         format!("{}:{name}", id.raw()),
                     );
                     // A link a graph runs for each element of is dashed, one
-                    // which goes through a conversion dotted, like instances
-                    // copied into their shape: both cost work for every element.
-                    let converts = document.converts(*node, output, id, name);
-                    let edge = match (each, converts) {
+                    // which makes every copy a shape of its own dotted: both cost
+                    // work for every element. Other conversions cost next to
+                    // nothing, so nobody has to know of them.
+                    let realizes = document.realizes(*node, output, id, name);
+                    let edge = match (each, realizes) {
                         (true, _) => edge.style(|theme, status, _, _| EdgeStyle {
                             pattern: Pattern::dashed(2.5, 8.0, 5.0),
                             ..default_edge_style(theme, status)
@@ -2067,8 +2068,16 @@ impl Editor {
             }
         }
         for port in &view.outputs {
+            // How it is made, small and only here.
+            let exact = text(look::exact(&self.document, port))
+                .size(10)
+                .color(look::axis_color(None));
+            let label = row![text(port.label.clone()).size(12), exact]
+                .spacing(8)
+                .align_y(Center)
+                .width(Fill);
             let label = tooltip(
-                text(port.label.clone()).size(12).width(Fill),
+                label,
                 self.tip(move || look::port_tip(&self.document, port)),
                 tooltip::Position::Right,
             );

@@ -21,7 +21,7 @@ use crate::{
 
 describe_trait! {
     /// A shape which can be drawn as it is, and so drawn with a material.
-    pub const DRAWABLE = "drawable" { label: "Drawable shape", hue: Lime }
+    pub const DRAWABLE = "drawable" { kinds: [Curve, Surface] }
 }
 
 /// What the pixel knows of itself as an output, by the type it gives.
@@ -470,7 +470,7 @@ pub fn register(registry: &mut NodeRegistry) {
 /// What people see of the types of materials and of values per pixel.
 #[cfg(feature = "meta")]
 pub fn describe(meta: &mut crate::meta::MetaRegistry) {
-    use crate::meta::{Hue, TypeMeta};
+    use crate::meta::{Kind, TypeMeta};
     for node in [
         &NORMAL_META,
         &SURFACE_UV_META,
@@ -491,27 +491,35 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
     meta.add_type(TypeMeta {
         name: Shaded::F32_INFO.name,
         label: "Number per pixel",
-        hue: Hue::Sky,
+        kind: Kind::Number,
+        note: "per pixel",
+        many: false,
         doc: "A number for every pixel of a surface, which its material works out \
               where it is drawn, like a Noise of its position.",
     });
     meta.add_type(TypeMeta {
         name: Shaded::VEC3_INFO.name,
         label: "Vector per pixel",
-        hue: Hue::Violet,
+        kind: Kind::Vector,
+        note: "per pixel",
+        many: false,
         doc: "A vector for every pixel of a surface, which its material works out \
               where it is drawn, like its position or a color.",
     });
     meta.add_type(TypeMeta {
         name: MATERIAL.name,
         label: "Material",
-        hue: Hue::Pink,
+        kind: Kind::Material,
+        note: "",
+        many: false,
         doc: "How a surface looks at every pixel, made by Material Output.",
     });
     meta.add_type(TypeMeta {
         name: IMAGE.name,
         label: "Image",
-        hue: Hue::Amber,
+        kind: Kind::Image,
+        note: "",
+        many: false,
         doc: "An image file a material reads, by its path relative to the project.",
     });
 }

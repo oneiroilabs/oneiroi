@@ -44,6 +44,17 @@ enum Split {
 }
 
 impl Lowerer<'_> {
+    /// The materials a value of several is drawn with, each once.
+    pub(super) fn materials_of(&self, slices: SlicesId) -> Vec<MaterialId> {
+        let mut materials: Vec<MaterialId> = Vec::new();
+        for material in self.slices[slices].slices.iter().filter_map(|(_, m)| *m) {
+            if !materials.contains(&material) {
+                materials.push(material);
+            }
+        }
+        materials
+    }
+
     /// Members of one type each, in the order the inputs first come: a
     /// join of the inputs of a type, which are drawn with the materials
     /// that were set on them, each on its own slice.

@@ -5,6 +5,7 @@ use std::{
     fmt,
 };
 
+mod carried;
 mod material;
 mod slices;
 
@@ -16,6 +17,7 @@ use oneiroi_core::{
 };
 
 use crate::{Graph, Inline, Input, NodeId, NodeKind, Value};
+pub use carried::Carried;
 use material::{Lowered, MaterialId};
 use slices::{Slices, SlicesId};
 

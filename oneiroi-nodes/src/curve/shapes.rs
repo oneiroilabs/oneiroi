@@ -159,7 +159,7 @@ impl Outline for Rectangle {
 describe_trait! {
     /// A flat closed shape which is a curve as well, like a circle or a
     /// rectangle. It becomes one wherever a curve is needed.
-    pub const OUTLINE = "outline" { label: "Outline", hue: Orange }
+    pub const OUTLINE = "outline" { kinds: [Curve] }
 }
 
 generic_node! {
@@ -426,6 +426,7 @@ pub fn register(registry: &mut NodeRegistry) {
     register_outline::<Rectangle>(registry);
     registry.register_variant(&TO_CURVE, &PLACED_CIRCLES);
     registry.add_conversion(&TO_CURVE);
+    registry.hide(TO_CURVE.id);
 }
 
 #[cfg(test)]

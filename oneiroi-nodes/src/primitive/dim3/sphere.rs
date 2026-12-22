@@ -68,7 +68,7 @@ impl DataType for Sphere {
 describe_type! {
     /// A sphere, or an ellipsoid of three radii, exact: every point of it is
     /// computed where it is needed.
-    Sphere { label: "Sphere", hue: Teal }
+    Sphere { label: "Sphere", kind: Surface }
 }
 
 /// What every point of a [`Sphere`] at one `u` shares: the cosine and the

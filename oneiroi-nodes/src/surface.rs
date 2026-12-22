@@ -21,7 +21,7 @@ use crate::{
 describe_trait! {
     /// A surface kept exact instead of as triangles. It gets as fine as it
     /// has to be where it is drawn or turned into a mesh.
-    pub const SURFACE = "surface" { label: "Surface", hue: Green }
+    pub const SURFACE = "surface" { kinds: [Surface] }
 }
 
 /// One patch of a surface: a rectangle of parameters `u` and `v`, both in

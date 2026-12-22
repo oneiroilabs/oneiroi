@@ -34,7 +34,7 @@ use crate::{
 describe_trait! {
     /// A shape points can be spread over: curves, and the surfaces of
     /// solids.
-    pub const DISTRIBUTABLE = "distributable" { label: "Shape", hue: Lime }
+    pub const DISTRIBUTABLE = "distributable" { kinds: [Surface] }
 }
 
 generic_node! {
@@ -506,7 +506,9 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
         meta.add_type(TypeMeta {
             name: scattered_type::<D, S>().name,
             label: format!("{} on points of {}", S::COPIES_LABEL, D::META.label).leak(),
-            hue: S::META.hue,
+            kind: S::META.kind,
+            note: "",
+            many: true,
             doc: "Copies of a shape on points spread over another, which are made only \
                   where they are drawn: as many as can be seen from there, the ones \
                   closest first. Nothing of them is stored.",
@@ -516,7 +518,9 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
         meta.add_type(TypeMeta {
             name: <Distributed<D> as DataType>::NAME,
             label: format!("Points on {}", D::META.label).leak(),
-            hue: crate::curve::EvaluatedFrame::META.hue,
+            kind: crate::curve::EvaluatedFrame::META.kind,
+            note: "",
+            many: true,
             doc: "Points spread over a shape, kept as how to make them: the shape, \
                   and for every part of it how many points it has and where they go. \
                   They are made only where they are needed.",
