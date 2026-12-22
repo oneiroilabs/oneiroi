@@ -98,7 +98,7 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
     let _ = writeln!(out, "{INSTANCED}");
     let _ = writeln!(
         out,
-        "struct Placed {{\n    piece: {shape},\n    transform: Similarity,\n    // The row of the instance.\n    row: u32,\n}}\n
+        "struct Placed {{\n    piece: {shape},\n    transform: Similarity,\n    // Of the instance, the same from frame to frame.\n    number: u32,\n}}\n
 
 fn instance_row(index: u32) -> {row} {{
     let base = instance_args.rows_offset + index * {row_words}u;
@@ -125,7 +125,8 @@ fn element(index: u32) -> Placed {{
     let at = instance_visible[1u + index / instance_args.slots];
     let row = instance_row(at);
     let base = args.offset + (instance_group_start(row.group) + index % instance_args.slots) * {words}u;
-    return Placed({read}, row.transform, at);
+    let number = select(at, row.first, instance_args.scattered != 0u);
+    return Placed({read}, row.transform, number);
 }}
 ",
         shape = shape.wgsl,
@@ -201,7 +202,7 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
         let _ = writeln!(
             out,
             "fn surface_split_from(placed: Placed) -> Placed {{
-    return Placed(shape_surface_split_from(placed.piece), placed.transform, placed.row);
+    return Placed(shape_surface_split_from(placed.piece), placed.transform, placed.number);
 }}
 "
         );
@@ -532,7 +533,7 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
     (*out).rest = quat_rotate(turned_back, point.position - t.offset) / t.scale;
     // Scaling by a negative number turns the normal around as well.
     (*out).rest_normal = quat_rotate(turned_back, point.normal) * t.scale;
-    (*out).instance = piece.row;
+    (*out).instance = piece.number;
     (*out).origin = t.offset;
 }
 ",

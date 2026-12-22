@@ -1,5 +1,6 @@
 //! Draws values of the store as they are, without a mesh in between.
 
+mod bound;
 mod counts;
 mod cull;
 mod instanced;
@@ -38,7 +39,7 @@ use self::{
     cull::CullPipelines,
     lod::PrepassGroup,
     material::UsedMaterial,
-    pipelines::{Built, Job, Kind, MaterialJob, MaterialKey, Pipeline},
+    pipelines::{Built, DrawKey, Job, MaterialJob, MaterialKey, Pipeline},
     scatter::ScatterPipelines,
     view::View,
 };
@@ -98,7 +99,7 @@ pub struct DrawStage {
     format: wgpu::TextureFormat,
     /// By the name of the data type and the kind of shader. `None` when
     /// the shader is broken.
-    pipelines: HashMap<(&'static str, Kind), Option<Pipeline>>,
+    pipelines: HashMap<DrawKey, Option<Pipeline>>,
     /// The pipelines of materials, `None` where one is broken: what it is
     /// on is then drawn as if it had none.
     materials: HashMap<MaterialKey, Option<Pipeline>>,
@@ -114,9 +115,8 @@ pub struct DrawStage {
     environment: Option<Environment>,
     /// The images materials read, made the first time they are needed.
     images: Option<Images>,
-    /// The bind group of the lighting group, of the environment and the
-    /// images: by the id of the one and the version of the other.
-    lighting_bound: Option<((u64, u64, usize), [wgpu::BindGroup; 2])>,
+    /// The bind groups of the lighting group, in colour and in depth.
+    lighting_bound: Option<(material::LightingKey, [wgpu::BindGroup; 2])>,
     /// Every page constants of materials are read from, which the lighting
     /// group binds for devices with binding arrays.
     pages: material::Pages,

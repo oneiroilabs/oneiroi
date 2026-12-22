@@ -69,7 +69,14 @@ pub struct InstanceArgs {
     /// [`SingleStep::longest_line`](crate::node::SingleStep::longest_line)
     /// of the shape.
     pub longest_line: f32,
-    pub _padding: [u32; 3],
+    /// Not zero if the view made the rows for itself, see [`scatter`]. They
+    /// are in another order every frame, so [`InstanceRow::first`] is the
+    /// number of the instance there instead of where its row is.
+    ///
+    /// [`scatter`]: super::scatter
+    /// [`InstanceRow::first`]: crate::types::InstanceRow::first
+    pub scattered: u32,
+    pub _padding: [u32; 2],
 }
 
 /// The uniform of [`cull`].

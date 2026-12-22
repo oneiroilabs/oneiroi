@@ -7,7 +7,7 @@ use oneiroi_core::{
     shader::{LOD_GROUP_WORDS, LOD_RECORD_WORDS, LOD_VIEWS_WORDS},
 };
 
-use super::{pipelines::Kind, uniforms::Slice};
+use super::{pipelines::DrawKey, uniforms::Slice};
 use crate::background::PipelineCache;
 
 /// How many records the LOD prepass has for the pieces of patches which
@@ -79,7 +79,7 @@ pub(super) struct ViewPrepass {
 /// step of all of them a single dispatch, and what they share. Kept from
 /// one frame to the next while the same views go through it.
 pub(super) struct PrepassGroup {
-    key: (&'static str, Kind),
+    key: DrawKey,
     page: wgpu::Buffer,
     /// What each of the views binds, see [`ViewPrepass`].
     views: Vec<Vec<Slice>>,
@@ -236,7 +236,7 @@ impl PrepassGroup {
     pub(super) fn new(
         device: &wgpu::Device,
         prepass: &Prepass,
-        key: (&'static str, Kind),
+        key: DrawKey,
         page: &wgpu::Buffer,
         views: &[&ViewPrepass],
     ) -> Self {
@@ -303,12 +303,7 @@ impl PrepassGroup {
         }
     }
 
-    pub(super) fn is_for(
-        &self,
-        key: (&'static str, Kind),
-        page: &wgpu::Buffer,
-        views: &[&ViewPrepass],
-    ) -> bool {
+    pub(super) fn is_for(&self, key: DrawKey, page: &wgpu::Buffer, views: &[&ViewPrepass]) -> bool {
         self.key == key
             && self.page == *page
             && self.views.len() == views.len()

@@ -271,7 +271,9 @@ fn cs_tiles_args() {
     write_args(TILES_ARGS, min(atomicLoad(&work[TILES]), args.tiles_capacity));
 }
 
-fn write_row(row: u32, rotation: vec4<f32>, offset: vec3<f32>, scale: f32, group: u32) {
+// `number` is the same for the instance whenever a view makes it, while
+// its row is another one every frame.
+fn write_row(row: u32, rotation: vec4<f32>, offset: vec3<f32>, scale: f32, group: u32, number: u32) {
     let at = row * ROW_WORDS;
     rows[at] = bitcast<u32>(rotation.x);
     rows[at + 1u] = bitcast<u32>(rotation.y);
@@ -282,7 +284,7 @@ fn write_row(row: u32, rotation: vec4<f32>, offset: vec3<f32>, scale: f32, group
     rows[at + 6u] = bitcast<u32>(offset.z);
     rows[at + 7u] = bitcast<u32>(scale);
     rows[at + 8u] = group;
-    rows[at + 9u] = 0u;
+    rows[at + 9u] = number;
 }
 
 // The point of every cell of a tile, if it has one and it can be seen.
@@ -337,8 +339,9 @@ fn cs_points(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
         return;
     }
     let rotation = aligned_rotation(frame.normal, cross(frame.normal, frame.tangent), frame.tangent, align_of(index));
+    let number = distribute_hash(id, recipe.seed);
     for (var g = 0u; g < args.groups; g++) {
-        write_row(first + g, rotation, frame.position, scale, g);
+        write_row(first + g, rotation, frame.position, scale, g, number + g);
         atomicStore(&visible[1u + first + g], first + g);
     }
 }

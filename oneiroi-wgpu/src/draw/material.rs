@@ -16,7 +16,8 @@ use oneiroi_core::{
 
 use super::{
     DrawStage,
-    pipelines::{Kind, MaterialJob, MaterialKey, OPAQUE_DEPTH, Pass, Source},
+    bound::whole,
+    pipelines::{DrawKey, Kind, MaterialJob, MaterialKey, OPAQUE_DEPTH, Pass, Source},
 };
 use crate::{
     background::Background,
@@ -125,14 +126,38 @@ impl Pages {
     }
 }
 
-/// What the bind group of the material of a view was made for: the bind
-/// group of the view without it, the pipeline, and if it reads constants
-/// the table, the pages, the images it binds and their version.
-pub(super) type MaterialBindKey = (
-    super::view::BindKey,
-    MaterialKey,
-    Option<(wgpu::Buffer, Vec<wgpu::Buffer>, Vec<ImageId>, u64)>,
-);
+/// What the bind group of the material of a view is made of.
+#[derive(PartialEq)]
+pub(super) struct MaterialBindKey {
+    /// What the view binds without it.
+    pub(super) base: super::view::BindKey,
+    pub(super) pipeline: MaterialKey,
+    /// `None` for the depth of what is no mask, which reads neither
+    /// constants nor images.
+    pub(super) read: Option<MaterialRead>,
+}
+
+/// What a material reads its constants and images from.
+#[derive(PartialEq)]
+pub(super) struct MaterialRead {
+    pub(super) table: wgpu::Buffer,
+    /// The pages of the constants and the images, only where they are bound
+    /// for each draw, see [`Access::Slots`].
+    pub(super) pages: Vec<wgpu::Buffer>,
+    pub(super) images: Vec<ImageId>,
+    /// The version of all images.
+    pub(super) version: u64,
+}
+
+/// What the bind groups of the lighting group are made of.
+#[derive(PartialEq)]
+pub(super) struct LightingKey {
+    environment: u64,
+    /// The version of the images.
+    images: u64,
+    /// How many pages constants are read from: only ever more.
+    pages: usize,
+}
 
 impl UsedMaterial {
     pub(super) fn shape(&self) -> MaterialShape {
@@ -242,6 +267,17 @@ pub(super) fn page_slots<'a>(
             .get(slot as usize)
             .unwrap_or(filler)
             .as_entire_binding(),
+    })
+}
+
+/// The bindings of the images `ids` a draw reads, for [`Access::Slots`].
+pub(super) fn image_slots<'a>(
+    images: &'a Images,
+    ids: &'a [ImageId],
+) -> impl Iterator<Item = wgpu::BindGroupEntry<'a>> {
+    ids.iter().zip(0..).map(|(id, slot)| wgpu::BindGroupEntry {
+        binding: IMAGE_SLOTS_BINDING + slot,
+        resource: wgpu::BindingResource::TextureView(images.view(*id)),
     })
 }
 
@@ -369,7 +405,11 @@ impl DrawStage {
         let (Some(environment), Some(images)) = (&self.environment, &self.images) else {
             unreachable!("both were made above");
         };
-        let key = (environment.id(), images.version(), self.pages.buffers.len());
+        let key = LightingKey {
+            environment: environment.id(),
+            images: images.version(),
+            pages: self.pages.buffers.len(),
+        };
         if self
             .lighting_bound
             .as_ref()
@@ -448,7 +488,12 @@ impl DrawStage {
             (Pass::Depth, None) => OPAQUE_DEPTH,
         };
         let access = self.image_access(device);
-        let key = (drawable.ty.name, kind, structure, pass, access);
+        let key = MaterialKey {
+            draw: DrawKey::new(drawable, kind),
+            structure,
+            pass,
+            images: access,
+        };
         if let Some(pipeline) = self.materials.get(&key) {
             return pipeline.as_ref().map(|_| key);
         }
@@ -504,7 +549,12 @@ impl DrawStage {
                     for (structure, pass) in
                         [(material.structure, Pass::Color), (depth, Pass::Depth)]
                     {
-                        let key = (drawable.ty.name, kind, structure, pass, access);
+                        let key = MaterialKey {
+                            draw: DrawKey::new(drawable, kind),
+                            structure,
+                            pass,
+                            images: access,
+                        };
                         if self.materials.contains_key(&key)
                             || jobs.iter().any(|job: &MaterialJob| job.key == key)
                         {
@@ -606,27 +656,23 @@ impl DrawStage {
         let pipeline = self.materials.get(&key)?.as_ref()?;
         let slot = &mut self.views[index];
         // The shared depth of what is no mask reads no constants.
-        let used = match key {
-            (_, _, OPAQUE_DEPTH, Pass::Depth, _) => {
-                let bind_group = match &slot.material_bound {
-                    Some(((bound, of, None), bind_group)) if bound == base && *of == key => {
-                        bind_group.clone()
-                    }
-                    _ => {
-                        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                            label: Some("Oneiroi Depth"),
-                            layout: &pipeline.layout,
-                            entries,
-                        });
-                        self.bind_groups += 1;
-                        slot.material_bound = Some(((base.clone(), key, None), bind_group.clone()));
-                        bind_group
-                    }
-                };
-                return Some(MaterialDraw { key, bind_group });
-            }
-            _ => self.used.get(index)?.as_ref()?,
-        };
+        if !key.reads_material() {
+            let bound_key = MaterialBindKey {
+                base: base.clone(),
+                pipeline: key,
+                read: None,
+            };
+            let made = &mut self.bind_groups;
+            let bind_group = slot.material_bound.get(bound_key, made, |_| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Oneiroi Depth"),
+                    layout: &pipeline.layout,
+                    entries,
+                })
+            });
+            return Some(MaterialDraw { key, bind_group });
+        }
+        let used = self.used.get(index)?.as_ref()?;
         let access = self
             .images
             .get_or_insert_with(|| Images::new(device, queue))
@@ -649,42 +695,31 @@ impl DrawStage {
         let images = self.images.as_ref().expect("made above");
         let layout = &self.materials.get(&key)?.as_ref()?.layout;
         let slot = &mut self.views[index];
-        let bound_key: MaterialBindKey = (
-            base.clone(),
-            key,
-            Some((table.clone(), pages, slots, version)),
-        );
-        let bind_group =
-            match &slot.material_bound {
-                Some((bound, bind_group)) if *bound == bound_key => bind_group.clone(),
-                _ => {
-                    let (_, _, Some((_, pages, slots, _))) = &bound_key else {
-                        unreachable!("made above");
-                    };
-                    let mut entries = entries.to_vec();
-                    entries.push(wgpu::BindGroupEntry {
-                        binding: MATERIAL_BINDING,
-                        resource: table.as_entire_binding(),
-                    });
-                    if access == Access::Slots {
-                        entries.extend(page_slots(pages, &table));
-                    }
-                    entries.extend(slots.iter().enumerate().map(|(at, image)| {
-                        wgpu::BindGroupEntry {
-                            binding: IMAGE_SLOTS_BINDING + at as u32,
-                            resource: wgpu::BindingResource::TextureView(images.view(*image)),
-                        }
-                    }));
-                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("Oneiroi Material"),
-                        layout,
-                        entries: &entries,
-                    });
-                    self.bind_groups += 1;
-                    slot.material_bound = Some((bound_key, bind_group.clone()));
-                    bind_group
-                }
-            };
+        let bound_key = MaterialBindKey {
+            base: base.clone(),
+            pipeline: key,
+            read: Some(MaterialRead {
+                table: table.clone(),
+                pages,
+                images: slots,
+                version,
+            }),
+        };
+        let made = &mut self.bind_groups;
+        let bind_group = slot.material_bound.get(bound_key, made, |key| {
+            let read = key.read.as_ref().expect("set right above");
+            let mut entries = entries.to_vec();
+            entries.push(whole(MATERIAL_BINDING, &table));
+            if access == Access::Slots {
+                entries.extend(page_slots(&read.pages, &table));
+            }
+            entries.extend(image_slots(images, &read.images));
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Oneiroi Material"),
+                layout,
+                entries: &entries,
+            })
+        });
         Some(MaterialDraw { key, bind_group })
     }
 

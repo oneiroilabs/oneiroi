@@ -392,7 +392,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             slots,
             reach,
             single_step_error,
-            longest_line; _padding
+            longest_line,
+            scattered; _padding
         }
     );
     assert_same_layout!(&cull().unwrap(), CullArgs {

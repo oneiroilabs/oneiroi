@@ -114,21 +114,18 @@ impl Textures {
     /// Where the images of `textures` are, in their order: the checker
     /// for one which is not loaded yet, or has no file. Asks for every
     /// one which was never asked for.
-    pub fn ids(&mut self, textures: &[TextureDecl]) -> Vec<ImageId> {
-        textures
-            .iter()
-            .map(|texture| {
-                let key = (texture.path.clone(), texture.color);
-                *self.ids.entry(key).or_insert_with(|| {
-                    if !texture.path.is_empty() {
-                        self.loading += 1;
-                        self.loader
-                            .load(PathBuf::from(&*texture.path), texture.color);
-                    }
-                    ImageId::CHECKER
-                })
+    pub fn ids(&mut self, textures: &[TextureDecl]) -> impl Iterator<Item = ImageId> {
+        textures.iter().map(|texture| {
+            let key = (texture.path.clone(), texture.color);
+            *self.ids.entry(key).or_insert_with(|| {
+                if !texture.path.is_empty() {
+                    self.loading += 1;
+                    self.loader
+                        .load(PathBuf::from(&*texture.path), texture.color);
+                }
+                ImageId::CHECKER
             })
-            .collect()
+        })
     }
 
     /// Whether images asked for are still being decoded the first time.

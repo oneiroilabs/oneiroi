@@ -77,6 +77,13 @@ impl Slice {
     pub(super) fn resource(&self) -> wgpu::BindingResource<'_> {
         wgpu::BindingResource::Buffer(self.binding())
     }
+
+    pub(super) fn entry(&self, binding: u32) -> wgpu::BindGroupEntry<'_> {
+        wgpu::BindGroupEntry {
+            binding,
+            resource: self.resource(),
+        }
+    }
 }
 
 /// Views whose blocks share one buffer. Buffers are never made anew to
