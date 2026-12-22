@@ -780,6 +780,32 @@ fn a_material_names_the_images_it_reads_and_its_shader_does_not() {
 }
 
 #[test]
+fn an_image_without_a_uv_covers_every_patch() {
+    let programs = ProgramSet::default();
+    let (mut graph, textures) = textured(["bricks.png", "mask.png"]);
+    let linked = lower(&graph, &programs).unwrap();
+    for texture in textures {
+        graph.reset(texture, "uv").unwrap();
+    }
+    let unlinked = lower(&graph, &programs).unwrap();
+
+    // The same material as with a Surface UV linked, baked like it too.
+    let [linked, unlinked] = [&linked, &unlinked].map(|program| program.material(0).unwrap());
+    assert!(linked.wgsl.contains("input.surface_uv"), "{}", linked.wgsl);
+    assert_eq!(unlinked.wgsl, linked.wgsl);
+    assert_eq!(unlinked.structure, linked.structure);
+    assert_eq!(unlinked.textures, linked.textures);
+    assert!(linked.bake.is_some());
+    assert_eq!(unlinked.bake, linked.bake);
+
+    // Any other UV which is linked is still the one it reads.
+    let meters = graph.add("material.uv_meters");
+    graph.connect(meters, "uv", textures[0], "uv").unwrap();
+    let mixed = lower(&graph, &programs).unwrap();
+    assert_ne!(mixed.material(0).unwrap().wgsl, linked.wgsl);
+}
+
+#[test]
 fn an_image_is_named_not_linked_and_a_material_reads_a_few() {
     // Exposed, the image would come from somewhere else.
     let (mut graph, textures) = textured(["bricks.png", "mask.png"]);

@@ -4,7 +4,10 @@
 
 use iced::Color;
 use iced_nodegraph::{PinBrackets, PinFill};
-use oneiroi_core::node::{Card, Items};
+use oneiroi_core::{
+    material::Shaded,
+    node::{Card, Items},
+};
 use oneiroi_nodes::meta::Hue;
 
 use crate::document::{Document, PinType, PortView};
@@ -104,6 +107,12 @@ pub fn optional(port: &PortView) -> bool {
     !port.required && port.default.is_empty()
 }
 
+/// What an [`optional`] input reads while nothing is linked to it, if not
+/// nothing: where on an image to read is the Surface UV then.
+pub fn unlinked(port: &PortView) -> Option<&'static str> {
+    (optional(port) && port.typed() == Some(Shaded::VEC3_INFO)).then_some("Surface UV")
+}
+
 /// The look of the pin of an input: faint where it is [`optional`].
 pub fn input_look(document: &Document, port: &PortView) -> PinLook {
     let mut look = pin_look(document, port);
@@ -131,6 +140,8 @@ pub fn input_tip(document: &Document, port: &PortView) -> String {
     let mut tip = port_tip(document, port);
     if port.required {
         tip += "\n\n*Required:* something has to be linked.";
+    } else if let Some(input) = unlinked(port) {
+        tip += &format!("\n\n*Optional:* without a link it is the {input}.");
     } else if optional(port) {
         tip += "\n\n*Optional:* without a link the node does without it.";
     }

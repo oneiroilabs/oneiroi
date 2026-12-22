@@ -161,8 +161,8 @@ fn material_random(instance: u32, seed: u32) -> f32 {
 
 node! {
     /// The color and alpha of an image file at every pixel, read where `uv`
-    /// says: `x` and `y` from `0` to `1` cover the image once. Link a Surface
-    /// UV to cover every patch with it.
+    /// says: `x` and `y` from `0` to `1` cover the image once. Without a link
+    /// it covers every patch once, as with a Surface UV.
     ///
     /// The file is a PNG or JPEG, by its path relative to the project. Until
     /// it is loaded, and if it can not be, a checker shows instead. Another
@@ -175,7 +175,7 @@ node! {
         inputs {
             /// The file, relative to the project, like `textures/brick.png`.
             port PortDecl::of("image", IMAGE);
-            /// Where on the image every pixel reads.
+            /// Where on the image every pixel reads, the Surface UV without a link.
             port PortDecl::of("uv", Shaded::VEC3_INFO).one();
             /// What is outside of `0..1`: the image again (`repeat`), or its edge
             /// (`clamp`).

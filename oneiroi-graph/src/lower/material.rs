@@ -11,9 +11,9 @@ use oneiroi_core::{
     material::{
         AlphaMode, BakePlan, Baking, ColorSpace, ConstantKind, Expr, Faces, Fineness, Lighting,
         MATERIAL, MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput,
-        STANDARD_INPUTS, STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShaderOp, TRIPLANAR_WGSL,
-        TextureDecl, TextureFilter, TextureInput, TextureWrap, TriplanarInput, bake_plan, generate,
-        sampler,
+        STANDARD_INPUTS, STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShadedInput, ShaderOp,
+        TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureInput, TextureWrap, TriplanarInput,
+        bake_plan, generate, sampler,
     },
     node::{GenericNode, Items, NodeDef, PortDecl},
     program::{BuildError, Program, ProgramId, SlotId, SlotSource},
@@ -65,6 +65,14 @@ impl Lowerer<'_> {
             Arg::Shaded(_, shaded) => shaded.info(),
             Arg::Material(_) => MATERIAL,
         }
+    }
+
+    /// Whether `arg` is what an input which takes a value per pixel gets
+    /// while nothing is linked to it: an empty slot of that type, which no
+    /// value ever has, as those are never stored.
+    fn unlinked(&self, arg: Arg) -> bool {
+        arg.slot()
+            .is_some_and(|slot| Shaded::of(&self.builder.slot_type(slot)).is_some())
     }
 
     /// Whether `arg` is a single value which is the same for every pixel
@@ -290,6 +298,16 @@ impl Lowerer<'_> {
         self.exprs.len() as u32 - 1
     }
 
+    /// The expression which reads `input`: the same one wherever it is read,
+    /// so that how often a graph names an input is no part of the shader.
+    fn read_input(&mut self, input: ShadedInput) -> u32 {
+        let read = |expr: &Expr| matches!(expr, Expr::Input(other) if *other == input);
+        match self.exprs.iter().position(read) {
+            Some(index) => index as u32,
+            None => self.push(Expr::Input(input)),
+        }
+    }
+
     fn mismatch(&self, node: &NodeDef, port: &PortDecl, arg: Arg) -> Failed {
         built(BuildError::Type {
             target: node.id.into(),
@@ -311,7 +329,7 @@ impl Lowerer<'_> {
         };
         match op {
             ShaderOp::Input(input) => {
-                let expr = self.push(Expr::Input(input));
+                let expr = self.read_input(input);
                 Ok(vec![Arg::Shaded(expr, per_pixel(&node.outputs[0]))])
             }
             ShaderOp::Function {
@@ -320,10 +338,8 @@ impl Lowerer<'_> {
                 inputs,
                 fineness,
             } => {
-                let mut call: Vec<u32> = inputs
-                    .iter()
-                    .map(|input| self.push(Expr::Input(*input)))
-                    .collect();
+                let mut call: Vec<u32> =
+                    inputs.iter().map(|input| self.read_input(*input)).collect();
                 for (port, arg) in node.inputs.iter().zip(args) {
                     call.push(self.expr(node, port, *arg)?);
                 }
@@ -370,7 +386,7 @@ impl Lowerer<'_> {
                 let settings_at = node.inputs.len() - 3;
                 let mut call: Vec<u32> = STANDARD_INPUTS
                     .iter()
-                    .map(|input| self.push(Expr::Input(*input)))
+                    .map(|input| self.read_input(*input))
                     .collect();
                 for (port, arg) in node.inputs.iter().zip(args).take(settings_at) {
                     call.push(self.standard_constant(node, port, *arg)?);
@@ -403,7 +419,10 @@ impl Lowerer<'_> {
                 let (port, arg) = input(TextureInput::Image);
                 let path = self.image(port, arg)?;
                 let (port, arg) = input(TextureInput::Uv);
-                let uv = self.expr(node, port, arg)?;
+                let uv = match self.unlinked(arg) {
+                    true => self.read_input(ShadedInput::SurfaceUv),
+                    false => self.expr(node, port, arg)?,
+                };
                 let choice = |input: TextureInput| {
                     let (port, arg) = (&node.inputs[input as usize], args[input as usize]);
                     self.literal(port, arg)
@@ -430,7 +449,6 @@ impl Lowerer<'_> {
                 ])
             }
             ShaderOp::Triplanar => {
-                use oneiroi_core::material::ShadedInput;
                 let input =
                     |input: TriplanarInput| (&node.inputs[input as usize], args[input as usize]);
                 let (port, arg) = input(TriplanarInput::Image);
@@ -455,11 +473,11 @@ impl Lowerer<'_> {
                         fineness: Fineness::unknown,
                     })
                 };
-                let world = self.push(Expr::Input(ShadedInput::WorldPosition));
-                let rest = self.push(Expr::Input(ShadedInput::RestPosition));
+                let world = self.read_input(ShadedInput::WorldPosition);
+                let rest = self.read_input(ShadedInput::RestPosition);
                 let position = call(self, "triplanar_space", &[world, rest, space]);
-                let world = self.push(Expr::Input(ShadedInput::Normal));
-                let rest = self.push(Expr::Input(ShadedInput::RestNormal));
+                let world = self.read_input(ShadedInput::Normal);
+                let rest = self.read_input(ShadedInput::RestNormal);
                 let normal = call(self, "triplanar_space", &[world, rest, space]);
                 let texture = TextureDecl { path, color };
                 let way = sampler(TextureWrap::Repeat, filter);
