@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use glam::Vec3;
 use oneiroi_core::{
-    engine::Engine,
+    engine::{Engine, Instance},
     node::{Card, NodeRegistry},
     program::{BuildError, ProgramBuilder, ProgramId},
 };
@@ -1707,25 +1707,80 @@ fn a_join_of_nothing_is_an_error() {
 
 #[test]
 fn the_meadow_grows() {
+    use oneiroi_core::types::InstanceRow;
     use oneiroi_nodes::distribute::Scattered;
-    use oneiroi_nodes::primitive::dim3::Plane;
+    use oneiroi_nodes::primitive::dim3::{Disk, Plane};
 
     let meadow = oneiroi_graph::examples::meadow();
-    assert_eq!(Graph::from_json(&meadow.to_json()).unwrap(), meadow);
+    for graph in meadow.iter() {
+        assert_eq!(&Graph::from_json(&graph.to_json()).unwrap(), graph);
+    }
     let mut engine = Engine::default();
-    let id = lower(&meadow, &mut engine);
-    let mut instance = engine.instantiate(id);
-    engine.evaluate([&mut instance]);
-    assert_eq!(engine.read::<Plane>(&instance, "ground").unwrap().len(), 1);
-    // A recipe for the ground, not the flowers themselves: views make
-    // those. The ground is measured, 12 by 12.
-    let flowers = engine
-        .read::<Scattered<Plane>>(&instance, "flowers")
+    let programs = meadow
+        .lower_into(&registry(), engine.programs_mut())
         .unwrap();
-    assert_eq!(flowers.len(), 1);
-    let recipe = flowers[0].points.recipe;
-    assert_eq!(recipe.density, 150.0);
-    assert!((recipe.size - 144.0).abs() < 1e-2, "{}", recipe.size);
+    let mut instance = engine.instantiate(programs["meadow"]);
+    engine.evaluate([&mut instance]);
+    assert!(engine.overflows().is_empty());
+    assert_eq!(engine.read::<Plane>(&instance, "ground").unwrap().len(), 1);
+    // A recipe for the ground, not the grass itself: views make that. The
+    // ground is measured, 26 by 26.
+    let grass = engine.read::<Scattered<Plane>>(&instance, "grass").unwrap();
+    assert_eq!(grass.len(), 1);
+    let recipe = grass[0].points.recipe;
+    assert_eq!(recipe.density, 60.0);
+    assert!((recipe.size - 676.0).abs() < 1e-1, "{}", recipe.size);
+
+    // Every tree stands upright on the ground, on a spot of its own with
+    // room for the trunks, and they are not all turned alike.
+    let trees = |engine: &Engine, instance: &Instance| -> Vec<InstanceRow> {
+        ["cherry", "young cherry", "apple"]
+            .into_iter()
+            .flat_map(|tree| {
+                let name = format!("{tree} trunk");
+                engine
+                    .read::<InstanceRow>(instance, &name)
+                    .unwrap()
+                    .to_vec()
+            })
+            .collect()
+    };
+    let stand = trees(&engine, &instance);
+    assert_eq!(stand.len(), 5 + 3 + 4);
+    for (index, tree) in stand.iter().enumerate() {
+        let at = tree.transform.offset;
+        assert_eq!(at.y, 0.0);
+        assert!(at.abs().max_element() < 13.0, "{at}");
+        assert!((tree.transform.rotation() * Vec3::Y).distance(Vec3::Y) < 1e-5);
+        for other in &stand[index + 1..] {
+            assert!(at.distance(other.transform.offset) > 2.0, "{at}");
+        }
+    }
+    let ahead = |tree: &InstanceRow| tree.transform.rotation() * Vec3::X;
+    let turned = |tree: &&InstanceRow| ahead(tree).dot(ahead(&stand[0])) < 0.0;
+    assert!((3..=9).contains(&stand.iter().filter(turned).count()));
+
+    // Petals only fall onto the ground, under every grown cherry.
+    let shade = engine
+        .read::<Scattered<Disk>>(&instance, "fallen petals")
+        .unwrap();
+    assert_eq!(shade.len(), 5);
+    for (disk, tree) in shade.iter().zip(&stand) {
+        use oneiroi_nodes::surface::Surface;
+        for v in [0.0, 0.25, 0.5, 0.75] {
+            let edge = disk.points.source.point(0.0, v).0;
+            assert!(edge.abs().max_element() < 13.0, "{edge}");
+            assert!(edge.distance(tree.transform.offset) < 2.3);
+        }
+    }
+
+    // Another seed moves every tree.
+    engine.set_param(&mut instance, "seed", &[8.0f32]).unwrap();
+    engine.evaluate([&mut instance]);
+    for (moved, tree) in trees(&engine, &instance).iter().zip(&stand) {
+        let far = moved.transform.offset.distance(tree.transform.offset);
+        assert!(far > 0.01, "{far}");
+    }
 }
 
 #[test]
