@@ -42,7 +42,7 @@ describe_type! {
     /// A place on a curve: where it is, the direction the curve heads
     /// there, and its normal and binormal across. Frames along a curve
     /// twist as little as they can.
-    EvaluatedFrame { label: "Frame", hue: Yellow }
+    EvaluatedFrame { label: "Frame", kind: Points }
 }
 
 /// A control point of a curve: where it is, and how strongly it pulls
@@ -99,7 +99,7 @@ impl DataType for ControlPoint {
 describe_type! {
     /// A control point of a curve: its `position`, and its `weight`, the
     /// larger the closer the curve comes to it.
-    ControlPoint { label: "Control point", hue: Purple }
+    ControlPoint { label: "Control point", kind: Points }
 }
 
 impl From<MovingFrame> for EvaluatedFrame {
@@ -872,7 +872,7 @@ generic_node! {
 
 describe_trait! {
     /// Something which is at a place: a vector or a frame.
-    pub const LOCATED = "located" { label: "Points", hue: Yellow }
+    pub const LOCATED = "located" { kinds: [Points] }
 }
 
 /// [`TO_CONTROL_POINTS`] of vectors.
@@ -1000,6 +1000,7 @@ pub fn register(registry: &mut NodeRegistry) {
     registry.register_variant(&TO_CONTROL_POINTS, &TO_CONTROL_POINTS_FRAME);
     registry.add_conversion(&TO_CONTROL_POINTS);
     // Links do these on their own, nobody has to place them.
+    registry.hide(TO_FRAMES.id);
     registry.hide(TO_POINTS.id);
     registry.hide(TO_CONTROL_POINTS.id);
     registry.register(&crate::primitive::CIRCLE);

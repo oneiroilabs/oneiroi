@@ -644,6 +644,60 @@ fn a_material_set_in_a_graph_comes_out_of_it() {
     assert_eq!(engine.read::<f32>(&instance, scale).unwrap(), [7.0]);
 }
 
+#[test]
+fn parts_of_one_material_share_it_where_their_graph_is_used() {
+    let meadow = oneiroi_graph::examples::meadow();
+    let registry = registry();
+    let mut engine = Engine::default();
+    let programs = meadow.lower_into(&registry, engine.programs_mut()).unwrap();
+    // Wood and blossoms, however many parts they are.
+    let tree = meadow.get("cherry tree").unwrap();
+    let mut uses = Graph::new("uses");
+    let call = uses.add_graph("cherry tree");
+    uses.add_output("tree", call, "tree").unwrap();
+    let context = Context {
+        registry: &registry,
+        programs: engine.programs(),
+        graphs: &programs,
+    };
+    let [inside, outside] = [tree, &uses].map(|graph| graph.lower(context).unwrap());
+    for program in [&inside, &outside] {
+        assert_eq!(program.visible_outputs().count(), 7);
+        assert_eq!(program.materials.len(), 2);
+    }
+    // And that is what an editor is told of it.
+    let carried = uses.carried(context);
+    let (name, parts) = &carried[&call][0];
+    assert_eq!((name.as_str(), parts.len()), ("tree", 7));
+    let materials: std::collections::HashSet<_> =
+        parts.iter().flat_map(|part| &part.materials).collect();
+    assert_eq!(materials.len(), 2);
+}
+
+#[test]
+fn a_node_tells_what_it_carries_while_others_are_broken() {
+    let mut graph = Graph::new("half done");
+    let circle = graph.add("curve.circle");
+    let moved = graph.add("instance.transform");
+    graph.connect(circle, "circle", moved, "shape").unwrap();
+    let sweep = graph.add("curve.sweep");
+    graph.connect(moved, "instances", sweep, "profile").unwrap();
+    let (registry, programs) = (registry(), ProgramSet::default());
+    let carried = graph.carried(Context {
+        registry: &registry,
+        programs: &programs,
+        graphs: &HashMap::new(),
+    });
+    let [(name, parts)] = &carried[&moved][..] else {
+        panic!("{carried:?}");
+    };
+    assert_eq!(name, "instances");
+    assert_eq!(parts[0].ty.name, "instances<circle>");
+    assert_eq!(parts[0].items(), oneiroi_core::node::Items::One);
+    // Its spine is missing.
+    assert!(!carried.contains_key(&sweep));
+}
+
 /// A tube drawn with a Standard Material of `base_color`, and the node.
 fn standard_tube(base_color: [f32; 3]) -> (Graph, NodeId) {
     let (mut graph, nodes) = tube(false);

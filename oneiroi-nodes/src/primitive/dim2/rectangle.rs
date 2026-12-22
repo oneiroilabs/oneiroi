@@ -52,7 +52,7 @@ impl DataType for Rectangle {
 describe_type! {
     /// A rectangle around the origin, given by its width, its height and how
     /// round its corners are.
-    Rectangle { label: "Rectangle", hue: Orange }
+    Rectangle { label: "Rectangle", kind: Curve }
 }
 
 node! {

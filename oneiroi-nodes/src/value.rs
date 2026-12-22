@@ -158,13 +158,13 @@ const MIX_WGSL: &str = mix_wgsl!();
 describe_trait! {
     /// A number, or a number for every pixel of a surface, which a material
     /// works out where it is drawn.
-    pub const NUMBER = "number" { label: "Number", hue: Sky }
+    pub const NUMBER = "number" { kinds: [Number] }
 }
 
 describe_trait! {
     /// A vector, or a vector for every pixel of a surface, which a material
     /// works out where it is drawn.
-    pub const VECTOR = "vector" { label: "Vector", hue: Violet }
+    pub const VECTOR = "vector" { kinds: [Vector] }
 }
 
 /// The CPU kernel of a node which works per pixel: lowering puts such a
@@ -613,22 +613,22 @@ fn words<T: bytemuck::Pod>(values: &[T]) -> Vec<u32> {
 
 describe_type! {
     /// A number with a fraction, like `0.5` or `-3`.
-    f32 { label: "Number", hue: Sky }
+    f32 { label: "Number", kind: Number }
 }
 
 describe_type! {
     /// A whole number, never below `0`, like a count or an index.
-    u32 { label: "Whole number", hue: Cyan }
+    u32 { label: "Whole number", kind: Number, note: "whole" }
 }
 
 describe_type! {
     /// Two numbers `x` and `y`: a place on a surface or in a plane.
-    glam::Vec2 { label: "2D vector", hue: Indigo }
+    glam::Vec2 { label: "2D vector", kind: Vector, note: "2D" }
 }
 
 describe_type! {
     /// Three numbers `x`, `y` and `z`: a point or a direction in space.
-    Vec3 { label: "Vector", hue: Violet }
+    Vec3 { label: "Vector", kind: Vector }
 }
 
 /// A function of a library, which the variant per pixel calls.

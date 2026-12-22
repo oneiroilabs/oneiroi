@@ -72,7 +72,7 @@ impl DataType for CurveSegment {
 describe_type! {
     /// A smooth curve, as the cubic segments it is made of. A group of
     /// segments is one curve.
-    CurveSegment { label: "Curve", hue: Amber }
+    CurveSegment { label: "Curve", kind: Curve }
 }
 
 /// The normal a frame starts out with: at right angles to `tangent`, and to

@@ -24,7 +24,7 @@ describe_trait! {
     /// An exact primitive surface: a sphere, a torus, a cylinder, a cone, a
     /// disk or a plane. It is kept as the few numbers it is made of, and
     /// turned into a NURBS surface only where control points are needed.
-    pub const PRIMITIVE = "primitive" { label: "Primitive", hue: Teal }
+    pub const PRIMITIVE = "primitive" { kinds: [Surface] }
 }
 
 /// A primitive which can be turned into a NURBS surface, exactly: NURBS
@@ -402,4 +402,5 @@ pub(super) fn register(registry: &mut NodeRegistry) {
     register_primitive::<Disk>(registry);
     register_primitive::<Plane>(registry);
     registry.add_conversion(&TO_NURBS);
+    registry.hide(TO_NURBS.id);
 }

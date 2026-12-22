@@ -55,7 +55,7 @@ impl DataType for NurbsPatch {
 describe_type! {
     /// A piece of a free-form surface, like what Revolve and Loft make: a
     /// rational bicubic patch, exact for circles, cones and spheres too.
-    NurbsPatch { label: "NURBS surface", hue: Cyan }
+    NurbsPatch { label: "NURBS surface", kind: Surface }
 }
 
 /// The cubic Bernstein polynomials at `t`.

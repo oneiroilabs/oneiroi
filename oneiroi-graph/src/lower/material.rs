@@ -60,7 +60,7 @@ fn shape(ty: &TypeInfo) -> &'static str {
 }
 
 impl Lowerer<'_> {
-    fn arg_type(&self, arg: Arg) -> TypeInfo {
+    pub(super) fn arg_type(&self, arg: Arg) -> TypeInfo {
         match arg {
             Arg::Slot(slot, _) | Arg::Slices(slot, _) => self.builder.slot_type(slot),
             Arg::Shaded(_, shaded) => shaded.info(),
@@ -263,6 +263,8 @@ impl Lowerer<'_> {
         .map_err(built)?;
 
         let mut made = Vec::new();
+        // Outputs of one material are still drawn with one here.
+        let mut imported: Vec<(&MaterialDecl, MaterialId)> = Vec::new();
         for (index, output) in program.outputs.iter().enumerate() {
             if output.hidden {
                 continue;
@@ -270,7 +272,17 @@ impl Lowerer<'_> {
             let slot = outputs[index];
             let material = match program.material(index) {
                 Some(_) if each.is_some() => return Err((None, LowerErrorKind::MaterialForEach)),
-                Some(material) => Some(self.imported(material, &outputs)),
+                Some(material) => {
+                    let known = imported
+                        .iter()
+                        .find(|(known, _)| std::ptr::eq(*known, material))
+                        .map(|(_, id)| *id);
+                    Some(known.unwrap_or_else(|| {
+                        let id = self.imported(material, &outputs);
+                        imported.push((material, id));
+                        id
+                    }))
+                }
                 None => self.inherited(args.iter().flatten().copied(), slot),
             };
             made.push(Arg::Slot(slot, material));

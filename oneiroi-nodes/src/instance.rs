@@ -37,14 +37,14 @@ use crate::{
 describe_trait! {
     /// Something which can be put somewhere else without changing it, like a
     /// curve, a surface or a circle, and instances of it.
-    pub const PLACEABLE = "placeable" { label: "Shape", hue: Lime }
+    pub const PLACEABLE = "placeable" { kinds: [Curve, Surface] }
 }
 
 describe_trait! {
     /// Where copies of a shape can go: frames, like the ones along a curve,
     /// or points spread over a shape by Distribute Points, which are only
     /// made where they are drawn.
-    pub const POINTS = "points" { label: "Points", hue: Yellow }
+    pub const POINTS = "points" { kinds: [Points] }
 }
 
 /// Where a copy of a shape goes, as a matrix: the shape is scaled, turned
@@ -1135,6 +1135,8 @@ pub fn register(registry: &mut NodeRegistry) {
     register_placeable::<SweptPatch>(registry);
     register_shape::<Circle>(registry);
     registry.add_conversion(&REALIZE);
+    // Links do it on their own.
+    registry.hide(REALIZE.id);
 }
 
 /// What people see of the copies of every shape.
@@ -1145,7 +1147,9 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
         meta.add_type(crate::meta::TypeMeta {
             name: S::COPIES.name,
             label: S::COPIES_LABEL,
-            hue: S::META.hue,
+            kind: S::META.kind,
+            note: "",
+            many: false,
             doc: "Copies of a shape put somewhere, which refer to the shape instead of \
                   copying it: a table of where each one goes. They are drawn as they \
                   are, and copied only where something needs the shapes themselves.",

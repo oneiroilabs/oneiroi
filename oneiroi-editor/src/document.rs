@@ -11,7 +11,7 @@ use std::{
 };
 
 use glam::{Vec2, Vec3};
-use oneiroi_core::program::ProgramId;
+use oneiroi_core::program::{BuildError, ProgramId};
 use oneiroi_core::{
     engine::{Engine, Instance, Metrics, Overflow},
     material::IMAGE,
@@ -21,8 +21,8 @@ use oneiroi_core::{
     types::{CopyRow, DataType, Scalar, Trait, TypeInfo},
 };
 use oneiroi_graph::{
-    About, Context, EnvironmentImage, FileError, Graph, GraphParam, Inline, Input, JOINED, Library,
-    LibraryError, LowerError, LowerErrorKind, NodeId, NodeKind, Note, Value,
+    About, Carried, Context, EnvironmentImage, FileError, Graph, GraphParam, Inline, Input, JOINED,
+    Library, LibraryError, LowerError, LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
 use oneiroi_nodes::{
     curve::{
@@ -31,7 +31,7 @@ use oneiroi_nodes::{
         nurbs::{CurveSegment, clamped_uniform_knots},
     },
     meta::{
-        Hue, MetaRegistry,
+        Kind, KindText, MetaRegistry, TypeMeta,
         gizmo::{Gizmo, GizmoInputs, GizmoMeta, Handle, Point as GizmoPoint},
         label_of, markdown,
     },
@@ -96,11 +96,14 @@ pub struct PortView {
     /// The type of the default of an input which takes a trait, like a
     /// number which can be one per pixel too: what is typed in is one.
     pub default_ty: Option<TypeInfo>,
+    /// What an output carries in this graph, as far as it runs, and an output of
+    /// the graph gets: a part for each type and material.
+    pub parts: Vec<Carried>,
 }
 
 impl PortView {
     /// A pin without text which nothing is typed into.
-    fn new(name: impl Into<String>, ty: PinType, cardinality: Cardinality) -> Self {
+    pub(crate) fn new(name: impl Into<String>, ty: PinType, cardinality: Cardinality) -> Self {
         Self {
             name: name.into(),
             label: String::new(),
@@ -111,6 +114,7 @@ impl PortView {
             required: false,
             choices: Vec::new(),
             default_ty: None,
+            parts: Vec::new(),
         }
     }
 
@@ -120,6 +124,16 @@ impl PortView {
             PinType::Exact(ty) => Some(ty),
             PinType::Trait(_) | PinType::Unknown => self.default_ty,
         }
+    }
+}
+
+/// What a parameter or an output of a graph is named after a port which is
+/// called `label`: the port, unless its name says something else than what people
+/// see of it, like the `segments` of a curve.
+fn name_after(port: &str, label: &str) -> String {
+    match label_of(port) == label {
+        true => port.into(),
+        false => label.to_lowercase(),
     }
 }
 
@@ -1046,6 +1060,8 @@ pub struct Document {
     /// for. An edit which changes only values keeps it, see
     /// [`Document::graph_for_value`], any other forgets it.
     views: OnceCell<HashMap<NodeId, NodeView>>,
+    /// What the outputs of the nodes carry, kept like `views`.
+    carried: OnceCell<HashMap<NodeId, Vec<(String, Vec<Carried>)>>>,
     /// What can be added to the current graph, kept like `views`.
     palette: OnceCell<Vec<PaletteEntry>>,
 }
@@ -1099,6 +1115,7 @@ impl Document {
             session: Arc::new(Mutex::new(session)),
             error: None,
             views: OnceCell::new(),
+            carried: OnceCell::new(),
             palette: OnceCell::new(),
         };
         document.refresh();
@@ -1245,7 +1262,25 @@ impl Document {
 
     fn forget_views(&mut self) {
         self.views.take();
+        self.carried.take();
         self.palette.take();
+    }
+
+    /// Makes the views of the input nodes of the open graph again and keeps all
+    /// others, and what the outputs carry: finding that out lowers the
+    /// graph once more, too much for every frame of a drag.
+    fn remake_input_views(&mut self) {
+        let Some(mut views) = self.views.take() else {
+            return;
+        };
+        for (id, node) in self.graph().nodes() {
+            if matches!(node.kind, NodeKind::Input)
+                && let Some(view) = self.make_view(id)
+            {
+                views.insert(id, view);
+            }
+        }
+        self.views = OnceCell::from(views);
     }
 
     /// The graph which is being edited, to put a value into `input` of `node`. That
@@ -1352,31 +1387,40 @@ impl Document {
         nodes.into_iter().chain(ends).chain(graphs).collect()
     }
 
-    /// The hue of what a pin carries: of its type, or of the types which
-    /// implement its trait.
-    pub fn hue(&self, ty: &PinType) -> Hue {
-        let hue = match ty {
-            PinType::Exact(ty) => self.meta.ty(ty.name).map(|meta| meta.hue),
-            PinType::Trait(tr) => self.meta.tr(tr.name).map(|meta| meta.hue),
-            PinType::Unknown => None,
-        };
-        hue.unwrap_or(Hue::Zinc)
+    /// What is known of a type for people.
+    pub fn type_meta(&self, ty: &TypeInfo) -> Option<&TypeMeta> {
+        self.meta.ty(ty.name)
     }
 
-    /// What a pin carries in words, like `Curve` or `any Profile`, and what
-    /// that is, as markdown.
-    pub fn type_text(&self, ty: &PinType) -> (String, String) {
-        match ty {
-            PinType::Exact(ty) => self.meta.ty(ty.name).map_or_else(
-                || (ty.name.to_string(), String::new()),
-                |meta| (meta.label.to_string(), markdown(meta.doc)),
-            ),
-            PinType::Trait(tr) => self.meta.tr(tr.name).map_or_else(
-                || (format!("any {}", tr.name), String::new()),
-                |meta| (format!("any {}", meta.label), markdown(meta.doc)),
-            ),
-            PinType::Unknown => ("unknown".into(), String::new()),
+    /// The kinds of what a pin carries, or takes.
+    pub fn kinds(&self, port: &PortView) -> Vec<Kind> {
+        if !port.parts.is_empty() {
+            let kinds = port.parts.iter().map(|part| self.type_meta(&part.ty));
+            return kinds.map_while(|meta| Some(meta?.kind)).collect();
         }
+        match port.ty {
+            PinType::Exact(ty) => self
+                .type_meta(&ty)
+                .map(|meta| meta.kind)
+                .into_iter()
+                .collect(),
+            PinType::Trait(tr) => self.kinds_named(tr.name),
+            PinType::Unknown => Vec::new(),
+        }
+    }
+
+    /// The kinds of the type or trait called `name`.
+    fn kinds_named(&self, name: &str) -> Vec<Kind> {
+        match (self.meta.ty(name), self.meta.tr(name)) {
+            (Some(ty), _) => vec![ty.kind],
+            (None, Some(tr)) => tr.kinds.to_vec(),
+            (None, None) => Vec::new(),
+        }
+    }
+
+    /// What a pin carries, as people see it.
+    pub fn kind_text(&self, port: &PortView) -> KindText {
+        Kind::text_of(&self.kinds(port))
     }
 
     /// Node `id` of the open graph as it is shown: its pins, and what they
@@ -1404,6 +1448,11 @@ impl Document {
             }
         }
         Some(view)
+    }
+
+    /// What `port` of node `id` of the open graph is called.
+    fn port_label(&self, id: NodeId, side: Side, port: &str) -> String {
+        self.port_text(self.graph(), id, side, port, 0).0
     }
 
     /// What a node of `kind` does, as markdown.
@@ -1603,6 +1652,44 @@ impl Document {
 
     /// The pins of node `id` of the open graph, without their text.
     fn pins(&self, id: NodeId) -> Option<NodeView> {
+        let mut view = self.declared_pins(id)?;
+        if self.graph().output_node() == Some(id) {
+            for (pin, output) in view.inputs.iter_mut().zip(self.graph().outputs()) {
+                pin.parts = self.carried(output.node, &output.output).to_vec();
+            }
+        }
+        for pin in &mut view.outputs {
+            pin.parts = self.carried(id, &pin.name).to_vec();
+            // A node which takes any shape gives what it was given.
+            match &pin.parts[..] {
+                [] => {}
+                [part] => (pin.ty, pin.cardinality) = (PinType::Exact(part.ty), part.cardinality),
+                _ => pin.ty = PinType::Unknown,
+            }
+        }
+        Some(view)
+    }
+
+    /// What `output` of `node` carries, nothing if the graph does not run that
+    /// far.
+    fn carried(&self, node: NodeId, output: &str) -> &[Carried] {
+        let carried = self.carried.get_or_init(|| {
+            let _span = crate::profile::span("document.carried");
+            let session = self.session.lock().unwrap();
+            self.graph().carried(Context {
+                registry: &self.registry,
+                programs: session.engine.programs(),
+                graphs: &self.programs,
+            })
+        });
+        carried
+            .get(&node)
+            .and_then(|outputs| outputs.iter().find(|(name, _)| name == output))
+            .map_or(&[], |(_, parts)| parts)
+    }
+
+    /// The pins of a node by what it says of itself, wherever it is used.
+    fn declared_pins(&self, id: NodeId) -> Option<NodeView> {
         let node = self.graph().node(id)?;
         let name = match &node.kind {
             NodeKind::Node(id) | NodeKind::Graph(id) => id.as_str(),
@@ -1824,15 +1911,14 @@ impl Document {
         self.link(from, output, to, input).is_some()
     }
 
-    /// Whether a link from `output` of `from` to `input` of `to` goes
-    /// through a conversion, like instances which are copied into the shape
-    /// they refer to.
-    pub fn converts(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> bool {
+    /// Whether every copy is made into a shape of its own for the link from
+    /// `output` of `from` to `input` of `to`, which takes memory for each.
+    pub fn realizes(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> bool {
         self.link(from, output, to, input) == Some(true)
     }
 
-    /// Whether the link can be made, and if so whether it goes through a
-    /// conversion.
+    /// Whether the link can be made, and if so whether it makes shapes of
+    /// copies.
     fn link(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> Option<bool> {
         let port = |id, name: &str, outputs: bool| {
             let view = self.view(id)?;
@@ -1854,12 +1940,53 @@ impl Document {
             PinType::Trait(tr) => self.registry.implements(found, tr),
             PinType::Unknown => true,
         };
+        let converts = |found: &TypeInfo| self.registry.conversion(found, takes).is_some();
+        let several = source.parts.len() > 1;
         match source.ty {
-            PinType::Exact(found) if takes(&found) => Some(false),
-            PinType::Exact(found) => self.registry.conversion(&found, takes).map(|_| true),
+            PinType::Exact(found) if !takes(&found) => {
+                converts(&found).then_some(found.prototype.is_some())
+            }
+            _ if several => {
+                let types = || source.parts.iter().map(|part| &part.ty);
+                let fits = types().all(|ty| takes(ty) || converts(ty));
+                fits.then(|| types().any(|ty| !takes(ty) && ty.prototype.is_some()))
+            }
             // Only lowering can tell once a trait or an unknown node is involved.
-            _ => Some(false),
+            _ => Some(self.realized_together(to, input)),
         }
+    }
+
+    /// Whether the copies linked to `input` of a node are made into shapes as
+    /// the node takes each of its inputs, but not all of them together: copies
+    /// on points spread over a surface.
+    fn realized_together(&self, node: NodeId, input: &str) -> bool {
+        let Some(NodeKind::Node(id)) = self.graph().node(node).map(|node| &node.kind) else {
+            return false;
+        };
+        let Some(generic) = self.registry.generic(id) else {
+            return false;
+        };
+        let types: Option<Vec<TypeInfo>> = generic
+            .inputs
+            .iter()
+            .map(
+                |port| match (self.graph().input_of(node, port.name), port.ty) {
+                    (_, PortType::Exact(ty)) => Some(ty),
+                    (Some(Input::Link { node, output, .. }), PortType::Trait(_)) => {
+                        match self.carried(*node, output) {
+                            [part] => Some(part.ty),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                },
+            )
+            .collect();
+        let at = generic.inputs.iter().position(|port| port.name == input);
+        let (Some(types), Some(at)) = (types, at) else {
+            return false;
+        };
+        types[at].prototype.is_some() && self.registry.resolve(generic, &types).is_none()
     }
 
     pub fn add_node(&mut self, id: &str, position: [f32; 2]) -> NodeId {
@@ -1947,8 +2074,9 @@ impl Document {
         let (output, input) = (output.to_string(), input.to_string());
         let (output, input) = match (from_kind, to_kind) {
             (_, Some(NodeKind::Output)) if input == NEW_PORT => {
+                let label = self.port_label(from, Side::Output, &output);
                 let graph = self.graph();
-                let name = unique(&output, |name| {
+                let name = unique(&name_after(&output, &label), |name| {
                     graph.outputs().iter().any(|o| o.name == name)
                 });
                 (output, name)
@@ -1962,7 +2090,8 @@ impl Document {
                     return false;
                 };
                 let graph = self.graph_mut();
-                let name = unique(&input, |name| graph.param(name).is_some());
+                let name = name_after(&input, &port.label);
+                let name = unique(&name, |name| graph.param(name).is_some());
                 let (ty, cardinality) = match port.ty {
                     PinType::Exact(ty) => (Some(ty.name.to_string()), Some(port.cardinality)),
                     _ => (None, None),
@@ -2221,15 +2350,32 @@ impl Document {
         let value = words_to_value(words, ty.scalar);
         match target {
             Target::Input(node, input) => {
+                let before = self.typed(target).map(|(.., words)| words.len());
                 let graph = self.graph_for_value(*node, input);
                 if graph.set(*node, input, value).is_err() {
                     return false;
                 }
+                // A list of numbers makes a list of what comes of it.
+                if before != Some(words.len()) {
+                    self.forget_views();
+                }
             }
-            Target::Param(name) => match self.graph_mut().param_mut(name) {
-                Some(param) => param.default = Some(value),
-                None => return false,
-            },
+            Target::Param(name) => {
+                let Some(param) = self.graph_unshown_mut().param_mut(name) else {
+                    return false;
+                };
+                let alike = param.default.as_ref().is_some_and(|before| {
+                    std::mem::discriminant(before) == std::mem::discriminant(&value)
+                        && value_words(before).len() == words.len()
+                });
+                param.default = Some(value);
+                match alike {
+                    // Other numbers in the same places change what the pins
+                    // of the input show, and nothing which comes of them.
+                    true => self.remake_input_views(),
+                    false => self.forget_views(),
+                }
+            }
         }
         self.refresh();
         true
@@ -2716,6 +2862,113 @@ impl Document {
         self.error.as_ref()
     }
 
+    /// What is wrong with `graph` in the words its nodes are shown in: which
+    /// socket of which node, what it takes and what it got.
+    fn explain(&self, graph: &Graph, error: &LowerError) -> String {
+        let kind = |name: &str| Kind::text_of(&self.kinds_named(name));
+        let exact = |name: &str| {
+            let meta = self.meta.ty(name);
+            meta.map_or(name.to_string(), |meta| meta.label.to_lowercase())
+        };
+        let port = match (&error.port, &error.kind) {
+            (Some(port), _) => Some(port),
+            (
+                None,
+                LowerErrorKind::Build(
+                    BuildError::Type { port, .. }
+                    | BuildError::Trait { port, .. }
+                    | BuildError::Cardinality { port, .. },
+                ),
+            ) => Some(port),
+            _ => None,
+        };
+        let title = |id: NodeId| {
+            let node = graph.node(id)?;
+            Some(match (&node.meta.name, &node.kind) {
+                (Some(name), _) => name.clone(),
+                (None, NodeKind::Node(id)) => self.label(id),
+                (None, NodeKind::Graph(name)) => name.clone(),
+                (None, NodeKind::Input) => "Input".into(),
+                (None, NodeKind::Output) => "Output".into(),
+                (None, NodeKind::Join) => "Join".into(),
+            })
+        };
+        let label = port.map(|port| match error.node {
+            Some(id) => self.port_text(graph, id, Side::Input, port, 0).0,
+            None => label_of(port),
+        });
+        let at = match (label, error.node.and_then(title)) {
+            (Some(label), Some(title)) => format!("{label} of {title}"),
+            (Some(one), None) | (None, Some(one)) => one,
+            (None, None) => String::new(),
+        };
+        let mismatch = |expected: &str, found: &str| {
+            let (takes, got) = (kind(expected), kind(found));
+            let note = |name| self.meta.ty(name).map_or("", |meta| meta.note);
+            match takes.label == got.label {
+                false => format!("takes {}, and this is {}", takes.noun, got.noun),
+                // Of the same kind, so only what sets them apart helps.
+                true if note(expected) != note(found) && !note(found).is_empty() => {
+                    format!("does not take {} {}", got.plural, note(found))
+                }
+                true => format!(
+                    "takes a {}, and this is a {}",
+                    exact(expected),
+                    exact(found)
+                ),
+            }
+        };
+        let says = match &error.kind {
+            LowerErrorKind::NeedsLink => "needs something linked to it".into(),
+            LowerErrorKind::NotOne | LowerErrorKind::Build(BuildError::Cardinality { .. }) => {
+                "takes only one, and this is a list".into()
+            }
+            LowerErrorKind::Value { expected } => match self.meta.ty(expected) {
+                Some(_) => format!("can not read this as {}", kind(expected).plural),
+                None => "needs a known type".into(),
+            },
+            LowerErrorKind::Build(
+                BuildError::Type {
+                    expected, found, ..
+                }
+                | BuildError::Trait {
+                    expected, found, ..
+                },
+            ) => mismatch(expected, found),
+            LowerErrorKind::Build(BuildError::Unresolved { .. }) => {
+                "can not take these together".into()
+            }
+            LowerErrorKind::Build(BuildError::JoinNothing) => "has nothing to join".into(),
+            LowerErrorKind::Build(BuildError::JoinTypes {
+                expected, found, ..
+            }) => format!(
+                "can not join {} and {}",
+                kind(expected).plural,
+                kind(found).plural
+            ),
+            LowerErrorKind::UnknownOutput { node, output } => {
+                let from = title(*node).unwrap_or_else(|| "its node".into());
+                format!("is linked to `{output}`, which {from} does not have")
+            }
+            _ => {
+                let said = LowerError {
+                    node: None,
+                    port: None,
+                    kind: error.kind.clone(),
+                }
+                .to_string();
+                return match at.is_empty() {
+                    true => said,
+                    false => format!("{at}: {said}"),
+                };
+            }
+        };
+        match at.is_empty() {
+            true => says,
+            false => format!("{at} {says}"),
+        }
+    }
+
     /// What the preview has to say beyond its numbers: why nothing or
     /// not all of it is shown. What is planned runs here if the preview
     /// did not get to it yet, so what is said is what happened.
@@ -2739,9 +2992,15 @@ impl Document {
                     |inner| matches!(inner, LibraryError::Lower { graph, .. } if graph == name),
                 )
             {
-                return Some(inner.to_string());
+                return Some(match inner {
+                    LibraryError::Lower { graph, error } => match self.library.get(graph) {
+                        Some(inner) => format!("in `{graph}`, {}", self.explain(inner, error)),
+                        None => inner.to_string(),
+                    },
+                    LibraryError::Unknown(_) | LibraryError::Cycle(_) => inner.to_string(),
+                });
             }
-            return Some(error.to_string());
+            return Some(self.explain(self.graph(), error));
         }
         if let Some(error) = self.session.lock().unwrap().complaint() {
             return Some(error);
@@ -2804,6 +3063,7 @@ impl Document {
     /// parameter. A parameter which then has no links and no type of its own is
     /// removed. Any other link stays as it is. Returns whether anything changed.
     pub fn toggle_exposed(&mut self, node: NodeId, input: &str) -> bool {
+        let named = name_after(input, &self.port_label(node, Side::Input, input));
         let graph = self.graph_mut();
         let changed = match (
             graph.exposed_as(node, input).map(str::to_string),
@@ -2825,9 +3085,9 @@ impl Document {
             // A link, or a node drawn right at the input, is no value.
             (None, Some(Input::Link { .. } | Input::Inline(_))) => false,
             (None, Some(Input::Value(value))) => {
-                graph.expose(node, input, input, Some(value)).is_ok()
+                graph.expose(node, input, &named, Some(value)).is_ok()
             }
-            (None, None) => graph.expose(node, input, input, None).is_ok(),
+            (None, None) => graph.expose(node, input, &named, None).is_ok(),
         };
         if changed {
             self.refresh();
@@ -2852,23 +3112,14 @@ impl Document {
             .iter()
             .find(|declared| declared.node == node && declared.output == output)
             .map(|declared| declared.name.clone());
+        let named = name_after(output, &self.port_label(node, Side::Output, output));
         let graph = self.graph_mut();
         match declared {
             Some(name) => graph.remove_output(&name),
             None => {
-                // Named after the port, with a number if that is taken.
-                let name = (1..)
-                    .map(|number| match number {
-                        1 => output.to_string(),
-                        _ => format!("{output} {number}"),
-                    })
-                    .find(|name| {
-                        graph
-                            .outputs()
-                            .iter()
-                            .all(|declared| declared.name != *name)
-                    })
-                    .unwrap();
+                let name = unique(&named, |name| {
+                    graph.outputs().iter().any(|output| output.name == name)
+                });
                 let _ = graph.add_output(&name, node, output);
                 // The outputs are what is linked to the output node.
                 if graph.output_node().is_none() {
@@ -3685,11 +3936,9 @@ mod tests {
 
         document.disconnect(circle, "circle", sweep, "profile");
         assert_eq!(document.shown(), PreviewContent::Nothing);
-        assert!(
-            document
-                .message()
-                .unwrap()
-                .contains("something has to be connected")
+        assert_eq!(
+            document.message().unwrap(),
+            "Profile of Sweep needs something linked to it"
         );
         assert_eq!(document.error().unwrap().node, Some(sweep));
 
@@ -3763,7 +4012,11 @@ mod tests {
                 ("scale".to_string(), "cubic_nurbs_segment")
             ]
         );
-        assert_eq!(ports(&view.outputs), [("surface".to_string(), "surface")]);
+        // What comes out is known by what went in: a circle along a curve.
+        assert_eq!(
+            ports(&view.outputs),
+            [("surface".to_string(), "tube_patch")]
+        );
         assert_eq!(document.view(mesh).unwrap().outputs.len(), 4);
 
         let labels: Vec<_> = document.palette().iter().map(|e| e.to_string()).collect();
@@ -3774,16 +4027,13 @@ mod tests {
                 "Curve / Circle",
                 "Curve / Curve 2D",
                 "Curve / NURBS Curve",
-                "Curve / Points to Frames",
                 "Curve / Polyline",
                 "Curve / Rectangle",
                 "Curve / Sample Curve",
                 "Curve / Sweep",
-                "Curve / To Curve",
                 "Curve / Translate Curve",
                 "Instance / Distribute Points",
                 "Instance / Instance on Points",
-                "Instance / Realize Instances",
                 "Instance / Transform",
                 "Material / Image Texture",
                 "Material / Instance Position",
@@ -3804,7 +4054,6 @@ mod tests {
                 "Surface / Plane",
                 "Surface / Revolve",
                 "Surface / Sphere",
-                "Surface / To NURBS Surface",
                 "Surface / Torus",
                 "Value / Combine XYZ",
                 "Value / Math",
@@ -3864,19 +4113,15 @@ mod tests {
             } else {
                 &view.inputs[1]
             };
-            document.hue(&port.ty)
+            document.kind_text(port).hue
         };
-        assert_eq!(hue(curve, true), Hue::Amber);
-        assert_eq!(hue(circle, true), Hue::Orange);
-        // A trait has its own hue, near the ones of the types which have it.
-        assert_eq!(hue(sweep, false), Hue::Orange);
-        assert_eq!(
-            document
-                .type_text(&document.view(sweep).unwrap().inputs[1].ty)
-                .0,
-            "any Profile"
-        );
-        assert_eq!(document.hue(&PinType::Unknown), Hue::Zinc);
+        // A circle is stored as something else than a NURBS curve, and both are
+        // curves. So is what goes into a sweep.
+        let amber = Kind::Curve.text().hue;
+        assert_eq!(hue(curve, true), amber);
+        assert_eq!(hue(circle, true), amber);
+        assert_eq!(hue(sweep, false), amber);
+        assert_eq!(document.kind_text(&new_port()).label, "Anything");
     }
 
     #[test]
@@ -4175,9 +4420,9 @@ mod tests {
 
         // The sweep in there has no profile, which is the real problem.
         let message = document.message().unwrap();
-        assert!(
-            message.contains("something has to be connected"),
-            "{message}"
+        assert_eq!(
+            message,
+            "in `graph`, Spine of Sweep needs something linked to it"
         );
         assert!(!document.view(used).unwrap().known);
 
@@ -4377,9 +4622,121 @@ mod tests {
         let DrawItem { drawable, .. } = drawn[0];
         assert_eq!(drawable.ty, Circle::INFO);
         // A link into a port which takes circles goes through it as well.
-        let [_, circle, sweep] = nodes(&document);
-        assert!(document.converts(value, "values", sweep, "profile"));
-        assert!(!document.converts(circle, "circle", sweep, "profile"));
+        // That makes no copies, so it looks like any link.
+        let [_, _, sweep] = nodes(&document);
+        assert!(document.accepts(value, "values", sweep, "profile"));
+        assert!(!document.realizes(value, "values", sweep, "profile"));
+    }
+
+    #[test]
+    fn links_say_where_copies_become_shapes() {
+        let mut document = Document::example();
+        assert!(document.open("meadow"));
+        let node = |document: &Document, id: &str, nth: usize| {
+            let kind = NodeKind::Node(id.into());
+            let mut nodes = document
+                .graph()
+                .nodes()
+                .filter(|(_, node)| node.kind == kind);
+            nodes.nth(nth).unwrap().0
+        };
+        // Grass on the plane takes nothing, petals on the shade of placed disks do.
+        let realized: Vec<(NodeId, String)> = document
+            .graph()
+            .nodes()
+            .flat_map(|(id, node)| {
+                node.inputs
+                    .iter()
+                    .map(move |(name, input)| (id, name, input))
+            })
+            .filter_map(|(id, name, input)| match input {
+                Input::Link { node, output, .. } => document
+                    .realizes(*node, output, id, name)
+                    .then(|| (id, name.clone())),
+                _ => None,
+            })
+            .collect();
+        let [(spread, port)] = &realized[..] else {
+            panic!("{realized:?}");
+        };
+        let is_spread = NodeKind::Node("distribute.points".into());
+        assert_eq!(document.graph().node(*spread).unwrap().kind, is_spread);
+        assert_eq!(port, "shape");
+
+        // Placed shapes on points are only referred to. On points spread over a
+        // surface they have to be made first, though either input takes its own.
+        let sphere = document.add_node("surface.sphere", [0.0, 0.0]);
+        let moved = document.add_node("instance.transform", [0.0, 0.0]);
+        let placed = document.add_node("instance.on_points", [0.0, 0.0]);
+        assert!(document.connect(sphere, "surface", moved, "shape"));
+        assert!(document.connect(moved, "instances", placed, "shape"));
+        assert!(!document.realizes(moved, "instances", placed, "shape"));
+        let points = node(&document, "distribute.points", 0);
+        assert!(document.connect(points, "points", placed, "points"));
+        assert!(document.realizes(moved, "instances", placed, "shape"));
+        assert!(!document.realizes(points, "points", placed, "points"));
+    }
+
+    #[test]
+    fn errors_are_in_the_words_of_the_sockets() {
+        let mut document = Document::example();
+        let [curve, circle, sweep] = nodes(&document);
+        // As a file can hold a link which the editor would not make.
+        let message = |document: &mut Document, from: (NodeId, &str), to: (NodeId, &str)| {
+            let before = document.graph().clone();
+            let graph = document.graph_mut();
+            graph.connect(from.0, from.1, to.0, to.1).unwrap();
+            graph.display = Some(to.0);
+            document.refresh();
+            let message = document.message().unwrap();
+            *document.graph_mut() = before;
+            document.refresh();
+            message
+        };
+        let sphere = document.add_node("surface.sphere", [0.0, 0.0]);
+        let sphere = (sphere, "surface");
+        assert_eq!(
+            message(&mut document, sphere, (sweep, "profile")),
+            "Profile of Sweep takes a curve, and this is a surface"
+        );
+        let radii = document.add_node("value.f32", [0.0, 0.0]);
+        assert!(document.set_input(radii, "values", "1, 2"));
+        assert_eq!(
+            message(&mut document, (radii, "values"), (circle, "radius")),
+            "Radius of Circle takes only one, and this is a list"
+        );
+        assert_eq!(
+            message(&mut document, sphere, (curve, "points")),
+            "Control points of NURBS Curve takes points, and this is a surface"
+        );
+        // Of the same kind, but only a material knows it.
+        let noise = document.add_node("value.noise", [0.0, 0.0]);
+        let at = document.add_node("material.position", [0.0, 0.0]);
+        assert!(document.connect(at, "position", noise, "vectors"));
+        let said = message(&mut document, (noise, "values"), (circle, "radius"));
+        assert_eq!(said, "Radius of Circle does not take numbers per pixel");
+    }
+
+    #[test]
+    fn what_a_graph_shows_is_named_after_the_socket() {
+        let mut document = Document::example();
+        let [curve, circle, sweep] = nodes(&document);
+        document.toggle_output(curve, "segments");
+        document.toggle_output(sweep, "surface");
+        let names = |document: &Document| -> Vec<String> {
+            let outputs = document.graph().outputs().iter();
+            outputs.map(|output| output.name.clone()).collect()
+        };
+        // It showed its surface before, which is taken away again.
+        assert_eq!(names(&document), ["curve"]);
+        // An input is named so as well. A name which says the same stays as code
+        // knows it.
+        document.disconnect(curve, "segments", sweep, "spine");
+        assert!(document.toggle_exposed(sweep, "spine"));
+        assert!(document.toggle_exposed(circle, "radius"));
+        assert!(document.toggle_exposed(curve, "points"));
+        let params: Vec<_> = document.graph().params().iter().map(|p| &p.name).collect();
+        assert_eq!(params, ["spine", "radius", "control points"]);
     }
 
     #[test]
@@ -4786,6 +5143,12 @@ mod tests {
         // takes the place of the link.
         assert!(document.toggle_exposed(circle, "radius"));
         assert_like_new(&document, "a parameter");
+        assert!(document.set_param("radius", "0.6"));
+        assert!(
+            document.carried.get().is_some(),
+            "another number keeps what the outputs carry"
+        );
+        assert_like_new(&document, "another number for a parameter");
         let radius = document.graph_for_value(circle, "radius");
         assert!(radius.set(circle, "radius", 0.3f32).is_ok());
         document.refresh();
@@ -4872,7 +5235,7 @@ mod tests {
         assert_eq!(names(&document), ["1", "2", NEW_PORT]);
         // The output is what the parts are: curves, a list of them.
         let view = document.view(join).unwrap();
-        assert_eq!(document.hue(&view.outputs[0].ty), Hue::Amber);
+        assert_eq!(document.kinds(&view.outputs[0]), [Kind::Curve]);
         assert_eq!(view.outputs[0].cardinality, Cardinality::Grouped);
         assert!(
             view.inputs[0].label.contains("NURBS Curve"),
