@@ -365,6 +365,37 @@ fn calls_of_one_node_share_a_pass() {
     }
 }
 
+/// A long curve sampled finely among many short ones gets a dispatch of its
+/// own, and all of them their own frames.
+#[test]
+fn a_large_call_does_not_pad_the_small_ones() {
+    let (Some(mut gpu), mut cpu) = (gpu(), Engine::default()) else {
+        return;
+    };
+    let programs = (program(&mut gpu, 6), program(&mut cpu, 6));
+    let (mut on_gpu, mut on_cpu) = (Vec::new(), Vec::new());
+    for index in 0..40u32 {
+        let samples = if index == 17 { 20_000 } else { 2 + index };
+        let mut a = gpu.instantiate(programs.0);
+        let mut b = cpu.instantiate(programs.1);
+        gpu.set_param(&mut a, "samples", &[samples]).unwrap();
+        cpu.set_param(&mut b, "samples", &[samples]).unwrap();
+        on_gpu.push(a);
+        on_cpu.push(b);
+    }
+    // The curve is the same for all, made in two dispatches. The frames
+    // take one for the long one and one for the others.
+    gpu.evaluate(&mut on_gpu);
+    assert_eq!(counts(gpu.executor().stats()), (41, 0, 4, 0));
+
+    cpu.evaluate(&mut on_cpu);
+    for (a, b) in on_gpu.iter().zip(&on_cpu) {
+        let a = gpu.fetch::<EvaluatedFrame>(a, "frames").unwrap();
+        let b = cpu.read::<EvaluatedFrame>(b, "frames").unwrap();
+        assert_close(bytemuck::cast_slice(a), bytemuck::cast_slice(b));
+    }
+}
+
 #[test]
 fn nothing_is_made_again_once_it_runs() {
     let Some(mut gpu) = gpu() else {

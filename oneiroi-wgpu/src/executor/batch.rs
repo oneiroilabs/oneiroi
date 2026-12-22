@@ -1,6 +1,8 @@
 //! Gathering the calls of a node into batches and planning their
 //! dispatches.
 
+use std::{cmp::Reverse, ops::Range};
+
 use oneiroi_core::{
     engine::{Executor, Work},
     node::{Inputs, NodeDef},
@@ -9,6 +11,11 @@ use oneiroi_core::{
 };
 
 use super::{GpuExecutor, pipelines::passes, record::Dispatch};
+
+/// How many workgroups without anything to do cost about as much as
+/// another dispatch. wgpu puts a barrier between any two, which waits until
+/// the first is done, so this is what the device starts in that time.
+const DISPATCH_IN_WORKGROUPS: u64 = 4096;
 
 /// Calls of one node to run on the GPU together, with what is known before
 /// they do. Kept flat, so that a call costs no allocation of its own.
@@ -62,6 +69,35 @@ impl<'a> Batch<'a> {
         self.starts.truncate(1);
         self.elements.clear();
     }
+}
+
+/// How many workgroups a call takes, and which call of the batch it is.
+type Sized = (u32, usize);
+
+/// Splits calls into dispatches, all of whose calls get as many workgroups
+/// as its largest takes. One dispatch, unless large calls next to small
+/// ones would start too many workgroups for nothing: then they are sorted,
+/// largest first, and a dispatch ends where a call takes at most half of
+/// what its largest does, if that saves more than the dispatch costs.
+fn split(calls: &mut [Sized]) -> Vec<Range<usize>> {
+    let largest = calls.iter().map(|call| call.0).max().unwrap_or(0);
+    let padding: u64 = calls.iter().map(|call| u64::from(largest - call.0)).sum();
+    if padding <= DISPATCH_IN_WORKGROUPS {
+        return vec![0..calls.len()];
+    }
+    calls.sort_by_key(|call| Reverse(call.0));
+    let mut dispatches = Vec::new();
+    let mut start = 0;
+    for at in 1..calls.len() {
+        let (first, next) = (calls[start].0, calls[at].0);
+        let saved = u64::from(first - next) * (calls.len() - at) as u64;
+        if next <= first / 2 && saved > DISPATCH_IN_WORKGROUPS {
+            dispatches.push(start..at);
+            start = at;
+        }
+    }
+    dispatches.push(start..calls.len());
+    dispatches
 }
 
 impl GpuExecutor {
@@ -164,8 +200,9 @@ impl GpuExecutor {
         self.dispatch(store, node, &batch);
     }
 
-    /// Plans a dispatch per stage and per output for all of `batch`, which
-    /// are recorded with the rest of the level.
+    /// Plans a dispatch per stage and per output for all of `batch`, more
+    /// where its calls [differ a lot](split) in size. They are recorded with
+    /// the rest of the level.
     fn dispatch(&mut self, store: &mut Store, node: &'static NodeDef, batch: &Batch<'_>) {
         if batch.len() == 0 {
             return;
@@ -227,45 +264,49 @@ impl GpuExecutor {
         let stages = passes.iter().filter(|pass| pass.stage).count();
         let pipelines = &self.pipelines[node.id].as_ref().unwrap().pipelines;
         let level = &mut self.level;
+        let mut sized = Vec::with_capacity(batch.len());
         for (index, pass) in passes.iter().enumerate() {
             if pass.words_of.is_some() {
                 continue;
             }
-            let start = level.calls.len();
-            let mut most = 0;
-            for call in 0..batch.len() {
-                let targets = &targets[call * count..][..count];
-                for input in batch.inputs(call) {
-                    level.calls.extend([input.page, input.offset, input.len]);
-                }
-                for (stage, handle) in passes.iter().zip(targets).filter(|(pass, _)| pass.stage) {
-                    let handle = handle.expect("every stage has a place");
-                    debug_assert!(stage.stage);
-                    level.calls.extend([handle.page, handle.offset, handle.len]);
-                }
-                let target = targets[index].unwrap();
+            sized.clear();
+            sized.extend((0..batch.len()).filter_map(|call| {
                 let elements = batch.elements(call)[index];
-                most = most.max(elements);
-                level
-                    .calls
-                    .extend([target.page, target.offset, elements as u32]);
-            }
-            if most == 0 {
-                level.calls.truncate(start);
+                let groups = elements.div_ceil(WORKGROUP_SIZE as usize) as u32;
+                (groups > 0).then_some((groups, call))
+            }));
+            if sized.is_empty() {
                 continue;
             }
-            level.dispatches.push(Dispatch {
-                step: index.min(stages) as u32,
-                label: node.id,
-                pipeline: pipelines[index]
-                    .clone()
-                    .expect("passes made on the GPU have a pipeline"),
-                calls: start as u32..level.calls.len() as u32,
-                groups: (
-                    most.div_ceil(WORKGROUP_SIZE as usize) as u32,
-                    batch.len() as u32,
-                ),
-            });
+            for dispatch in split(&mut sized) {
+                let start = level.calls.len();
+                let calls = &sized[dispatch];
+                for &(_, call) in calls {
+                    let targets = &targets[call * count..][..count];
+                    for input in batch.inputs(call) {
+                        level.calls.extend([input.page, input.offset, input.len]);
+                    }
+                    for (stage, handle) in passes.iter().zip(targets).filter(|(pass, _)| pass.stage)
+                    {
+                        let handle = handle.expect("every stage has a place");
+                        debug_assert!(stage.stage);
+                        level.calls.extend([handle.page, handle.offset, handle.len]);
+                    }
+                    let target = targets[index].unwrap();
+                    let elements = batch.elements(call)[index] as u32;
+                    level.calls.extend([target.page, target.offset, elements]);
+                }
+                let largest = calls.iter().map(|call| call.0).max().unwrap_or(0);
+                level.dispatches.push(Dispatch {
+                    step: index.min(stages) as u32,
+                    label: node.id,
+                    pipeline: pipelines[index]
+                        .clone()
+                        .expect("passes made on the GPU have a pipeline"),
+                    calls: start as u32..level.calls.len() as u32,
+                    groups: (largest, calls.len() as u32),
+                });
+            }
         }
         self.stats.gpu += batch.len();
     }
@@ -277,5 +318,54 @@ impl GpuExecutor {
         self.cpu.execute(store, std::slice::from_ref(item));
         self.phases.since("cpu", start);
         self.stats.cpu += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DISPATCH_IN_WORKGROUPS, Sized, split};
+
+    /// The workgroups all dispatches start together, after checking that
+    /// each call is in one of them, and gets all it takes.
+    fn started(calls: &[u32]) -> (usize, u64) {
+        let mut sized: Vec<Sized> = calls.iter().copied().zip(0..).collect();
+        let dispatches = split(&mut sized);
+        let mut seen = vec![false; calls.len()];
+        let mut started = 0;
+        for dispatch in &dispatches {
+            let part = &sized[dispatch.clone()];
+            let largest = part.iter().map(|call| call.0).max().unwrap();
+            started += u64::from(largest) * part.len() as u64;
+            for &(groups, call) in part {
+                assert_eq!(groups, calls[call]);
+                assert!(!std::mem::replace(&mut seen[call], true));
+            }
+        }
+        assert!(seen.iter().all(|seen| *seen));
+        (dispatches.len(), started)
+    }
+
+    #[test]
+    fn calls_share_a_dispatch_unless_much_is_started_for_nothing() {
+        assert_eq!(started(&[7; 100]), (1, 700));
+        // A little padding is cheaper than another dispatch.
+        assert_eq!(started(&[1, 40, 1, 1]), (1, 160));
+        // One large call among small ones, wherever it is.
+        let mut calls = [1; 100];
+        calls[50] = 10_000;
+        assert_eq!(started(&calls), (2, 10_099));
+    }
+
+    #[test]
+    fn padding_stays_below_the_work_and_a_few_dispatches() {
+        // Every size from large to small, in an order which mixes them.
+        let calls: Vec<u32> = (0..1000u32).map(|i| 1 + (i * 37 % 1000) * 16).collect();
+        let work: u64 = calls.iter().map(|groups| u64::from(*groups)).sum();
+        let (dispatches, started) = started(&calls);
+        assert!(dispatches <= 15, "{dispatches}");
+        let most = 2 * work + dispatches as u64 * DISPATCH_IN_WORKGROUPS;
+        assert!(started <= most, "{started} for {work}");
+        // All in one would be twice as many as any size takes on average.
+        assert!(started < 16_000_000 * 3 / 4, "{started}");
     }
 }
