@@ -109,6 +109,18 @@ impl GenericPort {
         }
         self
     }
+
+    /// The port of a version which has `ty` for the trait. It only has the
+    /// default if that is of its type.
+    const fn version(&self, ty: TypeInfo) -> PortDecl {
+        let mut port = PortDecl::of(self.name, ty);
+        if self.default.fits(&ty) {
+            port.default = self.default;
+        }
+        port.card = self.card;
+        port.choices = self.choices;
+        port
+    }
 }
 
 /// A node as its author sees it: some of its ports take a [`Trait`]
@@ -122,6 +134,31 @@ pub struct GenericNode {
     pub id: &'static str,
     pub inputs: &'static [GenericPort],
     pub outputs: &'static [GenericPort],
+}
+
+impl GenericNode {
+    /// The `N` inputs of the version which has `types` for the ports which
+    /// take a trait, one for each of them in turn. Everything else about
+    /// them is only said here.
+    pub const fn inputs_of<const N: usize>(&self, types: &[TypeInfo]) -> [PortDecl; N] {
+        assert!(self.inputs.len() == N, "a version has as many inputs");
+        let mut ports = [PortDecl::new::<u32>(""); N];
+        let (mut index, mut next) = (0, 0);
+        while index < N {
+            let port = &self.inputs[index];
+            let ty = match port.ty {
+                PortType::Exact(ty) => ty,
+                PortType::Trait(_) => {
+                    next += 1;
+                    types[next - 1]
+                }
+            };
+            ports[index] = port.version(ty);
+            index += 1;
+        }
+        assert!(next == types.len(), "a type for every port of a trait");
+        ports
+    }
 }
 
 /// How the elements of a [`Drawable`] type turn into something visible.

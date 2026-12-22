@@ -197,7 +197,7 @@ fn sweep_patch(index: u32) -> Patch {
             let joint = sweep_joint(curve, along, slot - 1u);
             if (joint.y == 0.0) {
                 // Cut into fewer pieces: this one is not there.
-                return sweep_piece(segment, curve, piece, vec2<f32>(along.y), 3u, vec4<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0, 1.0), vec4<f32>(0.0));
+                return sweep_piece(segment, curve, piece, vec2<f32>(along.y), PatchKind_None, vec4<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0, 1.0), vec4<f32>(0.0));
             }
             span.x = curve_u_at_distance(segment, joint.x * total - before);
             part.x = joint.x;
@@ -228,12 +228,12 @@ fn sweep_patch(index: u32) -> Patch {
             }
         }
         let scale = sweep_scale_cubic(curve, segment, span, part, total);
-        return sweep_piece(segment, curve, piece, part, 0u, miters[0], miters[1], span, scale);
+        return sweep_piece(segment, curve, piece, part, PatchKind_Side, miters[0], miters[1], span, scale);
     }
     // A cap: at the start, then at the end, as big as the profile is there.
     let cap = local - sides;
     let at_end = cap >= pieces;
-    var kind = select(1u, 2u, at_end);
+    var kind = select(PatchKind_Start, PatchKind_End, at_end);
     var segment = in_spine(first);
     var along = vec2<f32>(0.0);
     if (at_end) {
@@ -242,7 +242,7 @@ fn sweep_patch(index: u32) -> Patch {
     }
     let size = sweep_scale_at(curve, along.x, !at_end).x;
     if (sweep_closed(curve) || size == 0.0) {
-        kind = 3u;
+        kind = PatchKind_None;
     }
     return sweep_piece(segment, curve, cap % pieces, along, kind, vec4<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0, 1.0), vec4<f32>(size, 0.0, 0.0, 0.0));
 }

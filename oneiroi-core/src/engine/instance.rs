@@ -70,10 +70,10 @@ pub struct Instance {
     pub(super) links: Vec<Link>,
     /// The parameters which changed since the keys were derived.
     pub(super) changed: Vec<usize>,
-    /// The outputs it holds in the store, once all of them were there:
-    /// until a parameter changes they stay, and planning it again is
-    /// skipped altogether. Empty while it is not settled.
-    pub(super) held: Vec<ContentKey>,
+    /// Holds its outputs in the store once all of them were there: until a
+    /// parameter changes they stay, and planning it again is skipped.
+    /// `None` while it is not settled.
+    pub(super) held: Option<Arc<()>>,
 }
 
 impl Instance {
@@ -99,7 +99,7 @@ impl<E: Executor> Engine<E> {
             keys: None,
             links: Vec::new(),
             changed: Vec::new(),
-            held: Vec::new(),
+            held: None,
         }
     }
 
@@ -152,8 +152,11 @@ impl<E: Executor> Engine<E> {
         let (key, _) = self.store.insert_data(&ty, words);
         let old = instance.param_keys[index];
         if key != old {
-            self.store.release(old, &instance.alive);
             instance.param_keys[index] = key;
+            // Another parameter can have the same value.
+            if !instance.param_keys.contains(&old) {
+                self.store.release(old, &instance.alive);
+            }
             if !instance.changed.contains(&index) {
                 instance.changed.push(index);
             }

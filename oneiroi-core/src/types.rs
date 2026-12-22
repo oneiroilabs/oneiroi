@@ -187,15 +187,12 @@ pub struct Trait {
     pub name: &'static str,
 }
 
-/// The main way to declare a DataType.
-/// Can afterwards be used as a `Property<T>` and flow between nodes.
+/// A type whose values can flow between nodes.
 ///
 /// Every value is stored as a slice of `Self` inside the word pages of the
 /// [`Store`](crate::store::Store), so a type must be made of whole 32-bit
 /// words and must not need more than 4 byte alignment.
 pub trait DataType: Pod {
-    type ConfigurationOptions: Clone;
-
     const NAME: &'static str;
     const WGSL: &'static str;
     const SCALAR: Scalar;
@@ -227,8 +224,6 @@ pub trait DataType: Pod {
 macro_rules! data_type {
     ($ty:ty, $name:literal, $wgsl:literal, $scalar:ident, $field:ident) => {
         impl DataType for $ty {
-            type ConfigurationOptions = ();
-
             const NAME: &'static str = $name;
             const WGSL: &'static str = $wgsl;
             const SCALAR: Scalar = Scalar::$scalar;
@@ -298,8 +293,6 @@ impl Similarity {
 }
 
 impl DataType for Similarity {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "similarity";
     const WGSL: &'static str = "Similarity";
     const SCALAR: Scalar = Scalar::F32;
@@ -308,6 +301,40 @@ impl DataType for Similarity {
         Field::new("offset", FieldType::Vec3),
         Field::new("scale", FieldType::F32),
     ]);
+}
+
+/// How a shape is turned where it is put onto a point.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    /// As the frame there is turned.
+    Frame = 0,
+    /// Upright: its `x` along where the curve heads, seen from above, and
+    /// its `y` up, like a fence along a path.
+    Upright = 1,
+    /// Not at all: only moved.
+    Position = 2,
+}
+
+impl Align {
+    pub const CHOICES: &[&str] = &["frame", "upright", "position"];
+
+    pub const WGSL: &str = crate::wgsl_words!(Align {
+        Frame,
+        Upright,
+        Position,
+    });
+
+    /// The alignment of choice `index`, see
+    /// [`Inputs::choice`](crate::node::Inputs::choice). Like the
+    /// shader, anything beyond the last is the last.
+    pub fn from_choice(index: usize) -> Self {
+        match index {
+            0 => Self::Frame,
+            1 => Self::Upright,
+            _ => Self::Position,
+        }
+    }
 }
 
 /// One instance of a shape: where a group of the shape goes.
@@ -372,8 +399,6 @@ impl InstanceTotal {
 }
 
 impl DataType for InstanceRow {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "instance_row";
     const WGSL: &'static str = "InstanceRow";
     const SCALAR: Scalar = Scalar::F32;

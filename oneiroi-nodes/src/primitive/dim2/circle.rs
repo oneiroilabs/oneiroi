@@ -1,14 +1,12 @@
-use std::f32::consts::TAU;
-
 use bytemuck::{Pod, Zeroable};
-use glam::Vec2;
 use oneiroi_core::{
     node::{Caps, Drawable, GpuKernel, GpuOutput, Inputs, Outputs, PortDecl, Topology},
     types::{DataType, Field, FieldType, Layout, Scalar},
+    wgsl,
 };
 
 use crate::curve::{
-    Curve, Piece, Profile, TubePatch, cornered_curve, example_curve, sweep_example,
+    PatchKind, Piece, Profile, TubePatch, cornered_curve, example_curve, sweep_example,
     sweep_single_example,
 };
 
@@ -31,8 +29,6 @@ impl Circle {
 }
 
 impl DataType for Circle {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "circle";
     const WGSL: &'static str = "Circle";
     const SCALAR: Scalar = Scalar::F32;
@@ -42,30 +38,6 @@ impl DataType for Circle {
 describe_type! {
     /// A circle around the origin, given by its radius.
     Circle { label: "Circle", hue: Orange }
-}
-
-/// Runs counter-clockwise, starting on the x axis.
-impl Curve<Vec2> for Circle {
-    fn sample_unchecked(&self, t: f32) -> Vec2 {
-        Vec2::from_angle(t * TAU) * self.radius
-    }
-
-    fn sample(&self, t: f32) -> Vec2 {
-        self.sample_unchecked(t)
-    }
-
-    fn domain(&self) -> std::ops::Range<f32> {
-        0.0..1.0
-    }
-
-    fn length(&self) -> f32 {
-        TAU * self.radius.abs()
-    }
-
-    fn t_at_distance(&self, distance: f32) -> f32 {
-        let length = self.length();
-        if length > 0.0 { distance / length } else { 0.0 }
-    }
 }
 
 impl Profile for Circle {
@@ -88,7 +60,8 @@ impl Profile for Circle {
         TubePatch::of(piece, profile[0].radius)
     }
 
-    const SWEEP_WGSL: &'static str = concat!(
+    const SWEEP_WGSL: &'static str = wgsl!(
+        PatchKind::WGSL,
         include_str!("../../curve/curve.wgsl"),
         include_str!("../../curve/fractions.wgsl"),
         include_str!("../../curve/sweep.wgsl"),

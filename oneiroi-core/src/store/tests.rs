@@ -19,17 +19,12 @@ fn what_is_held_is_out_of_line_until_nobody_holds_it() {
     assert_eq!(store.evict(0), 0);
     // Out of line, evicting looks at nothing of them.
     assert!(store.used.is_empty());
-    assert_eq!(store.held.len(), 2);
 
     // Let go of, or with its holder gone, it is first in line.
     store.release(key(1), &a);
     drop(b);
     assert_eq!(store.evict(0), 2);
     assert!(store.is_empty());
-    // A record of a holder which lives is cleared once it is gone.
-    drop(a);
-    store.evict(0);
-    assert!(store.held.is_empty());
 }
 
 #[test]
@@ -251,23 +246,70 @@ fn neighbouring_writes_are_reported_as_one() {
 }
 
 #[test]
-fn many_writes_stay_few_runs() {
-    let mut page = Page::new(1 << 20);
-    let writes = (0..100_000u32).map(|index| (index * 7919) % 100_000 * 8);
-    for start in writes.clone() {
-        page.mark_dirty(start, start + 2);
-    }
-    let dirty = page.take_dirty();
-    assert!(dirty.len() <= DIRTY_RUNS / 2);
-    // Nothing which was written is left out.
-    assert!(dirty.windows(2).all(|pair| pair[0].1 < pair[1].0));
-    for start in writes {
+fn many_writes_leave_what_is_between_them_alone() {
+    let mut store = Store::with_page_words(1 << 16);
+    let writes = 2 * DIRTY_RUNS as u32;
+    let on_backend: Vec<Handle> = (0..writes)
+        .map(|n| {
+            store.insert(key(n), &[n]);
+            store.reserve(key(writes + n), 4)
+        })
+        .collect();
+    let dirty = store.take_dirty();
+    assert_eq!(dirty.len(), writes as usize);
+    for handle in on_backend {
+        let words = handle.offset..handle.offset + handle.len;
         assert!(
             dirty
                 .iter()
-                .any(|&(from, to)| from <= start && start + 2 <= to)
+                .all(|(_, range)| range.end <= words.start || words.end <= range.start)
         );
     }
+}
+
+#[test]
+fn writing_the_same_words_again_keeps_few_runs() {
+    // Nothing takes them without a backend.
+    let mut page = Page::new(1 << 12);
+    for write in 0..100_000 {
+        let start = write * 7919 % 100 * 8;
+        page.mark_dirty(start, start + 2);
+    }
+    assert!(page.dirty_runs() <= DIRTY_RUNS + 1);
+    assert_eq!(page.take_dirty().len(), 100);
+}
+
+#[test]
+fn holding_a_part_holds_the_whole() {
+    let mut store = Store::with_page_words(16);
+    let (a, b) = (Arc::new(()), Arc::new(()));
+    store.insert(key(1), &[1, 2, 3, 4]);
+    store.alias(key(2), key(1), 0, 3);
+    store.alias(key(3), key(2), 1, 1);
+    store.alias(key(4), key(1), 3, 1);
+    store.hold(key(3), &a);
+    store.hold_all([key(4)], &b);
+    store.end_frame();
+    assert_eq!(store.evict(0), 0);
+    assert_eq!(store.read::<u32>(key(3)), Some(&[2][..]));
+
+    // As long as any part of it is held.
+    store.release(key(3), &a);
+    store.evict(0);
+    assert_eq!(store.read::<u32>(key(4)), Some(&[4][..]));
+    drop(b);
+    store.evict(0);
+    assert!(store.is_empty());
+}
+
+#[test]
+fn holders_which_are_gone_do_not_pile_up() {
+    let mut store = Store::with_page_words(16);
+    store.insert(key(1), &[1]);
+    for _ in 0..10_000 {
+        store.hold(key(1), &Arc::new(()));
+    }
+    assert!(store.held.len() <= 64);
 }
 
 #[test]
@@ -313,7 +355,7 @@ fn parts_go_with_what_they_are_part_of() {
     store.touch(key(1));
     store.evict(0);
     assert_eq!(store.len(), 1);
-    assert!(store.entries[&key(1)].parts.len() <= 100);
+    assert!(store.parts[&key(1)].len() <= 100);
 
     store.alias(key(1000), key(1), 0, 1);
     store.alias(key(2000), key(1000), 0, 1);

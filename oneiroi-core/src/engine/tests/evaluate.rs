@@ -111,7 +111,7 @@ fn an_instance_which_did_not_change_is_not_planned_and_keeps_its_outputs() {
     engine.evaluate([&mut instance, &mut other]);
     // Once all of its outputs are there it settles, and holds them.
     assert_eq!(engine.evaluate([&mut instance, &mut other]), 0);
-    assert_eq!(instance.held.len(), 1);
+    assert!(instance.held.is_some());
     for _ in 0..3 {
         engine.end_frame(0);
     }
@@ -130,16 +130,16 @@ fn an_instance_which_did_not_change_is_not_planned_and_keeps_its_outputs() {
     // An edit lets go of what it held, which then goes like anything.
     engine.set_param(&mut instance, "scale", &[1.0f32]).unwrap();
     assert_eq!(engine.evaluate([&mut instance]), 2);
-    assert!(instance.held.is_empty());
+    assert!(instance.held.is_none());
     assert_eq!(
         engine.read::<f32>(&instance, "moved"),
         Some(&[4.5, 6.5, 8.5][..])
     );
     engine.evaluate([&mut instance]);
-    assert_eq!(instance.held.len(), 1);
+    assert!(instance.held.is_some());
 
     // Without the instances, nothing holds anything anymore.
-    let edge = engine.statics[id.0 as usize].as_ref().unwrap().edge.len();
+    let edge = engine.statics.get(id).unwrap().edge.len();
     drop((instance, other));
     engine.end_frame(0);
     engine.end_frame(0);
@@ -237,9 +237,11 @@ fn unused_programs_can_be_removed() {
     engine.evaluate([&mut instance]);
     assert_eq!(engine.read::<f32>(&instance, "out"), Some(&[12.5][..]));
 
-    // Ids are not reused, so an old one never names a new program.
+    // Ids are not reused, so an old one never names a new program, not even
+    // one in the same place.
     let next = engine.add_program(program());
-    assert!(next != unused && engine.programs().find(program().hash).is_some());
+    assert!(next != unused && next.index == unused.index);
+    assert!(!engine.programs().contains(unused) && engine.programs().contains(next));
 
     assert_eq!(engine.programs_mut().retain([]), 3);
     assert!(engine.programs().is_empty());
@@ -270,4 +272,58 @@ fn types_are_checked() {
         engine.set_param(&mut instance, "nope", &[1f32]),
         Err(ParamError::Unknown("nope".into()))
     );
+}
+
+#[test]
+fn what_two_parameters_share_stays_while_one_has_it() {
+    let mut b = ProgramBuilder::new("shared");
+    let (x, y) = (b.param::<f32>("x", &[0.]), b.param::<f32>("y", &[0.]));
+    let moved = b.node(&OFFSET, &[x, y]).unwrap()[0];
+    b.output("y", y);
+    b.output("moved", moved);
+    let mut engine = Engine::default();
+    let id = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(id);
+    for param in ["x", "y"] {
+        engine.set_param(&mut instance, param, &[5f32]).unwrap();
+    }
+    // Settled, it holds `y` twice: as a parameter and as an output.
+    engine.evaluate([&mut instance]);
+    engine.evaluate([&mut instance]);
+    engine.set_param(&mut instance, "x", &[1f32]).unwrap();
+    engine.evaluate([&mut instance]);
+    for _ in 0..3 {
+        engine.end_frame(0);
+    }
+    engine.evaluate([&mut instance]);
+    assert_eq!(engine.read::<f32>(&instance, "y"), Some(&[5.][..]));
+    assert_eq!(engine.read::<f32>(&instance, "moved"), Some(&[6.][..]));
+}
+
+#[test]
+fn a_program_in_the_place_of_another_is_planned_as_itself() {
+    // Edit after edit, the way an editor lowers a graph.
+    let mut engine = Engine::default();
+    let mut places = std::collections::HashSet::new();
+    for edit in 0..50 {
+        let mut b = ProgramBuilder::new("edited");
+        let values = b.constant::<f32>(&[edit as f32]);
+        let by = b.param::<f32>("by", &[1.]);
+        let doubled = b.node(&SCALE, &[values, values]).unwrap()[0];
+        let moved = b.node(&OFFSET, &[doubled, by]).unwrap()[0];
+        b.output("moved", moved);
+        let id = engine.add_program(b.finish());
+        engine.programs_mut().retain([id]);
+        places.insert(id.index);
+        let mut instance = engine.instantiate(id);
+        for by in [2f32, 3.] {
+            engine.set_param(&mut instance, "by", &[by]).unwrap();
+            engine.evaluate([&mut instance]);
+            assert_eq!(
+                engine.read::<f32>(&instance, "moved"),
+                Some(&[(edit * edit) as f32 + by][..])
+            );
+        }
+    }
+    assert!(places.len() <= 2, "{places:?}");
 }

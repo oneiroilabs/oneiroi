@@ -4,7 +4,6 @@
 use crate::{
     engine::{
         Engine, Executor,
-        constant::Statics,
         keys::Keys,
         planner::{Planner, Scope},
     },
@@ -23,13 +22,8 @@ impl<E: Executor> Engine<E> {
     /// constants keep the keys they were derived under, so whatever the
     /// program shares with others is still shared.
     pub fn fold(&mut self, id: ProgramId) -> ProgramId {
-        let index = id.0 as usize;
-        if self.statics.len() <= index {
-            self.statics.resize_with(index + 1, || None);
-        }
         let program = self.programs.get(id);
-        let statics =
-            self.statics[index].get_or_insert_with(|| Statics::new(&self.programs, program));
+        let statics = &*self.statics.find(&self.programs, id);
         let mut keep = vec![false; program.ops.len()];
         for op in &statics.dynamic_ops {
             keep[*op as usize] = true;

@@ -1,8 +1,13 @@
 //! Bringing values to the device and back.
 
+use std::ops::Range;
+
 use oneiroi_core::store::{ContentKey, Store};
 
 use super::GpuExecutor;
+
+/// How many ranges are uploaded with a write of the queue each.
+const FEW_WRITES: usize = 32;
 
 impl GpuExecutor {
     /// The buffer which mirrors a page of the store. Whoever draws a value
@@ -46,6 +51,10 @@ impl GpuExecutor {
             }
         }
         let pages: Vec<_> = store.pages().collect();
+        if dirty.len() > FEW_WRITES {
+            self.upload_packed(&pages, &dirty);
+            return;
+        }
         for (page, range) in dirty {
             let words = &pages[page as usize][range.start as usize..range.end as usize];
             // The write happens before anything which is handed over after
@@ -58,6 +67,44 @@ impl GpuExecutor {
                 bytemuck::cast_slice(words),
             );
         }
+    }
+
+    /// Uploads many ranges through one staging buffer: every write of the
+    /// queue would allocate one of its own. Submitted right away, so like
+    /// those it happens before what is handed over after it.
+    fn upload_packed(&mut self, pages: &[&[u32]], dirty: &[(u32, Range<u32>)]) {
+        let words = |(page, range): &(u32, Range<u32>)| {
+            &pages[*page as usize][range.start as usize..range.end as usize]
+        };
+        let size: usize = dirty.iter().map(|part| words(part).len() * 4).sum();
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Oneiroi Upload"),
+            size: size as u64,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut view = staging
+                .slice(..)
+                .get_mapped_range_mut()
+                .expect("mapped at creation");
+            let mut at = 0;
+            for part in dirty {
+                let bytes: &[u8] = bytemuck::cast_slice(words(part));
+                view.slice(at..at + bytes.len()).copy_from_slice(bytes);
+                encoder.copy_buffer_to_buffer(
+                    &staging,
+                    at as u64,
+                    &self.pages[part.0 as usize],
+                    part.1.start as u64 * 4,
+                    bytes.len() as u64,
+                );
+                at += bytes.len();
+            }
+        }
+        staging.unmap();
+        self.queue.submit([encoder.finish()]);
     }
 
     pub(super) fn timed_download(&mut self, store: &mut Store, keys: &[ContentKey]) {

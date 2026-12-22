@@ -24,8 +24,8 @@ no parameter. This is `Statics`, kept once per program:
   after edit.
 
 **Pinning the edge.**
-- Once the program ran for the first time, its edge is pinned in the store
-  (`Store::pin`) for as long as the program is there.
+- Once the program ran for the first time, its edge is held in the store
+  (`Store::hold_all`) for as long as the program is there.
 - Pinned values are out of the line of eviction altogether: evicting only
   checks, once per program, whether the program is still there.
 - Everything behind the edge, which only the constant part read, may be evicted

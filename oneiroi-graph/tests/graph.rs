@@ -1727,3 +1727,15 @@ fn the_meadow_grows() {
     assert_eq!(recipe.density, 150.0);
     assert!((recipe.size - 144.0).abs() < 1e-2, "{}", recipe.size);
 }
+
+#[test]
+fn a_file_of_a_newer_version_says_so() {
+    let graph = r#"{"version": 99, "name": "new", "nodes": {}}"#;
+    for file in [
+        graph.to_string(),
+        format!(r#"{{"graphs": {{"new": {graph}}}}}"#),
+    ] {
+        let error = Library::from_json(&file).unwrap_err();
+        assert!(matches!(error, FormatError::Version(99)), "{error}");
+    }
+}
