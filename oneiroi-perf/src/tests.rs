@@ -926,7 +926,7 @@ mod driving {
         script(
             &root.join("bench"),
             &logged(
-                r#"echo "bench $* times=${ONEIROI_PERF_TIMES:+yes} hold=${ONEIROI_PERF_HOLD:+yes}" >> "$LOG"
+                r#"echo "bench $* times=${ONEIROI_PERF_TIMES:+yes} hold=${ONEIROI_PERF_HOLD:+yes} labels=$WGPU_DEBUG" >> "$LOG"
 [ -n "$ONEIROI_PERF_TIMES" ] && echo times > "$ONEIROI_PERF_TIMES" && exit 0
 exec sleep "$ONEIROI_PERF_HOLD""#,
             ),
@@ -953,10 +953,12 @@ exec sleep "$ONEIROI_PERF_HOLD""#,
             "whole",
             r#"echo "panel $*" >> "$LOG"
 case "$*" in
+  *system-info*) printf '  Drivers (3):\n      GPUs (2):\n'; exit 0;;
   *normal*) exit 0;;
   *clocks*) exec sleep 60;;
 esac
 while [ "$1" != "-o" ]; do shift; done
+sleep 1; echo "panel ready" >> "$LOG"; echo "Capture API initialized successfully"
 printf half > "$2"; sleep 1; printf whole >> "$2"
 exec sleep 60"#,
         );
@@ -969,11 +971,34 @@ exec sleep 60"#,
         }
         let log = std::fs::read_to_string(log).unwrap();
         let lines: Vec<&str> = log.lines().collect();
-        assert!(lines[0].contains("--clock-mode stable"), "{log}");
-        assert_eq!(lines[1], "bench --case 1000 times=yes hold=");
-        assert!(lines.last().unwrap().contains("--clock-mode normal"));
+        // The clocks of both GPUs, before anything is measured and after
+        // everything is.
+        let clocks = |mode: &str, gpu| format!("--clock-mode {mode} --gpu-index {gpu}");
+        assert_eq!(lines[0], "panel --system-info");
+        assert!(lines[1].contains(&clocks("stable", 0)), "{log}");
+        assert!(lines[2].contains(&clocks("stable", 1)), "{log}");
+        assert_eq!(lines[3], "bench --case 1000 times=yes hold= labels=");
+        let [.., first, second] = lines[..] else {
+            panic!("{log}");
+        };
+        assert!(first.contains(&clocks("normal", 0)), "{log}");
+        assert!(second.contains(&clocks("normal", 1)), "{log}");
+        // A panel does not find a benchmark which was there before it was
+        // ready.
+        let captured = lines[4..lines.len() - 2].chunks(3);
+        for capture in captured {
+            assert!(capture[0].contains("-m profiling"), "{log}");
+            assert_eq!(
+                capture[1..],
+                ["panel ready", "bench --case 1000 times= hold=yes labels=1"]
+            );
+        }
         let count = |what: &str| lines.iter().filter(|line| line.contains(what)).count();
-        assert_eq!(count("bench --case 1000 times= hold=yes"), 2, "{log}");
+        assert_eq!(
+            count("bench --case 1000 times= hold=yes labels=1"),
+            2,
+            "{log}"
+        );
         assert_eq!(count("--rgp-counter-collection"), 1, "{log}");
         assert_eq!(count("--rgp-instruction-tracing"), 1, "{log}");
     }
