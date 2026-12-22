@@ -9,6 +9,7 @@ mod common;
 
 use glam::Vec3;
 use oneiroi_core::{
+    material::{Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry},
     shader::{LodColors, SCATTER_TILES, SCATTER_WANTED},
     store::Handle,
@@ -22,7 +23,7 @@ use oneiroi_nodes::{
     instance::{Align, Shape},
     primitive::dim3::{Plane, Sphere},
 };
-use oneiroi_wgpu::{AutoDetail, DrawStage, DrawView, Scattered, orbit::OrbitCamera};
+use oneiroi_wgpu::{AutoDetail, DrawStage, DrawView, Scattered, ViewMaterial, orbit::OrbitCamera};
 use wgpu::util::DeviceExt;
 
 const SIZE: u32 = 128;
@@ -188,6 +189,8 @@ struct Made {
     wanted: u32,
     /// How many pixels were drawn.
     drawn: usize,
+    /// What was drawn, row by row.
+    pixels: Vec<[u8; 4]>,
     /// How many tiles of cells were looked at.
     tiles: u32,
 }
@@ -267,7 +270,11 @@ impl Scene {
             scattered,
             &view,
         );
-        let drawn = self.render(stage);
+        let pixels = self.render(stage);
+        let drawn = pixels
+            .iter()
+            .filter(|pixel| pixel[..3] != [0, 0, 0])
+            .count();
 
         let [rows, visible, work] = stage.scattered_buffers(0).expect("the view made copies");
         let visible = self.read(&visible, 4);
@@ -285,11 +292,12 @@ impl Scene {
             wanted: work[SCATTER_WANTED as usize],
             tiles: work[SCATTER_TILES as usize],
             drawn,
+            pixels,
         }
     }
 
-    /// Draws what was prepared, and the pixels which are not background.
-    fn render(&self, stage: &DrawStage) -> usize {
+    /// Draws what was prepared, on black.
+    fn render(&self, stage: &DrawStage) -> Vec<[u8; 4]> {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -362,9 +370,6 @@ impl Scene {
             std::fs::write(format!("{directory}/{name}.ppm"), image).unwrap();
         }
         pixels
-            .iter()
-            .filter(|pixel| pixel[..3] != [0, 0, 0])
-            .count()
     }
 
     /// The first `bytes` of `buffer`, as words.
@@ -596,4 +601,110 @@ fn the_parts_of_a_large_cell_are_seen_on_their_own() {
     // be over 87 thousand; this view needs about 1200, and 3700 if parts
     // out of view were not left out.
     assert!(made.tiles < 2000, "{} tiles", made.tiles);
+}
+
+/// Colours every instance by its number, and nothing black.
+const NUMBER_WGSL: &str = "fn material(input: MaterialInput) -> MaterialSurface {
+    let bits = input.instance * 2654435769u;
+    var surface: MaterialSurface;
+    surface.base_color = vec3<f32>(vec3<u32>(bits >> 24u, bits >> 16u, bits >> 8u) & vec3<u32>(255u)) / 255.0;
+    surface.base_color.x = 0.5 + 0.5 * surface.base_color.x;
+    surface.alpha = 1.0;
+    surface.alpha_cutoff = 0.5;
+    surface.perceptual_roughness = 0.5;
+    surface.occlusion = 1.0;
+    return surface;
+}
+";
+
+/// The number of an instance belongs to its point. Which other points a
+/// view sees changes the order in which the copies are made, and none of
+/// their colours, or a meadow would flicker while the camera moves.
+#[test]
+fn a_copy_keeps_its_number_while_the_view_moves() {
+    let (planes, offsets) = Plane::examples().remove(0);
+    let Some(scene) = scene_of(planes, offsets, 80.0) else {
+        return;
+    };
+    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
+    let wgsl = NUMBER_WGSL.into();
+    stage.use_material(
+        0,
+        Some(ViewMaterial {
+            wgsl: &wgsl,
+            structure: 1,
+            settings: MaterialSettings {
+                lighting: Lighting::Unlit,
+                ..Default::default()
+            },
+            constants: &[],
+            images: &[],
+        }),
+    );
+    // Near enough for copies of some pixels, the second to the side of the
+    // first: many points are in both, and many in one only.
+    let [first, second] = [0.0, 0.3].map(|aside| {
+        let target = scene.center + Vec3::X * scene.radius * aside;
+        let mut camera = OrbitCamera::new(target, scene.radius);
+        camera.yaw_pitch_delta(0.3, -0.9);
+        camera
+    });
+
+    // The colour of each copy where its larger sphere is and the smaller
+    // one is not, by where its point is. Copies near each other cover each
+    // other, so only those on their own in the picture count.
+    let mut colors = |camera: &OrbitCamera| -> Vec<(Vec3, [u8; 4])> {
+        scene.draw(&mut stage, camera, 1 << 16, 1e-4);
+        stage.wait_for_pipelines();
+        let made = scene.draw(&mut stage, camera, 1 << 16, 1e-4);
+        assert!(stage.errors().is_empty(), "{:?}", stage.errors());
+        let mut numbers: Vec<_> = made.rows.iter().map(|row| row.first).collect();
+        numbers.sort_unstable();
+        numbers.dedup();
+        assert_eq!(numbers.len(), made.rows.len(), "one for every group too");
+        let view_projection = camera.view_projection(1.0);
+        let to_pixels = |point: Vec3| {
+            let ndc = view_projection.project_point3(point);
+            (ndc.truncate() * glam::Vec2::new(0.5, -0.5) + 0.5) * SIZE as f32
+        };
+        let forward = (camera.target() - camera.position()).normalize();
+        let aside = forward.any_orthonormal_vector() * SCALE;
+        let points = points(&scene, &made);
+        let alone = points.iter().filter_map(|point| {
+            let (center, edge) = (to_pixels(*point), to_pixels(*point + aside));
+            let near = center.distance(edge) * 2.2;
+            let covered = points
+                .iter()
+                .any(|other| other != point && to_pixels(*other).distance(center) < near);
+            let at = center.lerp(edge, 0.75).floor().as_ivec2();
+            let inside = at.cmpge(glam::IVec2::ZERO).all()
+                && at.cmplt(glam::IVec2::splat(SIZE as i32)).all();
+            (inside && !covered)
+                .then(|| (*point, made.pixels[(at.y * SIZE as i32 + at.x) as usize]))
+        });
+        alone.filter(|(_, color)| color[..3] != [0, 0, 0]).collect()
+    };
+    let (first, second) = (colors(&first), colors(&second));
+
+    let mut seen: Vec<_> = first.iter().map(|(_, color)| *color).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(
+        seen.len(),
+        first.len(),
+        "every copy has a number of its own"
+    );
+    let both: Vec<_> = second
+        .iter()
+        .filter_map(|(point, color)| {
+            let (_, before) = first.iter().find(|(other, _)| other == point)?;
+            Some((before, color))
+        })
+        .collect();
+    assert!(both.len() > 5, "{} copies in both views", both.len());
+    let changed = both
+        .iter()
+        .filter(|(before, after)| before != after)
+        .count();
+    assert_eq!(changed, 0, "of {} copies in both views", both.len());
 }

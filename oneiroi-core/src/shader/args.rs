@@ -59,7 +59,14 @@ pub struct InstanceArgs {
     pub elements: u32,
     /// How many elements its longest group has.
     pub slots: u32,
-    pub _padding: [u32; 2],
+    /// Not zero if the view made the rows for itself, see [`scatter`]. They
+    /// are in another order every frame, so [`InstanceRow::first`] is the
+    /// number of the instance there instead of where its row is.
+    ///
+    /// [`scatter`]: super::scatter
+    /// [`InstanceRow::first`]: crate::types::InstanceRow::first
+    pub scattered: u32,
+    pub _padding: u32,
 }
 
 /// The uniform of [`cull`].

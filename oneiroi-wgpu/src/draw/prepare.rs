@@ -349,7 +349,8 @@ impl DrawStage {
                 groups: instanced.groups.1.len,
                 elements: instanced.elements,
                 slots: instanced.slots,
-                _padding: [0; 2],
+                scattered: scattered.is_some() as u32,
+                _padding: 0,
             };
             let args = self.uniforms.get_mut().expect("never poisoned").set(
                 index,

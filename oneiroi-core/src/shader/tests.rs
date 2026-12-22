@@ -353,7 +353,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
         }
     );
     assert_same_layout!(&super::draw(&instances).unwrap().wgsl, InstanceArgs {
-        rows_offset, rows, groups_offset, groups, elements, slots; _padding
+        rows_offset, rows, groups_offset, groups, elements, slots, scattered; _padding
     });
     assert_same_layout!(&cull().unwrap(), CullArgs {
         view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices; _padding
