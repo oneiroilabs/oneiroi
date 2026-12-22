@@ -51,6 +51,9 @@ pub trait Distributable: DataType + Send + Sync {
     /// beyond [`Distributable::dims`] are ignored. The normal points out of
     /// a surface, the tangent along the first parameter.
     fn frame(&self, domain: Domain, p: Vec3) -> MovingFrame;
+
+    /// The position of [`Distributable::frame`], without the rest of it.
+    fn position(&self, domain: Domain, p: Vec3) -> Vec3;
 }
 
 /// The frame of a surface at `u` and `v`: its normal, the tangent along
@@ -85,6 +88,10 @@ macro_rules! surfaces {
             fn frame(&self, _domain: Domain, p: Vec3) -> MovingFrame {
                 surface_frame(self, p.x, p.y)
             }
+
+            fn position(&self, _domain: Domain, p: Vec3) -> Vec3 {
+                self.point(p.x, p.y).0
+            }
         }
     )*};
 }
@@ -115,6 +122,10 @@ impl Distributable for CubicNurbsSegmentCache {
 
     fn frame(&self, _domain: Domain, p: Vec3) -> MovingFrame {
         CubicNurbsSegmentCache::frame(self, p.x)
+    }
+
+    fn position(&self, _domain: Domain, p: Vec3) -> Vec3 {
+        self.evaluate(p.x).0
     }
 }
 
@@ -198,8 +209,6 @@ unsafe impl<D: DataType> Zeroable for Distributed<D> {}
 unsafe impl<D: DataType> Pod for Distributed<D> {}
 
 impl<D: Distributable> DataType for Distributed<D> {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = D::DISTRIBUTION.0;
     const WGSL: &'static str = D::DISTRIBUTION.1;
     const SCALAR: Scalar = D::SCALAR;
@@ -211,7 +220,7 @@ impl<D: Distributable> DataType for Distributed<D> {
 }
 
 /// A hash which scatters neighbouring numbers far apart (PCG). The same as
-/// `lod_hash` in the shaders.
+/// `pcg` in the shaders.
 pub fn pcg(value: u32) -> u32 {
     let state = value.wrapping_mul(747796405).wrapping_add(2891336453);
     let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277803737);
@@ -251,7 +260,7 @@ fn stretch<D: Distributable>(element: &D, domain: Domain, dims: u32, p: Vec3) ->
         low[axis] = (p[axis] - STEP).max(0.0);
         high[axis] = (p[axis] + STEP).min(1.0);
         let span = high[axis] - low[axis];
-        (element.frame(domain, high).position - element.frame(domain, low).position) / span
+        (element.position(domain, high) - element.position(domain, low)) / span
     };
     match dims {
         1 => derivative(0).length(),
@@ -304,7 +313,7 @@ pub fn measure<D: Distributable>(element: &D, domain: Domain, dims: u32) -> Meas
         for step in 0..=8 {
             let mut p = Vec3::splat(0.5);
             p[axis] = step as f32 / 8.0;
-            let position = element.frame(domain, p).position;
+            let position = element.position(domain, p);
             if let Some(last) = last {
                 extent[axis] += position.distance(last);
             }

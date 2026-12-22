@@ -4,6 +4,8 @@
 //! thread trace as register tokens, at the time the command processor gets
 //! to them. Layouts from Mesa's `src/amd/common/ac_sqtt.h` (MIT).
 
+use serde::{Deserialize, Serialize};
+
 /// The registers the markers are written into.
 pub const USERDATA_2: u32 = 0xc342;
 pub const USERDATA_3: u32 = 0xc343;
@@ -98,9 +100,14 @@ pub enum Kind {
     CommandBufferStart,
     CommandBufferEnd,
     BarrierStart {
-        reason: u32,
+        reason: Reason,
     },
-    BarrierEnd,
+    BarrierEnd {
+        waits: Waits,
+        caches: Caches,
+        /// The layout transitions it made.
+        transitions: u32,
+    },
     /// A debug label pushed (a pass or debug group of wgpu).
     Push(String),
     Pop,
@@ -108,7 +115,11 @@ pub enum Kind {
     Trigger(String),
     ObjectName(String),
     GeneralApi,
-    LayoutTransition,
+    LayoutTransition {
+        /// Whether it reads and writes the image to change how it is
+        /// compressed, instead of only noting the new layout.
+        rewrites: bool,
+    },
     /// A pipeline bound: compute or graphics, and the API's hash of it.
     Bind {
         compute: bool,
@@ -117,6 +128,47 @@ pub enum Kind {
     /// An identifier this reader doesn't know: its size is unknown, so the
     /// markers after it may be wrong.
     Unknown(u32),
+}
+
+/// Who asked for a barrier. The file has a range of numbers for each.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reason {
+    Unknown = 0,
+    /// The program, or wgpu for it.
+    Program = 1,
+    /// The driver, for something else it was asked to do.
+    Driver = 2,
+}
+
+impl Reason {
+    /// The ranges are in Mesa's `radv_sqtt.h` (`rgp_barrier_reason`).
+    fn from_word(word: u32) -> Self {
+        match word {
+            1..=0x7fff_ffff => Reason::Program,
+            0xc000_0000..=0xffff_fffe => Reason::Driver,
+            _ => Reason::Unknown,
+        }
+    }
+}
+
+/// What a barrier waited for to finish.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waits {
+    pub vertex: bool,
+    pub pixel: bool,
+    pub compute: bool,
+    /// All work, down to what it writes at the end of the pipe.
+    pub everything: bool,
+}
+
+/// What a barrier did to caches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caches {
+    /// Wrote back the L2 cache, or that of colour or depth.
+    pub flushed: bool,
+    /// Dropped what a cache held, so it has to be read again.
+    pub invalidated: bool,
 }
 
 /// Reads the markers of one queue from its dwords in stream order, each
@@ -145,11 +197,29 @@ pub fn parse(dwords: &[(u64, u32)]) -> Vec<Marker> {
             2 => (Kind::CommandBufferEnd, 3 + extra),
             3 => (
                 Kind::BarrierStart {
-                    reason: at(i + 1) & 0x7fff_ffff,
+                    reason: Reason::from_word(at(i + 1)),
                 },
                 2 + extra,
             ),
-            4 => (Kind::BarrierEnd, 2 + extra),
+            4 => {
+                let second = at(i + 1);
+                let any = |word: u32, bits: &[u32]| bits.iter().any(|bit| word >> bit & 1 == 1);
+                // Bits of `rgp_sqtt_marker_barrier_end`.
+                let kind = Kind::BarrierEnd {
+                    waits: Waits {
+                        vertex: any(first, &[28]),
+                        pixel: any(first, &[29]) || any(second, &[29]),
+                        compute: any(first, &[30]) || any(second, &[30]),
+                        everything: any(first, &[27]) || any(second, &[28]),
+                    },
+                    caches: Caches {
+                        flushed: any(second, &[4, 6, 8]),
+                        invalidated: any(second, &[1, 2, 3, 5, 7, 9, 26]),
+                    },
+                    transitions: second >> 10 & 0xffff,
+                };
+                (kind, 2 + extra)
+            }
             5 => {
                 let data_type = first >> 12 & 0xff;
                 if data_type == 1 {
@@ -173,7 +243,14 @@ pub fn parse(dwords: &[(u64, u32)]) -> Vec<Marker> {
                 }
             }
             6 => (Kind::GeneralApi, 1 + extra),
-            9 => (Kind::LayoutTransition, 2 + extra),
+            // Bits 7 to 13 of `rgp_sqtt_marker_layout_transition`; the one
+            // after them only clears the mask of a new image.
+            9 => (
+                Kind::LayoutTransition {
+                    rewrites: first >> 7 & 0x7f != 0,
+                },
+                2 + extra,
+            ),
             0xc => (
                 Kind::Bind {
                     compute: first >> 7 & 1 == 1,

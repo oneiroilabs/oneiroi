@@ -120,16 +120,8 @@ pub struct ScatterArgs {
     pub _padding: [u32; 3],
 }
 
-/// Where [`cull`] writes the arguments of what comes after it, in words of
-/// the indirect buffer: task shaders, a draw without them, and counting.
-pub const CULL_TASKS: u64 = 0;
-
-pub const CULL_DRAW: u64 = 4;
-
-pub const CULL_COUNT: u64 = 8;
-
-/// How long the indirect buffer is, in words.
-pub const CULL_WORDS: u64 = 12;
+/// How many words [`cull`] writes: the arguments of an indirect draw.
+pub const CULL_WORDS: u64 = 4;
 
 /// The uniform of a [`LodShader`].
 #[repr(C)]

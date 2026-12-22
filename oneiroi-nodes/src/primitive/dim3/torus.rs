@@ -60,8 +60,6 @@ impl Torus {
 }
 
 impl DataType for Torus {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "torus";
     const WGSL: &'static str = "Torus";
     const PARTS: bool = true;

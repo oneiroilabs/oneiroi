@@ -39,12 +39,50 @@ fn only_what_depends_on_a_parameter_derives_its_keys_again() {
         Some(&[18.0, 26.0, 34.0][..])
     );
     // The parameter `offset` is read by the last node only.
-    let statics = engine.statics[id.0 as usize].as_ref().unwrap();
+    let statics = engine.statics.get(id).unwrap();
     assert_eq!(
-        statics.param_ops.iter().map(Vec::len).collect::<Vec<_>>(),
+        [0, 1].map(|param| engine.programs().get(id).param_ops(param).len()),
         [2, 1]
     );
     assert_eq!(statics.dynamic_ops, [2, 3]);
+}
+
+#[test]
+fn keys_inside_calls_are_what_deriving_all_of_them_gives() {
+    // A call in a call, whose arguments change one at a time.
+    let mut engine = Engine::default();
+    let mut id = engine.add_program(mostly_constant());
+    let outputs = engine.programs().get(id).outputs.len();
+    for name in ["outer", "outermost"] {
+        let mut b = ProgramBuilder::new(name);
+        let args = ["scale", "offset"].map(|name| Some(b.param::<f32>(name, &[1.])));
+        let called = b.call(engine.programs(), id, &args).unwrap();
+        for (index, slot) in called.into_iter().take(outputs).enumerate() {
+            b.output(format!("{index}"), slot);
+        }
+        id = engine.add_program(b.finish());
+    }
+    fn assert_same(keys: &Keys, full: &Keys) {
+        assert_eq!(keys.slots, full.slots);
+        assert_eq!(keys.calls.len(), full.calls.len());
+        for ((_, keys), (_, full)) in keys.calls.iter().zip(&full.calls) {
+            assert_same(keys, full);
+        }
+    }
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    for (param, value) in [
+        ("scale", 3f32),
+        ("offset", 5.),
+        ("offset", 1.),
+        ("scale", 4.),
+    ] {
+        engine.set_param(&mut instance, param, &[value]).unwrap();
+        engine.evaluate([&mut instance]);
+        let program = engine.programs().get(id);
+        let full = Keys::derive(engine.programs(), program, &instance.param_keys);
+        assert_same(instance.keys.as_ref().unwrap(), &full);
+    }
 }
 
 #[test]
@@ -59,7 +97,7 @@ fn the_edge_of_the_constant_part_stays_for_as_long_as_the_program() {
     // anymore once they ran. What was used in a frame stays for it.
     engine.end_frame(0);
     engine.end_frame(0);
-    let edge = engine.statics[id.0 as usize].as_ref().unwrap().edge.len();
+    let edge = engine.statics.get(id).unwrap().edge.len();
     assert_eq!(edge, 2);
     assert_eq!(engine.store().len(), edge);
     assert_eq!(

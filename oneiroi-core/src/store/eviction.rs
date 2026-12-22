@@ -93,10 +93,8 @@ impl Store {
     fn add_hold(&mut self, key: ContentKey) {
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.holds += 1;
-            if entry.holds == 1
-                && let Some(parent) = entry.alias_of
-            {
-                self.add_hold(parent);
+            if entry.holds == 1 && entry.alias {
+                self.add_hold(self.parents[&key]);
             }
         }
     }
@@ -117,8 +115,8 @@ impl Store {
                 false => self.used.push_front((entry.last_used, key)),
             }
         }
-        if let Some(parent) = entry.alias_of {
-            self.remove_hold(parent);
+        if entry.alias {
+            self.remove_hold(self.parents[&key]);
         }
     }
 

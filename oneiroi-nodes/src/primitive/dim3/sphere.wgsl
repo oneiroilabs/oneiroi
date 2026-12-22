@@ -20,8 +20,8 @@ fn surface_at(piece: Sphere, row: vec2<f32>, uv: vec2<f32>) -> SurfacePoint {
         normal = normalize(gradient);
     }
     return SurfacePoint(
-        primitive_rotate(piece.rotation, piece.radii * direction) + piece.origin,
-        primitive_rotate(piece.rotation, normal),
+        quat_rotate(piece.rotation, piece.radii * direction) + piece.origin,
+        quat_rotate(piece.rotation, normal),
     );
 }
 

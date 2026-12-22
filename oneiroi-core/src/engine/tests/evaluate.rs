@@ -139,7 +139,7 @@ fn an_instance_which_did_not_change_is_not_planned_and_keeps_its_outputs() {
     assert!(instance.held.is_some());
 
     // Without the instances, nothing holds anything anymore.
-    let edge = engine.statics[id.0 as usize].as_ref().unwrap().edge.len();
+    let edge = engine.statics.get(id).unwrap().edge.len();
     drop((instance, other));
     engine.end_frame(0);
     engine.end_frame(0);
@@ -237,9 +237,11 @@ fn unused_programs_can_be_removed() {
     engine.evaluate([&mut instance]);
     assert_eq!(engine.read::<f32>(&instance, "out"), Some(&[12.5][..]));
 
-    // Ids are not reused, so an old one never names a new program.
+    // Ids are not reused, so an old one never names a new program, not even
+    // one in the same place.
     let next = engine.add_program(program());
-    assert!(next != unused && engine.programs().find(program().hash).is_some());
+    assert!(next != unused && next.index == unused.index);
+    assert!(!engine.programs().contains(unused) && engine.programs().contains(next));
 
     assert_eq!(engine.programs_mut().retain([]), 3);
     assert!(engine.programs().is_empty());
@@ -296,4 +298,32 @@ fn what_two_parameters_share_stays_while_one_has_it() {
     engine.evaluate([&mut instance]);
     assert_eq!(engine.read::<f32>(&instance, "y"), Some(&[5.][..]));
     assert_eq!(engine.read::<f32>(&instance, "moved"), Some(&[6.][..]));
+}
+
+#[test]
+fn a_program_in_the_place_of_another_is_planned_as_itself() {
+    // Edit after edit, the way an editor lowers a graph.
+    let mut engine = Engine::default();
+    let mut places = std::collections::HashSet::new();
+    for edit in 0..50 {
+        let mut b = ProgramBuilder::new("edited");
+        let values = b.constant::<f32>(&[edit as f32]);
+        let by = b.param::<f32>("by", &[1.]);
+        let doubled = b.node(&SCALE, &[values, values]).unwrap()[0];
+        let moved = b.node(&OFFSET, &[doubled, by]).unwrap()[0];
+        b.output("moved", moved);
+        let id = engine.add_program(b.finish());
+        engine.programs_mut().retain([id]);
+        places.insert(id.index);
+        let mut instance = engine.instantiate(id);
+        for by in [2f32, 3.] {
+            engine.set_param(&mut instance, "by", &[by]).unwrap();
+            engine.evaluate([&mut instance]);
+            assert_eq!(
+                engine.read::<f32>(&instance, "moved"),
+                Some(&[(edit * edit) as f32 + by][..])
+            );
+        }
+    }
+    assert!(places.len() <= 2, "{places:?}");
 }

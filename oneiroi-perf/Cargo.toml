@@ -1,0 +1,18 @@
+[package]
+name = "oneiroi-perf"
+description = "Finds what slows a frame down in captures of the Radeon GPU Profiler"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = false
+
+[dependencies]
+oneiroi-rgp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

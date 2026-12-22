@@ -19,7 +19,6 @@ env:
   CARGO_TERM_COLOR: always
   PACKAGES: >-
     -p oneiroi-core
-    -p oneiroi-core-macro
     -p oneiroi-meta
     -p oneiroi-nodes
     -p oneiroi-graph
@@ -27,6 +26,7 @@ env:
     -p oneiroi-editor
     -p oneiroi-bench
     -p oneiroi-rgp
+    -p oneiroi-perf
 
 jobs:
   fmt:

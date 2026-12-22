@@ -7,6 +7,7 @@ use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use oneiroi_core::{
     node::{Caps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
+    wgsl, wgsl_words,
 };
 
 use crate::{
@@ -36,8 +37,6 @@ pub struct NurbsPatch {
 }
 
 impl DataType for NurbsPatch {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "nurbs_patch";
     const WGSL: &'static str = "NurbsPatch";
     /// A surface is all of its patches.
@@ -360,6 +359,8 @@ pub enum LoftMode {
 }
 
 impl LoftMode {
+    pub(crate) const WGSL: &str = wgsl_words!(LoftMode { Ruled, Smooth });
+
     pub const CHOICES: &[&str] = &["ruled", "smooth"];
 
     /// The mode of choice `index`, see [`Inputs::choice`](oneiroi_core::node::Inputs::choice).
@@ -668,7 +669,7 @@ node! {
         }
         cpu: loft_node,
         gpu: &[GpuKernel {
-            wgsl: concat!(include_str!("nurbs_kernels.wgsl"), include_str!("nurbs_arc.wgsl"), "
+            wgsl: wgsl!(LoftMode::WGSL, include_str!("nurbs_kernels.wgsl"), include_str!("nurbs_arc.wgsl"), "
 const MAX_LOFT_PIECES: u32 = 1024u;
 
 fn loft_split_first(p: array<vec4<f32>, 4>, t: f32) -> array<vec4<f32>, 4> {
@@ -746,7 +747,7 @@ fn loft_patch(index: u32) -> NurbsPatch {
     let a = loft_piece(k, pieces, piece);
     let b = loft_piece(k + 1u, pieces, piece);
     var columns: array<array<vec4<f32>, 4>, 4>;
-    if (in_shape(0u) == 1u) {
+    if (in_shape(0u) == LoftMode_Smooth) {
         var before = a;
         if (k > 0u) {
             before = loft_piece(k - 1u, pieces, piece);

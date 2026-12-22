@@ -55,3 +55,29 @@ passes, submits and downloads) does not depend on how fast a machine is.
 It is a snapshot test instead, `oneiroi-bench/tests/counters.rs`, which runs
 with the other tests. After an intended change, `cargo insta review`
 accepts the new snapshot.
+
+## Why a frame takes as long as it does
+
+`oneiroi-perf` captures a benchmark with the Radeon GPU Profiler and lists
+what slows it down, the most time at stake first. AMD GPUs only.
+
+```bash
+cargo build --release -p oneiroi-wgpu --example scatter_bench
+cargo run --release -p oneiroi-perf -- run --panel <Radeon Developer Tool Suite> -- target/release/examples/scatter_bench --case 1000 0
+```
+
+It measures the case with timestamps in five starts first, as the profiler slows down what
+it looks at, then takes five captures with counters and one with
+instruction tracing. All of it is kept in `profiles/run`.
+
+`--accept` keeps the run as the baseline of the GPU and the case, in
+`benchmarks/profiles`, and later runs are compared with it. `--against
+<other build>` compares two builds right away, whose starts take turns.
+A pass counts as changed only if every start of one build is slower than
+every start of the other. What else changed about it, such as registers,
+waves or cache hits, is listed with it.
+
+Any benchmark can be measured which draws one case and heeds two
+variables: with `ONEIROI_PERF_TIMES` it writes the `Times` of its passes to
+that file and exits, with `ONEIROI_PERF_HOLD` it draws for that many
+seconds and exits.

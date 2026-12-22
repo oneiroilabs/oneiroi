@@ -25,7 +25,6 @@ pub mod material;
 pub mod nurbs_surface;
 mod parallel;
 pub mod primitive;
-pub mod property;
 pub mod surface;
 pub mod value;
 

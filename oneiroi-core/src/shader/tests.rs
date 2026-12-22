@@ -1,7 +1,8 @@
 use super::*;
 use crate::{
-    node::{Caps, GpuKernel, GpuOutput, NodeDef, PortDecl},
-    types::{DataType, Field, FieldType, Layout, Scalar},
+    material::{MaterialSettings, standard_material},
+    node::{Caps, Drawable, GpuKernel, GpuOutput, NodeDef, PortDecl, Topology},
+    types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
 #[repr(C)]
@@ -14,8 +15,6 @@ struct Particle {
 }
 
 impl DataType for Particle {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "particle";
     const WGSL: &'static str = "Particle";
     const SCALAR: Scalar = Scalar::F32;
@@ -95,8 +94,6 @@ struct Pair {
 }
 
 impl DataType for Pair {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "pair";
     const WGSL: &'static str = "Pair";
     const SCALAR: Scalar = Scalar::F32;
@@ -271,4 +268,119 @@ fn every_bucket_finds_itself_in_the_bucket_vertices() {
         first += count;
     }
     assert_eq!(first, vertices.len());
+}
+
+const PATCH: Drawable = Drawable {
+    ty: Particle::INFO,
+    topology: Topology::Surface,
+    wgsl: "
+alias SurfaceRow = f32;
+
+fn surface_row(piece: Particle, u: f32) -> f32 {
+    return u;
+}
+
+fn surface_at(piece: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
+    return SurfacePoint(vec3<f32>(uv, row), vec3<f32>(0.0, 0.0, 1.0));
+}
+",
+    bounds: |_| None,
+    split: false,
+    meters: false,
+    scatter: None,
+};
+
+/// Checks that `$ty` has every member of the WGSL struct of the same name in
+/// `$wgsl` at the same place, and nothing but padding besides.
+macro_rules! assert_same_layout {
+    ($wgsl:expr, $ty:ident { $($field:ident),+ $(; $padding:ident)? }) => {{
+        // Does not compile where a field is missing from the list.
+        let $ty { $($field: _,)+ $($padding: _)? } = <$ty as bytemuck::Zeroable>::zeroed();
+        let fields: Vec<(String, usize)> = vec![
+            $((stringify!($field).to_owned(), std::mem::offset_of!($ty, $field)),)+
+        ];
+        let module = naga::front::wgsl::parse_str($wgsl).unwrap();
+        let (_, found) = module
+            .types
+            .iter()
+            .find(|(_, ty)| ty.name.as_deref() == Some(stringify!($ty)))
+            .expect("the shader declares the struct");
+        let naga::TypeInner::Struct { members, span } = &found.inner else {
+            panic!("{} is a struct", stringify!($ty));
+        };
+        let members: Vec<(String, usize)> = members
+            .iter()
+            .map(|member| (member.name.clone().unwrap(), member.offset as usize))
+            .collect();
+        assert_eq!(fields, members, "{}", stringify!($ty));
+        // Uniform buffers are bound in whole multiples of 16 bytes.
+        assert_eq!(size_of::<$ty>(), span.next_multiple_of(16) as usize);
+    }};
+}
+
+/// A field added on one side only, or in another order, would shift all
+/// that is behind it without any error: the bytes are only copied.
+#[test]
+fn arguments_are_laid_out_as_the_shaders_read_them() {
+    static INSTANCES: TypeInfo = TypeInfo::instances("instances<particle>", &Particle::INFO);
+    let material = standard_material(&MaterialSettings::default());
+    let material = DrawMaterial {
+        wgsl: &material.wgsl,
+        constants: material.constants.len() as u32,
+        textures: material.textures.len() as u32,
+        settings: MaterialSettings::default(),
+        images: Images::Slots,
+    };
+    let instances = Drawable {
+        ty: INSTANCES,
+        ..PATCH
+    };
+    let draw = draw_with(&PATCH, Some(material)).unwrap().wgsl;
+    assert_same_layout!(&draw, DrawArgs {
+        view_projection, light, color, offset, rings, sides; _padding
+    });
+    assert_same_layout!(
+        &draw,
+        LightingArgs {
+            eye,
+            sun_direction,
+            sun,
+            environment,
+            mips,
+            shadowed,
+            shadow_texel,
+            shadow
+        }
+    );
+    assert_same_layout!(&super::draw(&instances).unwrap().wgsl, InstanceArgs {
+        rows_offset, rows, groups_offset, groups, elements, slots; _padding
+    });
+    assert_same_layout!(&cull().unwrap(), CullArgs {
+        view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices; _padding
+    });
+    assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
+        view_projection, viewport, fade, min_pixels, offset, elements, capacity, groups, slots,
+        vertices, reach, cells_capacity, tiles_capacity; _padding
+    });
+    let lod = draw_lod(&PATCH, LodMethod::VertexPulling).unwrap();
+    assert_same_layout!(
+        &lod.prepass,
+        LodArgs {
+            view_projection,
+            light,
+            color,
+            eye,
+            viewport,
+            pixels,
+            offset,
+            max_level,
+            debug,
+            patches,
+            capacity,
+            extra,
+            max_split,
+            runs,
+            groups
+        }
+    );
 }

@@ -21,13 +21,13 @@
 //! A percentage is made of two counters, or three (requests, hits,
 //! misses): in every sample it is 100 × the second / the first.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::rdf::{self, Chunk};
 
 /// What a counter counts, as the file numbers it.
 #[repr(u32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unit {
     Percent = 1,
     Cycles = 2,

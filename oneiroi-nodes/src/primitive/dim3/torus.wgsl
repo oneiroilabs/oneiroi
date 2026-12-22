@@ -13,8 +13,8 @@ fn surface_at(piece: Torus, row: vec2<f32>, uv: vec2<f32>) -> SurfacePoint {
     let local = outwards * (piece.major + piece.minor * tube.y) - vec3<f32>(0.0, 1.0, 0.0) * (piece.minor * tube.x);
     let normal = outwards * tube.y - vec3<f32>(0.0, 1.0, 0.0) * tube.x;
     return SurfacePoint(
-        primitive_rotate(piece.rotation, local) + piece.origin,
-        primitive_rotate(piece.rotation, normal),
+        quat_rotate(piece.rotation, local) + piece.origin,
+        quat_rotate(piece.rotation, normal),
     );
 }
 
