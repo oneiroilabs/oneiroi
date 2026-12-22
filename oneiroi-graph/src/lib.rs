@@ -23,9 +23,12 @@ use oneiroi_core::node::Cardinality;
 use serde::{Deserialize, Serialize};
 
 pub mod examples;
+mod file;
 mod library;
 mod lower;
+mod numbers;
 
+pub use file::{FileError, FileErrorKind};
 pub use library::{EnvironmentImage, Library, LibraryError};
 pub use lower::{Carried, Context, LowerError, LowerErrorKind};
 
@@ -57,7 +60,7 @@ impl From<u32> for NodeId {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Value {
-    F32(Vec<f32>),
+    F32(#[serde(with = "numbers")] Vec<f32>),
     U32(Vec<u32>),
     /// A name, like the path of the file an
     /// [image](oneiroi_core::material::IMAGE) is, relative to the project.
@@ -892,6 +895,10 @@ impl Graph {
         }
         let mut graph: Self = serde_json::from_value(file).map_err(FormatError::Syntax)?;
         graph.version = FORMAT_VERSION;
+        // An id which is taken would replace its node with the next one added.
+        if let Some(NodeId(last)) = graph.nodes.keys().next_back() {
+            graph.next_id = graph.next_id.max(last.saturating_add(1));
+        }
         graph.replace_lines();
         Ok(graph)
     }
