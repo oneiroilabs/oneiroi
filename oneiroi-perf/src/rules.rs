@@ -8,7 +8,7 @@
 use oneiroi_rgp::{counters::Unit, marker::Reason, pipeline::Stage};
 use serde::{Deserialize, Serialize};
 
-use crate::record::Record;
+use crate::record::{Event, Record};
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -331,12 +331,49 @@ fn waiting(record: &Record, out: &mut Analysis) {
     }
 }
 
+/// Whether an event is long enough to say that it was not checked.
+fn matters(record: &Record, event: &Event) -> bool {
+    event.length() >= 0.01 * record.length
+}
+
+/// A pass no finding explains.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unexplained {
+    pub pass: usize,
+    /// How many waves ran on each SIMD on average.
+    pub waves: f64,
+}
+
+/// The passes with at least a tenth of the capture's time of which the
+/// findings have less than a tenth at stake, longest first.
+pub fn unexplained(record: &Record, analysis: &Analysis) -> Vec<Unexplained> {
+    let length = |pass: usize| record.passes[pass].end - record.passes[pass].start;
+    let mut out: Vec<Unexplained> = (0..record.passes.len())
+        .filter(|&pass| record.is_innermost(pass))
+        .filter(|&pass| length(pass) >= 0.1 * record.length)
+        .filter(|&pass| {
+            let mut findings = analysis.findings.iter();
+            !findings.any(|f| f.pass == Some(pass) && f.at_stake >= 0.1 * length(pass))
+        })
+        .map(|pass| {
+            let events = record.events.iter().filter(|e| e.pass == Some(pass));
+            let wave_time: f64 = events.map(|event| event.wave_time).sum();
+            Unexplained {
+                pass,
+                waves: wave_time / (length(pass) * record.simds() as f64),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| length(b.pass).total_cmp(&length(a.pass)));
+    out
+}
+
 /// What the pipelines of events use of the hardware.
 fn pipelines(record: &Record, out: &mut Analysis) {
     let (mut unknown, mut draws) = (0, 0);
     for event in &record.events {
         let Some(pipeline) = event.pipeline else {
-            unknown += 1;
+            unknown += matters(record, event) as u32;
             continue;
         };
         let length = event.length();
@@ -491,14 +528,11 @@ fn hotspots(record: &Record, out: &mut Analysis) {
     }
     let mut few = 0;
     for event in &record.events {
-        let Some(hot) = &event.hottest else {
-            few += 1;
+        let traced = event.traced_waves >= TRACED;
+        let Some(hot) = event.hottest.as_ref().filter(|_| traced) else {
+            few += matters(record, event) as u32;
             continue;
         };
-        if event.traced_waves < TRACED {
-            few += 1;
-            continue;
-        }
         let share = hot.clocks as f64 / event.clocks.max(1) as f64;
         if share < HOT {
             continue;
@@ -576,7 +610,8 @@ fn spread(record: &Record, out: &mut Analysis) {
 }
 
 /// Barriers nobody asked for, or which do more than wait. What the others
-/// cost shows as time without waves, or with few.
+/// cost shows as time without waves, or with few. A barrier lasts as long
+/// as the work it waits for: it costs only the time without any.
 fn barriers(record: &Record, out: &mut Analysis) {
     for barrier in &record.barriers {
         let driver = barrier.reason == Reason::Driver;
@@ -593,7 +628,12 @@ fn barriers(record: &Record, out: &mut Analysis) {
                 _ => None,
             }
         });
-        let length = barrier.end - barrier.start;
+        let length: f64 = record
+            .gaps
+            .iter()
+            .map(|gap| gap.end.min(barrier.end) - gap.start.max(barrier.start))
+            .filter(|&idle| idle > 0.0)
+            .sum();
         match same {
             Some((drivers, rewrites, at_stake)) => {
                 *drivers += driver as u32;

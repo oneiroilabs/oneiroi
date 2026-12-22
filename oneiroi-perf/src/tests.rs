@@ -161,7 +161,7 @@ fn spilled_registers_are_found_by_their_scratch() {
 
 #[test]
 fn occupancy_counts_only_where_the_waves_reach_what_fits() {
-    // 180 VGPRs allocate 192, twice for wave64: 1536 / 384 = 4 waves fit,
+    // 180 VGPRs are 360 for wave64, 15 steps of 24: 1536 / 360 = 4 fit,
     // and 4 run. A fifth needs 307 / 2 = 153, in steps of 24: 144.
     let wide = Stage {
         vgprs: 180,
@@ -548,12 +548,45 @@ fn only_barriers_which_do_more_than_was_asked_are_costly() {
     let [costly] = of(&analysis, Rule::CostlyBarriers)[..] else {
         panic!("{analysis:?}")
     };
-    near(costly.at_stake, 15.0);
+    // While they wait for work which still runs, they cost nothing.
+    near(costly.at_stake, 0.0);
     let evidence = Evidence::CostlyBarriers {
         driver: 2,
         rewriting: 2,
     };
     assert_eq!((costly.pass, &costly.evidence), (Some(0), &evidence));
+    // Of the second, 20 to 25, the GPU has no waves from 22 on.
+    capture.busy = vec![(0.0, 22.0), (28.0, 200.0)];
+    let (_, analysis) = run(&capture);
+    near(of(&analysis, Rule::CostlyBarriers)[0].at_stake, 3.0);
+}
+
+#[test]
+fn long_passes_without_a_finding_are_named() {
+    let (record, analysis) = run(&frame(stage()));
+    let passes = |record: &Record, analysis: &Analysis| -> Vec<usize> {
+        let list = crate::rules::unexplained(record, analysis);
+        list.iter().map(|u| u.pass).collect()
+    };
+    assert_eq!(passes(&record, &analysis), [0, 1]);
+    // Events of the frame have 4 waves on each of its SIMDs.
+    near(crate::rules::unexplained(&record, &analysis)[0].waves, 4.0);
+    let report = crate::report::report(&record, &analysis, 1.0);
+    assert!(
+        report.contains("Nothing found explains Draw Pass"),
+        "{report}"
+    );
+
+    // Its spilling may well be why the prepass takes so long.
+    let spilling = Stage {
+        scratch: 128,
+        ..stage()
+    };
+    let (record, mut analysis) = run(&frame(spilling));
+    assert_eq!(passes(&record, &analysis), [1]);
+    // 5 of 100 µs are no explanation.
+    analysis.findings[0].at_stake = 5.0;
+    assert_eq!(passes(&record, &analysis), [0, 1]);
 }
 
 /// Frames of `Prepass` and `Draw Pass`: how long the first takes, how long
@@ -755,7 +788,7 @@ fn a_slower_pass_is_listed_with_what_else_changed_about_it() {
         [
             ("cs VGPRs", 24.0, 84.0),
             // 24 registers: the 16 there are at most. 84 take 192: 8.
-            ("cs waves that fit on a SIMD", 16.0, 8.0),
+            ("cs waves that fit on a SIMD", 16.0, 9.0),
             ("cs scratch bytes per thread", 0.0, 128.0),
         ]
     );

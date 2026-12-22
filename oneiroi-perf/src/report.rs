@@ -5,7 +5,7 @@ use std::fmt::Write;
 use crate::{
     compare::{Comparison, Doubt, Verdict},
     record::Record,
-    rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked},
+    rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked, unexplained},
     run::{Basis, Clocks, Run, Summary},
     times::median,
 };
@@ -26,6 +26,17 @@ pub fn report(record: &Record, analysis: &Analysis, min: f64) -> String {
     });
     let note = "Times are of the capture, which slows down submits.";
     table(&mut out, rows.collect(), min, note);
+    for unexplained in unexplained(record, analysis) {
+        let pass = &record.passes[unexplained.pass];
+        let _ = writeln!(
+            out,
+            "**Nothing found explains {}**: {:.1} µs, with {:.1} waves on each SIMD on average.",
+            pass_name(record, Some(unexplained.pass)),
+            pass.end - pass.start,
+            unexplained.waves
+        );
+        let _ = writeln!(out);
+    }
     not_checked(&mut out, &analysis.unchecked);
     out
 }
@@ -192,6 +203,13 @@ pub fn comparison(a: &Run, b: &Run, comparison: &Comparison) -> String {
     out
 }
 
+fn count(number: u32, what: &str) -> String {
+    match number {
+        1 => format!("1 {what}"),
+        _ => format!("{number} {what}s"),
+    }
+}
+
 /// A number with a decimal where it needs one.
 fn short(number: f64) -> String {
     match number.fract().abs() < 0.05 || number.abs() >= 1000.0 {
@@ -319,11 +337,13 @@ fn problem(record: &Record, evidence: &Evidence) -> String {
     let title = title(evidence.rule());
     let detail = match evidence {
         Evidence::Starved { gaps, after } => format!(
-            "{gaps} gaps before {}, which was handed over late",
+            "{} before {}, which was handed over late",
+            count(*gaps, "gap"),
             pass_name(record, *after)
         ),
         Evidence::HeldBack { gaps, longest } => {
-            format!("{gaps} gaps with the next work already there, the longest {longest:.1} µs")
+            let gaps = count(*gaps, "gap");
+            format!("{gaps} between dependent work, the longest {longest:.1} µs")
         }
         Evidence::Spill {
             stage,
@@ -359,7 +379,7 @@ fn problem(record: &Record, evidence: &Evidence) -> String {
             100.0 * share
         ),
         Evidence::FewWaves { time, waves, simds } => {
-            format!("{time:.1} µs with {waves:.0} waves on {simds} SIMDs on average")
+            format!("{time:.1} µs with {waves:.1} waves on {simds} SIMDs on average")
         }
         Evidence::Uneven { apart, engines } => {
             format!("{engines} engines are done {apart:.1} µs apart")

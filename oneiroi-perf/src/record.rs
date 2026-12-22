@@ -244,7 +244,7 @@ impl Record {
                     end: gap.span.1,
                     before: gap.before.and_then(|event| rows[event]),
                     after: gap.after.and_then(|event| rows[event]),
-                    starved: gap.issued_late(capture),
+                    starved: gap.starved(capture),
                 })
                 .collect(),
             barriers: capture

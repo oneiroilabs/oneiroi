@@ -731,8 +731,9 @@ fn occupancy_follows_registers_then_lds() {
         wgp_mode: false,
         threads: Some([64, 1, 1]),
     };
-    // 84 VGPRs allocate 96, twice for wave64: 1536 / 192.
-    assert_eq!(stage.occupancy(&limits), 8);
+    // 84 VGPRs are 168 for wave64, 7 steps of 24: 1536 / 168. A capture
+    // of this shader has 8.8 waves on each SIMD on average.
+    assert_eq!(stage.occupancy(&limits), 9);
     stage.wave_size = 32;
     assert_eq!(stage.occupancy(&limits), 16);
     // Below the minimum allocation, as if 24.
@@ -789,7 +790,7 @@ fn capture_with_gaps() -> capture::Capture {
 
 #[test]
 fn gaps_name_the_events_around_them_and_whether_the_gpu_had_the_next() {
-    let capture = capture_with_gaps();
+    let mut capture = capture_with_gaps();
     let gaps = crate::report::gaps(&capture, 10.0);
     assert_eq!(
         gaps,
@@ -807,9 +808,32 @@ fn gaps_name_the_events_around_them_and_whether_the_gpu_had_the_next() {
         ]
     );
     // Issued 1 µs into a 30 µs gap: the GPU had it and held it back.
-    assert_eq!(gaps[0].issued_late(&capture), Some(false));
+    assert_eq!(gaps[0].starved(&capture), Some(false));
     // Issued 900 µs into a 920 µs gap: nothing was handed over before.
-    assert_eq!(gaps[1].issued_late(&capture), Some(true));
+    assert_eq!(gaps[1].starved(&capture), Some(true));
+
+    // Issued only at its end, but with barriers all the way there.
+    capture.events[1].issued = 129.0;
+    assert_eq!(gaps[0].starved(&capture), Some(true));
+    let barrier = |start: f64, end: f64| capture::Barrier {
+        queue: (0, 0),
+        start,
+        end,
+        label: 0,
+        reason: marker::Reason::Program,
+        waits: marker::Waits::default(),
+        caches: marker::Caches::default(),
+        transitions: 0,
+        rewrites: 0,
+    };
+    capture.barriers = vec![
+        barrier(90.0, 104.0),
+        barrier(106.0, 127.0),
+        // As at the start of the next submit: not what the GPU waited for.
+        barrier(1390.0, 1399.0),
+    ];
+    assert_eq!(gaps[0].starved(&capture), Some(false));
+    assert_eq!(gaps[1].starved(&capture), Some(true));
     // Shorter gaps than asked for are left out.
     assert_eq!(crate::report::gaps(&capture, 31.0).len(), 1);
 }
