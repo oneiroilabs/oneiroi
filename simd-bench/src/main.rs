@@ -162,6 +162,43 @@ fn unjoined8(m: &[[f32;4];4]) -> (f32, Mat3A, [f32;3], [f32;3]) {
     (len, m3, [t[0][0],t[1][0],t[2][0]], [t[0][31],t[1][31],t[2][31]])
 }
 
+fn blossom(points: &[Vec4], knots: &[f32], span: usize, at: [f32; 3], origin: Vec3) -> Vec4 {
+    // The points are homogeneous, so moving them scales with the weight.
+    let moved = |point: Vec4| point - (origin * point.w).extend(0.0);
+    let mut d = [
+        moved(points[span - 3]),
+        moved(points[span - 2]),
+        moved(points[span - 1]),
+        moved(points[span]),
+    ];
+    for level in 1..=3 {
+        for j in (level..=3).rev() {
+            let i = span - 3 + j;
+            let width = knots[i + 4 - level] - knots[i];
+            let alpha = if width > 0.0 {
+                (at[level - 1] - knots[i]) / width
+            } else {
+                0.0
+            };
+            d[j] = d[j - 1] + (d[j] - d[j - 1]) * alpha;
+        }
+    }
+    d[3]
+}
+
+
+/// The columns of the segment of `span` relative to its first point, and moved back, as UnjoinedSegment::new makes them.
+fn made(points: &[Vec4], knots: &[f32], span: usize) -> ([[f32;4];4], [[f32;4];4]) {
+    let f = points[span-3]; let origin = if f.w != 0.0 { f.xyz()/f.w } else { Vec3::ZERO };
+    let (a,b) = (knots[span], knots[span+1]);
+    let z = [[a,a,a],[a,a,b],[a,b,b],[b,b,b]].map(|at| blossom(points,knots,span,at,origin));
+    let basis = Mat4::from_cols(vec4(-1.,3.,-3.,1.),vec4(3.,-6.,3.,0.),vec4(-3.,3.,0.,0.),vec4(1.,0.,0.,0.));
+    let local = (Mat4::from_cols(z[0],z[1],z[2],z[3])*basis).to_cols_array_2d();
+    let mut moved = local;
+    for c in &mut moved { let w = c[3]; for (v,o) in c.iter_mut().zip(origin.to_array()) { *v += o*w; } }
+    (local, moved)
+}
+
 fn segments() -> Vec<CurveSegment> {
     let pts: Vec<Vec4> = (0..N+3).map(|i| { let f = i as f32; vec4(f, (f*0.7).sin()*2.0, (f*1.3).cos(), 1.0) }).collect();
     let s = oneiroi_nodes::curve::nurbs::extract_segments(&pts, &clamped_uniform_knots(pts.len()));
@@ -225,6 +262,8 @@ fn main() {
     println!("\nwide segment against the original: normal off by {worst:.5}, length by {wl:.6}");
     table("make a segment (NURBS Curve: 32 samples, length, transport), per segment", vec![
         Case { name: "today", per: N, run: Box::new(|| { for i in 0..N { black_box(UnjoinedSegment::new(&pts,&knots,i+3)); } }) },
+        Case { name: "8 samples at once, all of the work", per: N, run: Box::new(|| { for i in 0..N { let (local, moved) = made(&pts,&knots,i+3); black_box((unjoined8(&local), moved)); } }) },
+        Case { name: "only finding the columns", per: N, run: Box::new(|| { for i in 0..N { black_box(made(&pts,&knots,i+3)); } }) },
         Case { name: "8 samples at once", per: N, run: Box::new(|| { for s in &segs { let w: &[[f32;4];6] = bytemuck::cast_ref(s); let m: &[[f32;4];4] = w[..4].try_into().unwrap(); black_box(unjoined8(m)); } }) },
     ]);
 
