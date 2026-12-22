@@ -8,13 +8,13 @@
 //! are not joined into one: every graph has an output for each part, and
 //! the graph which uses it places each of them.
 
-use crate::{Graph, Library, NodeId, NodeKind, Value};
+use crate::{Graph, Library, NodeId, NodeKind};
 
 use oneiroi_core::material::LayerMask;
 
 use super::{
-    ADD, Arg, MULTIPLY, SUBTRACT, add, f32s, line, link, math, point, rgb, set_material, standard,
-    vectors,
+    Arg, Operation, add, f32s, line, link, math, outputs, params, point, rgb, set_material,
+    standard, vectors, xyz,
 };
 
 /// `instance.on_points` puts a shape at each point as it is, without
@@ -39,34 +39,6 @@ pub fn palace() -> Library {
         library.insert(graph);
     }
     library
-}
-
-/// Adds the parameters of a graph, each a single number with a default,
-/// and returns the node which shows them.
-fn params(graph: &mut Graph, position: [f32; 2], params: &[(&str, f32)]) -> NodeId {
-    let input = graph.add_node(NodeKind::Input);
-    graph.node_mut(input).unwrap().meta.position = position;
-    for &(name, default) in params {
-        let param = crate::GraphParam {
-            ty: Some("f32".into()),
-            card: Some(oneiroi_core::node::Card::One),
-            default: Some(Value::F32(vec![default])),
-            ..crate::GraphParam::new(name)
-        };
-        let added = graph.add_param(param);
-        debug_assert!(added.is_ok(), "{name}: {added:?}");
-    }
-    input
-}
-
-/// Shows `outputs`, each an output of a node, as the outputs of the graph.
-fn outputs(graph: &mut Graph, position: [f32; 2], outputs: &[(&str, NodeId, &'static str)]) {
-    let output = graph.add_node(NodeKind::Output);
-    graph.node_mut(output).unwrap().meta.position = position;
-    for &(name, node, port) in outputs {
-        let done = graph.connect(node, port, output, name);
-        debug_assert!(done.is_ok(), "{name}: {done:?}");
-    }
 }
 
 /// What the palace is made of. Every one is a Standard Material, so all
@@ -192,15 +164,6 @@ fn beam(graph: &mut Graph, position: [f32; 2], spine: NodeId, width: Arg, height
     )
 }
 
-fn xyz(graph: &mut Graph, position: [f32; 2], x: Arg, y: Arg, z: Arg) -> NodeId {
-    add(
-        graph,
-        "value.combine_xyz",
-        position,
-        vec![("x", x), ("y", y), ("z", z)],
-    )
-}
-
 /// Puts `shape`, an output of a node, at every one of `points`, as large
 /// as `scale`.
 fn place(
@@ -253,22 +216,40 @@ fn window() -> Graph {
     );
 
     // A sill a little wider than the window, under it.
-    let half = math(g, [-250., 300.], width.clone_link(), f32s(&[0.5]), MULTIPLY);
-    let reach = math(g, [0., 300.], link(half, "values"), f32s(&[0.22]), ADD);
+    let half = math(
+        g,
+        [-250., 300.],
+        width.clone_link(),
+        f32s(&[0.5]),
+        Operation::Multiply,
+    );
+    let reach = math(
+        g,
+        [0., 300.],
+        link(half, "values"),
+        f32s(&[0.22]),
+        Operation::Add,
+    );
     let low = math(
         g,
         [-250., 420.],
         height.clone_link(),
         f32s(&[-0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
-    let low = math(g, [0., 420.], link(low, "values"), f32s(&[0.1]), SUBTRACT);
+    let low = math(
+        g,
+        [0., 420.],
+        link(low, "values"),
+        f32s(&[0.1]),
+        Operation::Subtract,
+    );
     let from = math(
         g,
         [0., 540.],
         link(reach, "values"),
         f32s(&[-1.0]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let from = vectors(g, [250., 300.], link(from, "values"), link(low, "values"));
     let to = vectors(g, [250., 420.], link(reach, "values"), link(low, "values"));
@@ -292,15 +273,21 @@ fn window() -> Graph {
         [-250., 820.],
         height.clone_link(),
         f32s(&[0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
-    let top = math(g, [0., 820.], link(top, "values"), f32s(&[0.4]), ADD);
+    let top = math(
+        g,
+        [0., 820.],
+        link(top, "values"),
+        f32s(&[0.4]),
+        Operation::Add,
+    );
     let centre = math(
         g,
         [250., 820.],
         link(top, "values"),
         width.clone_link(),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let centre = vectors(g, [500., 820.], f32s(&[0.0]), link(centre, "values"));
     let arc = add(
@@ -360,7 +347,7 @@ fn bay() -> Graph {
         [-250., 200.],
         height.clone_link(),
         f32s(&[0.27, 0.7]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let rows = xyz(
         g,
@@ -398,9 +385,15 @@ fn bay() -> Graph {
         [-500., 400.],
         width.clone_link(),
         f32s(&[-0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
-    let left = math(g, [-250., 400.], link(left, "values"), f32s(&[0.25]), ADD);
+    let left = math(
+        g,
+        [-250., 400.],
+        link(left, "values"),
+        f32s(&[0.25]),
+        Operation::Add,
+    );
     let bottom = vectors(g, [0., 400.], link(left, "values"), f32s(&[0.6]));
     let top = vectors(g, [0., 520.], link(left, "values"), height.clone_link());
     let pilaster = line(
@@ -568,29 +561,35 @@ fn roof_ring() -> Graph {
         [-250., 0.],
         level.clone_link(),
         depth.clone_link(),
-        MULTIPLY,
+        Operation::Multiply,
     );
-    let across = math(g, [0., 0.], link(shrink, "values"), f32s(&[0.94]), MULTIPLY);
+    let across = math(
+        g,
+        [0., 0.],
+        link(shrink, "values"),
+        f32s(&[0.94]),
+        Operation::Multiply,
+    );
     let across = math(
         g,
         [250., 0.],
         width.clone_link(),
         link(across, "values"),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let deep = math(
         g,
         [0., 120.],
         link(shrink, "values"),
         f32s(&[0.98]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let deep = math(
         g,
         [250., 120.],
         depth.clone_link(),
         link(deep, "values"),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let ring = add(
         g,
@@ -606,7 +605,7 @@ fn roof_ring() -> Graph {
         [250., 240.],
         level.clone_link(),
         rise.clone_link(),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let lift = xyz(
         g,
@@ -655,20 +654,26 @@ fn wing() -> Graph {
 
     // The wall: a box swept from the back to the front, the length of the
     // wing and as high.
-    let middle = math(g, [-250., 0.], length.clone_link(), f32s(&[0.5]), MULTIPLY);
+    let middle = math(
+        g,
+        [-250., 0.],
+        length.clone_link(),
+        f32s(&[0.5]),
+        Operation::Multiply,
+    );
     let up = math(
         g,
         [-250., 120.],
         height.clone_link(),
         f32s(&[0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let back = math(
         g,
         [-250., 240.],
         depth.clone_link(),
         f32s(&[-1.0]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let from = xyz(
         g,
@@ -696,14 +701,26 @@ fn wing() -> Graph {
     // A plinth at the bottom and a cornice at the top, a little longer than
     // the wall and standing out of it.
     let along = |g: &mut Graph, y: f32, at: Arg, out: f32| {
-        let end = math(g, [-250., y], length.clone_link(), f32s(&[0.3]), ADD);
+        let end = math(
+            g,
+            [-250., y],
+            length.clone_link(),
+            f32s(&[0.3]),
+            Operation::Add,
+        );
         let from = xyz(g, [0., y], f32s(&[-0.3]), at.clone_link(), f32s(&[out]));
         let to = xyz(g, [0., y + 120.], link(end, "values"), at, f32s(&[out]));
         line(g, [250., y], link(from, "vectors"), link(to, "vectors"))
     };
     let plinth = along(g, 400., f32s(&[0.3]), 0.0);
     let plinth = beam(g, [500., 400.], plinth, f32s(&[0.6]), f32s(&[0.5]));
-    let top = math(g, [-250., 640.], height.clone_link(), f32s(&[0.3]), ADD);
+    let top = math(
+        g,
+        [-250., 640.],
+        height.clone_link(),
+        f32s(&[0.3]),
+        Operation::Add,
+    );
     let cornice = along(g, 640., link(top, "values"), 0.05);
     let moulding = polyline(
         g,
@@ -742,21 +759,21 @@ fn wing() -> Graph {
         [-250., 1200.],
         bay_width.clone_link(),
         f32s(&[0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let last = math(
         g,
         [-250., 1320.],
         bay_width.clone_link(),
         f32s(&[0.25]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let last = math(
         g,
         [0., 1320.],
         length.clone_link(),
         link(last, "values"),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let first = vectors(g, [0., 1200.], link(first, "values"), f32s(&[0.0]));
     let last = vectors(g, [250., 1320.], link(last, "values"), f32s(&[0.0]));
@@ -787,13 +804,19 @@ fn wing() -> Graph {
     // 0.4, and a rail on them.
     let baluster = g.add_graph("baluster");
     g.node_mut(baluster).unwrap().meta.position = [250., 1600.];
-    let foot = math(g, [-250., 1720.], height.clone_link(), f32s(&[0.8]), ADD);
+    let foot = math(
+        g,
+        [-250., 1720.],
+        height.clone_link(),
+        f32s(&[0.8]),
+        Operation::Add,
+    );
     let end = math(
         g,
         [-250., 1840.],
         length.clone_link(),
         f32s(&[0.2]),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let from = xyz(
         g,
@@ -823,7 +846,13 @@ fn wing() -> Graph {
         (baluster, "baluster"),
         Some(f32s(&[0.75])),
     );
-    let rail_at = math(g, [-250., 1960.], height.clone_link(), f32s(&[1.6]), ADD);
+    let rail_at = math(
+        g,
+        [-250., 1960.],
+        height.clone_link(),
+        f32s(&[1.6]),
+        Operation::Add,
+    );
     let rail = along(g, 1960., link(rail_at, "values"), 0.0);
     let rail = beam(g, [500., 1960.], rail, f32s(&[0.12]), f32s(&[0.36]));
 
@@ -856,7 +885,7 @@ fn wing() -> Graph {
         [-250., 2440.],
         depth.clone_link(),
         f32s(&[-0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let eaves = xyz(
         g,
@@ -929,10 +958,34 @@ fn portico() -> Graph {
     // Six columns on the plinth, from one end to the other.
     let column = g.add_graph("column");
     g.node_mut(column).unwrap().meta.position = [500., 0.];
-    let half = math(g, [-250., 0.], width.clone_link(), f32s(&[0.5]), MULTIPLY);
-    let spacing = math(g, [-250., 120.], width.clone_link(), f32s(&[0.2]), MULTIPLY);
-    let past = math(g, [0., 120.], width.clone_link(), f32s(&[0.55]), MULTIPLY);
-    let from = math(g, [0., 0.], link(half, "values"), f32s(&[-1.0]), MULTIPLY);
+    let half = math(
+        g,
+        [-250., 0.],
+        width.clone_link(),
+        f32s(&[0.5]),
+        Operation::Multiply,
+    );
+    let spacing = math(
+        g,
+        [-250., 120.],
+        width.clone_link(),
+        f32s(&[0.2]),
+        Operation::Multiply,
+    );
+    let past = math(
+        g,
+        [0., 120.],
+        width.clone_link(),
+        f32s(&[0.55]),
+        Operation::Multiply,
+    );
+    let from = math(
+        g,
+        [0., 0.],
+        link(half, "values"),
+        f32s(&[-1.0]),
+        Operation::Multiply,
+    );
     let from = xyz(
         g,
         [250., 0.],
@@ -972,9 +1025,27 @@ fn portico() -> Graph {
 
     // A beam on the columns, from a little in front of them back to the
     // wall, and the pediment on it, swept the same way.
-    let on = math(g, [-250., 400.], height.clone_link(), f32s(&[0.6]), ADD);
-    let deep = math(g, [-250., 520.], front.clone_link(), f32s(&[0.8]), ADD);
-    let low = math(g, [0., 400.], link(on, "values"), f32s(&[0.5]), ADD);
+    let on = math(
+        g,
+        [-250., 400.],
+        height.clone_link(),
+        f32s(&[0.6]),
+        Operation::Add,
+    );
+    let deep = math(
+        g,
+        [-250., 520.],
+        front.clone_link(),
+        f32s(&[0.8]),
+        Operation::Add,
+    );
+    let low = math(
+        g,
+        [0., 400.],
+        link(on, "values"),
+        f32s(&[0.5]),
+        Operation::Add,
+    );
     let from = xyz(
         g,
         [250., 400.],
@@ -990,10 +1061,22 @@ fn portico() -> Graph {
         link(deep, "values"),
     );
     let through = line(g, [500., 400.], link(from, "vectors"), link(to, "vectors"));
-    let wide = math(g, [0., 640.], width.clone_link(), f32s(&[1.6]), ADD);
+    let wide = math(
+        g,
+        [0., 640.],
+        width.clone_link(),
+        f32s(&[1.6]),
+        Operation::Add,
+    );
     let entablature = beam(g, [750., 400.], through, link(wide, "values"), f32s(&[1.0]));
 
-    let ridge = math(g, [0., 760.], link(on, "values"), f32s(&[1.0]), ADD);
+    let ridge = math(
+        g,
+        [0., 760.],
+        link(on, "values"),
+        f32s(&[1.0]),
+        Operation::Add,
+    );
     let from = xyz(
         g,
         [250., 760.],
@@ -1014,21 +1097,21 @@ fn portico() -> Graph {
         [-250., 1000.],
         link(wide, "values"),
         f32s(&[0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let corners = math(
         g,
         [0., 1000.],
         link(reach, "values"),
         f32s(&[-1.0, 1.0, 0.0]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let rise = math(
         g,
         [0., 1120.],
         width.clone_link(),
         f32s(&[0.0, 0.0, 0.2]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let triangle = xyz(
         g,
@@ -1089,7 +1172,13 @@ fn palace_graph() -> Graph {
     let bay = 3.4;
     let wing = g.add_graph("wing");
     g.node_mut(wing).unwrap().meta.position = [250., 0.];
-    let length = math(g, [0., 0.], bays.clone_link(), f32s(&[bay]), MULTIPLY);
+    let length = math(
+        g,
+        [0., 0.],
+        bays.clone_link(),
+        f32s(&[bay]),
+        Operation::Multiply,
+    );
     let linked = [
         g.connect(length, "values", wing, "length"),
         g.connect(input, "height", wing, "height"),
@@ -1104,7 +1193,7 @@ fn palace_graph() -> Graph {
         [0., 200.],
         link(length, "values"),
         f32s(&[-1.5, -0.5, 0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let wings = xyz(
         g,
@@ -1141,20 +1230,26 @@ fn palace_graph() -> Graph {
     // first bay to the middle of its last.
     let portico = g.add_graph("portico");
     g.node_mut(portico).unwrap().meta.position = [600., 1300.];
-    let span = math(g, [0., 1300.], bays.clone_link(), f32s(&[bay]), MULTIPLY);
+    let span = math(
+        g,
+        [0., 1300.],
+        bays.clone_link(),
+        f32s(&[bay]),
+        Operation::Multiply,
+    );
     let span = math(
         g,
         [250., 1300.],
         link(span, "values"),
         f32s(&[bay]),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let column = math(
         g,
         [250., 1420.],
         height.clone_link(),
         f32s(&[0.6]),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let linked = [
         g.connect(span, "values", portico, "width"),
@@ -1169,7 +1264,13 @@ fn palace_graph() -> Graph {
 
     // A dome on a drum on the middle wing: a quarter of a circle and a
     // straight line, turned around `y`.
-    let roof = math(g, [0., 1600.], height.clone_link(), f32s(&[0.8]), ADD);
+    let roof = math(
+        g,
+        [0., 1600.],
+        height.clone_link(),
+        f32s(&[0.8]),
+        Operation::Add,
+    );
     let centre = xyz(
         g,
         [250., 1600.],

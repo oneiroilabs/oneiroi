@@ -4,7 +4,9 @@ use oneiroi_core::{material::LayerMask, node::Card};
 
 use crate::{Graph, GraphParam, Inline, NodeId, NodeKind, Value};
 
+mod meadow;
 mod palace;
+pub use meadow::meadow;
 pub use palace::palace;
 
 /// What an input of a node in [`fence`] gets.
@@ -40,17 +42,27 @@ fn add(graph: &mut Graph, id: &str, position: [f32; 2], inputs: Vec<(&str, Arg)>
     node
 }
 
-/// What `value.math` does with two lists, by the index of its operation.
-const ADD: u32 = 0;
-const SUBTRACT: u32 = 1;
-const MULTIPLY: u32 = 2;
+/// What `value.math` does with two lists, by the index of its choice.
+#[repr(u32)]
+#[derive(Clone, Copy)]
+enum Operation {
+    Add = 0,
+    Subtract = 1,
+    Multiply = 2,
+    Minimum = 4,
+    Maximum = 5,
+}
 
-fn math(graph: &mut Graph, position: [f32; 2], a: Arg, b: Arg, operation: u32) -> NodeId {
+fn math(graph: &mut Graph, position: [f32; 2], a: Arg, b: Arg, operation: Operation) -> NodeId {
     add(
         graph,
         "value.math",
         position,
-        vec![("a", a), ("b", b), ("operation", Arg::U32(operation))],
+        vec![
+            ("a", a),
+            ("b", b),
+            ("operation", Arg::U32(operation as u32)),
+        ],
     )
 }
 
@@ -126,6 +138,43 @@ fn vectors(graph: &mut Graph, position: [f32; 2], x: Arg, y: Arg) -> NodeId {
     )
 }
 
+fn xyz(graph: &mut Graph, position: [f32; 2], x: Arg, y: Arg, z: Arg) -> NodeId {
+    add(
+        graph,
+        "value.combine_xyz",
+        position,
+        vec![("x", x), ("y", y), ("z", z)],
+    )
+}
+
+/// Adds the parameters of a graph, each a single number with a default,
+/// and returns the node which shows them.
+fn params(graph: &mut Graph, position: [f32; 2], params: &[(&str, f32)]) -> NodeId {
+    let input = graph.add_node(NodeKind::Input);
+    graph.node_mut(input).unwrap().meta.position = position;
+    for &(name, default) in params {
+        let param = GraphParam {
+            ty: Some("f32".into()),
+            card: Some(Card::One),
+            default: Some(Value::F32(vec![default])),
+            ..GraphParam::new(name)
+        };
+        let added = graph.add_param(param);
+        debug_assert!(added.is_ok(), "{name}: {added:?}");
+    }
+    input
+}
+
+/// Shows `outputs`, each an output of a node, as the outputs of the graph.
+fn outputs(graph: &mut Graph, position: [f32; 2], outputs: &[(&str, NodeId, &'static str)]) {
+    let output = graph.add_node(NodeKind::Output);
+    graph.node_mut(output).unwrap().meta.position = position;
+    for &(name, node, port) in outputs {
+        let done = graph.connect(node, port, output, name);
+        debug_assert!(done.is_ok(), "{name}: {done:?}");
+    }
+}
+
 /// How big a profile is along a sweep, drawn right at the sweep: a straight
 /// Curve 2D from `base` times the profile at the start down to a point.
 fn spike(base: f32) -> Arg {
@@ -173,14 +222,14 @@ pub fn fence() -> Graph {
         [-250., 0.],
         height.clone_link(),
         f32s(&[0.0, 1.0, 1.0]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let rails_y = math(
         g,
         [0., 0.],
         link(ground, "values"),
         f32s(&[0.12, -0.45, -0.15]),
-        ADD,
+        Operation::Add,
     );
     let rails_at = vectors(g, [250., 0.], f32s(&[0.0]), link(rails_y, "values"));
     let rail_to = vectors(g, [250., 120.], length.clone_link(), f32s(&[0.0]));
@@ -224,14 +273,14 @@ pub fn fence() -> Graph {
         [-500., 420.],
         spacing.clone_link(),
         f32s(&[0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let last = math(
         g,
         [-250., 300.],
         length.clone_link(),
         link(half, "values"),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let ground_from = vectors(g, [0., 300.], spacing.clone_link(), f32s(&[0.0]));
     let ground_to = vectors(g, [0., 420.], link(last, "values"), f32s(&[0.0]));
@@ -258,14 +307,14 @@ pub fn fence() -> Graph {
         [-250., 720.],
         height.clone_link(),
         f32s(&[0.33]),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let middle = math(
         g,
         [0., 720.],
         link(middle, "values"),
         f32s(&[0.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let middle_from = vectors(
         g,
@@ -301,7 +350,7 @@ pub fn fence() -> Graph {
         [-250., 600.],
         height.clone_link(),
         f32s(&[0.57]),
-        SUBTRACT,
+        Operation::Subtract,
     );
     let outline = add(
         g,
@@ -351,9 +400,27 @@ pub fn fence() -> Graph {
 
     // And a rod from the band up, and a spear on it: as thick as the rod
     // is two and a half times, down to a point.
-    let rod_from = math(g, [-250., 1200.], height.clone_link(), f32s(&[-0.45]), ADD);
-    let rod_to = math(g, [-250., 1320.], height.clone_link(), f32s(&[0.02]), ADD);
-    let tip = math(g, [-250., 1440.], height.clone_link(), f32s(&[0.22]), ADD);
+    let rod_from = math(
+        g,
+        [-250., 1200.],
+        height.clone_link(),
+        f32s(&[-0.45]),
+        Operation::Add,
+    );
+    let rod_to = math(
+        g,
+        [-250., 1320.],
+        height.clone_link(),
+        f32s(&[0.02]),
+        Operation::Add,
+    );
+    let tip = math(
+        g,
+        [-250., 1440.],
+        height.clone_link(),
+        f32s(&[0.22]),
+        Operation::Add,
+    );
     let rod_from = vectors(g, [0., 1200.], f32s(&[0.0]), link(rod_from, "values"));
     let rod_to = vectors(g, [0., 1320.], f32s(&[0.0]), link(rod_to, "values"));
     let tip = vectors(g, [0., 1440.], f32s(&[0.0]), link(tip, "values"));
@@ -414,16 +481,22 @@ pub fn fence() -> Graph {
         [-250., 1500.],
         spacing.clone_link(),
         f32s(&[1.5]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let band_last = math(
         g,
         [0., 1620.],
         length.clone_link(),
         spacing.clone_link(),
-        SUBTRACT,
+        Operation::Subtract,
     );
-    let band_y = math(g, [0., 1500.], height.clone_link(), f32s(&[0.3]), SUBTRACT);
+    let band_y = math(
+        g,
+        [0., 1500.],
+        height.clone_link(),
+        f32s(&[0.3]),
+        Operation::Subtract,
+    );
     let band_from = vectors(
         g,
         [250., 1500.],
@@ -489,11 +562,23 @@ pub fn fence() -> Graph {
         [-250., 2100.],
         length.clone_link(),
         f32s(&[0.0, 1.0]),
-        MULTIPLY,
+        Operation::Multiply,
     );
     let posts_at = vectors(g, [0., 2100.], link(posts_x, "values"), f32s(&[0.0]));
-    let post_top = math(g, [-250., 2220.], height.clone_link(), f32s(&[0.1]), ADD);
-    let cap_top = math(g, [-250., 2340.], height.clone_link(), f32s(&[0.28]), ADD);
+    let post_top = math(
+        g,
+        [-250., 2220.],
+        height.clone_link(),
+        f32s(&[0.1]),
+        Operation::Add,
+    );
+    let cap_top = math(
+        g,
+        [-250., 2340.],
+        height.clone_link(),
+        f32s(&[0.28]),
+        Operation::Add,
+    );
     let post_top = vectors(g, [0., 2220.], f32s(&[0.0]), link(post_top, "values"));
     let cap_top = vectors(g, [0., 2340.], f32s(&[0.0]), link(cap_top, "values"));
     let post = line(
@@ -601,124 +686,6 @@ pub fn fence() -> Graph {
     graph.about.doc = Some(
         "A picket fence between two posts: a frame with a ring and a rod with a spear every `spacing`, \
          a band of rings under the spears. Black iron, gilded spears and mossy stone posts."
-            .into(),
-    );
-    graph
-}
-
-/// A meadow: a ground plane, `size` wide and deep, with flowers spread
-/// over it, `density` of them by area, and spheres put onto them. The
-/// flowers are not made when the graph is evaluated: every view makes as
-/// many of them as it sees, finer close by.
-pub fn meadow() -> Graph {
-    let mut graph = Graph::new("meadow");
-    let input = graph.add_node(NodeKind::Input);
-    graph.node_mut(input).unwrap().meta.position = [-250.0, 0.0];
-    for (name, default) in [("size", 12.0), ("density", 150.0)] {
-        let param = GraphParam {
-            ty: Some("f32".into()),
-            card: Some(Card::One),
-            default: Some(Value::F32(vec![default])),
-            ..GraphParam::new(name)
-        };
-        let added = graph.add_param(param);
-        debug_assert!(added.is_ok());
-    }
-    let g = &mut graph;
-    let ground = add(
-        g,
-        "surface.plane",
-        [0., 0.],
-        vec![
-            ("width", link(input, "size")),
-            ("depth", link(input, "size")),
-        ],
-    );
-    let points = add(
-        g,
-        "distribute.points",
-        [250., 0.],
-        vec![
-            ("shape", link(ground, "surface")),
-            ("density", link(input, "density")),
-        ],
-    );
-
-    // Grass of two greens, patchy by a noise of where on the ground a pixel
-    // is, in meters: it repeats as often as the ground is wide by default,
-    // so it can be baked into an image.
-    let meters = add(g, "material.uv_meters", [-750., 400.], vec![]);
-    let patches = add(
-        g,
-        "value.noise",
-        [-500., 400.],
-        vec![
-            ("vectors", link(meters, "uv")),
-            ("scale", f32s(&[0.5])),
-            ("detail", f32s(&[4.0])),
-            ("tile", f32s(&[6.0])),
-        ],
-    );
-    let grass = add(
-        g,
-        "value.mix",
-        [-250., 400.],
-        vec![
-            ("factor", link(patches, "values")),
-            ("a", rgb(0.05, 0.13, 0.03)),
-            ("b", rgb(0.2, 0.26, 0.07)),
-        ],
-    );
-    let turf = add(
-        g,
-        "material.output",
-        [0., 400.],
-        vec![
-            ("base_color", link(grass, "vectors")),
-            ("perceptual_roughness", f32s(&[0.9])),
-        ],
-    );
-    let ground = set_material(g, [500., -150.], (ground, "surface"), turf);
-
-    // Flowers of a pink which every one of them turns away from by a hue
-    // of its own.
-    let flower = add(
-        g,
-        "surface.sphere",
-        [250., 150.],
-        vec![("radius", f32s(&[0.03]))],
-    );
-    let petals = standard(
-        g,
-        [250., 300.],
-        vec![
-            ("base_color", rgb(0.8, 0.2, 0.35)),
-            ("perceptual_roughness", f32s(&[0.6])),
-            ("tint", rgb(0.5, 0.3, 0.2)),
-        ],
-    );
-    let flower = set_material(g, [500., 150.], (flower, "surface"), petals);
-    let flowers = add(
-        g,
-        "instance.on_points",
-        [750., 0.],
-        vec![
-            ("points", link(points, "points")),
-            ("shape", link(flower, "shape")),
-        ],
-    );
-    let output = g.add_node(NodeKind::Output);
-    g.node_mut(output).unwrap().meta.position = [1000., 0.];
-    for (name, node, port) in [
-        ("ground", ground, "shape"),
-        ("flowers", flowers, "instances"),
-    ] {
-        let done = g.connect(node, port, output, name);
-        debug_assert!(done.is_ok());
-    }
-    graph.about.doc = Some(
-        "A ground plane of patchy grass with flowers of many colors on points spread over it: \
-         every view makes the ones it sees."
             .into(),
     );
     graph

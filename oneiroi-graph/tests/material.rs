@@ -905,15 +905,23 @@ fn every_part_of_the_examples_is_drawn_with_a_material() {
         }
     }
 
-    // The grass of the meadow changes from pixel to pixel, the flowers are
-    // a Standard Material, copied onto every point a view makes.
+    // The meadow is drawn with shaders of its own as well. Every part has
+    // a material, and every one of them compiles.
     let meadow = oneiroi_graph::examples::meadow();
-    let id = programs.add(lower(&meadow, &programs).unwrap());
-    let meadow = shaders_of(programs.get(id));
-    let grass = meadow[0].1.unwrap();
-    assert_ne!(grass, standard);
-    assert_eq!(
-        meadow,
-        [("ground", Some(grass)), ("flowers", Some(standard))]
-    );
+    let lowered = meadow.lower_into(&registry, &mut programs).unwrap();
+    let program = programs.get(lowered["meadow"]);
+    let shaders = shaders_of(program);
+    assert_eq!(shaders.len(), 6 + 7 + 7 + 9);
+    let mut own = std::collections::BTreeSet::new();
+    for (index, (name, shader)) in shaders.iter().enumerate() {
+        let shader = shader.unwrap_or_else(|| panic!("meadow {name} has no material"));
+        let material = program.material(index).unwrap();
+        validate(&material.wgsl).unwrap_or_else(|error| panic!("meadow {name}: {error}"));
+        if shader != standard {
+            own.insert(shader);
+        }
+    }
+    // The ground, the grass, the petals of flowers, blossoms, leaves,
+    // apples, and one for the bark of both trees.
+    assert_eq!(own.len(), 7);
 }

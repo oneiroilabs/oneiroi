@@ -906,9 +906,13 @@ impl Document {
         library.insert(Self::tube_example());
         library.insert(Self::instances_example());
         library.insert(oneiroi_graph::examples::fence());
-        library.insert(oneiroi_graph::examples::meadow());
-        for graph in oneiroi_graph::examples::palace().iter() {
-            library.insert(graph.clone());
+        for example in [
+            oneiroi_graph::examples::meadow(),
+            oneiroi_graph::examples::palace(),
+        ] {
+            for graph in example.iter() {
+                library.insert(graph.clone());
+            }
         }
         Self::with_library(library, "tube")
     }
@@ -3286,15 +3290,22 @@ mod tests {
                 "Graph / Input",
                 "Graph / Output",
                 "Graph / Join",
+                "Graph / apple tree",
                 "Graph / baluster",
                 "Graph / bay",
+                "Graph / blossom",
+                "Graph / branch",
+                "Graph / cherry tree",
                 "Graph / column",
                 "Graph / fence",
                 "Graph / instances",
+                "Graph / leaf",
                 "Graph / meadow",
                 "Graph / palace",
                 "Graph / portico",
                 "Graph / roof ring",
+                "Graph / spot",
+                "Graph / wildflower",
                 "Graph / window",
                 "Graph / wing"
             ]
@@ -3525,17 +3536,24 @@ mod tests {
         assert_eq!(
             loaded.graphs(),
             [
+                "apple tree",
                 "baluster",
                 "bay",
+                "blossom",
+                "branch",
+                "cherry tree",
                 "column",
                 "fence",
                 "graph",
                 "instances",
+                "leaf",
                 "meadow",
                 "palace",
                 "portico",
                 "roof ring",
+                "spot",
                 "tube",
+                "wildflower",
                 "window",
                 "wing"
             ]
@@ -3678,17 +3696,24 @@ mod tests {
 
     /// The second example puts rings onto points along its curve.
     /// The graphs of [`Document::example`], by name.
-    const EXAMPLES: [&str; 12] = [
+    const EXAMPLES: [&str; 19] = [
+        "apple tree",
         "baluster",
         "bay",
+        "blossom",
+        "branch",
+        "cherry tree",
         "column",
         "fence",
         "instances",
+        "leaf",
         "meadow",
         "palace",
         "portico",
         "roof ring",
+        "spot",
         "tube",
+        "wildflower",
         "window",
         "wing",
     ];
