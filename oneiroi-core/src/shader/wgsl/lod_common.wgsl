@@ -34,10 +34,14 @@ struct Lod {
     inside: vec2<f32>,
 }
 
-// The sides of what the camera sees `position` is beyond, a bit each, with
-// half again as much room as it sees.
-fn lod_beyond(position: vec3<f32>) -> u32 {
-    let clip = args.view_projection * vec4<f32>(position, 1.0);
+// Where the camera sees `position`.
+fn lod_clip(position: vec3<f32>) -> vec4<f32> {
+    return args.view_projection * vec4<f32>(position, 1.0);
+}
+
+// The sides of what the camera sees a point is beyond, a bit each, with
+// half again as much room as it sees, from its `lod_clip`.
+fn lod_beyond(clip: vec4<f32>) -> u32 {
     let reach = clip.w * 1.5;
     var sides = 0u;
     sides |= u32(clip.x < -reach);
@@ -72,13 +76,12 @@ fn lod_vertex_detail(lod: Lod, point: SurfacePoint) -> f32 {
     return lod_detail(lod);
 }
 
-// How many pixels something of length 1 at `position` has on screen, seen
-// from the side: whichever way it points, so that turning around a shape
-// does not change how fine it is.
-fn lod_scale(position: vec3<f32>) -> f32 {
+// How many pixels something of length 1 has on screen at a point, from its
+// `lod_clip`, seen from the side: whichever way it points, so that turning
+// around a shape does not change how fine it is.
+fn lod_scale(clip: vec4<f32>) -> f32 {
     let m = args.view_projection;
-    let w = m[0].w * position.x + m[1].w * position.y + m[2].w * position.z + m[3].w;
-    return length(vec3<f32>(m[0].y, m[1].y, m[2].y)) * 0.5 * args.viewport.y / max(w, 1e-4);
+    return length(vec3<f32>(m[0].y, m[1].y, m[2].y)) * 0.5 * args.viewport.y / max(clip.w, 1e-4);
 }
 
 // The most steps a line gets which is `pixels` long, unless it takes more

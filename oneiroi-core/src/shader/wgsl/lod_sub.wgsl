@@ -121,15 +121,9 @@ fn lod_line_point(line: u32, step: u32) -> vec2<f32> {
 // neighbours `a` and `c` a quarter of the line either way: the difference
 // of its two steps, in pixels. A line which is straight but uneven counts
 // as well: what is drawn with it slides along, texture and shading. Each
-// point comes with its `lod_scale`, see `lod_scaled`.
+// point comes with its `lod_scale`.
 fn lod_bend(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> f32 {
     return length(a.xyz - 2.0 * b.xyz + c.xyz) * max(a.w, max(b.w, c.w));
-}
-
-// A point with its `lod_scale`, so that all which is measured with it
-// works that out only once.
-fn lod_scaled(position: vec3<f32>) -> vec4<f32> {
-    return vec4<f32>(position, lod_scale(position));
 }
 
 // The most a line bends anywhere, where `most` is what it was before
@@ -195,25 +189,28 @@ struct LodLine {
 }
 
 fn lod_line_start(point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> LodLine {
-    *beyond &= lod_beyond(point.position);
+    let clip = lod_clip(point.position);
+    *beyond &= lod_beyond(clip);
     lod_face(facing, point, true);
-    let at = lod_scaled(point.position);
+    let at = vec4<f32>(point.position, lod_scale(clip));
     return LodLine(point.position, at, at, 0.0, 0.0, 0.0, 0.0);
 }
 
 fn lod_line_step(line: ptr<function, LodLine>, step: u32, point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) {
-    let next = lod_scaled(point.position);
-    *beyond &= lod_beyond(point.position);
+    let clip = lod_clip(point.position);
+    let next = vec4<f32>(point.position, lod_scale(clip));
+    *beyond &= lod_beyond(clip);
     lod_face(facing, point, false);
     let long = distance((*line).last.xyz, next.xyz);
     (*line).length += long;
     (*line).pixels += long * max((*line).last.w, next.w);
-    if (step > 1u) {
-        let bend = lod_bend((*line).before, (*line).last, next);
-        let before = select(bend, (*line).bend, step > 2u);
-        (*line).most = lod_most_bend((*line).most, before, bend);
-        (*line).bend = bend;
-    }
+    // The first step has no bend yet, and the second none before. Without
+    // an `if`: with one in the loop of `lod_edge`, `beyond` was lost with
+    // Vulkan on a Radeon RX 7800 XT.
+    let bend = lod_bend((*line).before, (*line).last, next);
+    let before = select(bend, (*line).bend, step > 2u);
+    (*line).most = select((*line).most, lod_most_bend((*line).most, before, bend), step > 1u);
+    (*line).bend = bend;
     (*line).before = (*line).last;
     (*line).last = next;
 }
@@ -296,6 +293,12 @@ struct LodLook {
     turned_away: bool,
 }
 
+// The point at `uv` of a piece with its `lod_scale`.
+fn lod_sub_scaled(sub: Sub, uv: vec2<f32>) -> vec4<f32> {
+    let position = sub_point(sub, uv).position;
+    return vec4<f32>(position, lod_scale(lod_clip(position)));
+}
+
 // Looks at the four edges of a piece, at the lines through its middle both
 // ways, and at how twisted its quarters are. The edges say how many steps
 // each of them gets, so that a piece next to it agrees. The middle lines tell how large the inside is
@@ -322,10 +325,10 @@ fn lod_look(sub: Sub) -> LodLook {
     for (var quarter = 0u; quarter < 4u; quarter++) {
         let low = vec2<f32>(vec2<u32>(quarter & 1u, quarter >> 1u)) * 0.5;
         twist = max(twist, lod_twist(
-            lod_scaled(sub_point(sub, low).position),
-            lod_scaled(sub_point(sub, low + vec2<f32>(0.0, 0.5)).position),
-            lod_scaled(sub_point(sub, low + vec2<f32>(0.5, 0.0)).position),
-            lod_scaled(sub_point(sub, low + vec2<f32>(0.5)).position),
+            lod_sub_scaled(sub, low),
+            lod_sub_scaled(sub, low + vec2<f32>(0.0, 0.5)),
+            lod_sub_scaled(sub, low + vec2<f32>(0.5, 0.0)),
+            lod_sub_scaled(sub, low + vec2<f32>(0.5)),
         ));
     }
     return lod_look_of(
