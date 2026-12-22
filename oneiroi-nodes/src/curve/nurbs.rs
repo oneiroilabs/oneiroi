@@ -1,5 +1,5 @@
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4, Quat, Vec3, Vec4, Vec4Swizzles};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec3A, Vec4, Vec4Swizzles};
 use oneiroi_core::types::{DataType, Field, FieldType, Layout, Scalar};
 
 // 5-Point Gauss–Legendre Quadrature
@@ -149,16 +149,23 @@ impl CurveSegment {
 
     /// Position, velocity and unit tangent at `u` in `0..=1`.
     pub fn evaluate(&self, u: f32) -> (Vec3, Vec3, Vec3) {
-        let m = Mat4::from_cols_array_2d(&self.coefficients);
-        let (a, b, c, d) = (m.col(0), m.col(1), m.col(2), m.col(3));
+        let (position, velocity, tangent) = self.evaluate_wide(u);
+        (position.into(), velocity.into(), tangent.into())
+    }
+
+    /// [`evaluate`](Self::evaluate) with every vector in a SIMD register. The
+    /// store keeps them as plain floats, which load as fast from any address.
+    #[inline(always)]
+    fn evaluate_wide(&self, u: f32) -> (Vec3A, Vec3A, Vec3A) {
+        let [a, b, c, d] = self.coefficients.map(Vec4::from_array);
 
         let at = |u: f32| {
             let us = Vec4::splat(u);
             let pos_hom = fused(fused(fused(a, us, b), us, c), us, d);
-            let pos = pos_hom.xyz() / pos_hom.w;
+            let pos = Vec3A::from_vec4(pos_hom) / pos_hom.w;
 
             let dp_du_hom = fused(fused(a, Vec4::splat(u * 3.0), b * 2.0), us, c);
-            let velocity = (dp_du_hom.xyz() - dp_du_hom.w * pos) / pos_hom.w;
+            let velocity = (Vec3A::from_vec4(dp_du_hom) - dp_du_hom.w * pos) / pos_hom.w;
             (pos, velocity)
         };
 
@@ -190,13 +197,18 @@ impl CurveSegment {
     /// coefficients: the point and the derivative at `0` are the last two
     /// columns, and at `1` the sums of all of them.
     pub fn end_tangents(&self) -> (Vec3, Vec3) {
-        let m = Mat4::from_cols_array_2d(&self.coefficients);
-        let (a, b, c, d) = (m.col(0), m.col(1), m.col(2), m.col(3));
+        let (start, end) = self.end_tangents_wide();
+        (start.into(), end.into())
+    }
+
+    #[inline(always)]
+    fn end_tangents_wide(&self) -> (Vec3A, Vec3A) {
+        let [a, b, c, d] = self.coefficients.map(Vec4::from_array);
         // The derivative of the projected point, up to a positive factor.
         let at = |point: Vec4, derivative: Vec4, u: f32| {
-            (derivative.xyz() * point.w - point.xyz() * derivative.w)
+            (Vec3A::from_vec4(derivative) * point.w - Vec3A::from_vec4(point) * derivative.w)
                 .try_normalize()
-                .unwrap_or_else(|| self.evaluate(u).2)
+                .unwrap_or_else(|| self.evaluate_wide(u).2)
         };
         (at(d, c, 0.0), at(a + b + c + d, a * 3.0 + b * 2.0 + c, 1.0))
     }
@@ -252,29 +264,41 @@ impl CurveSegment {
 
     /// The frame at `u` and the velocity there, out of one evaluation.
     pub fn frame_and_velocity(&self, u: f32) -> (MovingFrame, Vec3) {
-        let (position, velocity, tangent) = self.evaluate(u);
+        let (position, velocity, tangent) = self.evaluate_wide(u);
 
-        let (start_tangent, end_tangent) = self.end_tangents();
-        let carry = |normal: [f32; 3], from: Vec3| {
-            Quat::from_rotation_arc(from, tangent) * Vec3::from_array(normal)
-        };
-        let start = carry(self.rmf_start_normal, start_tangent);
-        let end = carry(self.rmf_end_normal, end_tangent);
+        let (start_tangent, end_tangent) = self.end_tangents_wide();
+        let start = rotate_arc(start_tangent, tangent, self.rmf_start_normal.into());
+        let end = rotate_arc(end_tangent, tangent, self.rmf_end_normal.into());
         let blended = start.lerp(end, u);
 
         let normal = (blended - tangent * blended.dot(tangent))
             .try_normalize()
-            .unwrap_or_else(|| reference_normal(tangent));
+            .unwrap_or_else(|| reference_normal(tangent.into()).into());
         let binormal = tangent.cross(normal).normalize_or_zero();
 
         let frame = MovingFrame {
-            position,
-            tangent,
-            normal,
-            binormal,
+            position: position.into(),
+            tangent: tangent.into(),
+            normal: normal.into(),
+            binormal: binormal.into(),
         };
-        (frame, velocity)
+        (frame, velocity.into())
     }
+}
+
+/// `v` turned by the shortest rotation which takes `from` to `to`, both of
+/// length 1, or `v` itself where one of them is 0. Without the quaternion of [`Quat::from_rotation_arc`], unless
+/// they head in nearly opposite directions, where dividing by `1 + cos` is
+/// not precise.
+#[inline(always)]
+fn rotate_arc(from: Vec3A, to: Vec3A, v: Vec3A) -> Vec3A {
+    let cos = from.dot(to);
+    if cos < -0.9 {
+        return Quat::from_rotation_arc(from.into(), to.into()) * v;
+    }
+    let axis = from.cross(to);
+    let turned = axis.cross(v);
+    v + turned + axis.cross(turned) / (1.0 + cos)
 }
 
 /// `a * b + c`, fused where the CPU has an instruction for it. Without one
@@ -730,6 +754,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// At any angle, also on either side of where the quaternion takes over.
+    #[test]
+    fn an_arc_turns_about_the_axis_across_it() {
+        let v = Vec3::new(0.2, 0.7, -1.1);
+        for from in [Vec3::X, Vec3::NEG_Z, Vec3::new(0.3, -0.8, 0.5).normalize()] {
+            let axis = from.any_orthonormal_vector();
+            for degrees in [0.0f32, 0.01, 30.0, 90.0, 150.0, 154.0, 155.0, 175.0] {
+                let turn = Quat::from_axis_angle(axis, degrees.to_radians());
+                let found = rotate_arc(from.into(), (turn * from).into(), v.into());
+                assert!(
+                    Vec3::from(found).distance(turn * v) < 1e-5,
+                    "{from} by {degrees} degrees: {found} != {}",
+                    turn * v
+                );
+            }
+            // Half a turn can go about any axis across.
+            let opposite = rotate_arc(from.into(), (-from).into(), from.into());
+            assert!(Vec3::from(opposite).distance(-from) < 1e-5);
+        }
+        // A curve which stands still heads nowhere, and turns nothing.
+        assert_eq!(rotate_arc(Vec3A::ZERO, Vec3A::ZERO, v.into()), v.into());
     }
 
     /// The frame at either end of a segment has the normal it keeps, so
