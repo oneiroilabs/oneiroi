@@ -5,7 +5,7 @@ use std::sync::{Mutex, mpsc};
 
 use iced::wgpu::{Device, Queue};
 use oneiroi_graph::EnvironmentImage;
-use oneiroi_wgpu::light::{Environment, Sky, read_hdr};
+use oneiroi_render::light::{Environment, Sky, read_hdr};
 
 use crate::textures::wake;
 

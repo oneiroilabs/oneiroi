@@ -12,7 +12,9 @@ use std::{
 
 use glam::{Mat4, Vec3};
 
-use crate::{draw::HostLight, shadows::ShadowContent};
+use oneiroi_wgpu::HostLight;
+
+use crate::shadows::ShadowContent;
 
 pub use hdr::{Equirect, HdrError, read_hdr, to_rgbe};
 pub use tonemap::{HDR_FORMAT, Tonemapper, tonemapped_at_texel};
@@ -174,9 +176,9 @@ struct LightingArgs {
 
 /// Our light: one sun and an [`Environment`], for a [`DrawStage`] to light
 /// materials with. A light made again needs shaders of its own, so stages which
-/// [share](crate::SharedPipelines) them have to share the light too.
+/// [share](oneiroi_wgpu::SharedPipelines) them have to share the light too.
 ///
-/// [`DrawStage`]: crate::DrawStage
+/// [`DrawStage`]: oneiroi_wgpu::DrawStage
 pub fn our_light(device: &wgpu::Device) -> HostLight {
     HostLight::new(LIGHTING.into(), vec![lighting_layout(device)])
 }

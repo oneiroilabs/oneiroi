@@ -33,6 +33,7 @@ oneiroi-core = { workspace = true, features = ["rayon"] }
 oneiroi-nodes = { workspace = true, features = ["meta"] }
 oneiroi-graph.workspace = true
 bytemuck.workspace = true
+oneiroi-render.workspace = true
 oneiroi-wgpu.workspace = true
 glam.workspace = true
 env_logger.workspace = true

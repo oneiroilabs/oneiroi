@@ -62,7 +62,7 @@ accepts the new snapshot.
 what slows it down, the most time at stake first. AMD GPUs only.
 
 ```bash
-cargo build --release -p oneiroi-wgpu --example scatter_bench
+cargo build --release -p oneiroi-render --example scatter_bench
 cargo run --release -p oneiroi-perf -- run --panel <Radeon Developer Tool Suite> -- target/release/examples/scatter_bench --case 1000 0
 ```
 

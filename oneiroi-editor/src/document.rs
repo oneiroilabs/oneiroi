@@ -37,9 +37,9 @@ use oneiroi_nodes::{
         label_of, markdown,
     },
 };
+use oneiroi_render::orbit::OrbitCamera;
 use oneiroi_wgpu::{
     DeferredExecutor, DrawItem, DrawItems, ItemMaterial, LevelStats, PassTime, ShapeSummary,
-    orbit::OrbitCamera,
 };
 
 use crate::environment::Light;

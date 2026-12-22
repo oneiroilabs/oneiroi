@@ -1,19 +1,12 @@
 pub mod background;
 pub mod bake;
-pub mod budget;
 pub mod draw;
 pub mod executor;
 pub mod images;
 pub mod items;
-pub mod light;
-pub mod mesh;
-pub mod orbit;
-pub mod renderer;
-mod shadows;
 mod timestamps;
 
 pub use background::PipelineCache;
-pub use budget::DetailBudget;
 pub use draw::{
     AutoDetail, CopiedShape, Copies, DrawSource, DrawStage, DrawView, HostLight, PassKind,
     PassTime, Scattered, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
@@ -26,10 +19,6 @@ pub use items::{DrawItem, DrawItems, ItemMaterial, Placed, ShapeSummary};
 /// What devices and buffers are of. A host has to hand over a device of the
 /// same version.
 pub use wgpu;
-
-pub use light::{Environment, HDR_FORMAT, Sky, Tonemapper};
-pub use mesh::{MeshData, MeshPreview};
-pub use renderer::Renderer;
 
 /// The instance flags oneiroi has to draw right under: those of the
 /// strictest host, without `DEBUG`. A host may leave out

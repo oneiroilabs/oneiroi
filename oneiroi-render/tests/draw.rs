@@ -5,6 +5,7 @@
 //! any they pass without having checked anything, unless
 //! `ONEIROI_REQUIRE_GPU=1`, as on CI.
 
+#[path = "../../oneiroi-wgpu/tests/common/mod.rs"]
 mod common;
 
 use std::sync::OnceLock;
@@ -27,17 +28,19 @@ use oneiroi_nodes::{
     primitive::CIRCLE,
     surface,
 };
-use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, Copies, DeferredExecutor, DrawSource, DrawStage, DrawView,
-    GpuExecutor, HostLight, MeshData, MeshPreview, PassKind, Renderer, SharedMaterial,
-    SharedPipelines, ViewMaterial, ViewSlice,
-    bake::{BakeMaterial, Baker},
-    images::{Image, ImageId, Images, image_access},
+use oneiroi_render::{
+    MeshData, MeshPreview, Renderer,
     light::{
         Environment, Equirect, SHADOW_SIZE, Sky, SunShadow, Tonemapper, our_light, read_hdr,
         to_rgbe, tonemapped_at_texel,
     },
     orbit::OrbitCamera,
+};
+use oneiroi_wgpu::{
+    AutoDetail, CopiedShape, Copies, DeferredExecutor, DrawSource, DrawStage, DrawView,
+    GpuExecutor, HostLight, PassKind, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
+    bake::{BakeMaterial, Baker},
+    images::{Image, ImageId, Images, image_access},
 };
 
 const SIZE: u32 = 128;

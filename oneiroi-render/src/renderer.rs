@@ -3,9 +3,9 @@
 
 use glam::Mat4;
 use oneiroi_core::shader::{HOST_LIGHT_GROUPS, eye_of};
+use oneiroi_wgpu::{DrawStage, HostLight, PassKind};
 
 use crate::{
-    draw::{DrawStage, HostLight, PassKind},
     light::{Environment, Sky, SunShadow, our_light},
     mesh::{depth_texture, restrict},
     shadows::ShadowPlan,
