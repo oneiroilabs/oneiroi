@@ -10,12 +10,15 @@ use oneiroi_core::{
         DeviceCaps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
-    types::DataType,
+    shader::{ROTATE_WGSL, SIMILARITY_WGSL},
+    types::{CopyRow, CopyTotal, DataType},
+    wgsl,
 };
 
 use super::nurbs::{CurveSegment, extract_segments, polyline_edges, polyline_segments};
 use crate::{
     generic::variant,
+    instance::{Placement, Shape, copies_example},
     primitive::{Circle, Rectangle},
 };
 
@@ -208,6 +211,84 @@ fn to_curve<T: Outline>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     outputs.set_groups(0, &offsets);
 }
 
+/// The segments of a circle as a curve, a quarter each.
+const QUARTERS: usize = 4;
+
+/// The variant of [`TO_CURVE`] for circles which were put somewhere. A circle
+/// has no place of its own, but its curve has.
+static PLACED_CIRCLES: NodeDef = NodeDef {
+    id: "curve.to_curve<instances<circle>>",
+    version: 1,
+    inputs: &[PortDecl::of("shape", Circle::COPIES)],
+    outputs: &[PortDecl::new::<CurveSegment>("curve")
+        .grouped()
+        .follows(&[0])],
+    cpu: placed_circles,
+    gpu: &[GpuKernel {
+        wgsl: wgsl!(
+            include_str!("curve.wgsl"),
+            include_str!("../placement.wgsl"),
+            include_str!("place.wgsl"),
+            ROTATE_WGSL,
+            SIMILARITY_WGSL,
+            include_str!("placed_circle.wgsl")
+        ),
+        outputs: &[
+            GpuOutput {
+                entry: "placed_circle",
+                len: |inputs| inputs.total(0).elements as usize * QUARTERS,
+                words: None,
+            },
+            GpuOutput {
+                entry: "",
+                len: |inputs| inputs.total(0).elements as usize + 1,
+                words: Some(|inputs| {
+                    let circles = inputs.total(0).elements;
+                    (0..=circles)
+                        .map(|circle| circle * QUARTERS as u32)
+                        .collect()
+                }),
+            },
+        ],
+        requires: DeviceCaps::NONE,
+        // The total of the copies.
+        reads: &[3],
+        accepts: None,
+        examples: &[
+            || {
+                let (rows, _, shape, offsets, total) = copies_example::<Circle>(0);
+                vec![rows, shape, offsets, total]
+            },
+            || {
+                let (_, _, shape, offsets, _) = copies_example::<Circle>(0);
+                vec![Vec::new(), shape, offsets, CopyTotal::default().words()]
+            },
+        ],
+        stages: &[],
+    }],
+};
+
+/// A circle without a radius is four segments of no length here: how many
+/// there are must not depend on what only the device knows.
+fn placed_circles(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+    let circles = inputs.prototype::<Circle>(0);
+    let groups = inputs.prototype_groups(0);
+    let unit = Circle::new(1.0).curve();
+    let (segments, offsets) = curves(inputs.get::<CopyRow>(0).iter().flat_map(|row| {
+        let place = Placement::of(&row.transform);
+        let group = groups.get(row.group as usize).cloned().unwrap_or(0..0);
+        let unit = &unit;
+        circles[group].iter().map(move |circle| {
+            let scale = place.scale * circle.radius().abs();
+            unit.iter()
+                .map(|quarter| quarter.placed(place.rotation, scale, place.offset))
+                .collect()
+        })
+    }));
+    outputs.set(0, &segments);
+    outputs.set_groups(0, &offsets);
+}
+
 /// Curves one after the other, and where each starts.
 fn curves(curves: impl Iterator<Item = Vec<CurveSegment>>) -> (Vec<CurveSegment>, Vec<u32>) {
     let mut segments = Vec::new();
@@ -343,6 +424,7 @@ pub fn register(registry: &mut NodeRegistry) {
     registry.register(&crate::primitive::RECTANGLE);
     register_outline::<Circle>(registry);
     register_outline::<Rectangle>(registry);
+    registry.register_variant(&TO_CURVE, &PLACED_CIRCLES);
     registry.add_conversion(&TO_CURVE);
 }
 

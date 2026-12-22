@@ -3,15 +3,20 @@ use std::collections::HashMap;
 use glam::Vec3;
 use oneiroi_core::{
     engine::{Engine, Instance},
+    key::ContentKey,
     node::{Cardinality, NodeRegistry},
     program::{BuildError, ProgramBuilder, ProgramId},
 };
 use oneiroi_graph::{
-    About, Context, EditError, EnvironmentImage, FormatError, Graph, Inline, Input, JOINED,
-    Library, LibraryError, LowerErrorKind, NodeId, NodeKind, Note, Value,
+    About, Context, EditError, EnvironmentImage, FormatError, Graph, GraphParam, Inline, Input,
+    JOINED, Library, LibraryError, LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
 use oneiroi_nodes::{
-    curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots, swept},
+    curve::{
+        ControlPoint, EvaluatedFrame, NURBS,
+        nurbs::{MovingFrame, clamped_uniform_knots},
+        swept,
+    },
     primitive::CIRCLE,
     surface,
 };
@@ -623,14 +628,11 @@ fn broken_graphs_say_where_they_are_broken() {
 
     let mut broken = graph.clone();
     let frames = broken.add("curve.sample");
-    broken
-        .connect(nodes.curve, "segments", frames, "segments")
-        .unwrap();
     // The parameter has the type of the radius it was linked to first.
-    broken.expose(frames, "count", "radius", None).unwrap();
+    broken.expose(frames, "segments", "radius", None).unwrap();
     broken.add_output("frames", frames, "frames").unwrap();
     let (node, port, kind) = error(&broken);
-    assert_eq!((node, port.as_deref()), (Some(frames), Some("count")));
+    assert_eq!((node, port.as_deref()), (Some(frames), Some("segments")));
     assert!(
         matches!(kind, LowerErrorKind::Build(BuildError::Type { .. })),
         "{kind:?}"
@@ -1602,6 +1604,334 @@ fn nodes_after_a_join_run_once_for_each_type() {
     assert_eq!(engine.evaluate([&mut instance]), 5);
 }
 
+/// Where `frame` is.
+fn at(frame: &EvaluatedFrame) -> Vec3 {
+    MovingFrame::from(*frame).position
+}
+
+/// A copy of `shape` in each of two places.
+fn placed(graph: &mut Graph, shape: NodeId, port: &str, at: f32) -> NodeId {
+    let points = graph.add("value.vec3");
+    let two = vec![at, 0.0, 0.0, at, 1.0, 0.0];
+    graph.set(points, "values", Value::F32(two)).unwrap();
+    let placed = graph.add("instance.on_points");
+    graph.connect(points, "values", placed, "points").unwrap();
+    graph.connect(shape, port, placed, "shape").unwrap();
+    placed
+}
+
+/// Two spheres of different sizes, two copies of each, and all of that put
+/// in two more places. Through one join, or each on its own.
+fn placed_twice(joined: bool) -> Graph {
+    let mut graph = Graph::new("placed twice");
+    let copies = [1.0f32, 2.0].map(|radius| {
+        let sphere = graph.add("surface.sphere");
+        graph.set(sphere, "radius", radius).unwrap();
+        placed(&mut graph, sphere, "surface", radius)
+    });
+    if joined {
+        let join = graph.add_node(NodeKind::Join);
+        for copy in copies {
+            graph.connect(copy, "instances", join, "+").unwrap();
+        }
+        let all = placed(&mut graph, join, JOINED, 9.0);
+        graph.add_output("shapes", all, "instances").unwrap();
+    } else {
+        for (index, copy) in copies.into_iter().enumerate() {
+            let all = placed(&mut graph, copy, "instances", 9.0);
+            graph
+                .add_output(&format!("shapes {index}"), all, "instances")
+                .unwrap();
+        }
+    }
+    graph
+}
+
+/// What is shown by a graph, by its content.
+fn shown(engine: &Engine, instance: &Instance, id: ProgramId) -> Vec<Option<ContentKey>> {
+    let program = engine.programs().get(id);
+    (0..program.outputs.len())
+        .filter(|index| !program.outputs[*index].hidden)
+        .map(|index| engine.output_key_at(instance, index))
+        .collect()
+}
+
+#[test]
+fn copies_go_through_a_join_without_more_work() {
+    let mut engine = Engine::default();
+    let apart = lower(&placed_twice(false), &mut engine);
+    let joined = lower(&placed_twice(true), &mut engine);
+    let mut a = engine.instantiate(apart);
+    let mut b = engine.instantiate(joined);
+    engine.evaluate([&mut a]);
+    let expected = shown(&engine, &a, apart);
+    assert_eq!(expected.len(), 2);
+    assert_ne!(expected[0], expected[1]);
+    // The join adds nothing: every value was made before.
+    assert_eq!(engine.evaluate([&mut b]), 0);
+    assert_eq!(shown(&engine, &b, joined), expected);
+    for index in 0..2 {
+        let rows: &[oneiroi_core::types::CopyRow] =
+            engine.read(&a, &format!("shapes {index}")).unwrap();
+        assert_eq!(rows.len(), 4);
+    }
+}
+
+/// A curve which was moved up, shown as `moved`.
+fn moved_curve(graph: &mut Graph) {
+    let curve = lifted_curve(graph, 0.0);
+    let moved = graph.add("instance.transform");
+    graph.connect(curve, "segments", moved, "shape").unwrap();
+    graph
+        .set(moved, "translate", Value::F32(vec![0.0, 5.0, 0.0]))
+        .unwrap();
+    graph.add_output("moved", moved, "instances").unwrap();
+}
+
+/// Sweeps what `spine` shows on `port` with a circle.
+fn sweep_along(graph: &mut Graph, spine: NodeId, port: &str) -> NodeId {
+    let circle = graph.add("curve.circle");
+    let sweep = graph.add("curve.sweep");
+    graph.connect(spine, port, sweep, "spine").unwrap();
+    graph.connect(circle, "circle", sweep, "profile").unwrap();
+    graph.add_output("surface", sweep, "surface").unwrap();
+    sweep
+}
+
+#[test]
+fn a_moved_curve_is_still_one_curve() {
+    use oneiroi_nodes::{curve::TubePatch, surface::Surface};
+
+    let mut engine = Engine::default();
+    let mut lifted = Graph::new("lifted");
+    let curve = lifted_curve(&mut lifted, 5.0);
+    sweep_along(&mut lifted, curve, "segments");
+
+    let mut moved = Graph::new("moved");
+    moved_curve(&mut moved);
+    let transform = moved.outputs()[0].node;
+    sweep_along(&mut moved, transform, "instances");
+
+    // And as the output of a graph which another one uses.
+    let mut part = Graph::new("part");
+    moved_curve(&mut part);
+    let mut uses = Graph::new("uses");
+    let node = uses.add_graph("part");
+    sweep_along(&mut uses, node, "moved");
+    let mut library = Library::default();
+    library.insert(part);
+    library.insert(uses);
+    let programs = library
+        .lower_into(&registry(), engine.programs_mut())
+        .unwrap();
+
+    let lifted = lower(&lifted, &mut engine);
+    let moved = lower(&moved, &mut engine);
+    let [lifted, moved, uses] = [lifted, moved, programs["uses"]].map(|id| {
+        let mut instance = engine.instantiate(id);
+        engine.evaluate([&mut instance]);
+        engine
+            .read::<TubePatch>(&instance, "surface")
+            .unwrap()
+            .to_vec()
+    });
+    assert_eq!(moved.len(), lifted.len());
+    for (moved, lifted) in moved.iter().zip(&lifted) {
+        for (u, v) in [(0.0, 0.0), (0.5, 0.25), (1.0, 0.7)] {
+            let (a, b) = (moved.point(u, v).0, lifted.point(u, v).0);
+            assert!(a.distance(b) < 1e-4, "{a} {b}");
+        }
+    }
+    assert_eq!(uses, moved);
+}
+
+#[test]
+fn a_moved_circle_is_a_curve() {
+    use oneiroi_nodes::curve::nurbs::CurveSegment;
+
+    let mut graph = Graph::new("ring");
+    let circle = graph.add("curve.circle");
+    graph.set(circle, "radius", 2.0f32).unwrap();
+    let moved = graph.add("instance.transform");
+    graph.connect(circle, "circle", moved, "shape").unwrap();
+    graph
+        .set(moved, "translate", Value::F32(vec![0.0, 0.0, 7.0]))
+        .unwrap();
+    graph.set(moved, "scale", 3.0f32).unwrap();
+    let sample = graph.add("curve.sample");
+    graph.set(sample, "count", 9u32).unwrap();
+    graph
+        .connect(moved, "instances", sample, "segments")
+        .unwrap();
+    graph.add_output("frames", sample, "frames").unwrap();
+    let translate = graph.add("curve.translate");
+    graph
+        .connect(moved, "instances", translate, "segments")
+        .unwrap();
+    graph.add_output("curve", translate, "segments").unwrap();
+
+    let mut engine = Engine::default();
+    let id = lower(&graph, &mut engine);
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    let frames = engine.read::<EvaluatedFrame>(&instance, "frames").unwrap();
+    assert_eq!(frames.len(), 9);
+    for frame in frames {
+        let at = at(frame) - Vec3::new(0.0, 0.0, 7.0);
+        assert!(
+            (at.length() - 6.0).abs() < 1e-4 && at.z.abs() < 1e-4,
+            "{at}"
+        );
+    }
+    let segments = engine.read::<CurveSegment>(&instance, "curve").unwrap();
+    assert_eq!(segments.len(), 4);
+    let around = std::f32::consts::TAU * 6.0;
+    assert!((segments[3].cumulative_length() - around).abs() < 1e-3);
+}
+
+#[test]
+fn points_go_where_control_points_are_taken() {
+    use oneiroi_nodes::curve::nurbs::CurveSegment;
+
+    let mut engine = Engine::default();
+    let corners: Vec<f32> = POINTS
+        .iter()
+        .flat_map(|[x, y, z, _]| [*x, *y, *z])
+        .collect();
+    let mut graph = Graph::new("through vectors");
+    let vectors = graph.add("value.vec3");
+    graph.set(vectors, "values", Value::F32(corners)).unwrap();
+    let linked = graph.add("curve.nurbs");
+    graph.connect(vectors, "values", linked, "points").unwrap();
+    graph.add_output("linked", linked, "segments").unwrap();
+    let typed = lifted_curve(&mut graph, 0.0);
+    graph.add_output("typed", typed, "segments").unwrap();
+    // Frames along it are points of another curve, and of a polyline.
+    let sample = graph.add("curve.sample");
+    graph.set(sample, "count", 6u32).unwrap();
+    graph
+        .connect(typed, "segments", sample, "segments")
+        .unwrap();
+    graph.add_output("frames", sample, "frames").unwrap();
+    let through = graph.add("curve.nurbs");
+    graph.connect(sample, "frames", through, "points").unwrap();
+    graph.add_output("through", through, "segments").unwrap();
+    let line = graph.add("curve.polyline");
+    graph.connect(sample, "frames", line, "points").unwrap();
+    graph.add_output("line", line, "curve").unwrap();
+
+    let id = lower(&graph, &mut engine);
+    let mut instance = engine.instantiate(id);
+    engine.evaluate([&mut instance]);
+    assert_eq!(
+        engine.read::<CurveSegment>(&instance, "linked"),
+        engine.read::<CurveSegment>(&instance, "typed")
+    );
+    let frames = engine.read::<EvaluatedFrame>(&instance, "frames").unwrap();
+    for name in ["through", "line"] {
+        let segments = engine.read::<CurveSegment>(&instance, name).unwrap();
+        // A clamped curve starts and ends on its first and last point.
+        let ends = [
+            (segments[0].evaluate(0.0).0, at(&frames[0])),
+            (segments[segments.len() - 1].evaluate(1.0).0, at(&frames[5])),
+        ];
+        for (at, expected) in ends {
+            assert!(at.distance(expected) < 1e-4, "{name}: {at} {expected}");
+        }
+    }
+}
+
+#[test]
+fn a_number_is_a_count_unless_it_is_measured() {
+    let mut graph = Graph::new("counted");
+    let curve = lifted_curve(&mut graph, 0.0);
+    let sample = graph.add("curve.sample");
+    graph
+        .connect(curve, "segments", sample, "segments")
+        .unwrap();
+    graph.add_output("frames", sample, "frames").unwrap();
+    graph
+        .add_param(GraphParam {
+            ty: Some("f32".into()),
+            cardinality: Some(Cardinality::One),
+            default: Some(Value::F32(vec![4.0])),
+            ..GraphParam::new("many")
+        })
+        .unwrap();
+    let input = graph.add_node(NodeKind::Input);
+    graph.connect(input, "many", sample, "count").unwrap();
+
+    let mut engine = Engine::default();
+    let id = lower(&graph, &mut engine);
+    let mut instance = engine.instantiate(id);
+    // Rounded, and none for anything below 0.
+    for (many, count) in [(4.0f32, 4), (6.6, 7), (-3.0, 0)] {
+        engine.set_param(&mut instance, "many", &[many]).unwrap();
+        engine.evaluate([&mut instance]);
+        let frames = engine.read::<EvaluatedFrame>(&instance, "frames").unwrap();
+        assert_eq!(frames.len(), count, "{many}");
+    }
+
+    // How high a point of a curve is may only be known by the device.
+    let place = graph.add("value.separate_xyz");
+    let other = graph.add("curve.sample");
+    graph.set(other, "count", 1u32).unwrap();
+    graph.connect(curve, "segments", other, "segments").unwrap();
+    graph.connect(other, "frames", place, "vectors").unwrap();
+    graph.connect(place, "y", sample, "count").unwrap();
+    assert_eq!(
+        error(&graph),
+        (
+            Some(sample),
+            Some("count".into()),
+            LowerErrorKind::MeasuredCount
+        )
+    );
+}
+
+/// Shapes on points spread over a plane which was moved. The copies are made
+/// into surfaces by a node, or by the link.
+fn scattered_over_moved(realized: bool) -> Graph {
+    let mut graph = Graph::new("scattered");
+    let plane = graph.add("surface.plane");
+    let moved = graph.add("instance.transform");
+    graph.connect(plane, "surface", moved, "shape").unwrap();
+    let sphere = graph.add("surface.sphere");
+    let shape = placed(&mut graph, sphere, "surface", 0.0);
+    let spread = graph.add("distribute.points");
+    let scattered = graph.add("instance.on_points");
+    if realized {
+        for (copies, to) in [(moved, spread), (shape, scattered)] {
+            let realize = graph.add("instance.realize");
+            graph
+                .connect(copies, "instances", realize, "instances")
+                .unwrap();
+            graph.connect(realize, "shapes", to, "shape").unwrap();
+        }
+    } else {
+        graph.connect(moved, "instances", spread, "shape").unwrap();
+        graph
+            .connect(shape, "instances", scattered, "shape")
+            .unwrap();
+    }
+    graph
+        .connect(spread, "points", scattered, "points")
+        .unwrap();
+    graph.add_output("shapes", scattered, "instances").unwrap();
+    graph
+}
+
+#[test]
+fn placed_shapes_are_scattered_without_a_node_in_between() {
+    let mut engine = Engine::default();
+    let by_node = lower(&scattered_over_moved(true), &mut engine);
+    let by_link = lower(&scattered_over_moved(false), &mut engine);
+    let (mut a, mut b) = (engine.instantiate(by_node), engine.instantiate(by_link));
+    assert!(engine.evaluate([&mut a]) > 0);
+    assert_eq!(engine.evaluate([&mut b]), 0);
+    assert_eq!(shown(&engine, &a, by_node), shown(&engine, &b, by_link));
+}
+
 /// A circle between two curves, lofted. Turned into a curve right away,
 /// or where the loft takes it.
 fn lofted_through_a_circle(converted: bool) -> Graph {
@@ -1729,12 +2059,10 @@ fn the_meadow_grows() {
     // Every tree stands upright on the ground, on a spot of its own with
     // room for the trunks, and they are not all turned alike.
     let trees = |engine: &Engine, instance: &Instance| -> Vec<CopyRow> {
-        ["cherry", "young cherry", "apple"]
+        // The trunk is the first part of a tree.
+        ["cherries", "young cherries", "apple trees"]
             .into_iter()
-            .flat_map(|tree| {
-                let name = format!("{tree} trunk");
-                engine.read::<CopyRow>(instance, &name).unwrap().to_vec()
-            })
+            .flat_map(|trees| engine.read::<CopyRow>(instance, trees).unwrap().to_vec())
             .collect()
     };
     let stand = trees(&engine, &instance);

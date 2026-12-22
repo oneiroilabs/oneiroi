@@ -11,12 +11,16 @@ kernel runs:
 - **The length of every output is set by the CPU**, from the lengths of the
   inputs and the values it has. Offsets follow the same way.
 - **A count does not depend on values.** A Polyline makes a segment for every
-  edge, also for one without length. To NURBS makes a fixed number of patches
+  edge, also for one without length, and a circle which was put somewhere is
+  always four segments. To NURBS makes a fixed number of patches
   per shape, also where a face has shrunk to a point.
 - **What the interface shows**, like triangle counts and timings, is copied in
   the encoder of the frame, mapped without waiting and picked up some frames
   later. The bounds of the scene and the shape of copies come back that way
   too. Until they do, the scene before is drawn as a whole.
+
+- **A number measured from a shape is no count.** Linking one to a count is an
+  error, see [What a link does on its own](./one-item-per-node.md#what-a-link-does-on-its-own).
 
 **Where it still waits:** when a node which only runs on the CPU reads what the
 GPU made, like Mesh, Arc or To Curve. So does Sample Curve with a spacing, whose

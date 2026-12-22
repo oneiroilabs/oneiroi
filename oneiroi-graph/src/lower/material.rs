@@ -137,6 +137,28 @@ impl Lowerer<'_> {
             return self.apply(node, args);
         }
 
+        // Each input takes its type, but no variant takes them together, like copies
+        // put on points spread over a shape: one of them may still go
+        // through a conversion.
+        let types: Vec<TypeInfo> = args.iter().map(|arg| self.arg_type(*arg)).collect();
+        for (index, arg) in args.iter().enumerate() {
+            let Arg::Slot(slot, material) = *arg else {
+                continue;
+            };
+            let taken = |to: &TypeInfo| {
+                let mut types = types.clone();
+                types[index] = *to;
+                registry.resolve(generic, &types).is_some()
+            };
+            if let Some((conversion, _)) = registry.conversion(&types[index], taken) {
+                let mut args = args.to_vec();
+                args[index] = self
+                    .converted(conversion, slot, material)
+                    .map_err(|kind| (Some(generic.inputs[index].name.into()), kind))?;
+                return self.generic(generic, &args);
+            }
+        }
+
         // A value per pixel or a material where neither is taken.
         if !variants.iter().any(|node| registry.shader(node).is_some())
             && let Some((port, _)) = generic

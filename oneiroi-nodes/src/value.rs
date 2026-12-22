@@ -536,6 +536,77 @@ fn mix(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     outputs.set(0, &vectors);
 }
 
+generic_node! {
+    /// The nearest whole number, and `0` for anything below.
+    ///
+    /// A number linked to a port which takes a whole number, like a count or
+    /// a seed, goes through this on its own.
+    pub static TO_WHOLE = "value.to_whole" {
+        label: "To Whole Number",
+        category: "Value",
+        inputs {
+            /// The numbers.
+            port GenericPort::exact::<f32>("values").required();
+        }
+        outputs {
+            /// Each of them rounded.
+            port GenericPort::exact::<u32>("whole");
+        }
+    }
+}
+
+/// The only variant of [`TO_WHOLE`]. It only runs on the CPU, which is
+/// what reads counts and seeds.
+static TO_WHOLE_F32: NodeDef = NodeDef {
+    id: "value.to_whole<f32>",
+    version: 1,
+    inputs: &[PortDecl::new::<f32>("values").required()],
+    outputs: &[PortDecl::new::<u32>("whole").follows(&[0])],
+    cpu: |inputs, outputs| {
+        let values = inputs.get::<f32>(0);
+        // A cast stops at 0 and at the largest there is.
+        let whole: Vec<u32> = values.iter().map(|value| value.round() as u32).collect();
+        outputs.set(0, &whole);
+    },
+    gpu: &[],
+};
+
+generic_node! {
+    /// Whole numbers where any number is taken.
+    ///
+    /// A whole number linked to a port which takes a number goes through this
+    /// on its own.
+    pub static TO_NUMBER = "value.to_number" {
+        label: "To Number",
+        category: "Value",
+        inputs {
+            /// The whole numbers.
+            port GenericPort::exact::<u32>("whole").required();
+        }
+        outputs {
+            /// The same numbers.
+            port GenericPort::exact::<f32>("values");
+        }
+    }
+}
+
+/// The only variant of [`TO_NUMBER`].
+static TO_NUMBER_U32: NodeDef = NodeDef {
+    id: "value.to_number<u32>",
+    version: 1,
+    inputs: &[PortDecl::new::<u32>("whole").required()],
+    outputs: &[PortDecl::new::<f32>("values").follows(&[0])],
+    cpu: |inputs, outputs| {
+        let values: Vec<f32> = inputs
+            .get::<u32>(0)
+            .iter()
+            .map(|whole| *whole as f32)
+            .collect();
+        outputs.set(0, &values);
+    },
+    gpu: &[],
+};
+
 fn words<T: bytemuck::Pod>(values: &[T]) -> Vec<u32> {
     bytemuck::cast_slice(values).to_vec()
 }
@@ -716,6 +787,12 @@ fn mix_fineness(args: &[Fineness]) -> Fineness {
 
 pub fn register(registry: &mut NodeRegistry) {
     registry.register(&F32);
+    registry.register_variant(&TO_WHOLE, &TO_WHOLE_F32);
+    registry.add_conversion(&TO_WHOLE);
+    registry.hide(TO_WHOLE.id);
+    registry.register_variant(&TO_NUMBER, &TO_NUMBER_U32);
+    registry.add_conversion(&TO_NUMBER);
+    registry.hide(TO_NUMBER.id);
     registry.register(&VEC3);
     let variants: [(
         &'static GenericNode,

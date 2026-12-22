@@ -644,16 +644,25 @@ fn grow(
     })
 }
 
-/// Shows the parts of a tree as the outputs of its graph.
-fn tree_outputs(graph: &mut Graph, wood: &[NodeId], grown: &[(&str, NodeId)]) {
-    let names = ["trunk", "limbs", "twigs", "upper limbs", "upper twigs"];
-    let parts: Vec<_> = names
-        .into_iter()
-        .zip(wood)
-        .map(|(name, node)| (name, *node, "shape"))
-        .chain(grown.iter().map(|&(name, node)| (name, node, "instances")))
-        .collect();
-    outputs(graph, [1900., 600.], &parts);
+/// Shows `parts` as one shape called `name`, each in its own material.
+fn whole(graph: &mut Graph, position: [f32; 2], name: &str, parts: &[(NodeId, &'static str)]) {
+    let join = graph.add_node(NodeKind::Join);
+    graph.node_mut(join).unwrap().meta.position = position;
+    for &(part, port) in parts {
+        let done = graph.connect(part, port, join, "+");
+        debug_assert!(done.is_ok(), "{done:?}");
+    }
+    let shown = [position[0] + 250., position[1]];
+    outputs(graph, shown, &[(name, join, crate::JOINED)]);
+}
+
+/// Shows a tree as the one output of its graph: its `wood` and what has
+/// `grown` on it.
+fn tree_output(graph: &mut Graph, wood: &[NodeId], grown: &[NodeId]) {
+    let wood = wood.iter().map(|part| (*part, "shape"));
+    let grown = grown.iter().map(|part| (*part, "instances"));
+    let parts: Vec<_> = wood.chain(grown).collect();
+    whole(graph, [1900., 600.], "tree", &parts);
 }
 
 /// A cherry in bloom, a little over four meters high.
@@ -701,7 +710,7 @@ fn cherry_tree() -> Graph {
         Align::Frame,
         &[0.02, 0.14, 0.28, 0.44, 0.62, 0.76, 0.88, 0.99],
     );
-    tree_outputs(g, &parts, &[("blossoms", low), ("upper blossoms", high)]);
+    tree_output(g, &parts, &[low, high]);
     graph.about.doc = Some(
         "A cherry tree in bloom: tufts of blossoms on twigs, twigs on limbs, limbs around the \
          trunk, each an instance of the one before."
@@ -811,16 +820,7 @@ fn apple_tree() -> Graph {
         Align::Upright,
         &[0.2, 0.93],
     );
-    tree_outputs(
-        g,
-        &parts,
-        &[
-            ("leaves", low),
-            ("upper leaves", high),
-            ("apples", fruit),
-            ("upper apples", upper_fruit),
-        ],
-    );
+    tree_output(g, &parts, &[low, high, fruit, upper_fruit]);
     graph.about.doc = Some(
         "An apple tree full of apples, red where they face the sun: leaves and fruit on twigs, \
          twigs on limbs, limbs around the trunk, each an instance of the one before."
@@ -987,13 +987,6 @@ fn wildflower() -> Graph {
             ("translate", f32s(&[0.01, 0.26, 0.02])),
         ],
     );
-    // Points of a meadow take shapes, not instances.
-    let heart = add(
-        g,
-        "instance.realize",
-        [750., 800.],
-        vec![("instances", link(heart, "instances"))],
-    );
     let green = standard(
         g,
         [750., 150.],
@@ -1032,16 +1025,9 @@ fn wildflower() -> Graph {
     let paint = painted(g, [1100., 1400.], color, f32s(&[0.6]), true);
     let stem = set_material(g, [1000., 0.], (stem, "surface"), green);
     let petals = set_material(g, [1300., 400.], (petals, "surface"), paint);
-    let heart = set_material(g, [1000., 800.], (heart, "shapes"), yellow);
-    outputs(
-        g,
-        [1600., 400.],
-        &[
-            ("stem", stem, "shape"),
-            ("petals", petals, "shape"),
-            ("heart", heart, "shape"),
-        ],
-    );
+    let heart = set_material(g, [1000., 800.], (heart, "instances"), yellow);
+    let parts = [stem, petals, heart].map(|part| (part, "shape"));
+    whole(g, [1600., 400.], "flower", &parts);
     graph.about.doc =
         Some("A wildflower on its stem: a daisy, a poppy or a cornflower by chance.".into());
     graph
@@ -1194,19 +1180,14 @@ fn meadow_graph() -> Graph {
     let flower = g.add_graph("wildflower");
     g.node_mut(flower).unwrap().meta.position = [500., 700.];
     let on_ground = spread(g, 600., link(plane, "surface"), link(input, "flowers"), 2);
-    let flowers = ["stem", "petals", "heart"].map(|part| {
-        place(
-            g,
-            [1000., 600.],
-            (on_ground, "points"),
-            (flower, part),
-            Align::Position,
-            1.0,
-        )
-    });
-    for (index, node) in flowers.into_iter().enumerate() {
-        g.node_mut(node).unwrap().meta.position = [1000., 600. + 150. * index as f32];
-    }
+    let flowers = place(
+        g,
+        [1000., 600.],
+        (on_ground, "points"),
+        (flower, "flower"),
+        Align::Position,
+        1.0,
+    );
 
     // Where the trees stand: a random spot in each of these cells.
     let spots = |g: &mut Graph, y: f32, cells: &[[f32; 2]]| {
@@ -1257,13 +1238,7 @@ fn meadow_graph() -> Graph {
         Align::Upright,
         1.0,
     );
-    let shade = add(
-        g,
-        "instance.realize",
-        [750., 1600.],
-        vec![("instances", link(shade, "instances"))],
-    );
-    let on_shade = spread(g, 1750., link(shade, "shapes"), f32s(&[60.0]), 5);
+    let on_shade = spread(g, 1750., link(shade, "instances"), f32s(&[60.0]), 5);
     let petal = add(
         g,
         "surface.disk",
@@ -1289,61 +1264,37 @@ fn meadow_graph() -> Graph {
         1.0,
     );
 
-    let mut shown = vec![
-        ("ground".to_owned(), ground, "shape"),
-        ("grass".to_owned(), grown, "instances"),
-        ("stems".to_owned(), flowers[0], "instances"),
-        ("petals".to_owned(), flowers[1], "instances"),
-        ("hearts".to_owned(), flowers[2], "instances"),
-        ("fallen petals".to_owned(), petals, "instances"),
-    ];
-    let wood = ["trunk", "limbs", "twigs", "upper limbs", "upper twigs"];
-    let mut row = 0;
-    for (name, tree, scale, spots, grown) in [
-        (
-            "cherry",
-            "cherry tree",
-            1.0,
-            cherries,
-            &["blossoms", "upper blossoms"][..],
-        ),
-        (
-            "young cherry",
-            "cherry tree",
-            0.6,
-            young,
-            &["blossoms", "upper blossoms"],
-        ),
-        (
-            "apple",
-            "apple tree",
-            1.0,
-            apples,
-            &["leaves", "upper leaves", "apples", "upper apples"],
-        ),
-    ] {
-        let y = 2300. + 150. * row as f32;
+    let [cherries, young, apples] = [
+        ("cherry tree", 1.0, cherries),
+        ("cherry tree", 0.6, young),
+        ("apple tree", 1.0, apples),
+    ]
+    .map(|(tree, scale, spots)| {
+        let y = g.node(spots).unwrap().meta.position[1];
         let tree = g.add_graph(tree);
-        g.node_mut(tree).unwrap().meta.position = [1250., y];
-        for part in wood.iter().chain(grown) {
-            let y = 2300. + 150. * row as f32;
-            let placed = place(
-                g,
-                [1500., y],
-                (spots, "frame"),
-                (tree, part),
-                Align::Upright,
-                scale,
-            );
-            shown.push((format!("{name} {part}"), placed, "instances"));
-            row += 1;
-        }
-    }
-    let shown: Vec<_> = shown
-        .iter()
-        .map(|(name, node, port)| (name.as_str(), *node, *port))
-        .collect();
-    outputs(g, [1900., 1500.], &shown);
+        g.node_mut(tree).unwrap().meta.position = [1250., y - 50.];
+        place(
+            g,
+            [1500., y],
+            (spots, "frame"),
+            (tree, "tree"),
+            Align::Upright,
+            scale,
+        )
+    });
+    outputs(
+        g,
+        [1900., 800.],
+        &[
+            ("ground", ground, "shape"),
+            ("grass", grown, "instances"),
+            ("flowers", flowers, "instances"),
+            ("fallen petals", petals, "instances"),
+            ("cherries", cherries, "instances"),
+            ("young cherries", young, "instances"),
+            ("apple trees", apples, "instances"),
+        ],
+    );
     graph.about.doc = Some(
         "Cherry trees in bloom and apple trees scattered over a meadow: one spot in each of the \
          cells typed in, anywhere for another `seed`. Grass, flowers and fallen petals are spread \
