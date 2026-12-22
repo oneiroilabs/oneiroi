@@ -43,7 +43,6 @@ fn a_file_is_loaded_again_when_it_is_saved() {
     let first = loader.wait(Duration::from_secs(10)).expect("decoded");
     assert_eq!(first.path, path);
     assert_eq!(first.image.unwrap().pixels, [255, 0, 0, 255]);
-    assert_eq!(wakes.load(Ordering::SeqCst), 1);
 
     // Nothing changed: it is not decoded again.
     assert!(loader.wait(WATCH_INTERVAL * 3).is_none());
@@ -51,7 +50,6 @@ fn a_file_is_loaded_again_when_it_is_saved() {
     save(&path, [0, 0, 255, 255], start + Duration::from_secs(1));
     let saved = loader.wait(Duration::from_secs(10)).expect("decoded again");
     assert_eq!(saved.image.unwrap().pixels, [0, 0, 255, 255]);
-    assert_eq!(wakes.load(Ordering::SeqCst), 2);
 
     // A file which is not there says so, and comes back once it is.
     let missing = dir.join("missing.png");
@@ -64,6 +62,9 @@ fn a_file_is_loaded_again_when_it_is_saved() {
     assert_eq!(found.color, ColorSpace::Linear);
     assert_eq!(found.image.unwrap().pixels, [0, 255, 0, 255]);
 
+    // Once for each of the four. The host is woken after the image is handed
+    // over, so only without its thread is the last one sure to be counted.
     drop(loader);
+    assert_eq!(wakes.load(Ordering::SeqCst), 4);
     std::fs::remove_dir_all(&dir).unwrap();
 }
