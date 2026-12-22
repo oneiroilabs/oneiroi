@@ -35,20 +35,20 @@ fn lod_enter(view: u32) {
 // patch has one of its own, and the extra pieces of those which are cut
 // come behind all of those.
 fn lod_record_of(index: u32) -> u32 {
-    let pieces = piece_count();
-    if (index < pieces) {
+    let elements = element_count();
+    if (index < elements) {
         return index;
     }
-    return args.capacity + index - pieces;
+    return args.capacity + index - elements;
 }
 
 fn lod_records_used() -> u32 {
-    return piece_count() + min(atomicLoad(&lod_state[LOD_SPLIT_TAKEN]), args.split_capacity);
+    return element_count() + min(atomicLoad(&lod_state[LOD_SPLIT_TAKEN]), args.split_capacity);
 }
 
-// The batch patch `piece` is drawn in, of its slice in the slice table, see
+// The batch patch `element` is drawn in, of its slice in the slice table, see
 // `LOD_SLICE_WORDS`.
-fn lod_batch_of(piece: u32) -> u32 {
+fn lod_batch_of(element: u32) -> u32 {
     if (args.slices == 0u) {
         return 0u;
     }
@@ -58,7 +58,7 @@ fn lod_batch_of(piece: u32) -> u32 {
     var high = args.slices;
     while (high - low > 1u) {
         let middle = (low + high) / 2u;
-        if (lod_records[table + middle * LOD_SLICE_WORDS] <= piece) {
+        if (lod_records[table + middle * LOD_SLICE_WORDS] <= element) {
             low = middle;
         } else {
             high = middle;
@@ -67,9 +67,9 @@ fn lod_batch_of(piece: u32) -> u32 {
     return lod_records[table + low * LOD_SLICE_WORDS + 1u];
 }
 
-fn lod_write_sub(record: u32, piece: u32, sub: u32) {
+fn lod_write_sub(record: u32, element: u32, sub: u32) {
     let base = record * LOD_RECORD_WORDS;
-    lod_records[base] = piece;
+    lod_records[base] = element;
     lod_records[base + 1u] = sub;
 }
 
@@ -107,7 +107,7 @@ fn lod_dispatch_views(at: u32, count: u32, per: u32) {
 @compute @workgroup_size(1)
 fn cs_split_args(@builtin(workgroup_id) workgroup_id: vec3<u32>) {
     lod_enter(workgroup_id.z);
-    lod_dispatch_views(LOD_SPLIT_ARGS, piece_count(), 64u);
+    lod_dispatch_views(LOD_SPLIT_ARGS, element_count(), 64u);
 }
 
 // What the invocations of a workgroup of `cs_split` take together, so that
@@ -130,10 +130,10 @@ fn cs_split(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoc
     // How many records to look at, and where the ones after the first are.
     var count = 0u;
     var first = 0u;
-    if (index < piece_count()) {
-        if (!piece_present(index)) {
+    if (index < element_count()) {
+        if (!element_present(index)) {
             lod_write_sub(index, LOD_EMPTY, 0u);
-        } else if (args.slices == 0u && piece_is_small(index)) {
+        } else if (args.slices == 0u && element_is_small(index)) {
             lod_write_sub(index, index, 0u);
             let base = index * LOD_RECORD_WORDS;
             for (var word = 2u; word < 8u; word++) {

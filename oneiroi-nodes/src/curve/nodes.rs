@@ -13,7 +13,7 @@ use oneiroi_core::{
 };
 
 use super::nurbs::{
-    CurveSegment, MovingFrame, NurbsPiece, clamped_uniform_knots, extract_segments, spans,
+    CurveSegment, MovingFrame, UnjoinedSegment, clamped_uniform_knots, extract_segments, spans,
 };
 
 /// A [`MovingFrame`] in the layout of the WGSL struct with the same name.
@@ -260,9 +260,9 @@ const NURBS_STAGES: &[GpuStage] = &[
         words: Some(span_words),
     },
     GpuStage {
-        name: "pieces",
-        ty: NurbsPiece::INFO,
-        entry: "nurbs_piece",
+        name: "unjoined",
+        ty: UnjoinedSegment::INFO,
+        entry: "unjoined_segment",
         len: |inputs| segment_counts(inputs).sum(),
         words: None,
     },
@@ -728,7 +728,7 @@ fn translate(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let tasks = inputs.tasks();
     let runs = parallel::even(
         segments.len(),
-        parallel::parts(tasks, segments.len(), segments.len(), Cost::Place),
+        parallel::chunks(tasks, segments.len(), segments.len(), Cost::Place),
     );
     let parts = parallel::cut(moved, runs.iter().map(ExactSizeIterator::len));
     parallel::run(

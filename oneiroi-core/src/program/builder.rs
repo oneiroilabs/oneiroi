@@ -53,7 +53,7 @@ pub enum BuildError {
     JoinNothing,
     /// A join is given parts of different types. `part` counts from 0.
     JoinTypes {
-        part: usize,
+        input: usize,
         expected: &'static str,
         found: &'static str,
     },
@@ -107,13 +107,13 @@ impl fmt::Display for BuildError {
             }
             Self::JoinNothing => write!(f, "a join needs at least one part"),
             Self::JoinTypes {
-                part,
+                input,
                 expected,
                 found,
             } => write!(
                 f,
                 "part {} of a join is a `{found}`, but the parts before it are `{expected}`",
-                part + 1
+                input + 1
             ),
             Self::JoinCopies => write!(f, "a join can not join instances yet"),
         }
@@ -632,60 +632,63 @@ impl ProgramBuilder {
         Ok(self.call_outputs(program, &slots, true))
     }
 
-    /// Puts `parts` one after the other as one value, see [`OpKind::Join`].
-    /// All parts have to be of one type.
+    /// Puts `inputs` one after the other as one value, see [`OpKind::Join`].
+    /// All inputs have to be of one type.
     ///
     /// The value is grouped where its items need groups: for a type made of
-    /// parts, like the segments of a curve, each part which is not grouped
-    /// is one thing, and for any type a grouped part brings its groups. It
+    /// parts, like the segments of a curve, each input which is not grouped
+    /// is one thing, and for any type a grouped input brings its groups. It
     /// is a plain list otherwise, so that the result is what a single node
     /// would have made, and nothing after it can tell.
-    pub fn join(&mut self, parts: &[SlotId]) -> Result<SlotId, BuildError> {
-        self.join_parts(parts, false).map(|(joined, _)| joined)
+    pub fn join(&mut self, inputs: &[SlotId]) -> Result<SlotId, BuildError> {
+        self.join_inputs(inputs, false).map(|(joined, _)| joined)
     }
 
-    /// [`ProgramBuilder::join`], and the element every part starts at and
+    /// [`ProgramBuilder::join`], and the element every input starts at and
     /// how many there are in all, a `u32` each: see [`OpKind::Join`].
-    pub fn join_starts(&mut self, parts: &[SlotId]) -> Result<(SlotId, SlotId), BuildError> {
-        self.join_parts(parts, true)
+    pub fn join_starts(&mut self, inputs: &[SlotId]) -> Result<(SlotId, SlotId), BuildError> {
+        self.join_inputs(inputs, true)
             .map(|(joined, starts)| (joined, starts.expect("asked for")))
     }
 
-    fn join_parts(
+    fn join_inputs(
         &mut self,
-        parts: &[SlotId],
+        inputs: &[SlotId],
         starts: bool,
     ) -> Result<(SlotId, Option<SlotId>), BuildError> {
-        let first = *parts.first().ok_or(BuildError::JoinNothing)?;
+        let first = *inputs.first().ok_or(BuildError::JoinNothing)?;
         let ty = self.slot_type(first);
         if ty.prototype.is_some() {
             return Err(BuildError::JoinCopies);
         }
-        if let Some((part, found)) = parts
+        if let Some((input, found)) = inputs
             .iter()
-            .map(|part| self.slot_type(*part))
+            .map(|input| self.slot_type(*input))
             .enumerate()
             .find(|(_, found)| *found != ty)
         {
             return Err(BuildError::JoinTypes {
-                part,
+                input,
                 expected: ty.name,
                 found: found.name,
             });
         }
 
-        let grouped = ty.parts || parts.iter().any(|part| self.slot(*part).groups.is_some());
-        let mut inputs = parts.to_vec();
+        let grouped = ty.parts
+            || inputs
+                .iter()
+                .any(|input| self.slot(*input).groups.is_some());
+        let mut all = inputs.to_vec();
         if grouped {
-            for part in parts {
-                let groups = match self.slot(*part).groups {
+            for input in inputs {
+                let groups = match self.slot(*input).groups {
                     Some(groups) => groups,
                     None => self.no_groups(),
                 };
-                inputs.push(groups);
+                all.push(groups);
             }
         }
-        ("join", grouped, starts, &inputs).hash(&mut self.hasher);
+        ("join", grouped, starts, &all).hash(&mut self.hasher);
         let mut types = match grouped {
             true => vec![ty, u32::INFO],
             false => vec![ty],
@@ -693,7 +696,7 @@ impl ProgramBuilder {
         if starts {
             types.push(u32::INFO);
         }
-        let slots = self.push_op(OpKind::Join { grouped, starts }, inputs, types);
+        let slots = self.push_op(OpKind::Join { grouped, starts }, all, types);
         let decl = self.slot_mut(slots[0]);
         decl.cardinality = match grouped {
             true => Cardinality::Grouped,

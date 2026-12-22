@@ -948,7 +948,7 @@ fn values_are_right_while_kernels_compile_in_the_background() {
 
 mod join {
     use oneiroi_core::{
-        engine::Piece,
+        engine::GatherRange,
         store::{ContentKey, Store},
         types::DataType,
     };
@@ -1050,9 +1050,9 @@ mod join {
         assert!(!store.is_resident(remote));
 
         let moved = ContentKey::of_data(&u32::INFO, &[2]);
-        let pieces = [
-            Piece::whole(known, 3),
-            Piece {
+        let ranges = [
+            GatherRange::whole(known, 3),
+            GatherRange {
                 key: remote,
                 start: 1,
                 len: 2,
@@ -1060,7 +1060,7 @@ mod join {
                 clamp: 4,
             },
         ];
-        gpu.gather_pieces(&mut store, &pieces, moved);
+        gpu.gather_ranges(&mut store, &ranges, moved);
         assert!(!store.is_resident(moved));
         assert_eq!(gpu.stats().downloads, 0);
 

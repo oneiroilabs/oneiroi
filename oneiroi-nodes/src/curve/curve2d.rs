@@ -7,7 +7,7 @@ use oneiroi_core::node::{Inputs, Outputs, PortDecl};
 
 use super::{
     nurbs::{CurveSegment, clamped_uniform_knots, extract_segments},
-    shapes::{pieces_to_curve, polyline},
+    shapes::{beziers_to_curve, polyline},
 };
 
 /// How a [`CURVE_2D`] gets from point to point, by the index of its choice.
@@ -153,7 +153,7 @@ fn smooth(points: &[Vec2]) -> Vec<CurveSegment> {
             tangents[index + 1] = 3.0 / length * b * slope;
         }
     }
-    let pieces: Vec<[Vec4; 4]> = points
+    let beziers: Vec<[Vec4; 4]> = points
         .windows(2)
         .zip(tangents.windows(2))
         .map(|(pair, tangent)| {
@@ -167,7 +167,7 @@ fn smooth(points: &[Vec2]) -> Vec<CurveSegment> {
             .map(|point| point.extend(0.0).extend(1.0))
         })
         .collect();
-    pieces_to_curve(&pieces)
+    beziers_to_curve(&beziers)
 }
 
 #[cfg(test)]

@@ -135,20 +135,20 @@ fn ms_main(
         let at = vec2<u32>(local_vertex / (size.y + 1u), local_vertex % (size.y + 1u));
         let lod = mesh_lods[k];
         let uv = lod_uv(lod, levels, block + at);
-        let piece = lod_record_sub(mesh_records[k]);
+        let sub = lod_record_sub(mesh_records[k]);
         let ring = k * ring_count + at.x;
         var row = mesh_rows[ring];
         if (mesh_row_u[ring] != uv.x) {
-            row = sub_row(piece, uv.x);
+            row = sub_row(sub, uv.x);
         }
-        let point = sub_at(piece, row, uv);
+        let point = sub_at(sub, row, uv);
         var out: VertexOutput;
         out.position = args.view_projection * vec4<f32>(point.position, 1.0);
         out.normal = point.normal;
         out.detail = lod_vertex_detail(lod, point);
         // A meshlet: this mesh shader.
         out.meshlet = id;
-        material_vertex(&out, piece.piece, sub_uv(piece, uv), point);
+        material_vertex(&out, sub.shape, sub_uv(sub, uv), point);
         mesh_output.vertices[vertex] = out;
     }
     let triangles = count * triangle_count;

@@ -92,10 +92,10 @@ pub struct CullArgs {
     /// The word the first row starts at in its page, and how many there are.
     pub rows_offset: u32,
     pub rows: u32,
-    /// How many places for pieces each visible copy gets: see
+    /// How many places for elements each visible copy gets: see
     /// [`CopyArgs::slots`].
     pub slots: u32,
-    /// How many vertices a draw without mesh shaders has per piece.
+    /// How many vertices a draw without mesh shaders has per element.
     pub vertices: u32,
     pub _padding: u32,
 }
@@ -125,7 +125,7 @@ pub struct ScatterArgs {
     pub groups: u32,
     /// See [`CopyArgs::slots`].
     pub slots: u32,
-    /// How many vertices a draw without mesh shaders has per piece.
+    /// How many vertices a draw without mesh shaders has per element.
     pub vertices: u32,
     /// How far from its origin the shape reaches at scale 1: the radius of
     /// a sphere around every copy of it, before it is scaled.

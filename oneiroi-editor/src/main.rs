@@ -1315,7 +1315,7 @@ impl Editor {
             }
             Message::PortMoved(node, port, by) => match self.kind(node.into()) {
                 Some(NodeKind::Input) => self.document.move_param(&port, by),
-                Some(NodeKind::Join) => self.document.move_part(node.into(), &port, by),
+                Some(NodeKind::Join) => self.document.move_input(node.into(), &port, by),
                 _ => self.document.move_output(&port, by),
             },
             Message::PortRemoved(node, port) => match self.kind(node.into()) {
@@ -1956,7 +1956,7 @@ impl Editor {
         let mut rows = column![row![title, space::horizontal(), notes].align_y(Center)].spacing(6);
         if let Some(NodeKind::Join) = self.kind(node) {
             return container(scrollable(
-                self.parts_of_join(node, view, rows)
+                self.inputs_of_join(node, view, rows)
                     .padding(iced::Padding::ZERO.right(14)),
             ))
             .height(Fill)
@@ -2088,7 +2088,7 @@ impl Editor {
     }
 
     /// The parts of a join in their order: to move and to take away.
-    fn parts_of_join<'a>(
+    fn inputs_of_join<'a>(
         &'a self,
         node: NodeId,
         view: &NodeView,

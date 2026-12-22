@@ -40,7 +40,7 @@ struct DistributeMeasure {
 const DISTRIBUTE_STEP: f32 = 1e-3;
 const DISTRIBUTE_MAX_LEVEL: u32 = 16u;
 const DISTRIBUTE_MAX_BASE: u32 = 256u;
-const DISTRIBUTE_PIECES: u32 = 4u;
+const DISTRIBUTE_INTERVALS: u32 = 4u;
 
 fn distribute_mix(hash: u32, word: u32) -> u32 {
     return pcg(hash ^ word);
@@ -94,7 +94,7 @@ fn distribute_stretch(index: u32, p: vec3<f32>) -> f32 {
 }
 
 fn distribute_gauss(index: u32) -> vec2<f32> {
-    let piece = index / 3u;
+    let interval = index / 3u;
     var at = 0.5;
     var weight = 8.0 / 18.0;
     if (index % 3u == 0u) {
@@ -104,7 +104,7 @@ fn distribute_gauss(index: u32) -> vec2<f32> {
         at = 0.88729833;
         weight = 5.0 / 18.0;
     }
-    return vec2<f32>((f32(piece) + at) / f32(DISTRIBUTE_PIECES), weight / f32(DISTRIBUTE_PIECES));
+    return vec2<f32>((f32(interval) + at) / f32(DISTRIBUTE_INTERVALS), weight / f32(DISTRIBUTE_INTERVALS));
 }
 
 // How many candidates of the deepest level are kept, and how deep the
@@ -127,7 +127,7 @@ fn distribute_depth(measure: ptr<function, DistributeMeasure>, wanted: f32) {
 }
 
 fn distribute_measure(index: u32, density: f32, strategy: u32, spacing: u32) -> DistributeMeasure {
-    let per_axis = DISTRIBUTE_PIECES * 3u;
+    let per_axis = DISTRIBUTE_INTERVALS * 3u;
     var count = 1u;
     for (var axis = 0u; axis < DISTRIBUTE_DIMS; axis++) {
         count *= per_axis;

@@ -126,16 +126,16 @@ const TO_NURBS_PATCHES: u32 = 8u;
 fn to_nurbs_patch(index: u32) -> NurbsPatch {
     let sphere = in_surface(index / 8u);
     let k = index % 8u;
-    let piece = k / 4u;
-    let profile = to_nurbs_quarter(1.0, TO_NURBS_QUARTER * (f32(piece) - 1.0), 0.0, piece);
+    let quadrant = k / 4u;
+    let profile = to_nurbs_quarter(1.0, TO_NURBS_QUARTER * (f32(quadrant) - 1.0), 0.0, quadrant);
     return to_nurbs_revolved(profile, k % 4u, sphere.radii, sphere.rotation, sphere.origin);
 }
 "
     );
 
     fn patch(&self, index: u32) -> NurbsPatch {
-        let piece = index / 4;
-        let profile = quarter(1.0, QUARTER * (piece as f32 - 1.0), 0.0, piece);
+        let quadrant = index / 4;
+        let profile = quarter(1.0, QUARTER * (quadrant as f32 - 1.0), 0.0, quadrant);
         revolved(&profile, index % 4, self.radii(), self.frame())
     }
 }
@@ -151,8 +151,8 @@ const TO_NURBS_PATCHES: u32 = 16u;
 fn to_nurbs_patch(index: u32) -> NurbsPatch {
     let torus = in_surface(index / 16u);
     let k = index % 16u;
-    let piece = k / 4u;
-    let profile = to_nurbs_quarter(abs(torus.minor), TO_NURBS_QUARTER * f32(piece), torus.major, piece);
+    let quadrant = k / 4u;
+    let profile = to_nurbs_quarter(abs(torus.minor), TO_NURBS_QUARTER * f32(quadrant), torus.major, quadrant);
     return to_nurbs_revolved(profile, k % 4u, vec3<f32>(1.0), torus.rotation, torus.origin);
 }
 "
@@ -160,8 +160,8 @@ fn to_nurbs_patch(index: u32) -> NurbsPatch {
 
     fn patch(&self, index: u32) -> NurbsPatch {
         let (major, minor) = self.radii();
-        let piece = index / 4;
-        let profile = quarter(minor.abs(), QUARTER * piece as f32, major, piece);
+        let quadrant = index / 4;
+        let profile = quarter(minor.abs(), QUARTER * quadrant as f32, major, quadrant);
         revolved(&profile, index % 4, Vec3::ONE, self.frame())
     }
 }

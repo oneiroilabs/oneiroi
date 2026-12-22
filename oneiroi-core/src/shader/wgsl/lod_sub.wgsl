@@ -1,7 +1,7 @@
 // A piece of a patch: the part of it from `low` to `high` in `u` and `v`.
 // A patch which is not cut is a single piece from 0 to 1.
 struct Sub {
-    piece: PIECE,
+    shape: ELEMENT,
     low: vec2<f32>,
     high: vec2<f32>,
 }
@@ -11,14 +11,14 @@ struct Sub {
 const LOD_EMPTY: u32 = 0xffffffffu;
 const LOD_NO_BUCKET: u32 = 0xffffffffu;
 
-// Piece `sub` of `piece`: its place `i` along and `j` across out of `2^a`
+// Piece `sub` of `shape`: its place `i` along and `j` across out of `2^a`
 // along and `2^b` across, `i | j << 8 | a << 16 | b << 20`. The cuts are
 // powers of two, so where pieces meet both have exactly the same `u` or
 // `v`.
-fn sub_of(piece: PIECE, sub: u32) -> Sub {
+fn sub_of(shape: ELEMENT, sub: u32) -> Sub {
     let place = vec2<u32>(sub & 0xffu, (sub >> 8u) & 0xffu);
     let cuts = vec2<f32>(vec2<u32>(1u) << vec2<u32>((sub >> 16u) & 0xfu, (sub >> 20u) & 0xfu));
-    return Sub(piece, vec2<f32>(place) / cuts, vec2<f32>(place + vec2<u32>(1u)) / cuts);
+    return Sub(shape, vec2<f32>(place) / cuts, vec2<f32>(place + vec2<u32>(1u)) / cuts);
 }
 
 // Where `uv` of a piece is on its patch: exactly `low` at 0 and `high` at 1.
@@ -27,15 +27,15 @@ fn sub_uv(sub: Sub, uv: vec2<f32>) -> vec2<f32> {
 }
 
 fn sub_row(sub: Sub, u: f32) -> SurfaceRow {
-    return surface_row(sub.piece, sub_uv(sub, vec2<f32>(u, 0.0)).x);
+    return surface_row(sub.shape, sub_uv(sub, vec2<f32>(u, 0.0)).x);
 }
 
 fn sub_at(sub: Sub, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
-    return surface_at(sub.piece, row, sub_uv(sub, uv));
+    return surface_at(sub.shape, row, sub_uv(sub, uv));
 }
 
 fn sub_point(sub: Sub, uv: vec2<f32>) -> SurfacePoint {
-    return surface_point(sub.piece, sub_uv(sub, uv));
+    return surface_point(sub.shape, sub_uv(sub, uv));
 }
 
 // Which way the points looked at so far face, see `lod_look`.

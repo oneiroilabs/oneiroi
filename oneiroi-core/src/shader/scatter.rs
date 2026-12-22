@@ -126,7 +126,7 @@ fn base_of(index: u32) -> u32 {{
     return args.offset + index * STRIDE;
 }}
 
-fn element(index: u32) -> {piece} {{
+fn element(index: u32) -> {element} {{
     let base = base_of(index);
     return {read_source};
 }}
@@ -156,7 +156,7 @@ fn align_of(index: u32) -> u32 {{
         fade = SCATTER_FADE,
         header = SCATTER_HEADER_WORDS,
         item = SCATTER_ITEM_WORDS,
-        piece = ty.wgsl,
+        element = ty.wgsl,
         read_source = read_element(ty, "page", "base"),
         read_recipe = read_element(recipe, "page", "base"),
     );

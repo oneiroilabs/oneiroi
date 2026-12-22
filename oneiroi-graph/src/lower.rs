@@ -725,14 +725,14 @@ impl<'a> Lowerer<'a> {
         if !self.visiting.insert(id) {
             return Err(at(None, LowerErrorKind::Cycle));
         }
-        let parts: Vec<(String, Input)> = self
+        let inputs: Vec<(String, Input)> = self
             .graph
-            .join_parts(id)
+            .join_inputs(id)
             .into_iter()
             .map(|(name, input)| (name.to_owned(), input.clone()))
             .collect();
-        let mut slots = Vec::with_capacity(parts.len());
-        for (name, input) in &parts {
+        let mut slots = Vec::with_capacity(inputs.len());
+        for (name, input) in &inputs {
             let Input::Link { node, output, each } = input else {
                 return Err(at(Some(name), LowerErrorKind::NeedsLink));
             };

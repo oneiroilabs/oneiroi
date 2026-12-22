@@ -106,7 +106,7 @@ fn distribute_points<D: Distributable>(inputs: &Inputs<'_>, outputs: &mut Output
     let tasks = inputs.tasks();
     let runs = parallel::even(
         shape.len(),
-        parallel::parts(
+        parallel::chunks(
             tasks,
             shape.len(),
             shape.len().saturating_mul(MEASURE_WORK),
@@ -143,7 +143,7 @@ const MEASURE_WORK: usize = 150;
 fn distribute_kernel<S: Surface + Distributable + Shape>() -> &'static [GpuKernel] {
     let wgsl = format!(
         "{functions}
-fn element(index: u32) -> {piece} {{
+fn element(index: u32) -> {element} {{
     return in_shape(index);
 }}
 
@@ -189,7 +189,7 @@ fn distribute_points(index: u32) -> {distributed} {{
 }}
 ",
         functions = distribute_surface(<S as Surface>::WGSL, <S as DataType>::WGSL),
-        piece = <S as DataType>::WGSL,
+        element = <S as DataType>::WGSL,
         distributed = <Distributed<S> as DataType>::WGSL,
     );
     let kernel = GpuKernel {
