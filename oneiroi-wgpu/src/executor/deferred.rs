@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use oneiroi_core::{
-    engine::{CpuExecutor, Executor, Piece, Work},
+    engine::{CpuExecutor, Executor, Metrics, Piece, Work},
     store::{ContentKey, Store},
     tasks::TaskPool,
 };
@@ -20,13 +20,29 @@ use super::GpuExecutor;
 pub struct DeferredExecutor {
     gpu: Option<GpuExecutor>,
     cpu: CpuExecutor,
+    metrics: Metrics,
 }
 
 impl DeferredExecutor {
     pub fn attach(&mut self, device: wgpu::Device, queue: wgpu::Queue) {
         let mut gpu = GpuExecutor::new(device, queue);
         gpu.set_tasks(self.cpu.tasks().clone());
+        gpu.set_metrics(self.metrics);
         self.gpu = Some(gpu);
+    }
+
+    /// What is measured, see [`GpuExecutor::set_metrics`]: also by the
+    /// executor of a device attached later.
+    pub fn set_metrics(&mut self, metrics: Metrics) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.set_metrics(metrics);
+        }
+        self.cpu.set_metrics(metrics);
+        self.metrics = metrics;
+    }
+
+    pub fn metrics(&self) -> Metrics {
+        self.metrics
     }
 
     /// Where the CPU kernels split their work up, see [`CpuExecutor::set_tasks`].

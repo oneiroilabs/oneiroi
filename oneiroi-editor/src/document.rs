@@ -12,7 +12,7 @@ use std::{
 use glam::{Vec2, Vec3};
 use oneiroi_core::program::ProgramId;
 use oneiroi_core::{
-    engine::{Engine, Instance, Overflow},
+    engine::{Engine, Instance, Metrics, Overflow},
     material::{IMAGE, MaterialSettings, TextureDecl},
     node::{Card, Drawable, Items, NodeRegistry, PortType},
     store::ContentKey,
@@ -35,7 +35,7 @@ use oneiroi_nodes::{
         label_of, markdown,
     },
 };
-use oneiroi_wgpu::{DeferredExecutor, LevelStats, orbit::OrbitCamera};
+use oneiroi_wgpu::{DeferredExecutor, LevelStats, PassTime, orbit::OrbitCamera};
 
 use crate::monitor::FrameTimes;
 
@@ -252,8 +252,14 @@ pub struct Session {
     ran: usize,
     /// How many of those ran on the GPU.
     ran_on_gpu: usize,
-    /// The levels of the last run which ran something, in order.
+    /// The levels of the last run which ran something, in order, with
+    /// the device's time once it arrived, see [`Session::receive_times`].
     pub levels: Vec<LevelStats>,
+    /// The passes of the draw of the latest frame whose timestamps
+    /// arrived, while the device is measured.
+    pub draw_times: Vec<PassTime>,
+    /// Whether the draw measures the device's time, see [`Metrics::Gpu`].
+    pub measures_gpu: bool,
     /// What the preview draws surfaces with, once it drew one.
     pub drawn_with: Option<&'static str>,
     /// How many triangles the preview drew the last time they were counted.
@@ -341,6 +347,8 @@ impl Session {
             ran: 0,
             ran_on_gpu: 0,
             levels: Vec::new(),
+            draw_times: Vec::new(),
+            measures_gpu: false,
             drawn_with: None,
             triangles: None,
             turned_away: None,
@@ -440,10 +448,6 @@ impl Session {
         self.ran_on_gpu += on_gpu(&self.engine) - before;
         self.overflows = self.engine.overflows().to_vec();
         if ran > 0 {
-            if let Some(gpu) = self.engine.executor().gpu() {
-                self.levels.clear();
-                self.levels.extend_from_slice(gpu.levels());
-            }
             self.engine.end_frame(BUDGET_WORDS);
         }
         let took = start.elapsed();
@@ -455,6 +459,27 @@ impl Session {
             took.as_secs_f64() * 1e3
         ));
         ran
+    }
+
+    /// What the graph measures of itself from now on, see
+    /// [`DeferredExecutor::set_metrics`].
+    pub fn set_metrics(&mut self, metrics: Metrics) {
+        let executor = self.engine.executor_mut();
+        if executor.metrics() != metrics {
+            executor.set_metrics(metrics);
+        }
+    }
+
+    /// Takes over the levels of the last run, and the device's time of
+    /// those whose timestamps arrived since. Never waits for the device.
+    pub fn receive_times(&mut self) {
+        if let Some(gpu) = self.engine.executor_mut().gpu_mut() {
+            gpu.receive_times();
+            // Only a run which ran something has levels, so they are those
+            // of the last run which did.
+            self.levels.clear();
+            self.levels.extend_from_slice(gpu.levels());
+        }
     }
 
     /// The mesh which is shown, brought over from the GPU if need be.

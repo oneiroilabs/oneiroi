@@ -26,7 +26,7 @@ impl GpuExecutor {
 
     /// Brings the buffers up to date with the pages of the store.
     pub(super) fn upload(&mut self, store: &mut Store) {
-        let start = std::time::Instant::now();
+        let start = self.phases.start();
         self.upload_untimed(store);
         self.phases.since("upload", start);
     }
@@ -108,13 +108,15 @@ impl GpuExecutor {
     }
 
     pub(super) fn timed_download(&mut self, store: &mut Store, keys: &[ContentKey]) {
-        let start = std::time::Instant::now();
+        let start = self.phases.start();
         let submitted = self.phases.get("submit");
         self.download_untimed(store, keys);
         // What was recorded is handed over first, which counts as submitting.
         let submitting = self.phases.get("submit") - submitted;
-        self.phases
-            .add("download", start.elapsed().saturating_sub(submitting));
+        if let Some(start) = start {
+            self.phases
+                .add("download", start.elapsed().saturating_sub(submitting));
+        }
     }
 
     fn download_untimed(&mut self, store: &mut Store, keys: &[ContentKey]) {
