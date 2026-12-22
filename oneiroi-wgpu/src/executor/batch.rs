@@ -15,7 +15,7 @@ use super::{GpuExecutor, pipelines::passes, record::Dispatch};
 /// How many workgroups without anything to do cost about as much as
 /// another dispatch. wgpu puts a barrier between any two, which waits until
 /// the first is done, so this is what the device starts in that time.
-const DISPATCH_IN_WORKGROUPS: u64 = 4096;
+const DISPATCH_IN_WORKGROUPS: u64 = 16384;
 
 /// Calls of one node to run on the GPU together, with what is known before
 /// they do. Kept flat, so that a call costs no allocation of its own.
