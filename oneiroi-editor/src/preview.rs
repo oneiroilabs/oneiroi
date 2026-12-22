@@ -697,9 +697,9 @@ impl Shot {
                 // into its shadow map in a view of its own after the views
                 // of the camera. Copies on points cast none yet.
                 let sky = *pipeline.environment.sky();
-                let shadow = session
-                    .bounds()
-                    .filter(|_| sky.sun_illuminance > 0.0)
+                let shadow = (sky.sun_illuminance > 0.0)
+                    .then(|| session.bounds())
+                    .flatten()
                     .map(|(center, radius)| SunShadow::around(&sky, center, radius));
                 pipeline.stage.cast_shadows(shadow);
                 let shadow_view = shadow.map(|shadow| DrawView {

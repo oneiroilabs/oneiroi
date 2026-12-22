@@ -5,7 +5,7 @@
 
 use std::{
     cell::OnceCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, LazyLock, Mutex},
 };
 
@@ -278,6 +278,8 @@ pub struct Session {
     overflows: Vec<Overflow>,
     /// The shapes of the instances which are shown.
     summaries: Vec<ShapeSummary>,
+    /// The spheres around the values which are shown.
+    bounds: Bounds,
     /// The materials of what is shown, see [`Drawn::material`]. `None`
     /// where not all of the constants of one are there.
     pub materials: Vec<Option<ShownMaterial>>,
@@ -337,6 +339,30 @@ pub struct ShapeSummary {
     pub slots: u32,
 }
 
+/// Center and radius.
+type Sphere = (Vec3, f32);
+
+/// The spheres around what is shown, which take reading every row of its
+/// instances to find.
+#[derive(Default)]
+struct Bounds {
+    /// Around all of it, for the [`Session::generation`] it was found for.
+    scene: Option<(u64, Option<Sphere>)>,
+    /// Around each value, `None` around an empty one.
+    values: HashMap<BoundsKey, Option<Sphere>>,
+}
+
+/// The keys of a value and of the shape its instances refer to.
+type BoundsKey = (ContentKey, Option<(ContentKey, ContentKey)>);
+
+/// A sphere around the box around `spheres`.
+fn around(spheres: impl Iterator<Item = Sphere>) -> Option<Sphere> {
+    let (min, max) = spheres.fold((Vec3::MAX, Vec3::MIN), |(min, max), (center, radius)| {
+        (min.min(center - radius), max.max(center + radius))
+    });
+    (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+}
+
 /// The editor has the machine to itself: kernels split their work up over
 /// a pool of a thread per core, shared by every document.
 fn executor() -> DeferredExecutor {
@@ -366,6 +392,7 @@ impl Session {
             baking: false,
             overflows: Vec::new(),
             summaries: Vec::new(),
+            bounds: Bounds::default(),
             materials: Vec::new(),
             camera: None,
             times: FrameTimes::default(),
@@ -455,6 +482,9 @@ impl Session {
             if let Shown::Drawn(drawn) = &shown {
                 self.summaries
                     .retain(|summary| drawn.iter().any(|drawn| drawn.shape == Some(summary.key)));
+                let shown: HashSet<BoundsKey> =
+                    drawn.iter().map(|drawn| (drawn.key, drawn.shape)).collect();
+                self.bounds.values.retain(|key, _| shown.contains(key));
             }
             self.shown = shown;
             self.generation += 1;
@@ -585,36 +615,31 @@ impl Session {
 
     /// A sphere around all instances: the one around each group of the
     /// shape, put where every instance is, and a sphere around those.
+    /// `None` while the values are not there.
     fn instances_bounds(
         &mut self,
         rows: ContentKey,
         drawable: &Drawable,
         elements: ContentKey,
         groups: ContentKey,
-    ) -> Option<(Vec3, f32)> {
+    ) -> Option<Option<Sphere>> {
         let spheres = self
             .shape_summary(drawable, elements, groups)?
             .spheres
             .clone();
         let rows = self.engine.fetch_key::<InstanceRow>(rows)?;
-        let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
-        for row in rows {
-            let Some([x, y, z, radius]) = spheres.get(row.group as usize).copied() else {
-                continue;
-            };
-            if radius < 0.0 {
-                continue;
-            }
-            let center = row.transform.point(Vec3::new(x, y, z));
-            let radius = radius * row.transform.scale.abs();
-            min = min.min(center - radius);
-            max = max.max(center + radius);
-        }
-        (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+        Some(around(rows.iter().filter_map(|row| {
+            let [x, y, z, radius] = *spheres.get(row.group as usize)?;
+            (radius >= 0.0).then(|| {
+                let center = row.transform.point(Vec3::new(x, y, z));
+                (center, radius * row.transform.scale.abs())
+            })
+        })))
     }
 
     /// A sphere around copies on points: around the shape the points are
     /// spread over, as far out as the largest copy reaches.
+    /// `None` while the values are not there.
     fn scattered_bounds(
         &mut self,
         key: ContentKey,
@@ -622,7 +647,7 @@ impl Session {
         source: &Drawable,
         elements: ContentKey,
         groups: ContentKey,
-    ) -> Option<(Vec3, f32)> {
+    ) -> Option<Option<Sphere>> {
         let reach = self
             .shape_summary(drawable, elements, groups)?
             .spheres
@@ -641,57 +666,58 @@ impl Session {
             sources.extend_from_slice(&element[..source_words]);
             scale = scale.max(f32::from_bits(element[stride - 2]).abs());
         }
-        let (center, radius) = (source.bounds)(&sources)?;
-        Some((center, radius + reach * scale))
+        let around = (source.bounds)(&sources);
+        Some(around.map(|(center, radius)| (center, radius + reach * scale)))
     }
 
-    /// Center and radius of a sphere around what is shown.
-    pub fn bounds(&mut self) -> Option<(Vec3, f32)> {
-        self.run();
-        match self.shown.clone() {
-            Shown::Nothing => None,
-            Shown::Drawn(drawn) => {
-                // A sphere around the spheres around each of them.
-                let spheres: Vec<_> = drawn
-                    .iter()
-                    .filter_map(|drawn| match drawn.shape {
-                        None => {
-                            let (center, radius) =
-                                (drawn.drawable.bounds)(self.engine.fetch_key::<u32>(drawn.key)?)?;
-                            Some((center, radius))
-                        }
-                        Some((elements, groups)) => match drawn.source {
-                            Some(source) => self.scattered_bounds(
-                                drawn.key,
-                                &drawn.drawable,
-                                &source,
-                                elements,
-                                groups,
-                            ),
-                            None => {
-                                self.instances_bounds(drawn.key, &drawn.drawable, elements, groups)
-                            }
-                        },
-                    })
-                    .collect();
-                let (min, max) =
-                    spheres
-                        .iter()
-                        .fold((Vec3::MAX, Vec3::MIN), |(min, max), (center, radius)| {
-                            (min.min(center - radius), max.max(center + radius))
-                        });
-                (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+    /// A sphere around a value which is drawn, found once for as long as
+    /// it is shown. `None` while the value is not there.
+    fn drawn_bounds(&mut self, drawn: &Drawn) -> Option<Option<Sphere>> {
+        let key = (drawn.key, drawn.shape);
+        if let Some(known) = self.bounds.values.get(&key) {
+            return Some(*known);
+        }
+        let drawable = &drawn.drawable;
+        let sphere = match (drawn.shape, drawn.source) {
+            (None, _) => (drawable.bounds)(self.engine.fetch_key::<u32>(drawn.key)?),
+            (Some((elements, groups)), Some(source)) => {
+                self.scattered_bounds(drawn.key, drawable, &source, elements, groups)?
             }
+            (Some((elements, groups)), None) => {
+                self.instances_bounds(drawn.key, drawable, elements, groups)?
+            }
+        };
+        self.bounds.values.insert(key, sphere);
+        Some(sphere)
+    }
+
+    /// Center and radius of a sphere around what is shown. Reads the values
+    /// back from the GPU the first time they are asked for.
+    pub fn bounds(&mut self) -> Option<Sphere> {
+        self.run();
+        if let Some((generation, scene)) = self.bounds.scene
+            && generation == self.generation
+        {
+            return scene;
+        }
+        // Not kept while something is missing, which may come yet.
+        let mut complete = true;
+        let scene = match self.shown.clone() {
+            Shown::Nothing => None,
+            Shown::Drawn(drawn) => around(drawn.iter().filter_map(|drawn| {
+                let sphere = self.drawn_bounds(drawn);
+                complete &= sphere.is_some();
+                sphere.flatten()
+            })),
             Shown::Mesh { positions, .. } => {
                 let positions = self.engine.fetch_key::<Vec3>(positions)?;
-                let (min, max) = positions
-                    .iter()
-                    .fold((Vec3::MAX, Vec3::MIN), |(min, max), p| {
-                        (min.min(*p), max.max(*p))
-                    });
-                (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+                around(positions.iter().map(|&position| (position, 0.0)))
             }
+        };
+        if complete {
+            self.bounds.scene = Some((self.generation, scene));
         }
+        scene
     }
 }
 
@@ -2915,6 +2941,55 @@ mod tests {
         assert_eq!(patches, 5 + 2);
         let (center, radius) = session.bounds().unwrap();
         assert!(radius > 3.0 && (center.y - 3.5).abs() < 0.5);
+    }
+
+    /// Bounds are asked for in every frame which casts shadows: only a value
+    /// which was not shown before is looked at, and the sphere is around
+    /// those which were as well.
+    #[test]
+    fn bounds_look_at_each_value_once() {
+        use std::cell::Cell;
+
+        thread_local!(static LOOKED: Cell<usize> = const { Cell::new(0) });
+        // A sphere for each kind of value, far from that of the other.
+        fn segments(_: &[u32]) -> Option<Sphere> {
+            LOOKED.set(LOOKED.get() + 1);
+            Some((Vec3::new(-10.0, 0.0, 0.0), 1.0))
+        }
+        fn patches(_: &[u32]) -> Option<Sphere> {
+            LOOKED.set(LOOKED.get() + 1);
+            Some((Vec3::new(10.0, 0.0, 0.0), 1.0))
+        }
+
+        let mut document = Document::example();
+        let [curve, _, sweep] = nodes(&document);
+        let mut drawn = |node, bounds| {
+            document.set_display(Some(node));
+            document.session().lock().unwrap().run();
+            let Shown::Drawn(drawn) = document.shown() else {
+                panic!("it can be drawn");
+            };
+            let mut drawn = drawn[0];
+            drawn.drawable.bounds = bounds;
+            drawn
+        };
+        let curve = drawn(curve, segments);
+        let sweep = drawn(sweep, patches);
+
+        let session = document.session();
+        let mut session = session.lock().unwrap();
+        let mut bounds = |shown: &[&Drawn]| {
+            session.show(Shown::Drawn(shown.iter().map(|drawn| **drawn).collect()));
+            let before = LOOKED.get();
+            let (center, radius) = session.bounds().unwrap();
+            assert_eq!(session.bounds(), Some((center, radius)));
+            (center.x, radius > 10.0, LOOKED.get() - before)
+        };
+        assert_eq!(bounds(&[&curve]), (-10.0, false, 1));
+        assert_eq!(bounds(&[&curve, &sweep]), (0.0, true, 1));
+        assert_eq!(bounds(&[&sweep]), (10.0, false, 0));
+        // What is not shown anymore is forgotten.
+        assert_eq!(bounds(&[&curve, &sweep]), (0.0, true, 1));
     }
 
     #[test]
