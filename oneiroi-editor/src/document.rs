@@ -13,8 +13,8 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::program::ProgramId;
 use oneiroi_core::{
     engine::{Engine, Instance, Metrics, Overflow},
-    material::{IMAGE, MaterialSettings, TextureDecl},
-    node::{Cardinality, Drawable, Items, NodeRegistry, PortType, SingleStep},
+    material::IMAGE,
+    node::{Cardinality, Drawable, Items, NodeRegistry, PortType},
     store::ContentKey,
     tasks::RayonPool,
     types::{CopyRow, DataType, Scalar, Trait, TypeInfo},
@@ -35,7 +35,10 @@ use oneiroi_nodes::{
         label_of, markdown,
     },
 };
-use oneiroi_wgpu::{DeferredExecutor, LevelStats, PassTime, orbit::OrbitCamera};
+use oneiroi_wgpu::{
+    DeferredExecutor, DrawItem, DrawItems, ItemMaterial, LevelStats, PassTime, ShapeSummary,
+    orbit::OrbitCamera,
+};
 
 use crate::environment::Light;
 use crate::monitor::FrameTimes;
@@ -156,43 +159,6 @@ pub struct NodeView {
     pub outputs: Vec<PortView>,
     /// Whether the registry knows the node.
     pub known: bool,
-}
-
-/// A value the GPU draws as it is, without a mesh in between. For
-/// instances, `key` is their rows and `shape` the elements and offsets of
-/// the shape they refer to.
-#[derive(Debug, Clone, Copy)]
-pub struct DrawItem {
-    pub key: ContentKey,
-    pub drawable: Drawable,
-    pub shape: Option<(ContentKey, ContentKey)>,
-    /// For copies on points, how the shape the points are spread over is
-    /// drawn, which says how to evaluate it: see [`Drawable::scatter`].
-    pub source: Option<Drawable>,
-    /// The material it is drawn with.
-    pub material: Option<u32>,
-}
-
-impl PartialEq for DrawItem {
-    fn eq(&self, other: &Self) -> bool {
-        (self.key, self.drawable.ty, self.shape, self.material)
-            == (other.key, other.drawable.ty, other.shape, other.material)
-    }
-}
-
-/// A material of what is shown: its shader, and where its constants are.
-#[derive(Debug, Clone)]
-pub struct ItemMaterial {
-    pub wgsl: Arc<str>,
-    pub structure: u64,
-    pub settings: MaterialSettings,
-    /// The outputs which are its constants, in the order it reads them.
-    pub constants: Vec<ContentKey>,
-    /// The images it reads, in the order it reads them.
-    pub textures: Box<[TextureDecl]>,
-    /// Whether it is drawn baked, see
-    /// [`bake_plan`](oneiroi_core::material::bake_plan).
-    pub bake: Option<oneiroi_core::material::BakePlan>,
 }
 
 /// What the preview shows of the displayed node.
@@ -339,7 +305,7 @@ pub struct Session {
     /// The graphs which ran for fewer elements than they were given.
     overflows: Vec<Overflow>,
     /// The shapes of the instances which are shown.
-    summaries: Vec<ShapeSummary>,
+    summaries: Vec<Arc<ShapeSummary>>,
     /// The spheres around the values which are shown.
     bounds: Bounds,
     /// The camera the preview drew with last, which gizmos are drawn with.
@@ -380,21 +346,6 @@ pub struct Counts {
     pub drawn_with: Option<&'static str>,
     /// The triangles drawn, and those facing away which were not.
     pub triangles: Option<(u32, u32)>,
-}
-
-/// What drawing instances needs to know of the shape they refer to, see
-/// [`Session::shape_summary`].
-#[derive(Debug, Clone)]
-pub struct ShapeSummary {
-    /// The keys of the shape and of its offsets.
-    key: (ContentKey, ContentKey),
-    /// Center and radius around each group, a negative radius for an
-    /// empty one.
-    pub spheres: Vec<[f32; 4]>,
-    /// See [`Drawable::single_step`].
-    pub single_step: Option<SingleStep>,
-    /// How many elements the longest group has.
-    pub slots: u32,
 }
 
 /// Center and radius.
@@ -708,46 +659,19 @@ impl Session {
         drawable: &Drawable,
         elements: ContentKey,
         groups: ContentKey,
-    ) -> Option<&ShapeSummary> {
+    ) -> Option<&Arc<ShapeSummary>> {
         let key = (elements, groups);
         if !self.summaries.iter().any(|summary| summary.key == key) {
-            let shape = drawable.ty.prototype?;
             let words = self.engine.fetch_key::<u32>(elements)?.to_vec();
-            let offsets = self.engine.fetch_key::<u32>(groups)?.to_vec();
-            let len = words.len() / shape.words as usize;
-            let ranges: Vec<std::ops::Range<usize>> = match offsets.is_empty() {
-                true => vec![0..len],
-                false => offsets
-                    .windows(2)
-                    .map(|pair| (pair[0] as usize).min(len)..(pair[1] as usize).min(len))
-                    .collect(),
-            };
-            let at = |index: usize| index * shape.words as usize;
-            let spheres = ranges
-                .iter()
-                .map(
-                    |range| match (drawable.bounds)(&words[at(range.start)..at(range.end)]) {
-                        Some((center, radius)) => center.extend(radius).to_array(),
-                        None => [0.0, 0.0, 0.0, -1.0],
-                    },
-                )
-                .collect();
-            self.summaries.push(ShapeSummary {
-                key,
-                spheres,
-                single_step: (drawable.single_step)(&words),
-                slots: ranges
-                    .iter()
-                    .map(|range| range.len() as u32)
-                    .max()
-                    .unwrap_or(0),
-            });
+            let offsets = self.engine.fetch_key::<u32>(groups)?;
+            let summary = ShapeSummary::new(drawable, key, &words, offsets)?;
+            self.summaries.push(Arc::new(summary));
         }
         self.known_summary(key)
     }
 
     /// The [`Session::shape_summary`] of a shape which was asked for before.
-    pub fn known_summary(&self, shape: (ContentKey, ContentKey)) -> Option<&ShapeSummary> {
+    pub fn known_summary(&self, shape: (ContentKey, ContentKey)) -> Option<&Arc<ShapeSummary>> {
         self.summaries.iter().find(|summary| summary.key == shape)
     }
 
@@ -2740,52 +2664,8 @@ impl Document {
                 .then(|| session.engine.output_key(&instance, name))
                 .flatten()
         };
-        // Each material once, however many outputs are drawn with it. One
-        // whose constants are not all there is left out.
-        let materials: Vec<Option<ItemMaterial>> = program
-            .materials
-            .iter()
-            .map(|material| {
-                let constants = material
-                    .constants
-                    .iter()
-                    .map(|&output| session.engine.output_key_at(&instance, output as usize))
-                    .collect::<Option<Vec<_>>>()?;
-                Some(ItemMaterial {
-                    wgsl: material.wgsl.clone(),
-                    structure: material.structure,
-                    settings: material.settings,
-                    constants,
-                    textures: material.textures.clone(),
-                    bake: material.bake,
-                })
-            })
-            .collect();
-        // By index: outputs of one name are one value, like the slices of
-        // one drawn with several materials.
-        let drawn: Vec<_> = program
-            .outputs
-            .iter()
-            .enumerate()
-            .filter_map(|(index, output)| {
-                let drawable = *self.registry.drawable(&program.slot(output.slot).ty)?;
-                let key = session.engine.output_key_at(&instance, index)?;
-                let shape = session.engine.prototype_keys_at(&instance, index);
-                let source = drawable
-                    .scatter
-                    .and_then(|types| self.registry.drawable(&types.source).copied());
-                let material = output
-                    .material
-                    .filter(|&material| materials[material as usize].is_some());
-                Some(DrawItem {
-                    key,
-                    drawable,
-                    shape,
-                    source,
-                    material,
-                })
-            })
-            .collect();
+        let DrawItems { drawn, materials } =
+            DrawItems::of(&session.engine, &self.registry, &instance);
         let drawn = (!drawn.is_empty()).then_some(PreviewContent::Items(drawn));
         let mesh = || {
             Some(PreviewContent::Mesh {
@@ -3624,7 +3504,7 @@ mod tests {
         // view, a draw for each shader.
         let store = engine.parts_mut().0;
         assert_eq!(
-            crate::preview::slices_of(&drawn, |key| store.get(key)),
+            oneiroi_wgpu::items::slices_of(&drawn, |key| store.get(key)),
             [0..2]
         );
     }

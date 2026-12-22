@@ -236,8 +236,8 @@ impl Tonemapper {
     ) {
         let mut words = [0f32; 20];
         words[..16].copy_from_slice(&view_projection.inverse().to_cols_array());
-        words[16] = environment.exposed();
-        words[17] = SKY_LOD;
+        words[16..19].copy_from_slice(&environment.exposed().to_array());
+        words[19] = SKY_LOD;
         queue.write_buffer(&self.sky_uniform, 0, bytemuck::cast_slice(&words));
         let (glossy, sampler) = environment.glossy();
         if self.sky.as_ref().is_some_and(|(made, _)| made == glossy) {

@@ -16,14 +16,18 @@ pub struct LightingArgs {
     /// The illuminance of the sun times its colour, exposed.
     pub sun: [f32; 4],
     /// How much brighter the environment is drawn than it is stored,
-    /// exposed.
-    pub environment: f32,
+    /// exposed, per channel.
+    pub environment: [f32; 3],
     /// How many mips the glossy cube map has.
     pub mips: f32,
     /// `1` where the sun casts shadows into the shadow map, `0` where not.
     pub shadowed: f32,
     /// The size of a texel of the shadow map, in world units.
     pub shadow_texel: f32,
+    /// How much of the environment a surface scatters, on top of its
+    /// colour: `1` for light which is really there.
+    pub scattered: f32,
+    pub _padding: f32,
     /// From the world to the clip space of the shadow map, column-major,
     /// with reversed depth.
     pub shadow: [[f32; 4]; 4],
@@ -38,6 +42,10 @@ pub struct DrawArgs {
     /// Points from what is drawn towards the light.
     pub light: [f32; 4],
     pub color: [f32; 4],
+    /// From where what is drawn is itself into the world, the three rows
+    /// of an affine transform: what a material sees and is lit by. The
+    /// camera of `view_projection` sees it before that.
+    pub world: [[f32; 4]; 3],
     /// The word the first element starts at in the page.
     pub offset: u32,
     /// Steps along every element.
@@ -153,6 +161,10 @@ pub struct LodArgs {
     /// the way back towards it, `w = 0`: see [`eye_of`]. Pieces which
     /// face away from it are not drawn.
     pub eye: [f32; 4],
+    /// From where what is drawn is itself into the world, the three rows
+    /// of an affine transform: what a material sees and is lit by. The
+    /// camera of `view_projection` sees it before that.
+    pub world: [[f32; 4]; 3],
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
     /// How far what is drawn may be off from the surface on screen, in

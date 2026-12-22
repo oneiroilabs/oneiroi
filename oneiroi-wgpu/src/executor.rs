@@ -196,11 +196,6 @@ impl GpuExecutor {
     }
 
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        // Without it a lost device shows up only later, as some buffer
-        // which is invalid, far away from why.
-        device.set_device_lost_callback(|reason, message| {
-            eprintln!("oneiroi: the GPU device was lost ({reason:?}): {message}");
-        });
         let features = device.features();
         let caps = DeviceCaps {
             subgroups: features.contains(wgpu::Features::SUBGROUP),

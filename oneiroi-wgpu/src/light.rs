@@ -128,6 +128,10 @@ pub struct Environment {
     /// How much brighter the light from around is drawn than it is stored,
     /// before the exposure.
     intensity: f32,
+    /// What the light from around is multiplied by, a colour.
+    tint: Vec3,
+    /// See [`Environment::set_scattered`].
+    scattered: f32,
     args: wgpu::Buffer,
     /// What `args` was last written with, shared by clones like the
     /// buffer: every view of a frame looks from the same eye, so most
@@ -364,6 +368,8 @@ impl Environment {
         let environment = Self {
             sky,
             intensity,
+            tint: Vec3::ONE,
+            scattered: 1.0,
             args,
             written: Arc::new(Mutex::new(None)),
             sh,
@@ -575,9 +581,9 @@ impl Environment {
     }
 
     /// How much brighter the light from around is drawn than it is stored,
-    /// exposed.
-    pub fn exposed(&self) -> f32 {
-        self.intensity * self.sky.exposure()
+    /// exposed, per channel.
+    pub fn exposed(&self) -> Vec3 {
+        self.tint * self.intensity * self.sky.exposure()
     }
 
     /// How much brighter the light from around is drawn than it is stored.
@@ -592,6 +598,32 @@ impl Environment {
         self.intensity = intensity;
     }
 
+    /// Draws the light from around in the colour of `tint` times its own
+    /// from now on. Nothing is prefiltered again for it.
+    pub fn set_tint(&mut self, tint: Vec3) {
+        self.tint = tint;
+    }
+
+    /// Has surfaces scatter only `share` of the light from around from now on,
+    /// what they reflect stays: for a host whose ambient light is made up that
+    /// way.
+    pub fn set_scattered(&mut self, share: f32) {
+        self.scattered = share;
+    }
+
+    /// Lights with another sun and exposure from now on, those of `sky`.
+    /// Nothing is prefiltered again: the light from around stays as it was
+    /// made, also a glow around the sun.
+    pub fn set_sun(&mut self, sky: &Sky) {
+        self.sky = Sky {
+            sun_direction: sky.sun_direction,
+            sun_illuminance: sky.sun_illuminance,
+            sun_color: sky.sun_color,
+            ev100: sky.ev100,
+            ..self.sky
+        };
+    }
+
     /// Lights what is drawn with it next as seen from `eye`, see
     /// [`eye_of`](oneiroi_core::shader::eye_of), in the shadows the sun
     /// casts into [`Environment::shadow_map`] from `shadow`, if any.
@@ -599,7 +631,6 @@ impl Environment {
         let sky = &self.sky;
         let exposure = sky.exposure();
         let sun = sky.sun_color * sky.sun_illuminance * exposure;
-        let environment = self.exposed();
         let args = LightingArgs {
             eye,
             sun_direction: sky
@@ -608,10 +639,12 @@ impl Environment {
                 .extend(0.0)
                 .to_array(),
             sun: sun.extend(0.0).to_array(),
-            environment,
+            environment: self.exposed().to_array(),
             mips: GLOSSY_MIPS as f32,
             shadowed: f32::from(u8::from(shadow.is_some())),
             shadow_texel: shadow.map_or(0.0, |shadow| shadow.texel),
+            scattered: self.scattered,
+            _padding: 0.0,
             shadow: shadow
                 .map_or(Mat4::IDENTITY, |shadow| shadow.view_projection)
                 .to_cols_array_2d(),

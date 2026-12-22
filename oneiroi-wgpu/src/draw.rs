@@ -28,7 +28,7 @@ pub use times::{PassKind, PassTime};
 
 use std::{collections::HashMap, sync::Mutex};
 
-use glam::{Mat4, Vec3};
+use glam::{Affine3A, Mat4, Vec3};
 use oneiroi_core::shader::{LodColors, ShaderError};
 
 use crate::{
@@ -40,9 +40,9 @@ use crate::{
 use self::{
     counts::Counts,
     cull::CullPipelines,
-    lod::PrepassViews,
+    lod::{LOD_LEAST_SPLIT, LOD_SPLIT_CAPACITY, PrepassViews},
     material::UsedMaterial,
-    pipelines::{Built, DrawKey, Job, MaterialJob, MaterialKey, Pipeline},
+    pipelines::{Built, DrawKey, Job, MaterialJob, MaterialKey, Pipeline, Target},
     scatter::ScatterPipelines,
     view::View,
 };
@@ -50,8 +50,11 @@ use self::{
 /// From where and how finely something is drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrawView {
+    /// From the world to clip space.
     pub view_projection: Mat4,
-    /// Points from what is drawn towards the light.
+    /// Where what is drawn is in the world.
+    pub world: Affine3A,
+    /// Points towards the light, in the world. For what has no material.
     pub light: Vec3,
     pub color: Vec3,
     /// Steps along every element.
@@ -97,7 +100,11 @@ pub struct AutoDetail {
 /// Like [`MeshPreview`](crate::MeshPreview) it draws on top of what the target
 /// holds, brings its own depth buffer and expects reversed depth.
 pub struct DrawStage {
-    format: wgpu::TextureFormat,
+    target: Target,
+    /// Whether a host draws it, see [`DrawStage::in_host`].
+    hosted: bool,
+    /// See [`DrawStage::share_split_room`].
+    split_room: u32,
     /// By the name of the data type and the kind of shader. `None` when
     /// the shader is broken.
     pipelines: HashMap<DrawKey, Option<Pipeline>>,
@@ -169,7 +176,12 @@ pub struct DrawStage {
 impl DrawStage {
     pub fn new(device: &wgpu::Device, surface_format: wgpu::TextureFormat) -> Self {
         Self {
-            format: surface_format.add_srgb_suffix(),
+            target: Target {
+                format: surface_format.add_srgb_suffix(),
+                samples: 1,
+            },
+            hosted: false,
+            split_room: LOD_SPLIT_CAPACITY,
             pipelines: HashMap::new(),
             materials: HashMap::new(),
             material_background: None,
@@ -262,6 +274,24 @@ impl DrawStage {
         self
     }
 
+    /// Draws into the passes of a host with [`DrawStage::draw_in`] instead
+    /// of passes of its own, with `samples` for each pixel. Views then need
+    /// no depth buffer.
+    pub fn in_host(mut self, samples: u32) -> Self {
+        self.target.samples = samples;
+        self.hosted = true;
+        self
+    }
+
+    /// Leaves each of `views` views its share of the room for the pieces of
+    /// patches which are cut, from when it is prepared next on. A view needs
+    /// 40 bytes for every piece it may have, so a stage with a view for each
+    /// of many objects would take gigabytes otherwise. A patch which finds
+    /// no room is not cut, and coarser up close.
+    pub fn share_split_room(&mut self, views: u32) {
+        self.split_room = (LOD_SPLIT_CAPACITY / views.max(1)).max(LOD_LEAST_SPLIT);
+    }
+
     /// The rows a view made of copies on points, which of them are seen,
     /// and the work it made them with, where tests can copy them from.
     #[doc(hidden)]
@@ -273,6 +303,11 @@ impl DrawStage {
             view.culling.as_ref()?.visible.clone(),
             scattering.work.clone(),
         ])
+    }
+
+    /// Whether anything is prepared to be drawn.
+    pub fn has_prepared(&self) -> bool {
+        self.views.iter().any(|view| view.prepared.is_some())
     }
 
     /// Draws nothing into any view until something is prepared again.

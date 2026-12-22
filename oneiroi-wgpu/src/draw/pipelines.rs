@@ -52,7 +52,7 @@ impl Kind {
 /// The pipeline of the shader `kind` of `drawable`, or why it has none.
 pub(super) fn compile(
     device: &wgpu::Device,
-    format: wgpu::TextureFormat,
+    target: Target,
     cache: Option<&PipelineCache>,
     drawable: &Drawable,
     kind: Kind,
@@ -69,7 +69,7 @@ pub(super) fn compile(
     }?;
     try_build(
         device,
-        format,
+        target,
         cache,
         drawable,
         kind,
@@ -167,7 +167,7 @@ impl std::hash::Hash for MaterialJob {
 /// material, which only knows the material by the faces it has.
 pub(super) fn compile_material(
     device: &wgpu::Device,
-    format: wgpu::TextureFormat,
+    target: Target,
     cache: Option<&PipelineCache>,
     job: &MaterialJob,
 ) -> Result<Pipeline, ShaderError> {
@@ -209,7 +209,7 @@ pub(super) fn compile_material(
     };
     try_build(
         device,
-        format,
+        target,
         cache,
         &job.drawable,
         kind,
@@ -236,8 +236,8 @@ pub struct SharedPipelines(Arc<Mutex<Shared>>);
 
 #[derive(Default)]
 struct Shared {
-    /// The format of the stages, set by the first which compiles.
-    format: Option<wgpu::TextureFormat>,
+    /// What the stages draw into, set by the first which compiles.
+    target: Option<Target>,
     draw: HashMap<DrawKey, Result<Pipeline, ShaderError>>,
     materials: HashMap<MaterialKey, Result<Pipeline, ShaderError>>,
     cull: Option<CullPipelines>,
@@ -247,11 +247,11 @@ struct Shared {
 impl SharedPipelines {
     /// Held while compiling, so that what one stage compiles another only
     /// waits for instead of compiling it again.
-    fn lock(&self, format: wgpu::TextureFormat) -> std::sync::MutexGuard<'_, Shared> {
+    fn lock(&self, target: Target) -> std::sync::MutexGuard<'_, Shared> {
         let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let used = *shared.format.get_or_insert(format);
+        let used = *shared.target.get_or_insert(target);
         assert_eq!(
-            used, format,
+            used, target,
             "stages which share their pipelines draw into the same format"
         );
         shared
@@ -261,7 +261,7 @@ impl SharedPipelines {
 /// Where a stage gets its pipelines: its own, or [`SharedPipelines`].
 #[derive(Clone, Copy)]
 pub(super) struct Source<'a> {
-    pub(super) format: wgpu::TextureFormat,
+    pub(super) target: Target,
     pub(super) cache: Option<&'a PipelineCache>,
     pub(super) shared: Option<&'a SharedPipelines>,
 }
@@ -275,13 +275,13 @@ impl Source<'_> {
         kind: Kind,
     ) -> Result<Pipeline, ShaderError> {
         let Some(shared) = self.shared else {
-            return compile(device, self.format, self.cache, drawable, kind);
+            return compile(device, self.target, self.cache, drawable, kind);
         };
-        let mut shared = shared.lock(self.format);
+        let mut shared = shared.lock(self.target);
         shared
             .draw
             .entry(DrawKey::new(drawable, kind))
-            .or_insert_with(|| compile(device, self.format, self.cache, drawable, kind))
+            .or_insert_with(|| compile(device, self.target, self.cache, drawable, kind))
             .clone()
     }
 
@@ -292,13 +292,13 @@ impl Source<'_> {
         job: &MaterialJob,
     ) -> Result<Pipeline, ShaderError> {
         let Some(shared) = self.shared else {
-            return compile_material(device, self.format, self.cache, job);
+            return compile_material(device, self.target, self.cache, job);
         };
-        let mut shared = shared.lock(self.format);
+        let mut shared = shared.lock(self.target);
         shared
             .materials
             .entry(job.key)
-            .or_insert_with(|| compile_material(device, self.format, self.cache, job))
+            .or_insert_with(|| compile_material(device, self.target, self.cache, job))
             .clone()
     }
 
@@ -306,7 +306,7 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return CullPipelines::new(device, self.cache);
         };
-        let mut shared = shared.lock(self.format);
+        let mut shared = shared.lock(self.target);
         shared
             .cull
             .get_or_insert_with(|| CullPipelines::new(device, self.cache))
@@ -321,13 +321,21 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return ScatterPipelines::new(device, self.cache, source);
         };
-        let mut shared = shared.lock(self.format);
+        let mut shared = shared.lock(self.target);
         shared
             .scatter
             .entry(source.ty.name)
             .or_insert_with(|| ScatterPipelines::new(device, self.cache, source))
             .clone()
     }
+}
+
+/// What a stage draws into, which its pipelines are made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct Target {
+    pub(super) format: wgpu::TextureFormat,
+    /// How many samples a pixel has.
+    pub(super) samples: u32,
 }
 
 /// What [`DrawStage::compile_in_background`] compiles: a shader of a type,
@@ -364,7 +372,7 @@ enum Variant<'a> {
 /// backend then refuses, which only shows here.
 fn try_build(
     device: &wgpu::Device,
-    format: wgpu::TextureFormat,
+    target: Target,
     cache: Option<&PipelineCache>,
     drawable: &Drawable,
     kind: Kind,
@@ -374,7 +382,7 @@ fn try_build(
 ) -> Result<Pipeline, String> {
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipeline = build(device, format, cache, drawable, kind, wgsl, variant, faces);
+    let pipeline = build(device, target, cache, drawable, kind, wgsl, variant, faces);
     let errors = [
         pollster::block_on(validation.pop()),
         pollster::block_on(internal.pop()),
@@ -387,7 +395,7 @@ fn try_build(
 
 fn build(
     device: &wgpu::Device,
-    format: wgpu::TextureFormat,
+    target: Target,
     cache: Option<&PipelineCache>,
     drawable: &Drawable,
     kind: Kind,
@@ -483,7 +491,7 @@ fn build(
         source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
     let targets = [Some(wgpu::ColorTargetState {
-        format,
+        format: target.format,
         blend: None,
         write_mask: wgpu::ColorWrites::ALL,
     })];
@@ -534,6 +542,15 @@ fn build(
         bias,
     });
 
+    // The shadow map has a sample for each texel, whatever the target has.
+    let multisample = wgpu::MultisampleState {
+        count: match targets.is_empty() {
+            true => 1,
+            false => target.samples,
+        },
+        ..Default::default()
+    };
+
     // naga zeroes workgroup memory with an index of the invocation of
     // its own. In SPIR-V a mesh shader then has two of them, which is
     // invalid and makes some drivers lose the device. In HLSL it is the
@@ -558,9 +575,9 @@ fn build(
             fragment,
             primitive,
             depth_stencil,
-            multisample: wgpu::MultisampleState::default(),
+            multisample,
             multiview: None,
-            cache: cache.map(|cache| cache.get((wgsl, format, "ms_main", tag, faces))),
+            cache: cache.map(|cache| cache.get((wgsl, target, "ms_main", tag, faces))),
         })
     } else {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -579,9 +596,9 @@ fn build(
             fragment,
             primitive,
             depth_stencil,
-            multisample: wgpu::MultisampleState::default(),
+            multisample,
             multiview_mask: None,
-            cache: cache.map(|cache| cache.get((wgsl, format, "vs_main", tag, faces))),
+            cache: cache.map(|cache| cache.get((wgsl, target, "vs_main", tag, faces))),
         })
     };
     let lod = match variant {
@@ -713,7 +730,7 @@ impl DrawStage {
     /// Where this gets its pipelines.
     pub(super) fn source(&self) -> Source<'_> {
         Source {
-            format: self.format,
+            target: self.target,
             cache: self.cache.as_ref(),
             shared: self.shared.as_ref(),
         }
@@ -766,7 +783,7 @@ impl DrawStage {
         if jobs.is_empty() {
             return;
         }
-        let (device, format, cache) = (device.clone(), self.format, self.cache.clone());
+        let (device, target, cache) = (device.clone(), self.target, self.cache.clone());
         let shared = self.shared.clone();
         let saved = self.cache.clone();
         self.background = Some(Background::spawn(
@@ -774,7 +791,7 @@ impl DrawStage {
             jobs,
             move |job| {
                 let source = Source {
-                    format,
+                    target,
                     cache: cache.as_ref(),
                     shared: shared.as_ref(),
                 };

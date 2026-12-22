@@ -203,15 +203,7 @@ impl DrawStage {
         // The work of all views at once, of the shadow map too unless it is
         // kept: views of the same type go through each step of the prepass
         // together.
-        let kept = self.keeps_shadows();
-        let views = self.views.iter().enumerate();
-        self.record_work(
-            encoder,
-            views.filter(|(index, _)| !(kept && self.is_shadow_view(*index))),
-        );
-        if !kept {
-            self.render_shadows(encoder);
-        }
+        self.record_before(encoder);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Oneiroi Draw All Pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -238,11 +230,36 @@ impl DrawStage {
         if !restrict(&mut pass, &first.depth, bounds) {
             return;
         }
-        for view in seen() {
-            let Some(prepared) = &view.prepared else {
+        self.draw_in(&mut pass);
+    }
+
+    /// Records the compute work of every view, and the shadow map if it has
+    /// to be drawn: what has to happen before [`DrawStage::draw_in`], in the
+    /// same encoder, for a host with passes of its own.
+    pub fn record_before(&self, encoder: &mut wgpu::CommandEncoder) {
+        let kept = self.keeps_shadows();
+        let views = self.views.iter().enumerate();
+        self.record_work(
+            encoder,
+            views.filter(|(index, _)| !(kept && self.is_shadow_view(*index))),
+        );
+        if !kept {
+            self.render_shadows(encoder);
+        }
+    }
+
+    /// Draws every view into a pass a host began, with a colour attachment
+    /// of the format and samples of the stage and a depth attachment of
+    /// `Depth32Float`, reversed. The host sets the viewport. Pipelines and
+    /// bind groups 0 and 1 are different after it.
+    pub fn draw_in(&self, pass: &mut wgpu::RenderPass<'_>) {
+        for (index, view) in self.views.iter().enumerate() {
+            if self.is_shadow_view(index) {
                 continue;
-            };
-            draw(&mut pass, self, prepared);
+            }
+            if let Some(prepared) = &view.prepared {
+                draw(pass, self, prepared);
+            }
         }
     }
 

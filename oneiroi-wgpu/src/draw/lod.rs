@@ -13,7 +13,7 @@ use oneiroi_core::{
 use super::{
     AutoDetail, DrawStage,
     pipelines::{DrawKey, bucket_vertices},
-    prepare::{Preparing, ViewMaterials},
+    prepare::{Preparing, ViewMaterials, rows},
     slices::DrawBatches,
     uniforms::{BufferRange, UniformSlot},
     view::Draw,
@@ -23,6 +23,10 @@ use crate::background::PipelineCache;
 /// How many records the LOD prepass has for the pieces of patches which
 /// are cut, besides the one every patch has.
 pub(super) const LOD_SPLIT_CAPACITY: u32 = 1 << 16;
+
+/// The least of it a view is left with when many share it: 32 patches cut
+/// as far as they can be.
+pub(super) const LOD_LEAST_SPLIT: u32 = 32 * LodShader::MAX_SPLIT * LodShader::MAX_SPLIT;
 
 /// The bindings of what the LOD prepass finds, see [`LodShader`]: written
 /// by the prepass, read by the draw.
@@ -259,7 +263,7 @@ impl DrawStage {
         // Room for the pieces of patches which are cut: a patch which has
         // none left stays whole.
         let (split_capacity, max_split) = match preparing.drawable.split {
-            true => (LOD_SPLIT_CAPACITY, LodShader::MAX_SPLIT),
+            true => (self.split_room, LodShader::MAX_SPLIT),
             false => (0, 1),
         };
         let batches = materials.batch_count();
@@ -272,6 +276,7 @@ impl DrawStage {
                 true => eye_of(view.view_projection),
                 false => [0.0; 4],
             },
+            world: rows(view.world),
             viewport: preparing.viewport(),
             // 0 would ask for more steps than any number.
             error: auto.error.max(1e-3),

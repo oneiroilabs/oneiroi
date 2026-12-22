@@ -7,7 +7,7 @@
 
 mod common;
 
-use glam::Vec3;
+use glam::{Affine3A, Vec3};
 use oneiroi_core::{
     material::{Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry},
@@ -216,6 +216,7 @@ impl Scene {
     fn draw(&self, stage: &mut DrawStage, camera: &OrbitCamera, budget: u32, fade: f32) -> Made {
         let view = DrawView {
             view_projection: camera.view_projection(1.0),
+            world: Affine3A::IDENTITY,
             light: camera.position() - camera.target(),
             color: Vec3::new(0.8, 0.7, 0.6),
             rings: 1,

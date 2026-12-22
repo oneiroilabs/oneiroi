@@ -398,6 +398,11 @@ fn compare<S: Surface>(
         light: [0.0, 1.0, 0.0, 0.0],
         color: [1.0; 4],
         eye: eye_of(view_projection),
+        world: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
         viewport: [WIDTH, HEIGHT],
         error: 0.25,
         offset: 0,

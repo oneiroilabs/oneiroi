@@ -15,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use glam::Vec3;
+use glam::{Affine3A, Vec3};
 use oneiroi_core::{
     node::{Drawable, NodeRegistry},
     shader::{LodColors, SCATTER_WANTED},
@@ -368,6 +368,7 @@ impl Meadow {
     ) {
         let view = DrawView {
             view_projection: camera.view_projection(WIDTH as f32 / HEIGHT as f32),
+            world: Affine3A::IDENTITY,
             light: camera.position() - camera.target(),
             color: Vec3::new(0.8, 0.7, 0.6),
             rings: 1,
