@@ -18,11 +18,11 @@ pub mod text;
 
 pub use args::{
     CULL_WORDS, CullArgs, DrawArgs, InstanceArgs, LOD_BASES, LOD_BATCH_WORDS, LOD_BUCKET_SHIFT,
-    LOD_BUCKETS, LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_EXTRA, LOD_LOOK_ARGS,
-    LOD_LOOKED, LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_RECORD_WORDS, LOD_SLICE_WORDS,
-    LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY,
-    LOD_VIEWS_WORDS, LightingArgs, LodArgs, ScatterArgs, eye_of, lod_bucket_vertex_count,
-    lod_bucket_vertices, mirrors,
+    LOD_BUCKETS, LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_LOOK_ARGS, LOD_LOOKED,
+    LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_RECORD_WORDS, LOD_SLICE_WORDS,
+    LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES,
+    LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LightingArgs, LodArgs, ScatterArgs, eye_of,
+    lod_bucket_vertex_count, lod_bucket_vertices, mirrors,
 };
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};
@@ -138,8 +138,8 @@ impl fmt::Display for ShaderError {
 impl std::error::Error for ShaderError {}
 
 /// How many workgroups one dimension of a dispatch takes, the rest goes on
-/// in the next one: see `FOLD` in the shaders.
-pub const FOLD: u32 = 32768;
+/// in the next one: see `WORKGROUPS_PER_ROW` in the shaders.
+pub const WORKGROUPS_PER_ROW: u32 = 32768;
 
 fn validate(node: &'static str, wgsl: &str) -> Result<(), ShaderError> {
     validate_with(node, wgsl, naga::valid::Capabilities::empty())

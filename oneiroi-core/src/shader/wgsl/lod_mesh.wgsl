@@ -47,15 +47,15 @@ fn mesh_ring_u(lod: Lod, levels: vec2<u32>, ring: u32) -> f32 {
     return lod_uv(lod, levels, vec2<u32>(ring, middle)).x;
 }
 
-// The bucket mesh shader `group` draws: the last which starts at or
+// The bucket mesh shader `id` draws: the last which starts at or
 // before it. An empty bucket starts where the next one does, so it is
 // never the last.
-fn mesh_bucket(group: u32) -> u32 {
+fn mesh_bucket(id: u32) -> u32 {
     var low = 0u;
     var high = LOD_BUCKETS;
     while (high - low > 1u) {
         let middle = (low + high) / 2u;
-        if (lod_state[LOD_MESH_FIRST + middle] <= group) {
+        if (lod_state[LOD_MESH_FIRST + middle] <= id) {
             low = middle;
         } else {
             high = middle;
@@ -68,14 +68,14 @@ fn mesh_bucket(group: u32) -> u32 {
 // patches each whole.
 @mesh(mesh_output) @workgroup_size(LANES)
 fn ms_main(
-    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(workgroup_id) workgroup_id: vec3<u32>,
     // Not `local_invocation_index`: naga declares that one for DX12 itself,
     // and then twice when the shader does as well.
     @builtin(local_invocation_id) local: vec3<u32>,
 ) {
     let lane = local.x;
-    let id = group.x + group.y * FOLD;
-    // The workgroups are folded, the last row can go beyond.
+    let id = workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW;
+    // The workgroups are wrapped, the last row can go beyond.
     if (id >= lod_state[LOD_MESH_FIRST + LOD_BUCKETS]) {
         if (lane == 0u) {
             mesh_output.vertex_count = 0u;
@@ -147,7 +147,7 @@ fn ms_main(
         out.normal = point.normal;
         out.detail = lod_vertex_detail(lod, point);
         // A meshlet: this mesh shader.
-        out.group = id;
+        out.meshlet = id;
         material_vertex(&out, piece.piece, sub_uv(piece, uv), point);
         mesh_output.vertices[vertex] = out;
     }

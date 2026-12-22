@@ -480,7 +480,7 @@ impl Lowerer<'_> {
                 let rest = self.read_input(ShadedInput::RestNormal);
                 let normal = call(self, "triplanar_space", &[world, rest, space]);
                 let texture = TextureDecl { path, color };
-                let way = sampler(TextureWrap::Repeat, filter);
+                let sampler_index = sampler(TextureWrap::Repeat, filter);
                 let mut samples = [0; 3];
                 for (sample, name) in
                     samples
@@ -490,7 +490,7 @@ impl Lowerer<'_> {
                     let uv = call(self, name, &[position, size]);
                     *sample = self.push(Expr::Texture {
                         texture: texture.clone(),
-                        sampler: way,
+                        sampler: sampler_index,
                         uv,
                     });
                 }

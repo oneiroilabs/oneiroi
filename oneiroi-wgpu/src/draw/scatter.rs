@@ -15,7 +15,7 @@ use super::{
     DrawStage,
     bound::whole,
     instanced::InstancedShape,
-    lod::LOD_EXTRA_RECORDS,
+    lod::LOD_SPLIT_CAPACITY,
     prepare::Preparing,
     uniforms::UniformSlot,
     view::{ScatterKey, ScatterWork},
@@ -60,7 +60,7 @@ fn scattered_words(source: &Drawable) -> u32 {
 /// How many patches the copies of one view have at most. Each needs a record
 /// of the LOD prepass, and those have to fit into a binding of 128 MiB, all
 /// a device has by default.
-const MOST_PATCHES: u32 = (1 << 20) - LOD_EXTRA_RECORDS;
+const MOST_PATCHES: u32 = (1 << 20) - LOD_SPLIT_CAPACITY;
 
 /// How many rows a view has room for: a whole number of copies of `groups`
 /// rows each within `budget`, and fewer of a shape whose groups have many
@@ -353,7 +353,7 @@ mod tests {
             for groups in [1, 3, 7] {
                 let rows = scattered_rows(budget, groups, slots);
                 assert!(rows > 0 && rows <= budget && rows.is_multiple_of(groups));
-                let bytes = LodBuffers::record_bytes(rows * slots + LOD_EXTRA_RECORDS, 0);
+                let bytes = LodBuffers::record_bytes(rows * slots + LOD_SPLIT_CAPACITY, 0);
                 assert!(bytes <= limit, "{slots} patches: {bytes} bytes");
             }
         }

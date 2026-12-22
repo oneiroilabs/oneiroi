@@ -491,7 +491,7 @@ fn baked_tile(meters: vec3<f32>, period: f32) -> vec3<f32> {
 /// else. Compiled up front like the standard material. One of
 /// [`BakeDomain::Meters`] reads one constant, the period of its tile.
 pub fn baked_material(settings: &MaterialSettings, domain: BakeDomain) -> Generated {
-    let (mut exprs, way) = match domain {
+    let (mut exprs, sampler_index) = match domain {
         // Clamped, so the edge of a patch never reads the other side of it.
         BakeDomain::SurfaceUv => (
             vec![Expr::Input(ShadedInput::SurfaceUv)],
@@ -517,7 +517,7 @@ pub fn baked_material(settings: &MaterialSettings, domain: BakeDomain) -> Genera
         .map(|texture| {
             exprs.push(Expr::Texture {
                 texture,
-                sampler: way,
+                sampler: sampler_index,
                 uv,
             });
             exprs.len() as ExprId - 1

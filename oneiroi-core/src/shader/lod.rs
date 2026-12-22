@@ -5,7 +5,7 @@ use std::fmt::Write;
 use crate::{
     node::{Drawable, Topology},
     shader::{
-        FOLD, PCG, ShaderError, bindless,
+        PCG, ShaderError, WORKGROUPS_PER_ROW, bindless,
         draw::{DrawMaterial, draw_pieces, material_fragment, vertex_output},
         validate_with,
     },
@@ -54,7 +54,7 @@ pub enum LodMethod {
 /// 3. `cs_split_done`, a single invocation per view: workgroups for the
 ///    listed records, at [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) for
 ///    `cs_look`, and for all of them at [`LOD_SORT_ARGS`](super::LOD_SORT_ARGS) for
-///    `cs_scatter`.
+///    `cs_sort`.
 /// 4. `cs_look`, indirect from there, three records in a workgroup of
 ///    64 whose invocations each evaluate one of the points it looks at: how
 ///    fine each piece is drawn, whether it is seen at all, and which bucket
@@ -64,7 +64,7 @@ pub enum LodMethod {
 /// 5. `cs_buckets`, a workgroup per view with an invocation for every
 ///    bucket: where each bucket starts, a draw for each and the mesh
 ///    shaders for all.
-/// 6. `cs_scatter`, indirect, an invocation per record in workgroups of
+/// 6. `cs_sort`, indirect, an invocation per record in workgroups of
 ///    64: every piece seen into the sorted list.
 ///
 /// Then [`LodShader::wgsl`] draws the sorted pieces, reading how fine each
@@ -236,7 +236,7 @@ fn constants(out: &mut String) {
     use super::args::*;
     let _ = writeln!(
         out,
-        "const FOLD: u32 = {FOLD}u;
+        "const WORKGROUPS_PER_ROW: u32 = {WORKGROUPS_PER_ROW}u;
 const LOD_RECORD_WORDS: u32 = {LOD_RECORD_WORDS}u;
 const LOD_MAX_LEVEL: u32 = {MAX_LOD_LEVEL}u;
 const LOD_BUCKETS: u32 = {LOD_BUCKETS}u;
@@ -246,7 +246,7 @@ const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
 const LOD_SORT_ARGS: u32 = {LOD_SORT_ARGS}u;
 const LOD_MESH_ARGS: u32 = {LOD_MESH_ARGS}u;
 const LOD_DRAW_ARGS: u32 = {LOD_DRAW_ARGS}u;
-const LOD_EXTRA: u32 = {LOD_EXTRA}u;
+const LOD_SPLIT_TAKEN: u32 = {LOD_SPLIT_TAKEN}u;
 const LOD_TRIANGLES: u32 = {LOD_TRIANGLES}u;
 const LOD_TOTAL: u32 = {LOD_TOTAL}u;
 const LOD_TURNED_AWAY: u32 = {LOD_TURNED_AWAY}u;

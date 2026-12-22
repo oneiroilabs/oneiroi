@@ -136,8 +136,8 @@ pub(crate) fn image_layout_entries(
 ) -> Vec<wgpu::BindGroupLayoutEntry> {
     let fragment = wgpu::ShaderStages::FRAGMENT;
     let mut entries: Vec<_> = (0..SAMPLERS)
-        .map(|way| wgpu::BindGroupLayoutEntry {
-            binding: SAMPLERS_BINDING + way,
+        .map(|sampler_index| wgpu::BindGroupLayoutEntry {
+            binding: SAMPLERS_BINDING + sampler_index,
             visibility: fragment,
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
@@ -193,8 +193,8 @@ impl Images {
     /// to: [`Access::Slots`] it always can.
     pub fn with_access(device: &wgpu::Device, queue: &wgpu::Queue, access: Access) -> Self {
         let samplers = (0..SAMPLERS)
-            .map(|way| {
-                let (wrap, filter) = sampler_of(way);
+            .map(|sampler_index| {
+                let (wrap, filter) = sampler_of(sampler_index);
                 let address_mode = match wrap {
                     TextureWrap::Repeat => wgpu::AddressMode::Repeat,
                     TextureWrap::Clamp => wgpu::AddressMode::ClampToEdge,
@@ -333,12 +333,15 @@ impl Images {
     ) -> wgpu::BindGroup {
         let views: Vec<&wgpu::TextureView> = self.views.iter().collect();
         let mut entries = entries.to_vec();
-        entries.extend(self.samplers.iter().enumerate().map(|(way, sampler)| {
-            wgpu::BindGroupEntry {
-                binding: SAMPLERS_BINDING + way as u32,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            }
-        }));
+        entries.extend(
+            self.samplers
+                .iter()
+                .enumerate()
+                .map(|(sampler_index, sampler)| wgpu::BindGroupEntry {
+                    binding: SAMPLERS_BINDING + sampler_index as u32,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                }),
+        );
         if self.access == Access::Bindless {
             entries.push(wgpu::BindGroupEntry {
                 binding: IMAGES_BINDING,

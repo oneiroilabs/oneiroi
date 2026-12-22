@@ -548,13 +548,13 @@ impl<Message> canvas::Program<Message> for Monitor {
         let floor = top + LINE + LEVELS;
         let batches = levels.last().map_or(0, |level| level.batch) as f32;
         let width = ((WIDTH - PAD - batches * JOIN) / levels.len().max(1) as f32).min(LEVEL);
-        let most = levels
+        let longest = levels
             .iter()
             .map(|level| level.nodes)
             .max()
             .unwrap_or(1)
             .max(1);
-        let scale = LEVELS / most as f32;
+        let scale = LEVELS / longest as f32;
         let mut parts = [
             canvas::path::Builder::new(),
             canvas::path::Builder::new(),

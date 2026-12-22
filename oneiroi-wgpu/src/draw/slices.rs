@@ -18,7 +18,8 @@ use super::{
     DrawStage,
     bound::Bound,
     material::{
-        ENTRY_BYTES, Entry, MaterialRead, UsedMaterial, ViewMaterial, image_slots, page_slots,
+        CONSTANT_REF_BYTES, ConstantRef, MaterialRead, UsedMaterial, ViewMaterial, image_slots,
+        page_slots,
     },
     pipelines::{Kind, MaterialKey, Pass},
     view::BindKey,
@@ -50,7 +51,7 @@ struct DrawBatch {
     key: Option<MaterialKey>,
     images: Vec<ImageId>,
     pages: Vec<wgpu::Buffer>,
-    entries: Range<u32>,
+    constants: Range<u32>,
 }
 
 /// How the slices of a view are drawn this frame: the batches and the slice
@@ -61,9 +62,9 @@ pub(super) struct DrawBatches {
     pub(super) table: Vec<u32>,
     /// How many slices there are.
     slices: u32,
-    /// The entries of the constants of all batches, see
+    /// Where the constants of all batches are, see
     /// [`MATERIAL_BINDING`], each batch's where a binding may start.
-    entries: Vec<Entry>,
+    constants: Vec<ConstantRef>,
 }
 
 impl DrawBatches {
@@ -108,8 +109,8 @@ pub(super) struct BatchBindKey {
 #[derive(PartialEq)]
 struct BatchRead {
     material: MaterialRead,
-    /// The entries of the table which are its own.
-    entries: Range<u32>,
+    /// Which of the table are its own.
+    constants: Range<u32>,
 }
 
 impl DrawStage {
@@ -184,18 +185,18 @@ impl DrawStage {
             .collect();
         let access = self.image_access(device);
         self.pages.room = page_count(device);
-        // Where a binding of the table may start, in entries.
+        // Where a binding of the table may start, in constants.
         let align = (device.limits().min_storage_buffer_offset_alignment as usize)
-            .div_ceil(ENTRY_BYTES as usize)
+            .div_ceil(CONSTANT_REF_BYTES as usize)
             .max(1);
         let all = &mut self.pages;
         let mut batches = DrawBatches {
             draws: Vec::new(),
             table: Vec::with_capacity(keys.len() * 2),
             slices: keys.len() as u32,
-            entries: Vec::new(),
+            constants: Vec::new(),
         };
-        let (mut pages, mut entries) = (Vec::new(), Vec::new());
+        let (mut pages, mut constants) = (Vec::new(), Vec::new());
         for (slice, key) in self.slices[index].iter().zip(keys) {
             let material = slice.material.as_ref();
             // What reads no constants: the type's own pipeline, and the
@@ -206,36 +207,39 @@ impl DrawStage {
                 _ => Vec::new(),
             };
             pages.clear();
-            entries.clear();
+            constants.clear();
             let read = match (reads, material) {
-                (true, Some(material)) => material.entries(access, all, &mut pages, &mut entries),
+                (true, Some(material)) => {
+                    material.constant_refs(access, all, &mut pages, &mut constants)
+                }
                 _ => true,
             };
             let found = batches.draws.iter().position(|batch| {
                 batch.key == key
                     && batch.images == images
                     && batch.pages == pages
-                    && batches.entries[batch.entries.start as usize..batch.entries.end as usize]
-                        == entries[..]
+                    && batches.constants
+                        [batch.constants.start as usize..batch.constants.end as usize]
+                        == constants[..]
             });
             let batch = match found {
                 Some(batch) => batch,
                 // Constants in more pages than a draw binds.
                 None if !read => own_batch(&mut batches.draws),
                 None if (batches.draws.len() as u32) < LOD_MAX_BATCHES => {
-                    let start = batches.entries.len().next_multiple_of(align);
-                    batches.entries.resize(start, [0; 4]);
-                    batches.entries.extend_from_slice(&entries);
-                    let end = batches.entries.len();
+                    let start = batches.constants.len().next_multiple_of(align);
+                    batches.constants.resize(start, [0; 4]);
+                    batches.constants.extend_from_slice(&constants);
+                    let end = batches.constants.len();
                     // A binding holds at least one.
                     if end == start {
-                        batches.entries.push([0; 4]);
+                        batches.constants.push([0; 4]);
                     }
                     batches.draws.push(DrawBatch {
                         key,
                         images,
                         pages: pages.clone(),
-                        entries: start as u32..end as u32,
+                        constants: start as u32..end as u32,
                     });
                     batches.draws.len() - 1
                 }
@@ -266,7 +270,7 @@ impl DrawStage {
             .images
             .get_or_insert_with(|| Images::new(device, queue))
             .access();
-        let table = self.write_table(index, device, queue, batches.entries.clone());
+        let table = self.write_table(index, device, queue, batches.constants.clone());
         let images = self.images.as_ref().expect("made above");
         let slot = &mut self.views[index];
         let own = base.pipeline;
@@ -283,7 +287,7 @@ impl DrawStage {
                 key,
                 images: slots,
                 pages,
-                entries: range,
+                constants: range,
             } = batch;
             let block = at as u64 * LOD_BATCH_WORDS * 4;
             let reads = key.is_some_and(|key| key.reads_material());
@@ -307,7 +311,7 @@ impl DrawStage {
                         images: slots.clone(),
                         version: images.version(),
                     },
-                    entries: range.clone(),
+                    constants: range.clone(),
                 }),
             };
             let bind_group = bound.get(bind_key, &mut self.bind_groups, |_| {
@@ -331,9 +335,9 @@ impl DrawStage {
                         binding: MATERIAL_BINDING,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                             buffer: &table,
-                            offset: u64::from(range.start) * ENTRY_BYTES,
+                            offset: u64::from(range.start) * CONSTANT_REF_BYTES,
                             size: wgpu::BufferSize::new(
-                                u64::from((range.end - range.start).max(1)) * ENTRY_BYTES,
+                                u64::from((range.end - range.start).max(1)) * CONSTANT_REF_BYTES,
                             ),
                         }),
                     });
@@ -368,7 +372,7 @@ fn own_batch(batches: &mut Vec<DrawBatch>) -> usize {
                 key: None,
                 images: Vec::new(),
                 pages: Vec::new(),
-                entries: 0..0,
+                constants: 0..0,
             });
             batches.len() - 1
         }

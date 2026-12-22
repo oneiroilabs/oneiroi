@@ -10,9 +10,9 @@ struct Page {
 @compute @workgroup_size(64)
 fn main(
     @builtin(global_invocation_id) id: vec3<u32>,
-    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(workgroup_id) workgroup_id: vec3<u32>,
 ) {
-    let call = group.y * 7u;
+    let call = workgroup_id.y * 7u;
     if (id.x >= calls[call + 2u]) {
         return;
     }

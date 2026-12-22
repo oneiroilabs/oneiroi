@@ -3397,16 +3397,16 @@ fn primitives_drawn_as_fine_as_they_appear_look_like_their_mesh() {
         let meshed = scene.meshed();
         let lit = covered(&meshed);
         assert!(lit > 500, "{}: {lit}", node.id);
-        for (way, mut stage) in stages(&scene) {
+        for (method, mut stage) in stages(&scene) {
             let drawn = scene.drawn(&mut stage, scene.auto(0.25, LodColors::Shaded));
             assert!(stage.errors().is_empty(), "{:?}", stage.errors());
             // A single patch has to get as fine inside as it is on screen:
             // a sphere whose edges are its poles is not a sliver.
             let off = different(&drawn, &meshed);
-            eprintln!("{} {way}: {off} of {lit} pixels differ", node.id);
+            eprintln!("{} {method}: {off} of {lit} pixels differ", node.id);
             assert!(
                 off * 30 < lit,
-                "{} {way}: {off} of {lit} pixels differ",
+                "{} {method}: {off} of {lit} pixels differ",
                 node.id
             );
         }
@@ -3444,26 +3444,26 @@ fn swapped(uv: vec3<f32>) -> vec3<f32> {
             },
         ]
     };
-    for (way, mut stage) in stages(&scene) {
+    for (method, mut stage) in stages(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
         let mut picture = |stage: &mut DrawStage, exprs| {
             scene.colored_by(stage, exprs, &[], 1, &[]);
             scene.drawn(stage, view);
             stage.wait_for_pipelines();
             let picture = scene.drawn(stage, view);
-            assert!(stage.errors().is_empty(), "{way}: {:?}", stage.errors());
+            assert!(stage.errors().is_empty(), "{method}: {:?}", stage.errors());
             picture
         };
         let meters = picture(&mut stage, painted("stripes", ShadedInput::UvMeters));
         let stretched = picture(&mut stage, painted("stretched", ShadedInput::SurfaceUv));
         let swapped = picture(&mut stage, painted("swapped", ShadedInput::SurfaceUv));
         let lit = covered(&meters);
-        assert!(lit > 500, "{way}: {lit}");
+        assert!(lit > 500, "{method}: {lit}");
         // Where a stripe wraps, neighbouring pixels may land either side.
         let off = different(&meters, &stretched);
-        assert!(off * 20 < lit, "{way}: {off} of {lit} pixels differ");
+        assert!(off * 20 < lit, "{method}: {off} of {lit} pixels differ");
         let off = different(&meters, &swapped);
-        assert!(off * 3 > lit, "{way}: only {off} of {lit} pixels differ");
+        assert!(off * 3 > lit, "{method}: only {off} of {lit} pixels differ");
     }
 }
 
@@ -3504,7 +3504,7 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
         if access == Access::Bindless && image_access(&device) != Access::Bindless {
             continue;
         }
-        for (way, mut stage) in stages(&scene) {
+        for (method, mut stage) in stages(&scene) {
             stage.use_images(Images::with_access(&device, &queue, access));
             let images = stage.images(&device, &queue);
             let image = images.add(
@@ -3517,7 +3517,7 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
                 scene.drawn(stage, view);
                 stage.wait_for_pipelines();
                 let picture = scene.drawn(stage, view);
-                assert!(stage.errors().is_empty(), "{way}: {:?}", stage.errors());
+                assert!(stage.errors().is_empty(), "{method}: {:?}", stage.errors());
                 picture
             };
             scene.colored_by(&mut stage, exprs(ShadedInput::SurfaceUv), &[], 2, &[image]);
@@ -3545,16 +3545,16 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
             ));
             let baked = picture(&mut scene, &mut stage);
             let lit = covered(&live);
-            assert!(lit > 500, "{way}: {lit}");
+            assert!(lit > 500, "{method}: {lit}");
             let off = different(&live, &baked);
             assert!(
                 off * 100 < lit,
-                "{access:?} {way}: {off} of {lit} pixels differ"
+                "{access:?} {method}: {off} of {lit} pixels differ"
             );
             // Something to tell apart: the image is on both.
             scene.colored_by(&mut stage, exprs(ShadedInput::SurfaceUv), &[], 0, &[image]);
             let uv = picture(&mut scene, &mut stage);
-            assert!(different(&uv, &baked) * 2 > lit, "{way}");
+            assert!(different(&uv, &baked) * 2 > lit, "{method}");
 
             let mut tight = oneiroi_wgpu::bake::Baker::with_budget(&device, 1 << 20);
             assert!(!scene.baked_by(
@@ -3673,7 +3673,7 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
     let plan = bake_plan(&planned, &[3, 4, 4, 4, 4, 4, 4, 4], |_| None);
     let plan = plan.expect("an image which repeats is baked");
     assert_eq!((plan.domain, plan.period), (BakeDomain::Meters, 0.5));
-    for (way, mut stage) in stages(&scene) {
+    for (method, mut stage) in stages(&scene) {
         let images = stage.images(&device, &queue);
         let image = images.add(
             &device,
@@ -3685,7 +3685,7 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
             scene.drawn(stage, view);
             stage.wait_for_pipelines();
             let picture = scene.drawn(stage, view);
-            assert!(stage.errors().is_empty(), "{way}: {:?}", stage.errors());
+            assert!(stage.errors().is_empty(), "{method}: {:?}", stage.errors());
             picture
         };
         scene.colored_by(&mut stage, exprs(TextureWrap::Repeat), &[], 3, &[image]);
@@ -3715,17 +3715,17 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
         ));
         let baked = picture(&mut scene, &mut stage);
         let lit = covered(&live);
-        assert!(lit > 500, "{way}: {lit}");
+        assert!(lit > 500, "{method}: {lit}");
         let off = different(&live, &baked);
         // Far away the bake is smoother than the image of two texels read
         // live: its mips are of the whole pattern, so a few far pixels
         // differ.
-        assert!(off * 20 < lit, "{way}: {off} of {lit} pixels differ");
+        assert!(off * 20 < lit, "{method}: {off} of {lit} pixels differ");
         // Something to tell apart: the tile stretched over the whole
         // plane once is another picture.
         scene.colored_by(&mut stage, exprs(TextureWrap::Clamp), &[], 3, &[image]);
         let once = picture(&mut scene, &mut stage);
-        assert!(different(&once, &baked) * 4 > lit, "{way}");
+        assert!(different(&once, &baked) * 4 > lit, "{method}");
         assert!(!scene.baked_by(
             &mut stage,
             &mut baker,
@@ -3755,7 +3755,7 @@ fn primitives_close_up_are_cut_into_as_many_pieces_as_they_need() {
             "{}: covers the middle",
             node.id
         );
-        for (way, mut stage) in stages(&scene) {
+        for (method, mut stage) in stages(&scene) {
             // More triangles than all its patches can have whole, at the
             // finest the view asks for: they were cut.
             let level = scene.auto(0.02, LodColors::Shaded).auto.unwrap().max_level;
@@ -3763,7 +3763,7 @@ fn primitives_close_up_are_cut_into_as_many_pieces_as_they_need() {
             let cut = counted(&mut scene, &mut stage, 0.02);
             assert!(
                 cut > whole,
-                "{} {way}: {cut} of at most {whole} whole",
+                "{} {method}: {cut} of at most {whole} whole",
                 node.id
             );
 
@@ -3771,7 +3771,7 @@ fn primitives_close_up_are_cut_into_as_many_pieces_as_they_need() {
             // the side which are cut alike.
             for error in [0.02, 0.1, 0.5, 2.0] {
                 let drawn = scene.drawn(&mut stage, scene.auto(error, LodColors::Detail));
-                assert_eq!(holes(&drawn, &meshed), 0, "{} {way} {error}", node.id);
+                assert_eq!(holes(&drawn, &meshed), 0, "{} {method} {error}", node.id);
             }
             assert!(stage.errors().is_empty(), "{:?}", stage.errors());
         }

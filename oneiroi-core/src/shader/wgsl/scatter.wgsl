@@ -59,21 +59,21 @@ fn base_cell(recipe: DistributeRecipe, index: u32) -> vec3<u32> {
     return vec3<u32>(index % x, index / x, 0u);
 }
 
-// Workgroups for `count` of them, folded.
-fn folded(count: u32, per: u32) -> vec2<u32> {
-    let groups = (count + per - 1u) / per;
-    return vec2<u32>(min(groups, FOLD), (groups + FOLD - 1u) / FOLD);
+// Workgroups for `count` of them, wrapped into rows.
+fn wrapped(count: u32, per: u32) -> vec2<u32> {
+    let workgroups = (count + per - 1u) / per;
+    return vec2<u32>(min(workgroups, WORKGROUPS_PER_ROW), (workgroups + WORKGROUPS_PER_ROW - 1u) / WORKGROUPS_PER_ROW);
 }
 
 fn write_args(at: u32, count: u32) {
-    let groups = folded(count, 1u);
-    atomicStore(&work[at], groups.x);
-    atomicStore(&work[at + 1u], groups.y);
+    let workgroups = wrapped(count, 1u);
+    atomicStore(&work[at], workgroups.x);
+    atomicStore(&work[at + 1u], workgroups.y);
     atomicStore(&work[at + 2u], 1u);
 }
 
 fn workgroup_index(id: vec3<u32>) -> u32 {
-    return id.y * FOLD + id.x;
+    return id.y * WORKGROUPS_PER_ROW + id.x;
 }
 
 fn cell_item(item: u32) -> u32 {
@@ -87,8 +87,8 @@ fn tile_item(item: u32) -> u32 {
 // Every cell of the base grid of an element which can be seen, with the
 // finest level which can be seen of it.
 @compute @workgroup_size(64)
-fn cs_elements(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    let index = workgroup_index(group) * 64u + local;
+fn cs_elements(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let index = workgroup_index(workgroup_id) * 64u + local;
     if (index >= args.elements) {
         return;
     }
@@ -205,8 +205,8 @@ var<workgroup> tile_base: u32;
 // tiles of all invocations are counted together and reserved with one
 // atomic.
 @compute @workgroup_size(64)
-fn cs_cells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    let item = workgroup_index(group);
+fn cs_cells(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let item = workgroup_index(workgroup_id);
     let at = cell_item(item);
     let index = atomicLoad(&work[at]);
     let top = atomicLoad(&work[at + 2u]);
@@ -289,8 +289,8 @@ fn write_row(row: u32, rotation: vec4<f32>, offset: vec3<f32>, scale: f32, group
 
 // The point of every cell of a tile, if it has one and it can be seen.
 @compute @workgroup_size(64)
-fn cs_points(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    let tile = tile_item(workgroup_index(group));
+fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let tile = tile_item(workgroup_index(workgroup_id));
     let item = cell_item(atomicLoad(&work[tile]));
     let level = atomicLoad(&work[tile + 1u]);
     let c = atomicLoad(&work[tile + 2u]) + local;

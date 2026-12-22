@@ -50,7 +50,7 @@ const REFERENCE: &str = "
 
 @compute @workgroup_size(64)
 fn cs_reference(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
-    let index = (group.x + group.y * FOLD) * 64u + local.x;
+    let index = (group.x + group.y * WORKGROUPS_PER_ROW) * 64u + local.x;
     if (index >= lod_records_used()) {
         return;
     }
@@ -163,7 +163,7 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32], small: f32) 
         rows.y_axis.truncate().length() * 0.5 * args.viewport[1] / depth
     };
     let mirrored = sub & MIRRORED != 0;
-    let (mut most, mut turn, mut left_out) = (0.0f32, 0.0f32, 0);
+    let (mut largest, mut turn, mut left_out) = (0.0f32, 0.0f32, 0);
     // Some of the cells of fine ones, the first and the last among them.
     let some = |cells: u32| {
         (0..cells).filter(move |cell| cell % (cells / 8).max(1) == 0 || cell + 1 == cells)
@@ -205,7 +205,7 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32], small: f32) 
                     if longest <= small && off * scale(there) > MOST_OFF * args.error {
                         left_out += 1;
                     } else {
-                        most = most.max(off * scale(there));
+                        largest = largest.max(off * scale(there));
                     }
                 }
             }
@@ -226,7 +226,7 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32], small: f32) 
         }
     }
     assert_eq!(turn < 0.0, mirrored, "triangles turn by {turn}");
-    (most, left_out)
+    (largest, left_out)
 }
 
 /// Whether all points a piece is looked at are beyond the same side of what
@@ -258,8 +258,8 @@ fn is_hidden<S: Surface>(args: &LodArgs, patch: &S, sub: u32) -> Option<bool> {
             }
         }
     }
-    let most = least.into_iter().fold(f32::NEG_INFINITY, f32::max);
-    (most.abs() > 1e-4).then_some(most > 0.0)
+    let largest = least.into_iter().fold(f32::NEG_INFINITY, f32::max);
+    (largest.abs() > 1e-4).then_some(largest > 0.0)
 }
 
 fn storage(device: &wgpu::Device, label: &str, words: &[u32]) -> wgpu::Buffer {
@@ -389,8 +389,8 @@ fn compare<S: Surface>(
 ) {
     let count = patches.len() as u32;
     let max_split = LodShader::MAX_SPLIT;
-    let extra = count * (max_split * max_split - 1);
-    let records = (count + extra) as usize;
+    let split_capacity = count * (max_split * max_split - 1);
+    let records = (count + split_capacity) as usize;
     let projection = Mat4::perspective_infinite_reverse_rh(0.9, WIDTH / HEIGHT, 0.01);
     let view_projection = projection * Mat4::look_at_rh(eye, target, Vec3::Y);
     let args = LodArgs {
@@ -405,7 +405,7 @@ fn compare<S: Surface>(
         debug: 0,
         patches: count,
         capacity: count,
-        extra,
+        split_capacity,
         max_split,
         slices: 0,
         batches: 1,

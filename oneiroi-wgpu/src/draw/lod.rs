@@ -22,7 +22,7 @@ use crate::background::PipelineCache;
 
 /// How many records the LOD prepass has for the pieces of patches which
 /// are cut, besides the one every patch has.
-pub(super) const LOD_EXTRA_RECORDS: u32 = 1 << 16;
+pub(super) const LOD_SPLIT_CAPACITY: u32 = 1 << 16;
 
 /// The bindings of what the LOD prepass finds, see [`LodShader`]: written
 /// by the prepass, read by the draw.
@@ -47,7 +47,7 @@ pub(super) struct Prepass {
     pub(super) split_done: wgpu::ComputePipeline,
     pub(super) look: wgpu::ComputePipeline,
     pub(super) buckets: wgpu::ComputePipeline,
-    pub(super) scatter: wgpu::ComputePipeline,
+    pub(super) sort: wgpu::ComputePipeline,
 }
 
 /// How many views one dispatch of the LOD prepass goes over at most, each
@@ -162,7 +162,7 @@ impl Prepass {
             split_done: pipeline("cs_split_done"),
             look: pipeline("cs_look"),
             buckets: pipeline("cs_buckets"),
-            scatter: pipeline("cs_scatter"),
+            sort: pipeline("cs_sort"),
             layout,
         }
     }
@@ -258,8 +258,8 @@ impl DrawStage {
         let (index, view) = (preparing.index, preparing.view);
         // Room for the pieces of patches which are cut: a patch which has
         // none left stays whole.
-        let (extra, max_split) = match preparing.drawable.split {
-            true => (LOD_EXTRA_RECORDS, LodShader::MAX_SPLIT),
+        let (split_capacity, max_split) = match preparing.drawable.split {
+            true => (LOD_SPLIT_CAPACITY, LodShader::MAX_SPLIT),
             false => (0, 1),
         };
         let batches = materials.batch_count();
@@ -283,7 +283,7 @@ impl DrawStage {
             debug: auto.colors as u32,
             patches,
             capacity,
-            extra,
+            split_capacity,
             max_split,
             slices: materials.batches.as_ref().map_or(0, DrawBatches::slices),
             batches,
@@ -300,7 +300,7 @@ impl DrawStage {
             Some(batches) => &batches.table[..],
             None => &[],
         };
-        let records = capacity + extra;
+        let records = capacity + split_capacity;
         buffers.fit(preparing.device, records, table.len() as u32, batches);
         // The slice table behind the records, written again only when it or
         // where it goes changes.

@@ -95,7 +95,7 @@ pub(super) struct MaterialShape {
 /// The entry of a constant of a material in the table of a view, see
 /// [`MATERIAL_BINDING`]: which page it is in, and the word it starts at. The entry of an image has where
 /// it is in the array of all images in its first word.
-pub(super) type Entry = [u32; 4];
+pub(super) type ConstantRef = [u32; 4];
 
 /// Every page constants of materials were read from, in the order they
 /// were first, for the array of [`Access::Bindless`] in the lighting
@@ -200,17 +200,17 @@ impl UsedMaterial {
         used
     }
 
-    /// Adds the entries of the constants of `self` to `table`, and of its
+    /// Adds where the constants of `self` are to `table`, and of its
     /// images where images are in an array. The pages its constants are
     /// in go to `all` for [`Access::Bindless`], else to `slots` of a draw,
     /// as long as there is room for them there. Returns whether there was;
     /// if not, adds nothing to `table` and `slots`.
-    pub(super) fn entries(
+    pub(super) fn constant_refs(
         &self,
         access: Access,
         all: &mut Pages,
         slots: &mut Vec<wgpu::Buffer>,
-        table: &mut Vec<Entry>,
+        table: &mut Vec<ConstantRef>,
     ) -> bool {
         let start = (table.len(), slots.len());
         for (page, handle) in &self.constants {
@@ -282,7 +282,7 @@ pub(super) fn image_slots<'a>(
 }
 
 /// Bytes of one entry in the table of a view.
-pub(super) const ENTRY_BYTES: u64 = 16;
+pub(super) const CONSTANT_REF_BYTES: u64 = 16;
 
 impl DrawStage {
     /// Draws the value of view `index` with `material` from the next time
@@ -682,7 +682,7 @@ impl DrawStage {
         self.pages.room = page_count(device);
         // Constants in more pages than a draw binds: drawn the way the
         // type is, until they move.
-        if !used.entries(access, &mut self.pages, &mut pages, &mut table) {
+        if !used.constant_refs(access, &mut self.pages, &mut pages, &mut table) {
             return None;
         }
         let images = self.images.as_ref().expect("made above");
@@ -730,10 +730,10 @@ impl DrawStage {
         index: usize,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        table: Vec<Entry>,
+        table: Vec<ConstantRef>,
     ) -> wgpu::Buffer {
         let slot = &mut self.views[index];
-        let needed = (table.len() as u64).max(1) * ENTRY_BYTES;
+        let needed = (table.len() as u64).max(1) * CONSTANT_REF_BYTES;
         let buffer = match &slot.table {
             Some(buffer) if buffer.size() >= needed => buffer.clone(),
             _ => {

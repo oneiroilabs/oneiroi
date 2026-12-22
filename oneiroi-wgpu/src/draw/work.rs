@@ -3,8 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use oneiroi_core::shader::{
-    FOLD, LOD_BATCH_WORDS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS,
-    LOD_TRIANGLES, LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS,
+    LOD_BATCH_WORDS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_TRIANGLES,
+    LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS, WORKGROUPS_PER_ROW,
 };
 
 use super::{
@@ -18,10 +18,13 @@ use super::{
 };
 
 /// Workgroups for `count` of something, `per` in each, as many in one
-/// dimension as fit and the rest in the next: see [`FOLD`].
-fn folded(count: u32, per: u32) -> (u32, u32) {
-    let groups = count.div_ceil(per);
-    (groups.min(FOLD), groups.div_ceil(FOLD))
+/// dimension as fit and the rest in the next: see [`WORKGROUPS_PER_ROW`].
+fn wrapped(count: u32, per: u32) -> (u32, u32) {
+    let workgroups = count.div_ceil(per);
+    (
+        workgroups.min(WORKGROUPS_PER_ROW),
+        workgroups.div_ceil(WORKGROUPS_PER_ROW),
+    )
 }
 
 impl DrawStage {
@@ -72,7 +75,7 @@ impl DrawStage {
             for (_, bind_group, instances) in culled {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&pipelines.cull);
-                let (x, y) = folded(instances, 64);
+                let (x, y) = wrapped(instances, 64);
                 pass.dispatch_workgroups(x, y, 1);
                 pass.set_pipeline(&pipelines.finish);
                 pass.dispatch_workgroups(1, 1, 1);
@@ -117,7 +120,7 @@ impl DrawStage {
                 for (scatter, pipelines) in scattered.clone() {
                     pass.set_bind_group(0, &scatter.bind_group, &[]);
                     pass.set_pipeline(&pipelines.elements);
-                    let (x, y) = folded(scatter.elements, 64);
+                    let (x, y) = wrapped(scatter.elements, 64);
                     pass.dispatch_workgroups(x, y, 1);
                     pass.set_pipeline(&pipelines.cells_args);
                     pass.dispatch_workgroups(1, 1, 1);
@@ -176,9 +179,9 @@ impl DrawStage {
                     && views[0].page == bound.page
                     && (views.len() as u32) < prepass.views.unwrap_or(1)
             }) {
-                Some((_, _, views, most)) => {
+                Some((_, _, views, max_batches)) => {
                     views.push(bound);
-                    *most = (*most).max(batches);
+                    *max_batches = (*max_batches).max(batches);
                 }
                 None => together.push((prepared.key, prepass, vec![bound], batches)),
             }
@@ -192,7 +195,7 @@ impl DrawStage {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut kept = Vec::with_capacity(together.len());
-            for (key, prepass, views, most) in &together {
+            for (key, prepass, views, max_batches) in &together {
                 let page = &views[0].page;
                 let found = match cached
                     .iter()
@@ -203,7 +206,7 @@ impl DrawStage {
                 };
                 kept.push((
                     *prepass,
-                    (views.len() as u32, *most),
+                    (views.len() as u32, *max_batches),
                     found.bind_group.clone(),
                     found.args.clone(),
                     found.dispatch.clone(),
@@ -281,11 +284,11 @@ impl DrawStage {
                 label: Some("Oneiroi Lod Sort"),
                 timestamp_writes: self.compute_times(PassKind::Prepass, "Oneiroi Lod Sort"),
             });
-            for (prepass, (views, most), bind_group, _, dispatch) in &prepasses_kept {
+            for (prepass, (views, max_batches), bind_group, _, dispatch) in &prepasses_kept {
                 pass.set_bind_group(0, bind_group, &[]);
                 pass.set_pipeline(&prepass.buckets);
-                pass.dispatch_workgroups(*most, 1, *views);
-                pass.set_pipeline(&prepass.scatter);
+                pass.dispatch_workgroups(*max_batches, 1, *views);
+                pass.set_pipeline(&prepass.sort);
                 pass.dispatch_workgroups_indirect(dispatch, LOD_SORT_ARGS * 4);
             }
         }

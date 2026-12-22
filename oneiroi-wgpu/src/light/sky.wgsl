@@ -21,8 +21,8 @@ fn fs_sky(input: FullScreen) -> @location(0) vec4<f32> {
     // with reversed depth.
     let near = background.inverse_view_projection * vec4<f32>(input.clip, 1.0, 1.0);
     let far = background.inverse_view_projection * vec4<f32>(input.clip, 0.5, 1.0);
-    let way = normalize(far.xyz / far.w - near.xyz / near.w);
-    let sky = textureSampleLevel(glossy, glossy_sampler, way, background.lod).rgb;
+    let direction = normalize(far.xyz / far.w - near.xyz / near.w);
+    let sky = textureSampleLevel(glossy, glossy_sampler, direction, background.lod).rgb;
     return vec4<f32>(sky * background.environment, 1.0);
 }
 

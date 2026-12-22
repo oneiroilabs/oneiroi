@@ -102,8 +102,8 @@ impl Baker {
     /// A baker whose bakes take at most `budget` bytes.
     pub fn with_budget(device: &wgpu::Device, budget: u64) -> Self {
         let entries: Vec<_> = (0..oneiroi_core::material::SAMPLERS)
-            .map(|way| wgpu::BindGroupLayoutEntry {
-                binding: SAMPLERS_BINDING + way,
+            .map(|sampler_index| wgpu::BindGroupLayoutEntry {
+                binding: SAMPLERS_BINDING + sampler_index,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
@@ -325,8 +325,8 @@ impl Baker {
                 .samplers()
                 .iter()
                 .enumerate()
-                .map(|(way, sampler)| wgpu::BindGroupEntry {
-                    binding: SAMPLERS_BINDING + way as u32,
+                .map(|(sampler_index, sampler)| wgpu::BindGroupEntry {
+                    binding: SAMPLERS_BINDING + sampler_index as u32,
                     resource: wgpu::BindingResource::Sampler(sampler),
                 })
                 .collect();

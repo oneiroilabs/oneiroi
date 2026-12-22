@@ -491,7 +491,7 @@ pub(super) fn vertex_output(
     // What it was drawn as a part of: the meshlet of a mesh shader, or
     // the patch when vertices are pulled. Only for the colours of
     // `LodColors_Meshlets`.
-    @location(2) @interpolate(flat) group: u32,"
+    @location(2) @interpolate(flat) meshlet: u32,"
         );
     }
     if material.is_none() {
@@ -717,30 +717,30 @@ fn bake_period() -> f32 {{
 }
 
 /// The samplers and images of a material, and
-/// `fn material_sample(image, way, uv)`, see
+/// `fn material_sample(image, sampler_index, uv)`, see
 /// [`MATERIAL_INTERFACE`](crate::material::MATERIAL_INTERFACE).
 fn material_images(material: DrawMaterial<'_>) -> String {
     let mut out = String::new();
     if material.textures == 0 {
         return out;
     }
-    for way in 0..SAMPLERS {
+    for sampler_index in 0..SAMPLERS {
         let _ = writeln!(
             out,
-            "@group({LIGHTING_GROUP}) @binding({}) var material_sampler_{way}: sampler;",
-            SAMPLERS_BINDING + way
+            "@group({LIGHTING_GROUP}) @binding({}) var material_sampler_{sampler_index}: sampler;",
+            SAMPLERS_BINDING + sampler_index
         );
     }
     let read = |image: &str| {
-        let mut ways = String::new();
-        for way in 0..SAMPLERS {
+        let mut cases = String::new();
+        for sampler_index in 0..SAMPLERS {
             let _ = writeln!(
-                ways,
-                "        case {way}u: {{ return textureSampleGrad({image}, material_sampler_{way}, uv, dx, dy); }}"
+                cases,
+                "        case {sampler_index}u: {{ return textureSampleGrad({image}, material_sampler_{sampler_index}, uv, dx, dy); }}"
             );
         }
         format!(
-            "    switch way {{\n{ways}        default: {{ return vec4<f32>(1.0, 0.0, 1.0, 1.0); }}\n    }}\n"
+            "    switch sampler_index {{\n{cases}        default: {{ return vec4<f32>(1.0, 0.0, 1.0, 1.0); }}\n    }}\n"
         )
     };
     match material.images {
@@ -749,7 +749,7 @@ fn material_images(material: DrawMaterial<'_>) -> String {
                 out,
                 "@group({LIGHTING_GROUP}) @binding({IMAGES_BINDING}) var material_images: binding_array<texture_2d<f32>>;
 
-fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
+fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32> {{
     let dx = dpdx(uv);
     let dy = dpdy(uv);
     let at = material_table[{constants}u + image].x;
@@ -779,7 +779,7 @@ fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
             }
             let _ = writeln!(
                 out,
-                "fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
+                "fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32> {{
     let dx = dpdx(uv);
     let dy = dpdy(uv);
 {slots}    return vec4<f32>(1.0, 0.0, 1.0, 1.0);
