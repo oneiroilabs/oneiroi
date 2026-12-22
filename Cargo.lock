@@ -5947,6 +5947,7 @@ dependencies = [
  "oneiroi-nodes",
  "oneiroi-wgpu",
  "png",
+ "pollster",
 ]
 
 [[package]]

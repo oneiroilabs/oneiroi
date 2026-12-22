@@ -46,5 +46,8 @@ iced = { version = "0.15.0-dev", default-features = false, features = [
     "wayland",
 ] }
 
+[dev-dependencies]
+pollster = "0.4"
+
 [lints]
 workspace = true

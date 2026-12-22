@@ -33,7 +33,7 @@ impl PassTime {
 }
 
 /// How many passes one frame can measure. Those beyond are not measured.
-const TIMED_PASSES: u32 = 32;
+const TIMED_PASSES: u32 = 256;
 
 impl PassTimes {
     /// Where the next pass, `label`, writes its timestamps, if there is
