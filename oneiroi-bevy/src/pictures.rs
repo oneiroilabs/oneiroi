@@ -339,41 +339,46 @@ fn shade_from(studio: &mut Studio, from: Vec3) {
     studio.spawn_mesh(Cuboid::from_length(0.5).into(), default_look(), at);
 }
 
+/// Where the light of [`point_light`] comes from.
+const RIGHT: Vec3 = Vec3::new(2.4, 1.6, 2.4);
+
+/// Where the light of [`spot_light`] comes from.
+const LEFT: Vec3 = Vec3::new(-2.4, 1.6, 2.4);
+
 fn point_light(studio: &mut Studio) {
-    let from = Vec3::new(2.4, 1.6, 2.4);
     let light = PointLight {
         color: Color::linear_rgb(1.0, 0.8, 0.5),
         intensity: 400_000.0,
         shadow_maps_enabled: true,
         ..default()
     };
-    let at = Transform::from_translation(from);
+    let at = Transform::from_translation(RIGHT);
     studio.app.world_mut().spawn((light, at));
-    shade_from(studio, from);
 }
 
 fn spot_light(studio: &mut Studio) {
-    let from = Vec3::new(-2.4, 1.6, 2.4);
     let light = SpotLight {
         intensity: 400_000.0,
         shadow_maps_enabled: true,
         ..default()
     };
+    let at = Transform::from_translation(LEFT).looking_at(Vec3::ZERO, Vec3::Y);
+    studio.app.world_mut().spawn((light, at));
+}
+
+fn sun(studio: &mut Studio, from: Vec3) {
+    let light = DirectionalLight {
+        illuminance: ILLUMINANCE,
+        shadow_maps_enabled: true,
+        ..default()
+    };
     let at = Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::Y);
     studio.app.world_mut().spawn((light, at));
-    shade_from(studio, from);
 }
 
 fn two_suns(studio: &mut Studio) {
-    for x in [-2.4, 2.4] {
-        let from = Vec3::new(x, 1.6, 2.4);
-        let light = DirectionalLight {
-            illuminance: ILLUMINANCE,
-            shadow_maps_enabled: true,
-            ..default()
-        };
-        let at = Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::Y);
-        studio.app.world_mut().spawn((light, at));
+    for from in [LEFT, RIGHT] {
+        sun(studio, from);
         shade_from(studio, from);
     }
 }
@@ -461,22 +466,27 @@ fn assert_lit_alike(light: LightUp, shaded: bool) {
     studio.app.world_mut().despawn(entity);
 
     let mesh = Sphere::new(1.0).mesh().uv(128, 64);
-    let entity = studio.spawn_mesh(mesh, default_look(), Transform::default());
-    // Ours casts no shadow, not even on itself.
-    let world = studio.app.world_mut();
-    world.entity_mut(entity).insert(NotShadowCaster);
+    studio.spawn_mesh(mesh, default_look(), Transform::default());
     let bevys = studio.picture();
     assert_alike(&ours, &bevys, "the sphere");
 }
 
 #[test]
 fn a_point_light_and_its_shadows_look_like_on_a_mesh() {
-    assert_lit_alike(point_light, true);
+    let light: LightUp = |studio| {
+        point_light(studio);
+        shade_from(studio, RIGHT);
+    };
+    assert_lit_alike(light, true);
 }
 
 #[test]
 fn a_spot_light_and_its_shadows_look_like_on_a_mesh() {
-    assert_lit_alike(spot_light, true);
+    let light: LightUp = |studio| {
+        spot_light(studio);
+        shade_from(studio, LEFT);
+    };
+    assert_lit_alike(light, true);
 }
 
 #[test]
@@ -821,6 +831,45 @@ fn an_image_looks_like_on_a_mesh() {
             studio.app.world_mut().despawn(entity);
             assert_alike(ours, &bevys, &format!("{path} turned {turn} times"));
         }
+    }
+}
+
+/// A sphere of ours throws the shadow on a wall of Bevy which one of Bevy
+/// throws, and none where it is not to. So does one the camera does not see,
+/// which is far in front of what the shadow map of a sun covers.
+#[test]
+fn a_surface_throws_the_shadow_of_a_mesh() {
+    let _one = one_at_a_time();
+    let near = Transform::from_scale(Vec3::splat(0.5));
+    let far = Transform::from_translation(RIGHT * 12.0).with_scale(Vec3::splat(0.8));
+    let lights: [(&str, LightUp, Transform); 4] = [
+        ("point light", point_light, near),
+        ("spot light", spot_light, near),
+        ("sun", |studio| sun(studio, RIGHT), near),
+        ("sun, from afar", |studio| sun(studio, RIGHT), far),
+    ];
+    for (name, light, at) in lights {
+        let mut studio = Studio::new(Msaa::Off);
+        studio.lights_out();
+        light(&mut studio);
+        let wall = Transform::from_xyz(0.0, 0.0, -1.0);
+        studio.spawn_mesh(Rectangle::new(4.0, 4.0).into(), default_look(), wall);
+        let sphere = sphere(&mut studio.oneiroi());
+        let entity = studio.spawn(sphere, at);
+        let ours = studio.picture();
+        let mut spared = studio.app.world_mut().entity_mut(entity);
+        spared.insert(NotShadowCaster);
+        let without = studio.picture();
+        let both = ours.iter().zip(&without);
+        let shadow = both.filter(|(a, b)| a[0].saturating_add(12) < b[0]);
+        let shadow = shadow.count();
+        assert!(shadow > 300, "{name}: only {shadow} pixels are darker");
+        studio.app.world_mut().despawn(entity);
+
+        let mesh = Sphere::new(1.0).mesh().uv(128, 64);
+        studio.spawn_mesh(mesh, default_look(), at);
+        let bevys = studio.picture();
+        assert_alike(&ours, &bevys, name);
     }
 }
 

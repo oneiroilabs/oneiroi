@@ -119,6 +119,69 @@ different between our shaders is not which parts are in them but the code itself
 which comes from the graph, and WESL does not help with that. So WESL only joins
 Bevy's modules, once, and ours stay generated.
 
+## Shadows
+
+Every light of Bevy which throws shadows of its meshes throws them of ours too,
+and `NotShadowCaster` spares an instance. We draw into **Bevy's own shadow maps**,
+in a pass after the one of its meshes. So the light finds both in one place, and
+nothing changes in how a shadow is read or blurred.
+
+- **One stage for all maps.** Each cascade of a sun, each of the six sides of a
+  point light and each spot light sees every instance with a detail of its own.
+  The compute work of all of them is recorded once, before the first map.
+- **Half as fine.** A surface may be off by one texel of the map. A shadow is
+  blurred over a few anyway.
+- **What is in front of a sun's map** is not cut off (`DEPTH_CLIP_CONTROL`), or
+  the shadows of things behind the camera would be missing. Devices without it
+  miss them.
+- The depth of everything opaque is one pipeline for each type of surface, with
+  no fragment shader. Only a mask reads its material, for its holes.
+
+By AMD's RDNA Performance Guide:
+- *Minimize the number of barriers*: the compute work of all maps shares its
+  passes, instead of alternating with them.
+- *Avoid just in time compilation of PSOs*: cameras and shadow maps share their
+  pipelines, so each is compiled once.
+
+**What it costs:** a view for each instance in each map. A sun with four cascades
+makes four of them, a point light six, and preparing one takes some microseconds
+on the CPU. With hundreds of instances that is what gets expensive first. Two
+things would help, in this order: drawing equal instances as copies of one, and
+keeping a map while neither its light nor anything in it moves, as the editor
+does.
+
+## SSAO and TAA
+
+Not built. This is what we found in Bevy's code, and how we would do it.
+
+Both read the **prepass** of a camera: depth and normals for SSAO, depth and
+motion for TAA. Our surfaces are in none of them. SSAO then sees what is behind
+our surfaces, so we leave it out of their light. TAA takes the motion of what is
+behind them, so they smear when something moves, and their edges stay rough.
+
+**The way:** draw our surfaces in the prepass too, after Bevy's meshes.
+
+| Step | What it takes |
+|---|---|
+| A prepass shader | A third variant of our pixel shaders next to colour and depth. It writes the normal in the world and the motion on screen, in Bevy's formats |
+| One detail for both passes | The prepass and the main pass have to draw the same triangles. Our compute work is recorded before the prepass then, and both draw from its buffers. It costs no more than today |
+| Equal depth passes | We keep only what is nearer. What the prepass drew has the same depth, so the main pass has to keep that too, and positions have to be `@invariant` |
+| The jitter of TAA | Bevy moves the camera by less than a pixel each frame, but only in its own uniform. We have to put the same into our matrix |
+| Motion | Where a point was in the last frame: the last transform of the entity and the last matrix of the camera. Bevy has the second in a buffer already |
+
+Once that is there, SSAO is a few lines in `light.wesl`, the same Bevy has for its
+meshes. Contact shadows need the same prepass.
+
+**The hard part is motion of what changes its shape.** The last transform is not
+enough when a parameter moves. Since we work points out from parameters, the
+right way is to work out the same point from the parameters of the last frame.
+Those are in the store as long as someone holds them. It needs the same patches
+in both frames, so a change in how many there are has to count as no motion. We
+would start with transforms only.
+
+**What it costs:** our surfaces are drawn once more, without light. In return the
+main pass shades each pixel once, which pays off where Bevy's light is expensive.
+
 ## Never waiting
 
 Copies need the size of their shape, which only the GPU may know. It is a small
@@ -144,18 +207,65 @@ drawn whole, and coarser up close.
 
 ## Limits
 
-- Our surfaces cast no shadows, neither on each other nor on Bevy's meshes.
+- Copies on points throw no shadow. Their generator makes them for one camera, and
+  leaves out what is small to it.
+- Shadow maps are drawn again in every frame, and cost most of it with hundreds of
+  entities, see below.
 - Lines are not lit, and not tonemapped without `Hdr`.
 - `StandardMaterial` has more than our materials: clearcoat, transmission and
   anisotropy stay at nothing.
-- How much Bevy's light costs per pixel against our own is not measured yet.
 - Materials are never baked, so one with many layers costs the same from afar.
 - A file is read as colours or as numbers. Bevy keeps one image for each path, so
   a file which is used as both is what it was asked for first.
-- Not in the depth or motion prepass, so SSAO and TAA don't know of our surfaces.
+- Not in the prepass, so no SSAO, TAA or contact shadows, see above.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
 - An entity is a view of its own even where many show the same. Drawing those as
   copies of one is the next step.
+- On DX12 many entities are far slower than on Vulkan, and we don't know why yet.
+- On DX12 a first start takes long to look right, though nothing waits for it. In
+  the example `tube` (RX 7800 XT) the surfaces were there after 18 s, their materials
+  after 22 to 74 s and their shadows after 138 s; on Vulkan after 2, 4 and 12 s.
+  About 50 s of that are the shaders which pick the level of detail. Whether DXC is
+  faster is not measured, and neither is the start since the shader of the sky is
+  gone, see the end of this page.
+- The editor and any other host with a sky of ours still compile that shader, which
+  can freeze their start on DX12 without DXC.
+
+## What it costs
+
+RX 7800 XT, Vulkan, 2560×1440, medians in ms of five runs of 500 frames
+(2026-12-22). A sphere which fills the picture, main pass on the GPU:
+
+| Lights | Our surface, Bevy's light | Our surface, our light | A mesh of Bevy |
+|---|---|---|---|
+| A sun | 0.204 | 0.168 | 0.239 |
+| A sun with shadows | 0.289 | | 0.371 |
+| A sun and 8 lamps | 0.682 | | 0.738 |
+
+Our own light knows neither lamps nor Bevy's shadow maps, so only the first row
+compares the two. Bevy's light costs 0.04 ms more there.
+
+Every entity is a view of its own for the camera and for each shadow map it is in,
+four for a sun, six for a lamp:
+
+| Scene | CPU frame, ours | CPU frame, Bevy | GPU, casting shadows, ours |
+|---|---|---|---|
+| 500 entities, a sun | 3.5 | 1.4 | |
+| 500 entities, a sun with shadows | 12.5 | 1.5 | 2.1 |
+| 500 entities, a sun and a lamp with shadows | 26 | 2.1 | 7.1 |
+| 2000 entities, a sun with shadows | 56 | 1.9 | 8.8 |
+
+So the light is no reason to keep our own, and hundreds of entities with shadows
+are too slow for a game. Preparing the views is about a quarter of the CPU time;
+where the rest goes is not measured. Fewer views is what helps: equal
+entities as copies of one, and shadow maps which stay while nothing in them moves.
+
+One run on DX12: a sphere under a sun takes 0.338 ms against 0.321 of a mesh, but
+500 entities with shadows take 56 ms of GPU time, against 2.7 on Vulkan.
+
+What these numbers can't tell: the clock of the GPU was not fixed, and it ran faster
+in some scenes. Bevy's meshes have no level of detail, so scenes with many entities
+don't compare the light. The shadow maps of Bevy's sun were not measured.
 
 ## Tried or rejected
 
@@ -169,6 +279,10 @@ drawn whole, and coarser up close.
 | Bevy's lights in our own lighting shader | It was that way first, with one sun and a tinted environment. It was 1 to 2 of 255 off, and every light, shadow and fog of Bevy would have to be written and kept up again |
 | Our whole shaders as WESL | Ten times slower for each material, see above |
 | Our groups behind Bevy's | Every shader of ours would have other numbers in Bevy than elsewhere |
+| A stage for each shadow map | Each would record its compute work between the passes, with barriers in between, and hold room of its own for cut patches |
+| A shadow map of our own next to Bevy's | Every light would have to read two, and ours only knew one sun |
+| Drawing shadows inside Bevy's pass | It is a phase of Bevy, and our surfaces are none for the reasons above |
+| Reading Bevy's SSAO without being in the prepass | It is the occlusion of what is behind our surfaces |
 | Prefiltering a black sky for the stages of Bevy | Bevy brings the light, and compiling the shader for the harmonics of the sky froze the start on DX12 for 11 to 14 s (RX 7800 XT). `Environment::dark` binds cleared textures instead |
 | Joining Bevy's modules in the frame which needs it | 40 ms is several frames |
 | Reading image files with the loader of the editor | It only knows files on disk, so nothing packed into a game, and each camera would hold every image again |

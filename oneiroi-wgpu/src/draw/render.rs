@@ -1,5 +1,7 @@
 //! Drawing the views.
 
+use std::ops::Range;
+
 use oneiroi_core::shader::{LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
 
 use super::{
@@ -260,6 +262,24 @@ impl DrawStage {
             }
             if let Some(prepared) = &view.prepared {
                 draw(pass, self, prepared);
+            }
+        }
+    }
+
+    /// Draws the depth of those of `views` which are [shadow
+    /// views](DrawStage::shadow_view) into a pass a host began for a shadow map
+    /// of its own: with nothing but a depth attachment of `Depth32Float` and one
+    /// sample, reversed. The host sets the viewport. As many maps as there are
+    /// can be drawn from one stage, whose compute work
+    /// [`DrawStage::record_before`] then records once for all of them.
+    pub fn draw_depth_in(&self, pass: &mut wgpu::RenderPass<'_>, views: Range<usize>) {
+        for index in views {
+            let prepared = self
+                .views
+                .get(index)
+                .and_then(|view| view.prepared.as_ref());
+            if let Some(prepared) = prepared.filter(|_| self.is_shadow_view(index)) {
+                draw_depth(pass, self, prepared);
             }
         }
     }
