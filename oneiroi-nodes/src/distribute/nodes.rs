@@ -261,8 +261,6 @@ unsafe impl<D: DataType> Zeroable for Scattered<D> {}
 unsafe impl<D: DataType> Pod for Scattered<D> {}
 
 impl<D: Distributable> DataType for Scattered<D> {
-    type ConfigurationOptions = ();
-
     /// Only how the elements are laid out: a value of it is of a type of
     /// [`scattered_type`], which names the shape as well.
     const NAME: &'static str = D::DISTRIBUTION.2;

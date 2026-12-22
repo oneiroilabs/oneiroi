@@ -106,13 +106,6 @@ pub struct LodShader {
 }
 
 impl LodShader {
-    /// How many patches one workgroup of `cs_split` takes care of.
-    pub const COUNT_GROUP: u32 = 64;
-
-    /// How many pieces one task workgroup of [`LodMethod::MeshShader`]
-    /// takes care of.
-    pub const TASK_GROUP: u32 = 16;
-
     /// The finest [`LodMethod::MeshShader`] draws.
     pub const MESH_MAX_LEVEL: u32 = 6;
 

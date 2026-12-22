@@ -27,8 +27,6 @@ pub struct EvaluatedFrame {
 }
 
 impl DataType for EvaluatedFrame {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "evaluated_frame";
     const WGSL: &'static str = "EvaluatedFrame";
     const SCALAR: Scalar = Scalar::F32;
@@ -89,8 +87,6 @@ impl From<[f32; 4]> for ControlPoint {
 }
 
 impl DataType for ControlPoint {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "control_point";
     const WGSL: &'static str = "ControlPoint";
     const SCALAR: Scalar = Scalar::F32;

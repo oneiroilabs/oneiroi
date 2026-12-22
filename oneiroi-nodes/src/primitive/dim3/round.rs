@@ -261,8 +261,6 @@ impl Cylinder {
 }
 
 impl DataType for Cylinder {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "cylinder";
     const WGSL: &'static str = "Cylinder";
     const PARTS: bool = true;
@@ -406,8 +404,6 @@ impl Cone {
 }
 
 impl DataType for Cone {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "cone";
     const WGSL: &'static str = "Cone";
     const PARTS: bool = true;

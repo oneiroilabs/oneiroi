@@ -47,8 +47,6 @@ impl Disk {
 }
 
 impl DataType for Disk {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "disk";
     const WGSL: &'static str = "Disk";
     const PARTS: bool = true;
@@ -165,8 +163,6 @@ impl Plane {
 }
 
 impl DataType for Plane {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "plane";
     const WGSL: &'static str = "Plane";
     const PARTS: bool = true;

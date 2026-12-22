@@ -259,8 +259,6 @@ impl TubePatch {
 }
 
 impl DataType for TubePatch {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "tube_patch";
     const WGSL: &'static str = "TubePatch";
     /// A surface is all of its patches.
@@ -426,8 +424,6 @@ impl SweptPatch {
 }
 
 impl DataType for SweptPatch {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "swept_patch";
     const WGSL: &'static str = "SweptPatch";
     /// A surface is all of its patches.

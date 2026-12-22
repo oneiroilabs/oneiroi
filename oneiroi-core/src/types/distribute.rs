@@ -138,8 +138,6 @@ impl DistributeRecipe {
 }
 
 impl DataType for DistributeRecipe {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "distribute_recipe";
     const WGSL: &'static str = "DistributeRecipe";
     const SCALAR: Scalar = Scalar::U32;

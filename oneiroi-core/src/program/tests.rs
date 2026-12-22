@@ -12,8 +12,6 @@ use crate::{
 struct Part(f32);
 
 impl DataType for Part {
-    type ConfigurationOptions = ();
-
     const NAME: &'static str = "part";
     const WGSL: &'static str = "f32";
     const SCALAR: Scalar = Scalar::F32;
