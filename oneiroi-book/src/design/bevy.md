@@ -211,11 +211,11 @@ drawn whole, and coarser up close.
 
 - Copies on points throw no shadow. Their generator makes them for one camera, and
   leaves out what is small to it.
-- Shadow maps are drawn again in every frame.
+- Shadow maps are drawn again in every frame, and cost most of it with hundreds of
+  entities, see below.
 - Lines are not lit, and not tonemapped without `Hdr`.
 - `StandardMaterial` has more than our materials: clearcoat, transmission and
   anisotropy stay at nothing.
-- How much Bevy's light costs per pixel against our own is not measured yet.
 - Materials are never baked, so one with many layers costs the same from afar.
 - A file is read as colours or as numbers. Bevy keeps one image for each path, so
   a file which is used as both is what it was asked for first.
@@ -223,6 +223,51 @@ drawn whole, and coarser up close.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
 - An entity is a view of its own even where many show the same. Drawing those as
   copies of one is the next step.
+- On DX12 many entities are far slower than on Vulkan, and we don't know why yet.
+- On DX12 a first start takes long to look right, though nothing waits for it. In
+  the example `tube` (RX 7800 XT) the surfaces were there after 18 s, their materials
+  after 22 to 74 s and their shadows after 138 s; on Vulkan after 2, 4 and 12 s.
+  About 50 s of that are the shaders which pick the level of detail. Whether DXC is
+  faster is not measured, and neither is the start since the shader of the sky is
+  gone, see the end of this page.
+- The editor and any other host with a sky of ours still compile that shader, which
+  can freeze their start on DX12 without DXC.
+
+## What it costs
+
+RX 7800 XT, Vulkan, 2560×1440, medians in ms of five runs of 500 frames
+(2026-12-22). A sphere which fills the picture, main pass on the GPU:
+
+| Lights | Our surface, Bevy's light | Our surface, our light | A mesh of Bevy |
+|---|---|---|---|
+| A sun | 0.204 | 0.168 | 0.239 |
+| A sun with shadows | 0.289 | | 0.371 |
+| A sun and 8 lamps | 0.682 | | 0.738 |
+
+Our own light knows neither lamps nor Bevy's shadow maps, so only the first row
+compares the two. Bevy's light costs 0.04 ms more there.
+
+Every entity is a view of its own for the camera and for each shadow map it is in,
+four for a sun, six for a lamp:
+
+| Scene | CPU frame, ours | CPU frame, Bevy | GPU, casting shadows, ours |
+|---|---|---|---|
+| 500 entities, a sun | 3.5 | 1.4 | |
+| 500 entities, a sun with shadows | 12.5 | 1.5 | 2.1 |
+| 500 entities, a sun and a lamp with shadows | 26 | 2.1 | 7.1 |
+| 2000 entities, a sun with shadows | 56 | 1.9 | 8.8 |
+
+So the light is no reason to keep our own, and hundreds of entities with shadows
+are too slow for a game. Preparing the views is about a quarter of the CPU time;
+where the rest goes is not measured. Fewer views is what helps: equal
+entities as copies of one, and shadow maps which stay while nothing in them moves.
+
+One run on DX12: a sphere under a sun takes 0.338 ms against 0.321 of a mesh, but
+500 entities with shadows take 56 ms of GPU time, against 2.7 on Vulkan.
+
+What these numbers can't tell: the clock of the GPU was not fixed, and it ran faster
+in some scenes. Bevy's meshes have no level of detail, so scenes with many entities
+don't compare the light. The shadow maps of Bevy's sun were not measured.
 
 ## Tried or rejected
 
