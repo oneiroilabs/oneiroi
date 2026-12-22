@@ -20,13 +20,12 @@ pub const NEWTON_STEPS: u32 = 8;
 /// both walk over the same samples.
 pub const RMF_STEPS: u32 = 31;
 
-/// GPU-Friendly structure accelerating the evaluation by:
-/// - Caching the monomial basis via Bezier Extraction.
-/// - Caching the normal of the rotation minimizing frame at both ends.
-/// - Caching the length of the preceeding and currect segment.
+/// A cubic segment of a curve, with what evaluating it needs kept next to its
+/// coefficients: the normal of the rotation minimizing frame at both ends, its
+/// length, and the length of the curve up to its end.
 ///
-/// It is stored as plain floats so it can live in the word pages of the
-/// store. The layout is the one of the WGSL struct with the same name.
+/// Plain floats, so it can live in the word pages of the store. The layout is
+/// the one of the WGSL struct with the same name.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
 pub struct CurveSegment {
@@ -63,20 +62,18 @@ describe_type! {
     CurveSegment { label: "Curve", hue: Amber }
 }
 
-/// The two vectors a normal is stored relative to. They only depend on the
-/// tangent, so the GPU can rebuild them from the segment alone.
-fn reference_basis(tangent: Vec3) -> (Vec3, Vec3) {
+/// The normal a frame starts out with: at right angles to `tangent`, and to
+/// the axis the tangent is furthest from.
+fn reference_normal(tangent: Vec3) -> Vec3 {
     let abs_t = tangent.abs();
-    let ref_v = if abs_t.x < abs_t.y && abs_t.x < abs_t.z {
+    let axis = if abs_t.x < abs_t.y && abs_t.x < abs_t.z {
         Vec3::X
     } else if abs_t.y < abs_t.z {
         Vec3::Y
     } else {
         Vec3::Z
     };
-    let n_ref = ref_v.cross(tangent).normalize_or_zero();
-    let b_ref = tangent.cross(n_ref).normalize_or_zero();
-    (n_ref, b_ref)
+    axis.cross(tangent).normalize_or_zero()
 }
 
 impl CurveSegment {
@@ -94,7 +91,7 @@ impl CurveSegment {
     /// makes it the same way for every edge, see `curve.polyline`.
     pub fn straight(start: Vec3, end: Vec3) -> Self {
         let along = end - start;
-        let normal = reference_basis(along.normalize_or_zero()).0.to_array();
+        let normal = reference_normal(along.normalize_or_zero()).to_array();
         let length = along.length();
         Self {
             coefficients: [
@@ -132,10 +129,9 @@ impl CurveSegment {
         moved
     }
 
-    /// The same segment turned by `rotation`, scaled by `scale` and then
-    /// moved by `offset`, all about the origin. Its normals turn along, so
-    /// its frames are the ones of before, turned. `rotation` has to be one,
-    /// without any scale or mirroring of its own.
+    /// The same segment turned by `rotation`, scaled by `scale` and then moved by
+    /// `offset`, all about the origin. Its frames turn along. `rotation` must not
+    /// scale or mirror.
     pub fn placed(&self, rotation: Mat3, scale: f32, offset: Vec3) -> Self {
         let mut placed = *self;
         for column in &mut placed.coefficients {
@@ -168,7 +164,7 @@ impl CurveSegment {
 
         let (pos, velocity) = at(u);
 
-        // Tangente mit robustem Fallback für verschwindende Ableitungen (z.B. geklemmte Ränder)
+        // The derivative vanishes where control points meet, as at clamped ends.
         let tangent = velocity.try_normalize().unwrap_or_else(|| {
             let u_eps = if u + 0.001 <= 1.0 {
                 u + 0.001
@@ -268,7 +264,7 @@ impl CurveSegment {
 
         let normal = (blended - tangent * blended.dot(tangent))
             .try_normalize()
-            .unwrap_or_else(|| reference_basis(tangent).0);
+            .unwrap_or_else(|| reference_normal(tangent));
         let binormal = tangent.cross(normal).normalize_or_zero();
 
         let frame = MovingFrame {
@@ -397,7 +393,7 @@ impl UnjoinedSegment {
 
 /// The segments of a curve out of its unjoined ones, in order: how long the curve
 /// is up to the end of each, and the rotation minimizing frame at both of
-/// its ends. The frame starts out from the reference of the first tangent,
+/// its ends. The frame starts out from `reference_normal`,
 /// turns with the tangent where segments meet at a corner, and is carried
 /// across each segment by its transport.
 pub fn join(segments: &[UnjoinedSegment]) -> Vec<CurveSegment> {
@@ -405,7 +401,7 @@ pub fn join(segments: &[UnjoinedSegment]) -> Vec<CurveSegment> {
         return Vec::new();
     };
     let mut tangent = Vec3::from_array(first.start_tangent);
-    let mut normal = reference_basis(tangent).0;
+    let mut normal = reference_normal(tangent);
     let mut total = 0.0;
     segments
         .iter()
@@ -455,7 +451,7 @@ pub fn polyline_segments(points: &[Vec3], closed: bool) -> Vec<CurveSegment> {
         })
         .find(|direction| *direction != Vec3::ZERO)
         .unwrap_or(Vec3::ZERO);
-    let mut normal = reference_basis(tangent).0;
+    let mut normal = reference_normal(tangent);
     let mut total = 0.0;
     (0..count)
         .map(|index| {
@@ -482,7 +478,7 @@ fn turn(from: Vec3, to: Vec3, normal: Vec3) -> Vec3 {
     let turned = Quat::from_rotation_arc(from, to) * normal;
     (turned - to * turned.dot(to))
         .try_normalize()
-        .unwrap_or_else(|| reference_basis(to).0)
+        .unwrap_or_else(|| reference_normal(to))
 }
 
 /// One step of the double reflection method as a matrix: carries a normal

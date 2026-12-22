@@ -32,13 +32,12 @@ impl<E: Executor> Engine<E> {
         self.flush()
     }
 
-    /// The first half of [`Engine::evaluate`]: finds out what has to run
-    /// for the outputs of the instances, without running it. Returns how
-    /// many nodes that is.
+    /// The first half of [`Engine::evaluate`]: finds out what has to run, without
+    /// running it. Returns how many nodes that is.
     ///
-    /// Planning never needs the backend. The keys of all outputs are known
-    /// afterwards, and [`Engine::flush`] can happen later and somewhere
-    /// else, for example where a graphics device is at hand.
+    /// The keys of all outputs are known afterwards. Planning never needs the
+    /// backend, so [`Engine::flush`] can happen later, where the graphics device is
+    /// at hand.
     pub fn plan<'a>(&mut self, instances: impl IntoIterator<Item = &'a mut Instance>) -> usize {
         let before = self.work.len();
         self.forget_removed();
@@ -111,7 +110,7 @@ impl<E: Executor> Engine<E> {
                     Keys::of_instance(statics, &self.programs, program, &instance.param_keys);
                 instance.keys = Some(Arc::new(keys));
             }
-            // Only copied while somebody who follows it still has them.
+            // Only copied while an instance which follows it still has them.
             Some(keys) if !instance.changed.is_empty() => Arc::make_mut(keys).update(
                 &self.programs,
                 program,
@@ -126,8 +125,8 @@ impl<E: Executor> Engine<E> {
         }
     }
 
-    /// Plans whatever the outputs of `instance` need which is not there,
-    /// and returns their keys, with those of what comes along with them.
+    /// Plans what the outputs of `instance` need and the store does not have, and
+    /// returns their keys and those of their companions.
     fn ensure_outputs(&mut self, instance: &Instance) -> Vec<ContentKey> {
         let program = self.programs.get(instance.program);
         let statics = self.statics.get(instance.program).unwrap();
@@ -159,7 +158,7 @@ impl<E: Executor> Engine<E> {
         };
         let mut wanted = Vec::new();
         for output in outputs.iter().map(|index| &program.outputs[*index]) {
-            // What comes along with it is needed by whoever reads it.
+            // Its companions are needed by everything which reads it.
             let slot = program.slot(output.slot);
             let companions = slot.prototype.map(|p| [p.elements, p.groups]);
             let companions = companions.into_iter().flatten().chain(slot.total);
@@ -211,7 +210,7 @@ impl<E: Executor> Engine<E> {
         for step in steps {
             match step {
                 Step::ForEach(expansion) => {
-                    // Whatever the elements come from has to be there.
+                    // The elements have to be there.
                     ran += self.run_around_joins(std::mem::take(&mut around));
                     ran += self.expand(expansion);
                 }
@@ -221,12 +220,12 @@ impl<E: Executor> Engine<E> {
         ran + self.run_around_joins(around)
     }
 
-    /// Runs work and the joins between it. A join needs what it joins to
-    /// be made first, so work goes to the backend in batches by how many
-    /// joins it waits for one after the other, and every join right after
-    /// the batch which makes the last of its inputs: as many batches as the
-    /// longest chain of joins, however many joins there are. Returns how
-    /// many nodes ran.
+    /// Runs work and the joins between it. Returns how many nodes ran.
+    ///
+    /// Work goes to the backend in batches by how many joins it waits for one after
+    /// the other, and every join runs right after the batch which makes the last of
+    /// its inputs. That is as many batches as the longest chain of joins, however
+    /// many joins there are.
     fn run_around_joins(&mut self, steps: Vec<Step>) -> usize {
         // After which batch each value is there. Values from before are
         // there from the start.
@@ -291,8 +290,8 @@ impl<E: Executor> Engine<E> {
         ran
     }
 
-    /// Forgets what was planned and did not run yet, for when it is not
-    /// needed anymore. Nothing is lost: it is planned again when it is.
+    /// Forgets what was planned and did not run yet. Nothing is lost: it is planned
+    /// again when it is needed.
     pub fn discard(&mut self) {
         self.work.clear();
         self.scheduled.clear();
@@ -303,8 +302,8 @@ impl<E: Executor> Engine<E> {
         self.work.len()
     }
 
-    /// Ends the frame: results nobody asked for lately are dropped until
-    /// the store fits into `budget_words`.
+    /// Ends the frame: the results not used for longest are dropped until the store
+    /// fits into `budget_words`.
     pub fn end_frame(&mut self, budget_words: u64) {
         self.forget_removed();
         self.store.evict(budget_words);

@@ -10,8 +10,8 @@ use super::GpuExecutor;
 const FEW_WRITES: usize = 32;
 
 impl GpuExecutor {
-    /// The buffer which mirrors a page of the store. Whoever draws a value
-    /// binds the page its handle names. Call [`GpuExecutor::sync`] first.
+    /// The buffer which mirrors a page of the store, to draw a value from the page
+    /// its handle names. Call [`GpuExecutor::sync`] first.
     pub fn page(&self, index: u32) -> Option<&wgpu::Buffer> {
         self.pages.get(index as usize)
     }

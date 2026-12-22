@@ -1,8 +1,7 @@
 //! The engine- and backend-agnostic core of oneiroi.
 //!
 //! - [`types`]: what can flow between nodes.
-//! - [`key`]: what values are known by, so that whatever is the same is
-//!   shared.
+//! - [`key`]: what values are known by, so that equal values are shared.
 //! - [`store`]: the content-addressed, paged storage shared by all backends.
 //! - [`material`]: how surfaces look, worked out per pixel by shaders
 //!   generated from material nodes.

@@ -125,8 +125,9 @@ fn lighting_footprint(position: vec3<f32>) -> f32 {
 }
 
 // The colour of a lit pixel at `position` with `surface`, before the
-// tonemapper, `pixel` its footprint, see `lighting_footprint`. Both sides are lit alike: a surface which faces the wrong way
-// is lit on the side the camera sees.
+// tonemapper, `pixel` its footprint, see `lighting_footprint`. Both sides are
+// lit alike: a surface which faces the wrong way is lit on the side the
+// camera sees.
 fn lighting_shade(surface: MaterialSurface, position: vec3<f32>, normal: vec3<f32>, pixel: f32) -> vec3<f32> {
     let view = normalize(lighting.eye.xyz - position * lighting.eye.w);
     var n = normalize(normal);

@@ -64,8 +64,8 @@ pub enum LinkError {
         expected: &'static str,
         found: &'static str,
     },
-    /// What comes along with the parameter, like the shape instances refer
-    /// to, does not come along with the output.
+    /// The parameter has companions, like the shape copies refer to, which the
+    /// output has not.
     MissingCompanions {
         param: String,
         output: String,
@@ -112,10 +112,9 @@ pub(super) struct Link {
     seen: u64,
 }
 
-/// What an instance was last planned with, shared with whoever follows it:
-/// enough to plan what they follow of it even when it is not planned
-/// itself, or gone. Whoever follows it only looks inside when its version
-/// changed.
+/// What an instance was last planned with, shared with the instances which
+/// follow it: enough to plan them even when it is not planned itself, or gone.
+/// They only look inside when the version changed.
 #[derive(Default)]
 pub(super) struct Published {
     /// Counts up every time it is planned with other keys.
@@ -135,7 +134,7 @@ struct Snapshot {
     /// The parameters it follows itself: a chain of them is followed to
     /// its start, and never goes round in a circle.
     links: Vec<Link>,
-    /// Holds its parameters, for as long as somebody follows it.
+    /// Holds its parameters, for as long as an instance follows it.
     holder: Arc<()>,
     /// The parameters it holds.
     params: Vec<ContentKey>,
@@ -169,11 +168,11 @@ impl<E: Executor> Engine<E> {
         }
     }
 
-    /// What `instance` was planned with, for whoever follows it. Its
-    /// parameters are held for them, so that what they follow can be made
+    /// Publishes what `instance` was planned with for the instances which follow
+    /// it. Its parameters are held for them, so that what they follow can be made
     /// again even once it is gone.
     pub(super) fn publish(&mut self, instance: &Instance) {
-        // Nobody follows it.
+        // No instance follows it.
         let Some(published) = instance
             .published
             .get()
@@ -205,16 +204,16 @@ impl<E: Executor> Engine<E> {
         published.version.fetch_add(1, Ordering::Release);
     }
 
-    /// Lets parameter `param` of `target` follow output `output` of
-    /// `source`: whenever that changes, so does the parameter, without the
-    /// value being copied. Planned in the same [`Engine::plan`], `source`
-    /// goes first. Planned on its own, `target` follows what `source` was
-    /// planned with last, even once it is gone.
+    /// Lets parameter `param` of `target` follow output `output` of `source`:
+    /// whenever that changes, so does the parameter, without a copy of the value.
+    /// Setting the parameter, or [`Engine::unlink`], ends it.
     ///
-    /// What comes along with the parameter, like its groups, follows what
-    /// comes along with the output. An output without groups is a single
-    /// group for a parameter which has them. Setting the parameter, or
-    /// [`Engine::unlink`], ends it.
+    /// Both can be planned in the same [`Engine::plan`], in any order. Planned on
+    /// its own, `target` follows what `source` was planned with last, even once it
+    /// is gone.
+    ///
+    /// The companions of the parameter, like its groups, follow those of the
+    /// output. An output without groups is a single group for a grouped parameter.
     pub fn link(
         &mut self,
         target: &mut Instance,
@@ -250,7 +249,7 @@ impl<E: Executor> Engine<E> {
             return Err(LinkError::Cycle);
         }
 
-        // The parameter and what comes along with it.
+        // The parameter and its companions.
         let missing = LinkError::MissingCompanions {
             param: param.into(),
             output: output.into(),

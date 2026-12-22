@@ -110,10 +110,10 @@ impl ContentKey {
     }
 }
 
-/// The key of whatever comes out of `inputs` by what `name` and `numbers`
-/// say. The few bytes this takes are put together on the stack and hashed
-/// at once, which costs a fraction of setting up a streaming hasher: keys
-/// are derived for every node of every element.
+/// The key of what the operation given by `name` and `numbers` makes of
+/// `inputs`. Keys are derived for every node of every element, so the few bytes
+/// are put together on the stack and hashed at once: a fraction of the cost of
+/// setting up a streaming hasher.
 fn derived(domain: u8, name: &str, numbers: &[u64], inputs: &[ContentKey]) -> ContentKey {
     const ON_STACK: usize = 512;
     let len = 1 + 8 + name.len() + 8 * numbers.len() + 8 + 16 * inputs.len();
@@ -144,9 +144,9 @@ fn derived(domain: u8, name: &str, numbers: &[u64], inputs: &[ContentKey]) -> Co
     ContentKey(xxh3_128(bytes))
 }
 
-/// XXH3 with 128 bits: fast over the megabytes a parameter can have, and
-/// with too many bits for two different values to meet by chance. Keys are
-/// never shared with anybody, so nothing has to resist an attacker.
+/// XXH3 with 128 bits: fast over the megabytes a parameter can have, and with
+/// too many bits for two different values to meet by chance. Keys never leave
+/// the process, so it does not have to resist an attacker.
 pub(crate) struct KeyHasher(pub(crate) Xxh3);
 
 impl KeyHasher {

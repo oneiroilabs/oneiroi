@@ -476,7 +476,8 @@ impl Graph {
         Ok(())
     }
 
-    /// The inputs of a [join](NodeKind::Join) in their order, with their names. Nothing for any other node.
+    /// The inputs of a [join](NodeKind::Join) in their order, with their
+    /// names. Nothing for any other node.
     pub fn join_inputs(&self, join: NodeId) -> Vec<(&str, &Input)> {
         let Some(node) = self
             .nodes
@@ -898,9 +899,9 @@ impl Graph {
     /// The ends of a Line and what it took where nothing was given.
     const LINE_ENDS: [(&str, [f32; 3]); 2] = [("start", [0.0; 3]), ("end", [1.0, 0.0, 0.0])];
 
-    /// Every Line, which is not a node anymore, becomes the Polyline from
-    /// its start to its end: right there if both are values, through a
-    /// join of both otherwise. Its id stays, and so does every link from it.
+    /// Turns every Line, a node older files have, into the Polyline from its start
+    /// to its end: right there if both are values, through a join of both
+    /// otherwise. Its id stays, and so does every link from it.
     fn replace_lines(&mut self) {
         let lines: Vec<NodeId> = self
             .nodes

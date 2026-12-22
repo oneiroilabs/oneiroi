@@ -93,8 +93,9 @@ pub(super) struct MaterialShape {
 }
 
 /// The entry of a constant of a material in the table of a view, see
-/// [`MATERIAL_BINDING`]: which page it is in, and the word it starts at. The entry of an image has where
-/// it is in the array of all images in its first word.
+/// [`MATERIAL_BINDING`]: which page it is in, and the word it starts at. The
+/// entry of an image has where it is in the array of all images in its first
+/// word.
 pub(super) type ConstantRef = [u32; 4];
 
 /// Every page constants of materials were read from, in the order they
@@ -322,9 +323,8 @@ impl DrawStage {
             .get_or_insert_with(|| Images::new(device, queue))
     }
 
-    /// Keeps `images` from now on, in place of the ones it had: like ones
-    /// got at another way than the device does best, to test that way.
-    /// Materials asked for before keep the way of their time.
+    /// Uses `images` instead of the ones it had, to test another way of binding
+    /// them than the one best for the device. Materials set earlier keep theirs.
     pub fn use_images(&mut self, images: Images) {
         self.images = Some(images);
         self.lighting_bound = None;

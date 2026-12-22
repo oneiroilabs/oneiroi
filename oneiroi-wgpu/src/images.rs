@@ -31,8 +31,8 @@ pub struct Image {
 pub const IMAGE_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
 
 impl Image {
-    /// What stands in for an image which is not there (yet): squares of
-    /// magenta and grey, which nobody mistakes for the image.
+    /// What stands in for an image which is not there yet, or can not be loaded:
+    /// squares of magenta and grey.
     pub fn checker() -> Self {
         const SIDE: u32 = 8;
         let pixels = (0..SIDE * SIDE)

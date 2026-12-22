@@ -292,7 +292,7 @@ fn offsets(lengths: impl Iterator<Item = usize>) -> Vec<u32> {
     offsets
 }
 
-/// No longer curves than these on the GPU.
+/// Curves with more segments than this run on the CPU.
 const MAX_GPU_SEGMENTS: usize = 4096;
 
 /// The inputs of [`NURBS`] as words: a curve of as many `points`, with

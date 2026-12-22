@@ -90,7 +90,7 @@ impl PortDecl {
 
     /// An input of a single `u32` which picks one of `choices`, by its
     /// index: an editor offers their names instead of a number. It starts
-    /// at the first one. The kernel reads it with [`Inputs::choice`].
+    /// at the first one. The kernel reads it with [`Inputs::choice`](super::Inputs::choice).
     pub const fn choices(mut self, choices: &'static [&'static str]) -> Self {
         self.cardinality = Cardinality::One;
         self.choices = choices;
@@ -101,7 +101,7 @@ impl PortDecl {
     }
 
     /// An input which gets the groups of what is linked to it, or an
-    /// output whose groups the node makes: see [`Outputs::set_groups`].
+    /// output whose groups the node makes: see [`Outputs::set_groups`](super::Outputs::set_groups).
     pub const fn grouped(mut self) -> Self {
         self.cardinality = Cardinality::Grouped;
         self.groups = Groups::Own;
@@ -135,8 +135,8 @@ impl PortDecl {
     }
 }
 
-/// How a port hands its elements to the kernel. What that means to whoever
-/// links it depends on the type, see [`Cardinality::items`].
+/// How a port hands its elements to the kernel. How many things that is for
+/// the artist depends on the type, see [`Cardinality::items`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cardinality {
@@ -149,9 +149,9 @@ pub enum Cardinality {
     Grouped,
 }
 
-/// How many things a port or a value carries, as whoever links it sees it:
-/// elements of most types, but whole groups of a type whose elements are
-/// only parts, like the segments of a curve.
+/// How many things a port or a value carries, as the artist counts them:
+/// elements of most types, but whole groups of a type whose elements are only
+/// parts, like the segments of a curve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Items {
     One,

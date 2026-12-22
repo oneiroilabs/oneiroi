@@ -202,8 +202,8 @@ impl Store {
     pub fn insert(&mut self, key: ContentKey, words: &[u32]) -> Handle {
         if let Some(entry) = self.entries.get(&key) {
             let (handle, resident) = (entry.handle, entry.resident);
-            // A place the backend reserved and then left to somebody else:
-            // the backend does not have these words, so they are uploaded.
+            // The backend reserved the place but did not write it, so the words are
+            // uploaded.
             if !resident && self.fill(key, words) && !words.is_empty() {
                 self.pages[handle.page as usize]
                     .mark_dirty(handle.offset, handle.offset + handle.len);
@@ -268,7 +268,7 @@ impl Store {
     /// writes its outputs right where they are kept. Nothing else may be
     /// stored under `key` yet. [`Store::commit`] it once it is written.
     pub fn reserve_output(&mut self, key: ContentKey, len: u32) -> Handle {
-        // Whoever holds the key holds what it is now.
+        // A hold is of the key, so it carries over to the new value.
         let holds = self.entries.get(&key).map_or(0, |entry| entry.holds);
         self.remove(key);
         let handle = self.alloc(len);

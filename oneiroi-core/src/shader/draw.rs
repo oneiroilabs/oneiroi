@@ -23,7 +23,7 @@ use crate::{
 /// group 0:
 ///
 /// - binding 0: the page the elements live in, read-only `array<u32>`
-/// - binding 1: a uniform [`DrawArgs`]
+/// - binding 1: a uniform [`DrawArgs`](super::DrawArgs)
 ///
 /// Draw every element as one instance. A surface is a triangle list with
 /// `rings * sides * 6` vertices, a line a line list with `rings * 2`.
@@ -228,7 +228,7 @@ fn surface_meters(drawable: &Drawable, element: &str, prefix: &str) -> String {
     }
 }
 
-/// `surface_point` of a shape of type `element`, for whatever needs single
+/// `surface_point` of a shape of type `element`, for shaders which need single
 /// points: the row at its `u`, and the point of that.
 fn surface_point(element: &str) -> String {
     format!(
@@ -246,7 +246,7 @@ fn surface_point(element: &str) -> String {
 /// with a copy it is around it as well.
 ///
 /// Bound in group 0: binding 0 the page of the rows, 1 a uniform
-/// [`CullArgs`], 2 the spheres (`array<vec4<f32>>`, center and radius),
+/// [`CullArgs`](super::CullArgs), 2 the spheres (`array<vec4<f32>>`, center and radius),
 /// 3 where the visible ones go (`array<atomic<u32>>`, how many and then
 /// which rows; zero the first word before), 4 the indirect buffer.
 ///
@@ -342,7 +342,7 @@ pub fn draw(drawable: &Drawable) -> Result<DrawShader, ShaderError> {
 
 /// [`draw`] with `material`, if it is given, instead of the plain colour
 /// of the preview. Only surfaces have materials. Its constants are bound
-/// at binding [`MATERIAL_BINDING`], see [`material_fragment`].
+/// at binding [`MATERIAL_BINDING`], see `material_fragment`.
 pub fn draw_with(
     drawable: &Drawable,
     material: Option<DrawMaterial<'_>>,

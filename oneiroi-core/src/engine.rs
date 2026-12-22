@@ -1,9 +1,9 @@
 //! Planning and execution.
 //!
-//! Evaluating an instance always starts with a planning step on the CPU:
-//! every value the instance needs gets its [`ContentKey`], and whatever the
-//! [`Store`] does not hold yet becomes [`Work`]. Only that work is handed to
-//! the [`Executor`], which is the part that can run on the CPU or the GPU.
+//! Evaluating an instance starts with planning on the CPU: every value the
+//! instance needs gets its [`ContentKey`](crate::key::ContentKey), and what the
+//! [`Store`] does not have becomes [`Work`]. Only that work is handed to the
+//! [`Executor`], which is the part that can run on the CPU or the GPU.
 
 mod constant;
 mod executor;
@@ -107,8 +107,7 @@ impl<E: Executor> Engine<E> {
         &mut self.executor
     }
 
-    /// The store together with the backend that fills it, for whoever
-    /// has to use both at once.
+    /// The store and the executor which fills it, for using both at once.
     pub fn parts_mut(&mut self) -> (&mut Store, &mut E) {
         (&mut self.store, &mut self.executor)
     }

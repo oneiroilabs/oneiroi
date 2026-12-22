@@ -28,26 +28,19 @@ fn wrapped(count: u32, per: u32) -> (u32, u32) {
 }
 
 impl DrawStage {
-    /// Records what views compute before they are drawn into `encoder`,
-    /// before the draw: the culling of all of them in one pass, then the
-    /// steps of their LOD prepass, each step of all of them in one pass,
-    /// and the copies of what they counted. Returns whether there was any.
+    /// Records what views compute before they are drawn: the culling of all of
+    /// them in one pass, then each step of their LOD prepass in one pass, and the
+    /// copies of what they counted. Returns whether there was any.
     ///
-    /// In the encoder of the draw, not a submission of its own: on an
-    /// RX 7800 XT a submission between them left the device idle for
-    /// 0.05 ms a frame (0.9 ms under RGP), the CPU's time from one submit
-    /// to the next. It was a submission of its own while the mesh path
-    /// had a task shader: task and mesh shaders in the same command buffer
-    /// as the prepass sometimes saw it unfinished, and whole values went
-    /// missing for a frame. The mesh path has no task shader since.
+    /// Recorded into the encoder of the draw: a separate submit leaves the GPU
+    /// idle between the two.
     pub(super) fn record_work<'a>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         views: impl Iterator<Item = (usize, &'a View)> + Clone,
     ) -> bool {
-        // The arguments of every view, in one write before the work which
-        // reads them: per view and kind of arguments, the writes took
-        // 6 ms of an RX 7800 XT's frame of 2000 tubes before.
+        // The arguments of all views, in one write per buffer before the work which
+        // reads them.
         if let Some(queue) = &self.queue {
             self.uniforms.lock().expect("never poisoned").upload(queue);
         }

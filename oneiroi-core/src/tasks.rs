@@ -1,13 +1,12 @@
-//! Where the CPU kernels of nodes run: on the thread which asked for them,
-//! or split up over a pool of threads which whoever embeds oneiroi hands
-//! over.
+//! Where the CPU kernels of nodes run: on the calling thread, or split up over
+//! a pool of threads the host provides.
 //!
-//! Inside an engine every core is spoken for by the engine. A kernel which
-//! spreads over all of them on its own competes with the engine's work and
-//! waits for the slowest of its parts, so by default nothing is split:
-//! [`Inline`] runs every kernel on the calling thread, which also keeps
-//! what the node before it wrote in that core's caches. A host which has
-//! cores to spare, or a pool of its own, gives a [`TaskPool`] instead.
+//! Inside a game engine every core is spoken for: a kernel which spreads over
+//! all of them competes with the engine and waits for its slowest chunk. So by
+//! default nothing is split: [`Inline`] runs every kernel on the calling
+//! thread, which also keeps what the node before it wrote in that core's
+//! caches. A host with cores to spare, or a pool of its own, gives a
+//! [`TaskPool`] instead.
 
 /// Runs a number of tasks, possibly at the same time, and returns once all
 /// of them are done. A kernel asks for [`TaskPool::threads`] tasks or

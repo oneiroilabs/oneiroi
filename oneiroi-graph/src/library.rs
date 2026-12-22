@@ -202,16 +202,16 @@ impl Library {
         (lowered, errors)
     }
 
-    /// Lowers every graph into `programs`, each one after the graphs it
-    /// uses, and returns which program belongs to which graph.
+    /// Lowers every graph into `programs`, each one after the graphs it uses, and
+    /// returns which program belongs to which graph.
     ///
-    /// A graph whose program is in `programs` already gets that one again.
-    /// Lowering after an edit therefore only adds programs for the graphs
-    /// which do something else now, and moving a node around adds none.
+    /// A graph whose program is in `programs` already gets that one again, so
+    /// lowering after an edit only adds programs for the graphs which do something
+    /// else now. Moving a node around adds none.
     ///
-    /// The programs of before the edit stay in `programs`. Drop them with
-    /// [`ProgramSet::retain`], keeping what this returns and whatever
-    /// else still has instances.
+    /// The programs from before the edit stay in `programs`. Drop them with
+    /// [`ProgramSet::retain`], keeping what this returns and the programs which
+    /// still have instances.
     pub fn lower_into(
         &self,
         registry: &NodeRegistry,

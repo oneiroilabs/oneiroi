@@ -182,16 +182,15 @@ pub struct SingleStep {
     pub longest_line: f32,
 }
 
-/// A data type a backend can draw as it is, without anybody having turned
-/// it into triangles first.
+/// A data type a backend can draw as it is, without a mesh of it.
 ///
 /// `wgsl` holds the functions which say where the points of an element
 /// are. For a [`Topology::Surface`] that is a type `SurfaceRow` of what
 /// all points at one `u` share (a struct or an alias),
-/// `fn surface_row(piece: Type, u: f32) -> SurfaceRow` and
-/// `fn surface_at(piece: Type, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint`,
+/// `fn surface_row(shape: Type, u: f32) -> SurfaceRow` and
+/// `fn surface_at(shape: Type, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint`,
 /// which only gets rows of the same `u` as `uv`. For a
-/// [`Topology::Line`] it is `fn line_point(piece: Type, u: f32) -> vec3<f32>`.
+/// [`Topology::Line`] it is `fn line_point(shape: Type, u: f32) -> vec3<f32>`.
 /// See [`shader::draw`](crate::shader::draw).
 #[derive(Debug, Clone, Copy)]
 pub struct Drawable {
@@ -210,12 +209,12 @@ pub struct Drawable {
     /// Whether a patch of a surface may be drawn as several, as many as
     /// it looks like it needs where it is drawn: one far away, more up
     /// close. Its WGSL then has
-    /// `fn surface_split_from(piece: Type) -> Type`, the patch whose size
+    /// `fn surface_split_from(shape: Type) -> Type`, the patch whose size
     /// on screen says into how many it is cut: patches which share an edge
     /// have to return the same one, so that they are cut alike along it.
     /// See [`shader::draw_lod`](crate::shader::draw_lod).
     pub split: bool,
-    /// Whether its WGSL has `fn surface_meters(piece: Type, uv: vec2<f32>)
+    /// Whether its WGSL has `fn surface_meters(shape: Type, uv: vec2<f32>)
     /// -> vec2<f32>`: where on the surface a point is, in meters along it,
     /// for images laid on in meters. Without, it is the surface UV.
     pub meters: bool,

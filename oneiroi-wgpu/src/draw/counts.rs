@@ -142,9 +142,10 @@ impl DrawStage {
         !self.counts.free()
     }
 
-    /// How many triangles a view got the last time they were counted.
-    /// They are counted when a view is prepared with [`AutoDetail::count`],
-    /// and arrive some frames later without anybody waiting for them.
+    /// How many triangles a view got the last time they were counted. They are
+    /// counted when a view is prepared with
+    /// [`AutoDetail::count`](super::AutoDetail::count), and arrive some frames
+    /// later.
     pub fn triangles(&self, index: usize) -> Option<u32> {
         Some(self.counts.last(index)?.triangles)
     }
@@ -152,7 +153,7 @@ impl DrawStage {
     /// How many triangles the pieces in view of a view would have had
     /// which face away from it, counted with [`DrawStage::triangles`].
     /// They are not drawn, and not among those, unless the colours are
-    /// [`LodColors::Facing`].
+    /// [`LodColors::Facing`](oneiroi_core::shader::LodColors::Facing).
     pub fn turned_away(&self, index: usize) -> Option<u32> {
         Some(self.counts.last(index)?.turned_away)
     }

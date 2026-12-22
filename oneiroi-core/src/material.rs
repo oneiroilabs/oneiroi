@@ -242,8 +242,7 @@ pub enum ShadedInput {
     /// Which part of the shape it is on, like the side of a box, as a
     /// number.
     Part,
-    /// A number which is the same for the whole of a copy and
-    /// different for every other one, whatever it is drawn among.
+    /// A number per copy: the same for all of it, and from frame to frame.
     Instance,
     /// Where the origin of the copy is in the world.
     InstancePosition,

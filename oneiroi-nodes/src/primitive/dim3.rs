@@ -7,8 +7,8 @@
 //!
 //! All of them stand on the `x`-`z` plane with `y` up, like the profiles
 //! [`REVOLVE`](crate::nurbs_surface::REVOLVE) turns around `y`. Each has a
-//! [`Frame`] of its own, so that a copy of an instance of it is still the
-//! same exact shape, only somewhere else.
+//! [`Frame`] of its own, so that a realized copy of it is still the same
+//! exact shape, only somewhere else.
 //!
 //! A value is one element per face, `u` along a face and `v` around it:
 //! a sphere is a single one, a cylinder its side and its caps. Angles go

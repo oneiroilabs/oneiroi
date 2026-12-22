@@ -80,9 +80,9 @@ pub trait Executor {
     }
 }
 
-/// A run of the words of a value, for [`Executor::gather_ranges`]: `len`
-/// words from `start` on, each as `min(word, clamp) + add`. That moves
-/// offsets to where the elements they point at are now.
+/// A range of the words of a value, for [`Executor::gather_ranges`]: `len` words
+/// from `start` on, each as `min(word, clamp) + add`. That moves offsets to
+/// where the elements they point at are after the gather.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GatherRange {
     pub key: ContentKey,
@@ -120,10 +120,9 @@ pub enum Metrics {
     /// What the CPU spends, measured on the CPU: no clock is read without.
     #[default]
     Cpu,
-    /// What the CPU spends, and how long the device works on each pass,
-    /// with timestamps it brings back without anybody waiting for them,
-    /// where it has them. An executor on the CPU measures what [`Cpu`]
-    /// does.
+    /// What the CPU spends, and how long the device works on each pass, from
+    /// timestamps which arrive some frames later. An executor on the CPU measures
+    /// what [`Cpu`] does.
     ///
     /// [`Cpu`]: Metrics::Cpu
     Gpu,
@@ -147,9 +146,8 @@ impl Metrics {
     }
 }
 
-/// Time an executor spent on named parts of its work, added up until
-/// somebody takes it. Only parts which do not contain each other are
-/// timed, so they can be added up. While it is off no clock is read.
+/// Time an executor spent on named phases of its work, added up until it is
+/// read. Phases never contain each other. While it is off no clock is read.
 #[derive(Debug, Clone)]
 pub struct Phases {
     times: Vec<(&'static str, Duration)>,

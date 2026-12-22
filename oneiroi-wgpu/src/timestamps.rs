@@ -1,16 +1,13 @@
-//! Timestamps around passes, brought back from the device without anybody
-//! waiting for them.
+//! Timestamps around passes, read back without waiting for them.
 //!
-//! A pass gets a timestamp where it begins and one where it ends. Before
-//! work is handed over, those of all its passes are resolved and copied
-//! into one of a few small buffers in the same encoder, so measuring adds
-//! no submission. Such a buffer is mapped once the work went to the
-//! device, and read the first time somebody asks after the device called
-//! back, which it does when anything is handed over to it: no poll.
+//! Before work is submitted, the timestamps of all its passes are resolved and
+//! copied into one of a few small buffers in the same encoder, so measuring adds
+//! no submission. The buffer is mapped after the submit, and read the first time
+//! the times are asked for after the device called back, which it does with any
+//! later submit: no poll.
 //!
-//! When every buffer is still on its way, passes go without timestamps
-//! until one is free again. What they belong to is then not measured, and
-//! nothing ever waits.
+//! While every buffer is on its way, passes go without timestamps, and what they
+//! belong to is not measured.
 
 use std::sync::{
     Arc,

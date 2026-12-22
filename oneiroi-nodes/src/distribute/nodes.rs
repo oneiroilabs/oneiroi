@@ -323,7 +323,7 @@ fn scatter<D: Distributable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         };
     }
     outputs.set_groups(0, &[0, points.len() as u32]);
-    // Nobody knows how many copies there are until a view makes them.
+    // Only a view knows how many copies there are.
     outputs.set_total(0, CopyTotal::default());
 }
 

@@ -158,17 +158,13 @@ fn round_extent(frame: &Frame, bottom: f32, top: f32, height: f32, face: Face) -
     }
 }
 
-/// Texture coordinates of face `face`: `v` around, and `u` in meters
-/// along the side, or out from the middle of a cap.
-/// Where the point at `u` and `v` of face `face` is in meters: around the
-/// side and up its slant, and on the caps flat, like seen from above. See
+/// Where the point at `u` and `v` of face `face` is in meters, see
 /// [`Surface::meters`].
-/// Meters on face `face` at `u`, `v`. The side is rolled out flat, the
-/// way a cone is cut from paper: into a ring around where its tip is, so
-/// every step on it is as long in meters, both ways. A cylinder rolls out
-/// into a strip, which is the same ring around a tip infinitely far away,
-/// and the sums below stay exact on the way there. The caps are what they
-/// are seen from above.
+///
+/// The side is rolled out flat, the way a cone is cut from paper: into a ring
+/// around its tip, so a step on it is as long in meters both ways. A cylinder
+/// rolls out into a strip, the same ring around a tip infinitely far away, and
+/// the sums below stay exact on the way there. Caps are seen from above.
 fn round_meters(bottom: f32, top: f32, height: f32, face: Face, u: f32, v: f32) -> Vec2 {
     match face {
         Face::Side => {

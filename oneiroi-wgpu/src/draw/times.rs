@@ -7,9 +7,8 @@ use oneiroi_core::engine::Metrics;
 use super::DrawStage;
 use crate::timestamps::Timestamps;
 
-/// Timestamps at the start and end of every pass of a frame, brought back
-/// a frame or two later without anybody waiting, see
-/// [`crate::timestamps`].
+/// Timestamps at the start and end of every pass of a frame, which arrive a
+/// frame or two later, see [`crate::timestamps`].
 pub(super) struct PassTimes {
     /// The query set of `timestamps`, which passes borrow while they are
     /// recorded.

@@ -28,7 +28,7 @@ pub(super) enum Draw {
     },
     /// What the LOD prepass sorted, a multi draw of every bucket, which
     /// learn which bucket they are of from `vertices`, see
-    /// [`lod_bucket_vertices`].
+    /// [`lod_bucket_vertices`](oneiroi_core::shader::lod_bucket_vertices).
     Buckets {
         state: wgpu::Buffer,
         vertices: wgpu::Buffer,
@@ -167,7 +167,7 @@ impl DrawStage {
         if let Some((_, depth)) = self.depths.iter().find(|(of, _)| *of == size) {
             return depth.clone();
         }
-        // Sizes no view has anymore are let go.
+        // Buffers of sizes no view has are dropped.
         let views = &self.views;
         self.depths.retain(|(of, _)| {
             views.iter().any(|view| {

@@ -52,19 +52,19 @@ impl std::error::Error for ParamError {}
 
 /// One use of a program with its own parameter values.
 ///
-/// It owns nothing but those values. All results live in the [`Store`] and
+/// It owns nothing but those values. All results live in the [`Store`](crate::store::Store) and
 /// are shared with every other instance that asks for the same thing.
 pub struct Instance {
     pub(super) program: ProgramId,
-    /// What it was last planned with, for whoever follows it. Only made
-    /// once something does, so that the others never look at it.
+    /// What it was last planned with, for the instances which follow it. Only made
+    /// once one does.
     pub(super) published: OnceLock<Arc<Published>>,
     /// The values of the parameters are in the store, held there for as
     /// long as this lives.
     pub(super) param_keys: Vec<ContentKey>,
     pub(super) alive: std::sync::Arc<()>,
-    /// Derived when it is first planned, and from then on again only where
-    /// a parameter changed. Shared with whoever follows it.
+    /// Derived when it is first planned, and then again only where a parameter
+    /// changed. Shared with the instances which follow it.
     pub(super) keys: Option<Arc<Keys>>,
     /// The parameters which follow an output of another instance.
     pub(super) links: Vec<Link>,
@@ -181,9 +181,9 @@ impl<E: Executor> Engine<E> {
         Some(instance.keys.as_ref()?.slots[slot.0 as usize])
     }
 
-    /// An output of an evaluated instance. `None` if there is no such
-    /// output, it is not in the store (anymore), or only the backend has
-    /// it. Use [`Engine::fetch`] to get it in the last case too.
+    /// An output of an evaluated instance. `None` if there is no such output, it
+    /// was evicted, or only the backend has it: [`Engine::fetch`] gets it in the
+    /// last case too.
     pub fn read<T: DataType>(&self, instance: &Instance, name: &str) -> Option<&[T]> {
         self.store.read(self.output_key(instance, name)?)
     }

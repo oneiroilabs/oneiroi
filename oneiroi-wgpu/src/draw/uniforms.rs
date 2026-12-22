@@ -1,12 +1,8 @@
-//! The arguments of every view in shared buffers, uploaded once a frame.
+//! The arguments of all views, in shared buffers.
 //!
-//! Each view used to write its arguments into small buffers of its own,
-//! up to five a frame: every write is a staging buffer and a copy on the
-//! GPU, and at 2000 views those ran about 6 ms before the draw began.
-//! Now every view has a block of a shared buffer and writes into a copy
-//! of it on the CPU; before the work of a frame is recorded, the part
-//! which changed is uploaded with one write per buffer. Bind groups bind the slots
-//! of a view at their offsets, so they stay the same from frame to frame.
+//! Each view writes its block on the CPU, and the changed range is uploaded
+//! with one write per buffer, since each write costs a GPU copy. Bind groups
+//! bind the blocks at their offsets, so they stay from frame to frame.
 
 use oneiroi_core::shader::{CopyArgs, CullArgs, DrawArgs, LodArgs, ScatterArgs};
 

@@ -111,7 +111,7 @@ impl DrawStage {
 }
 
 /// The bindings a shader of copies has besides the others, see
-/// [`shader::draw`].
+/// [`shader::draw`](fn@oneiroi_core::shader::draw).
 pub(super) fn copy_entries(
     buffer: impl Fn(u32, wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry,
 ) -> [wgpu::BindGroupLayoutEntry; 4] {

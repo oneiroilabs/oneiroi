@@ -59,8 +59,8 @@ pub enum Light {
     Failed(String),
 }
 
-/// Makes the last thing which was asked for on another thread, one at a
-/// time: whatever was asked for and taken back in between is never made.
+/// Makes the last thing which was asked for on another thread, one at a time:
+/// requests replaced before their turn are never made.
 struct Latest<K, T> {
     /// What was made last, or could not be.
     made: K,

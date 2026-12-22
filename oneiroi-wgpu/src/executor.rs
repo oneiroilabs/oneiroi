@@ -51,8 +51,8 @@ pub struct GpuStats {
     pub passes: usize,
     /// How many values were brought back from the GPU.
     pub downloads: usize,
-    /// How many buffers the executor made. Once every page of the store
-    /// has one, this does not grow anymore.
+    /// How many buffers the executor made. Stops growing once every page of the
+    /// store has one.
     pub buffers: usize,
     /// How many times work was handed to the device.
     pub submits: usize,
@@ -101,23 +101,22 @@ pub const MAX_PAGES: u32 = 1024;
 /// by default, see [`GpuExecutor::set_small_on_cpu`].
 pub const SMALL_ON_CPU: usize = 4096;
 
-/// An [`Executor`] which runs every node that has a kernel for this device
-/// as a compute shader, and all the others on the CPU.
+/// An [`Executor`] which runs every node that has a kernel for this device as a
+/// compute shader, and all the others on the CPU.
 ///
-/// The pages of the store are mirrored into buffers on the device, and
-/// only what was written since the last time is uploaded. All of them are
-/// bound at once, so a kernel reads its inputs from wherever they are and
-/// writes its output right where the store reserved it. Nodes which do not
-/// depend on each other run together: all calls of one node are a single
+/// The pages of the store are mirrored into buffers on the device, and only what
+/// was written since the last time is uploaded. All of them are bound at once,
+/// so a kernel reads its inputs from wherever they are and writes its output
+/// right where the store reserved it. Calls of one node are
+/// dispatched together, and nodes which do not depend on each other share a
 /// compute pass.
 ///
-/// Nothing is made per call: calls go through a ring buffer, results are
-/// read back through one buffer which only grows, and all work of one run
-/// is handed to the device at once.
+/// No resources are made per call: calls go through a ring buffer, results are
+/// read back through one buffer which only grows, and all work of one run is
+/// submitted at once.
 ///
-/// A result stays on the device. It is only brought back when a node on
-/// the CPU reads it or somebody asks for it, see
-/// [`Engine::fetch`](oneiroi_core::engine::Engine::fetch).
+/// A result stays on the device until a node on the CPU reads it or
+/// [`Engine::fetch`](oneiroi_core::engine::Engine::fetch) asks for it.
 pub struct GpuExecutor {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -336,9 +335,8 @@ impl Executor for GpuExecutor {
         // The joins before this batch, which it may read, in a pass of
         // their own.
         self.record_level();
-        // Work which reads nothing of this batch is level 0, work which
-        // reads from level 0 is level 1 and so on. Whatever shares a level
-        // can run in any order, and therefore together.
+        // Work which reads nothing of this batch is level 0, work which reads from
+        // level 0 is level 1 and so on. Work of one level can run together.
         let mut produced: KeyMap<usize> = KeyMap::default();
         let mut levels: Vec<Vec<&Work>> = Vec::new();
         for item in work {

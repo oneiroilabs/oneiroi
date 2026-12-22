@@ -74,8 +74,8 @@ pub struct ParamDecl {
     pub name: String,
     pub slot: SlotId,
     pub default: Box<[u32]>,
-    /// Holds the offsets of another parameter. Nobody sets it by name:
-    /// it comes along with what is passed for that one.
+    /// Holds the offsets of another parameter, and is set together with it instead
+    /// of by name.
     pub hidden: bool,
 }
 
@@ -86,8 +86,8 @@ pub struct OutputDecl {
     /// The material it is drawn with, an index into
     /// [`Program::materials`], if one was set on it.
     pub material: Option<u32>,
-    /// Holds a constant of a material. Nobody reads it by name: it comes
-    /// along with the outputs drawn with that material.
+    /// Holds a constant of a material, for the outputs drawn with it. Not read by
+    /// name.
     pub hidden: bool,
 }
 
@@ -198,7 +198,7 @@ impl Program {
         slot.cardinality.items(&slot.ty)
     }
 
-    /// The outputs somebody reads, without the hidden ones.
+    /// The outputs a host reads, without the hidden ones.
     pub fn visible_outputs(&self) -> impl Iterator<Item = &OutputDecl> {
         self.outputs.iter().filter(|output| !output.hidden)
     }
@@ -210,7 +210,7 @@ impl Program {
             .map(|material| &self.materials[material as usize])
     }
 
-    /// The parameters somebody sets, without the hidden ones.
+    /// The parameters a host sets, without the hidden ones.
     pub fn visible_params(&self) -> impl Iterator<Item = &ParamDecl> {
         self.params.iter().filter(|param| !param.hidden)
     }
