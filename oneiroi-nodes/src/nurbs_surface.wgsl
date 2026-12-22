@@ -20,17 +20,17 @@ fn nurbs_bernstein_derivative(t: f32) -> vec4<f32> {
 }
 
 // Not `surface_row` itself, which copies wrap under the same name.
-fn nurbs_row(piece: NurbsPatch, u: f32) -> NurbsRow {
+fn nurbs_row(shape: NurbsPatch, u: f32) -> NurbsRow {
     let b = nurbs_bernstein(u);
     let db = nurbs_bernstein_derivative(u);
     return NurbsRow(
-        piece.u0 * b.x + piece.u1 * b.y + piece.u2 * b.z + piece.u3 * b.w,
-        piece.u0 * db.x + piece.u1 * db.y + piece.u2 * db.z + piece.u3 * db.w,
+        shape.u0 * b.x + shape.u1 * b.y + shape.u2 * b.z + shape.u3 * b.w,
+        shape.u0 * db.x + shape.u1 * db.y + shape.u2 * db.z + shape.u3 * db.w,
     );
 }
 
-fn surface_row(piece: NurbsPatch, u: f32) -> NurbsRow {
-    return nurbs_row(piece, u);
+fn surface_row(shape: NurbsPatch, u: f32) -> NurbsRow {
+    return nurbs_row(shape, u);
 }
 
 struct NurbsDerivatives {
@@ -64,13 +64,13 @@ fn nurbs_degenerate(along: vec3<f32>, across: vec3<f32>) -> bool {
     return min(a, b) <= 1e-5 * max(a, b) || length(cross(across, along)) <= 1e-6 * a * b;
 }
 
-fn surface_at(piece: NurbsPatch, row: NurbsRow, uv: vec2<f32>) -> SurfacePoint {
+fn surface_at(shape: NurbsPatch, row: NurbsRow, uv: vec2<f32>) -> SurfacePoint {
     let d = nurbs_derivatives(row, uv.y);
     var normal = cross(d.across, d.along);
     // At a pole, or where an edge shrinks to a point: the normal of a
     // point just inside, which tends to the same.
     if (nurbs_degenerate(d.along, d.across)) {
-        let inside = nurbs_derivatives(nurbs_row(piece, nurbs_inwards(uv.x)), nurbs_inwards(uv.y));
+        let inside = nurbs_derivatives(nurbs_row(shape, nurbs_inwards(uv.x)), nurbs_inwards(uv.y));
         normal = cross(inside.across, inside.along);
     }
     let len = length(normal);

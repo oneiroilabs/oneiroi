@@ -458,7 +458,7 @@ fn recipes_are_the_same_on_any_pool() {
 
     let groups = crate::instance::group_ranges(planes.len(), &offsets);
     assert!(
-        crate::parallel::parts(
+        crate::parallel::chunks(
             &Backwards,
             planes.len(),
             planes.len() * 150,

@@ -1469,7 +1469,7 @@ fn the_parts_of_a_join_stay_in_order_without_holes() {
     let (mut graph, join, [low, middle, high]) = lofted_rings();
     let order = |graph: &Graph| -> Vec<(String, NodeId)> {
         graph
-            .join_parts(join)
+            .join_inputs(join)
             .into_iter()
             .map(|(name, input)| match input {
                 Input::Link { node, .. } => (name.to_owned(), *node),
@@ -1493,9 +1493,9 @@ fn the_parts_of_a_join_stay_in_order_without_holes() {
     graph.connect(middle, "segments", join, "1.5").unwrap();
     assert_eq!(order(&graph), named(&[low, middle, high]));
     // Moved to the front, the others make room.
-    assert!(graph.move_part(join, 3, 1));
+    assert!(graph.move_input(join, 3, 1));
     assert_eq!(order(&graph), named(&[high, low, middle]));
-    assert!(!graph.move_part(join, 4, 1));
+    assert!(!graph.move_input(join, 4, 1));
     // So does a part whose node is gone.
     graph.remove_node(low);
     assert_eq!(order(&graph), named(&[high, middle]));

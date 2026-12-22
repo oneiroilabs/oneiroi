@@ -1,6 +1,6 @@
 @vertex
 fn vs_main(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
-    if (!piece_present(instance)) {
+    if (!element_present(instance)) {
         return vec4<f32>(0.0);
     }
     // Two vertices per step: where it starts and where it ends.

@@ -11,7 +11,7 @@ use oneiroi_core::{
 };
 
 use crate::{
-    curve::{nurbs::CurveSegment, shapes::pieces_to_curve},
+    curve::{nurbs::CurveSegment, shapes::beziers_to_curve},
     instance::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
@@ -329,8 +329,8 @@ fn revolved(
 }
 
 /// The two halves of a cubic Bézier piece, cut at `t`.
-fn split(piece: [Vec4; 4], t: f32) -> ([Vec4; 4], [Vec4; 4]) {
-    let [p0, p1, p2, p3] = piece;
+fn split(bezier: [Vec4; 4], t: f32) -> ([Vec4; 4], [Vec4; 4]) {
+    let [p0, p1, p2, p3] = bezier;
     let (a, b, c) = (p0.lerp(p1, t), p1.lerp(p2, t), p2.lerp(p3, t));
     let (d, e) = (a.lerp(b, t), b.lerp(c, t));
     let f = d.lerp(e, t);
@@ -378,16 +378,16 @@ impl LoftMode {
 /// multiple of them, which changes nothing about their shape. Empty if
 /// that is more than [`MAX_LOFT_PIECES`].
 pub fn loft(curves: &[&[CurveSegment]], how: LoftMode) -> Vec<NurbsPatch> {
-    let pieces = loft_pieces(curves.iter().map(|curve| curve.len()));
-    (0..pieces * curves.len().saturating_sub(1))
-        .map(|index| lofted_patch(curves, how, pieces, index))
+    let columns = loft_columns(curves.iter().map(|curve| curve.len()));
+    (0..columns * curves.len().saturating_sub(1))
+        .map(|index| lofted_patch(curves, how, columns, index))
         .collect()
 }
 
 /// How many pieces every curve of a loft is cut into, for curves of as
 /// many segments: the least common multiple of them. `0` where there is
 /// no loft, with fewer than two curves, an empty one, or too many pieces.
-fn loft_pieces(segments: impl ExactSizeIterator<Item = usize>) -> usize {
+fn loft_columns(segments: impl ExactSizeIterator<Item = usize>) -> usize {
     if segments.len() < 2 {
         return 0;
     }
@@ -404,10 +404,10 @@ fn loft_pieces(segments: impl ExactSizeIterator<Item = usize>) -> usize {
     common
 }
 
-/// Piece `piece` of `pieces` of `curve`, cut evenly out of its segments.
-fn loft_piece(curve: &[CurveSegment], pieces: usize, piece: usize) -> [Vec4; 4] {
-    let count = pieces / curve.len();
-    let (segment, part) = (piece / count, piece % count);
+/// Column `column` of `columns` of `curve`, cut evenly out of its segments.
+fn loft_column(curve: &[CurveSegment], columns: usize, column: usize) -> [Vec4; 4] {
+    let count = columns / curve.len();
+    let (segment, part) = (column / count, column % count);
     let mut rest = curve[segment].bezier();
     for done in 0..part {
         rest = split(rest, 1.0 / (count - done) as f32).1;
@@ -418,19 +418,19 @@ fn loft_piece(curve: &[CurveSegment], pieces: usize, piece: usize) -> [Vec4; 4] 
     }
 }
 
-/// Patch `index` of a loft through `curves`, `pieces` across: the same as
+/// Patch `index` of a loft through `curves`, `columns` across: the same as
 /// `loft_patch` on the GPU.
 fn lofted_patch(
     curves: &[&[CurveSegment]],
     how: LoftMode,
-    pieces: usize,
+    columns: usize,
     index: usize,
 ) -> NurbsPatch {
-    let (k, piece) = (index / pieces, index % pieces);
+    let (k, column) = (index / columns, index % columns);
     let last = curves.len() - 1;
-    let at = |k: usize| loft_piece(curves[k], pieces, piece);
+    let at = |k: usize| loft_column(curves[k], columns, column);
     let (a, b) = (at(k), at(k + 1));
-    let columns: [[Vec4; 4]; 4] = match how {
+    let control: [[Vec4; 4]; 4] = match how {
         LoftMode::Smooth => {
             // How every control point heads at a curve: from the one before
             // to the one after, or to and from the neighbour at the ends.
@@ -463,15 +463,15 @@ fn lofted_patch(
             ]
         }),
     };
-    let points = [0, 1, 2, 3].map(|i| [0, 1, 2, 3].map(|j| columns[j][i]));
-    // Along: from curve to curve. Across: where the piece is along the
+    let points = [0, 1, 2, 3].map(|i| [0, 1, 2, 3].map(|j| control[j][i]));
+    // Along: from curve to curve. Across: where the column is along the
     // first curve.
     let along = [k as f32 / last as f32, (k + 1) as f32 / last as f32];
     let first = curves[0];
-    let count = pieces / first.len();
-    let segment = &first[piece / count];
+    let count = columns / first.len();
+    let segment = &first[column / count];
     let start = segment.cumulative_length() - segment.length();
-    let part = (piece % count) as f32;
+    let part = (column % count) as f32;
     let across = [part, part + 1.0].map(|part| start + segment.length() * part / count as f32);
     NurbsPatch::new(points, along, across)
 }
@@ -485,13 +485,13 @@ pub fn arc(radius: f32, start: f32, end: f32) -> Vec<CurveSegment> {
     let turns = quarter_turns(end - start);
     let step = (end - start).to_radians() / turns as f32;
     let start = start.to_radians();
-    let pieces: Vec<_> = (0..turns)
+    let beziers: Vec<_> = (0..turns)
         .map(|turn| {
             let from = start + step * turn as f32;
             arc_around(Vec3::X * radius, Vec3::Z, from, from + step, 1.0)
         })
         .collect();
-    pieces_to_curve(&pieces)
+    beziers_to_curve(&beziers)
 }
 
 node! {
@@ -705,8 +705,8 @@ fn loft_gcd(a: u32, b: u32) -> u32 {
     return x;
 }
 
-// The same as `loft_pieces` on the CPU, for as many curves as there are.
-fn loft_pieces() -> u32 {
+// The same as `loft_columns` on the CPU, for as many curves as there are.
+fn loft_columns() -> u32 {
     let curves = in_curves_groups();
     if (curves < 2u) {
         return 0u;
@@ -725,11 +725,11 @@ fn loft_pieces() -> u32 {
     return multiple;
 }
 
-// The same as `loft_piece` on the CPU.
-fn loft_piece(curve: u32, pieces: u32, piece: u32) -> array<vec4<f32>, 4> {
-    let count = pieces / loft_count(curve);
-    let part = piece % count;
-    var rest = nurbs_bezier(in_curves(in_curves_start(curve) + piece / count));
+// The same as `loft_column` on the CPU.
+fn loft_column(curve: u32, columns: u32, column: u32) -> array<vec4<f32>, 4> {
+    let count = columns / loft_count(curve);
+    let part = column % count;
+    var rest = nurbs_bezier(in_curves(in_curves_start(curve) + column / count));
     for (var done = 0u; done < part; done++) {
         rest = loft_split_second(rest, 1.0 / f32(count - done));
     }
@@ -740,21 +740,21 @@ fn loft_piece(curve: u32, pieces: u32, piece: u32) -> array<vec4<f32>, 4> {
 }
 
 fn loft_patch(index: u32) -> NurbsPatch {
-    let pieces = loft_pieces();
-    let k = index / pieces;
-    let piece = index % pieces;
+    let columns = loft_columns();
+    let k = index / columns;
+    let column = index % columns;
     let last = in_curves_groups() - 1u;
-    let a = loft_piece(k, pieces, piece);
-    let b = loft_piece(k + 1u, pieces, piece);
-    var columns: array<array<vec4<f32>, 4>, 4>;
+    let a = loft_column(k, columns, column);
+    let b = loft_column(k + 1u, columns, column);
+    var control: array<array<vec4<f32>, 4>, 4>;
     if (in_shape(0u) == LoftMode_Smooth) {
         var before = a;
         if (k > 0u) {
-            before = loft_piece(k - 1u, pieces, piece);
+            before = loft_column(k - 1u, columns, column);
         }
         var after = b;
         if (k + 1u != last) {
-            after = loft_piece(k + 2u, pieces, piece);
+            after = loft_column(k + 2u, columns, column);
         }
         for (var j = 0u; j < 4u; j++) {
             var heading_a = (b[j] - before[j]) * 0.5;
@@ -765,22 +765,22 @@ fn loft_patch(index: u32) -> NurbsPatch {
             if (k + 1u == last) {
                 heading_b = b[j] - a[j];
             }
-            columns[j] = array<vec4<f32>, 4>(a[j], a[j] + heading_a / 3.0, b[j] - heading_b / 3.0, b[j]);
+            control[j] = array<vec4<f32>, 4>(a[j], a[j] + heading_a / 3.0, b[j] - heading_b / 3.0, b[j]);
         }
     } else {
         for (var j = 0u; j < 4u; j++) {
-            columns[j] = array<vec4<f32>, 4>(a[j], mix(a[j], b[j], 1.0 / 3.0), mix(a[j], b[j], 2.0 / 3.0), b[j]);
+            control[j] = array<vec4<f32>, 4>(a[j], mix(a[j], b[j], 1.0 / 3.0), mix(a[j], b[j], 2.0 / 3.0), b[j]);
         }
     }
     var rows: array<mat4x4<f32>, 4>;
     for (var i = 0u; i < 4u; i++) {
-        rows[i] = mat4x4<f32>(columns[0][i], columns[1][i], columns[2][i], columns[3][i]);
+        rows[i] = mat4x4<f32>(control[0][i], control[1][i], control[2][i], control[3][i]);
     }
     let along = vec2<f32>(f32(k) / f32(last), f32(k + 1u) / f32(last));
-    let count = pieces / loft_count(0u);
-    let segment = in_curves(in_curves_start(0u) + piece / count);
+    let count = columns / loft_count(0u);
+    let segment = in_curves(in_curves_start(0u) + column / count);
     let start = segment.cumulative_length - segment.length;
-    let part = f32(piece % count);
+    let part = f32(column % count);
     let across = vec2<f32>(
         start + segment.length * part / f32(count),
         start + segment.length * (part + 1.0) / f32(count),
@@ -792,7 +792,7 @@ fn loft_patch(index: u32) -> NurbsPatch {
                 entry: "loft_patch",
                 len: |inputs| {
                     let groups = inputs.groups(0);
-                    loft_pieces(groups.iter().map(|curve| curve.len())) * groups.len().saturating_sub(1)
+                    loft_columns(groups.iter().map(|curve| curve.len())) * groups.len().saturating_sub(1)
                 },
                 words: None,
             }],

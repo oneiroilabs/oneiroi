@@ -118,7 +118,7 @@ fn cs_elements(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_in
         if (!(top > 0.0)) {
             continue;
         }
-        // An item for every 64 parts of the cell, each a workgroup of
+        // An item for every 64 subcells of the cell, each a workgroup of
         // `cs_cells`, or one for a cell which is not cut or not seen
         // finely enough to be.
         let deepest = min(recipe.deepest, u32(ceil(min(top, 64.0))));
@@ -147,8 +147,8 @@ fn cs_cells_args() {
     write_args(CELLS_ARGS, min(atomicLoad(&work[CELLS]), args.cells_capacity));
 }
 
-// How many tiles the levels before `levels` of a part of a cell are cut
-// into, counted from the level of the part.
+// How many tiles the levels before `levels` of a subcell are cut
+// into, counted from the level of the subcell.
 fn tiles_before(levels: u32) -> u32 {
     var tiles = 0u;
     for (var l = 0u; l < levels; l++) {
@@ -158,24 +158,24 @@ fn tiles_before(levels: u32) -> u32 {
     return tiles;
 }
 
-// A part of a cell of the base grid at level `split` of its tree takes
+// A subcell of the base grid at level `split` of its tree takes
 // over its finer levels, so that what is far away or out of view of a
-// large cell is left out in whole parts rather than point by point. Its
-// tree goes `PART_LEVELS` deep under it, the finest level of a part has
+// large cell is left out in whole subcells rather than point by point. Its
+// tree goes `SUBCELL_LEVELS` deep under it, the finest level of a subcell has
 // as many cells as 16 tiles.
-const PART_LEVELS: u32 = 5u;
-// A cell is cut into at most 64 × 64 parts.
-const MOST_SPLIT: u32 = 6u;
+const SUBCELL_LEVELS: u32 = 5u;
+// A cell is cut into at most 64 × 64 subcells.
+const MAX_SPLIT: u32 = 6u;
 
 fn split_of(recipe: DistributeRecipe) -> u32 {
-    if (recipe.deepest <= PART_LEVELS) {
+    if (recipe.deepest <= SUBCELL_LEVELS) {
         return 0u;
     }
-    return min(recipe.deepest - PART_LEVELS, MOST_SPLIT);
+    return min(recipe.deepest - SUBCELL_LEVELS, MAX_SPLIT);
 }
 
-// Writes the tiles of `levels` levels of a part of cell item `item`, from
-// level `start`, to the list from `slot` on. A part is `region`: which one
+// Writes the tiles of `levels` levels of a subcell of cell item `item`, from
+// level `start`, to the list from `slot` on. A subcell is `region`: which one
 // it is, and at which level of the tree of the cell, in the top 8 bits.
 fn write_tiles(slot: u32, item: u32, start: u32, levels: u32, region: u32) {
     var at = slot;
@@ -199,9 +199,9 @@ var<workgroup> tile_counts: array<u32, 64>;
 var<workgroup> tile_base: u32;
 
 // Every tile of the levels of a cell which can be seen, a workgroup for
-// every 64 of its parts, an invocation for each: the levels above its
+// every 64 of its subcells, an invocation for each: the levels above its
 // split over all of it, by the first of the first workgroup, the ones
-// below for every part which can be seen, as deep as it can be seen. The
+// below for every subcell which can be seen, as deep as it can be seen. The
 // tiles of all invocations are counted together and reserved with one
 // atomic.
 @compute @workgroup_size(64)
@@ -219,15 +219,15 @@ fn cs_cells(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoc
     if (block == 0u && local == 0u) {
         above = min(top + 1u, split);
     }
-    // This invocation's part, if it is seen.
+    // This invocation's subcell, if it is seen.
     var below = 0u;
     let side = 1u << split;
-    let part = block * 64u + local;
-    if (top >= split && part < side * side) {
+    let subcell = block * 64u + local;
+    if (top >= split && subcell < side * side) {
         let size = vec2<f32>(f32(max(recipe.base_x, 1u)), f32(max(recipe.base_y, 1u)));
         let cell = vec2<f32>(base_cell(recipe, atomicLoad(&work[at + 1u])).xy);
         let span = 1.0 / f32(side);
-        let corner = cell + vec2<f32>(f32(part % side), f32(part / side)) * span;
+        let corner = cell + vec2<f32>(f32(subcell % side), f32(subcell / side)) * span;
         let center = distribute_position(index, vec3<f32>((corner + 0.5 * span) / size, 0.0));
         var radius = 0.0;
         for (var i = 0u; i < 9u; i++) {
@@ -263,7 +263,7 @@ fn cs_cells(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoc
     workgroupBarrier();
     let slot = tile_base + tile_counts[local] - mine;
     write_tiles(slot, item, 0u, above, 0u);
-    write_tiles(slot + tiles_before(above), item, split, below, part | (split << 24u));
+    write_tiles(slot + tiles_before(above), item, split, below, subcell | (split << 24u));
 }
 
 @compute @workgroup_size(1)
@@ -294,16 +294,16 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     let item = cell_item(atomicLoad(&work[tile]));
     let level = atomicLoad(&work[tile + 1u]);
     let c = atomicLoad(&work[tile + 2u]) + local;
-    // The part of the cell the tile is in, see `write_tiles`.
+    // The subcell the tile is in, see `write_tiles`.
     let region = atomicLoad(&work[tile + 3u]);
     let split = region >> 24u;
-    let part = region & 0xffffffu;
+    let subcell = region & 0xffffffu;
     let side = 1u << (level - split);
     if (c >= side * side) {
         return;
     }
-    let parts = 1u << split;
-    let corner = vec2<u32>(part % parts, part / parts) * side;
+    let subcells_across = 1u << split;
+    let corner = vec2<u32>(subcell % subcells_across, subcell / subcells_across) * side;
     let index = atomicLoad(&work[item]);
     let recipe = recipe_of(index);
     let id = DistributeId(
@@ -371,9 +371,9 @@ fn cs_finish() {
     }
     atomicStore(&work[FADE], bitcast<u32>(min(scale, 1e6)));
 
-    let pieces = count * args.slots;
+    let elements = count * args.slots;
     indirect[0] = args.vertices;
-    indirect[1] = pieces;
+    indirect[1] = elements;
     indirect[2] = 0u;
     indirect[3] = 0u;
 }

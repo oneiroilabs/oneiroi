@@ -294,7 +294,7 @@ pub fn detail_on<S: Surface>(
     let probes = (PROBES + 1) * HALVES * 2;
     let runs = parallel::even(
         patches.len(),
-        parallel::parts(tasks, patches.len(), patches.len() * probes, Cost::Evaluate),
+        parallel::chunks(tasks, patches.len(), patches.len() * probes, Cost::Evaluate),
     );
     let largest = parallel::run(tasks, runs, |run| {
         patches[run]
@@ -423,7 +423,7 @@ fn tessellate<S: Surface>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         indices = rest;
         let runs = parallel::even(
             count,
-            parallel::parts(tasks, count, count * per_patch, Cost::Evaluate),
+            parallel::chunks(tasks, count, count * per_patch, Cost::Evaluate),
         );
         let lens = |per: usize| runs.iter().map(move |run| run.len() * per);
         let parts: Vec<_> = parallel::cut(p, lens(per_patch))

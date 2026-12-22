@@ -332,25 +332,25 @@ impl Surface for Cylinder {
         include_str!("round.wgsl"),
         "
 // Every face is cut like the side, so where they meet they are cut alike.
-fn surface_split_from(piece: Cylinder) -> Cylinder {
-    var side = piece;
+fn surface_split_from(shape: Cylinder) -> Cylinder {
+    var side = shape;
     side.face = 0u;
     return side;
 }
 
-fn surface_meters(piece: Cylinder, uv: vec2<f32>) -> vec2<f32> {
-    return round_meters(piece.radius, piece.radius, piece.height, piece.face, uv);
+fn surface_meters(shape: Cylinder, uv: vec2<f32>) -> vec2<f32> {
+    return round_meters(shape.radius, shape.radius, shape.height, shape.face, uv);
 }
 
-fn surface_row(piece: Cylinder, u: f32) -> RoundRow {
-    return round_row(piece.radius, piece.radius, piece.height, piece.face, u);
+fn surface_row(shape: Cylinder, u: f32) -> RoundRow {
+    return round_row(shape.radius, shape.radius, shape.height, shape.face, u);
 }
 
-fn surface_at(piece: Cylinder, row: RoundRow, uv: vec2<f32>) -> SurfacePoint {
-    let point = round_at(piece.radius, piece.radius, piece.height, piece.face, row, uv.y);
+fn surface_at(shape: Cylinder, row: RoundRow, uv: vec2<f32>) -> SurfacePoint {
+    let point = round_at(shape.radius, shape.radius, shape.height, shape.face, row, uv.y);
     return SurfacePoint(
-        quat_rotate(piece.rotation, point.position) + piece.origin,
-        quat_rotate(piece.rotation, point.normal),
+        quat_rotate(shape.rotation, point.position) + shape.origin,
+        quat_rotate(shape.rotation, point.normal),
     );
 }
 "
@@ -470,25 +470,25 @@ impl Surface for Cone {
         include_str!("round.wgsl"),
         "
 // Every face is cut like the side, so where they meet they are cut alike.
-fn surface_split_from(piece: Cone) -> Cone {
-    var side = piece;
+fn surface_split_from(shape: Cone) -> Cone {
+    var side = shape;
     side.face = 0u;
     return side;
 }
 
-fn surface_meters(piece: Cone, uv: vec2<f32>) -> vec2<f32> {
-    return round_meters(piece.bottom, piece.top, piece.height, piece.face, uv);
+fn surface_meters(shape: Cone, uv: vec2<f32>) -> vec2<f32> {
+    return round_meters(shape.bottom, shape.top, shape.height, shape.face, uv);
 }
 
-fn surface_row(piece: Cone, u: f32) -> RoundRow {
-    return round_row(piece.bottom, piece.top, piece.height, piece.face, u);
+fn surface_row(shape: Cone, u: f32) -> RoundRow {
+    return round_row(shape.bottom, shape.top, shape.height, shape.face, u);
 }
 
-fn surface_at(piece: Cone, row: RoundRow, uv: vec2<f32>) -> SurfacePoint {
-    let point = round_at(piece.bottom, piece.top, piece.height, piece.face, row, uv.y);
+fn surface_at(shape: Cone, row: RoundRow, uv: vec2<f32>) -> SurfacePoint {
+    let point = round_at(shape.bottom, shape.top, shape.height, shape.face, row, uv.y);
     return SurfacePoint(
-        quat_rotate(piece.rotation, point.position) + piece.origin,
-        quat_rotate(piece.rotation, point.normal),
+        quat_rotate(shape.rotation, point.position) + shape.origin,
+        quat_rotate(shape.rotation, point.normal),
     );
 }
 "

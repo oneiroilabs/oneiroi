@@ -22,18 +22,18 @@ use crate::{
 /// Cubic Bézier pieces, each its four homogeneous control points, as the
 /// segments of one curve: every piece becomes a segment of its own, so
 /// where two of them meet at an angle the curve has a sharp corner.
-pub(crate) fn pieces_to_curve(pieces: &[[Vec4; 4]]) -> Vec<CurveSegment> {
-    let Some(first) = pieces.first() else {
+pub(crate) fn beziers_to_curve(beziers: &[[Vec4; 4]]) -> Vec<CurveSegment> {
+    let Some(first) = beziers.first() else {
         return Vec::new();
     };
     let mut points = vec![first[0]];
     let mut knots = vec![0.0; 4];
-    for (index, piece) in pieces.iter().enumerate() {
-        points.extend_from_slice(&piece[1..]);
+    for (index, bezier) in beziers.iter().enumerate() {
+        points.extend_from_slice(&bezier[1..]);
         // Every knot between two pieces three times: they only share the
         // point where they meet.
         let knot = (index + 1) as f32;
-        let times = if index + 1 == pieces.len() { 4 } else { 3 };
+        let times = if index + 1 == beziers.len() { 4 } else { 3 };
         knots.extend(std::iter::repeat_n(knot, times));
     }
     extract_segments(&points, &knots)
@@ -80,11 +80,11 @@ pub fn polyline(points: &[Vec3], closed: bool) -> Vec<CurveSegment> {
     if closed && corners.len() > 2 && corners[0] != *corners.last().unwrap() {
         corners.push(corners[0]);
     }
-    let pieces: Vec<_> = corners
+    let beziers: Vec<_> = corners
         .windows(2)
         .map(|edge| straight(edge[0], edge[1]))
         .collect();
-    pieces_to_curve(&pieces)
+    beziers_to_curve(&beziers)
 }
 
 /// Something flat in the plane of `x` and `y` which is a closed curve as
@@ -107,10 +107,10 @@ impl Outline for Circle {
             2 => -Vec3::X,
             _ => -Vec3::Y,
         } * radius;
-        let pieces: Vec<_> = (0..4)
+        let beziers: Vec<_> = (0..4)
             .map(|quarter| quarter_arc(Vec3::ZERO, at(quarter), at(quarter + 1)))
             .collect();
-        pieces_to_curve(&pieces)
+        beziers_to_curve(&beziers)
     }
 }
 
@@ -123,7 +123,7 @@ impl Outline for Rectangle {
             return Vec::new();
         }
         let radius = self.corner_radius();
-        let mut pieces = Vec::with_capacity(8);
+        let mut beziers = Vec::with_capacity(8);
         // The corners counter-clockwise, each with the direction of the
         // side which leaves it.
         let corners = [
@@ -137,19 +137,19 @@ impl Outline for Rectangle {
             // The side, cut short by the round corners at both ends.
             let (start, end) = (*corner + *along * radius, next - *along * radius);
             if start.distance_squared(end) > 0.0 {
-                pieces.push(straight(start.extend(0.0), end.extend(0.0)));
+                beziers.push(straight(start.extend(0.0), end.extend(0.0)));
             }
             if radius > 0.0 {
                 let (_, turn) = corners[(index + 1) % 4];
                 let center = next - *along * radius + turn * radius;
-                pieces.push(quarter_arc(
+                beziers.push(quarter_arc(
                     center.extend(0.0),
                     end.extend(0.0),
                     (next + turn * radius).extend(0.0),
                 ));
             }
         }
-        pieces_to_curve(&pieces)
+        beziers_to_curve(&beziers)
     }
 }
 

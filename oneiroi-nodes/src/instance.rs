@@ -604,7 +604,7 @@ fn for_points(
     }
     let runs = parallel::even(
         points,
-        parallel::parts(tasks, points, points * each, Cost::Write),
+        parallel::chunks(tasks, points, points * each, Cost::Write),
     );
     let parts = parallel::cut(rows, runs.iter().map(|run| run.len() * each));
     parallel::run(
@@ -713,7 +713,7 @@ fn realize<P: Placeable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let tasks = inputs.tasks();
     let runs = parallel::balanced(
         &offsets,
-        parallel::parts(tasks, rows.len(), total, Cost::Place),
+        parallel::chunks(tasks, rows.len(), total, Cost::Place),
     );
     let parts = parallel::cut(
         placed,

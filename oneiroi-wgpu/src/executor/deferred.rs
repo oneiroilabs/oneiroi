@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use oneiroi_core::{
-    engine::{CpuExecutor, Executor, Metrics, Piece, Work},
+    engine::{CpuExecutor, Executor, GatherRange, Metrics, Work},
     store::{ContentKey, Store},
     tasks::TaskPool,
 };
@@ -90,10 +90,10 @@ impl Executor for DeferredExecutor {
         }
     }
 
-    fn gather_pieces(&mut self, store: &mut Store, pieces: &[Piece], output: ContentKey) {
+    fn gather_ranges(&mut self, store: &mut Store, ranges: &[GatherRange], output: ContentKey) {
         match &mut self.gpu {
-            Some(gpu) => gpu.gather_pieces(store, pieces, output),
-            None => self.cpu.gather_pieces(store, pieces, output),
+            Some(gpu) => gpu.gather_ranges(store, ranges, output),
+            None => self.cpu.gather_ranges(store, ranges, output),
         }
     }
 }

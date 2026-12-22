@@ -6,7 +6,7 @@ use oneiroi_core::{
 };
 
 use crate::curve::{
-    PatchKind, Piece, Profile, TubePatch, cornered_curve, example_curve, sweep_example,
+    PatchKind, Profile, SweepSpan, TubePatch, cornered_curve, example_curve, sweep_example,
     sweep_single_example,
 };
 
@@ -52,12 +52,12 @@ impl Profile for Circle {
         }
     }
 
-    fn pieces(profile: usize) -> usize {
+    fn segments(profile: usize) -> usize {
         profile.min(1)
     }
 
-    fn patch(piece: &Piece, profile: &[Self], _index: usize) -> TubePatch {
-        TubePatch::of(piece, profile[0].radius)
+    fn patch(span: &SweepSpan, profile: &[Self], _index: usize) -> TubePatch {
+        TubePatch::of(span, profile[0].radius)
     }
 
     const SWEEP_WGSL: &'static str = wgsl!(
@@ -68,14 +68,14 @@ impl Profile for Circle {
         "
 alias Patch = TubePatch;
 
-fn sweep_pieces() -> u32 {
+fn sweep_profile_segments() -> u32 {
     return min(in_profile_len(), 1u);
 }
 
-fn sweep_piece(
+fn swept_patch(
     segment: CurveSegment,
     curve: u32,
-    piece: u32,
+    index: u32,
     along: vec2<f32>,
     kind: u32,
     miter_start: vec4<f32>,

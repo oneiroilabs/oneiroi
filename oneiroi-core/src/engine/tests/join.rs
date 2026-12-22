@@ -327,7 +327,7 @@ fn a_join_takes_one_type_of_something() {
     assert_eq!(
         b.join(&[values, values, counts]),
         Err(BuildError::JoinTypes {
-            part: 2,
+            input: 2,
             expected: "f32",
             found: "u32"
         })

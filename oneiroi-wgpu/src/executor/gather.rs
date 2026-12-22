@@ -1,7 +1,7 @@
-//! Putting pieces together on the device.
+//! Putting ranges of values together on the device.
 
 use oneiroi_core::{
-    engine::{Executor, Piece},
+    engine::{Executor, GatherRange},
     shader::{CALL_WINDOW, GATHER_CALL_WORDS},
     store::{ContentKey, Store},
 };
@@ -9,24 +9,24 @@ use oneiroi_core::{
 use super::{GpuExecutor, record::Dispatch};
 
 impl GpuExecutor {
-    /// Copies the pieces together on the device. Nothing is brought over.
+    /// Copies the ranges together on the device. Nothing is brought over.
     pub(super) fn gather_on_device(
         &mut self,
         store: &mut Store,
-        pieces: &[Piece],
+        ranges: &[GatherRange],
         output: ContentKey,
     ) {
-        let handles: Vec<_> = pieces
+        let handles: Vec<_> = ranges
             .iter()
-            .filter_map(|piece| Some((piece, store.get(piece.key)?)))
+            .filter_map(|range| Some((range, store.get(range.key)?)))
             .collect();
-        let len: u32 = handles.iter().map(|(piece, _)| piece.len).sum();
+        let len: u32 = handles.iter().map(|(range, _)| range.len).sum();
         if len == 0 {
             store.insert(output, &[]);
             return;
         }
         let small = len as usize <= self.small_on_cpu
-            && self.cpu_has(store, pieces.iter().map(|piece| piece.key));
+            && self.cpu_has(store, ranges.iter().map(|range| range.key));
         let target = (!small).then(|| store.reserve(output, len));
         // Values the CPU made are only in the store so far.
         self.upload(store);
@@ -35,35 +35,35 @@ impl GpuExecutor {
             && target.is_some_and(|target| self.reachable(&target))
             && handles.iter().all(|(_, handle)| self.reachable(handle));
         if !reachable {
-            let keys: Vec<_> = pieces.iter().map(|piece| piece.key).collect();
+            let keys: Vec<_> = ranges.iter().map(|range| range.key).collect();
             self.download(store, &keys);
             let mut words = Vec::with_capacity(len as usize);
-            for (piece, handle) in &handles {
-                let from = &store.words(*handle)[piece.start as usize..][..piece.len as usize];
-                words.extend(from.iter().map(|word| piece.rebase(*word)));
+            for (range, handle) in &handles {
+                let from = &store.words(*handle)[range.start as usize..][..range.len as usize];
+                words.extend(from.iter().map(|word| range.rebase(*word)));
             }
             store.insert(output, &words);
             return;
         }
 
-        // A piece longer than one dispatch can reach is copied in parts.
+        // A range longer than one dispatch can reach is copied in several.
         let max_groups = self.limits.max_compute_workgroups_per_dimension;
         let longest = max_groups * 64;
         let mut calls = Vec::new();
         let target = target.expect("reachable only with a place");
         let mut offset = target.offset;
-        for (piece, handle) in handles.iter().filter(|(piece, _)| piece.len > 0) {
+        for (range, handle) in handles.iter().filter(|(range, _)| range.len > 0) {
             let mut start = 0;
-            while start < piece.len {
-                let len = (piece.len - start).min(longest);
+            while start < range.len {
+                let len = (range.len - start).min(longest);
                 calls.push([
                     handle.page,
-                    handle.offset + piece.start + start,
+                    handle.offset + range.start + start,
                     len,
                     target.page,
                     offset,
-                    piece.add,
-                    piece.clamp,
+                    range.add,
+                    range.clamp,
                 ]);
                 offset += len;
                 start += len;

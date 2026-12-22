@@ -2,7 +2,7 @@ use oneiroi_core::{types::DataType, wgsl};
 
 use super::{
     nurbs::CurveSegment,
-    sweep::{PatchKind, Piece, SweptPatch},
+    sweep::{PatchKind, SweepSpan, SweptPatch},
 };
 use crate::surface::Surface;
 
@@ -31,16 +31,16 @@ pub trait Profile: DataType + Sync {
 
     /// How many patches each segment of a curve sweeps out of a profile of
     /// `profile` elements. Each cap at an end of it has as many.
-    fn pieces(profile: usize) -> usize;
+    fn segments(profile: usize) -> usize;
 
-    /// Element `index` of `profile` swept along `piece` of a curve: a patch
-    /// of a side or of a cap, see [`Piece`]. Nothing gets sampled here:
+    /// Element `index` of `profile` swept along `span` of a curve: a patch
+    /// of a side or of a cap, see [`SweepSpan`]. Nothing gets sampled here:
     /// every patch is still the exact surface, only cut into pieces which
     /// are easy to evaluate.
-    fn patch(piece: &Piece, profile: &[Self], index: usize) -> Self::Patch;
+    fn patch(span: &SweepSpan, profile: &[Self], index: usize) -> Self::Patch;
 
-    /// The same for the GPU: `alias Patch`, `fn sweep_pieces() -> u32` and
-    /// `fn sweep_piece(segment: CurveSegment, curve: u32, piece:
+    /// The same for the GPU: `alias Patch`, `fn sweep_profile_segments() -> u32` and
+    /// `fn swept_patch(segment: CurveSegment, curve: u32, index:
     /// u32, along: vec2<f32>, kind: u32, miter_start: vec4<f32>,
     /// miter_end: vec4<f32>, span: vec2<f32>, scale: vec4<f32>) -> Patch`,
     /// behind `curve.wgsl`, `fractions.wgsl` and `sweep.wgsl`, which make
@@ -169,26 +169,26 @@ pub(crate) fn fractions(segments: &[CurveSegment]) -> impl Iterator<Item = [f32;
 impl Profile for CurveSegment {
     type Patch = SweptPatch;
 
-    fn pieces(profile: usize) -> usize {
+    fn segments(profile: usize) -> usize {
         profile
     }
 
-    fn patch(piece: &Piece, profile: &[Self], index: usize) -> SweptPatch {
+    fn patch(span: &SweepSpan, profile: &[Self], index: usize) -> SweptPatch {
         let around = fractions(profile).nth(index).unwrap_or([0.0, 1.0]);
-        SweptPatch::of(piece, profile[index], around)
+        SweptPatch::of(span, profile[index], around)
     }
 
     const SWEEP_WGSL: &'static str = wgsl!(PatchKind::WGSL, include_str!("curve.wgsl"), include_str!("fractions.wgsl"), include_str!("sweep.wgsl"), "
 alias Patch = SweptPatch;
 
-fn sweep_pieces() -> u32 {
+fn sweep_profile_segments() -> u32 {
     return in_profile_len();
 }
 
-fn sweep_piece(
+fn swept_patch(
     segment: CurveSegment,
     curve: u32,
-    piece: u32,
+    index: u32,
     along: vec2<f32>,
     kind: u32,
     miter_start: vec4<f32>,
@@ -196,8 +196,8 @@ fn sweep_piece(
     span: vec2<f32>,
     scale: vec4<f32>,
 ) -> SweptPatch {
-    let around = curve_fractions(in_profile(piece), in_profile(in_profile_len() - 1u));
-    return SweptPatch(segment, in_profile(piece), along, around, miter_start, miter_end, kind, span, scale);
+    let around = curve_fractions(in_profile(index), in_profile(in_profile_len() - 1u));
+    return SweptPatch(segment, in_profile(index), along, around, miter_start, miter_end, kind, span, scale);
 }
 ");
 

@@ -277,16 +277,19 @@ const GAUSS: [(f32, f32); 3] = [
 ];
 
 /// How many pieces each parameter is cut into to measure an element.
-const PIECES: usize = 4;
+const INTERVALS: usize = 4;
 
 /// Measures `element`: how large it is, from Gauss-Legendre on a few
 /// pieces of every parameter, and the most it stretches at those places.
 pub fn measure<D: Distributable>(element: &D, domain: Domain, dims: u32) -> Measure {
-    let per_axis = PIECES * GAUSS.len();
+    let per_axis = INTERVALS * GAUSS.len();
     let places = |index: usize| {
-        let (piece, gauss) = (index / GAUSS.len(), index % GAUSS.len());
+        let (interval, gauss) = (index / GAUSS.len(), index % GAUSS.len());
         let (at, weight) = GAUSS[gauss];
-        ((piece as f32 + at) / PIECES as f32, weight / PIECES as f32)
+        (
+            (interval as f32 + at) / INTERVALS as f32,
+            weight / INTERVALS as f32,
+        )
     };
     let mut size = 0.0;
     let mut largest = 0.0f32;

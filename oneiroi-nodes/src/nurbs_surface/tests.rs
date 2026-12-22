@@ -148,7 +148,7 @@ fn ring(radius: f32, z: f32, segments: usize) -> Vec<CurveSegment> {
             )
         })
         .collect();
-    pieces_to_curve(&pieces)
+    beziers_to_curve(&pieces)
 }
 
 #[test]

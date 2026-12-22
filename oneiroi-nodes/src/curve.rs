@@ -19,7 +19,7 @@ pub use profile::{PROFILE, Profile};
 pub use shapes::{OUTLINE, Outline, POLYLINE, TO_CURVE, polyline, register_outline};
 pub(crate) use sweep::sweep_curve;
 pub use sweep::{
-    PatchKind, Piece, SWEEP, SWEEP_BATCH, SweptPatch, TubePatch, register_profile, swept,
+    PatchKind, SWEEP, SWEEP_BATCH, SweepSpan, SweptPatch, TubePatch, register_profile, swept,
     swept_batch, tube,
 };
 #[cfg(feature = "meta")]

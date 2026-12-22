@@ -2,9 +2,8 @@
 // The NURBS node: the segments of every curve, made from its control
 // points and knots the same way `extract_segments` makes them on the CPU.
 // The CPU hands over where the segments of each curve start (`starts`)
-// and the knot span of every segment (`spans`). A pass makes the piece of
-// every segment on its own (`pieces`), then every segment joins the pieces
-// of its curve before it.
+// and the knot span of every segment (`spans`). A pass makes every segment
+// on its own, then each is joined with those of its curve before it.
 
 fn nurbs_points(curve: u32) -> u32 {
     return in_points_end(curve) - in_points_start(curve);
@@ -133,9 +132,9 @@ fn nurbs_double_reflection(
     return nurbs_reflection(v2, c2) * first;
 }
 
-// A segment on its own, as `NurbsPiece::new`: measured relative to its
+// A segment on its own, as `UnjoinedSegment::new`: measured relative to its
 // origin, where small numbers keep their precision.
-fn nurbs_piece(index: u32) -> NurbsPiece {
+fn unjoined_segment(index: u32) -> UnjoinedSegment {
     let curve = nurbs_curve_of(index);
     let span = stage_spans(index);
     let origin = nurbs_origin(curve, span);
@@ -166,7 +165,7 @@ fn nurbs_piece(index: u32) -> NurbsPiece {
         m[2] + vec4<f32>(origin * m[2].w, 0.0),
         m[3] + vec4<f32>(origin * m[3].w, 0.0),
     );
-    return NurbsPiece(
+    return UnjoinedSegment(
         basis,
         start_tangent,
         curve_length_until(local, 1.0),
@@ -180,22 +179,22 @@ fn nurbs_piece(index: u32) -> NurbsPiece {
 // A segment joined with the pieces of its curve before it, as `join`.
 fn nurbs_segment(index: u32) -> CurveSegment {
     let first = stage_starts(nurbs_curve_of(index));
-    var tangent = stage_pieces(first).start_tangent;
+    var tangent = stage_unjoined(first).start_tangent;
     var normal = curve_reference_normal(tangent);
     var total = 0.0;
     var start_normal = vec3<f32>(0.0);
     for (var at = first; at <= index; at++) {
-        let piece = stage_pieces(at);
-        normal = curve_turn(tangent, piece.start_tangent, normal);
+        let made = stage_unjoined(at);
+        normal = curve_turn(tangent, made.start_tangent, normal);
         start_normal = normal;
-        normal = mat3x3<f32>(piece.transport_x, piece.transport_y, piece.transport_z) * normal;
-        tangent = piece.end_tangent;
-        total += piece.length;
+        normal = mat3x3<f32>(made.transport_x, made.transport_y, made.transport_z) * normal;
+        tangent = made.end_tangent;
+        total += made.length;
     }
-    let piece = stage_pieces(index);
+    let made = stage_unjoined(index);
     return CurveSegment(
-        piece.coefficients,
-        piece.length,
+        made.coefficients,
+        made.length,
         total,
         start_normal,
         normal,

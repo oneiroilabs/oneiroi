@@ -41,38 +41,38 @@ pub trait Executor {
     /// `output`. Every input is in the store already.
     ///
     /// A backend which keeps values to itself does it without bringing
-    /// them over, see [`Executor::gather_pieces`].
+    /// them over, see [`Executor::gather_ranges`].
     fn gather(&mut self, store: &mut Store, inputs: &[ContentKey], output: ContentKey) {
-        let pieces: Vec<Piece> = inputs
+        let ranges: Vec<GatherRange> = inputs
             .iter()
-            .filter_map(|input| Some(Piece::whole(*input, store.get(*input)?.len)))
+            .filter_map(|input| Some(GatherRange::whole(*input, store.get(*input)?.len)))
             .collect();
-        self.gather_pieces(store, &pieces, output);
+        self.gather_ranges(store, &ranges, output);
     }
 
-    /// Stores `pieces`, one after the other, as the value of `output`.
+    /// Stores `ranges`, one after the other, as the value of `output`.
     /// Every value they are taken of is in the store already.
     ///
     /// This does it on the CPU. A backend which keeps values to itself can
     /// do it without bringing them over.
-    fn gather_pieces(&mut self, store: &mut Store, pieces: &[Piece], output: ContentKey) {
-        let keys: Vec<ContentKey> = pieces.iter().map(|piece| piece.key).collect();
+    fn gather_ranges(&mut self, store: &mut Store, ranges: &[GatherRange], output: ContentKey) {
+        let keys: Vec<ContentKey> = ranges.iter().map(|range| range.key).collect();
         self.download(store, &keys);
-        let len = pieces.iter().map(|piece| piece.len).sum();
+        let len = ranges.iter().map(|range| range.len).sum();
         // Each piece is copied once, right where the whole is kept.
         let whole = store.reserve_output(output, len);
         // SAFETY: the room of the whole is new, so no piece is in it, and
         // nothing is evicted or written while the pieces are copied.
         let whole = unsafe { store.output_words(whole) };
         let mut at = 0;
-        for piece in pieces {
-            let Some(handle) = store.get(piece.key) else {
+        for range in ranges {
+            let Some(handle) = store.get(range.key) else {
                 continue;
             };
             let words = unsafe { store.words_unbound(handle) };
-            let words = &words[piece.start as usize..][..piece.len as usize];
+            let words = &words[range.start as usize..][..range.len as usize];
             for (to, word) in whole[at..at + words.len()].iter_mut().zip(words) {
-                *to = piece.rebase(*word);
+                *to = range.rebase(*word);
             }
             at += words.len();
         }
@@ -80,11 +80,11 @@ pub trait Executor {
     }
 }
 
-/// A run of the words of a value, for [`Executor::gather_pieces`]: `len`
+/// A run of the words of a value, for [`Executor::gather_ranges`]: `len`
 /// words from `start` on, each as `min(word, clamp) + add`. That moves
 /// offsets to where the elements they point at are now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Piece {
+pub struct GatherRange {
     pub key: ContentKey,
     pub start: u32,
     pub len: u32,
@@ -92,7 +92,7 @@ pub struct Piece {
     pub clamp: u32,
 }
 
-impl Piece {
+impl GatherRange {
     /// All `len` words of `key`, as they are.
     pub fn whole(key: ContentKey, len: u32) -> Self {
         Self {

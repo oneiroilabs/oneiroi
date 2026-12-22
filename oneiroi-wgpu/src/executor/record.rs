@@ -54,7 +54,7 @@ impl GpuExecutor {
     }
 
     fn submit_untimed(&mut self) {
-        // Joins wait for whatever comes next, see `gather_pieces`.
+        // Joins wait for whatever comes next, see `gather_ranges`.
         self.record_level();
         self.end_pass();
         if let Some(mut encoder) = self.encoder.take() {

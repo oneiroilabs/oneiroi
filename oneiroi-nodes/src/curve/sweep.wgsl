@@ -1,16 +1,16 @@
 // How the GPU sweeps: which curve a patch belongs to, where it is cut and
-// how big the profile is there, around `sweep_pieces` and `sweep_piece` of
+// how big the profile is there, around `sweep_profile_segments` and `swept_patch` of
 // the profile. The same as `sweep_curve` on the CPU.
 
 // How many patches a cap has at each end of a curve.
 fn sweep_caps() -> u32 {
     if (in_ends(0u) == 0u) {
-        return sweep_pieces();
+        return sweep_profile_segments();
     }
     return 0u;
 }
 
-// Into how many pieces a segment can be cut at most: as many as the
+// Into how many profile_segments a segment can be cut at most: as many as the
 // longest curve of the scale has segments.
 fn sweep_slots() -> u32 {
     if (in_scale_len() == 0u) {
@@ -26,7 +26,7 @@ fn sweep_slots() -> u32 {
 // Where the patches of each curve start, and behind the last one where
 // they end: its sides, then its caps.
 fn sweep_offset(group: u32) -> u32 {
-    return spine_offset(group) * sweep_slots() * sweep_pieces() + group * 2u * sweep_caps();
+    return spine_offset(group) * sweep_slots() * sweep_profile_segments() + group * 2u * sweep_caps();
 }
 
 fn sweep_group_of(index: u32) -> u32 {
@@ -47,7 +47,7 @@ fn sweep_tangent(segment: u32, u: f32) -> vec3<f32> {
     return curve_tangent(in_spine(segment), u);
 }
 
-// The plane between two pieces of a curve which meet at an angle, the same
+// The plane between two profile_segments of a curve which meet at an angle, the same
 // as `miters` on the CPU.
 fn sweep_between(from_: vec3<f32>, to: vec3<f32>) -> vec4<f32> {
     let turn = dot(from_, to);
@@ -176,37 +176,37 @@ fn sweep_patch(index: u32) -> Patch {
     let curve = sweep_group_of(index);
     let first = in_spine_start(curve);
     let end = in_spine_end(curve);
-    let pieces = sweep_pieces();
+    let profile_segments = sweep_profile_segments();
     let slots = sweep_slots();
     let local = index - sweep_offset(curve);
-    let sides = (end - first) * slots * pieces;
+    let sides = (end - first) * slots * profile_segments;
     let last = in_spine(end - 1u);
     let total = max(last.cumulative_length, 1.1754944e-38);
     if (local < sides) {
-        let at = first + local / (slots * pieces);
-        let slot = (local / pieces) % slots;
-        let piece = local % pieces;
+        let at = first + local / (slots * profile_segments);
+        let slot = (local / profile_segments) % slots;
+        let profile_index = local % profile_segments;
         let segment = in_spine(at);
         let along = curve_fractions(segment, last);
         let before = segment.cumulative_length - segment.length;
 
         // The piece of the segment between two cuts, if it has as many.
         var span = vec2<f32>(0.0, 1.0);
-        var part = along;
+        var covered = along;
         if (slot > 0u) {
             let joint = sweep_joint(curve, along, slot - 1u);
             if (joint.y == 0.0) {
                 // Cut into fewer pieces: this one is not there.
-                return sweep_piece(segment, curve, piece, vec2<f32>(along.y), PatchKind_None, vec4<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0, 1.0), vec4<f32>(0.0));
+                return swept_patch(segment, curve, profile_index, vec2<f32>(along.y), PatchKind_None, vec4<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0, 1.0), vec4<f32>(0.0));
             }
             span.x = curve_u_at_distance(segment, joint.x * total - before);
-            part.x = joint.x;
+            covered.x = joint.x;
         }
         let next = sweep_joint(curve, along, slot);
         let ends_here = next.y == 0.0;
         if (!ends_here) {
             span.y = curve_u_at_distance(segment, next.x * total - before);
-            part.y = next.x;
+            covered.y = next.x;
         }
 
         // Only where the segment itself starts and ends can it be at a
@@ -227,12 +227,12 @@ fn sweep_patch(index: u32) -> Patch {
                 miters[1] = sweep_between(sweep_tangent(at, 1.0), sweep_tangent(first, 0.0));
             }
         }
-        let scale = sweep_scale_cubic(curve, segment, span, part, total);
-        return sweep_piece(segment, curve, piece, part, PatchKind_Side, miters[0], miters[1], span, scale);
+        let scale = sweep_scale_cubic(curve, segment, span, covered, total);
+        return swept_patch(segment, curve, profile_index, covered, PatchKind_Side, miters[0], miters[1], span, scale);
     }
     // A cap: at the start, then at the end, as big as the profile is there.
     let cap = local - sides;
-    let at_end = cap >= pieces;
+    let at_end = cap >= profile_segments;
     var kind = select(PatchKind_Start, PatchKind_End, at_end);
     var segment = in_spine(first);
     var along = vec2<f32>(0.0);
@@ -244,5 +244,5 @@ fn sweep_patch(index: u32) -> Patch {
     if (sweep_closed(curve) || size == 0.0) {
         kind = PatchKind_None;
     }
-    return sweep_piece(segment, curve, cap % pieces, along, kind, vec4<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0, 1.0), vec4<f32>(size, 0.0, 0.0, 0.0));
+    return swept_patch(segment, curve, cap % profile_segments, along, kind, vec4<f32>(0.0), vec4<f32>(0.0), vec2<f32>(0.0, 1.0), vec4<f32>(size, 0.0, 0.0, 0.0));
 }

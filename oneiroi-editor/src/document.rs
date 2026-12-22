@@ -1823,7 +1823,7 @@ impl Document {
             _ => None,
         };
         let parts: Vec<PortView> = graph
-            .join_parts(id)
+            .join_inputs(id)
             .into_iter()
             .map(|(name, input)| {
                 let source = source(input);
@@ -1866,12 +1866,12 @@ impl Document {
     }
 
     /// Moves part `port` of join `node` up (`-1`) or down (`1`) among them.
-    pub fn move_part(&mut self, node: NodeId, port: &str, by: isize) {
+    pub fn move_input(&mut self, node: NodeId, port: &str, by: isize) {
         let Ok(from) = port.parse::<usize>() else {
             return;
         };
         let to = from.saturating_add_signed(by).max(1);
-        if self.graph_mut().move_part(node, from, to) {
+        if self.graph_mut().move_input(node, from, to) {
             self.refresh();
         }
     }
@@ -4961,7 +4961,7 @@ mod tests {
         assert_eq!(document.view(join).unwrap().outputs[0].ty, PinType::Unknown);
 
         // Moved to the front and taken out again, the others close up.
-        document.move_part(join, "3", -2);
+        document.move_input(join, "3", -2);
         assert!(matches!(
             document.graph().input_of(join, "1"),
             Some(Input::Link { node, .. }) if *node == circle

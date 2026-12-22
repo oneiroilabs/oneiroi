@@ -95,7 +95,7 @@ fn cap(segment: &CurveSegment, kind: PatchKind, u: f32) -> (MovingFrame, f32, Ve
 /// Where a patch is along a curve and how it is cut and scaled: what a
 /// [`Profile`] makes a patch of.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Piece {
+pub struct SweepSpan {
     pub segment: CurveSegment,
     /// The part of the segment it covers, from `0` to `1`.
     pub span: [f32; 2],
@@ -108,7 +108,7 @@ pub struct Piece {
     pub scale: [f32; 4],
 }
 
-impl Piece {
+impl SweepSpan {
     /// All of `segment`, at its own size.
     pub fn whole(
         segment: CurveSegment,
@@ -213,7 +213,7 @@ pub struct TubePatch {
     /// its end, as their normals: where it meets the tube of the segment
     /// next to it at an angle. A normal of `0` cuts straight across.
     miters: [[f32; 4]; 2],
-    /// See [`Piece`].
+    /// See [`SweepSpan`].
     span: [f32; 2],
     scale: [f32; 4],
 }
@@ -221,20 +221,20 @@ pub struct TubePatch {
 impl TubePatch {
     pub fn new(segment: CurveSegment, radius: f32, along: [f32; 2]) -> Self {
         Self::of(
-            &Piece::whole(segment, along, PatchKind::Side, [[0.0; 4]; 2]),
+            &SweepSpan::whole(segment, along, PatchKind::Side, [[0.0; 4]; 2]),
             radius,
         )
     }
 
-    pub fn of(piece: &Piece, radius: f32) -> Self {
+    pub fn of(span: &SweepSpan, radius: f32) -> Self {
         Self {
-            segment: piece.segment,
+            segment: span.segment,
             radius,
-            along: piece.along,
-            kind: piece.kind as u32,
-            miters: piece.miters,
-            span: piece.span,
-            scale: piece.scale,
+            along: span.along,
+            kind: span.kind as u32,
+            miters: span.miters,
+            span: span.span,
+            scale: span.scale,
         }
     }
 
@@ -370,7 +370,7 @@ pub struct SweptPatch {
     miters: [[f32; 4]; 2],
     /// A [`PatchKind`], as the word it is stored as.
     kind: u32,
-    /// See [`Piece`].
+    /// See [`SweepSpan`].
     span: [f32; 2],
     scale: [f32; 4],
 }
@@ -402,22 +402,22 @@ impl SweptPatch {
         around: [f32; 2],
     ) -> Self {
         Self::of(
-            &Piece::whole(spine, along, PatchKind::Side, [[0.0; 4]; 2]),
+            &SweepSpan::whole(spine, along, PatchKind::Side, [[0.0; 4]; 2]),
             profile,
             around,
         )
     }
 
-    pub fn of(piece: &Piece, profile: CurveSegment, around: [f32; 2]) -> Self {
+    pub fn of(span: &SweepSpan, profile: CurveSegment, around: [f32; 2]) -> Self {
         Self {
-            spine: piece.segment,
+            spine: span.segment,
             profile,
-            along: piece.along,
+            along: span.along,
             around,
-            miters: piece.miters,
-            kind: piece.kind as u32,
-            span: piece.span,
-            scale: piece.scale,
+            miters: span.miters,
+            kind: span.kind as u32,
+            span: span.span,
+            scale: span.scale,
         }
     }
 
@@ -676,13 +676,13 @@ pub(crate) fn sweep_curve<P: Profile>(
     slots: usize,
 ) -> Vec<P::Patch> {
     let scaling = Scaling(scale);
-    let pieces = P::pieces(profile.len());
+    let profile_segments = P::segments(profile.len());
     let (closed, cuts) = miters(spine);
     let total = spine
         .last()
         .map_or(0.0, |last| last.cumulative_length())
         .max(f32::MIN_POSITIVE);
-    let mut patches = Vec::with_capacity((spine.len() * slots + 2) * pieces);
+    let mut patches = Vec::with_capacity((spine.len() * slots + 2) * profile_segments);
     // Where a segment is cut, as `u` and as how far along the spine: right
     // at the joints of the scale, which the scale turns at.
     let mut cuts_at: Vec<(f32, f32)> = Vec::with_capacity(slots + 1);
@@ -700,7 +700,7 @@ pub(crate) fn sweep_curve<P: Profile>(
         let last = cuts_at.len() - 2;
         for (index, cut) in cuts_at.windows(2).enumerate() {
             let (span, along) = ([cut[0].0, cut[1].0], [cut[0].1, cut[1].1]);
-            let piece = Piece {
+            let swept = SweepSpan {
                 segment: *segment,
                 span,
                 along,
@@ -712,16 +712,16 @@ pub(crate) fn sweep_curve<P: Profile>(
                 ],
                 scale: scaling.cubic(segment, span, along, total),
             };
-            for at in 0..pieces {
-                patches.push(P::patch(&piece, profile, at));
+            for at in 0..profile_segments {
+                patches.push(P::patch(&swept, profile, at));
             }
         }
-        let empty = Piece {
+        let empty = SweepSpan {
             scale: [0.0; 4],
-            ..Piece::whole(*segment, [along[1]; 2], PatchKind::None, [[0.0; 4]; 2])
+            ..SweepSpan::whole(*segment, [along[1]; 2], PatchKind::None, [[0.0; 4]; 2])
         };
         for _ in cuts_at.len() - 1..slots {
-            for at in 0..pieces {
+            for at in 0..profile_segments {
                 patches.push(P::patch(&empty, profile, at));
             }
         }
@@ -731,7 +731,7 @@ pub(crate) fn sweep_curve<P: Profile>(
             (spine.first(), PatchKind::Start),
             (spine.last(), PatchKind::End),
         ] {
-            for piece in 0..pieces {
+            for at in 0..profile_segments {
                 patches.push(match end {
                     Some(segment) => {
                         let along = if kind == PatchKind::End {
@@ -745,11 +745,11 @@ pub(crate) fn sweep_curve<P: Profile>(
                         } else {
                             kind
                         };
-                        let cap = Piece {
+                        let cap = SweepSpan {
                             scale: [size, 0.0, 0.0, 0.0],
-                            ..Piece::whole(*segment, along, kind, [[0.0; 4]; 2])
+                            ..SweepSpan::whole(*segment, along, kind, [[0.0; 4]; 2])
                         };
-                        P::patch(&cap, profile, piece)
+                        P::patch(&cap, profile, at)
                     }
                     None => P::Patch::zeroed(),
                 });
@@ -843,7 +843,7 @@ impl<P: Profile> Ports<P> {
             len: |inputs| match inputs.len(0) {
                 0 => 0,
                 segments => {
-                    segments * slots(inputs) * P::pieces(inputs.len(1)) + 2 * caps::<P>(inputs)
+                    segments * slots(inputs) * P::segments(inputs.len(1)) + 2 * caps::<P>(inputs)
                 }
             },
             words: None,
@@ -863,8 +863,8 @@ impl<P: Profile> Ports<P> {
             GpuOutput {
                 entry: "sweep_patch",
                 len: |inputs| {
-                    let pieces = P::pieces(inputs.len(1));
-                    inputs.len(0) * slots(inputs) * pieces
+                    let profile_segments = P::segments(inputs.len(1));
+                    inputs.len(0) * slots(inputs) * profile_segments
                         + inputs.group_count(0) * 2 * caps::<P>(inputs)
                 },
                 words: None,
@@ -875,11 +875,13 @@ impl<P: Profile> Ports<P> {
                 // From where the curves of the spine start, which the CPU
                 // has unless the spine came of a kernel which did not say.
                 words: Some(|inputs| {
-                    let (pieces, caps) =
-                        (P::pieces(inputs.len(1)) * slots(inputs), caps::<P>(inputs));
+                    let (profile_segments, caps) = (
+                        P::segments(inputs.len(1)) * slots(inputs),
+                        caps::<P>(inputs),
+                    );
                     let mut offsets = vec![0];
                     for curve in inputs.groups(0) {
-                        let patches = (curve.len() * pieces + 2 * caps) as u32;
+                        let patches = (curve.len() * profile_segments + 2 * caps) as u32;
                         offsets.push(offsets.last().unwrap() + patches);
                     }
                     offsets
@@ -916,7 +918,7 @@ fn slots(inputs: &Inputs<'_>) -> usize {
 /// How many patches each cap of a curve has.
 fn caps<P: Profile>(inputs: &Inputs<'_>) -> usize {
     match inputs.choice(2) {
-        0 => P::pieces(inputs.len(1)),
+        0 => P::segments(inputs.len(1)),
         _ => 0,
     }
 }

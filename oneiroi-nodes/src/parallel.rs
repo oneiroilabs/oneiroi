@@ -2,13 +2,13 @@
 //!
 //! Splitting hands work to other threads and waits for the slowest of
 //! them, which costs tens of microseconds and competes with whatever else
-//! the host runs. So work is only split when every part is worth far more
+//! the host runs. So work is only split when every chunk is worth far more
 //! than that, by an estimate of what an element costs, and never into more
-//! parts than the pool has threads. With [`Inline`](oneiroi_core::tasks::Inline)
+//! chunks than the pool has threads. With [`Inline`](oneiroi_core::tasks::Inline)
 //! nothing is split, and a kernel runs as one plain loop on the thread
 //! which asked for it.
 //!
-//! Parts are always cut along whole items and made the same way as on
+//! Chunks are always cut along whole items and made the same way as on
 //! their own, so the result does not depend on how many threads there are.
 
 use std::{
@@ -21,12 +21,12 @@ use std::{
 
 use oneiroi_core::tasks::TaskPool;
 
-/// How long a part has to take at least, in nanoseconds, to be worth
+/// How long a chunk has to take at least, in nanoseconds, to be worth
 /// handing to another thread.
-const PART_NANOS: usize = 200_000;
+const CHUNK_NANOS: usize = 200_000;
 
 /// About how long an element takes, in nanoseconds on a desktop core, to
-/// tell how many parts the work is worth.
+/// tell how many chunks the work is worth.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cost {
@@ -48,79 +48,79 @@ impl Cost {
     }
 }
 
-/// How many parts every thread gets at most. More parts than threads even
-/// out parts which take longer than others, and threads which start late
-/// because the host keeps them busy: whoever is there takes the next part.
-const PARTS_PER_THREAD: usize = 4;
+/// How many chunks every thread gets at most. More chunks than threads even
+/// out chunks which take longer than others, and threads which start late
+/// because the host keeps them busy: whoever is there takes the next chunk.
+const CHUNKS_PER_THREAD: usize = 4;
 
-/// How many parts `items`, which are `elements` of `cost` all together,
-/// are cut into on `tasks`: one unless every part is worth a thread.
-pub(crate) fn parts(tasks: &dyn TaskPool, items: usize, elements: usize, cost: Cost) -> usize {
+/// How many chunks `items`, which are `elements` of `cost` all together,
+/// are cut into on `tasks`: one unless every chunk is worth a thread.
+pub(crate) fn chunks(tasks: &dyn TaskPool, items: usize, elements: usize, cost: Cost) -> usize {
     let nanos = elements.saturating_mul(cost.nanos());
     match tasks.threads() {
         0 | 1 => 1,
-        threads => (nanos / PART_NANOS)
-            .min(threads * PARTS_PER_THREAD)
+        threads => (nanos / CHUNK_NANOS)
+            .min(threads * CHUNKS_PER_THREAD)
             .min(items)
             .max(1),
     }
 }
 
-/// `0..items` cut into `parts` runs of as many items each, give or take one.
-pub(crate) fn even(items: usize, parts: usize) -> Vec<Range<usize>> {
-    let parts = parts.clamp(1, items.max(1));
-    (0..parts)
-        .map(|part| items * part / parts..items * (part + 1) / parts)
+/// `0..items` cut into `chunks` ranges of as many items each, give or take one.
+pub(crate) fn even(items: usize, chunks: usize) -> Vec<Range<usize>> {
+    let chunks = chunks.clamp(1, items.max(1));
+    (0..chunks)
+        .map(|chunk| items * chunk / chunks..items * (chunk + 1) / chunks)
         .collect()
 }
 
 /// The items whose elements start at `offsets`, the last one where the
-/// last item ends, cut into `parts` runs of whole items with about as many
+/// last item ends, cut into `chunks` ranges of whole items with about as many
 /// elements each.
-pub(crate) fn balanced(offsets: &[u32], parts: usize) -> Vec<Range<usize>> {
+pub(crate) fn balanced(offsets: &[u32], chunks: usize) -> Vec<Range<usize>> {
     let items = offsets.len().saturating_sub(1);
-    let parts = parts.clamp(1, items.max(1));
+    let chunks = chunks.clamp(1, items.max(1));
     let total = offsets.last().copied().unwrap_or(0) as u64;
-    let mut runs = Vec::with_capacity(parts);
+    let mut ranges = Vec::with_capacity(chunks);
     let mut start = 0;
-    for part in 1..parts {
-        let goal = (total * part as u64 / parts as u64) as u32;
+    for chunk in 1..chunks {
+        let goal = (total * chunk as u64 / chunks as u64) as u32;
         let end = offsets[start..items].partition_point(|offset| *offset < goal) + start;
-        runs.push(start..end);
+        ranges.push(start..end);
         start = end;
     }
-    runs.push(start..items);
-    runs
+    ranges.push(start..items);
+    ranges
 }
 
-/// `values` cut into consecutive parts of `lens` elements each.
+/// `values` cut into consecutive chunks of `lens` elements each.
 pub(crate) fn cut<T>(mut values: &mut [T], lens: impl IntoIterator<Item = usize>) -> Vec<&mut [T]> {
     lens.into_iter()
         .map(|len| {
-            let (part, rest) = std::mem::take(&mut values).split_at_mut(len);
+            let (chunk, rest) = std::mem::take(&mut values).split_at_mut(len);
             values = rest;
-            part
+            chunk
         })
         .collect()
 }
 
-/// What `each` makes of every one of `parts`, in their order, the parts on
-/// `tasks`. A single part is made right here. Every task takes the next
-/// part which nobody took yet, until there are none, so the calling thread
+/// What `each` makes of every one of `chunks`, in their order, the chunks on
+/// `tasks`. A single chunk is made right here. Every task takes the next
+/// chunk which nobody took yet, until there are none, so the calling thread
 /// does all of them itself when the others never get to start.
 pub(crate) fn run<P: Send, R: Send>(
     tasks: &dyn TaskPool,
-    parts: Vec<P>,
+    chunks: Vec<P>,
     each: impl Fn(P) -> R + Sync,
 ) -> Vec<R> {
-    if parts.len() <= 1 {
-        return parts.into_iter().map(each).collect();
+    if chunks.len() <= 1 {
+        return chunks.into_iter().map(each).collect();
     }
-    // Every task takes its own part and leaves its own result: the locks
+    // Every task takes its own chunk and leaves its own result: the locks
     // are never waited for.
-    let slots: Vec<Mutex<(Option<P>, Option<R>)>> = parts
+    let slots: Vec<Mutex<(Option<P>, Option<R>)>> = chunks
         .into_iter()
-        .map(|part| Mutex::new((Some(part), None)))
+        .map(|chunk| Mutex::new((Some(chunk), None)))
         .collect();
     let lock = |index: usize| {
         slots[index]
@@ -135,8 +135,8 @@ pub(crate) fn run<P: Send, R: Send>(
             if index >= slots.len() {
                 break;
             }
-            let part = lock(index).0.take().expect("every part is taken once");
-            let made = each(part);
+            let chunk = lock(index).0.take().expect("every chunk is taken once");
+            let made = each(chunk);
             lock(index).1 = Some(made);
         }
     });
@@ -167,8 +167,8 @@ pub(crate) fn per_group<T: Send>(
         ends.push(ends[ends.len() - 1].saturating_add(elements(range) as u32));
     }
     let elements = ends[groups.len()] as usize;
-    let runs = balanced(&ends, parts(tasks, groups.len(), elements, cost));
-    let made = run(tasks, runs, |run| {
+    let ranges = balanced(&ends, chunks(tasks, groups.len(), elements, cost));
+    let made = run(tasks, ranges, |run| {
         let mut all = Vec::new();
         let mut lens = Vec::with_capacity(run.len());
         for group in run {
@@ -180,8 +180,8 @@ pub(crate) fn per_group<T: Send>(
     });
     let mut offsets = Vec::with_capacity(groups.len() + 1);
     offsets.push(0);
-    let mut parts = made.into_iter();
-    let Some((mut all, lens)) = parts.next() else {
+    let mut chunks = made.into_iter();
+    let Some((mut all, lens)) = chunks.next() else {
         return (Vec::new(), offsets);
     };
     let mut push = |lens: Vec<u32>| {
@@ -190,7 +190,7 @@ pub(crate) fn per_group<T: Send>(
         }
     };
     push(lens);
-    for (values, lens) in parts {
+    for (values, lens) in chunks {
         all.extend(values);
         push(lens);
     }
@@ -218,31 +218,31 @@ mod tests {
 
     #[test]
     fn inline_never_splits() {
-        assert_eq!(parts(&Inline, 1 << 20, 1 << 30, Cost::Evaluate), 1);
+        assert_eq!(chunks(&Inline, 1 << 20, 1 << 30, Cost::Evaluate), 1);
     }
 
     #[test]
     fn small_work_is_not_split() {
         // 10000 copy rows took 77 µs on one core: not worth a thread.
-        assert_eq!(parts(&Backwards, 10_000, 10_000, Cost::Write), 1);
-        // 20 parts' worth, but no more than 4 a thread.
-        assert_eq!(parts(&Backwards, 1 << 20, 500_000, Cost::Write), 16);
-        assert_eq!(parts(&Backwards, 1 << 20, 50_000, Cost::Write), 2);
-        assert_eq!(parts(&Backwards, 2, 1 << 20, Cost::Evaluate), 2);
+        assert_eq!(chunks(&Backwards, 10_000, 10_000, Cost::Write), 1);
+        // 20 chunks' worth, but no more than 4 a thread.
+        assert_eq!(chunks(&Backwards, 1 << 20, 500_000, Cost::Write), 16);
+        assert_eq!(chunks(&Backwards, 1 << 20, 50_000, Cost::Write), 2);
+        assert_eq!(chunks(&Backwards, 2, 1 << 20, Cost::Evaluate), 2);
     }
 
     #[test]
     fn balanced_runs_cover_every_item_once() {
         let offsets = [0, 10, 10, 11, 40, 41, 42, 80];
-        for parts in 1..10 {
-            let runs = balanced(&offsets, parts);
-            assert_eq!(runs.first().unwrap().start, 0);
-            assert_eq!(runs.last().unwrap().end, 7);
-            for pair in runs.windows(2) {
+        for chunks in 1..10 {
+            let ranges = balanced(&offsets, chunks);
+            assert_eq!(ranges.first().unwrap().start, 0);
+            assert_eq!(ranges.last().unwrap().end, 7);
+            for pair in ranges.windows(2) {
                 assert_eq!(pair[0].end, pair[1].start);
             }
         }
-        // The heavy items end up in parts of their own.
+        // The heavy items end up in chunks of their own.
         assert_eq!(balanced(&offsets, 2), vec![0..4, 4..7]);
     }
 
@@ -260,7 +260,10 @@ mod tests {
             .map(|group| group * 400..group * 400 + (group % 5) * 100)
             .collect();
         let elements = groups.iter().map(ExactSizeIterator::len).sum();
-        assert_eq!(parts(&Backwards, groups.len(), elements, Cost::Evaluate), 7);
+        assert_eq!(
+            chunks(&Backwards, groups.len(), elements, Cost::Evaluate),
+            7
+        );
         let make = |group: usize, range: Range<usize>| {
             range
                 .map(|index| (group * 100_000 + index) as u32)
@@ -274,7 +277,7 @@ mod tests {
 
     #[test]
     fn run_keeps_the_order_of_the_parts() {
-        let made = run(&Backwards, vec![1, 2, 3, 4], |part| part * 10);
+        let made = run(&Backwards, vec![1, 2, 3, 4], |chunk| chunk * 10);
         assert_eq!(made, vec![10, 20, 30, 40]);
     }
 }

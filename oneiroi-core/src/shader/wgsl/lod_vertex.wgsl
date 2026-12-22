@@ -35,6 +35,6 @@ fn vs_main(@location(0) bucket_and_vertex: u32, @builtin(instance_index) instanc
     // Without mesh shaders there are no meshlets: a piece is drawn on its
     // own, and is what is coloured.
     out.meshlet = record;
-    material_vertex(&out, sub.piece, sub_uv(sub, uv), point);
+    material_vertex(&out, sub.shape, sub_uv(sub, uv), point);
     return out;
 }

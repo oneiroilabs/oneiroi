@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use crate::{
     node::{Drawable, Topology},
-    shader::{PCG, ROTATE_WGSL, SURFACE_POINT, ShaderError, draw::draw_pieces, validate},
+    shader::{PCG, ROTATE_WGSL, SURFACE_POINT, ShaderError, draw::declare_elements, validate},
     types::{Domain, Spacing, Strategy},
 };
 
@@ -32,13 +32,13 @@ fn distribute_common(out: &mut String, drawable: &Drawable) -> Result<(), Shader
             message: "only points on surfaces are spread on the GPU so far".into(),
         });
     }
-    draw_pieces(out, drawable, false);
+    declare_elements(out, drawable, false);
     surface_glue(out);
     Ok(())
 }
 
 /// The tree over the patches of a surface, for a shader which has
-/// `fn element(index: u32)` and `fn surface_point(piece, uv: vec2<f32>)`.
+/// `fn element(index: u32)` and `fn surface_point(shape, uv: vec2<f32>)`.
 /// Surfaces have two parameters.
 fn surface_glue(out: &mut String) {
     let _ = writeln!(
@@ -68,10 +68,10 @@ fn distribute_frame(index: u32, p: vec3<f32>) -> DistributeFrame {{
 
 /// What a kernel spreads points over the patches of a surface with: the
 /// surface of `surface` (see `Surface::WGSL` of oneiroi-nodes) for
-/// patches of the WGSL type `piece`, and the functions of the tree, which
-/// work on `fn element(index: u32) -> piece`. The kernel defines that
+/// patches of the WGSL type `element`, and the functions of the tree, which
+/// work on `fn element(index: u32) -> element`. The kernel defines that
 /// one, and `DistributeRecipe` comes from the type of its output.
-pub fn distribute_surface(surface: &str, piece: &str) -> String {
+pub fn distribute_surface(surface: &str, element: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -79,8 +79,8 @@ pub fn distribute_surface(surface: &str, piece: &str) -> String {
 {ROTATE_WGSL}
 {}
 
-fn surface_point(piece: {piece}, uv: vec2<f32>) -> SurfacePoint {{
-    return surface_at(piece, surface_row(piece, uv.x), uv);
+fn surface_point(shape: {element}, uv: vec2<f32>) -> SurfacePoint {{
+    return surface_at(shape, surface_row(shape, uv.x), uv);
 }}
 ",
         surface.trim()

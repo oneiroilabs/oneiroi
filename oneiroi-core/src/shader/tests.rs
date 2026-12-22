@@ -304,11 +304,11 @@ const PATCH: Drawable = Drawable {
     wgsl: "
 alias SurfaceRow = f32;
 
-fn surface_row(piece: Particle, u: f32) -> f32 {
+fn surface_row(shape: Particle, u: f32) -> f32 {
     return u;
 }
 
-fn surface_at(piece: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
+fn surface_at(shape: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
     return SurfacePoint(vec3<f32>(uv, row), vec3<f32>(0.0, 0.0, 1.0));
 }
 ",

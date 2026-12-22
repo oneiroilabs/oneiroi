@@ -308,21 +308,21 @@ pub fn extract_segments(points: &[Vec4], knots: &[f32]) -> Vec<CurveSegment> {
         return Vec::new();
     }
 
-    let pieces: Vec<_> = spans(points.len(), knots)
-        .map(|span| NurbsPiece::new(points, knots, span))
+    let made: Vec<_> = spans(points.len(), knots)
+        .map(|span| UnjoinedSegment::new(points, knots, span))
         .collect();
-    join(&pieces)
+    join(&made)
 }
 
 /// What a segment is on its own, before it is joined with the segments
 /// of its curve: its shape, its length, its tangents at both ends, and how
 /// the rotation minimizing frame turns from its start to its end.
 ///
-/// Every piece is made without looking at any other, so all of them can be
+/// Each is made without looking at any other, so all of them can be
 /// made at once. The GPU makes them in a pass of their own.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
-pub struct NurbsPiece {
+pub struct UnjoinedSegment {
     coefficients: [[f32; 4]; 4],
     start_tangent: [f32; 3],
     length: f32,
@@ -334,9 +334,9 @@ pub struct NurbsPiece {
     transport: [[f32; 4]; 3],
 }
 
-impl DataType for NurbsPiece {
-    const NAME: &'static str = "nurbs_piece";
-    const WGSL: &'static str = "NurbsPiece";
+impl DataType for UnjoinedSegment {
+    const NAME: &'static str = "unjoined_segment";
+    const WGSL: &'static str = "UnjoinedSegment";
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("coefficients", FieldType::Mat4),
@@ -353,8 +353,8 @@ impl DataType for NurbsPiece {
     ]);
 }
 
-impl NurbsPiece {
-    /// The piece of the span which starts at knot `span`.
+impl UnjoinedSegment {
+    /// The span which starts at knot `span`.
     pub fn new(points: &[Vec4], knots: &[f32], span: usize) -> Self {
         // Everything is measured on the segment relative to its origin,
         // where differences of small numbers keep their precision, and only
@@ -395,30 +395,30 @@ impl NurbsPiece {
     }
 }
 
-/// The segments of a curve out of its pieces, in order: how long the curve
+/// The segments of a curve out of its unjoined ones, in order: how long the curve
 /// is up to the end of each, and the rotation minimizing frame at both of
 /// its ends. The frame starts out from the reference of the first tangent,
 /// turns with the tangent where segments meet at a corner, and is carried
 /// across each segment by its transport.
-pub fn join(pieces: &[NurbsPiece]) -> Vec<CurveSegment> {
-    let Some(first) = pieces.first() else {
+pub fn join(segments: &[UnjoinedSegment]) -> Vec<CurveSegment> {
+    let Some(first) = segments.first() else {
         return Vec::new();
     };
     let mut tangent = Vec3::from_array(first.start_tangent);
     let mut normal = reference_basis(tangent).0;
     let mut total = 0.0;
-    pieces
+    segments
         .iter()
-        .map(|piece| {
-            let start_tangent = Vec3::from_array(piece.start_tangent);
+        .map(|segment| {
+            let start_tangent = Vec3::from_array(segment.start_tangent);
             normal = turn(tangent, start_tangent, normal);
             let start_normal = normal.to_array();
-            normal = piece.transport() * normal;
-            tangent = Vec3::from_array(piece.end_tangent);
-            total += piece.length;
+            normal = segment.transport() * normal;
+            tangent = Vec3::from_array(segment.end_tangent);
+            total += segment.length;
             CurveSegment {
-                coefficients: piece.coefficients,
-                length: piece.length,
+                coefficients: segment.coefficients,
+                length: segment.length,
                 cumulative_length: total,
                 rmf_start_normal: start_normal,
                 rmf_end_normal: normal.to_array(),

@@ -92,16 +92,16 @@ pub enum NodeKind {
     Output,
     /// Values of one type, put one after the other as one value: its
     /// output [`JOINED`]. Its inputs are the parts, named by their place
-    /// from `1` on, see [`Graph::join_parts`].
+    /// from `1` on, see [`Graph::join_inputs`].
     Join,
 }
 
 /// The output of a [join](NodeKind::Join).
 pub const JOINED: &str = "joined";
 
-/// Where a part of a join goes among the others, by the name of its input:
+/// Where an input of a join goes among the others, by its name:
 /// `2` after `1`, `1.5` between them, and anything else after all of them.
-fn part_place(name: &str) -> f64 {
+fn input_place(name: &str) -> f64 {
     name.parse::<f64>()
         .ok()
         .filter(|place| place.is_finite())
@@ -476,9 +476,8 @@ impl Graph {
         Ok(())
     }
 
-    /// The parts of a [join](NodeKind::Join) in their order, by the names
-    /// of their inputs. Nothing for any other node.
-    pub fn join_parts(&self, join: NodeId) -> Vec<(&str, &Input)> {
+    /// The inputs of a [join](NodeKind::Join) in their order, with their names. Nothing for any other node.
+    pub fn join_inputs(&self, join: NodeId) -> Vec<(&str, &Input)> {
         let Some(node) = self
             .nodes
             .get(&join)
@@ -486,24 +485,24 @@ impl Graph {
         else {
             return Vec::new();
         };
-        let mut parts: Vec<_> = node
+        let mut inputs: Vec<_> = node
             .inputs
             .iter()
             .map(|(name, input)| (name.as_str(), input))
             .collect();
-        parts.sort_by(|a, b| {
-            part_place(a.0)
-                .total_cmp(&part_place(b.0))
+        inputs.sort_by(|a, b| {
+            input_place(a.0)
+                .total_cmp(&input_place(b.0))
                 .then(a.0.cmp(b.0))
         });
-        parts
+        inputs
     }
 
-    /// Names the parts of a join `1`, `2` and so on again, in their order,
+    /// Names the inputs of a join `1`, `2` and so on again, in their order,
     /// so that there are no holes and none sits between two others.
     fn close_up(&mut self, join: NodeId) {
         let order: Vec<String> = self
-            .join_parts(join)
+            .join_inputs(join)
             .into_iter()
             .map(|(name, _)| name.to_owned())
             .collect();
@@ -522,22 +521,22 @@ impl Graph {
         }
     }
 
-    /// Moves part `from` of a join to place `to`, both counted from `1`,
-    /// and the parts between them over by one. Returns whether there were
-    /// such parts.
-    pub fn move_part(&mut self, join: NodeId, from: usize, to: usize) -> bool {
-        let count = self.join_parts(join).len();
+    /// Moves input `from` of a join to place `to`, both counted from `1`,
+    /// and the inputs between them over by one. Returns whether there were
+    /// such inputs.
+    pub fn move_input(&mut self, join: NodeId, from: usize, to: usize) -> bool {
+        let count = self.join_inputs(join).len();
         if !(1..=count).contains(&from) || !(1..=count).contains(&to) {
             return false;
         }
         let node = self.nodes.get_mut(&join).unwrap();
-        let mut parts: Vec<Input> = (1..=count)
+        let mut inputs: Vec<Input> = (1..=count)
             .map(|place| node.inputs.remove(&place.to_string()).unwrap())
             .collect();
-        let part = parts.remove(from - 1);
-        parts.insert(to - 1, part);
-        for (index, part) in parts.into_iter().enumerate() {
-            node.inputs.insert((index + 1).to_string(), part);
+        let input = inputs.remove(from - 1);
+        inputs.insert(to - 1, input);
+        for (index, input) in inputs.into_iter().enumerate() {
+            node.inputs.insert((index + 1).to_string(), input);
         }
         true
     }

@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use crate::{
-    engine::{Engine, Executor, Piece},
+    engine::{Engine, Executor, GatherRange},
     store::ContentKey,
     types::{DataType, TypeInfo},
 };
@@ -100,7 +100,7 @@ impl<E: Executor> Engine<E> {
             return;
         };
 
-        let mut pieces = Vec::with_capacity(inputs.len());
+        let mut ranges = Vec::with_capacity(inputs.len());
         let mut known = Vec::new();
         let mut base = 0;
         for (input, groups) in inputs.iter().zip(&groups) {
@@ -112,12 +112,12 @@ impl<E: Executor> Engine<E> {
             match words {
                 // No offsets are a single group of everything.
                 0 => {
-                    pieces.push(Piece::whole(ContentKey::UNSET, 1));
+                    ranges.push(GatherRange::whole(ContentKey::UNSET, 1));
                     known.push(base);
                 }
                 // Where each group starts, the end of the last one is where
                 // the next input starts.
-                _ => pieces.push(Piece {
+                _ => ranges.push(GatherRange {
                     key: *groups,
                     start: 0,
                     len: words - 1,
@@ -127,7 +127,7 @@ impl<E: Executor> Engine<E> {
             }
             base += len;
         }
-        pieces.push(Piece::whole(ContentKey::UNSET, 1));
+        ranges.push(GatherRange::whole(ContentKey::UNSET, 1));
         known.push(base);
 
         // What the CPU knows goes in as a value of its own, which the pieces
@@ -135,10 +135,10 @@ impl<E: Executor> Engine<E> {
         let known_key = ContentKey::of_data(&u32::INFO, &known);
         self.store.insert(known_key, &known);
         let mut at = 0;
-        for piece in &mut pieces {
-            if piece.key == ContentKey::UNSET {
-                piece.key = known_key;
-                piece.start = at;
+        for range in &mut ranges {
+            if range.key == ContentKey::UNSET {
+                range.key = known_key;
+                range.start = at;
                 at += 1;
             }
         }
@@ -151,21 +151,21 @@ impl<E: Executor> Engine<E> {
         });
         match resident {
             true => {
-                let words: Vec<u32> = pieces
+                let words: Vec<u32> = ranges
                     .iter()
-                    .flat_map(|piece| {
-                        let handle = self.store.get(piece.key).unwrap();
-                        let words = &self.store.words(handle)[piece.start as usize..];
-                        words[..piece.len as usize]
+                    .flat_map(|range| {
+                        let handle = self.store.get(range.key).unwrap();
+                        let words = &self.store.words(handle)[range.start as usize..];
+                        words[..range.len as usize]
                             .iter()
-                            .map(|word| piece.rebase(*word))
+                            .map(|word| range.rebase(*word))
                     })
                     .collect();
                 self.store.insert(offsets, &words);
             }
             false => self
                 .executor
-                .gather_pieces(&mut self.store, &pieces, offsets),
+                .gather_ranges(&mut self.store, &ranges, offsets),
         }
     }
 }

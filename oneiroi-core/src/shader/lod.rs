@@ -6,7 +6,7 @@ use crate::{
     node::{Drawable, Topology},
     shader::{
         PCG, ShaderError, WORKGROUPS_PER_ROW, bindless,
-        draw::{DrawMaterial, draw_pieces, material_fragment, vertex_output},
+        draw::{DrawMaterial, declare_elements, material_fragment, vertex_output},
         validate_with,
     },
 };
@@ -263,12 +263,12 @@ const LOD_BATCH_WORDS: u32 = {LOD_BATCH_WORDS}u;
 
 /// What both the prepass and the draw start with: the patches and the
 /// pieces of them.
-fn pieces(out: &mut String, drawable: &Drawable) -> &'static str {
+fn declare_subs(out: &mut String, drawable: &Drawable) -> &'static str {
     constants(out);
     let _ = writeln!(out, "{LOD_COMMON}");
-    let piece = draw_pieces(out, drawable, true);
-    let _ = writeln!(out, "{}", LOD_SUB.replace("PIECE", piece));
-    piece
+    let element = declare_elements(out, drawable, true);
+    let _ = writeln!(out, "{}", LOD_SUB.replace("ELEMENT", element));
+    element
 }
 
 /// The shader which draws the pieces the prepass sorted, with `material`
@@ -290,9 +290,9 @@ fn lod_render(
         "// Generated to draw `{}` as fine as it appears.\n",
         ty.name
     );
-    let piece = pieces(out, drawable);
+    let element = declare_subs(out, drawable);
     let _ = writeln!(out, "{LOD_DRAW_BINDINGS}");
-    vertex_output(out, piece, true, material);
+    vertex_output(out, element, true, material);
     match material {
         Some(material) => material_fragment(out, material),
         None => {
@@ -352,7 +352,7 @@ pub fn draw_lod(drawable: &Drawable, method: LodMethod) -> Result<LodShader, Sha
         "// Generated to find how fine `{}` is drawn.\n",
         ty.name
     );
-    pieces(out, drawable);
+    declare_subs(out, drawable);
     let split = match drawable.split {
         true => LOD_SPLIT,
         false => "// Patches of this type are never cut.",

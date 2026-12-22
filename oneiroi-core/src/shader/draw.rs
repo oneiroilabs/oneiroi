@@ -45,17 +45,17 @@ const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
 /// and the offsets of the groups of the shape are, and turning.
 const COPIES_WGSL: &str = include_str!("wgsl/copies.wgsl");
 
-/// Writes how a draw shader gets to the pieces it draws: the structs, `fn
+/// Writes how a draw shader gets to the elements it draws: the structs, `fn
 /// element(index: u32)` and the functions of the drawable. Returns the
-/// type of a piece.
+/// type of an element.
 ///
-/// A piece of copies is a piece of the shape with the transform of its
+/// An element of copies is one of the shape with the transform of its
 /// copy: the elements of all copies are counted one after the
 /// other, and the row of one is found by where the rows start. Its points
 /// are the ones of the shape, turned, scaled and moved. Everything which
-/// works on pieces, like choosing their detail, then sees each copy
+/// works on elements, like choosing their detail, then sees each copy
 /// where it is.
-pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &'static str {
+pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool) -> &'static str {
     let _ = writeln!(out, "{ROTATE_WGSL}");
     if drawable.topology == Topology::Surface {
         let _ = writeln!(out, "{SURFACE_POINT}");
@@ -73,16 +73,16 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
         );
         let _ = writeln!(
             out,
-            "fn piece_present(index: u32) -> bool {{\n    return true;\n}}\n"
+            "fn element_present(index: u32) -> bool {{\n    return true;\n}}\n"
         );
         if lod {
             let _ = writeln!(
                 out,
-                "fn piece_count() -> u32 {{\n    return args.patches;\n}}\n"
+                "fn element_count() -> u32 {{\n    return args.patches;\n}}\n"
             );
             let _ = writeln!(
                 out,
-                "fn piece_is_small(index: u32) -> bool {{\n    return false;\n}}\n"
+                "fn element_is_small(index: u32) -> bool {{\n    return false;\n}}\n"
             );
         }
         let _ = writeln!(out, "{}\n", drawable.wgsl.trim());
@@ -98,16 +98,16 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
     let _ = writeln!(out, "{COPIES_WGSL}");
     let _ = writeln!(
         out,
-        "struct Placed {{\n    piece: {shape},\n    transform: Similarity,\n    // Of the copy, the same from frame to frame.\n    number: u32,\n}}\n
+        "struct Placed {{\n    shape: {shape},\n    transform: Similarity,\n    // Of the copy, the same from frame to frame.\n    number: u32,\n}}\n
 
 fn copy_row(index: u32) -> {row} {{
     let base = copy_args.rows_offset + index * {row_words}u;
     return {read_row};
 }}
 
-// Every visible copy has `slots` places for pieces, as many as the
+// Every visible copy has `slots` places for elements, as many as the
 // longest group of the shape has. Those beyond its own group are empty.
-fn piece_count() -> u32 {{
+fn element_count() -> u32 {{
     return visible_copies[0] * copy_args.slots;
 }}
 
@@ -115,7 +115,7 @@ fn copy_of(index: u32) -> {row} {{
     return copy_row(visible_copies[1u + index / copy_args.slots]);
 }}
 
-fn piece_present(index: u32) -> bool {{
+fn element_present(index: u32) -> bool {{
     let row = copy_of(index);
     let start = copy_group_start(row.group);
     return start + index % copy_args.slots < copy_group_end(row.group);
@@ -139,9 +139,9 @@ fn element(index: u32) -> Placed {{
     if lod {
         let _ = writeln!(
             out,
-            "// Whether the copy of a piece is known to be so small that every
-// piece of it takes a single step.
-fn piece_is_small(index: u32) -> bool {{
+            "// Whether the copy of an element is known to be so small that every
+// patch of it takes a single step.
+fn element_is_small(index: u32) -> bool {{
     let t = copy_of(index).transform;
     let scale = abs(t.scale);
     return copy_args.single_step_error >= 0.0
@@ -156,7 +156,7 @@ fn piece_is_small(index: u32) -> bool {{
         );
     }
     // The functions of the shape under other names, and the ones of a
-    // piece around them.
+    // element around them.
     let wgsl = drawable
         .wgsl
         .replace("fn surface_row(", "fn shape_surface_row(")
@@ -174,17 +174,17 @@ fn piece_is_small(index: u32) -> bool {{
         match drawable.topology {
             Topology::Surface =>
                 "fn surface_row(placed: Placed, u: f32) -> SurfaceRow {
-    return shape_surface_row(placed.piece, u);
+    return shape_surface_row(placed.shape, u);
 }
 
 // In meters on the shape as it is, before the copy scales it: an
 // image laid on in meters grows with the copy.
 fn surface_meters(placed: Placed, uv: vec2<f32>) -> vec2<f32> {
-    return shape_surface_meters(placed.piece, uv);
+    return shape_surface_meters(placed.shape, uv);
 }
 
 fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
-    let point = shape_surface_at(placed.piece, row, uv);
+    let point = shape_surface_at(placed.shape, row, uv);
     return SurfacePoint(
         copy_place(placed.transform, point.position),
         quat_rotate(placed.transform.rotation, point.normal),
@@ -193,7 +193,7 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
 ",
             Topology::Line =>
                 "fn line_point(placed: Placed, u: f32) -> vec3<f32> {
-    return copy_place(placed.transform, shape_line_point(placed.piece, u));
+    return copy_place(placed.transform, shape_line_point(placed.shape, u));
 }
 ",
         }
@@ -202,7 +202,7 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
         let _ = writeln!(
             out,
             "fn surface_split_from(placed: Placed) -> Placed {{
-    return Placed(shape_surface_split_from(placed.piece), placed.transform, placed.number);
+    return Placed(shape_surface_split_from(placed.shape), placed.transform, placed.number);
 }}
 "
         );
@@ -213,14 +213,14 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
     "Placed"
 }
 
-/// `fn {prefix}surface_meters` of a piece of type `piece` where `drawable`
+/// `fn {prefix}surface_meters` of a shape of type `element` where `drawable`
 /// has none of its own: its surface UV, `v` first like the meters of the
 /// types which have them.
-fn surface_meters(drawable: &Drawable, piece: &str, prefix: &str) -> String {
+fn surface_meters(drawable: &Drawable, element: &str, prefix: &str) -> String {
     match drawable.meters {
         true => String::new(),
         false => format!(
-            "fn {prefix}surface_meters(piece: {piece}, uv: vec2<f32>) -> vec2<f32> {{
+            "fn {prefix}surface_meters(shape: {element}, uv: vec2<f32>) -> vec2<f32> {{
     return uv.yx;
 }}
 "
@@ -228,12 +228,12 @@ fn surface_meters(drawable: &Drawable, piece: &str, prefix: &str) -> String {
     }
 }
 
-/// `surface_point` of a piece of type `piece`, for whatever needs single
+/// `surface_point` of a shape of type `element`, for whatever needs single
 /// points: the row at its `u`, and the point of that.
-fn surface_point(piece: &str) -> String {
+fn surface_point(element: &str) -> String {
     format!(
-        "fn surface_point(piece: {piece}, uv: vec2<f32>) -> SurfacePoint {{
-    return surface_at(piece, surface_row(piece, uv.x), uv);
+        "fn surface_point(shape: {element}, uv: vec2<f32>) -> SurfacePoint {{
+    return surface_at(shape, surface_row(shape, uv.x), uv);
 }}
 "
     )
@@ -319,9 +319,9 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
 
 @compute @workgroup_size(1)
 fn cs_finish() {{
-    let pieces = atomicLoad(&visible[0]) * args.slots;
+    let elements = atomicLoad(&visible[0]) * args.slots;
     indirect[0] = args.vertices;
-    indirect[1] = pieces;
+    indirect[1] = elements;
     indirect[2] = 0u;
     indirect[3] = 0u;
 }}
@@ -361,10 +361,10 @@ pub fn draw_with(
 
     let _ = writeln!(out, "// Generated to draw `{}`.\n", ty.name);
     let _ = writeln!(out, "{DRAW_ARGS}");
-    let piece = draw_pieces(out, drawable, false);
+    let element = declare_elements(out, drawable, false);
     match drawable.topology {
         Topology::Surface => {
-            vertex_output(out, piece, false, material);
+            vertex_output(out, element, false, material);
             let _ = writeln!(out, "{SURFACE_STAGES}");
             match material {
                 Some(material) => material_fragment(out, material),
@@ -467,12 +467,12 @@ pub const IMAGES_BINDING: u32 = SAMPLERS_BINDING + SAMPLERS;
 pub const LIGHTING_GROUP: u32 = 1;
 
 /// What the vertex stage hands the fragment stage, and
-/// `fn material_vertex(out, piece, uv, point)`, which every vertex calls
-/// with the piece it is of, where on its patch it is and its point: what
+/// `fn material_vertex(out, shape, uv, point)`, which every vertex calls
+/// with the shape it is of, where on its patch it is and its point: what
 /// a material needs to know of a pixel, or nothing without one.
 pub(super) fn vertex_output(
     out: &mut String,
-    piece: &str,
+    element: &str,
     lod: bool,
     material: Option<DrawMaterial<'_>>,
 ) {
@@ -499,12 +499,12 @@ pub(super) fn vertex_output(
             out,
             "}}
 
-fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f32>, point: SurfacePoint) {{}}
+fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<f32>, point: SurfacePoint) {{}}
 "
         );
         return;
     }
-    let copies = piece == "Placed";
+    let copies = element == "Placed";
     let _ = writeln!(
         out,
         "    @location(3) world: vec3<f32>,
@@ -516,10 +516,10 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
     @location(9) meters: vec2<f32>,
 }}
 
-fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f32>, point: SurfacePoint) {{
+fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<f32>, point: SurfacePoint) {{
     (*out).world = point.position;
     (*out).uv = uv;
-    (*out).meters = surface_meters(piece, uv);"
+    (*out).meters = surface_meters(shape, uv);"
     );
     let _ = writeln!(
         out,
@@ -528,12 +528,12 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
             // The point on the shape before its copy put it somewhere:
             // the same however the copy is placed.
             true =>
-                "    let t = piece.transform;
+                "    let t = shape.transform;
     let turned_back = vec4<f32>(-t.rotation.xyz, t.rotation.w);
     (*out).rest = quat_rotate(turned_back, point.position - t.offset) / t.scale;
     // Scaling by a negative number turns the normal around as well.
     (*out).rest_normal = quat_rotate(turned_back, point.normal) * t.scale;
-    (*out).instance = piece.number;
+    (*out).instance = shape.number;
     (*out).origin = t.offset;
 }
 ",
@@ -827,7 +827,7 @@ struct ProbeArgs {{
 ",
         ty.name
     );
-    draw_pieces(out, drawable, false);
+    declare_elements(out, drawable, false);
     let _ = writeln!(
         out,
         "@compute @workgroup_size(64)
@@ -838,9 +838,9 @@ fn cs_probe(@builtin(global_invocation_id) id: vec3<u32>) {{
     }}
     let at = id.x % (side * side);
     let uv = vec2<f32>(f32(at / side), f32(at % side)) / f32(args.steps);
-    let piece = element(id.x / (side * side));
-    let point = surface_point(piece, uv);
-    let meters = surface_meters(piece, uv);
+    let shape = element(id.x / (side * side));
+    let point = surface_point(shape, uv);
+    let meters = surface_meters(shape, uv);
     let base = id.x * 8u;
     probed[base] = point.position.x;
     probed[base + 1u] = point.position.y;

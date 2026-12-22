@@ -15,7 +15,7 @@ pub use deferred::DeferredExecutor;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use oneiroi_core::{
-    engine::{CpuExecutor, Executor, Metrics, Phases, Piece, Work},
+    engine::{CpuExecutor, Executor, GatherRange, Metrics, Phases, Work},
     node::{DeviceCaps, NodeDef},
     shader::ShaderError,
     store::{ContentKey, KeyMap, Store},
@@ -404,8 +404,8 @@ impl Executor for GpuExecutor {
         self.handed_over = true;
     }
 
-    fn gather_pieces(&mut self, store: &mut Store, pieces: &[Piece], output: ContentKey) {
-        self.gather_on_device(store, pieces, output);
+    fn gather_ranges(&mut self, store: &mut Store, ranges: &[GatherRange], output: ContentKey) {
+        self.gather_on_device(store, ranges, output);
     }
 
     fn download(&mut self, store: &mut Store, keys: &[ContentKey]) {

@@ -101,28 +101,28 @@ impl Surface for Disk {
     const WGSL: &'static str = concat!(
         include_str!("frame.wgsl"),
         "
-fn surface_split_from(piece: Disk) -> Disk {
-    return piece;
+fn surface_split_from(shape: Disk) -> Disk {
+    return shape;
 }
 
 // A disk, the same as `Disk` on the CPU: how far out a ring is.
 alias SurfaceRow = f32;
 
 // Flat, like seen from above, the same as `Disk::meters`.
-fn surface_meters(piece: Disk, uv: vec2<f32>) -> vec2<f32> {
-    return primitive_turn(uv.y) * piece.radius * (1.0 - uv.x);
+fn surface_meters(shape: Disk, uv: vec2<f32>) -> vec2<f32> {
+    return primitive_turn(uv.y) * shape.radius * (1.0 - uv.x);
 }
 
-fn surface_row(piece: Disk, u: f32) -> f32 {
-    return piece.radius * (1.0 - u);
+fn surface_row(shape: Disk, u: f32) -> f32 {
+    return shape.radius * (1.0 - u);
 }
 
-fn surface_at(piece: Disk, row: f32, uv: vec2<f32>) -> SurfacePoint {
+fn surface_at(shape: Disk, row: f32, uv: vec2<f32>) -> SurfacePoint {
     let around = primitive_turn(uv.y);
     let local = vec3<f32>(around.x, 0.0, around.y) * row;
     return SurfacePoint(
-        quat_rotate(piece.rotation, local) + piece.origin,
-        quat_rotate(piece.rotation, vec3<f32>(0.0, 1.0, 0.0)),
+        quat_rotate(shape.rotation, local) + shape.origin,
+        quat_rotate(shape.rotation, vec3<f32>(0.0, 1.0, 0.0)),
     );
 }
 "
@@ -219,19 +219,19 @@ impl Surface for Plane {
 alias SurfaceRow = f32;
 
 // The same as `Plane::meters`.
-fn surface_meters(piece: Plane, uv: vec2<f32>) -> vec2<f32> {
-    return uv.yx * abs(piece.size);
+fn surface_meters(shape: Plane, uv: vec2<f32>) -> vec2<f32> {
+    return uv.yx * abs(shape.size);
 }
 
-fn surface_row(piece: Plane, u: f32) -> f32 {
-    return piece.size.y * (0.5 - u);
+fn surface_row(shape: Plane, u: f32) -> f32 {
+    return shape.size.y * (0.5 - u);
 }
 
-fn surface_at(piece: Plane, row: f32, uv: vec2<f32>) -> SurfacePoint {
-    let local = vec3<f32>(piece.size.x * (uv.y - 0.5), 0.0, row);
+fn surface_at(shape: Plane, row: f32, uv: vec2<f32>) -> SurfacePoint {
+    let local = vec3<f32>(shape.size.x * (uv.y - 0.5), 0.0, row);
     return SurfacePoint(
-        quat_rotate(piece.rotation, local) + piece.origin,
-        quat_rotate(piece.rotation, vec3<f32>(0.0, 1.0, 0.0)),
+        quat_rotate(shape.rotation, local) + shape.origin,
+        quat_rotate(shape.rotation, vec3<f32>(0.0, 1.0, 0.0)),
     );
 }
 "
