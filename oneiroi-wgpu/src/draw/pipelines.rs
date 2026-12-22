@@ -3,6 +3,7 @@
 
 use std::{
     collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -79,6 +80,7 @@ pub(super) fn compile(
             Kind::Lod(_) => Faces::Front,
             Kind::Fixed | Kind::LodBothSides(_) => Faces::Both,
         },
+        None,
     )
     .map_err(|message| ShaderError::Invalid {
         node: drawable.ty.name,
@@ -112,6 +114,9 @@ pub(super) struct MaterialKey {
     pub(super) pass: Pass,
     /// How images are got at, which changes the layout.
     pub(super) images: Images,
+    /// The [`HostLight::id`] of what lights it, 0 for the light of the stage
+    /// and for depth.
+    pub(super) host: u64,
 }
 
 impl MaterialKey {
@@ -135,6 +140,34 @@ pub(super) enum Pass {
     Depth,
 }
 
+/// The light of a host, for materials to look like everything else the host
+/// draws: see [`DrawStage::use_host_light`].
+#[derive(Clone)]
+pub struct HostLight {
+    /// See [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS).
+    wgsl: Arc<str>,
+    /// What it binds in those groups.
+    layouts: [wgpu::BindGroupLayout; 2],
+    id: u64,
+}
+
+impl HostLight {
+    /// The light `wgsl` computes from what is bound with `layouts`, see
+    /// [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS) for both.
+    pub fn new(wgsl: Arc<str>, layouts: [wgpu::BindGroupLayout; 2]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        (&wgsl, &layouts).hash(&mut hasher);
+        // 0 is the light of the stage.
+        let id = hasher.finish().max(1);
+        Self { wgsl, layouts, id }
+    }
+
+    /// The same for the same light.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+}
+
 /// What a pipeline of a material is compiled from.
 #[derive(Clone)]
 pub(super) struct MaterialJob {
@@ -146,6 +179,8 @@ pub(super) struct MaterialJob {
     pub(super) constants: u32,
     pub(super) textures: u32,
     pub(super) images: Images,
+    /// What lights it, `None` for the light of the stage.
+    pub(super) host: Option<HostLight>,
 }
 
 impl PartialEq for MaterialJob {
@@ -183,6 +218,7 @@ pub(super) fn compile_material(
         constants: job.constants,
         textures: job.textures,
         images: job.images,
+        host: job.host.as_ref().map(|host| &*host.wgsl),
     };
     // Images bound with every draw are bindings of their own.
     let slots = match job.images {
@@ -216,6 +252,7 @@ pub(super) fn compile_material(
         &wgsl,
         variant,
         faces,
+        job.host.as_ref(),
     )
     .map_err(|message| ShaderError::Invalid {
         node: job.drawable.ty.name,
@@ -379,10 +416,13 @@ fn try_build(
     wgsl: &str,
     variant: Variant<'_>,
     faces: Faces,
+    host: Option<&HostLight>,
 ) -> Result<Pipeline, String> {
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let pipeline = build(device, target, cache, drawable, kind, wgsl, variant, faces);
+    let pipeline = build(
+        device, target, cache, drawable, kind, wgsl, variant, faces, host,
+    );
     let errors = [
         pollster::block_on(validation.pop()),
         pollster::block_on(internal.pop()),
@@ -402,6 +442,7 @@ fn build(
     wgsl: &str,
     variant: Variant<'_>,
     faces: Faces,
+    host: Option<&HostLight>,
 ) -> Pipeline {
     let mesh = kind.lod() == Some(LodMethod::MeshShader);
     let visibility = match mesh {
@@ -481,9 +522,13 @@ fn build(
         }
         Variant::Default(_) | Variant::OpaqueDepth => None,
     };
+    let mut groups = vec![Some(&layout), lighting.as_ref()];
+    if let Some(host) = host {
+        groups.extend(host.layouts.each_ref().map(Some));
+    }
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(drawable.ty.name),
-        bind_group_layouts: &[Some(&layout), lighting.as_ref()],
+        bind_group_layouts: &groups,
         immediate_size: 0,
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -725,6 +770,15 @@ impl DrawStage {
     pub fn sharing_pipelines(mut self, shared: &SharedPipelines) -> Self {
         self.shared = Some(shared.clone());
         self
+    }
+
+    /// Lights materials the way a host does from now on, or with the
+    /// environment of the stage with `None`. Whoever draws then binds what the
+    /// light needs to [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS) before
+    /// [`DrawStage::draw_in`]. Every light has shaders of its own, and until one
+    /// is compiled what it is on is drawn without a material.
+    pub fn use_host_light(&mut self, host: Option<HostLight>) {
+        self.host = host;
     }
 
     /// Where this gets its pipelines.

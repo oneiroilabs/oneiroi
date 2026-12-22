@@ -396,7 +396,35 @@ pub struct DrawMaterial<'a> {
     /// [`Generated::textures`](crate::material::Generated::textures).
     pub textures: u32,
     pub images: Images,
+    /// Lights it instead of the environment and the sun of the
+    /// [`LightingArgs`](super::LightingArgs), if it is given: WGSL of a host
+    /// with a light of its own, see [`HOST_LIGHT_GROUPS`].
+    pub host: Option<&'a str>,
 }
+
+/// The groups the light of a host may bind, behind the two of a draw shader.
+///
+/// Its WGSL has everything it needs besides, no name which is in a draw shader
+/// already, and this function, which returns the colour of a pixel the way it is
+/// written into the target:
+///
+/// ```wgsl
+/// fn host_light(
+///     base_color: vec3<f32>,
+///     metallic: f32,
+///     perceptual_roughness: f32,
+///     reflectance: f32,
+///     occlusion: f32,
+///     emissive: vec3<f32>, // exposed already
+///     lit: bool,           // or only its emissive colour
+///     position: vec3<f32>, // in the world
+///     normal: vec3<f32>,   // in the world, of the side which is seen
+///     pixel: vec4<f32>,    // `@builtin(position)`
+/// ) -> vec4<f32>
+/// ```
+///
+/// It may start with `enable` directives, each on a line of its own.
+pub const HOST_LIGHT_GROUPS: [u32; 2] = [LIGHTING_GROUP + 1, LIGHTING_GROUP + 2];
 
 /// How a draw shader with a material gets at its images.
 #[repr(u32)]
@@ -561,17 +589,34 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
     };
     // What compares a pixel with those next to it comes before anything
     // can branch or discard, where the derivatives of a quad still hold.
-    let (footprint, shade) = match material.settings.lighting {
-        Lighting::Unlit => (
-            "",
-            "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);",
+    let seen = "    let seen = lighting_seen_side(world, normal);\n";
+    let footprint = "    let footprint = lighting_footprint(world);\n";
+    let (before, shade) = match (material.settings.lighting, material.host) {
+        (Lighting::Unlit, None) => (
+            String::new(),
+            "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);".to_owned(),
         ),
-        Lighting::Lit => (
-            "    let footprint = lighting_footprint(world);
-    let seen = lighting_seen_side(world, normal);\n",
+        (Lighting::Lit, None) => (
+            format!("{footprint}{seen}"),
             "    let lit = lighting_shade(surface, world, seen, footprint);
-    return vec4<f32>(lit + surface.emissive, 1.0);",
+    return vec4<f32>(lit + surface.emissive, 1.0);"
+                .to_owned(),
         ),
+        // What a host does to a colour besides, like fog, it does to an unlit
+        // one as well.
+        (lighting, Some(_)) => {
+            let (emissive, lit) = match lighting {
+                Lighting::Lit => ("surface.emissive", true),
+                Lighting::Unlit => ("surface.base_color + surface.emissive", false),
+            };
+            (
+                seen.to_owned(),
+                format!(
+                    "    return host_light(surface.base_color, surface.metallic, surface.perceptual_roughness,
+        surface.reflectance, surface.occlusion, {emissive}, {lit}, world, normalize(seen), input.position);"
+                ),
+            )
+        }
     };
     let _ = writeln!(
         out,
@@ -580,6 +625,7 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
 {MATERIAL_INTERFACE}
 {LIGHTING}
 {PLACED_NORMAL}
+{host}
 {wgsl}
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
@@ -595,10 +641,11 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
     pixel.part = 0.0;
     pixel.instance = input.instance;
     pixel.instance_position = vec4<f32>(input.origin, 1.0) * args.world;
-{footprint}    let surface = material(pixel);
+{before}    let surface = material(pixel);
 {discard}{shade}
 }}",
         wgsl = material.wgsl,
+        host = super::without_enables(material.host.unwrap_or_default()),
         constants = material_constants(material.images),
         images = material_images(material),
     );
@@ -705,6 +752,7 @@ pub fn bake(wgsl: &str, constants: u32, textures: u32) -> String {
         constants,
         textures,
         images: Images::Slots,
+        host: None,
     });
     format!(
         "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_constants: array<vec4<f32>>;

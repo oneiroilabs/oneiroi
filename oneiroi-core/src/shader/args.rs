@@ -16,18 +16,14 @@ pub struct LightingArgs {
     /// The illuminance of the sun times its colour, exposed.
     pub sun: [f32; 4],
     /// How much brighter the environment is drawn than it is stored,
-    /// exposed, per channel.
-    pub environment: [f32; 3],
+    /// exposed.
+    pub environment: f32,
     /// How many mips the glossy cube map has.
     pub mips: f32,
     /// `1` where the sun casts shadows into the shadow map, `0` where not.
     pub shadowed: f32,
     /// The size of a texel of the shadow map, in world units.
     pub shadow_texel: f32,
-    /// How much of the environment a surface scatters, on top of its
-    /// colour: `1` for light which is really there.
-    pub scattered: f32,
-    pub _padding: f32,
     /// From the world to the clip space of the shadow map, column-major,
     /// with reversed depth.
     pub shadow: [[f32; 4]; 4],

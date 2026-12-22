@@ -251,7 +251,8 @@ impl DrawStage {
     /// Draws every view into a pass a host began, with a colour attachment
     /// of the format and samples of the stage and a depth attachment of
     /// `Depth32Float`, reversed. The host sets the viewport. Pipelines and
-    /// bind groups 0 and 1 are different after it.
+    /// bind groups 0 and 1 are different after it. The light of a host, see
+    /// [`DrawStage::use_host_light`], is bound before it.
     pub fn draw_in(&self, pass: &mut wgpu::RenderPass<'_>) {
         for (index, view) in self.views.iter().enumerate() {
             if self.is_shadow_view(index) {

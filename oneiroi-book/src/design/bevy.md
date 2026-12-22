@@ -40,15 +40,70 @@ entities are lit right.
 
 ## Light
 
-- **The sun** is the brightest `DirectionalLight`, in lux, with the exposure of
-  the camera.
-- **The ambient light** is a white environment which is tinted, so a light which
-  changes prefilters nothing again. Bevy has a surface scatter a bit less than
-  half of its ambient light, by a formula of its own and not by physics. We do the
-  same, or our surfaces would be twice as bright in the shade.
+The materials of a graph are lit by **Bevy's own shader**. Bevy's
+`StandardMaterial` is lit by one function, `apply_pbr_lighting`. Ours call the
+same one, with the colour, roughness and so on their nodes worked out. So our
+surfaces have everything its meshes are lit by: any number of suns, point and spot
+lights, the shadows Bevy's meshes cast, environment maps, ambient light, fog, and
+the tonemapping of a camera without `Hdr`.
 
-A sphere of ours and one of Bevy's in the same light are within 1 or 2 of 255 on
-average. The tests compare such pictures.
+### How the shaders come together
+
+Our shaders are generated as WGSL. Bevy's are WESL modules which import each
+other, and what they do depends on the camera: MSAA, prepasses, tonemapping and
+so on.
+
+1. A small WESL module of ours, `light.wesl`, imports Bevy's functions and
+   offers one, `host_light`, with plain numbers as arguments.
+2. Bevy's `ShaderCache` joins it with everything it imports, for the same shader
+   defs Bevy gives its own meshes on that camera. That is about 63 KB of WGSL,
+   the same text for every material.
+3. The text goes in front of `fn material` in our generated shader, and the
+   fragment shader calls `host_light` instead of our own light.
+
+Joining takes 36 to 45 ms, about ten times that without optimisations. It
+happens once for every way a camera is set up, on another thread. Our surfaces
+are not drawn until it is done. When a setting of a camera which is part of that
+changes while it is seen, they are gone for these few frames.
+
+By AMD's RDNA Performance Guide:
+- *Avoid just in time compilation of PSOs*: the shaders with Bevy's light are
+  compiled on another thread as well.
+- *Minimize the number of pipelines*: a material is one pipeline for each camera
+  setup, as in Bevy.
+
+### What is bound
+
+A device may bind only four groups. A draw of ours has two, Bevy's camera has
+two (its lights and shadow maps, and its arrays of textures). So they fit
+exactly: ours stay 0 and 1, and Bevy's are bound as 2 and 3. A bind group does
+not know its number, so Bevy's own are bound as they are, without a copy.
+
+### Images
+
+They stay ours. The generated `fn material` reads images and constants from our
+groups, and only what comes out goes into `host_light`. Bevy never knows that
+there was an image, so nothing has to become a `StandardMaterial`.
+
+A sphere of ours and one of Bevy's in the same light are 0.1 to 0.2 of 255 apart
+on average. The tests compare such pictures for every kind of light, with the
+shadow of a Bevy mesh on them.
+
+### Would WESL be better for our own shaders?
+
+Bevy joins its modules with WESL, so ours could be WESL too. It would give us
+imports and `@if`. We measured both ways on 99 shaders of surfaces with this
+light, on a cloud machine:
+
+| | Median | Longest |
+|---|---|---|
+| Generate WGSL and validate it | 8.9 ms | 14.6 ms |
+| Hand the whole shader to WESL | 92.5 ms | 139.8 ms |
+
+An artist waits for this whenever a link in a material changes. What is
+different between our shaders is not which parts are in them but the code itself,
+which comes from the graph, and WESL does not help with that. So WESL only joins
+Bevy's modules, once, and ours stay generated.
 
 ## Never waiting
 
@@ -75,10 +130,11 @@ drawn whole, and coarser up close.
 
 ## Limits
 
-- **Only cameras with `Hdr`.** Without it Bevy tonemaps in the shaders of its
-  meshes, and there is no pass of its own to do it for ours.
-- No shadows, neither between our surfaces nor with Bevy's meshes.
-- No point or spot lights, and no `EnvironmentMapLight`.
+- Our surfaces cast no shadows, neither on each other nor on Bevy's meshes.
+- Lines are not lit, and not tonemapped without `Hdr`.
+- `StandardMaterial` has more than our materials: clearcoat, transmission and
+  anisotropy stay at nothing.
+- How much Bevy's light costs per pixel against our own is not measured yet.
 - Images of materials are a checker, and nothing is baked.
 - Not in the depth or motion prepass, so SSAO and TAA don't know of our surfaces.
 - An entity is a view of its own even where many show the same. Drawing those as
@@ -93,4 +149,8 @@ drawn whole, and coarser up close.
 | Drawing after Bevy's meshes | The skybox is shaded behind everything, and MSAA is resolved a second time |
 | Turning the surfaces themselves with a kernel | It would write everything again whenever an entity moves |
 | The light turned into the space of the entity | It breaks when stretched, and materials would see the wrong position |
-| `EnvironmentMapLight` from Bevy as our environment | Later: it is prefiltered in another layout |
+| Bevy's lights in our own lighting shader | It was that way first, with one sun and a tinted environment. It was 1 to 2 of 255 off, and every light, shadow and fog of Bevy would have to be written and kept up again |
+| Our whole shaders as WESL | Ten times slower for each material, see above |
+| Our groups behind Bevy's | Every shader of ours would have other numbers in Bevy than elsewhere |
+| Joining Bevy's modules in the frame which needs it | 40 ms is several frames |
+| A `StandardMaterial` for each of our materials | Its values are uniforms and images. Ours are worked out for each pixel by the graph |

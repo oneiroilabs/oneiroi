@@ -4,9 +4,9 @@
 //! spawn [`OneiroiInstance`]s with a [`Transform`]. Programs run on the
 //! device Bevy draws with, and every output which can be drawn as it is, a
 //! surface, a curve or copies of them, is drawn in Bevy's main pass right
-//! from where it was computed: with as much detail as there is to see, the
-//! materials of its graph, the brightest [`DirectionalLight`] and the
-//! ambient light. Cameras need [`Hdr`](bevy::camera::Hdr).
+//! from where it was computed: with as much detail as there is to see, and
+//! the materials of its graph in the light of Bevy, with every light,
+//! environment map and fog its own meshes have.
 //!
 //! An instance with [`ShowAsMesh`] is given a [`Mesh3d`] instead, made of the
 //! outputs named by [`POSITIONS`] and [`INDICES`]: for everything only Bevy's
@@ -32,6 +32,7 @@ use oneiroi::{
 };
 
 mod global;
+mod light;
 #[cfg(test)]
 mod pictures;
 mod render;
@@ -54,6 +55,7 @@ impl Plugin for OneiroiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Oneiroi>()
             .add_systems(PostUpdate, evaluate_instances);
+        light::build(app);
         render::build(app);
     }
 }

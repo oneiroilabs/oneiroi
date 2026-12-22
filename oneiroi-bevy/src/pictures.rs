@@ -7,12 +7,16 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::{Hdr, RenderTarget},
     core_pipeline::tonemapping::Tonemapping,
+    light::NotShadowCaster,
     prelude::*,
     render::{
         RenderApp, RenderPlugin,
         gpu_readback::{Readback, ReadbackComplete},
         pipelined_rendering::PipelinedRenderingPlugin,
-        render_resource::{TextureFormat, TextureUsages},
+        render_resource::{
+            Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
+            TextureViewDimension,
+        },
     },
     window::ExitCondition,
     winit::WinitPlugin,
@@ -167,6 +171,44 @@ impl Studio {
         before.expect("it is the same as the one before")
     }
 
+    /// Leaves only the light from around.
+    fn lights_out(&mut self) {
+        let world = self.app.world_mut();
+        let mut suns = world.query_filtered::<Entity, With<DirectionalLight>>();
+        for sun in suns.iter(world).collect::<Vec<_>>() {
+            world.despawn(sun);
+        }
+    }
+
+    fn shadows_out(&mut self) {
+        self.cast_shadows(false);
+    }
+
+    fn shadows_in(&mut self) {
+        self.cast_shadows(true);
+    }
+
+    fn cast_shadows(&mut self, cast: bool) {
+        let world = self.app.world_mut();
+        for mut light in world.query::<&mut DirectionalLight>().iter_mut(world) {
+            light.shadow_maps_enabled = cast;
+        }
+        for mut light in world.query::<&mut PointLight>().iter_mut(world) {
+            light.shadow_maps_enabled = cast;
+        }
+        for mut light in world.query::<&mut SpotLight>().iter_mut(world) {
+            light.shadow_maps_enabled = cast;
+        }
+    }
+
+    fn on_camera(&mut self, bundle: impl Bundle) {
+        let world = self.app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<Camera3d>>()
+            .single(world);
+        world.entity_mut(camera.unwrap()).insert(bundle);
+    }
+
     fn oneiroi(&mut self) -> Mut<'_, Oneiroi> {
         self.app.world_mut().resource_mut::<Oneiroi>()
     }
@@ -281,6 +323,175 @@ fn a_surface_is_lit_like_the_same_mesh_of_bevy() {
             assert_alike(&ours, &bevys, &format!("{name}, {msaa:?}"));
         }
     }
+}
+
+/// Puts lights into a studio whose own are out.
+type Lighting = fn(&mut Studio);
+
+/// A box of Bevy between the origin and a light at `from`.
+fn shade_from(studio: &mut Studio, from: Vec3) {
+    let at = Transform::from_translation(from * 0.5);
+    studio.spawn_mesh(Cuboid::from_length(0.5).into(), default_look(), at);
+}
+
+fn point_light(studio: &mut Studio) {
+    let from = Vec3::new(2.4, 1.6, 2.4);
+    let light = PointLight {
+        color: Color::linear_rgb(1.0, 0.8, 0.5),
+        intensity: 400_000.0,
+        shadow_maps_enabled: true,
+        ..default()
+    };
+    let at = Transform::from_translation(from);
+    studio.app.world_mut().spawn((light, at));
+    shade_from(studio, from);
+}
+
+fn spot_light(studio: &mut Studio) {
+    let from = Vec3::new(-2.4, 1.6, 2.4);
+    let light = SpotLight {
+        intensity: 400_000.0,
+        shadow_maps_enabled: true,
+        ..default()
+    };
+    let at = Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::Y);
+    studio.app.world_mut().spawn((light, at));
+    shade_from(studio, from);
+}
+
+fn two_suns(studio: &mut Studio) {
+    for x in [-2.4, 2.4] {
+        let from = Vec3::new(x, 1.6, 2.4);
+        let light = DirectionalLight {
+            illuminance: ILLUMINANCE,
+            shadow_maps_enabled: true,
+            ..default()
+        };
+        let at = Transform::from_translation(from).looking_at(Vec3::ZERO, Vec3::Y);
+        studio.app.world_mut().spawn((light, at));
+        shade_from(studio, from);
+    }
+}
+
+/// Light from around, another colour from each side.
+fn environment(studio: &mut Studio) {
+    let sides: [[u8; 4]; 6] = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 0, 255],
+        [0, 255, 255, 255],
+        [255, 0, 255, 255],
+    ];
+    let mut cube = Image::new(
+        Extent3d {
+            depth_or_array_layers: 6,
+            ..default()
+        },
+        TextureDimension::D2,
+        sides.concat(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    cube.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    let world = studio.app.world_mut();
+    let cube = world.resource_mut::<Assets<Image>>().add(cube);
+    studio.on_camera(EnvironmentMapLight {
+        diffuse_map: cube.clone(),
+        specular_map: cube,
+        intensity: 400.0,
+        ..default()
+    });
+}
+
+fn sun_in_fog(studio: &mut Studio) {
+    two_suns(studio);
+    studio.on_camera(DistanceFog {
+        color: Color::linear_rgb(0.1, 0.3, 0.1),
+        falloff: FogFalloff::Linear {
+            start: 2.5,
+            end: 5.0,
+        },
+        ..default()
+    });
+}
+
+/// Without a pass of its own for it, colours are tonemapped where they are
+/// drawn.
+fn sun_without_hdr(studio: &mut Studio) {
+    two_suns(studio);
+    studio.on_camera(Tonemapping::TonyMcMapface);
+    let world = studio.app.world_mut();
+    let camera = world
+        .query_filtered::<Entity, With<Camera3d>>()
+        .single(world);
+    world.entity_mut(camera.unwrap()).remove::<Hdr>();
+}
+
+/// Asserts that a sphere from oneiroi looks like one from Bevy in the light of
+/// `light`, with a box of Bevy which throws its shadow on it if it is
+/// `shaded`.
+fn assert_lit_alike(light: Lighting, shaded: bool) {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    studio.lights_out();
+    light(&mut studio);
+    let sphere = sphere(&mut studio.oneiroi());
+    let entity = studio.spawn(sphere, Transform::default());
+    let ours = studio.picture();
+    if shaded {
+        studio.shadows_out();
+        let bright = studio.picture();
+        studio.shadows_in();
+        let darker = ours
+            .iter()
+            .zip(&bright)
+            .filter(|(a, b)| a[0].saturating_add(12) < b[0]);
+        let darker = darker.count();
+        assert!(darker > 100, "only {darker} pixels are in the shadow");
+    }
+    studio.app.world_mut().despawn(entity);
+
+    let mesh = Sphere::new(1.0).mesh().uv(128, 64);
+    let entity = studio.spawn_mesh(mesh, default_look(), Transform::default());
+    // Ours casts no shadow, not even on itself.
+    let world = studio.app.world_mut();
+    world.entity_mut(entity).insert(NotShadowCaster);
+    let bevys = studio.picture();
+    assert_alike(&ours, &bevys, "the sphere");
+}
+
+#[test]
+fn a_point_light_and_its_shadows_look_like_on_a_mesh() {
+    assert_lit_alike(point_light, true);
+}
+
+#[test]
+fn a_spot_light_and_its_shadows_look_like_on_a_mesh() {
+    assert_lit_alike(spot_light, true);
+}
+
+#[test]
+fn several_suns_and_their_shadows_look_like_on_a_mesh() {
+    assert_lit_alike(two_suns, true);
+}
+
+#[test]
+fn an_environment_map_looks_like_on_a_mesh() {
+    assert_lit_alike(environment, false);
+}
+
+#[test]
+fn fog_looks_like_on_a_mesh() {
+    assert_lit_alike(sun_in_fog, true);
+}
+
+#[test]
+fn a_camera_without_hdr_shows_the_colours_of_a_mesh() {
+    assert_lit_alike(sun_without_hdr, true);
 }
 
 /// Of a sphere which is drawn coarsely, all that faces away from the sun

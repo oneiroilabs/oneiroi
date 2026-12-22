@@ -1,17 +1,18 @@
 //! Draws what instances show in the main pass of Bevy: into the same colour
-//! and depth as its meshes, lit by the same sun.
+//! and depth as its meshes, lit by the same lights.
 
 use std::sync::Arc;
 
 use bevy::{
     camera::{MainPassResolutionOverride, Viewport, visibility::RenderLayers},
     core_pipeline::{Core3d, Core3dSystems, core_3d::main_opaque_pass_3d},
+    pbr::{MeshPipeline, MeshViewBindGroup, ViewKeyCache},
     platform::collections::HashMap,
     prelude::*,
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         camera::ExtractedCamera,
-        render_resource::{RenderPassDescriptor, StoreOp, TextureFormat},
+        render_resource::{PipelineCache, RenderPassDescriptor, StoreOp, TextureFormat},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
         view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
     },
@@ -19,26 +20,21 @@ use bevy::{
 use oneiroi::{
     glam as math,
     gpu::{
-        AutoDetail, DrawStage, DrawView, Environment, SharedMaterial, Sky, ViewMaterial, ViewSlice,
-        images::ImageId, light::HDR_FORMAT,
+        AutoDetail, DrawStage, DrawView, Environment, HostLight, SharedMaterial, Sky, ViewMaterial,
+        ViewSlice, images::ImageId, light::HDR_FORMAT,
     },
     material::{MaterialSettings, default_material, standard_material},
     node::{Drawable, Topology},
-    shader::LodColors,
+    shader::{HOST_LIGHT_GROUPS, LodColors},
 };
 
-use crate::{Oneiroi, OneiroiInstance, shown::Drawn};
+use crate::{Oneiroi, OneiroiInstance, light::BevyLight, shown::Drawn};
 
 /// How many steps every piece of a line is drawn with.
 const LINE_STEPS: u32 = 64;
 
 /// A patch of a surface gets at most `2^MAX_LEVEL` steps along a side.
 const MAX_LEVEL: u32 = 6;
-
-/// How much of an ambient light Bevy has a surface scatter: it takes what a
-/// surface with a roughness of 1 reflects for it, which is 0.424 times its
-/// colour and 0.026 on top, here for a colour of about 0.7.
-const AMBIENT_SCATTERED: f32 = 0.46;
 
 /// What lines are drawn in.
 const LINE_COLOR: math::Vec3 = math::Vec3::new(1.0, 0.75, 0.3);
@@ -64,10 +60,6 @@ pub fn build(app: &mut App) {
 #[derive(Resource, Default)]
 struct Extracted {
     instances: Vec<Placement>,
-    sun: Option<Sun>,
-    ambient: Ambient,
-    /// The cameras with an ambient light of their own.
-    ambient_of: HashMap<Entity, Ambient>,
     /// See [`Oneiroi::error`].
     error: f32,
     /// Every type there is to draw, whose shaders a new camera compiles.
@@ -78,38 +70,6 @@ struct Placement {
     drawn: Arc<Drawn>,
     world: math::Affine3A,
     layers: RenderLayers,
-}
-
-#[derive(Clone, Copy)]
-struct Sun {
-    direction: math::Vec3,
-    illuminance: f32,
-    color: math::Vec3,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Ambient {
-    color: math::Vec3,
-    /// In cd/m².
-    brightness: f32,
-}
-
-impl Ambient {
-    fn new(color: Color, brightness: f32) -> Self {
-        Self {
-            color: linear(color),
-            brightness,
-        }
-    }
-}
-
-fn linear(color: Color) -> math::Vec3 {
-    let color = color.to_linear();
-    math::Vec3::new(color.red, color.green, color.blue)
-}
-
-fn vec3(v: Vec3) -> math::Vec3 {
-    math::Vec3::from_array(v.to_array())
 }
 
 #[expect(clippy::type_complexity, reason = "queries are")]
@@ -124,9 +84,6 @@ fn extract(
             Option<&RenderLayers>,
         )>,
     >,
-    suns: Extract<Query<(&DirectionalLight, &GlobalTransform, &InheritedVisibility)>>,
-    ambient: Extract<Option<Res<GlobalAmbientLight>>>,
-    ambient_of: Extract<Query<(Entity, &AmbientLight)>>,
 ) {
     let extracted = &mut *extracted;
     let instances = instances.iter().filter_map(|(instance, at, seen, layers)| {
@@ -140,25 +97,6 @@ fn extract(
     extracted.instances.clear();
     extracted.instances.extend(instances);
 
-    // There is one sun: the brightest light.
-    extracted.sun = suns
-        .iter()
-        .filter(|(.., seen)| seen.get())
-        .max_by(|(a, ..), (b, ..)| a.illuminance.total_cmp(&b.illuminance))
-        .map(|(light, at, _)| Sun {
-            direction: vec3(at.back().as_vec3()),
-            illuminance: light.illuminance,
-            color: linear(light.color),
-        });
-    extracted.ambient = match &*ambient {
-        Some(light) => Ambient::new(light.color, light.brightness),
-        None => Ambient::default(),
-    };
-    let ambient_of = ambient_of.iter();
-    extracted.ambient_of.clear();
-    extracted.ambient_of.extend(
-        ambient_of.map(|(camera, light)| (camera, Ambient::new(light.color, light.brightness))),
-    );
     extracted.error = oneiroi.error;
     let drawables = || oneiroi.registry().drawables();
     if drawables().count() != extracted.drawables.len() {
@@ -172,8 +110,11 @@ struct Stages(HashMap<Entity, Stage>);
 
 struct Stage {
     stage: DrawStage,
-    environment: Environment,
+    /// What lights it, see [`HostLight::id`].
+    light: u64,
     target: (TextureFormat, u32),
+    /// How many of the errors of `stage` were logged.
+    logged: usize,
 }
 
 impl Stage {
@@ -182,9 +123,18 @@ impl Stage {
         queue: &RenderQueue,
         drawables: &[Drawable],
         target @ (format, samples): (TextureFormat, u32),
+        light: &HostLight,
     ) -> Self {
         let device = device.wgpu_device();
         let mut stage = DrawStage::new(device, format).in_host(samples);
+        // The shaders with a material need it for where the camera is, and none
+        // of its light.
+        stage.use_environment(Environment::new(
+            device,
+            queue,
+            &Sky::uniform(math::Vec3::ZERO),
+        ));
+        stage.use_host_light(Some(light.clone()));
         stage.compile_in_background(device, drawables);
         let (default, settings) = (default_material(), MaterialSettings::default());
         stage.compile_materials_in_background(
@@ -203,32 +153,19 @@ impl Stage {
         );
         Self {
             stage,
-            // White from everywhere: what an ambient light is, once it is
-            // tinted. No light which changes prefilters anything again.
-            environment: Environment::new(device, queue, &Sky::uniform(math::Vec3::ONE)),
+            light: light.id(),
             target,
+            logged: 0,
         }
     }
 
-    /// Lights what is drawn next the way Bevy lights its meshes.
-    fn light(&mut self, sun: Option<Sun>, ambient: Ambient, exposure: f32) {
-        let sun = sun.unwrap_or(Sun {
-            direction: math::Vec3::Y,
-            illuminance: 0.0,
-            color: math::Vec3::ZERO,
-        });
-        self.environment.set_sun(&Sky {
-            sun_direction: sun.direction,
-            sun_illuminance: sun.illuminance,
-            sun_color: sun.color,
-            // The other way around than `Sky::exposure`.
-            ev100: -(exposure * 1.2).log2(),
-            ..Sky::default()
-        });
-        self.environment.set_intensity(ambient.brightness);
-        self.environment.set_tint(ambient.color);
-        self.environment.set_scattered(AMBIENT_SCATTERED);
-        self.stage.use_environment(self.environment.clone());
+    /// Logs every shader which did not compile, once.
+    fn log_errors(&mut self) {
+        let errors = self.stage.errors();
+        for error in &errors[self.logged..] {
+            error!("{error}");
+        }
+        self.logged = errors.len();
     }
 }
 
@@ -240,12 +177,12 @@ fn can_draw_into(format: TextureFormat) -> bool {
 
 fn prepare(
     mut stages: ResMut<Stages>,
+    mut light: ResMut<BevyLight>,
     extracted: Res<Extracted>,
-    device: Res<RenderDevice>,
-    queue: Res<RenderQueue>,
+    (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
+    (keys, meshes, layouts): (Res<ViewKeyCache>, Res<MeshPipeline>, Res<PipelineCache>),
     cameras: Query<
         (
-            &ExtractedCamera,
             &ExtractedView,
             &Msaa,
             Option<&RenderLayers>,
@@ -254,11 +191,11 @@ fn prepare(
         With<Camera3d>,
     >,
 ) {
-    let mains = || cameras.iter().map(|(_, view, ..)| main_entity(view));
+    let mains = || cameras.iter().map(|(view, ..)| main_entity(view));
     stages
         .0
         .retain(|camera, _| mains().any(|main| main == *camera));
-    for (camera, view, msaa, layers, resolution) in &cameras {
+    for (view, msaa, layers, resolution) in &cameras {
         let main = main_entity(view);
         let layers = layers.cloned().unwrap_or_default();
         let seen = || {
@@ -276,29 +213,28 @@ fn prepare(
             stages.0.remove(&main);
             continue;
         }
-        if !camera.hdr {
-            warn_once!(
-                "oneiroi draws light, which only cameras with `Hdr` tonemap: \
-                 surfaces look too bright and flat in the others"
-            );
-        }
+        let Some(light) = light.of(view, &keys, &meshes, &layouts, &device) else {
+            if let Some(stage) = stages.0.get_mut(&main) {
+                stage.stage.clear();
+            }
+            continue;
+        };
         let target = (view.target_format, msaa.samples());
         let stage = stages
             .0
             .entry(main)
             .and_modify(|stage| {
                 if stage.target != target {
-                    *stage = Stage::new(&device, &queue, &extracted.drawables, target);
+                    *stage = Stage::new(&device, &queue, &extracted.drawables, target, &light);
                 }
             })
-            .or_insert_with(|| Stage::new(&device, &queue, &extracted.drawables, target));
-        let ambient = extracted.ambient_of.get(&main).copied();
-        stage.light(
-            extracted.sun,
-            ambient.unwrap_or(extracted.ambient),
-            camera.exposure,
-        );
+            .or_insert_with(|| Stage::new(&device, &queue, &extracted.drawables, target, &light));
+        if stage.light != light.id() {
+            stage.light = light.id();
+            stage.stage.use_host_light(Some(light));
+        }
 
+        stage.log_errors();
         let size = match resolution {
             Some(resolution) => resolution.0,
             None => view.viewport.zw(),
@@ -309,7 +245,8 @@ fn prepare(
         let from = DrawView {
             view_projection: math::Mat4::from_cols_array(&clip_from_world.to_cols_array()),
             world: math::Affine3A::IDENTITY,
-            light: extracted.sun.map_or(math::Vec3::Y, |sun| sun.direction),
+            // Only until the shader of a material is there.
+            light: math::Vec3::Y,
             color: LINE_COLOR,
             rings: LINE_STEPS,
             sides: 1,
@@ -406,12 +343,13 @@ fn draw(
         &ExtractedView,
         &ViewTarget,
         &ViewDepthStencilTexture,
+        &MeshViewBindGroup,
         Option<&MainPassResolutionOverride>,
     )>,
     stages: Res<Stages>,
     mut context: RenderContext,
 ) {
-    let (camera, view, target, depth, resolution) = view.into_inner();
+    let (camera, view, target, depth, light, resolution) = view.into_inner();
     let Some(Stage { stage, .. }) = stages.0.get(&main_entity(view)) else {
         return;
     };
@@ -435,6 +373,9 @@ fn draw(
     if let Some(viewport) = Viewport::from_viewport_and_override(viewport, resolution) {
         pass.set_camera_viewport(&viewport);
     }
+    let [view, arrays] = HOST_LIGHT_GROUPS.map(|group| group as usize);
+    pass.set_bind_group(view, &light.main, &light.main_offsets);
+    pass.set_bind_group(arrays, &light.binding_array, &[]);
     stage.draw_in(pass.wgpu_pass());
 }
 
@@ -445,5 +386,6 @@ pub fn compiling(app: &App) -> bool {
         return false;
     };
     let stages = app.world().resource::<Stages>();
-    stages.0.values().any(|stage| stage.stage.compiling())
+    let light = app.world().resource::<BevyLight>();
+    light.joining() || stages.0.values().any(|stage| stage.stage.compiling())
 }

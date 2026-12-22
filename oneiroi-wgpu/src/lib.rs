@@ -13,8 +13,8 @@ mod timestamps;
 pub use background::PipelineCache;
 pub use budget::DetailBudget;
 pub use draw::{
-    AutoDetail, CopiedShape, Copies, DrawSource, DrawStage, DrawView, PassKind, PassTime,
-    Scattered, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
+    AutoDetail, CopiedShape, Copies, DrawSource, DrawStage, DrawView, HostLight, PassKind,
+    PassTime, Scattered, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
 };
 pub use executor::{
     DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, SMALL_ON_CPU,
