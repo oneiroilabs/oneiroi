@@ -440,7 +440,12 @@ impl DrawStage {
             textures: shape.as_ref().map_or(0, |shape| shape.textures),
             images: access,
         };
-        self.queue_materials(device, vec![job]);
+        self.queue_materials(device, vec![job.clone()]);
+        // It is on screen, so it goes before the ones which are only
+        // compiled in case they are needed.
+        if let Some(background) = &self.material_background {
+            background.hurry(&job);
+        }
         None
     }
 
