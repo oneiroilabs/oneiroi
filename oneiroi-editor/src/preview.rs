@@ -1499,7 +1499,7 @@ mod meadow_bench {
             metrics: Metrics::Off,
         };
         // Target, distance, yaw, pitch.
-        let views = [
+        let mut views = [
             ("overview", Vec3::new(0.0, 1.0, 0.0), 34.0, 0.6, 0.45),
             ("across", Vec3::new(0.0, 1.4, 0.0), 12.0, 0.6, 0.06),
             ("close", Vec3::new(0.0, 0.5, 0.0), 3.0, 0.6, 0.2),
@@ -1547,6 +1547,15 @@ mod meadow_bench {
             bench.pipeline.stage.uses_mesh_shaders(),
             bench.session.lock().unwrap().bounds()
         );
+        if graph != "meadow" {
+            let (center, radius) = bench.session.lock().unwrap().bounds().expect("bounds");
+            for (view, (up, distance)) in
+                views.iter_mut().zip([(0.0, 2.2), (-0.1, 1.2), (-0.2, 0.5)])
+            {
+                view.1 = center + Vec3::Y * radius * up;
+                view.2 = radius * distance;
+            }
+        }
         let sizes = match std::env::var("SMALL") {
             Ok(_) => vec![(640, 360)],
             Err(_) => vec![(2560, 1440)],
@@ -1582,7 +1591,7 @@ mod meadow_bench {
                     if moving {
                         continue;
                     }
-                    bench.save(&target, &format!("meadow-{at}-{}-{}.png", view.0, size.1));
+                    bench.save(&target, &format!("{graph}-{at}-{}-{}.png", view.0, size.1));
                     // Where the time goes, measured apart: the timestamps of
                     // the passes keep them from overlapping.
                     bench.metrics = Metrics::Gpu;
@@ -1601,6 +1610,9 @@ mod meadow_bench {
                         println!("  {label:28} {}", spread(lengths));
                     }
                 }
+            }
+            if graph != "meadow" {
+                continue;
             }
             // A new seed every frame, as while its value is dragged.
             bench.metrics = Metrics::Off;
