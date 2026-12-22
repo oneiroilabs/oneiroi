@@ -40,8 +40,8 @@ static DOUBLE_U32: NodeDef = NodeDef {
 
 fn registry() -> NodeRegistry {
     let mut registry = NodeRegistry::new();
-    registry.register_instance(&DOUBLE, &DOUBLE_F32);
-    registry.register_instance(&DOUBLE, &DOUBLE_U32);
+    registry.register_variant(&DOUBLE, &DOUBLE_F32);
+    registry.register_variant(&DOUBLE, &DOUBLE_U32);
     registry
 }
 
@@ -90,13 +90,13 @@ fn the_registry_knows_who_implements_what() {
         .collect();
     names.sort();
     assert_eq!(names, ["f32", "u32"]);
-    assert_eq!(registry.instances(&DOUBLE).len(), 2);
+    assert_eq!(registry.variants(&DOUBLE).len(), 2);
     assert!(registry.generic("test.double").is_some());
     assert!(registry.get("test.double<u32>").is_some());
 }
 
 #[test]
-#[should_panic(expected = "is not a version of")]
+#[should_panic(expected = "is not a variant of")]
 fn versions_have_to_line_up_with_their_generic_node() {
-    NodeRegistry::new().register_instance(&DOUBLE, &SCALE);
+    NodeRegistry::new().register_variant(&DOUBLE, &SCALE);
 }

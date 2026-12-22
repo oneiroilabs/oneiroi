@@ -107,7 +107,7 @@ impl Lowerer<'_> {
         })
     }
 
-    /// The version of `generic` which takes `args`: one of their types,
+    /// The variant of `generic` which takes `args`: one of their types,
     /// or else one which takes values per pixel where single values are
     /// given, which are the same for every pixel then.
     pub(super) fn generic(
@@ -126,18 +126,18 @@ impl Lowerer<'_> {
                             && Shaded::of(&port.ty).is_some_and(|shaded| shaded.uniform() == ty))
                 })
         };
-        let versions = registry.instances(generic);
-        let version = versions.iter().find(|node| fits(node, false)).or_else(|| {
-            versions
+        let variants = registry.variants(generic);
+        let variant = variants.iter().find(|node| fits(node, false)).or_else(|| {
+            variants
                 .iter()
                 .find(|node| registry.shader(node).is_some() && fits(node, true))
         });
-        if let Some(node) = version {
+        if let Some(node) = variant {
             return self.apply(node, args);
         }
 
         // A value per pixel or a material where neither is taken.
-        if !versions.iter().any(|node| registry.shader(node).is_some())
+        if !variants.iter().any(|node| registry.shader(node).is_some())
             && let Some((port, _)) = generic
                 .inputs
                 .iter()
@@ -164,7 +164,7 @@ impl Lowerer<'_> {
                 .builder
                 .generic(registry, generic, &slots)
                 .map_err(built)
-                .map(|_| unreachable!("no version fits, so the builder finds none")),
+                .map(|_| unreachable!("no variant fits, so the builder finds none")),
             None => Err((
                 None,
                 LowerErrorKind::Build(BuildError::Unresolved {

@@ -20,7 +20,7 @@ use oneiroi_core::{
 use super::{Distributable, Distributed, Domain, Settings, Spacing, Strategy, plan};
 use crate::{
     curve::{SweptPatch, TubePatch, nurbs::CurveSegment},
-    generic::version,
+    generic::variant,
     instance::{Align, INSTANCE, POINTS, Shape},
     nurbs_surface::NurbsPatch,
     parallel::{self, Cost},
@@ -139,7 +139,7 @@ fn distribute_points<D: Distributable>(inputs: &Inputs<'_>, outputs: &mut Output
 const MEASURE_WORK: usize = 150;
 
 /// The kernel of [`DISTRIBUTE`] for a surface: its own WGSL, so it is
-/// made once, when the version is.
+/// made once, when the variant is.
 fn distribute_kernel<S: Surface + Distributable + Shape>() -> &'static [GpuKernel] {
     let wgsl = format!(
         "{functions}
@@ -409,7 +409,7 @@ impl<D: Distributable + Shape, S: Shape> Pair<D, S> {
     ];
 }
 
-/// The ports of the version of [`INSTANCE`] for points of `D` and a shape
+/// The ports of the variant of [`INSTANCE`] for points of `D` and a shape
 /// `S`, whose output is of [`scattered_type`].
 fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static [PortDecl]) {
     struct Inputs<D, S>(PhantomData<(D, S)>);
@@ -431,7 +431,7 @@ fn register_distributable<D: Surface + Distributable + Shape>(registry: &mut Nod
         const INPUTS: &'static [PortDecl] = &DISTRIBUTE.inputs_of::<7>(&[D::INFO]);
         const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<Distributed<D>>("points")];
     }
-    let node = version(&DISTRIBUTE, D::NAME, |id| NodeDef {
+    let node = variant(&DISTRIBUTE, D::NAME, |id| NodeDef {
         id,
         inputs: Ports::<D>::INPUTS,
         outputs: Ports::<D>::OUTPUTS,
@@ -439,7 +439,7 @@ fn register_distributable<D: Surface + Distributable + Shape>(registry: &mut Nod
         cpu: distribute_points::<D>,
         gpu: distribute_kernel::<D>(),
     });
-    registry.register_instance(&DISTRIBUTE, node);
+    registry.register_variant(&DISTRIBUTE, node);
 
     register_scatter::<D, CurveSegment>(registry);
     register_scatter::<D, TubePatch>(registry);
@@ -456,7 +456,7 @@ fn register_distributable<D: Surface + Distributable + Shape>(registry: &mut Nod
 
 fn register_scatter<D: Distributable + Shape, S: Shape>(registry: &mut NodeRegistry) {
     let id = format!("{} on {}", S::NAME, D::DISTRIBUTION.0);
-    let node = version(&INSTANCE, &id, |id| {
+    let node = variant(&INSTANCE, &id, |id| {
         let (inputs, outputs) = scatter_ports::<D, S>();
         NodeDef {
             id,
@@ -467,7 +467,7 @@ fn register_scatter<D: Distributable + Shape, S: Shape>(registry: &mut NodeRegis
             gpu: scatter_kernel::<D, S>(),
         }
     });
-    registry.register_instance(&INSTANCE, node);
+    registry.register_variant(&INSTANCE, node);
     // Drawn as instances of the shape, which every view makes of them.
     if let Some(shape) = registry.drawable(&S::INFO).copied() {
         registry.register_drawable(Drawable {

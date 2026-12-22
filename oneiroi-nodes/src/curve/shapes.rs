@@ -15,7 +15,7 @@ use oneiroi_core::{
 
 use super::nurbs::{CurveSegment, extract_segments, polyline_edges, polyline_segments};
 use crate::{
-    generic::version,
+    generic::variant,
     primitive::{Circle, Rectangle},
 };
 
@@ -182,7 +182,7 @@ generic_node! {
 /// Makes `T` an outline: [`TO_CURVE`] takes it, and so does every port
 /// which takes a curve.
 pub fn register_outline<T: Outline>(registry: &mut NodeRegistry) {
-    let node = version(&TO_CURVE, T::NAME, |id| NodeDef {
+    let node = variant(&TO_CURVE, T::NAME, |id| NodeDef {
         id,
         inputs: OutlinePorts::<T>::INPUTS,
         outputs: OutlinePorts::<T>::OUTPUTS,
@@ -190,7 +190,7 @@ pub fn register_outline<T: Outline>(registry: &mut NodeRegistry) {
         cpu: to_curve::<T>,
         gpu: &[],
     });
-    registry.register_instance(&TO_CURVE, node);
+    registry.register_variant(&TO_CURVE, node);
 }
 
 struct OutlinePorts<T>(std::marker::PhantomData<T>);

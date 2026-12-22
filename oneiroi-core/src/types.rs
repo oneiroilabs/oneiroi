@@ -177,10 +177,10 @@ impl PartialEq for TypeInfo {
 /// A set of data types which can stand in for each other at a port.
 ///
 /// A generic node names a trait instead of a type at such a port. Which
-/// data types implement it is decided by the node versions registered for
-/// them, see [`NodeRegistry::register_instance`].
+/// data types implement it is decided by the node variants registered for
+/// them, see [`NodeRegistry::register_variant`].
 ///
-/// [`NodeRegistry::register_instance`]: crate::node::NodeRegistry::register_instance
+/// [`NodeRegistry::register_variant`]: crate::node::NodeRegistry::register_variant
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Trait {
     /// Unique name.

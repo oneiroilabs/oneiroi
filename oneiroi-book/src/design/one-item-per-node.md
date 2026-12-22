@@ -112,7 +112,7 @@ Each single node with a GPU kernel has a **batched form**, hidden from the
 palette:
 - `curve.nurbs.batch`
 - `curve.sample.batch`
-- `curve.sweep.batch`, a version for each profile
+- `curve.sweep.batch`, a variant for each profile
 
 Both forms share their CPU and GPU kernels:
 - **CPU:** an input without offsets reads as a single group of everything.

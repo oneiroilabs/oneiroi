@@ -4418,7 +4418,7 @@ mod tests {
 
         document
             .registry
-            .register_instance(&AS_CIRCLES, &F32_AS_CIRCLES);
+            .register_variant(&AS_CIRCLES, &F32_AS_CIRCLES);
         document.registry.add_conversion(&AS_CIRCLES);
         document.set_display(Some(value));
         let Shown::Drawn(drawn) = document.shown() else {

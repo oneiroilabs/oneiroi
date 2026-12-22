@@ -20,7 +20,7 @@ use super::{
     profile::{PROFILE, Profile},
 };
 use crate::{
-    generic::version,
+    generic::variant,
     instance::Placement,
     primitive::CIRCLE,
     surface::{self, SURFACE, Surface, register_surface},
@@ -922,10 +922,10 @@ fn caps<P: Profile>(inputs: &Inputs<'_>) -> usize {
 }
 
 /// Makes `P` usable wherever a profile is asked for, by registering the
-/// version of every node that takes one for it. The surface it sweeps out
+/// variant of every node that takes one for it. The surface it sweeps out
 /// is registered along with it.
 pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
-    let node = version(&SWEEP, P::NAME, |id| NodeDef {
+    let node = variant(&SWEEP, P::NAME, |id| NodeDef {
         id,
         inputs: Ports::<P>::SINGLE,
         outputs: Ports::<P>::SINGLE_OUTPUTS,
@@ -933,8 +933,8 @@ pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
         cpu: sweep::<P>,
         gpu: Ports::<P>::SINGLE_GPU,
     });
-    registry.register_instance(&SWEEP, node);
-    let node = version(&SWEEP_BATCH, P::NAME, |id| NodeDef {
+    registry.register_variant(&SWEEP, node);
+    let node = variant(&SWEEP_BATCH, P::NAME, |id| NodeDef {
         id,
         inputs: Ports::<P>::INPUTS,
         outputs: Ports::<P>::OUTPUTS,
@@ -942,7 +942,7 @@ pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
         cpu: sweep::<P>,
         gpu: Ports::<P>::GPU,
     });
-    registry.register_instance(&SWEEP_BATCH, node);
+    registry.register_variant(&SWEEP_BATCH, node);
     registry.hide(SWEEP_BATCH.id);
     register_surface::<P::Patch>(registry);
 }

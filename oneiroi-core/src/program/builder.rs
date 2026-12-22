@@ -39,7 +39,7 @@ pub enum BuildError {
         expected: &'static str,
         found: &'static str,
     },
-    /// Every port is fine on its own, but there is no version of the
+    /// Every port is fine on its own, but there is no variant of the
     /// generic node for these data types together.
     Unresolved { target: String },
     /// A call for each element has to be given something to take the
@@ -88,7 +88,7 @@ impl fmt::Display for BuildError {
                 "`{target}.{port}` expects a `{expected}` but `{found}` is none"
             ),
             Self::Unresolved { target } => {
-                write!(f, "`{target}` has no version for these inputs")
+                write!(f, "`{target}` has no variant for these inputs")
             }
             Self::Element { target } => {
                 write!(f, "`{target}` is called for each element of nothing")
@@ -393,7 +393,7 @@ impl ProgramBuilder {
         }
     }
 
-    /// Adds the version of `generic` which fits the data types of `inputs`.
+    /// Adds the variant of `generic` which fits the data types of `inputs`.
     pub fn generic(
         &mut self,
         registry: &NodeRegistry,

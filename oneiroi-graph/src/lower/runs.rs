@@ -218,7 +218,7 @@ impl Lowerer<'_> {
     pub(super) fn binds(&self, generic: &GenericNode) -> bool {
         let registry = self.context.registry;
         registry
-            .instances(generic)
+            .variants(generic)
             .iter()
             .any(|node| matches!(registry.shader(node), Some(ShaderOp::Bind)))
     }

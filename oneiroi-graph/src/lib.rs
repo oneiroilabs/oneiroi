@@ -81,7 +81,7 @@ impl From<u32> for Value {
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
     /// A node from the registry, by its id. Generic nodes are named by the
-    /// id of the generic node, never by the one of a version.
+    /// id of the generic node, never by the one of a variant.
     Node(String),
     /// Another graph, by its name.
     Graph(String),

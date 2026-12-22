@@ -537,7 +537,7 @@ fn moved_curves() -> (Graph, NodeId) {
     (graph, moved)
 }
 
-/// Whether an op is of the node `id`, or of a version of it.
+/// Whether an op is of the node `id`, or of a variant of it.
 fn is_node(id: &'static str) -> impl Fn(&OpKind) -> bool {
     move |kind| {
         matches!(kind, OpKind::Node(node)

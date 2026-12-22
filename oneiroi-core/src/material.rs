@@ -312,7 +312,7 @@ pub const SURFACE_FIELDS: [(&str, Shaded); 8] = [
     ("occlusion", Shaded::F32),
 ];
 
-/// What a material node is to lowering, by the id of its version which
+/// What a material node is to lowering, by the id of its variant which
 /// takes and gives values per pixel. See
 /// [`NodeRegistry::register_shader`](crate::node::NodeRegistry::register_shader).
 #[derive(Debug, Clone, Copy)]

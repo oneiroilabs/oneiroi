@@ -88,7 +88,7 @@ fn a_conversion_is_found_by_what_it_makes() {
         gpu: &[],
     };
     let mut registry = NodeRegistry::new();
-    registry.register_instance(&TO_U32, &F32_TO_U32);
+    registry.register_variant(&TO_U32, &F32_TO_U32);
     assert!(!registry.converts(&f32::INFO));
     registry.add_conversion(&TO_U32);
     registry.add_conversion(&TO_U32);
@@ -123,7 +123,7 @@ fn only_a_single_u32_has_choices() {
 fn a_version_has_the_ports_of_its_generic_node() {
     const NUMBER: Trait = Trait { name: "number" };
     static NODE: GenericNode = GenericNode {
-        id: "test.versions",
+        id: "test.variants",
         inputs: &[
             GenericPort::implementing("a", NUMBER).with_default(&[1.0f32]),
             GenericPort::exact::<f32>("scale")
@@ -144,7 +144,7 @@ fn a_version_has_the_ports_of_its_generic_node() {
     assert_eq!(ports[2].cardinality, Cardinality::Grouped);
     assert_eq!(ports[3].choices, ["one", "two"]);
 
-    // The default is a float, so a version of integers has none.
+    // The default is a float, so a variant of integers has none.
     let ports = NODE.inputs_of::<4>(&[u32::INFO, u32::INFO]);
     assert!(ports[0].default.is_empty() && !ports[0].default.is_none());
 }

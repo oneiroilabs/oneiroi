@@ -2,7 +2,7 @@
 //! makes a material of values per pixel, and Set Material, which says what
 //! a shape is drawn with.
 //!
-//! Every value node which has a version per pixel, like Math, Mix or
+//! Every value node which has a variant per pixel, like Math, Mix or
 //! Noise, works in a material too. See [`oneiroi_core::material`].
 
 use glam::Vec3;
@@ -15,7 +15,7 @@ use oneiroi_core::{
 };
 
 use crate::{
-    generic::version,
+    generic::variant,
     value::{NUMBER, VECTOR, per_pixel},
 };
 
@@ -293,7 +293,7 @@ generic_node! {
     }
 }
 
-/// The only version of [`OUTPUT`]: single values are values per pixel
+/// The only variant of [`OUTPUT`]: single values are values per pixel
 /// which are the same everywhere.
 pub static OUTPUT_PIXELS: NodeDef = NodeDef {
     id: "material.output<shaded>",
@@ -442,7 +442,7 @@ pub fn register(registry: &mut NodeRegistry) {
     ] {
         registry.register_shader(node, op);
     }
-    registry.register_instance(&OUTPUT, &OUTPUT_PIXELS);
+    registry.register_variant(&OUTPUT, &OUTPUT_PIXELS);
     registry.register_shader(&OUTPUT_PIXELS, ShaderOp::Output);
     registry.register_shader(&STANDARD, ShaderOp::Standard);
     registry.register_shader(&TEXTURE, ShaderOp::Texture);
@@ -451,7 +451,7 @@ pub fn register(registry: &mut NodeRegistry) {
     let mut types: Vec<_> = registry.drawables().map(|drawable| drawable.ty).collect();
     types.sort_unstable_by_key(|ty| ty.name);
     for ty in types {
-        let node = version(&SET, ty.name, |id| NodeDef {
+        let node = variant(&SET, ty.name, |id| NodeDef {
             id,
             version: 1,
             inputs: Box::leak(Box::new([
@@ -462,7 +462,7 @@ pub fn register(registry: &mut NodeRegistry) {
             cpu: per_pixel,
             gpu: &[],
         });
-        registry.register_instance(&SET, node);
+        registry.register_variant(&SET, node);
         registry.register_shader(node, ShaderOp::Bind);
     }
 }

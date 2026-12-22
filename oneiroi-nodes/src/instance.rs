@@ -29,7 +29,7 @@ use crate::{
         EvaluatedFrame, Profile, SweptPatch, TubePatch,
         nurbs::{CurveSegment, MovingFrame},
     },
-    generic::version,
+    generic::variant,
     parallel::{self, Cost},
     primitive::Circle,
 };
@@ -1061,7 +1061,7 @@ impl<P: Placeable> Ports<P> {
 /// Makes `S` something which can be placed: by [`INSTANCE`] and
 /// [`TRANSFORM`], given itself or instances of it.
 pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
-    let versions = [
+    let variants = [
         (
             &INSTANCE,
             S::NAME,
@@ -1095,8 +1095,8 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::TRANSFORM_INSTANCES_GPU,
         ),
     ];
-    for (generic, ty, inputs, outputs, cpu, gpu) in versions {
-        let node = version(generic, ty, |id| NodeDef {
+    for (generic, ty, inputs, outputs, cpu, gpu) in variants {
+        let node = variant(generic, ty, |id| NodeDef {
             id,
             inputs,
             outputs,
@@ -1104,7 +1104,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             cpu,
             gpu,
         });
-        registry.register_instance(generic, node);
+        registry.register_variant(generic, node);
     }
     // Instances are drawn like the shape, each where it is.
     if let Some(drawable) = registry.drawable(&S::INFO).copied() {
@@ -1119,7 +1119,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
 /// which can be copied back into it.
 pub fn register_placeable<P: Placeable>(registry: &mut NodeRegistry) {
     register_shape::<P>(registry);
-    let node = version(&REALIZE, P::INSTANCES.name, |id| NodeDef {
+    let node = variant(&REALIZE, P::INSTANCES.name, |id| NodeDef {
         id,
         inputs: Ports::<P>::REALIZE,
         outputs: Ports::<P>::REALIZE_OUT,
@@ -1127,7 +1127,7 @@ pub fn register_placeable<P: Placeable>(registry: &mut NodeRegistry) {
         cpu: realize::<P>,
         gpu: Ports::<P>::REALIZE_GPU,
     });
-    registry.register_instance(&REALIZE, node);
+    registry.register_variant(&REALIZE, node);
 }
 
 pub fn register(registry: &mut NodeRegistry) {

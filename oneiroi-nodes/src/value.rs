@@ -125,7 +125,7 @@ impl MathOperation {
     }
 }
 
-/// What both versions of [`MATH`] compute of a pair, the same as
+/// What both variants of [`MATH`] compute of a pair, the same as
 /// [`MathOperation::of`].
 const MATH_WGSL: &str = wgsl!(
     MathOperation::WGSL,
@@ -143,7 +143,7 @@ fn value_math(a: f32, b: f32, operation: u32) -> f32 {
 "
 );
 
-/// What both versions of [`MIX`] compute, the way WGSL's `mix` does.
+/// What both variants of [`MIX`] compute, the way WGSL's `mix` does.
 macro_rules! mix_wgsl {
     () => {
         "
@@ -560,7 +560,7 @@ describe_type! {
     Vec3 { label: "Vector", hue: Violet }
 }
 
-/// A function of a library, which the version per pixel calls.
+/// A function of a library, which the variant per pixel calls.
 const fn call(
     name: &'static str,
     library: &'static [&'static str],
@@ -717,7 +717,7 @@ fn mix_fineness(args: &[Fineness]) -> Fineness {
 pub fn register(registry: &mut NodeRegistry) {
     registry.register(&F32);
     registry.register(&VEC3);
-    let versions: [(
+    let variants: [(
         &'static GenericNode,
         &'static NodeDef,
         &'static NodeDef,
@@ -766,9 +766,9 @@ pub fn register(registry: &mut NodeRegistry) {
             ),
         ),
     ];
-    for (generic, values, pixels, op) in versions {
-        registry.register_instance(generic, values);
-        registry.register_instance(generic, pixels);
+    for (generic, values, pixels, op) in variants {
+        registry.register_variant(generic, values);
+        registry.register_variant(generic, pixels);
         registry.register_shader(pixels, op);
     }
 }

@@ -14,7 +14,7 @@ use oneiroi_core::{
 
 use super::{Cone, Cylinder, Disk, Frame, Plane, Sphere, Torus, rotate, round::Face};
 use crate::{
-    generic::version,
+    generic::variant,
     instance::{Placeable, Placement},
     nurbs_surface::{NurbsPatch, arc_around},
     surface::Surface,
@@ -383,7 +383,7 @@ fn to_nurbs<T: ToNurbs>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 /// Makes `T` a primitive: [`TO_NURBS`] takes it, and so does every port
 /// which takes a NURBS surface.
 fn register_primitive<T: ToNurbs>(registry: &mut NodeRegistry) {
-    let node = version(&TO_NURBS, T::NAME, |id| NodeDef {
+    let node = variant(&TO_NURBS, T::NAME, |id| NodeDef {
         id,
         inputs: Ports::<T>::INPUTS,
         outputs: Ports::<T>::OUTPUTS,
@@ -391,7 +391,7 @@ fn register_primitive<T: ToNurbs>(registry: &mut NodeRegistry) {
         cpu: to_nurbs::<T>,
         gpu: Ports::<T>::GPU,
     });
-    registry.register_instance(&TO_NURBS, node);
+    registry.register_variant(&TO_NURBS, node);
 }
 
 pub(super) fn register(registry: &mut NodeRegistry) {

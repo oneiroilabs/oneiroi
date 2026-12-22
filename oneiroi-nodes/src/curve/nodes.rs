@@ -777,7 +777,7 @@ generic_node! {
     }
 }
 
-/// The only version of [`TO_FRAMES`].
+/// The only variant of [`TO_FRAMES`].
 static TO_FRAMES_VEC3: NodeDef = NodeDef {
     id: "curve.to_frames<vec3>",
     version: 1,
@@ -849,7 +849,7 @@ pub fn register(registry: &mut NodeRegistry) {
         registry.hide(batch.id);
     }
     registry.register(&TRANSLATE);
-    registry.register_instance(&TO_FRAMES, &TO_FRAMES_VEC3);
+    registry.register_variant(&TO_FRAMES, &TO_FRAMES_VEC3);
     registry.add_conversion(&TO_FRAMES);
     registry.register(&crate::primitive::CIRCLE);
     super::register_profile::<crate::primitive::Circle>(registry);

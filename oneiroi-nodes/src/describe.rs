@@ -105,7 +105,7 @@ macro_rules! node {
 
 /// A [`GenericNode`](oneiroi_core::node::GenericNode) with its
 /// documentation, written like [`node!`] without version and kernels. Its
-/// versions are described by it.
+/// variants are described by it.
 #[macro_export]
 macro_rules! generic_node {
     (

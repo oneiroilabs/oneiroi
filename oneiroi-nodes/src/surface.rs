@@ -14,7 +14,7 @@ use oneiroi_core::{
 };
 
 use crate::{
-    generic::version,
+    generic::variant,
     parallel::{self, Cost},
 };
 
@@ -243,9 +243,9 @@ const OUTPUTS: &[PortDecl] = &[
 ];
 
 /// Makes `S` usable wherever a surface is asked for, by registering the
-/// version of every node that takes one for it.
+/// variant of every node that takes one for it.
 pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
-    let node = version(&MESH, S::NAME, |id| NodeDef {
+    let node = variant(&MESH, S::NAME, |id| NodeDef {
         id,
         inputs: Ports::<S>::INPUTS,
         outputs: OUTPUTS,
@@ -253,7 +253,7 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
         cpu: tessellate::<S>,
         gpu: &[],
     });
-    registry.register_instance(&MESH, node);
+    registry.register_variant(&MESH, node);
     registry.hide(MESH.id);
     registry.register_drawable(Drawable {
         ty: S::INFO,
