@@ -7,8 +7,10 @@ on:
     branches: [main]
     paths:
       - oneiroi-bevy/**
+      - oneiroi/**
       - oneiroi-core/**
       - oneiroi-nodes/**
+      - oneiroi-graph/**
       - oneiroi-meta/**
       - Cargo.toml
       - Cargo.lock
@@ -16,8 +18,10 @@ on:
   pull_request:
     paths:
       - oneiroi-bevy/**
+      - oneiroi/**
       - oneiroi-core/**
       - oneiroi-nodes/**
+      - oneiroi-graph/**
       - oneiroi-meta/**
       - Cargo.toml
       - Cargo.lock

@@ -1,9 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
-    "oneiroi-godot",
     "oneiroi",
-    "oneiroi-cpp",
     "oneiroi-bevy",
     "oneiroi-wgpu",
     "oneiroi-core",
@@ -15,6 +13,8 @@ members = [
     "oneiroi-rgp",
     "oneiroi-perf",
 ]
+# Hosts of the old engine, until they are ported.
+exclude = ["oneiroi-godot", "oneiroi-cpp"]
 package.authors = ["kistz (Kilian Strunz)"]
 package.repository = "https://github.com/oneiroilabs/oneiroi"
 package.license = "GPL-3.0-only"
@@ -22,6 +22,7 @@ package.readme = "README.md"
 package.description = "An engine-agnostic node-based procedural modeling library."
 package.version = "0.0.0"
 package.edition = "2024"
+
 
 [profile.dev.package]
 insta.opt-level = 3
@@ -61,12 +62,10 @@ needless_range_loop = "allow"
 result_large_err = "allow"
 
 [workspace.dependencies]
-oneiroi = { path = "./oneiroi" }
+oneiroi = { path = "./oneiroi", default-features = false }
 oneiroi-core = { path = "./oneiroi-core" }
-oneiroi-nodes = { path = "./oneiroi-nodes" }
+oneiroi-nodes = { path = "./oneiroi-nodes", default-features = false }
 oneiroi-graph = { path = "./oneiroi-graph" }
-oneiroi-cpp = { path = "./oneiroi-cpp" }
-oneiroi-godot = { path = "./oneiroi-godot" }
 oneiroi-wgpu = { path = "./oneiroi-wgpu" }
 oneiroi-meta = { path = "./oneiroi-meta" }
 oneiroi-rgp = { path = "./oneiroi-rgp" }
@@ -76,11 +75,8 @@ wgpu = { version = "30.0.2", features = ["trace"] }
 glam = { version = "=0.32.1", features = ["bytemuck"] }
 bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 half = { version = "2.7" }
-encase = { version = "0.12" }
 env_logger = { version = "0.11" }
 serde = { version = "1", features = ["derive"] }
-fixedbitset = { version = "0" }
-petgraph = { version = "0.8", features = ["serde-1"] }
 rayon = { version = "1.11" }
 serde_json = { version = "1" }
 insta = { version = "1", features = ["yaml"] }

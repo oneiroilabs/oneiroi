@@ -8,14 +8,14 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-godot = { git = "https://github.com/godot-rust/gdext", branch = "master", features = [
+godot = { git = "https://github.com/godot-rust/gdext", rev = "637cef73", features = [
     'api-4-4',
     'experimental-godot-api',
     'experimental-threads',
     'register-docs',
 ] }
 
-oneiroi = { workspace = true }
+oneiroi = { git = "https://github.com/oneiroilabs/oneiroi", rev = "ecdb00be8a9579d30a90276a7c33633f571cb779" }
 
 
 [features]

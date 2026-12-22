@@ -12,7 +12,7 @@ use bevy::{
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
 };
-use oneiroi_core::{
+use oneiroi::{
     engine::{Engine, Instance, ParamError},
     node::NodeRegistry,
     program::{Program, ProgramId, ProgramSet},
@@ -67,7 +67,7 @@ pub struct Oneiroi {
 impl Default for Oneiroi {
     fn default() -> Self {
         let mut registry = NodeRegistry::new();
-        oneiroi_nodes::register(&mut registry);
+        oneiroi::nodes::register(&mut registry);
         Self {
             engine: Engine::default(),
             registry,
@@ -194,7 +194,7 @@ fn evaluate_instances(
 fn build_mesh(engine: &Engine, instance: &Instance) -> Option<Mesh> {
     let arrays = |name| {
         engine
-            .read::<glam::Vec3>(instance, name)
+            .read::<oneiroi::glam::Vec3>(instance, name)
             .map(|values| values.iter().map(|v| v.to_array()).collect::<Vec<_>>())
     };
     let positions = arrays(POSITIONS)?;
@@ -211,7 +211,7 @@ fn build_mesh(engine: &Engine, instance: &Instance) -> Option<Mesh> {
     if let Some(normals) = arrays(NORMALS).filter(|normals| normals.len() == vertices) {
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     }
-    let uvs = engine.read::<glam::Vec2>(instance, UVS);
+    let uvs = engine.read::<oneiroi::glam::Vec2>(instance, UVS);
     if let Some(uvs) = uvs.filter(|uvs| uvs.len() == vertices) {
         let uvs: Vec<_> = uvs.iter().map(|uv| uv.to_array()).collect();
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
@@ -221,14 +221,14 @@ fn build_mesh(engine: &Engine, instance: &Instance) -> Option<Mesh> {
 
 #[cfg(test)]
 mod tests {
-    use oneiroi_core::program::ProgramBuilder;
-    use oneiroi_nodes::curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots};
+    use oneiroi::nodes::curve::{ControlPoint, NURBS, nurbs::clamped_uniform_knots};
+    use oneiroi::program::ProgramBuilder;
 
     use super::*;
 
     /// A fixed curve with the tube graph called on it.
     fn tube(oneiroi: &mut Oneiroi) -> ProgramId {
-        let tube = oneiroi.add_program(oneiroi_nodes::curve::tube(oneiroi.registry()));
+        let tube = oneiroi.add_program(oneiroi::nodes::curve::tube(oneiroi.registry()));
 
         let mut b = ProgramBuilder::new("test");
         let points = b.constant(

@@ -1,5 +1,5 @@
-# Lints and tests of the engine crates. The legacy `oneiroi` crate and the
-# Godot and C++ hosts are left out, Bevy has a workflow of its own.
+# Lints and tests of the engine crates. The Godot and C++ hosts are left out:
+# they still run the old engine. Bevy has a workflow of its own.
 name: CI
 
 on:
@@ -18,6 +18,7 @@ env:
   RUST_TOOLCHAIN: "1.100"
   CARGO_TERM_COLOR: always
   PACKAGES: >-
+    -p oneiroi
     -p oneiroi-core
     -p oneiroi-meta
     -p oneiroi-nodes

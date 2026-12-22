@@ -12,7 +12,7 @@ cxx = { version = "1.0", features = ['c++20'] }
 #cxx = { git = "https://github.com/Ryex/cxx/", rev = "fc58c24a92ee1480bd9f74b4c5dbe66450da7091", features = [
 #   "c++20",
 #] }
-oneiroi.workspace = true
+oneiroi = { git = "https://github.com/oneiroilabs/oneiroi", rev = "ecdb00be8a9579d30a90276a7c33633f571cb779" }
 
 [build-dependencies]
 cxx-build = "1.0"
