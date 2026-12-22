@@ -16,9 +16,10 @@ mod uniforms;
 mod view;
 mod work;
 
-pub use instanced::Instanced;
+pub use instanced::{Instanced, InstancedShape};
 pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::SharedPipelines;
+pub use prepare::DrawSource;
 pub use runs::ViewRun;
 pub use scatter::Scattered;
 pub use times::{PassKind, PassTime};

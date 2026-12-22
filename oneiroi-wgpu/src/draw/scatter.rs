@@ -2,16 +2,24 @@
 //! where they are drawn: see [`shader::scatter`].
 
 use oneiroi_core::{
-    node::{Drawable, SingleStep},
+    node::Drawable,
     shader::{
         self, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
-        SCATTER_TILES_ARGS, ShaderError,
+        SCATTER_TILES_ARGS, ScatterArgs, ShaderError,
     },
     store::Handle,
     types::{DataType, DistributeRecipe, InstanceRow},
 };
 
-use super::lod::LOD_EXTRA_RECORDS;
+use super::{
+    DrawStage,
+    bound::whole,
+    instanced::InstancedShape,
+    lod::LOD_EXTRA_RECORDS,
+    prepare::Preparing,
+    uniforms::UniformSlot,
+    view::{ScatterKey, ScatterWork},
+};
 use crate::background::PipelineCache;
 
 /// What is drawn of points spread over a shape with a shape put on each:
@@ -26,16 +34,8 @@ pub struct Scattered<'a> {
     /// The elements with their recipes, `Scattered` of oneiroi-nodes, in
     /// the buffer of their page.
     pub elements: (&'a wgpu::Buffer, Handle),
-    /// The offsets of the groups of the shape on the points, and what is
-    /// known of it, as for instances. Its rows are what is made here.
-    pub groups: (&'a wgpu::Buffer, Handle),
-    pub spheres: &'a [[f32; 4]],
-    /// [`Drawable::single_step`](oneiroi_core::node::Drawable::single_step)
-    /// of the shape, which lets small instances be drawn without looking
-    /// at their patches first. `None` looks at all of them.
-    pub single_step: Option<SingleStep>,
-    pub shape_elements: u32,
-    pub slots: u32,
+    /// The shape on the points.
+    pub shape: InstancedShape<'a>,
     /// How many copies a view makes at most, a row for every group of
     /// the shape each. Where more would be seen, points are left out
     /// further away, see `fade`.
@@ -49,11 +49,11 @@ pub struct Scattered<'a> {
 }
 
 /// How many words a row of an instance has.
-pub(super) const ROW_WORDS: u32 = <InstanceRow as DataType>::INFO.words;
+const ROW_WORDS: u32 = <InstanceRow as DataType>::INFO.words;
 
 /// How many words an element with its recipe has, of points spread over
 /// `source`: the element, the recipe, and the scale and align of copies.
-pub(super) fn scattered_words(source: &Drawable) -> u32 {
+fn scattered_words(source: &Drawable) -> u32 {
     source.ty.words + <DistributeRecipe as DataType>::INFO.words + 2
 }
 
@@ -65,7 +65,7 @@ const MOST_PATCHES: u32 = (1 << 20) - LOD_EXTRA_RECORDS;
 /// How many rows a view has room for: a whole number of copies of `groups`
 /// rows each within `budget`, and fewer of a shape whose groups have many
 /// patches, up to `slots`. The generator fades points until they fit.
-pub(super) fn scattered_rows(budget: u32, groups: u32, slots: u32) -> u32 {
+fn scattered_rows(budget: u32, groups: u32, slots: u32) -> u32 {
     let groups = groups.max(1);
     budget.min(MOST_PATCHES / slots.max(1)) / groups * groups
 }
@@ -210,6 +210,116 @@ impl Scattering {
         if lists.0 > self.lists.0 || lists.1 > self.lists.1 {
             self.lists = (lists.0.max(self.lists.0), lists.1.max(self.lists.1));
             self.work = Self::work(device, self.lists);
+        }
+    }
+}
+
+impl DrawStage {
+    /// Whether copies on points spread over `source` can be made, by
+    /// pipelines compiled the first time they are needed.
+    pub(super) fn scatter_ready(&mut self, device: &wgpu::Device, source: &Drawable) -> bool {
+        let name = source.ty.name;
+        if !self.scatter.contains_key(name) {
+            let pipelines = self
+                .source()
+                .scatter(device, source)
+                .map_err(|error| self.errors.push(error))
+                .ok();
+            self.scatter.insert(name, pipelines);
+        }
+        self.scatter[name].is_some()
+    }
+
+    /// Makes room for the rows a view makes, as many as `scattered` allows,
+    /// and says where they go.
+    pub(super) fn fit_scattering(
+        &mut self,
+        preparing: &Preparing<'_>,
+        scattered: &Scattered<'_>,
+    ) -> (wgpu::Buffer, Handle) {
+        let shape = &scattered.shape;
+        let capacity = scattered_rows(scattered.budget, shape.spheres.len() as u32, shape.slots);
+        let scattering = self.views[preparing.index]
+            .scattering
+            .get_or_insert_with(|| Scattering::new(preparing.device));
+        scattering.fit(preparing.device, capacity);
+        let rows = Handle {
+            page: 0,
+            offset: 0,
+            len: capacity * ROW_WORDS,
+        };
+        (scattering.rows.clone(), rows)
+    }
+
+    /// What makes the copies, each drawn with `vertices` if its detail is
+    /// fixed.
+    pub(super) fn scatter_work(
+        &mut self,
+        preparing: &Preparing<'_>,
+        scattered: &Scattered<'_>,
+        vertices: u32,
+    ) -> ScatterWork {
+        let index = preparing.index;
+        let source = scattered.source;
+        let elements = scattered.elements.1.len / scattered_words(source);
+        let slot = &self.views[index];
+        let scattering = slot.scattering.as_ref().expect("made with the rows");
+        let args = ScatterArgs {
+            view_projection: preparing.view.view_projection.to_cols_array_2d(),
+            viewport: preparing.viewport(),
+            fade: scattered.fade,
+            min_pixels: scattered.min_pixels,
+            offset: scattered.elements.1.offset,
+            elements,
+            capacity: scattering.capacity,
+            groups: (scattered.shape.spheres.len() as u32).max(1),
+            slots: scattered.shape.slots,
+            vertices,
+            reach: reach(scattered.shape.spheres),
+            cells_capacity: scattering.lists.0,
+            tiles_capacity: scattering.lists.1,
+            _padding: [0; 3],
+        };
+        let args = self.set_args(index, UniformSlot::Cull, &args);
+        let pipelines = self.scatter[source.ty.name]
+            .as_ref()
+            .expect("the view waited for them");
+        let slot = &mut self.views[index];
+        let scattering = slot.scattering.as_ref().expect("made with the rows");
+        let culling = slot.culling.as_ref().expect("made with the instances");
+        let key = ScatterKey {
+            elements: scattered.elements.0.clone(),
+            args,
+            spheres: culling.spheres.clone(),
+            work: scattering.work.clone(),
+            rows: scattering.rows.clone(),
+            visible: culling.visible.clone(),
+        };
+        let made = &mut self.bind_groups;
+        let bind_group = slot.scatter_bound.get(key, made, |key| {
+            preparing
+                .device
+                .create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Oneiroi Scatter"),
+                    layout: &pipelines.layout,
+                    entries: &[
+                        whole(0, &key.elements),
+                        key.args.entry(1),
+                        whole(2, &key.spheres),
+                        whole(3, &key.work),
+                        whole(4, &key.rows),
+                        whole(5, &key.visible),
+                        whole(6, &culling.indirect),
+                    ],
+                })
+        });
+        ScatterWork {
+            source: source.ty.name,
+            bind_group,
+            elements,
+            work: scattering.work.clone(),
+            dispatch: scattering.dispatch.clone(),
+            visible: culling.visible.clone(),
         }
     }
 }

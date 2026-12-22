@@ -25,8 +25,8 @@ use oneiroi_core::{
 use oneiroi_graph::{Context, Graph, JOINED, NodeId, NodeKind, Value};
 use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 use oneiroi_wgpu::{
-    AutoDetail, DrawStage, DrawView, GpuExecutor, PipelineCache, SharedMaterial, ViewMaterial,
-    ViewRun, light::HDR_FORMAT, orbit::OrbitCamera,
+    AutoDetail, DrawSource, DrawStage, DrawView, GpuExecutor, PipelineCache, SharedMaterial,
+    ViewMaterial, ViewRun, light::HDR_FORMAT, orbit::OrbitCamera,
 };
 
 const USAGE: &str = "\
@@ -506,8 +506,7 @@ impl Bench {
                 &self.queue,
                 SIZE,
                 &first.drawable,
-                page,
-                handle,
+                DrawSource::Elements(page, handle),
                 &self.view,
             );
         }

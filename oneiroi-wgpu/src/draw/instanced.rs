@@ -1,53 +1,113 @@
-//! What is drawn of instances besides the elements of their shape.
+//! Instances: what is drawn of them, and what their shaders bind.
 
-use oneiroi_core::{node::SingleStep, store::Handle};
+use oneiroi_core::{node::SingleStep, shader::InstanceArgs, store::Handle};
 
-/// What is drawn of instances besides the elements of their shape: the
-/// rows, and the offsets of the groups of the shape, each in the buffer of
-/// its page, and what is known of the shape.
+use super::{
+    DrawStage,
+    bound::whole,
+    cull::Culling,
+    prepare::Preparing,
+    scatter::reach,
+    uniforms::{Slice, UniformSlot},
+};
+
+/// Instances of a shape: a row for each, in the buffer of their page.
 #[derive(Debug, Clone, Copy)]
 pub struct Instanced<'a> {
     pub rows: (&'a wgpu::Buffer, Handle),
-    pub groups: (&'a wgpu::Buffer, Handle),
-    /// A sphere around each group of the shape: center and radius, a
-    /// negative radius for a group without anything in it.
-    pub spheres: &'a [[f32; 4]],
-    /// [`Drawable::single_step`](oneiroi_core::node::Drawable::single_step)
-    /// of the shape, which lets small instances be drawn without looking
-    /// at their patches first. `None` looks at all of them.
-    pub single_step: Option<SingleStep>,
-    /// How many elements the shape has, and its longest group.
-    pub elements: u32,
-    pub slots: u32,
+    pub shape: InstancedShape<'a>,
     /// Instances smaller than this many pixels across are left out.
     pub min_pixels: f32,
 }
 
-/// What is bound to the bindings of [`instanced_entries`].
-pub(super) fn instanced_bindings<'a>(
-    rows: &'a wgpu::Buffer,
-    groups: &'a wgpu::Buffer,
-    args: &'a super::uniforms::Slice,
-    visible: &'a wgpu::Buffer,
-) -> [wgpu::BindGroupEntry<'a>; 4] {
-    [
-        wgpu::BindGroupEntry {
-            binding: 6,
-            resource: visible.as_entire_binding(),
-        },
-        wgpu::BindGroupEntry {
-            binding: 3,
-            resource: rows.as_entire_binding(),
-        },
-        wgpu::BindGroupEntry {
-            binding: 4,
-            resource: groups.as_entire_binding(),
-        },
-        wgpu::BindGroupEntry {
-            binding: 5,
-            resource: args.resource(),
-        },
-    ]
+/// A shape which is drawn many times: its elements and the offsets of its
+/// groups, each in the buffer of its page, and what is known of it.
+#[derive(Debug, Clone, Copy)]
+pub struct InstancedShape<'a> {
+    pub elements: (&'a wgpu::Buffer, Handle),
+    pub groups: (&'a wgpu::Buffer, Handle),
+    /// A sphere around each group: center and radius, a negative radius
+    /// for a group without anything in it.
+    pub spheres: &'a [[f32; 4]],
+    /// [`Drawable::single_step`](oneiroi_core::node::Drawable::single_step),
+    /// which lets small instances be drawn without looking at their patches
+    /// first. `None` looks at all of them.
+    pub single_step: Option<SingleStep>,
+    /// How many elements its longest group has.
+    pub slots: u32,
+}
+
+/// What the shaders of a view read of its instances.
+#[derive(Clone, PartialEq)]
+pub(super) struct InstanceBindings {
+    /// The pages of the rows and of the offsets of the groups.
+    rows: wgpu::Buffer,
+    groups: wgpu::Buffer,
+    /// The [`InstanceArgs`].
+    args: Slice,
+    /// Where the culling puts the instances which are seen.
+    visible: wgpu::Buffer,
+}
+
+impl InstanceBindings {
+    /// What is bound to the bindings of [`instanced_entries`].
+    pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
+        [
+            whole(3, &self.rows),
+            whole(4, &self.groups),
+            self.args.entry(5),
+            whole(6, &self.visible),
+        ]
+    }
+
+    /// The same for the LOD prepass, in the order of the bindings.
+    pub(super) fn slices(&self) -> [Slice; 4] {
+        [
+            Slice::whole(&self.rows),
+            Slice::whole(&self.groups),
+            self.args.clone(),
+            Slice::whole(&self.visible),
+        ]
+    }
+}
+
+impl DrawStage {
+    /// Makes room to cull `count` instances, and sets their arguments.
+    pub(super) fn bind_instances(
+        &mut self,
+        preparing: &Preparing<'_>,
+        instanced: &Instanced<'_>,
+        count: u32,
+        scattered: bool,
+    ) -> InstanceBindings {
+        let Instanced { rows, shape, .. } = instanced;
+        let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
+        let args = InstanceArgs {
+            rows_offset: rows.1.offset,
+            rows: count,
+            groups_offset: shape.groups.1.offset,
+            groups: shape.groups.1.len,
+            elements: shape.elements.1.len / words,
+            slots: shape.slots,
+            reach: reach(shape.spheres),
+            single_step_error: shape.single_step.map_or(-1.0, |step| step.error),
+            longest_line: shape.single_step.map_or(0.0, |step| step.longest_line),
+            scattered: scattered as u32,
+            _padding: [0; 2],
+        };
+        let args = self.set_args(preparing.index, UniformSlot::Instance, &args);
+        let culling = self.views[preparing.index]
+            .culling
+            .get_or_insert_with(|| Culling::new(preparing.device));
+        culling.fit(preparing.device, count, shape.spheres.len());
+        culling.upload(preparing.queue, shape.spheres);
+        InstanceBindings {
+            rows: rows.0.clone(),
+            groups: shape.groups.0.clone(),
+            args,
+            visible: culling.visible.clone(),
+        }
+    }
 }
 
 /// The bindings a shader of instances has besides the others, see

@@ -10,7 +10,7 @@ use oneiroi_core::{
     material::{Faces, MaterialSettings},
     node::{Drawable, Topology},
     shader::{
-        self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodMethod, MATERIAL_BINDING,
+        self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, MATERIAL_BINDING,
         MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, ShaderError, lod_bucket_vertices,
     },
 };
@@ -20,6 +20,7 @@ use super::{
     cull::CullPipelines,
     instanced::instanced_entries,
     lod::{LodPipelines, Prepass, lod_entries, prepass_views},
+    prepare::Preparing,
     scatter::ScatterPipelines,
 };
 use crate::{
@@ -639,6 +640,68 @@ pub(super) fn bucket_vertices(device: &wgpu::Device) -> wgpu::Buffer {
 }
 
 impl DrawStage {
+    /// Which shader a view is drawn with: one which picks its own detail if
+    /// it is asked to, with mesh shaders where the device has them. While
+    /// that one compiles, the one of fixed steps draws, and until that is
+    /// there as well, `None` does.
+    pub(super) fn pick_kind(&mut self, preparing: &Preparing<'_>) -> Option<Kind> {
+        let (device, drawable) = (preparing.device, &preparing.drawable);
+        let colors = preparing.auto().map(|auto| auto.colors);
+        loop {
+            let method = match self.mesh_shaders {
+                true => LodMethod::MeshShader,
+                false => LodMethod::VertexPulling,
+            };
+            let kind = match colors {
+                Some(LodColors::Facing) => Kind::LodBothSides(method),
+                Some(LodColors::Shaded | LodColors::Detail | LodColors::Meshlets) => {
+                    Kind::Lod(method)
+                }
+                None => Kind::Fixed,
+            };
+            let key = DrawKey::new(drawable, kind);
+            if self.pipelines.contains_key(&key) {
+                return Some(kind);
+            }
+            if self.is_pending(Job::Draw(key)) {
+                // What is on screen is compiled before everything else: the
+                // shader of fixed steps, then the one which picks its own
+                // detail.
+                self.hurry(Job::Draw(key));
+                let fixed = DrawKey {
+                    kind: Kind::Fixed,
+                    ..key
+                };
+                self.hurry(Job::Draw(fixed));
+                // While the shader which picks its own detail compiles, the
+                // one of fixed steps draws. Until that one is there as well,
+                // nothing is drawn.
+                if kind != Kind::Fixed && self.pipelines.contains_key(&fixed) {
+                    return Some(Kind::Fixed);
+                }
+                return None;
+            }
+            match self.source().draw(device, drawable, kind) {
+                Ok(pipeline) => {
+                    self.pipelines.insert(key, Some(pipeline));
+                    return Some(kind);
+                }
+                // Where the backend can not take the mesh shaders, every
+                // surface is drawn with vertex shaders instead.
+                Err(error) if kind.lod() == Some(LodMethod::MeshShader) => {
+                    eprintln!("oneiroi: drawing without mesh shaders: {error}");
+                    self.errors.push(error);
+                    self.mesh_shaders = false;
+                }
+                Err(error) => {
+                    self.errors.push(error);
+                    self.pipelines.insert(key, None);
+                    return Some(kind);
+                }
+            }
+        }
+    }
+
     /// Shares the pipelines this makes from now on with every other stage
     /// made with `shared`, see [`SharedPipelines`]. They have to be on the
     /// same device and draw into the same format.

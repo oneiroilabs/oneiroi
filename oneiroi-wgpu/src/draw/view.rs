@@ -4,6 +4,7 @@ use super::{
     DrawStage,
     bound::Bound,
     cull::Culling,
+    instanced::InstanceBindings,
     lod::{LodBuffers, ViewPrepass},
     material::MaterialDraw,
     pipelines::DrawKey,
@@ -109,9 +110,7 @@ pub(super) struct BindKey {
     pub(super) pipeline: DrawKey,
     pub(super) page: wgpu::Buffer,
     pub(super) args: Slice,
-    /// The pages of the rows and of the offsets of instances, and where
-    /// the visible ones are.
-    pub(super) instanced: Option<(wgpu::Buffer, wgpu::Buffer, Slice, wgpu::Buffer)>,
+    pub(super) instances: Option<InstanceBindings>,
     /// The records of the prepass, which are made anew with the sorted
     /// list when they grow, and the state, made anew for more groups.
     pub(super) records: Option<(wgpu::Buffer, wgpu::Buffer)>,

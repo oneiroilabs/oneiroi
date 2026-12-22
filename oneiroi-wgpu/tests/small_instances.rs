@@ -21,7 +21,9 @@ use oneiroi_nodes::{
     primitive::dim3::{Plane, Sphere, Torus},
     surface::Surface,
 };
-use oneiroi_wgpu::{AutoDetail, DrawStage, DrawView, Instanced, ViewMaterial};
+use oneiroi_wgpu::{
+    AutoDetail, DrawSource, DrawStage, DrawView, Instanced, InstancedShape, ViewMaterial,
+};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -160,23 +162,23 @@ impl<'a> Scene<'a> {
         // The first time only asks for the pipeline of the material.
         for _ in 0..2 {
             stage.clear();
-            stage.prepare_instances_view(
+            stage.prepare_view(
                 0,
                 self.device,
                 self.queue,
                 (WIDTH, HEIGHT),
                 self.drawable,
-                &self.shape_page,
-                handle(self.shape.len() as u32),
-                Instanced {
+                DrawSource::Instances(Instanced {
                     rows: (&self.rows, handle(self.rows_len)),
-                    groups: (&self.rows, handle(0)),
-                    spheres: &[center.extend(radius).to_array()],
-                    single_step,
-                    elements,
-                    slots: elements,
+                    shape: InstancedShape {
+                        elements: (&self.shape_page, handle(self.shape.len() as u32)),
+                        groups: (&self.rows, handle(0)),
+                        spheres: &[center.extend(radius).to_array()],
+                        single_step,
+                        slots: elements,
+                    },
                     min_pixels: 0.0,
-                },
+                }),
                 &view,
             );
             stage.wait_for_pipelines();

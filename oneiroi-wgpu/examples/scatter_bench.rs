@@ -31,7 +31,9 @@ use oneiroi_nodes::{
     primitive::dim3::{Plane, Sphere},
 };
 use oneiroi_perf::times::{HOLD, TIMES, Times};
-use oneiroi_wgpu::{AutoDetail, DrawStage, DrawView, Scattered, orbit::OrbitCamera};
+use oneiroi_wgpu::{
+    AutoDetail, DrawSource, DrawStage, DrawView, InstancedShape, Scattered, orbit::OrbitCamera,
+};
 use wgpu::util::DeviceExt;
 
 const WIDTH: u32 = 1920;
@@ -390,25 +392,25 @@ impl Meadow {
         let scattered = Scattered {
             source,
             elements: (&self.elements, handle(self.elements_len)),
-            groups: (&self.offsets, handle(2)),
-            spheres: &self.spheres,
-            // Spheres go from pole to pole, which takes two steps.
-            single_step: None,
-            shape_elements: 1,
-            slots: 1,
+            shape: InstancedShape {
+                elements: (&self.shape, handle(self.shape_len)),
+                groups: (&self.offsets, handle(2)),
+                spheres: &self.spheres,
+                // Spheres go from pole to pole, which takes two steps.
+                single_step: None,
+                slots: 1,
+            },
             budget: BUDGET,
             fade: FADE,
             min_pixels: 1.0,
         };
-        stage.prepare_scattered_view(
+        stage.prepare_view(
             0,
             device,
             queue,
             (WIDTH, HEIGHT),
             instances,
-            &self.shape,
-            handle(self.shape_len),
-            scattered,
+            DrawSource::Scattered(scattered),
             &view,
         );
     }
