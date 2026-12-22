@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
-    node::{Caps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
+    node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
@@ -188,7 +188,7 @@ fn torus(index: u32) -> Torus {
                 len: |inputs| inputs.len(0).min(inputs.len(1)).min(1),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             reads: &[],
             accepts: None,
             examples: &[

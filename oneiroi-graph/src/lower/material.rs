@@ -45,7 +45,7 @@ fn built(error: BuildError) -> Failed {
     let port = match &error {
         BuildError::Type { port, .. }
         | BuildError::Trait { port, .. }
-        | BuildError::Card { port, .. } => Some(port.clone()),
+        | BuildError::Cardinality { port, .. } => Some(port.clone()),
         _ => None,
     };
     (port, LowerErrorKind::Build(error))
@@ -61,7 +61,7 @@ fn shape(ty: &TypeInfo) -> &'static str {
 impl Lowerer<'_> {
     fn arg_type(&self, arg: Arg) -> TypeInfo {
         match arg {
-            Arg::Slot(slot, _) | Arg::Runs(slot, _) => self.builder.slot_type(slot),
+            Arg::Slot(slot, _) | Arg::Slices(slot, _) => self.builder.slot_type(slot),
             Arg::Shaded(_, shaded) => shaded.info(),
             Arg::Material(_) => MATERIAL,
         }
@@ -83,7 +83,7 @@ impl Lowerer<'_> {
                 Shaded::lifted(&self.builder.slot_type(slot)).is_some()
                     && self.builder.items(slot) == Items::One
             }
-            Arg::Slot(_, Some(_)) | Arg::Runs(..) | Arg::Shaded(..) | Arg::Material(_) => false,
+            Arg::Slot(_, Some(_)) | Arg::Slices(..) | Arg::Shaded(..) | Arg::Material(_) => false,
         }
     }
 
@@ -103,11 +103,11 @@ impl Lowerer<'_> {
     fn inherited(&self, args: impl IntoIterator<Item = Arg>, made: SlotId) -> Option<MaterialId> {
         args.into_iter().find_map(|arg| match arg {
             Arg::Slot(slot, material) => self.kept(material, &self.builder.slot_type(slot), &made),
-            Arg::Runs(..) | Arg::Shaded(..) | Arg::Material(_) => None,
+            Arg::Slices(..) | Arg::Shaded(..) | Arg::Material(_) => None,
         })
     }
 
-    /// The version of `generic` which takes `args`: one of their types,
+    /// The variant of `generic` which takes `args`: one of their types,
     /// or else one which takes values per pixel where single values are
     /// given, which are the same for every pixel then.
     pub(super) fn generic(
@@ -126,18 +126,18 @@ impl Lowerer<'_> {
                             && Shaded::of(&port.ty).is_some_and(|shaded| shaded.uniform() == ty))
                 })
         };
-        let versions = registry.instances(generic);
-        let version = versions.iter().find(|node| fits(node, false)).or_else(|| {
-            versions
+        let variants = registry.variants(generic);
+        let variant = variants.iter().find(|node| fits(node, false)).or_else(|| {
+            variants
                 .iter()
                 .find(|node| registry.shader(node).is_some() && fits(node, true))
         });
-        if let Some(node) = version {
+        if let Some(node) = variant {
             return self.apply(node, args);
         }
 
         // A value per pixel or a material where neither is taken.
-        if !versions.iter().any(|node| registry.shader(node).is_some())
+        if !variants.iter().any(|node| registry.shader(node).is_some())
             && let Some((port, _)) = generic
                 .inputs
                 .iter()
@@ -164,7 +164,7 @@ impl Lowerer<'_> {
                 .builder
                 .generic(registry, generic, &slots)
                 .map_err(built)
-                .map(|_| unreachable!("no version fits, so the builder finds none")),
+                .map(|_| unreachable!("no variant fits, so the builder finds none")),
             None => Err((
                 None,
                 LowerErrorKind::Build(BuildError::Unresolved {
@@ -185,12 +185,12 @@ impl Lowerer<'_> {
             return self.shader(node, op, args);
         }
         let mut slots = Vec::with_capacity(args.len());
-        let mut runs = None;
+        let mut sliced = None;
         for (index, (port, arg)) in node.inputs.iter().zip(args).enumerate() {
             match arg {
                 Arg::Slot(slot, _) => slots.push(*slot),
-                Arg::Runs(slot, _) => {
-                    runs = Some(index);
+                Arg::Slices(slot, _) => {
+                    sliced = Some(index);
                     slots.push(*slot);
                 }
                 Arg::Shaded(..) | Arg::Material(_) => {
@@ -199,8 +199,8 @@ impl Lowerer<'_> {
             }
         }
         let made = self.builder.node(node, &slots).map_err(built)?;
-        if let Some(at) = runs {
-            return Ok(self.kept_runs(node, args, at, &made));
+        if let Some(at) = sliced {
+            return Ok(self.kept_slices(node, args, at, &made));
         }
         Ok(made
             .into_iter()
@@ -223,7 +223,7 @@ impl Lowerer<'_> {
             match arg {
                 None => slots.push(None),
                 Some(Arg::Slot(slot, _)) => slots.push(Some(*slot)),
-                Some(Arg::Runs(..)) => unreachable!("a graph gets the parts of runs"),
+                Some(Arg::Slices(..)) => unreachable!("a graph gets the inputs of a join"),
                 Some(Arg::Shaded(..) | Arg::Material(_)) => {
                     return Err((Some(param.name.clone()), LowerErrorKind::NotStored));
                 }
@@ -511,7 +511,7 @@ impl Lowerer<'_> {
                 ])
             }
             ShaderOp::Bind => match (args[0], args[1]) {
-                (Arg::Slot(shape, _) | Arg::Runs(shape, _), Arg::Material(material)) => {
+                (Arg::Slot(shape, _) | Arg::Slices(shape, _), Arg::Material(material)) => {
                     Ok(vec![Arg::Slot(shape, Some(material))])
                 }
                 (Arg::Slot(..), other) => Err(self.mismatch(node, &node.inputs[1], other)),

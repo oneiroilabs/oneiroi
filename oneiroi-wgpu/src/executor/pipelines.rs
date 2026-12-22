@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use oneiroi_core::{
-    node::{Caps, GpuKernel, Inputs, NodeDef},
+    node::{DeviceCaps, GpuKernel, Inputs, NodeDef},
     shader::{self, ShaderError},
 };
 
@@ -17,7 +17,7 @@ use super::GpuExecutor;
 fn build_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
-    caps: Caps,
+    caps: DeviceCaps,
     cache: Option<&PipelineCache>,
     node: &'static NodeDef,
 ) -> Result<Option<Pipeline>, ShaderError> {

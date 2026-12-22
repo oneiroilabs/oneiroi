@@ -5,7 +5,7 @@ use crate::{
     engine::{
         Step, Work,
         for_each::Expansion,
-        join::{Join, Run},
+        join::{Join, Slice},
         keys::Keys,
         link::{Link, followed},
     },
@@ -144,25 +144,25 @@ impl Planner<'_> {
                         };
                         self.work.push(Step::Join(Join {
                             ty: scope.program.slot(op.outputs[0]).ty,
-                            parts: op.inputs[..count].iter().map(key).collect(),
+                            inputs: op.inputs[..count].iter().map(key).collect(),
                             groups: op.inputs[count..].iter().map(key).collect(),
                             output: outputs[0],
                             offsets: grouped.then(|| outputs[1]),
                             starts: starts.then(|| outputs[outputs.len() - 1]),
                         }));
                     }
-                    OpKind::Run { first, end } => {
+                    OpKind::Slice { first, end } => {
                         for input in &op.inputs {
                             self.ensure(scope, *input);
                         }
                         let key = |slot: &SlotId| scope.keys.slots[slot.0 as usize];
                         let output = key(&op.outputs[0]);
                         self.scheduled.insert(output);
-                        self.work.push(Step::Run(Run {
+                        self.work.push(Step::Slice(Slice {
                             words: scope.program.slot(op.outputs[0]).ty.words,
                             value: key(&op.inputs[0]),
                             starts: key(&op.inputs[1]),
-                            parts: first..end,
+                            inputs: first..end,
                             output,
                         }));
                     }

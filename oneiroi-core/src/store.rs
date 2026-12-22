@@ -1,6 +1,6 @@
 //! The content-addressed storage every backend reads from and writes to.
 //!
-//! All data lives in pages of 32-bit words. A [`Handle`] addresses a run of
+//! All data lives in pages of 32-bit words. A [`Handle`] addresses a range of
 //! words inside one page and means the same thing on the CPU (an index into
 //! a `Vec<u32>`) and on the GPU (an index into a bound array of buffers).
 //!
@@ -43,17 +43,17 @@ struct Entry {
     /// Whether the words in the page are the value. If not, only the
     /// backend which computed it has them so far.
     resident: bool,
-    /// Whether it is a part of another entry, see [`Store::parents`]. It
+    /// Whether it is an alias into another entry, see [`Store::parents`]. It
     /// owns no memory of its own.
     alias: bool,
-    /// Whether it ever had parts, see [`Store::parts`].
-    has_parts: bool,
-    /// How many holders and held parts need the value to stay, like an
+    /// Whether it ever had aliases, see [`Store::aliases`].
+    has_aliases: bool,
+    /// How many holders and held aliases need the value to stay, like an
     /// instance whose parameter it is: it is never evicted before it is 0.
     holds: u32,
-    /// Whether it was found held while evicting, and is out of the line of
-    /// eviction until nobody holds it anymore.
-    out_of_line: bool,
+    /// Whether it was held when its turn to be evicted came. It is not in
+    /// [`Store::used`] then until its last holder lets go of it.
+    protected: bool,
 }
 
 impl Entry {
@@ -64,18 +64,18 @@ impl Entry {
             // Nothing is as good on one side as on the other.
             resident: handle.len == 0,
             alias: false,
-            has_parts: false,
+            has_aliases: false,
             holds: 0,
-            out_of_line: false,
+            protected: false,
         }
     }
 }
 
 pub struct Store {
     pages: Vec<Page>,
-    /// Every free run of every page as `(len, page, offset)`: the smallest
+    /// Every free range of every page as `(len, page, offset)`: the smallest
     /// which fits is found at once.
-    free_runs: BTreeSet<(u32, u32, u32)>,
+    free_ranges: BTreeSet<(u32, u32, u32)>,
     entries: KeyMap<Entry>,
     /// When each entry was used, the oldest first: who is evicted next is
     /// found at the front. An entry is in here once for each frame it was
@@ -84,12 +84,12 @@ pub struct Store {
     page_words: u32,
     used_words: u64,
     frame: u64,
-    /// What each alias is a part of. Next to the entries and not in them:
+    /// What each alias points into. Next to the entries and not in them:
     /// few are aliases, and every look at a value reads its entry.
     parents: KeyMap<ContentKey>,
     /// The aliases of an entry, which go with it. Some may be gone already,
     /// or be there twice.
-    parts: KeyMap<Vec<ContentKey>>,
+    aliases: KeyMap<Vec<ContentKey>>,
     /// What every holder keeps, by its address.
     held: HashMap<usize, Held>,
     /// How many holders there have to be to look for dead ones again.
@@ -111,14 +111,14 @@ impl Store {
     pub fn with_page_words(page_words: u32) -> Self {
         Self {
             pages: Vec::new(),
-            free_runs: BTreeSet::new(),
+            free_ranges: BTreeSet::new(),
             entries: KeyMap::default(),
             used: VecDeque::new(),
             page_words,
             used_words: 0,
             frame: 0,
             parents: KeyMap::default(),
-            parts: KeyMap::default(),
+            aliases: KeyMap::default(),
             held: HashMap::new(),
             next_sweep: 0,
         }
@@ -139,10 +139,10 @@ impl Store {
         let (handle, alias) = (entry.handle, entry.alias);
         if entry.last_used != self.frame {
             entry.last_used = self.frame;
-            entry.out_of_line = false;
+            entry.protected = false;
             self.mark_used(key);
         }
-        // A part keeps what it is a part of.
+        // An alias keeps its parent.
         if alias {
             self.touch(self.parents[&key]);
         }
@@ -193,7 +193,7 @@ impl Store {
                 ..Entry::new(handle, self.frame)
             },
         );
-        self.add_part(parent, key);
+        self.add_alias(parent, key);
         Some(handle)
     }
 
@@ -326,13 +326,12 @@ impl Store {
         }
     }
 
-    /// Takes the value of `key` out, if it is here and nothing is a part of
-    /// it.
+    /// Takes the value of `key` out, if it is here, and every alias into it.
     fn remove(&mut self, key: ContentKey) {
         self.remove_entry(key);
     }
 
-    /// Takes the entry of `key` out, together with every part of it, and
+    /// Takes the entry of `key` out, together with every alias into it, and
     /// frees what it owns. Returns how many entries that was.
     fn remove_entry(&mut self, key: ContentKey) -> usize {
         let Some(entry) = self.entries.remove(&key) else {
@@ -351,12 +350,12 @@ impl Store {
             }
         }
         let mut removed = 1;
-        if entry.has_parts {
-            for part in self.parts.remove(&key).into_iter().flatten() {
-                // Only what is still a part of it: a key can come back as
+        if entry.has_aliases {
+            for alias in self.aliases.remove(&key).into_iter().flatten() {
+                // Only what still points into it: a key can come back as
                 // something else.
-                if self.parents.get(&part) == Some(&key) {
-                    removed += self.remove_entry(part);
+                if self.parents.get(&alias) == Some(&key) {
+                    removed += self.remove_entry(alias);
                 }
             }
         }
@@ -369,22 +368,22 @@ impl Store {
         self.mark_used(key);
     }
 
-    /// Lets `part` go along with `parent`.
-    fn add_part(&mut self, parent: ContentKey, part: ContentKey) {
+    /// Lets `alias` go when `parent` does.
+    fn add_alias(&mut self, parent: ContentKey, alias: ContentKey) {
         let Some(entry) = self.entries.get_mut(&parent) else {
             return;
         };
-        entry.has_parts = true;
-        self.parents.insert(part, parent);
-        let parts = self.parts.entry(parent).or_default();
-        // Parts which are gone, or there twice, are only cleared out when
+        entry.has_aliases = true;
+        self.parents.insert(alias, parent);
+        let aliases = self.aliases.entry(parent).or_default();
+        // Aliases which are gone, or there twice, are only cleared out when
         // the list would grow anyway, so it costs as much as it grew.
-        if parts.len() == parts.capacity() && !parts.is_empty() {
-            parts.sort_unstable();
-            parts.dedup();
-            parts.retain(|part| self.parents.get(part) == Some(&parent));
+        if aliases.len() == aliases.capacity() && !aliases.is_empty() {
+            aliases.sort_unstable();
+            aliases.dedup();
+            aliases.retain(|alias| self.parents.get(alias) == Some(&parent));
         }
-        parts.push(part);
+        aliases.push(alias);
     }
 
     /// Makes room for a value of `len` words which a backend computes and
@@ -402,8 +401,8 @@ impl Store {
     }
 
     /// [`Store::reserve`] for many values at once, which go one after the
-    /// other into as few runs as fit into a page: a run is found once for
-    /// all of them instead of once for each. Every piece is freed on its own
+    /// other into as few ranges as fit into a page: a range is found once for
+    /// all of them instead of once for each. Every value is freed on its own
     /// later, like any other. Pushes the handle of each onto `handles`, in
     /// their order.
     pub fn reserve_many(&mut self, wanted: &[(ContentKey, u32)], handles: &mut Vec<Handle>) {
@@ -438,7 +437,7 @@ impl Store {
             // As many of the missing ones from here as fit into a page; one
             // longer than a page goes on its own.
             let mut end = index;
-            let mut run = 0u32;
+            let mut total = 0u32;
             while end < wanted.len() {
                 let handle = handles[start + end];
                 let len = if handle.page == u32::MAX {
@@ -446,14 +445,14 @@ impl Store {
                 } else {
                     0
                 };
-                if run > 0 && run as u64 + len as u64 > self.page_words as u64 {
+                if total > 0 && total as u64 + len as u64 > self.page_words as u64 {
                     break;
                 }
-                run += len;
+                total += len;
                 end += 1;
             }
-            let room = self.alloc(run);
-            self.used_words += run as u64;
+            let room = self.alloc(total);
+            self.used_words += total as u64;
             let mut offset = room.offset;
             for at in index..end {
                 if handles[start + at].page != u32::MAX {

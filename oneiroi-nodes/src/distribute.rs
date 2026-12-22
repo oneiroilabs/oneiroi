@@ -18,7 +18,7 @@ use glam::Vec3;
 use crate::{
     curve::{
         EvaluatedFrame, SweptPatch, TubePatch,
-        nurbs::{CubicNurbsSegmentCache, MovingFrame},
+        nurbs::{CurveSegment, MovingFrame},
     },
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
@@ -109,7 +109,7 @@ surfaces!(
 );
 
 /// A segment of a curve: its outline is itself, its parameter `u`.
-impl Distributable for CubicNurbsSegmentCache {
+impl Distributable for CurveSegment {
     const DISTRIBUTION: (&'static str, &'static str, &'static str) =
         ("distribution<curve>", "DistributedCurve", "ScatteredCurve");
 
@@ -121,7 +121,7 @@ impl Distributable for CubicNurbsSegmentCache {
     }
 
     fn frame(&self, _domain: Domain, p: Vec3) -> MovingFrame {
-        CubicNurbsSegmentCache::frame(self, p.x)
+        CurveSegment::frame(self, p.x)
     }
 
     fn position(&self, _domain: Domain, p: Vec3) -> Vec3 {
@@ -289,7 +289,7 @@ pub fn measure<D: Distributable>(element: &D, domain: Domain, dims: u32) -> Meas
         ((piece as f32 + at) / PIECES as f32, weight / PIECES as f32)
     };
     let mut size = 0.0;
-    let mut most = 0.0f32;
+    let mut largest = 0.0f32;
     let count = per_axis.pow(dims);
     for index in 0..count {
         let mut p = Vec3::ZERO;
@@ -303,7 +303,7 @@ pub fn measure<D: Distributable>(element: &D, domain: Domain, dims: u32) -> Meas
         }
         let s = stretch(element, domain, dims, p);
         size += s * weight;
-        most = most.max(s);
+        largest = largest.max(s);
     }
 
     // The length along each parameter, through the middle of the others.
@@ -323,7 +323,7 @@ pub fn measure<D: Distributable>(element: &D, domain: Domain, dims: u32) -> Meas
     Measure {
         size,
         // The samples can miss the most between them.
-        stretch: most * 1.1,
+        stretch: largest * 1.1,
         extent,
     }
 }

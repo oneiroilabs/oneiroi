@@ -9,7 +9,7 @@ use oneiroi_core::{
     types::DataType,
 };
 use oneiroi_nodes::{
-    curve::nurbs::CubicNurbsSegmentCache,
+    curve::nurbs::CurveSegment,
     curve::{
         ControlPoint, NURBS, NURBS_BATCH, POLYLINE, SAMPLE_CURVE, SAMPLE_CURVE_BATCH, TRANSLATE,
         swept, swept_batch,
@@ -685,7 +685,7 @@ fn linked(registry: &NodeRegistry, programs: &mut ProgramSet, size: Size) -> Sce
 
     let tubes = (0..size.points).map(|index| {
         let mut b = ProgramBuilder::new(format!("tube {index}"));
-        let spine = b.param::<CubicNurbsSegmentCache>("spine", &[]);
+        let spine = b.param::<CurveSegment>("spine", &[]);
         let radius = b.constant::<f32>(&[0.05 + index as f32 * 1e-3]);
         let circle = b.node(&CIRCLE, &[radius]).unwrap()[0];
         let surface = swept(&mut b, registry, spine, circle).unwrap();

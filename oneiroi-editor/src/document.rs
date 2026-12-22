@@ -14,7 +14,7 @@ use oneiroi_core::program::ProgramId;
 use oneiroi_core::{
     engine::{Engine, Instance, Metrics, Overflow},
     material::{IMAGE, MaterialSettings, TextureDecl},
-    node::{Card, Drawable, Items, NodeRegistry, PortType, SingleStep},
+    node::{Cardinality, Drawable, Items, NodeRegistry, PortType, SingleStep},
     store::ContentKey,
     tasks::RayonPool,
     types::{DataType, InstanceRow, Scalar, Trait, TypeInfo},
@@ -27,7 +27,7 @@ use oneiroi_nodes::{
     curve::{
         CURVE_2D, Interpolation, curve_through,
         curve2d::INTERPOLATIONS,
-        nurbs::{CubicNurbsSegmentCache, clamped_uniform_knots},
+        nurbs::{CurveSegment, clamped_uniform_knots},
     },
     meta::{
         Hue, MetaRegistry,
@@ -80,7 +80,7 @@ pub struct PortView {
     pub doc: String,
     pub ty: PinType,
     /// How many elements it carries.
-    pub card: Card,
+    pub cardinality: Cardinality,
     /// The value of an input nothing is set on.
     pub default: Vec<u32>,
     /// Whether an input has to be linked, see `PortDefault::NONE`. One
@@ -96,13 +96,13 @@ pub struct PortView {
 
 impl PortView {
     /// A pin without text which nothing is typed into.
-    fn new(name: impl Into<String>, ty: PinType, card: Card) -> Self {
+    fn new(name: impl Into<String>, ty: PinType, cardinality: Cardinality) -> Self {
         Self {
             name: name.into(),
             label: String::new(),
             doc: String::new(),
             ty,
-            card,
+            cardinality,
             default: Vec::new(),
             required: false,
             choices: Vec::new(),
@@ -136,7 +136,7 @@ fn unique(name: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 fn new_port() -> PortView {
-    PortView::new(NEW_PORT, PinType::Unknown, Card::Many)
+    PortView::new(NEW_PORT, PinType::Unknown, Cardinality::Many)
 }
 
 /// Which side of a node a port is on.
@@ -1050,7 +1050,7 @@ pub struct Fields {
     /// The text of every component of every element.
     pub elements: Vec<Vec<String>>,
     /// Whether it takes a single element, or as many as there are.
-    pub card: Card,
+    pub cardinality: Cardinality,
 }
 
 /// Something which can be added to a graph as a node.
@@ -1635,14 +1635,14 @@ impl Document {
                 .map(|port| port.default.clone())
                 .unwrap_or_default(),
         };
-        let card = param
-            .card
-            .or(source.as_ref().map(|port| port.card))
-            .unwrap_or(Card::Many);
+        let cardinality = param
+            .cardinality
+            .or(source.as_ref().map(|port| port.cardinality))
+            .unwrap_or(Cardinality::Many);
         PortView {
             default,
             choices: source.map(|port| port.choices).unwrap_or_default(),
-            ..PortView::new(param.name.clone(), ty, card)
+            ..PortView::new(param.name.clone(), ty, cardinality)
         }
     }
 
@@ -1682,7 +1682,7 @@ impl Document {
                     .outputs()
                     .iter()
                     // It takes whatever is linked to it.
-                    .map(|output| PortView::new(&*output.name, PinType::Unknown, Card::Many))
+                    .map(|output| PortView::new(&*output.name, PinType::Unknown, Cardinality::Many))
                     .chain([new_port()])
                     .collect();
                 return Some(NodeView {
@@ -1715,7 +1715,7 @@ impl Document {
                         ..PortView::new(
                             param.name.clone(),
                             PinType::Exact(program.slot(param.slot).ty),
-                            program.slot(param.slot).card,
+                            program.slot(param.slot).cardinality,
                         )
                     })
                     .collect(),
@@ -1725,7 +1725,7 @@ impl Document {
                         PortView::new(
                             output.name.clone(),
                             PinType::Exact(program.slot(output.slot).ty),
-                            program.slot(output.slot).card,
+                            program.slot(output.slot).cardinality,
                         )
                     })
                     .collect(),
@@ -1747,7 +1747,7 @@ impl Document {
                     .iter()
                     .map(|choice| choice.to_string())
                     .collect(),
-                ..PortView::new(port.name, port.ty.into(), port.card)
+                ..PortView::new(port.name, port.ty.into(), port.cardinality)
             };
             return Some(NodeView {
                 title: custom.unwrap_or_else(|| self.label(generic.id)),
@@ -1766,7 +1766,7 @@ impl Document {
                     .iter()
                     .map(|choice| choice.to_string())
                     .collect(),
-                ..PortView::new(port.name, PinType::Exact(port.ty), port.card)
+                ..PortView::new(port.name, PinType::Exact(port.ty), port.cardinality)
             };
             return Some(NodeView {
                 title: custom.unwrap_or_else(|| self.label(def.id)),
@@ -1779,7 +1779,7 @@ impl Document {
 
         // Keep showing what the file says about a node nobody knows, so
         // its links stay visible and nothing is lost.
-        let unknown = |name: &str| PortView::new(name, PinType::Unknown, Card::Many);
+        let unknown = |name: &str| PortView::new(name, PinType::Unknown, Cardinality::Many);
         let mut outputs: Vec<String> = self
             .graph()
             .nodes()
@@ -1821,7 +1821,9 @@ impl Document {
                 PortView::new(
                     name,
                     source.as_ref().map_or(PinType::Unknown, |port| port.ty),
-                    source.as_ref().map_or(Card::Many, |port| port.card),
+                    source
+                        .as_ref()
+                        .map_or(Cardinality::Many, |port| port.cardinality),
                 )
             })
             .collect();
@@ -1835,9 +1837,14 @@ impl Document {
             JOINED,
             ty,
             match ty {
-                PinType::Exact(ty) if ty.parts => Card::Grouped,
-                _ if parts.iter().any(|part| part.card == Card::Grouped) => Card::Grouped,
-                _ => Card::Many,
+                PinType::Exact(ty) if ty.parts => Cardinality::Grouped,
+                _ if parts
+                    .iter()
+                    .any(|part| part.cardinality == Cardinality::Grouped) =>
+                {
+                    Cardinality::Grouped
+                }
+                _ => Cardinality::Many,
             },
         );
         NodeView {
@@ -2004,8 +2011,8 @@ impl Document {
                 };
                 let graph = self.graph_mut();
                 let name = unique(&input, |name| graph.param(name).is_some());
-                let (ty, card) = match port.ty {
-                    PinType::Exact(ty) => (Some(ty.name.to_string()), Some(port.card)),
+                let (ty, cardinality) = match port.ty {
+                    PinType::Exact(ty) => (Some(ty.name.to_string()), Some(port.cardinality)),
                     _ => (None, None),
                 };
                 let default = match graph.input_of(to, &input) {
@@ -2014,7 +2021,7 @@ impl Document {
                 };
                 let param = GraphParam {
                     ty,
-                    card,
+                    cardinality,
                     default,
                     ..GraphParam::new(name.clone())
                 };
@@ -2209,16 +2216,16 @@ impl Document {
             Some(value) => self.store(
                 &Target::Param(name.into()),
                 ty,
-                view.card,
+                view.cardinality,
                 &value_words(&value),
             ),
             None => false,
         }
     }
 
-    /// The type, card and words of what `target` holds, if numbers can be
+    /// The type, cardinality and words of what `target` holds, if numbers can be
     /// typed into it: nothing is linked to it and its type is known.
-    fn typed(&self, target: &Target) -> Option<(TypeInfo, Card, Vec<u32>)> {
+    fn typed(&self, target: &Target) -> Option<(TypeInfo, Cardinality, Vec<u32>)> {
         match target {
             Target::Input(node, input) => {
                 let view = self.view(*node)?;
@@ -2233,23 +2240,29 @@ impl Document {
                     Some(Input::Value(value)) => value_words(value),
                     None => port.default.clone(),
                 };
-                Some((ty, port.card, words))
+                Some((ty, port.cardinality, words))
             }
             Target::Param(name) => {
                 let view = self.param_view(self.graph().param(name)?);
                 let PinType::Exact(ty) = view.ty else {
                     return None;
                 };
-                Some((ty, view.card, view.default))
+                Some((ty, view.cardinality, view.default))
             }
         }
     }
 
     /// Makes `target` hold `words`. Returns whether they are elements of its
     /// type, and as many as it takes.
-    fn store(&mut self, target: &Target, ty: TypeInfo, card: Card, words: &[u32]) -> bool {
+    fn store(
+        &mut self,
+        target: &Target,
+        ty: TypeInfo,
+        cardinality: Cardinality,
+        words: &[u32],
+    ) -> bool {
         if !words.len().is_multiple_of(ty.words as usize)
-            || (card == Card::One && words.len() != ty.words as usize)
+            || (cardinality == Cardinality::One && words.len() != ty.words as usize)
         {
             return false;
         }
@@ -2273,7 +2286,7 @@ impl Document {
     /// What `target` holds, number by number, if it can be typed into.
     /// An input to pick from is picked from instead.
     pub fn fields(&self, target: &Target) -> Option<Fields> {
-        let (ty, card, words) = self.typed(target)?;
+        let (ty, cardinality, words) = self.typed(target)?;
         if let Target::Input(node, input) = target
             && self.input_choice(*node, input).is_some()
         {
@@ -2293,7 +2306,7 @@ impl Document {
         Some(Fields {
             components,
             elements,
-            card,
+            cardinality,
         })
     }
 
@@ -2306,7 +2319,7 @@ impl Document {
         component: usize,
         text: &str,
     ) -> bool {
-        let Some((ty, card, mut words)) = self.typed(target) else {
+        let Some((ty, cardinality, mut words)) = self.typed(target) else {
             return false;
         };
         let Some(components) = components(&ty) else {
@@ -2322,7 +2335,7 @@ impl Document {
             Some(parsed) if parsed == *word => true,
             Some(parsed) => {
                 *word = parsed;
-                self.store(target, ty, card, &words)
+                self.store(target, ty, cardinality, &words)
             }
             None => false,
         }
@@ -2331,11 +2344,11 @@ impl Document {
     /// Adds an element to the end of a list: a copy of the last one, or of
     /// the first of its default, or zeros.
     pub fn add_element(&mut self, target: &Target) -> bool {
-        let Some((ty, card, mut words)) = self.typed(target) else {
+        let Some((ty, cardinality, mut words)) = self.typed(target) else {
             return false;
         };
         let size = ty.words as usize;
-        if card == Card::One {
+        if cardinality == Cardinality::One {
             return false;
         }
         let default = match target {
@@ -2352,20 +2365,20 @@ impl Document {
             (false, false) => vec![0; size],
         };
         words.extend(element);
-        self.store(target, ty, card, &words)
+        self.store(target, ty, cardinality, &words)
     }
 
     /// Takes element `element` out of a list.
     pub fn remove_element(&mut self, target: &Target, element: usize) -> bool {
-        let Some((ty, card, mut words)) = self.typed(target) else {
+        let Some((ty, cardinality, mut words)) = self.typed(target) else {
             return false;
         };
         let size = ty.words as usize;
-        if card == Card::One || (element + 1) * size > words.len() {
+        if cardinality == Cardinality::One || (element + 1) * size > words.len() {
             return false;
         }
         words.drain(element * size..(element + 1) * size);
-        self.store(target, ty, card, &words)
+        self.store(target, ty, cardinality, &words)
     }
 
     /// The curve drawn at `input` of `node`, if it is one: the points of a
@@ -2429,12 +2442,12 @@ impl Document {
         else {
             return false;
         };
-        let curve = matches!(port.ty, PinType::Exact(ty) if ty == CubicNurbsSegmentCache::INFO);
+        let curve = matches!(port.ty, PinType::Exact(ty) if ty == CurveSegment::INFO);
         let free = self
             .graph()
             .node(node)
             .is_some_and(|node| !node.inputs.contains_key(input));
-        curve && port.card.items_of(true) == Items::One && free
+        curve && port.cardinality.items_of(true) == Items::One && free
     }
 
     /// Draws a curve right at `input` of `node`, flat at `1` from `x` of `0`
@@ -2576,9 +2589,9 @@ impl Document {
     pub fn set_input(&mut self, node: NodeId, input: &str, text: &str) -> bool {
         let port = self.view(node).and_then(|view| {
             let port = view.inputs.iter().find(|port| port.name == input)?;
-            Some((port.typed()?, port.card))
+            Some((port.typed()?, port.cardinality))
         });
-        let Some((ty, card)) = port else {
+        let Some((ty, cardinality)) = port else {
             return false;
         };
         if ty == IMAGE {
@@ -2597,7 +2610,7 @@ impl Document {
             Some(value) => self.store(
                 &Target::Input(node, input.into()),
                 ty,
-                card,
+                cardinality,
                 &value_words(&value),
             ),
             None => false,
@@ -4409,7 +4422,7 @@ mod tests {
 
         document
             .registry
-            .register_instance(&AS_CIRCLES, &F32_AS_CIRCLES);
+            .register_variant(&AS_CIRCLES, &F32_AS_CIRCLES);
         document.registry.add_conversion(&AS_CIRCLES);
         document.set_display(Some(value));
         let Shown::Drawn(drawn) = document.shown() else {
@@ -4514,8 +4527,8 @@ mod tests {
         assert!(document.connect(input, NEW_PORT, circle, "radius"));
         let param = document.graph().param("radius").unwrap();
         assert_eq!(
-            (param.ty.as_deref(), param.card),
-            (Some("f32"), Some(Card::One))
+            (param.ty.as_deref(), param.cardinality),
+            (Some("f32"), Some(Cardinality::One))
         );
         assert_eq!(document.param_text("radius").as_deref(), Some("0.25"));
         assert!(document.is_exposed(circle, "radius"));
@@ -4575,7 +4588,7 @@ mod tests {
 
     #[test]
     fn types_are_typed_in_by_their_components() {
-        use oneiroi_nodes::curve::{ControlPoint, EvaluatedFrame, nurbs::CubicNurbsSegmentCache};
+        use oneiroi_nodes::curve::{ControlPoint, EvaluatedFrame, nurbs::CurveSegment};
 
         let labels = |ty: &TypeInfo| {
             components(ty).map(|all| all.into_iter().map(|c| c.label).collect::<Vec<_>>())
@@ -4592,7 +4605,7 @@ mod tests {
             Some(vec!["x".into(), "y".into(), "z".into(), "weight".into()])
         );
         // Curves and frames are linked, never typed in.
-        assert_eq!(labels(&CubicNurbsSegmentCache::INFO), None);
+        assert_eq!(labels(&CurveSegment::INFO), None);
         assert_eq!(labels(&EvaluatedFrame::INFO), None);
     }
 
@@ -4601,7 +4614,10 @@ mod tests {
         let (mut document, [curve, circle, sweep, mesh]) = meshed();
         let points = Target::Input(curve, "points".into());
         let fields = document.fields(&points).unwrap();
-        assert_eq!((fields.components.len(), fields.card), (4, Card::Many));
+        assert_eq!(
+            (fields.components.len(), fields.cardinality),
+            (4, Cardinality::Many)
+        );
         let count = fields.elements.len();
         assert!(count >= 4);
 
@@ -4632,7 +4648,10 @@ mod tests {
 
         // A single number has no elements to add or take out.
         let tolerance = Target::Input(mesh, "tolerance".into());
-        assert_eq!(document.fields(&tolerance).unwrap().card, Card::One);
+        assert_eq!(
+            document.fields(&tolerance).unwrap().cardinality,
+            Cardinality::One
+        );
         assert!(!document.add_element(&tolerance) && !document.remove_element(&tolerance, 0));
         assert!(document.set_component(&tolerance, 0, 0, "0.05"));
         assert_eq!(document.input_text(mesh, "tolerance").unwrap().0, "0.05");
@@ -4908,7 +4927,7 @@ mod tests {
         // The output is what the parts are: curves, a list of them.
         let view = document.view(join).unwrap();
         assert_eq!(document.hue(&view.outputs[0].ty), Hue::Amber);
-        assert_eq!(view.outputs[0].card, Card::Grouped);
+        assert_eq!(view.outputs[0].cardinality, Cardinality::Grouped);
         assert!(
             view.inputs[0].label.contains("NURBS Curve"),
             "{}",

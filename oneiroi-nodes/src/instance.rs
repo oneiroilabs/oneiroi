@@ -13,8 +13,8 @@ use std::marker::PhantomData;
 use glam::{Mat3, Quat, Vec3};
 use oneiroi_core::{
     node::{
-        Caps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
-        PortDecl,
+        DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
+        Outputs, PortDecl,
     },
     shader::{ALIGNED_WGSL, ROTATE_WGSL, SIMILARITY_WGSL},
     tasks::TaskPool,
@@ -27,9 +27,9 @@ pub use oneiroi_core::types::Align;
 use crate::{
     curve::{
         EvaluatedFrame, Profile, SweptPatch, TubePatch,
-        nurbs::{CubicNurbsSegmentCache, MovingFrame},
+        nurbs::{CurveSegment, MovingFrame},
     },
-    generic::version,
+    generic::variant,
     parallel::{self, Cost},
     primitive::Circle,
 };
@@ -222,10 +222,10 @@ fn realize_offsets(group: u32) -> u32 {
 
 pub(crate) use realize_wgsl;
 
-impl Shape for CubicNurbsSegmentCache {
+impl Shape for CurveSegment {
     const INSTANCES: TypeInfo = TypeInfo::instances(
         "instances<cubic_nurbs_segment>",
-        &<CubicNurbsSegmentCache as DataType>::INFO,
+        &<CurveSegment as DataType>::INFO,
     );
     const INSTANCES_LABEL: &'static str = "Curve instances";
 
@@ -237,14 +237,14 @@ impl Shape for CubicNurbsSegmentCache {
     }
 }
 
-impl Placeable for CubicNurbsSegmentCache {
+impl Placeable for CurveSegment {
     fn placed(&self, place: &Placement) -> Self {
-        CubicNurbsSegmentCache::placed(self, place.rotation, place.scale, place.offset)
+        CurveSegment::placed(self, place.rotation, place.scale, place.offset)
     }
 
     const REALIZE_WGSL: &'static str = realize_wgsl!(
         "
-alias Shape = CubicNurbsSegmentCache;
+alias Shape = CurveSegment;
 
 fn placed(value: Shape, place: Placement) -> Shape {
     return curve_placed(value, place);
@@ -798,7 +798,7 @@ fn instance_offsets(point: u32) -> u32 {
                 words: Some(|inputs| instance_total(inputs).words()),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The offsets of the shape, for the total.
         reads: &[4],
         accepts: None,
@@ -859,7 +859,7 @@ fn instance_offsets(point: u32) -> u32 {
                 words: Some(|inputs| instance_instances_total(inputs).words()),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The total of the instances which are put onto the points.
         reads: &[7],
         accepts: None,
@@ -916,7 +916,7 @@ fn transform_offsets(group: u32) -> u32 {
                 }),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The offsets of the shape, for the total.
         reads: &[4],
         accepts: None,
@@ -967,7 +967,7 @@ fn transform_rows(index: u32) -> InstanceRow {
                 words: Some(|inputs| inputs.total(0).words()),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The total of the instances which are put further.
         reads: &[7],
         accepts: None,
@@ -1011,7 +1011,7 @@ impl<P: Placeable> Ports<P> {
                 words: None,
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The total of the instances.
         reads: &[3],
         accepts: None,
@@ -1061,7 +1061,7 @@ impl<P: Placeable> Ports<P> {
 /// Makes `S` something which can be placed: by [`INSTANCE`] and
 /// [`TRANSFORM`], given itself or instances of it.
 pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
-    let versions = [
+    let variants = [
         (
             &INSTANCE,
             S::NAME,
@@ -1095,8 +1095,8 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::TRANSFORM_INSTANCES_GPU,
         ),
     ];
-    for (generic, ty, inputs, outputs, cpu, gpu) in versions {
-        let node = version(generic, ty, |id| NodeDef {
+    for (generic, ty, inputs, outputs, cpu, gpu) in variants {
+        let node = variant(generic, ty, |id| NodeDef {
             id,
             inputs,
             outputs,
@@ -1104,7 +1104,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             cpu,
             gpu,
         });
-        registry.register_instance(generic, node);
+        registry.register_variant(generic, node);
     }
     // Instances are drawn like the shape, each where it is.
     if let Some(drawable) = registry.drawable(&S::INFO).copied() {
@@ -1119,7 +1119,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
 /// which can be copied back into it.
 pub fn register_placeable<P: Placeable>(registry: &mut NodeRegistry) {
     register_shape::<P>(registry);
-    let node = version(&REALIZE, P::INSTANCES.name, |id| NodeDef {
+    let node = variant(&REALIZE, P::INSTANCES.name, |id| NodeDef {
         id,
         inputs: Ports::<P>::REALIZE,
         outputs: Ports::<P>::REALIZE_OUT,
@@ -1127,11 +1127,11 @@ pub fn register_placeable<P: Placeable>(registry: &mut NodeRegistry) {
         cpu: realize::<P>,
         gpu: Ports::<P>::REALIZE_GPU,
     });
-    registry.register_instance(&REALIZE, node);
+    registry.register_variant(&REALIZE, node);
 }
 
 pub fn register(registry: &mut NodeRegistry) {
-    register_placeable::<CubicNurbsSegmentCache>(registry);
+    register_placeable::<CurveSegment>(registry);
     register_placeable::<TubePatch>(registry);
     register_placeable::<SweptPatch>(registry);
     register_shape::<Circle>(registry);
@@ -1152,7 +1152,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
                   are, and copied only where something needs the shapes themselves.",
         });
     }
-    of::<CubicNurbsSegmentCache>(meta);
+    of::<CurveSegment>(meta);
     of::<TubePatch>(meta);
     of::<SweptPatch>(meta);
     of::<Circle>(meta);
@@ -1183,7 +1183,7 @@ mod tests {
         [4., 0., -1., 1.],
     ];
 
-    fn bent() -> Vec<CubicNurbsSegmentCache> {
+    fn bent() -> Vec<CurveSegment> {
         let points: Vec<_> = BENT
             .map(|p| crate::curve::ControlPoint::from(p).homogeneous())
             .into();
@@ -1332,7 +1332,7 @@ mod tests {
         let t = b.constant::<f32>(&[]);
         let frames = b.node(&SAMPLE_CURVE, &[spine, count, spacing, t]).unwrap()[0];
         let (shape, shape_offsets) = crate::curve::example_curves(&[5, 6]);
-        let shape_slot = b.param_grouped("shape", CubicNurbsSegmentCache::INFO, &[]);
+        let shape_slot = b.param_grouped("shape", CurveSegment::INFO, &[]);
         let scale = b.constant(&[0.5f32]);
         let placed =
             crate::with_defaults(&mut b, &registry, &INSTANCE, &[frames, shape_slot, scale])
@@ -1364,7 +1364,7 @@ mod tests {
         let (elements, _) = engine.prototype_keys(&instance, "instances").unwrap();
         assert_eq!(
             engine
-                .read::<CubicNurbsSegmentCache>(&instance, "copies")
+                .read::<CurveSegment>(&instance, "copies")
                 .unwrap()
                 .len(),
             4 * shape.len()
@@ -1372,9 +1372,7 @@ mod tests {
         assert!(engine.output_key(&instance, "frames").is_some());
         // The shape is referred to, stored once.
         assert_eq!(
-            engine
-                .fetch_key::<CubicNurbsSegmentCache>(elements)
-                .unwrap(),
+            engine.fetch_key::<CurveSegment>(elements).unwrap(),
             &shape[..]
         );
 
@@ -1382,9 +1380,7 @@ mod tests {
             .read::<EvaluatedFrame>(&instance, "frames")
             .unwrap()
             .to_vec();
-        let copies = engine
-            .read::<CubicNurbsSegmentCache>(&instance, "copies")
-            .unwrap();
+        let copies = engine.read::<CurveSegment>(&instance, "copies").unwrap();
         let groups = engine.groups(&instance, "copies").unwrap();
         let per = shape.len() as u32;
         let first = shape_offsets[1];

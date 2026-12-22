@@ -1,6 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use oneiroi_core::{
-    node::{Caps, Drawable, GpuKernel, GpuOutput, Inputs, Outputs, PortDecl, Topology},
+    node::{DeviceCaps, Drawable, GpuKernel, GpuOutput, Inputs, Outputs, PortDecl, Topology},
     types::{DataType, Field, FieldType, Layout, Scalar},
     wgsl,
 };
@@ -73,7 +73,7 @@ fn sweep_pieces() -> u32 {
 }
 
 fn sweep_piece(
-    segment: CubicNurbsSegmentCache,
+    segment: CurveSegment,
     curve: u32,
     piece: u32,
     along: vec2<f32>,
@@ -183,7 +183,7 @@ node! {
                 len: |inputs| inputs.len(0).min(1),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             reads: &[],
             accepts: None,
             examples: &[

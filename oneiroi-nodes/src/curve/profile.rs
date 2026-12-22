@@ -1,7 +1,7 @@
 use oneiroi_core::{types::DataType, wgsl};
 
 use super::{
-    nurbs::CubicNurbsSegmentCache,
+    nurbs::CurveSegment,
     sweep::{PatchKind, Piece, SweptPatch},
 };
 use crate::surface::Surface;
@@ -40,7 +40,7 @@ pub trait Profile: DataType + Sync {
     fn patch(piece: &Piece, profile: &[Self], index: usize) -> Self::Patch;
 
     /// The same for the GPU: `alias Patch`, `fn sweep_pieces() -> u32` and
-    /// `fn sweep_piece(segment: CubicNurbsSegmentCache, curve: u32, piece:
+    /// `fn sweep_piece(segment: CurveSegment, curve: u32, piece:
     /// u32, along: vec2<f32>, kind: u32, miter_start: vec4<f32>,
     /// miter_end: vec4<f32>, span: vec2<f32>, scale: vec4<f32>) -> Patch`,
     /// behind `curve.wgsl`, `fractions.wgsl` and `sweep.wgsl`, which make
@@ -59,7 +59,7 @@ pub trait Profile: DataType + Sync {
 /// The inputs of a sweep along the single curve `spine` as words: the
 /// spine, `profile`, whether the ends are capped and the polyline `scale`.
 pub(crate) fn sweep_single_example<P: Profile>(
-    spine: &[CubicNurbsSegmentCache],
+    spine: &[CurveSegment],
     profile: &[P],
     ends: u32,
     scale: Option<&[(f32, f32)]>,
@@ -70,12 +70,12 @@ pub(crate) fn sweep_single_example<P: Profile>(
 }
 
 /// The curve of [`super::nodes::example_curves`] of as many `points`.
-pub(crate) fn example_curve(points: usize) -> Vec<CubicNurbsSegmentCache> {
+pub(crate) fn example_curve(points: usize) -> Vec<CurveSegment> {
     super::nodes::example_curves(&[points]).0
 }
 
 /// Curve `index` of [`cornered_spine`]: 0 turns twice, 1 is closed.
-pub(crate) fn cornered_curve(index: usize) -> Vec<CubicNurbsSegmentCache> {
+pub(crate) fn cornered_curve(index: usize) -> Vec<CurveSegment> {
     let (spine, offsets) = cornered_spine();
     spine[offsets[index] as usize..offsets[index + 1] as usize].to_vec()
 }
@@ -95,7 +95,7 @@ pub(crate) fn sweep_example<P: Profile>(
 /// [`sweep_example`] along `spine` with the offsets `offsets`, scaled by
 /// `scale`: polylines through its points, a curve of the scale for each.
 pub(crate) fn sweep_example_along<P: Profile>(
-    spine: &[CubicNurbsSegmentCache],
+    spine: &[CurveSegment],
     offsets: &[u32],
     profile: &[P],
     ends: u32,
@@ -131,7 +131,7 @@ pub(crate) const LATE: &[(f32, f32)] = &[(0.0, 1.0), (0.3, 1.2), (0.85, 1.0), (1
 
 /// Curves with corners and one which is closed, to sweep: a polyline which
 /// turns twice, and a rectangle.
-pub(crate) fn cornered_spine() -> (Vec<CubicNurbsSegmentCache>, Vec<u32>) {
+pub(crate) fn cornered_spine() -> (Vec<CurveSegment>, Vec<u32>) {
     use glam::Vec3;
     let turns = super::polyline(
         &[
@@ -152,9 +152,7 @@ pub(crate) fn cornered_spine() -> (Vec<CubicNurbsSegmentCache>, Vec<u32>) {
 
 /// Where along the whole curve each of its segments starts and ends, as
 /// fractions of its length.
-pub(crate) fn fractions(
-    segments: &[CubicNurbsSegmentCache],
-) -> impl Iterator<Item = [f32; 2]> + '_ {
+pub(crate) fn fractions(segments: &[CurveSegment]) -> impl Iterator<Item = [f32; 2]> + '_ {
     let total = segments
         .last()
         .map_or(1.0, |last| last.cumulative_length())
@@ -168,7 +166,7 @@ pub(crate) fn fractions(
 /// A NURBS curve as profile. Only its x and y are used. Every segment of
 /// it sweeps out patches of its own, so a corner between two of them
 /// stays a sharp edge.
-impl Profile for CubicNurbsSegmentCache {
+impl Profile for CurveSegment {
     type Patch = SweptPatch;
 
     fn pieces(profile: usize) -> usize {
@@ -188,7 +186,7 @@ fn sweep_pieces() -> u32 {
 }
 
 fn sweep_piece(
-    segment: CubicNurbsSegmentCache,
+    segment: CurveSegment,
     curve: u32,
     piece: u32,
     along: vec2<f32>,
@@ -206,7 +204,7 @@ fn sweep_piece(
     const SWEEP_EXAMPLES: &'static [fn() -> Vec<Vec<u32>>] = &[
         || sweep_example(&[6, 5], &square_profile(), 0),
         || sweep_example(&[7], &square_profile()[..1], 1),
-        || sweep_example::<CubicNurbsSegmentCache>(&[6], &[], 0),
+        || sweep_example::<CurveSegment>(&[6], &[], 0),
         || {
             let (spine, offsets) = cornered_spine();
             sweep_example_along(&spine, &offsets, &square_profile(), 0, &[])
@@ -220,7 +218,7 @@ fn sweep_piece(
     const SWEEP_SINGLE_EXAMPLES: &'static [fn() -> Vec<Vec<u32>>] = &[
         || sweep_single_example(&example_curve(6), &square_profile(), 0, None),
         || sweep_single_example(&example_curve(7), &square_profile()[..1], 1, None),
-        || sweep_single_example::<CubicNurbsSegmentCache>(&example_curve(6), &[], 0, None),
+        || sweep_single_example::<CurveSegment>(&example_curve(6), &[], 0, None),
         || sweep_single_example(&cornered_curve(0), &square_profile(), 0, None),
         || sweep_single_example(&cornered_curve(1), &square_profile(), 0, Some(LATE)),
         || sweep_single_example(&example_curve(7), &square_profile(), 0, Some(SPIKE)),
@@ -228,7 +226,7 @@ fn sweep_piece(
 }
 
 /// A square as a curve, with straight edges and sharp corners.
-fn square_profile() -> Vec<CubicNurbsSegmentCache> {
+fn square_profile() -> Vec<CurveSegment> {
     let corners = [
         (0.2, -0.2),
         (0.2, 0.2),

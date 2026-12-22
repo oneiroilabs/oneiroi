@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     material::{BakePlan, ConstantKind, MaterialDecl, MaterialSettings, TextureDecl},
-    node::{Card, GenericNode, Groups, Items, NodeDef, NodeRegistry, PortType},
+    node::{Cardinality, GenericNode, Groups, Items, NodeDef, NodeRegistry, PortType},
     program::{
         Op, OpKind, OutputDecl, ParamDecl, Program, ProgramId, ProgramSet, Prototype, SlotDecl,
         SlotId, SlotSource, groups_param, prototype_param, total_param,
@@ -39,14 +39,14 @@ pub enum BuildError {
         expected: &'static str,
         found: &'static str,
     },
-    /// Every port is fine on its own, but there is no version of the
+    /// Every port is fine on its own, but there is no variant of the
     /// generic node for these data types together.
     Unresolved { target: String },
     /// A call for each element has to be given something to take the
     /// elements of.
     Element { target: String },
     /// A port takes a single element and is given a list.
-    Card { target: String, port: String },
+    Cardinality { target: String, port: String },
     /// A program which gives or takes instances is called for each element.
     Instances { target: String },
     /// A join is given nothing to join.
@@ -88,12 +88,12 @@ impl fmt::Display for BuildError {
                 "`{target}.{port}` expects a `{expected}` but `{found}` is none"
             ),
             Self::Unresolved { target } => {
-                write!(f, "`{target}` has no version for these inputs")
+                write!(f, "`{target}` has no variant for these inputs")
             }
             Self::Element { target } => {
                 write!(f, "`{target}` is called for each element of nothing")
             }
-            Self::Card { target, port } => {
+            Self::Cardinality { target, port } => {
                 write!(
                     f,
                     "`{target}.{port}` takes a single value but is given a list"
@@ -151,14 +151,14 @@ impl ProgramBuilder {
     }
 
     fn push_slot(&mut self, ty: TypeInfo, source: SlotSource) -> SlotId {
-        let card = match &source {
-            SlotSource::Const { words, .. } if words.len() == ty.words as usize => Card::One,
-            _ => Card::Many,
+        let cardinality = match &source {
+            SlotSource::Const { words, .. } if words.len() == ty.words as usize => Cardinality::One,
+            _ => Cardinality::Many,
         };
         self.slots.push(SlotDecl {
             ty,
             source,
-            card,
+            cardinality,
             groups: None,
             prototype: None,
             total: None,
@@ -166,10 +166,10 @@ impl ProgramBuilder {
         SlotId(self.slots.len() as u32 - 1)
     }
 
-    /// How many things `slot` holds, see [`Card::items`].
+    /// How many things `slot` holds, see [`Cardinality::items`].
     pub fn items(&self, slot: SlotId) -> Items {
         let slot = self.slot(slot);
-        slot.card.items(&slot.ty)
+        slot.cardinality.items(&slot.ty)
     }
 
     fn slot_mut(&mut self, slot: SlotId) -> &mut SlotDecl {
@@ -232,7 +232,7 @@ impl ProgramBuilder {
     /// [`ProgramBuilder::param_words`] for a parameter of a single element.
     pub fn param_one(&mut self, name: impl Into<String>, ty: TypeInfo, default: &[u32]) -> SlotId {
         let slot = self.param_words(name, ty, default);
-        self.slot_mut(slot).card = Card::One;
+        self.slot_mut(slot).cardinality = Cardinality::One;
         ("one", slot).hash(&mut self.hasher);
         slot
     }
@@ -250,7 +250,7 @@ impl ProgramBuilder {
         let groups = self.param_words(groups_param(&name), u32::INFO, &[]);
         self.params.last_mut().unwrap().hidden = true;
         let decl = self.slot_mut(slot);
-        decl.card = Card::Grouped;
+        decl.cardinality = Cardinality::Grouped;
         decl.groups = Some(groups);
         ("grouped", slot).hash(&mut self.hasher);
         slot
@@ -290,8 +290,8 @@ impl ProgramBuilder {
         }
         for (port, slot) in node.inputs.iter().zip(inputs) {
             self.check(node.id, port.name, port.ty, *slot)?;
-            if !self.items(*slot).fits(port.card.items(&port.ty)) {
-                return Err(BuildError::Card {
+            if !self.items(*slot).fits(port.cardinality.items(&port.ty)) {
+                return Err(BuildError::Cardinality {
                     target: node.id.into(),
                     port: port.name.into(),
                 });
@@ -328,9 +328,9 @@ impl ProgramBuilder {
         let mut own = slots[visible..].iter();
         let mut totals = slots[visible + node.hidden_outputs().count()..].iter();
         for (port, slot) in node.outputs.iter().zip(&slots) {
-            let groups = match (port.card, port.groups) {
-                (Card::Grouped, Groups::Own) => own.next().copied(),
-                (Card::Grouped, Groups::Like(input)) => self.slot(inputs[input]).groups,
+            let groups = match (port.cardinality, port.groups) {
+                (Cardinality::Grouped, Groups::Own) => own.next().copied(),
+                (Cardinality::Grouped, Groups::Like(input)) => self.slot(inputs[input]).groups,
                 _ => None,
             };
             let prototype = port.prototype.map(|input| self.shape_of(inputs[input]));
@@ -341,10 +341,10 @@ impl ProgramBuilder {
                     .followed()
                     .all(|input| self.items(inputs[input]) == Items::One);
             let decl = self.slot_mut(*slot);
-            decl.card = match (port.card, groups) {
-                _ if single => Card::One,
-                (Card::Grouped, None) => Card::Many,
-                (card, _) => card,
+            decl.cardinality = match (port.cardinality, groups) {
+                _ if single => Cardinality::One,
+                (Cardinality::Grouped, None) => Cardinality::Many,
+                (cardinality, _) => cardinality,
             };
             decl.groups = groups;
             decl.prototype = prototype;
@@ -393,7 +393,7 @@ impl ProgramBuilder {
         }
     }
 
-    /// Adds the version of `generic` which fits the data types of `inputs`.
+    /// Adds the variant of `generic` which fits the data types of `inputs`.
     pub fn generic(
         &mut self,
         registry: &NodeRegistry,
@@ -480,7 +480,7 @@ impl ProgramBuilder {
                 Some(slot) => {
                     self.check(&program.name, &param.name, ty, slot)?;
                     if !self.items(slot).fits(program.items(param.slot)) {
-                        return Err(BuildError::Card {
+                        return Err(BuildError::Cardinality {
                             target: program.name.clone(),
                             port: param.name.clone(),
                         });
@@ -542,12 +542,12 @@ impl ProgramBuilder {
         for (output, slot) in program.outputs.iter().zip(slots) {
             let grouped = each || program.slot(output.slot).groups.is_some();
             let groups = grouped.then(|| *hidden.next().unwrap());
-            let card = program.slot(output.slot).card;
+            let cardinality = program.slot(output.slot).cardinality;
             let decl = self.slot_mut(*slot);
             decl.groups = groups;
-            decl.card = match groups {
-                Some(_) => Card::Grouped,
-                None => card,
+            decl.cardinality = match groups {
+                Some(_) => Cardinality::Grouped,
+                None => cardinality,
             };
         }
         // The shapes of instances come back behind all offsets.
@@ -605,10 +605,10 @@ impl ProgramBuilder {
 
         // Only the element goes in, so a single one can be passed for a
         // parameter which takes a single one.
-        let card = self.slot(source).card;
-        self.slot_mut(source).card = Card::One;
+        let cardinality = self.slot(source).cardinality;
+        self.slot_mut(source).cardinality = Cardinality::One;
         let arguments = self.arguments(programs, callee, args);
-        self.slot_mut(source).card = card;
+        self.slot_mut(source).cardinality = cardinality;
         let (mut inputs, mut types) = arguments?;
 
         // Behind the arguments: what the elements are taken in groups of.
@@ -695,27 +695,27 @@ impl ProgramBuilder {
         }
         let slots = self.push_op(OpKind::Join { grouped, starts }, inputs, types);
         let decl = self.slot_mut(slots[0]);
-        decl.card = match grouped {
-            true => Card::Grouped,
-            false => Card::Many,
+        decl.cardinality = match grouped {
+            true => Cardinality::Grouped,
+            false => Cardinality::Many,
         };
         decl.groups = grouped.then(|| slots[1]);
         let starts = starts.then(|| slots[slots.len() - 1]);
         if let Some(starts) = starts {
-            self.slot_mut(starts).card = Card::Many;
+            self.slot_mut(starts).cardinality = Cardinality::Many;
         }
         Ok((slots[0], starts))
     }
 
-    /// The elements of the parts `parts` of `value`, where `starts` says,
-    /// the starts of [`ProgramBuilder::join_starts`]: see [`OpKind::Run`].
-    pub fn run(&mut self, value: SlotId, starts: SlotId, parts: Range<u32>) -> SlotId {
+    /// The elements which `inputs` of a join have in `value`, by the
+    /// `starts` of [`ProgramBuilder::join_starts`]: see [`OpKind::Slice`].
+    pub fn slice(&mut self, value: SlotId, starts: SlotId, inputs: Range<u32>) -> SlotId {
         let ty = self.slot_type(value);
-        let (first, end) = (parts.start, parts.end);
-        ("run", first, end, value, starts).hash(&mut self.hasher);
-        let kind = OpKind::Run { first, end };
+        let (first, end) = (inputs.start, inputs.end);
+        ("slice", first, end, value, starts).hash(&mut self.hasher);
+        let kind = OpKind::Slice { first, end };
         let slot = self.push_op(kind, vec![value, starts], vec![ty])[0];
-        self.slot_mut(slot).card = Card::Many;
+        self.slot_mut(slot).cardinality = Cardinality::Many;
         slot
     }
 

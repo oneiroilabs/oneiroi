@@ -37,15 +37,15 @@ pub trait Executor {
     /// itself has nothing to do.
     fn download(&mut self, _store: &mut Store, _keys: &[ContentKey]) {}
 
-    /// Stores the values of `parts`, one after the other, as the value of
-    /// `output`. Every part is in the store already.
+    /// Stores the values of `inputs`, one after the other, as the value of
+    /// `output`. Every input is in the store already.
     ///
     /// A backend which keeps values to itself does it without bringing
     /// them over, see [`Executor::gather_pieces`].
-    fn gather(&mut self, store: &mut Store, parts: &[ContentKey], output: ContentKey) {
-        let pieces: Vec<Piece> = parts
+    fn gather(&mut self, store: &mut Store, inputs: &[ContentKey], output: ContentKey) {
+        let pieces: Vec<Piece> = inputs
             .iter()
-            .filter_map(|part| Some(Piece::whole(*part, store.get(*part)?.len)))
+            .filter_map(|input| Some(Piece::whole(*input, store.get(*input)?.len)))
             .collect();
         self.gather_pieces(store, &pieces, output);
     }

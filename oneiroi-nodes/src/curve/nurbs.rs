@@ -29,9 +29,9 @@ pub const RMF_STEPS: u32 = 31;
 /// store. The layout is the one of the WGSL struct with the same name.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
-pub struct CubicNurbsSegmentCache {
+pub struct CurveSegment {
     /// Columns are the coefficients of t^3, t^2, t and 1.
-    monomial_basis: [[f32; 4]; 4],
+    coefficients: [[f32; 4]; 4],
 
     length: f32,
     cumulative_length: f32,
@@ -42,14 +42,14 @@ pub struct CubicNurbsSegmentCache {
     rmf_end_normal: [f32; 3],
 }
 
-impl DataType for CubicNurbsSegmentCache {
+impl DataType for CurveSegment {
     const NAME: &'static str = "cubic_nurbs_segment";
-    const WGSL: &'static str = "CubicNurbsSegmentCache";
+    const WGSL: &'static str = "CurveSegment";
     /// A curve is all of its segments.
     const PARTS: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
-        Field::new("monomial_basis", FieldType::Mat4),
+        Field::new("coefficients", FieldType::Mat4),
         Field::new("length", FieldType::F32),
         Field::new("cumulative_length", FieldType::F32),
         Field::new("rmf_start_normal", FieldType::Vec3),
@@ -60,7 +60,7 @@ impl DataType for CubicNurbsSegmentCache {
 describe_type! {
     /// A smooth curve, as the cubic segments it is made of. A group of
     /// segments is one curve.
-    CubicNurbsSegmentCache { label: "Curve", hue: Amber }
+    CurveSegment { label: "Curve", hue: Amber }
 }
 
 /// The two vectors a normal is stored relative to. They only depend on the
@@ -79,10 +79,10 @@ fn reference_basis(tangent: Vec3) -> (Vec3, Vec3) {
     (n_ref, b_ref)
 }
 
-impl CubicNurbsSegmentCache {
-    fn from_basis(monomial_basis: Mat4) -> Self {
+impl CurveSegment {
+    fn from_basis(coefficients: Mat4) -> Self {
         Self {
-            monomial_basis: monomial_basis.to_cols_array_2d(),
+            coefficients: coefficients.to_cols_array_2d(),
             ..Self::zeroed()
         }
     }
@@ -97,7 +97,7 @@ impl CubicNurbsSegmentCache {
         let normal = reference_basis(along.normalize_or_zero()).0.to_array();
         let length = along.length();
         Self {
-            monomial_basis: [
+            coefficients: [
                 [0.0; 4],
                 [0.0; 4],
                 along.extend(0.0).to_array(),
@@ -123,7 +123,7 @@ impl CubicNurbsSegmentCache {
     pub fn translated(&self, offset: Vec3) -> Self {
         let mut moved = *self;
         // The columns are homogeneous, so the offset scales with the weight.
-        for column in &mut moved.monomial_basis {
+        for column in &mut moved.coefficients {
             let weight = column[3];
             for (value, offset) in column.iter_mut().zip(offset.to_array()) {
                 *value += offset * weight;
@@ -138,7 +138,7 @@ impl CubicNurbsSegmentCache {
     /// without any scale or mirroring of its own.
     pub fn placed(&self, rotation: Mat3, scale: f32, offset: Vec3) -> Self {
         let mut placed = *self;
-        for column in &mut placed.monomial_basis {
+        for column in &mut placed.coefficients {
             // Homogeneous, so the offset is scaled by the weight.
             let point =
                 rotation * Vec3::new(column[0], column[1], column[2]) * scale + offset * column[3];
@@ -153,7 +153,7 @@ impl CubicNurbsSegmentCache {
 
     /// Position, velocity and unit tangent at `u` in `0..=1`.
     pub fn evaluate(&self, u: f32) -> (Vec3, Vec3, Vec3) {
-        let m = Mat4::from_cols_array_2d(&self.monomial_basis);
+        let m = Mat4::from_cols_array_2d(&self.coefficients);
         let (a, b, c, d) = (m.col(0), m.col(1), m.col(2), m.col(3));
 
         let at = |u: f32| {
@@ -184,7 +184,7 @@ impl CubicNurbsSegmentCache {
     /// The four homogeneous control points of the segment as a cubic
     /// Bézier piece: `xyz` times the weight, and the weight.
     pub fn bezier(&self) -> [Vec4; 4] {
-        let m = Mat4::from_cols_array_2d(&self.monomial_basis);
+        let m = Mat4::from_cols_array_2d(&self.coefficients);
         let (a, b, c, d) = (m.col(0), m.col(1), m.col(2), m.col(3));
         [d, d + c / 3.0, d + (c * 2.0 + b) / 3.0, a + b + c + d]
     }
@@ -194,7 +194,7 @@ impl CubicNurbsSegmentCache {
     /// coefficients: the point and the derivative at `0` are the last two
     /// columns, and at `1` the sums of all of them.
     pub fn end_tangents(&self) -> (Vec3, Vec3) {
-        let m = Mat4::from_cols_array_2d(&self.monomial_basis);
+        let m = Mat4::from_cols_array_2d(&self.coefficients);
         let (a, b, c, d) = (m.col(0), m.col(1), m.col(2), m.col(3));
         // The derivative of the projected point, up to a positive factor.
         let at = |point: Vec4, derivative: Vec4, u: f32| {
@@ -303,7 +303,7 @@ pub fn clamped_uniform_knots(num_points: usize) -> Vec<f32> {
 
 /// Turns the control points (with their weight in `w`) and knots of a cubic
 /// NURBS into its segments. Returns nothing if they do not describe a curve.
-pub fn extract_segments(points: &[Vec4], knots: &[f32]) -> Vec<CubicNurbsSegmentCache> {
+pub fn extract_segments(points: &[Vec4], knots: &[f32]) -> Vec<CurveSegment> {
     if points.len() < 4 || knots.len() != points.len() + 4 {
         return Vec::new();
     }
@@ -323,7 +323,7 @@ pub fn extract_segments(points: &[Vec4], knots: &[f32]) -> Vec<CubicNurbsSegment
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
 pub struct NurbsPiece {
-    monomial_basis: [[f32; 4]; 4],
+    coefficients: [[f32; 4]; 4],
     start_tangent: [f32; 3],
     length: f32,
     end_tangent: [f32; 3],
@@ -339,7 +339,7 @@ impl DataType for NurbsPiece {
     const WGSL: &'static str = "NurbsPiece";
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
-        Field::new("monomial_basis", FieldType::Mat4),
+        Field::new("coefficients", FieldType::Mat4),
         Field::new("start_tangent", FieldType::Vec3),
         Field::new("length", FieldType::F32),
         Field::new("end_tangent", FieldType::Vec3),
@@ -372,7 +372,7 @@ impl NurbsPiece {
         }
         let column = |v: Vec3| v.extend(0.0).to_array();
         Self {
-            monomial_basis: segment.monomial_basis,
+            coefficients: segment.coefficients,
             start_tangent: local.evaluate(0.0).2.to_array(),
             length: local.length_until(1.0),
             end_tangent: tangent.to_array(),
@@ -400,7 +400,7 @@ impl NurbsPiece {
 /// its ends. The frame starts out from the reference of the first tangent,
 /// turns with the tangent where segments meet at a corner, and is carried
 /// across each segment by its transport.
-pub fn join(pieces: &[NurbsPiece]) -> Vec<CubicNurbsSegmentCache> {
+pub fn join(pieces: &[NurbsPiece]) -> Vec<CurveSegment> {
     let Some(first) = pieces.first() else {
         return Vec::new();
     };
@@ -416,8 +416,8 @@ pub fn join(pieces: &[NurbsPiece]) -> Vec<CubicNurbsSegmentCache> {
             normal = piece.transport() * normal;
             tangent = Vec3::from_array(piece.end_tangent);
             total += piece.length;
-            CubicNurbsSegmentCache {
-                monomial_basis: piece.monomial_basis,
+            CurveSegment {
+                coefficients: piece.coefficients,
                 length: piece.length,
                 cumulative_length: total,
                 rmf_start_normal: start_normal,
@@ -444,7 +444,7 @@ pub fn polyline_edges(points: usize, closed: bool) -> usize {
 /// see [`polyline_edges`]. A point which repeats the one before it makes
 /// an edge of no length, which stands still and keeps the frame of the
 /// edge before it. The GPU makes them the same way, see `curve.polyline`.
-pub fn polyline_segments(points: &[Vec3], closed: bool) -> Vec<CubicNurbsSegmentCache> {
+pub fn polyline_segments(points: &[Vec3], closed: bool) -> Vec<CurveSegment> {
     let count = polyline_edges(points.len(), closed);
     let edge = |index: usize| (points[index], points[(index + 1) % points.len()]);
     // The frame starts at the first edge which heads somewhere.
@@ -460,7 +460,7 @@ pub fn polyline_segments(points: &[Vec3], closed: bool) -> Vec<CubicNurbsSegment
     (0..count)
         .map(|index| {
             let (start, end) = edge(index);
-            let mut segment = CubicNurbsSegmentCache::straight(start, end);
+            let mut segment = CurveSegment::straight(start, end);
             let direction = (end - start).normalize_or_zero();
             if direction != Vec3::ZERO {
                 normal = turn(tangent, direction, normal);
@@ -536,11 +536,7 @@ fn span_origin(points: &[Vec4], span: usize) -> Vec3 {
 
 /// The segment of the span which starts at knot `span`, moved by minus
 /// its origin, and that origin. Moved back by it, it is the segment.
-fn local_span_segment(
-    points: &[Vec4],
-    knots: &[f32],
-    span: usize,
-) -> (CubicNurbsSegmentCache, Vec3) {
+fn local_span_segment(points: &[Vec4], knots: &[f32], span: usize) -> (CurveSegment, Vec3) {
     let origin = span_origin(points, span);
     let (a, b) = (knots[span], knots[span + 1]);
     let bezier = [[a, a, a], [a, a, b], [a, b, b], [b, b, b]]
@@ -552,10 +548,7 @@ fn local_span_segment(
         Vec4::new(1.0, 0.0, 0.0, 0.0),
     );
     let points = Mat4::from_cols(bezier[0], bezier[1], bezier[2], bezier[3]);
-    (
-        CubicNurbsSegmentCache::from_basis(points * bezier_basis),
-        origin,
-    )
+    (CurveSegment::from_basis(points * bezier_basis), origin)
 }
 
 /// The blossom of the span at the three parameters `at`: de Boor's
@@ -596,7 +589,7 @@ pub fn locate(num_segments: usize, t: f32) -> (usize, f32) {
 /// A Cubic Nurbs curve that can be evaluated extremly efficiently on the CPU and GPU.
 #[derive(Debug, Clone)]
 pub struct CubicNurbs {
-    segments: Vec<CubicNurbsSegmentCache>,
+    segments: Vec<CurveSegment>,
 }
 
 impl CubicNurbs {
@@ -614,7 +607,7 @@ impl CubicNurbs {
         }
     }
 
-    pub fn segments(&self) -> &[CubicNurbsSegmentCache] {
+    pub fn segments(&self) -> &[CurveSegment] {
         &self.segments
     }
 

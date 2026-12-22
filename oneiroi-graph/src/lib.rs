@@ -19,7 +19,7 @@ use std::{
     fmt,
 };
 
-use oneiroi_core::node::Card;
+use oneiroi_core::node::Cardinality;
 use serde::{Deserialize, Serialize};
 
 pub mod examples;
@@ -81,7 +81,7 @@ impl From<u32> for Value {
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
     /// A node from the registry, by its id. Generic nodes are named by the
-    /// id of the generic node, never by the one of a version.
+    /// id of the generic node, never by the one of a variant.
     Node(String),
     /// Another graph, by its name.
     Graph(String),
@@ -272,8 +272,8 @@ pub struct GraphParam {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ty: Option<String>,
     /// How many elements it carries, if it has a type of its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card: Option<Card>,
+    #[serde(rename = "card", default, skip_serializing_if = "Option::is_none")]
+    pub cardinality: Option<Cardinality>,
     /// What it is unless it is set. Without one it is the default of the
     /// first port it is linked to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -286,7 +286,7 @@ impl GraphParam {
         Self {
             name: name.into(),
             ty: None,
-            card: None,
+            cardinality: None,
             default: None,
         }
     }
@@ -941,7 +941,7 @@ impl Graph {
                             && param.ty.is_none()
                         {
                             param.ty = Some("vec3".into());
-                            param.card = Some(Card::One);
+                            param.cardinality = Some(Cardinality::One);
                             param.default.get_or_insert_with(|| {
                                 Value::F32(Self::LINE_ENDS[index].1.to_vec())
                             });

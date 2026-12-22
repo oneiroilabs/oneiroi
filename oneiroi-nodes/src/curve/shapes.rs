@@ -7,22 +7,22 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use glam::{Vec2, Vec3, Vec4};
 use oneiroi_core::{
     node::{
-        Caps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry, Outputs,
-        PortDecl,
+        DeviceCaps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
+        Outputs, PortDecl,
     },
     types::DataType,
 };
 
-use super::nurbs::{CubicNurbsSegmentCache, extract_segments, polyline_edges, polyline_segments};
+use super::nurbs::{CurveSegment, extract_segments, polyline_edges, polyline_segments};
 use crate::{
-    generic::version,
+    generic::variant,
     primitive::{Circle, Rectangle},
 };
 
 /// Cubic Bézier pieces, each its four homogeneous control points, as the
 /// segments of one curve: every piece becomes a segment of its own, so
 /// where two of them meet at an angle the curve has a sharp corner.
-pub(crate) fn pieces_to_curve(pieces: &[[Vec4; 4]]) -> Vec<CubicNurbsSegmentCache> {
+pub(crate) fn pieces_to_curve(pieces: &[[Vec4; 4]]) -> Vec<CurveSegment> {
     let Some(first) = pieces.first() else {
         return Vec::new();
     };
@@ -67,7 +67,7 @@ fn quarter_arc(center: Vec3, from: Vec3, to: Vec3) -> [Vec4; 4] {
 /// The curve through `points` with straight edges between them, and one
 /// back to the first if it is `closed`. Points which repeat the one before
 /// them are left out: an edge of no length has no direction.
-pub fn polyline(points: &[Vec3], closed: bool) -> Vec<CubicNurbsSegmentCache> {
+pub fn polyline(points: &[Vec3], closed: bool) -> Vec<CurveSegment> {
     let mut corners: Vec<Vec3> = Vec::with_capacity(points.len() + 1);
     for point in points {
         if corners
@@ -91,12 +91,12 @@ pub fn polyline(points: &[Vec3], closed: bool) -> Vec<CubicNurbsSegmentCache> {
 /// well, like a circle.
 pub trait Outline: DataType + Sync {
     /// The curve along it, counter-clockwise, as the segments of one curve.
-    fn curve(&self) -> Vec<CubicNurbsSegmentCache>;
+    fn curve(&self) -> Vec<CurveSegment>;
 }
 
 /// Four quarter arcs from the `x` axis on, like the circle runs.
 impl Outline for Circle {
-    fn curve(&self) -> Vec<CubicNurbsSegmentCache> {
+    fn curve(&self) -> Vec<CurveSegment> {
         let radius = self.radius().abs();
         if radius == 0.0 {
             return Vec::new();
@@ -117,7 +117,7 @@ impl Outline for Circle {
 /// From the lower right corner up, with a quarter arc for every round
 /// corner.
 impl Outline for Rectangle {
-    fn curve(&self) -> Vec<CubicNurbsSegmentCache> {
+    fn curve(&self) -> Vec<CurveSegment> {
         let half = self.size() * 0.5;
         if half.min_element() <= 0.0 {
             return Vec::new();
@@ -174,7 +174,7 @@ generic_node! {
         }
         outputs {
             /// Their curves, counter-clockwise, one for each shape.
-            port GenericPort::exact::<CubicNurbsSegmentCache>("curve").grouped(), "Curves";
+            port GenericPort::exact::<CurveSegment>("curve").grouped(), "Curves";
         }
     }
 }
@@ -182,7 +182,7 @@ generic_node! {
 /// Makes `T` an outline: [`TO_CURVE`] takes it, and so does every port
 /// which takes a curve.
 pub fn register_outline<T: Outline>(registry: &mut NodeRegistry) {
-    let node = version(&TO_CURVE, T::NAME, |id| NodeDef {
+    let node = variant(&TO_CURVE, T::NAME, |id| NodeDef {
         id,
         inputs: OutlinePorts::<T>::INPUTS,
         outputs: OutlinePorts::<T>::OUTPUTS,
@@ -190,14 +190,14 @@ pub fn register_outline<T: Outline>(registry: &mut NodeRegistry) {
         cpu: to_curve::<T>,
         gpu: &[],
     });
-    registry.register_instance(&TO_CURVE, node);
+    registry.register_variant(&TO_CURVE, node);
 }
 
 struct OutlinePorts<T>(std::marker::PhantomData<T>);
 
 impl<T: Outline> OutlinePorts<T> {
     const INPUTS: &'static [PortDecl] = &[PortDecl::new::<T>("shape")];
-    const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<CubicNurbsSegmentCache>("curve")
+    const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<CurveSegment>("curve")
         .grouped()
         .follows(&[0])];
 }
@@ -209,9 +209,7 @@ fn to_curve<T: Outline>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 }
 
 /// Curves one after the other, and where each starts.
-fn curves(
-    curves: impl Iterator<Item = Vec<CubicNurbsSegmentCache>>,
-) -> (Vec<CubicNurbsSegmentCache>, Vec<u32>) {
+fn curves(curves: impl Iterator<Item = Vec<CurveSegment>>) -> (Vec<CurveSegment>, Vec<u32>) {
     let mut segments = Vec::new();
     let mut offsets = vec![0];
     for curve in curves {
@@ -278,7 +276,7 @@ node! {
         }
         outputs {
             /// The polyline.
-            port PortDecl::new::<CubicNurbsSegmentCache>("curve").one();
+            port PortDecl::new::<CurveSegment>("curve").one();
         }
         cpu: polyline_node,
         gpu: &[GpuKernel {
@@ -289,7 +287,7 @@ node! {
                 len: polyline_len,
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             // Whether it is closed, which is a parameter where it is not
             // linked to anything.
             reads: &[1],
@@ -354,14 +352,14 @@ mod tests {
 
     use super::*;
 
-    fn length(curve: &[CubicNurbsSegmentCache]) -> f32 {
+    fn length(curve: &[CurveSegment]) -> f32 {
         curve
             .last()
             .map_or(0.0, |segment| segment.cumulative_length())
     }
 
     /// Points all along `curve`, a few on every segment.
-    fn points(curve: &[CubicNurbsSegmentCache]) -> Vec<Vec3> {
+    fn points(curve: &[CurveSegment]) -> Vec<Vec3> {
         curve
             .iter()
             .flat_map(|segment| (0..=16).map(|step| segment.evaluate(step as f32 / 16.0).0))
@@ -403,7 +401,7 @@ mod tests {
             (Vec3::new(1.0, -2.0, 0.5), Vec3::new(-3.0, 4.0, 2.5)),
             (Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, -2.0)),
         ] {
-            let line = CubicNurbsSegmentCache::straight(start, end);
+            let line = CurveSegment::straight(start, end);
             let [through] = polyline(&[start, end], false)[..] else {
                 panic!("two points make one segment");
             };
@@ -477,7 +475,7 @@ mod tests {
     #[test]
     fn a_line_of_no_length_stands_still() {
         let point = Vec3::new(1.0, 2.0, 3.0);
-        let line = CubicNurbsSegmentCache::straight(point, point);
+        let line = CurveSegment::straight(point, point);
         assert_eq!(line.length(), 0.0);
         for u in [0.0, 0.5, 1.0] {
             let (position, _, tangent) = line.evaluate(u);

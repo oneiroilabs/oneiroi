@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::{
     material::ShaderOp,
-    node::{Card, NodeDef, PortDecl},
+    node::{Cardinality, NodeDef, PortDecl},
     types::{DataType, PortDefault, Trait, TypeInfo},
 };
 
@@ -24,10 +24,10 @@ pub struct GenericPort {
     pub ty: PortType,
     /// Only meaningful for inputs with an exact type.
     pub default: PortDefault,
-    /// Every version has the same. Where the groups of an output come
-    /// from can differ between the versions.
-    pub card: Card,
-    /// See [`PortDecl::choices`]. Every version has the same.
+    /// Every variant has the same. Where the groups of an output come
+    /// from can differ between the variants.
+    pub cardinality: Cardinality,
+    /// See [`PortDecl::choices`]. Every variant has the same.
     pub choices: &'static [&'static str],
 }
 
@@ -37,7 +37,7 @@ impl GenericPort {
             name,
             ty: PortType::Exact(T::INFO),
             default: PortDefault::EMPTY,
-            card: Card::Many,
+            cardinality: Cardinality::Many,
             choices: &[],
         }
     }
@@ -49,7 +49,7 @@ impl GenericPort {
             name,
             ty: PortType::Exact(ty),
             default: PortDefault::EMPTY,
-            card: Card::Many,
+            cardinality: Cardinality::Many,
             choices: &[],
         }
     }
@@ -59,14 +59,14 @@ impl GenericPort {
             name,
             ty: PortType::Trait(tr),
             default: PortDefault::EMPTY,
-            card: Card::Many,
+            cardinality: Cardinality::Many,
             choices: &[],
         }
     }
 
     /// See [`PortDecl::with_default`]. A port of a trait takes a default
     /// of any type: what it has while nothing is linked to it, as a value
-    /// of that type, which picks the version for it.
+    /// of that type, which picks the variant for it.
     pub const fn with_default<T: DataType>(mut self, values: &'static [T]) -> Self {
         self.default = PortDefault::of(values);
         if let PortType::Exact(ty) = &self.ty {
@@ -91,18 +91,18 @@ impl GenericPort {
     }
 
     pub const fn one(mut self) -> Self {
-        self.card = Card::One;
+        self.cardinality = Cardinality::One;
         self
     }
 
     pub const fn grouped(mut self) -> Self {
-        self.card = Card::Grouped;
+        self.cardinality = Cardinality::Grouped;
         self
     }
 
     /// See [`PortDecl::choices`].
     pub const fn choices(mut self, choices: &'static [&'static str]) -> Self {
-        self.card = Card::One;
+        self.cardinality = Cardinality::One;
         self.choices = choices;
         if self.default.is_empty() {
             self.default = PortDefault::of::<u32>(&[0]);
@@ -110,14 +110,14 @@ impl GenericPort {
         self
     }
 
-    /// The port of a version which has `ty` for the trait. It only has the
+    /// The port of a variant which has `ty` for the trait. It only has the
     /// default if that is of its type.
-    const fn version(&self, ty: TypeInfo) -> PortDecl {
+    const fn variant(&self, ty: TypeInfo) -> PortDecl {
         let mut port = PortDecl::of(self.name, ty);
         if self.default.fits(&ty) {
             port.default = self.default;
         }
-        port.card = self.card;
+        port.cardinality = self.cardinality;
         port.choices = self.choices;
         port
     }
@@ -137,11 +137,11 @@ pub struct GenericNode {
 }
 
 impl GenericNode {
-    /// The `N` inputs of the version which has `types` for the ports which
+    /// The `N` inputs of the variant which has `types` for the ports which
     /// take a trait, one for each of them in turn. Everything else about
     /// them is only said here.
     pub const fn inputs_of<const N: usize>(&self, types: &[TypeInfo]) -> [PortDecl; N] {
-        assert!(self.inputs.len() == N, "a version has as many inputs");
+        assert!(self.inputs.len() == N, "a variant has as many inputs");
         let mut ports = [PortDecl::new::<u32>(""); N];
         let (mut index, mut next) = (0, 0);
         while index < N {
@@ -153,7 +153,7 @@ impl GenericNode {
                     types[next - 1]
                 }
             };
-            ports[index] = port.version(ty);
+            ports[index] = port.variant(ty);
             index += 1;
         }
         assert!(next == types.len(), "a type for every port of a trait");
@@ -253,7 +253,7 @@ pub struct ScatterTypes {
 
 struct Generic {
     node: &'static GenericNode,
-    instances: Vec<&'static NodeDef>,
+    variants: Vec<&'static NodeDef>,
 }
 
 /// All nodes known to an application, by id.
@@ -268,8 +268,8 @@ pub struct NodeRegistry {
     implementors: HashMap<&'static str, Vec<TypeInfo>>,
     /// By the name of the data type.
     drawables: HashMap<&'static str, Drawable>,
-    /// What the versions of material nodes which work per pixel are to
-    /// lowering, by the id of the version.
+    /// What the variants of material nodes which work per pixel are to
+    /// lowering, by the id of the variant.
     shaders: HashMap<&'static str, ShaderOp>,
     /// Nodes which are never placed by hand, by id.
     hidden: std::collections::HashSet<&'static str>,
@@ -287,7 +287,7 @@ impl NodeRegistry {
     pub fn register(&mut self, node: &'static NodeDef) {
         for port in node.inputs.iter().filter(|port| !port.choices.is_empty()) {
             assert!(
-                port.ty == u32::INFO && port.card == Card::One,
+                port.ty == u32::INFO && port.cardinality == Cardinality::One,
                 "`{}` of `{}` has choices, so it has to be a single `u32`",
                 port.name,
                 node.id
@@ -305,16 +305,16 @@ impl NodeRegistry {
         }
     }
 
-    /// Registers `node` as the version of `generic` for the data types of
+    /// Registers `node` as the variant of `generic` for the data types of
     /// its ports. Those types implement the traits of the ports from now on.
     ///
     /// Panics when the ports of the two do not line up.
-    pub fn register_instance(&mut self, generic: &'static GenericNode, node: &'static NodeDef) {
+    pub fn register_variant(&mut self, generic: &'static GenericNode, node: &'static NodeDef) {
         let lines_up = |generic: &[GenericPort], node: &[PortDecl]| {
             generic.len() == node.len()
                 && generic.iter().zip(node).all(|(generic, port)| {
                     generic.name == port.name
-                        && generic.card == port.card
+                        && generic.cardinality == port.cardinality
                         && generic.choices == port.choices
                         && match generic.ty {
                             PortType::Exact(ty) => ty == port.ty,
@@ -324,24 +324,24 @@ impl NodeRegistry {
         };
         assert!(
             lines_up(generic.inputs, node.inputs) && lines_up(generic.outputs, node.outputs),
-            "`{}` is not a version of `{}`",
+            "`{}` is not a variant of `{}`",
             node.id,
             generic.id
         );
 
         self.register(node);
         let inputs = generic.inputs.iter().zip(node.inputs);
-        for (port, version) in inputs.chain(generic.outputs.iter().zip(node.outputs)) {
+        for (port, variant) in inputs.chain(generic.outputs.iter().zip(node.outputs)) {
             if let PortType::Trait(tr) = port.ty {
                 let types = self.implementors.entry(tr.name).or_default();
-                if !types.contains(&version.ty) {
-                    types.push(version.ty);
+                if !types.contains(&variant.ty) {
+                    types.push(variant.ty);
                 }
             }
         }
         let entry = self.generics.entry(generic.id).or_insert(Generic {
             node: generic,
-            instances: Vec::new(),
+            variants: Vec::new(),
         });
         assert!(
             std::ptr::eq(entry.node, generic),
@@ -349,32 +349,32 @@ impl NodeRegistry {
             generic.id
         );
         if !entry
-            .instances
+            .variants
             .iter()
             .any(|known| std::ptr::eq(*known, node))
         {
-            entry.instances.push(node);
+            entry.variants.push(node);
         }
     }
 
     /// Registers `node`, a node which works per pixel, as `op`: lowering
     /// puts it into the shader of a material instead of running it, so its
-    /// kernels are never called. A version of a generic node is registered
-    /// as one with [`NodeRegistry::register_instance`] too.
+    /// kernels are never called. A variant of a generic node is registered
+    /// as one with [`NodeRegistry::register_variant`] too.
     pub fn register_shader(&mut self, node: &'static NodeDef, op: ShaderOp) {
         self.register(node);
         self.shaders.insert(node.id, op);
     }
 
-    /// What `node` is to a material, if it is a version which works per
+    /// What `node` is to a material, if it is a variant which works per
     /// pixel.
     pub fn shader(&self, node: &NodeDef) -> Option<ShaderOp> {
         self.shaders.get(node.id).copied()
     }
 
-    /// The version of `generic` whose inputs are of the types `inputs`.
+    /// The variant of `generic` whose inputs are of the types `inputs`.
     pub fn resolve(&self, generic: &GenericNode, inputs: &[TypeInfo]) -> Option<&'static NodeDef> {
-        self.instances(generic)
+        self.variants(generic)
             .iter()
             .find(|node| {
                 node.inputs.len() == inputs.len()
@@ -391,7 +391,7 @@ impl NodeRegistry {
     /// takes instances as its only input and gives the shape. It is put in
     /// front of a port which takes a shape where instances are linked.
     /// Lets `conversion` turn values into others implicitly: a value
-    /// linked to a port which does not take it goes through the version of
+    /// linked to a port which does not take it goes through the variant of
     /// `conversion` whose input is its type and whose output the port takes.
     /// Copying instances back into their shape is one, making a curve of a
     /// circle another.
@@ -420,7 +420,7 @@ impl NodeRegistry {
         takes: impl Fn(&TypeInfo) -> bool,
     ) -> Option<(&'static GenericNode, TypeInfo)> {
         self.conversions.iter().find_map(|conversion| {
-            self.instances(conversion)
+            self.variants(conversion)
                 .iter()
                 .find(|node| node.inputs[0].ty == *from && takes(&node.outputs[0].ty))
                 .map(|node| (*conversion, node.outputs[0].ty))
@@ -484,19 +484,19 @@ impl NodeRegistry {
     }
 
     /// The ids of everything an artist places by hand, sorted: the generic
-    /// nodes, and the nodes which are no version of one, unless hidden.
+    /// nodes, and the nodes which are no variant of one, unless hidden.
     pub fn palette(&self) -> Vec<&'static str> {
-        let versions: std::collections::HashSet<_> = self
+        let variants: std::collections::HashSet<_> = self
             .generics
             .values()
-            .flat_map(|generic| generic.instances.iter().map(|node| node.id))
+            .flat_map(|generic| generic.variants.iter().map(|node| node.id))
             .collect();
         let generics = self.generics.keys().copied();
         let plain = self
             .nodes
             .keys()
             .copied()
-            .filter(|id| !versions.contains(id));
+            .filter(|id| !variants.contains(id));
         let mut ids: Vec<_> = generics
             .chain(plain)
             .filter(|id| !self.is_hidden(id))
@@ -505,11 +505,11 @@ impl NodeRegistry {
         ids
     }
 
-    /// Every registered version of a generic node.
-    pub fn instances(&self, generic: &GenericNode) -> &[&'static NodeDef] {
+    /// Every registered variant of a generic node.
+    pub fn variants(&self, generic: &GenericNode) -> &[&'static NodeDef] {
         self.generics
             .get(generic.id)
-            .map_or(&[], |generic| generic.instances.as_slice())
+            .map_or(&[], |generic| generic.variants.as_slice())
     }
 
     /// Every data type that implements `tr`, in the order they came.

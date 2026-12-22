@@ -18,7 +18,7 @@ struct SweepCap {
 
 // Where a cap is and how far out its point at `u` is, the same as `cap` on
 // the CPU.
-fn sweep_cap(segment: CubicNurbsSegmentCache, kind: u32, u: f32) -> SweepCap {
+fn sweep_cap(segment: CurveSegment, kind: u32, u: f32) -> SweepCap {
     let at_end = kind == PatchKind_End;
     let frame = curve_frame(segment, select(0.0, 1.0, at_end));
     var scale = 0.0;
@@ -62,7 +62,7 @@ struct SweepRow {
 }
 
 // The ring at `u` of a patch of `kind` which covers `span` of `spine`.
-fn sweep_row(spine: CubicNurbsSegmentCache, kind: u32, span: vec2<f32>, scale: vec4<f32>, u: f32) -> SweepRow {
+fn sweep_row(spine: CurveSegment, kind: u32, span: vec2<f32>, scale: vec4<f32>, u: f32) -> SweepRow {
     if (kind != PatchKind_Side) {
         let cap = sweep_cap(spine, kind, u);
         return SweepRow(cap.frame, 0.0, cap.scale, 0.0, cap.facing);
@@ -80,7 +80,7 @@ fn sweep_row(spine: CubicNurbsSegmentCache, kind: u32, span: vec2<f32>, scale: v
 
 // How far the spine runs from the start of its curve to `u` of a patch
 // which covers `span` of `spine`, the same as `spine_meters` on the CPU.
-fn sweep_spine_meters(spine: CubicNurbsSegmentCache, span: vec2<f32>, u: f32) -> f32 {
+fn sweep_spine_meters(spine: CurveSegment, span: vec2<f32>, u: f32) -> f32 {
     return spine.cumulative_length - spine.length + curve_length_until(spine, mix(span.x, span.y, u));
 }
 

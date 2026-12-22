@@ -97,7 +97,7 @@ impl Program {
                 SlotDecl {
                     ty: decl.ty,
                     source,
-                    card: decl.card,
+                    cardinality: decl.cardinality,
                     groups: decl.groups.map(map),
                     prototype: decl.prototype.map(|p| Prototype {
                         elements: map(p.elements),

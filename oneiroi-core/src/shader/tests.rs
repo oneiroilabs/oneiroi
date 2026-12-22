@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     material::{MaterialSettings, standard_material},
-    node::{Caps, Drawable, GpuKernel, GpuOutput, NodeDef, PortDecl, Topology},
+    node::{DeviceCaps, Drawable, GpuKernel, GpuOutput, NodeDef, PortDecl, Topology},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
@@ -47,7 +47,7 @@ fn node(wgsl: &'static str) -> (NodeDef, GpuKernel) {
             len: |inputs| inputs.len(0),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[],
@@ -126,7 +126,7 @@ fn structs_can_be_made_of_structs() {
             len: |inputs| inputs.len(0),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[],
@@ -211,7 +211,7 @@ fn groups_can_be_read_and_made() {
                 words: None,
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[],

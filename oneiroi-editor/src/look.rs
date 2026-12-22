@@ -6,7 +6,7 @@ use iced::Color;
 use iced_nodegraph::{PinBrackets, PinFill};
 use oneiroi_core::{
     material::Shaded,
-    node::{Card, Items},
+    node::{Cardinality, Items},
 };
 use oneiroi_nodes::meta::Hue;
 
@@ -64,13 +64,13 @@ pub struct PinLook {
 }
 
 /// How many items a pin carries: a whole shape is one, however many
-/// elements it is made of. See [`Card::items`].
-pub fn items(card: Card, ty: &PinType) -> Items {
+/// elements it is made of. See [`Cardinality::items`].
+pub fn items(cardinality: Cardinality, ty: &PinType) -> Items {
     match ty {
-        PinType::Exact(ty) => card.items(ty),
+        PinType::Exact(ty) => cardinality.items(ty),
         // Any type of a trait is seen as a shape.
-        PinType::Trait(_) => card.items_of(true),
-        PinType::Unknown => card.items_of(false),
+        PinType::Trait(_) => cardinality.items_of(true),
+        PinType::Unknown => cardinality.items_of(false),
     }
 }
 
@@ -95,7 +95,7 @@ pub fn fill(ty: &PinType) -> PinFill {
 pub fn pin_look(document: &Document, port: &PortView) -> PinLook {
     PinLook {
         color: color(document.hue(&port.ty)),
-        brackets: brackets(items(port.card, &port.ty)),
+        brackets: brackets(items(port.cardinality, &port.ty)),
         fill: fill(&port.ty),
     }
 }
@@ -156,7 +156,7 @@ pub fn port_tip(document: &Document, port: &PortView) -> String {
         "**{}** · {}, {}",
         port.label,
         ty,
-        count(items(port.card, &port.ty))
+        count(items(port.cardinality, &port.ty))
     );
     if !port.doc.trim().is_empty() {
         tip += "\n\n";
@@ -192,25 +192,28 @@ mod tests {
     #[test]
     fn a_shape_made_of_parts_is_one() {
         use oneiroi_core::types::DataType;
-        use oneiroi_nodes::curve::{EvaluatedFrame, nurbs::CubicNurbsSegmentCache};
+        use oneiroi_nodes::curve::{EvaluatedFrame, nurbs::CurveSegment};
 
-        let look = |card, ty| brackets(items(card, &PinType::Exact(ty)));
+        let look = |cardinality, ty| brackets(items(cardinality, &PinType::Exact(ty)));
         // The segments of a curve are one curve, with offsets a list of them.
         assert_eq!(
-            look(Card::Many, CubicNurbsSegmentCache::INFO),
+            look(Cardinality::Many, CurveSegment::INFO),
             PinBrackets::None
         );
         assert_eq!(
-            look(Card::Grouped, CubicNurbsSegmentCache::INFO),
+            look(Cardinality::Grouped, CurveSegment::INFO),
             PinBrackets::Square
         );
         // Frames are each one, so in groups they are a list of lists.
-        assert_eq!(look(Card::Many, EvaluatedFrame::INFO), PinBrackets::Square);
         assert_eq!(
-            look(Card::Grouped, EvaluatedFrame::INFO),
+            look(Cardinality::Many, EvaluatedFrame::INFO),
+            PinBrackets::Square
+        );
+        assert_eq!(
+            look(Cardinality::Grouped, EvaluatedFrame::INFO),
             PinBrackets::Curly
         );
-        assert_eq!(look(Card::One, f32::INFO), PinBrackets::None);
+        assert_eq!(look(Cardinality::One, f32::INFO), PinBrackets::None);
     }
 
     #[test]

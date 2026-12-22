@@ -15,7 +15,7 @@ fn polyline_direction(index: u32) -> vec4<f32> {
     return vec4<f32>(curve_normalize_or_zero(edge), length(edge));
 }
 
-fn polyline_segment(index: u32) -> CubicNurbsSegmentCache {
+fn polyline_segment(index: u32) -> CurveSegment {
     // The frame starts at the first edge which heads somewhere.
     var tangent = vec3<f32>(0.0);
     let count = stage_directions_len();
@@ -39,7 +39,7 @@ fn polyline_segment(index: u32) -> CubicNurbsSegmentCache {
     let start = in_points(index);
     let edge = polyline_edge(index);
     let len = stage_directions(index).w;
-    return CubicNurbsSegmentCache(
+    return CurveSegment(
         mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(edge, 0.0), vec4<f32>(start, 1.0)),
         len,
         total,

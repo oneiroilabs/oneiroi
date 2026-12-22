@@ -50,7 +50,7 @@ pub trait Described {
 /// to `meta`.
 #[cfg(feature = "meta")]
 pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
-    use curve::{EvaluatedFrame, SweptPatch, TubePatch, nurbs::CubicNurbsSegmentCache};
+    use curve::{EvaluatedFrame, SweptPatch, TubePatch, nurbs::CurveSegment};
     use glam::{Vec2, Vec3};
 
     for node in [
@@ -95,7 +95,7 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         Vec2::META,
         Vec3::META,
         curve::ControlPoint::META,
-        CubicNurbsSegmentCache::META,
+        CurveSegment::META,
         EvaluatedFrame::META,
         primitive::Circle::META,
         primitive::Rectangle::META,

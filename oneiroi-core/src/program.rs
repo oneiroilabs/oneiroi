@@ -18,7 +18,7 @@ use std::hash::Hash;
 
 use crate::{
     material::MaterialDecl,
-    node::{Card, Items, NodeDef},
+    node::{Cardinality, Items, NodeDef},
     store::ContentKey,
     types::TypeInfo,
 };
@@ -50,7 +50,7 @@ pub enum SlotSource {
 pub struct SlotDecl {
     pub ty: TypeInfo,
     pub source: SlotSource,
-    pub card: Card,
+    pub cardinality: Cardinality,
     /// The offsets of its groups, a `u32` slot, if it is grouped.
     pub groups: Option<SlotId>,
     /// For instances: the shape they refer to.
@@ -131,23 +131,24 @@ pub enum OpKind {
     /// element of the first input, then every element of the second and
     /// so on. Nothing after it can tell that it was several.
     ///
-    /// Its inputs are the parts, and then, if it is `grouped`, the offsets
-    /// of every part. Its output is the parts together, and then, if it is
-    /// `grouped`, its offsets: each part brings its groups along, and a
-    /// part without groups is one group. With `starts`, a last output says
-    /// at which element every part starts, and then how many there are in
-    /// all: what the CPU knows of their lengths, never read back.
+    /// Its inputs are the values, and then, if it is `grouped`, the offsets
+    /// of each. Its output is the joined value, and then, if it is
+    /// `grouped`, its offsets: each input keeps its groups, and one without
+    /// groups is one group. With `starts`, a last output says at which
+    /// element every input starts, and then how many elements there are in
+    /// all. The CPU knows these from the lengths, nothing is read back.
     Join {
         grouped: bool,
         starts: bool,
     },
-    /// The elements of parts `first` up to `end` of its first input, where
-    /// its second input says they start: the starts of a [`OpKind::Join`]
-    /// of the parts which made the value, or of anything which keeps the
-    /// elements of it where they are. Nothing is copied: the run is a part
-    /// of the value, and only the CPU knows where it starts. Its output is
-    /// a plain list of elements, without groups.
-    Run {
+    /// The elements which inputs `first` up to `end` of a [`OpKind::Join`]
+    /// have in a value: in the join itself, or in what a node made of it
+    /// which keeps its elements where they are. Its inputs are that value
+    /// and the starts of the join.
+    ///
+    /// Its output is a list without groups. Nothing is copied: it is an
+    /// alias into the value, and only the CPU knows where it starts.
+    Slice {
         first: u32,
         end: u32,
     },
@@ -191,10 +192,10 @@ impl Program {
         &self.slots[slot.0 as usize]
     }
 
-    /// How many things `slot` holds, see [`Card::items`].
+    /// How many things `slot` holds, see [`Cardinality::items`].
     pub fn items(&self, slot: SlotId) -> Items {
         let slot = self.slot(slot);
-        slot.card.items(&slot.ty)
+        slot.cardinality.items(&slot.ty)
     }
 
     /// The outputs somebody reads, without the hidden ones.
@@ -269,8 +270,8 @@ impl Program {
             .map(|output| output.slot)
             .chain(slots.clone().filter_map(|slot| slot.groups))
             .chain(slots.flat_map(|slot| {
-                let along = slot.prototype.zip(slot.total);
-                along
+                let companions = slot.prototype.zip(slot.total);
+                companions
                     .map(|(p, total)| [p.elements, p.groups, total])
                     .into_iter()
                     .flatten()

@@ -10,7 +10,7 @@
 use glam::{IVec3, Vec3};
 use oneiroi_core::{
     material::{Fineness, Known, Shaded},
-    node::{Caps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
+    node::{DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
     types::DataType,
 };
 
@@ -92,10 +92,10 @@ fn noise_octaves(point: vec3<f32>, detail: f32, roughness: f32, footprint: f32, 
     };
 }
 
-/// See [`noise_wgsl`]: the library both versions of [`NOISE`] call.
+/// See [`noise_wgsl`]: the library both variants of [`NOISE`] call.
 pub(super) const NOISE_WGSL: &str = noise_wgsl!();
 
-/// The version per pixel: the footprint is how far the point moves from
+/// The variant per pixel: the footprint is how far the point moves from
 /// one pixel to the next.
 pub(super) const NOISE_PIXELS_WGSL: &str = "
 fn noise_pixels(vectors: vec3<f32>, scale: f32, detail: f32, roughness: f32, tile: f32) -> f32 {
@@ -160,7 +160,7 @@ fn noise(index: u32) -> f32 {
             len: |inputs| inputs.len(0),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[
@@ -264,7 +264,7 @@ fn value(point: Vec3, wrap: i32) -> f32 {
     blend(blend(x00, x10, s.y), blend(x01, x11, s.y), s.z)
 }
 
-/// Noise of `point`, between `0` and `1`, as every version works it out.
+/// Noise of `point`, between `0` and `1`, as every variant works it out.
 /// `footprint` is how far apart the pixels it is seen at are, in units of
 /// `point`: octaves finer than that fade out. `0` keeps them all.
 pub fn noise(point: Vec3, detail: f32, roughness: f32, footprint: f32) -> f32 {
@@ -294,7 +294,7 @@ pub fn tiled_noise(point: Vec3, detail: f32, roughness: f32, footprint: f32, til
     0.5 + 0.5 * sum / total.max(1e-6)
 }
 
-/// How fine the version per pixel is: its finest octave is `2^detail`
+/// How fine the variant per pixel is: its finest octave is `2^detail`
 /// cells per unit of the point, and a bake keeps an octave whole only
 /// where a texel is at most a quarter of its cells wide (see `seen` in
 /// [`noise`]), measured the way `fwidth` measures it, which is up to `√2`

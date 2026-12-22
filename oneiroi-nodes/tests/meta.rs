@@ -57,7 +57,7 @@ fn every_node_port_type_and_trait_is_described() {
             errors.push(format!("{}: not described", node.id));
             continue;
         };
-        // A version of a generic node is described by it, with its ports.
+        // A variant of a generic node is described by it, with its ports.
         if described.id == node.id {
             let inputs: Vec<_> = node.inputs.iter().map(|port| port.name).collect();
             let outputs: Vec<_> = node.outputs.iter().map(|port| port.name).collect();
@@ -132,7 +132,7 @@ fn documentation_reads_as_markdown() {
     let (_, meta) = registries();
     let sweep = meta
         .node("curve.sweep<circle>")
-        .expect("a version is described by its generic node");
+        .expect("a variant is described by its generic node");
     assert_eq!(sweep.label, "Sweep");
     let doc = oneiroi_nodes::meta::markdown(sweep.doc);
     assert!(

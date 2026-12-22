@@ -135,7 +135,7 @@ fn an_arc_is_round() {
 }
 
 /// A closed curve around the `z` axis at `z`, of `segments` exact arcs.
-fn ring(radius: f32, z: f32, segments: usize) -> Vec<CubicNurbsSegmentCache> {
+fn ring(radius: f32, z: f32, segments: usize) -> Vec<CurveSegment> {
     let pieces: Vec<_> = (0..segments)
         .map(|k| {
             let step = TAU / segments as f32;
@@ -196,7 +196,7 @@ fn a_smooth_loft_goes_through_every_curve() {
         ring(1.2, 2.0, 4),
         ring(1.0, 3.0, 4),
     ];
-    let curves: Vec<&[CubicNurbsSegmentCache]> = rings.iter().map(Vec::as_slice).collect();
+    let curves: Vec<&[CurveSegment]> = rings.iter().map(Vec::as_slice).collect();
     let patches = loft(&curves, LoftMode::Smooth);
     assert_eq!(patches.len(), 3 * 4);
     for (k, ring) in rings.iter().enumerate() {

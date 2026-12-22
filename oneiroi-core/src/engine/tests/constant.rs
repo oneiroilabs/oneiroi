@@ -97,9 +97,9 @@ fn the_edge_of_the_constant_part_stays_for_as_long_as_the_program() {
     // anymore once they ran. What was used in a frame stays for it.
     engine.end_frame(0);
     engine.end_frame(0);
-    let edge = engine.statics.get(id).unwrap().edge.len();
-    assert_eq!(edge, 2);
-    assert_eq!(engine.store().len(), edge);
+    let boundary = engine.statics.get(id).unwrap().constant_boundary.len();
+    assert_eq!(boundary, 2);
+    assert_eq!(engine.store().len(), boundary);
     assert_eq!(
         engine.read::<f32>(&instance, "constant"),
         Some(&[2.0, 4.0, 6.0][..])

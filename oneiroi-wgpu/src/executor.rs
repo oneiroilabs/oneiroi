@@ -16,7 +16,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use oneiroi_core::{
     engine::{CpuExecutor, Executor, Metrics, Phases, Piece, Work},
-    node::{Caps, NodeDef},
+    node::{DeviceCaps, NodeDef},
     shader::ShaderError,
     store::{ContentKey, KeyMap, Store},
     tasks::TaskPool,
@@ -121,7 +121,7 @@ pub const SMALL_ON_CPU: usize = 4096;
 pub struct GpuExecutor {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    caps: Caps,
+    caps: DeviceCaps,
     cpu: CpuExecutor,
     /// `None` when the device lacks [`FEATURES`].
     bindless: Option<Bindless>,
@@ -203,7 +203,7 @@ impl GpuExecutor {
             eprintln!("oneiroi: the GPU device was lost ({reason:?}): {message}");
         });
         let features = device.features();
-        let caps = Caps {
+        let caps = DeviceCaps {
             subgroups: features.contains(wgpu::Features::SUBGROUP),
             mesh_shaders: features.contains(wgpu::Features::EXPERIMENTAL_MESH_SHADER),
         };
@@ -296,7 +296,7 @@ impl GpuExecutor {
     }
 
     /// What the device can do, which decides the kernels that are used.
-    pub fn caps(&self) -> Caps {
+    pub fn caps(&self) -> DeviceCaps {
         self.caps
     }
 

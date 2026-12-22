@@ -8,7 +8,7 @@ pub struct PortDecl {
     pub ty: TypeInfo,
     /// Only meaningful for inputs.
     pub default: PortDefault,
-    pub card: Card,
+    pub cardinality: Cardinality,
     /// Only meaningful for grouped outputs.
     pub groups: Groups,
     /// Only meaningful for outputs of instances: the input whose shape
@@ -30,7 +30,7 @@ impl PortDecl {
             name,
             ty: T::INFO,
             default: PortDefault::EMPTY,
-            card: Card::Many,
+            cardinality: Cardinality::Many,
             groups: Groups::Own,
             prototype: None,
             choices: &[],
@@ -44,7 +44,7 @@ impl PortDecl {
             name,
             ty,
             default: PortDefault::EMPTY,
-            card: Card::Many,
+            cardinality: Cardinality::Many,
             groups: Groups::Own,
             prototype: None,
             choices: &[],
@@ -84,7 +84,7 @@ impl PortDecl {
 
     /// A port of a single element.
     pub const fn one(mut self) -> Self {
-        self.card = Card::One;
+        self.cardinality = Cardinality::One;
         self
     }
 
@@ -92,7 +92,7 @@ impl PortDecl {
     /// index: an editor offers their names instead of a number. It starts
     /// at the first one. The kernel reads it with [`Inputs::choice`].
     pub const fn choices(mut self, choices: &'static [&'static str]) -> Self {
-        self.card = Card::One;
+        self.cardinality = Cardinality::One;
         self.choices = choices;
         if self.default.is_empty() {
             self.default = PortDefault::of::<u32>(&[0]);
@@ -103,7 +103,7 @@ impl PortDecl {
     /// An input which gets the groups of what is linked to it, or an
     /// output whose groups the node makes: see [`Outputs::set_groups`].
     pub const fn grouped(mut self) -> Self {
-        self.card = Card::Grouped;
+        self.cardinality = Cardinality::Grouped;
         self.groups = Groups::Own;
         self
     }
@@ -111,7 +111,7 @@ impl PortDecl {
     /// An output which is grouped the same way as the input `input`: one
     /// element for each of its elements, or as many in every group.
     pub const fn grouped_like(mut self, input: usize) -> Self {
-        self.card = Card::Grouped;
+        self.cardinality = Cardinality::Grouped;
         self.groups = Groups::Like(input);
         self.follows = 1 << input;
         self
@@ -136,10 +136,10 @@ impl PortDecl {
 }
 
 /// How a port hands its elements to the kernel. What that means to whoever
-/// links it depends on the type, see [`Card::items`].
+/// links it depends on the type, see [`Cardinality::items`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Card {
+pub enum Cardinality {
     /// A single element.
     One,
     /// A list of elements, without offsets. Groups of what is linked to it
@@ -161,20 +161,20 @@ pub enum Items {
     Nested,
 }
 
-impl Card {
-    /// What a port of this card carries of `ty`. All elements of a type
+impl Cardinality {
+    /// What a port of this cardinality carries of `ty`. All elements of a type
     /// made of parts are one shape, and only offsets make them several.
     pub fn items(self, ty: &TypeInfo) -> Items {
         self.items_of(ty.parts)
     }
 
-    /// [`Card::items`] by whether the type is made of parts. A port which
+    /// [`Cardinality::items`] by whether the type is made of parts. A port which
     /// takes any type of a trait is seen as one of shapes.
     pub fn items_of(self, parts: bool) -> Items {
         match (self, parts) {
-            (Card::One, _) | (Card::Many, true) => Items::One,
-            (Card::Many, false) | (Card::Grouped, true) => Items::Many,
-            (Card::Grouped, false) => Items::Nested,
+            (Cardinality::One, _) | (Cardinality::Many, true) => Items::One,
+            (Cardinality::Many, false) | (Cardinality::Grouped, true) => Items::Many,
+            (Cardinality::Grouped, false) => Items::Nested,
         }
     }
 }
@@ -200,11 +200,11 @@ pub enum Groups {
 /// Where the offsets of grouped input `index` are handed over: behind all
 /// declared inputs, in the order of the grouped ones.
 pub(crate) fn hidden_input(ports: &[PortDecl], index: usize) -> Option<usize> {
-    (ports[index].card == Card::Grouped).then(|| {
+    (ports[index].cardinality == Cardinality::Grouped).then(|| {
         ports.len()
             + ports[..index]
                 .iter()
-                .filter(|p| p.card == Card::Grouped)
+                .filter(|p| p.cardinality == Cardinality::Grouped)
                 .count()
     })
 }
@@ -214,7 +214,10 @@ pub(crate) fn hidden_input(ports: &[PortDecl], index: usize) -> Option<usize> {
 /// offsets of all grouped inputs, in the order of the inputs of instances.
 pub(crate) fn hidden_prototype(ports: &[PortDecl], index: usize) -> Option<usize> {
     ports[index].ty.prototype.map(|_| {
-        let grouped = ports.iter().filter(|p| p.card == Card::Grouped).count();
+        let grouped = ports
+            .iter()
+            .filter(|p| p.cardinality == Cardinality::Grouped)
+            .count();
         let before = ports[..index]
             .iter()
             .filter(|p| p.ty.prototype.is_some())
@@ -227,7 +230,8 @@ pub(crate) fn hidden_prototype(ports: &[PortDecl], index: usize) -> Option<usize
 /// offsets of the outputs with groups of their own, in the order of the
 /// outputs of instances.
 pub(crate) fn hidden_total(ports: &[PortDecl], index: usize) -> Option<usize> {
-    let own = |port: &PortDecl| port.card == Card::Grouped && port.groups == Groups::Own;
+    let own =
+        |port: &PortDecl| port.cardinality == Cardinality::Grouped && port.groups == Groups::Own;
     ports[index].ty.prototype.map(|_| {
         let before = ports[..index]
             .iter()
@@ -240,6 +244,7 @@ pub(crate) fn hidden_total(ports: &[PortDecl], index: usize) -> Option<usize> {
 /// Where the offsets of output `index` go, if the node makes them: behind
 /// all declared outputs, in the order of the outputs which have their own.
 pub(crate) fn hidden_output(ports: &[PortDecl], index: usize) -> Option<usize> {
-    let own = |port: &PortDecl| port.card == Card::Grouped && port.groups == Groups::Own;
+    let own =
+        |port: &PortDecl| port.cardinality == Cardinality::Grouped && port.groups == Groups::Own;
     own(&ports[index]).then(|| ports.len() + ports[..index].iter().filter(|p| own(p)).count())
 }

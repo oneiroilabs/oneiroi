@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 use oneiroi_core::{
     node::{
-        Caps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
+        DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
     program::{BuildError, Program, ProgramBuilder, SlotId},
@@ -16,11 +16,11 @@ use oneiroi_core::{
 
 use super::{
     fractions,
-    nurbs::{CubicNurbsSegmentCache, MovingFrame},
+    nurbs::{CurveSegment, MovingFrame},
     profile::{PROFILE, Profile},
 };
 use crate::{
-    generic::version,
+    generic::variant,
     instance::Placement,
     primitive::CIRCLE,
     surface::{self, SURFACE, Surface, register_surface},
@@ -76,7 +76,7 @@ fn cut(offset: Vec3, tangent: Vec3, miter: [f32; 4]) -> f32 {
 
 /// Where a cap is, and how far out its point at `u` is: a cap at the start
 /// grows from its middle, one at the end shrinks to it, so both face out.
-fn cap(segment: &CubicNurbsSegmentCache, kind: PatchKind, u: f32) -> (MovingFrame, f32, Vec3) {
+fn cap(segment: &CurveSegment, kind: PatchKind, u: f32) -> (MovingFrame, f32, Vec3) {
     let at_end = kind == PatchKind::End;
     let frame = segment.frame(if at_end { 1.0 } else { 0.0 });
     let scale = match kind {
@@ -96,7 +96,7 @@ fn cap(segment: &CubicNurbsSegmentCache, kind: PatchKind, u: f32) -> (MovingFram
 /// [`Profile`] makes a patch of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Piece {
-    pub segment: CubicNurbsSegmentCache,
+    pub segment: CurveSegment,
     /// The part of the segment it covers, from `0` to `1`.
     pub span: [f32; 2],
     /// Where along the whole curve it starts and ends.
@@ -111,7 +111,7 @@ pub struct Piece {
 impl Piece {
     /// All of `segment`, at its own size.
     pub fn whole(
-        segment: CubicNurbsSegmentCache,
+        segment: CurveSegment,
         along: [f32; 2],
         kind: PatchKind,
         miters: [[f32; 4]; 2],
@@ -138,13 +138,13 @@ fn scale_at(scale: [f32; 4], u: f32) -> (f32, f32) {
 
 /// How far the spine runs from the start of its curve to `u` of a patch
 /// which covers `span` of `segment`.
-fn spine_meters(segment: &CubicNurbsSegmentCache, span: [f32; 2], u: f32) -> f32 {
+fn spine_meters(segment: &CurveSegment, span: [f32; 2], u: f32) -> f32 {
     segment.cumulative_length() - segment.length() + segment.length_until(lerp(span[0], span[1], u))
 }
 
 /// The frame of the spine at `u` of a patch which covers `span` of
 /// `segment`, and how fast the spine runs there per `u`.
-fn spine_at(segment: &CubicNurbsSegmentCache, span: [f32; 2], u: f32) -> (MovingFrame, f32) {
+fn spine_at(segment: &CurveSegment, span: [f32; 2], u: f32) -> (MovingFrame, f32) {
     let (frame, velocity) = segment.frame_and_velocity(lerp(span[0], span[1], u));
     (frame, velocity.length() * (span[1] - span[0]))
 }
@@ -176,13 +176,7 @@ pub struct SweepRow {
 
 impl SweepRow {
     /// The ring at `u` of a patch of `kind` which covers `span` of `spine`.
-    fn of(
-        spine: &CubicNurbsSegmentCache,
-        kind: PatchKind,
-        span: [f32; 2],
-        scale: [f32; 4],
-        u: f32,
-    ) -> Self {
+    fn of(spine: &CurveSegment, kind: PatchKind, span: [f32; 2], scale: [f32; 4], u: f32) -> Self {
         if kind != PatchKind::Side {
             let (frame, scale, facing) = cap(spine, kind, u);
             return Self {
@@ -209,7 +203,7 @@ impl SweepRow {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct TubePatch {
-    segment: CubicNurbsSegmentCache,
+    segment: CurveSegment,
     radius: f32,
     /// Where along the whole curve the segment starts and ends.
     along: [f32; 2],
@@ -225,7 +219,7 @@ pub struct TubePatch {
 }
 
 impl TubePatch {
-    pub fn new(segment: CubicNurbsSegmentCache, radius: f32, along: [f32; 2]) -> Self {
+    pub fn new(segment: CurveSegment, radius: f32, along: [f32; 2]) -> Self {
         Self::of(
             &Piece::whole(segment, along, PatchKind::Side, [[0.0; 4]; 2]),
             radius,
@@ -273,7 +267,7 @@ impl DataType for TubePatch {
     const PARTS: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
-        Field::nested("segment", CubicNurbsSegmentCache::INFO),
+        Field::nested("segment", CurveSegment::INFO),
         Field::new("radius", FieldType::F32),
         Field::new("along", FieldType::Vec2),
         Field::new("kind", FieldType::U32),
@@ -366,8 +360,8 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct SweptPatch {
-    spine: CubicNurbsSegmentCache,
-    profile: CubicNurbsSegmentCache,
+    spine: CurveSegment,
+    profile: CurveSegment,
     /// Where along the whole curve the segment of the spine starts and ends.
     along: [f32; 2],
     /// The same for the segment of the profile.
@@ -402,8 +396,8 @@ impl SweptPatch {
     }
 
     pub fn new(
-        spine: CubicNurbsSegmentCache,
-        profile: CubicNurbsSegmentCache,
+        spine: CurveSegment,
+        profile: CurveSegment,
         along: [f32; 2],
         around: [f32; 2],
     ) -> Self {
@@ -414,7 +408,7 @@ impl SweptPatch {
         )
     }
 
-    pub fn of(piece: &Piece, profile: CubicNurbsSegmentCache, around: [f32; 2]) -> Self {
+    pub fn of(piece: &Piece, profile: CurveSegment, around: [f32; 2]) -> Self {
         Self {
             spine: piece.segment,
             profile,
@@ -439,8 +433,8 @@ impl DataType for SweptPatch {
     const PARTS: bool = true;
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
-        Field::nested("spine", CubicNurbsSegmentCache::INFO),
-        Field::nested("profile", CubicNurbsSegmentCache::INFO),
+        Field::nested("spine", CurveSegment::INFO),
+        Field::nested("profile", CurveSegment::INFO),
         Field::new("along", FieldType::Vec2),
         Field::new("around", FieldType::Vec2),
         Field::new("miter_start", FieldType::Vec4),
@@ -531,12 +525,12 @@ impl Surface for SweptPatch {
 /// the one before or after at an angle, so that both meet on the plane
 /// between them. A curve which ends where it starts is cut there too, and
 /// has no caps.
-pub(crate) fn miters(spine: &[CubicNurbsSegmentCache]) -> (bool, Vec<[[f32; 4]; 2]>) {
+pub(crate) fn miters(spine: &[CurveSegment]) -> (bool, Vec<[[f32; 4]; 2]>) {
     let (Some(first), Some(last)) = (spine.first(), spine.last()) else {
         return (false, Vec::new());
     };
     // The tangents where each segment starts and ends, each evaluated once.
-    let ends = |segment: &CubicNurbsSegmentCache| {
+    let ends = |segment: &CurveSegment| {
         let ((start, _, from), (end, _, to)) = (segment.evaluate(0.0), segment.evaluate(1.0));
         ((start, from), (end, to))
     };
@@ -575,7 +569,7 @@ pub(crate) fn miters(spine: &[CubicNurbsSegmentCache]) -> (bool, Vec<[[f32; 4]; 
 /// far along the spine, as a fraction of its length, and whose `y` is the
 /// scale there. Before it starts and after it ends its ends hold. Without
 /// one the profile keeps its size.
-pub(crate) struct Scaling<'a>(&'a [CubicNurbsSegmentCache]);
+pub(crate) struct Scaling<'a>(&'a [CurveSegment]);
 
 impl Scaling<'_> {
     /// The scale `along` the spine, and how fast it changes there: where
@@ -584,7 +578,7 @@ impl Scaling<'_> {
         let (Some(first), Some(last)) = (self.0.first(), self.0.last()) else {
             return (1.0, 0.0);
         };
-        let x = |segment: &CubicNurbsSegmentCache, u: f32| segment.evaluate(u).0.x;
+        let x = |segment: &CurveSegment, u: f32| segment.evaluate(u).0.x;
         // Only before it starts and after it ends does it not change.
         if along < x(first, 0.0) {
             return (first.evaluate(0.0).0.y, 0.0);
@@ -643,7 +637,7 @@ impl Scaling<'_> {
     /// at both ends, and turning as it does there.
     fn cubic(
         &self,
-        segment: &CubicNurbsSegmentCache,
+        segment: &CurveSegment,
         span: [f32; 2],
         along: [f32; 2],
         total: f32,
@@ -675,10 +669,10 @@ impl Scaling<'_> {
 /// need are not there. So where a patch is follows from its index alone,
 /// which is what the GPU needs.
 pub(crate) fn sweep_curve<P: Profile>(
-    spine: &[CubicNurbsSegmentCache],
+    spine: &[CurveSegment],
     profile: &[P],
     capped: bool,
-    scale: &[CubicNurbsSegmentCache],
+    scale: &[CurveSegment],
     slots: usize,
 ) -> Vec<P::Patch> {
     let scaling = Scaling(scale);
@@ -777,7 +771,7 @@ generic_node! {
         category: "Curve",
         inputs {
             /// The curve to move the profile along.
-            port GenericPort::exact::<CubicNurbsSegmentCache>("spine").required().one();
+            port GenericPort::exact::<CurveSegment>("spine").required().one();
             /// The cross-section, in the plane of `x` and `y`: `x` points along the
             /// normal of the curve, `y` along its binormal.
             port GenericPort::implementing("profile", PROFILE).one();
@@ -789,7 +783,7 @@ generic_node! {
             /// along, from `0` at its start to `1` at its end, and whose `y` is the
             /// scale there. From `(0, 1)` to `(1, 0)` it ends in a point. None keeps
             /// the profile as it is.
-            port GenericPort::exact::<CubicNurbsSegmentCache>("scale").one();
+            port GenericPort::exact::<CurveSegment>("scale").one();
         }
         outputs {
             /// The swept surface.
@@ -805,12 +799,12 @@ generic_node! {
 pub static SWEEP_BATCH: GenericNode = GenericNode {
     id: "curve.sweep.batch",
     inputs: &[
-        GenericPort::exact::<CubicNurbsSegmentCache>("spine")
+        GenericPort::exact::<CurveSegment>("spine")
             .required()
             .grouped(),
         GenericPort::implementing("profile", PROFILE),
         GenericPort::exact::<u32>("ends").choices(&["capped", "open"]),
-        GenericPort::exact::<CubicNurbsSegmentCache>("scale").grouped(),
+        GenericPort::exact::<CurveSegment>("scale").grouped(),
     ],
     outputs: &[GenericPort::implementing("surface", SURFACE).grouped()],
 };
@@ -854,7 +848,7 @@ impl<P: Profile> Ports<P> {
             },
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // Whether there are caps.
         reads: &[2],
         accepts: None,
@@ -892,7 +886,7 @@ impl<P: Profile> Ports<P> {
                 }),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // Whether there are caps, where the curves of the spine start, and
         // how long the curves of the scale are.
         reads: &[2, 4, 5],
@@ -928,10 +922,10 @@ fn caps<P: Profile>(inputs: &Inputs<'_>) -> usize {
 }
 
 /// Makes `P` usable wherever a profile is asked for, by registering the
-/// version of every node that takes one for it. The surface it sweeps out
+/// variant of every node that takes one for it. The surface it sweeps out
 /// is registered along with it.
 pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
-    let node = version(&SWEEP, P::NAME, |id| NodeDef {
+    let node = variant(&SWEEP, P::NAME, |id| NodeDef {
         id,
         inputs: Ports::<P>::SINGLE,
         outputs: Ports::<P>::SINGLE_OUTPUTS,
@@ -939,8 +933,8 @@ pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
         cpu: sweep::<P>,
         gpu: Ports::<P>::SINGLE_GPU,
     });
-    registry.register_instance(&SWEEP, node);
-    let node = version(&SWEEP_BATCH, P::NAME, |id| NodeDef {
+    registry.register_variant(&SWEEP, node);
+    let node = variant(&SWEEP_BATCH, P::NAME, |id| NodeDef {
         id,
         inputs: Ports::<P>::INPUTS,
         outputs: Ports::<P>::OUTPUTS,
@@ -948,7 +942,7 @@ pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
         cpu: sweep::<P>,
         gpu: Ports::<P>::GPU,
     });
-    registry.register_instance(&SWEEP_BATCH, node);
+    registry.register_variant(&SWEEP_BATCH, node);
     registry.hide(SWEEP_BATCH.id);
     register_surface::<P::Patch>(registry);
 }
@@ -956,10 +950,10 @@ pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
 /// Every curve of the spine is swept on its own, into a group of patches:
 /// the single curve of [`SWEEP`] into one surface.
 fn sweep<P: Profile>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let spine = inputs.get::<CubicNurbsSegmentCache>(0);
+    let spine = inputs.get::<CurveSegment>(0);
     let profile = inputs.get::<P>(1);
     let capped = inputs.choice(2) == 0;
-    let scale = inputs.get::<CubicNurbsSegmentCache>(3);
+    let scale = inputs.get::<CurveSegment>(3);
     let scales = inputs.groups(3);
     let slots = slots(inputs);
     let (patches, offsets) = crate::parallel::per_group(
@@ -995,7 +989,7 @@ fn sweep<P: Profile>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 /// outputs the `surface` and the ones of [`MESH`](surface::MESH).
 pub fn tube(registry: &NodeRegistry) -> Program {
     let mut b = ProgramBuilder::new("tube");
-    let spine = b.param::<CubicNurbsSegmentCache>("spine", &[]);
+    let spine = b.param::<CurveSegment>("spine", &[]);
     let radius = b.param_one_of::<f32>("radius", 0.2);
     let tolerance = b.param_one_of::<f32>("tolerance", surface::TOLERANCE);
 
@@ -1598,7 +1592,7 @@ mod tests {
     fn only_profiles_can_be_swept() {
         let registry = registry();
         let mut b = ProgramBuilder::new("broken");
-        let spine = b.param::<CubicNurbsSegmentCache>("spine", &[]);
+        let spine = b.param::<CurveSegment>("spine", &[]);
         let not_a_profile = b.constant(&[Vec3::ONE]);
         assert_eq!(
             swept(&mut b, &registry, spine, not_a_profile),

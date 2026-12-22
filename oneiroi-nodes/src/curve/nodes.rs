@@ -6,14 +6,14 @@ use crate::parallel::{self, Cost, per_group};
 use glam::{Vec3, Vec4};
 use oneiroi_core::{
     node::{
-        Caps, Drawable, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
-        Outputs, PortDecl, Topology,
+        DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef,
+        NodeRegistry, Outputs, PortDecl, Topology,
     },
     types::{DataType, Field, FieldType, Layout, Scalar},
 };
 
 use super::nurbs::{
-    CubicNurbsSegmentCache, MovingFrame, NurbsPiece, clamped_uniform_knots, extract_segments, spans,
+    CurveSegment, MovingFrame, NurbsPiece, clamped_uniform_knots, extract_segments, spans,
 };
 
 /// A [`MovingFrame`] in the layout of the WGSL struct with the same name.
@@ -146,7 +146,7 @@ node! {
         }
         outputs {
             /// The curve.
-            port PortDecl::new::<CubicNurbsSegmentCache>("segments").required().one(), "Curve";
+            port PortDecl::new::<CurveSegment>("segments").required().one(), "Curve";
         }
         cpu: nurbs,
         gpu: &[GpuKernel {
@@ -156,7 +156,7 @@ node! {
                 len: |inputs| segment_counts(inputs).sum(),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             // The knots.
             reads: &[1],
             accepts: Some(nurbs_accepts),
@@ -190,7 +190,7 @@ pub static NURBS_BATCH: NodeDef = NodeDef {
         PortDecl::new::<ControlPoint>("points").required().grouped(),
         PortDecl::new::<f32>("knots").grouped(),
     ],
-    outputs: &[PortDecl::new::<CubicNurbsSegmentCache>("segments").grouped()],
+    outputs: &[PortDecl::new::<CurveSegment>("segments").grouped()],
     cpu: nurbs,
     gpu: &[GpuKernel {
         wgsl: NURBS_WGSL,
@@ -207,7 +207,7 @@ pub static NURBS_BATCH: NodeDef = NodeDef {
                 words: Some(|inputs| offsets(segment_counts(inputs))),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The knots, and where the points and the knots of each curve start.
         reads: &[1, 2, 3],
         accepts: Some(nurbs_accepts),
@@ -432,7 +432,7 @@ node! {
         version: 4,
         inputs {
             /// The curve to put frames on.
-            port PortDecl::new::<CubicNurbsSegmentCache>("segments").required().one(), "Curve";
+            port PortDecl::new::<CurveSegment>("segments").required().one(), "Curve";
             /// How many frames, from the start of the curve to its end. Used only
             /// without `t` and `spacing`.
             port PortDecl::new::<u32>("count").with_default(&[32u32]).one();
@@ -455,7 +455,7 @@ node! {
                 len: |inputs| per_curve(inputs),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             // The count and the spacing.
             reads: &[1, 2],
             accepts: Some(sample_accepts),
@@ -479,7 +479,7 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
     id: "curve.sample.batch",
     version: 2,
     inputs: &[
-        PortDecl::new::<CubicNurbsSegmentCache>("segments")
+        PortDecl::new::<CurveSegment>("segments")
             .required()
             .grouped(),
         PortDecl::new::<u32>("count").with_default(&[32u32]).one(),
@@ -506,7 +506,7 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
                 }),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The count, the spacing and the offsets of the curves.
         reads: &[1, 2, 4],
         accepts: Some(sample_accepts),
@@ -549,7 +549,7 @@ pub(crate) fn example_points(points: &[usize]) -> (Vec<Vec4>, Vec<u32>) {
 
 /// The segments of [`example_points`], and the offsets where the
 /// segments of each curve start.
-pub(crate) fn example_curves(points: &[usize]) -> (Vec<CubicNurbsSegmentCache>, Vec<u32>) {
+pub(crate) fn example_curves(points: &[usize]) -> (Vec<CurveSegment>, Vec<u32>) {
     let (all, point_offsets) = example_points(points);
     let mut segments = Vec::new();
     let mut offsets = vec![0];
@@ -597,7 +597,7 @@ fn per_curve(inputs: &Inputs<'_>) -> usize {
 const MAX_SPACED: usize = 1 << 16;
 
 fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let segments = inputs.get::<CubicNurbsSegmentCache>(0);
+    let segments = inputs.get::<CurveSegment>(0);
     let spacing = inputs.value::<f32>(2);
     let ts = inputs.get::<f32>(3);
     let per = per_curve(inputs);
@@ -650,7 +650,7 @@ fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 
 /// The frame `distance` along the segments of a curve, measured as their
 /// lengths are: from the start of the whole curve.
-fn frame_at(curve: &[CubicNurbsSegmentCache], distance: f32) -> MovingFrame {
+fn frame_at(curve: &[CurveSegment], distance: f32) -> MovingFrame {
     let index = curve
         .partition_point(|segment| distance >= segment.cumulative_length())
         .min(curve.len() - 1);
@@ -667,26 +667,26 @@ node! {
         version: 2,
         inputs {
             /// The curves to move.
-            port PortDecl::new::<CubicNurbsSegmentCache>("segments").required().grouped(), "Curves";
+            port PortDecl::new::<CurveSegment>("segments").required().grouped(), "Curves";
             /// How far to move them, the same for every curve.
             port PortDecl::new::<Vec3>("offset").with_default(&[Vec3::ZERO]).one();
         }
         outputs {
             /// The moved curves, grouped like the ones which came in.
-            port PortDecl::new::<CubicNurbsSegmentCache>("segments").grouped_like(0), "Curves";
+            port PortDecl::new::<CurveSegment>("segments").grouped_like(0), "Curves";
         }
         cpu: translate,
         gpu: &[GpuKernel {
             wgsl: "
-fn translate(index: u32) -> CubicNurbsSegmentCache {
+fn translate(index: u32) -> CurveSegment {
         var segment = in_segments(index);
         if (in_offset_len() == 0u) {
             return segment;
         }
         // The columns are homogeneous, so the offset scales with the weight.
         let offset = in_offset(0u);
-        let m = segment.monomial_basis;
-        segment.monomial_basis = mat4x4<f32>(
+        let m = segment.coefficients;
+        segment.coefficients = mat4x4<f32>(
             m[0] + vec4<f32>(offset * m[0].w, 0.0),
             m[1] + vec4<f32>(offset * m[1].w, 0.0),
             m[2] + vec4<f32>(offset * m[2].w, 0.0),
@@ -699,7 +699,7 @@ fn translate(index: u32) -> CubicNurbsSegmentCache {
                 len: |inputs| inputs.len(0),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             reads: &[],
             accepts: None,
             examples: &[
@@ -723,8 +723,8 @@ fn translate_example(points: &[usize], offset: Vec3) -> Vec<Vec<u32>> {
 
 fn translate(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let offset = inputs.value::<Vec3>(1);
-    let segments = inputs.get::<CubicNurbsSegmentCache>(0);
-    let moved = outputs.alloc_unset::<CubicNurbsSegmentCache>(0, segments.len());
+    let segments = inputs.get::<CurveSegment>(0);
+    let moved = outputs.alloc_unset::<CurveSegment>(0, segments.len());
     let tasks = inputs.tasks();
     let runs = parallel::even(
         segments.len(),
@@ -747,7 +747,7 @@ fn translate(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 fn curve_bounds(words: &[u32]) -> Option<(Vec3, f32)> {
     const STEPS: usize = 8;
 
-    let segments: &[CubicNurbsSegmentCache] = bytemuck::try_cast_slice(words).ok()?;
+    let segments: &[CurveSegment] = bytemuck::try_cast_slice(words).ok()?;
     let points = segments.iter().flat_map(|segment| {
         (0..=STEPS).map(move |step| segment.evaluate(step as f32 / STEPS as f32).0)
     });
@@ -777,7 +777,7 @@ generic_node! {
     }
 }
 
-/// The only version of [`TO_FRAMES`].
+/// The only variant of [`TO_FRAMES`].
 static TO_FRAMES_VEC3: NodeDef = NodeDef {
     id: "curve.to_frames<vec3>",
     version: 1,
@@ -794,7 +794,7 @@ fn to_frame(index: u32) -> EvaluatedFrame {
             len: |inputs| inputs.len(0),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[
@@ -830,7 +830,7 @@ fn to_frames(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 pub fn register(registry: &mut NodeRegistry) {
     // A curve can be looked at as it is: a line through its segments.
     registry.register_drawable(Drawable {
-        ty: CubicNurbsSegmentCache::INFO,
+        ty: CurveSegment::INFO,
         topology: Topology::Line,
         wgsl: concat!(include_str!("curve.wgsl"), include_str!("curve_line.wgsl")),
         bounds: curve_bounds,
@@ -849,11 +849,11 @@ pub fn register(registry: &mut NodeRegistry) {
         registry.hide(batch.id);
     }
     registry.register(&TRANSLATE);
-    registry.register_instance(&TO_FRAMES, &TO_FRAMES_VEC3);
+    registry.register_variant(&TO_FRAMES, &TO_FRAMES_VEC3);
     registry.add_conversion(&TO_FRAMES);
     registry.register(&crate::primitive::CIRCLE);
     super::register_profile::<crate::primitive::Circle>(registry);
-    super::register_profile::<CubicNurbsSegmentCache>(registry);
+    super::register_profile::<CurveSegment>(registry);
     super::shapes::register(registry);
 }
 

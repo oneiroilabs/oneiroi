@@ -13,7 +13,7 @@ use iced_nodegraph::{
 };
 use oneiroi_core::engine::Metrics;
 use oneiroi_core::material::IMAGE;
-use oneiroi_core::node::Card;
+use oneiroi_core::node::Cardinality;
 use oneiroi_core::shader::LodColors;
 use oneiroi_editor::curve_edit::CurveEdit;
 use oneiroi_editor::document::{
@@ -1992,9 +1992,9 @@ impl Editor {
             let image = editable && port.typed() == Some(IMAGE);
             let stacked = drawing.is_some()
                 || image
-                || fields
-                    .as_ref()
-                    .is_some_and(|fields| fields.card != Card::One || fields.components.len() > 1);
+                || fields.as_ref().is_some_and(|fields| {
+                    fields.cardinality != Cardinality::One || fields.components.len() > 1
+                });
             let field: Element<'_, Message> = if let Some(drawing) = drawing {
                 self.curve_field(node, &port.name, drawing)
             } else if self.document.can_draw_curve(node, &port.name) {
@@ -2177,7 +2177,7 @@ impl Editor {
             if *kind == NodeKind::Input
                 && let Some(fields) = self.document.fields(&Target::Param(name.clone()))
             {
-                let stacked = fields.card != Card::One || fields.components.len() > 1;
+                let stacked = fields.cardinality != Cardinality::One || fields.components.len() > 1;
                 let fields = self.value_fields(Target::Param(name.clone()), fields);
                 match stacked {
                     true => {
@@ -2285,7 +2285,7 @@ impl Editor {
         let Fields {
             components,
             elements,
-            card,
+            cardinality,
         } = fields;
         let input = |element: usize, component: usize, stored: &str| -> Element<'_, Message> {
             let key = (target.clone(), element, component);
@@ -2313,7 +2313,7 @@ impl Editor {
                 .color(look::axis_color(component.axis))
         };
 
-        if card == Card::One {
+        if cardinality == Cardinality::One {
             let mut line = row![].spacing(4).align_y(Center);
             for (index, (component, stored)) in components.iter().zip(&elements[0]).enumerate() {
                 if !component.label.is_empty() {

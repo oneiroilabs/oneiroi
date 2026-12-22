@@ -83,11 +83,12 @@ impl ContentKey {
         derived(4, "join", &[version as u64, output as u64], inputs)
     }
 
-    /// The key of the parts `first` up to `end` of a value, see
-    /// [`OpKind::Run`](crate::program::OpKind::Run): the value and where
-    /// its parts start are `inputs`.
-    pub fn derive_run(first: u32, end: u32, inputs: &[ContentKey]) -> Self {
-        derived(5, "run", &[first as u64, end as u64], inputs)
+    /// The key of what inputs `first` up to `end` of a join have in a
+    /// value, see
+    /// [`OpKind::Slice`](crate::program::OpKind::Slice). `inputs` are the
+    /// value and the starts of the join.
+    pub fn derive_slice(first: u32, end: u32, inputs: &[ContentKey]) -> Self {
+        derived(5, "slice", &[first as u64, end as u64], inputs)
     }
 
     /// The key of the `output`-th result of running the program with the

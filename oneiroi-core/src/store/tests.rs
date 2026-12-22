@@ -1,14 +1,14 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use super::*;
-use crate::store::pages::{DIRTY_RUNS, Page};
+use crate::store::pages::{DIRTY_RANGES, Page};
 
 fn key(n: u32) -> ContentKey {
     ContentKey::of_data(&u32::INFO, &[n])
 }
 
 #[test]
-fn what_is_held_is_out_of_line_until_nobody_holds_it() {
+fn what_is_held_is_protected_until_nobody_holds_it() {
     let mut store = Store::new();
     let (a, b) = (Arc::new(()), Arc::new(()));
     store.insert(key(1), &[1]);
@@ -101,7 +101,7 @@ fn eviction_is_lru_and_spares_the_current_frame() {
     assert_eq!(store.evict(0), 1);
     assert!(store.contains(key(1)) && !store.contains(key(2)));
 
-    // The freed run is reused instead of growing a new page.
+    // The freed range is reused instead of growing a new page.
     let reused = store.insert(key(3), &[3; 4]);
     assert_eq!(reused.page, 0);
     assert_eq!(store.pages().len(), 1);
@@ -201,18 +201,18 @@ fn values_can_live_on_the_backend_only() {
 fn a_part_of_a_value_is_a_value_of_its_own() {
     let mut store = Store::with_page_words(16);
     store.insert(key(1), &[1, 2, 3, 4, 5, 6]);
-    let part = store.alias(key(2), key(1), 2, 2).unwrap();
-    assert_eq!((part.offset, part.len), (2, 2));
+    let alias = store.alias(key(2), key(1), 2, 2).unwrap();
+    assert_eq!((alias.offset, alias.len), (2, 2));
     assert_eq!(store.read::<u32>(key(2)), Some(&[3, 4][..]));
     // It costs nothing and is not written anywhere.
     assert_eq!(store.used_words(), 6);
     assert_eq!(store.take_dirty(), [(0, 0..6)]);
 
-    // Beyond the end of the value there is nothing to be a part of.
+    // Beyond the end of the value there is nothing to alias.
     assert!(store.alias(key(3), key(1), 5, 2).is_none());
     assert!(store.alias(key(3), key(9), 0, 1).is_none());
 
-    // A part of what only the backend has is only on the backend too,
+    // An alias into what only the backend has is only on the backend too,
     // until the whole is brought over.
     store.reserve(key(4), 4);
     store.alias(key(5), key(4), 1, 1).unwrap();
@@ -220,7 +220,7 @@ fn a_part_of_a_value_is_a_value_of_its_own() {
     store.fill(key(4), &[7, 8, 9, 10]);
     assert_eq!(store.read::<u32>(key(5)), Some(&[8][..]));
 
-    // Using a part keeps the whole, and the parts go with the whole.
+    // Using an alias keeps its parent, and the aliases go with it.
     store.end_frame();
     store.touch(key(2));
     store.evict(0);
@@ -248,7 +248,7 @@ fn neighbouring_writes_are_reported_as_one() {
 #[test]
 fn many_writes_leave_what_is_between_them_alone() {
     let mut store = Store::with_page_words(1 << 16);
-    let writes = 2 * DIRTY_RUNS as u32;
+    let writes = 2 * DIRTY_RANGES as u32;
     let on_backend: Vec<Handle> = (0..writes)
         .map(|n| {
             store.insert(key(n), &[n]);
@@ -275,7 +275,7 @@ fn writing_the_same_words_again_keeps_few_runs() {
         let start = write * 7919 % 100 * 8;
         page.mark_dirty(start, start + 2);
     }
-    assert!(page.dirty_runs() <= DIRTY_RUNS + 1);
+    assert!(page.dirty_ranges() <= DIRTY_RANGES + 1);
     assert_eq!(page.take_dirty().len(), 100);
 }
 
@@ -293,7 +293,7 @@ fn holding_a_part_holds_the_whole() {
     assert_eq!(store.evict(0), 0);
     assert_eq!(store.read::<u32>(key(3)), Some(&[2][..]));
 
-    // As long as any part of it is held.
+    // As long as any alias into it is held.
     store.release(key(3), &a);
     store.evict(0);
     assert_eq!(store.read::<u32>(key(4)), Some(&[4][..]));
@@ -322,7 +322,7 @@ fn freed_runs_coalesce() {
     store.free(c);
     store.free(b);
     assert_eq!(store.pages[0].free, BTreeMap::from([(0, 12)]));
-    assert_eq!(store.free_runs, BTreeSet::from([(12, 0, 0)]));
+    assert_eq!(store.free_ranges, BTreeSet::from([(12, 0, 0)]));
 }
 
 #[test]
@@ -334,7 +334,7 @@ fn the_smallest_run_which_fits_is_taken() {
         .collect();
     store.free(handles[0]);
     store.free(handles[2]);
-    // Into the run of 3 rather than the one of 5.
+    // Into the range of 3 rather than the one of 5.
     assert_eq!(store.alloc(3).offset, 0);
     // Into what is left at the end, which fits exactly.
     assert_eq!(store.alloc(4).offset, 12);
@@ -346,16 +346,16 @@ fn the_smallest_run_which_fits_is_taken() {
 fn parts_go_with_what_they_are_part_of() {
     let mut store = Store::with_page_words(64);
     store.insert(key(1), &[1, 2, 3, 4]);
-    for part in 0..100 {
-        store.alias(key(1000 + part), key(1), part % 4, 1);
+    for alias in 0..100 {
+        store.alias(key(1000 + alias), key(1), alias % 4, 1);
     }
-    // A part of a part, and parts which went on their own already.
+    // An alias into an alias, and aliases which went on their own already.
     store.alias(key(2000), key(1000), 0, 1);
     store.end_frame();
     store.touch(key(1));
     store.evict(0);
     assert_eq!(store.len(), 1);
-    assert!(store.parts[&key(1)].len() <= 100);
+    assert!(store.aliases[&key(1)].len() <= 100);
 
     store.alias(key(1000), key(1), 0, 1);
     store.alias(key(2000), key(1000), 0, 1);

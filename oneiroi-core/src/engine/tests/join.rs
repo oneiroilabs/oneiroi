@@ -2,7 +2,7 @@ use glam::Vec2;
 
 use super::{groups::SPLIT, *};
 use crate::{
-    node::Card,
+    node::Cardinality,
     program::SlotId,
     types::{DataType, TypeInfo},
 };
@@ -56,8 +56,8 @@ fn a_join_of_lists_is_one_list() {
     let joined = b.join(&parts).unwrap();
     // Nothing after it can tell that it was several.
     assert_eq!(
-        (b.slot(joined).card, b.slot(joined).groups),
-        (Card::Many, None)
+        (b.slot(joined).cardinality, b.slot(joined).groups),
+        (Cardinality::Many, None)
     );
     b.output("joined", joined);
 
@@ -108,10 +108,10 @@ fn a_join_says_where_every_part_starts() {
 }
 
 #[test]
-fn a_run_is_the_part_it_was_joined_of() {
-    // Runs of what a node made of a join, which keeps every element where
-    // it is: each is what that node makes of its part.
-    let mut b = ProgramBuilder::new("runs");
+fn a_slice_is_the_input_it_was_joined_of() {
+    // Slices of what a node made of a join, which keeps every element where
+    // it is: each is what that node makes of its input.
+    let mut b = ProgramBuilder::new("slices");
     let one = b.constant::<f32>(&[1., 2.]);
     let two = b.param::<f32>("two", &[3., 4., 5.]);
     let empty = b.constant::<f32>(&[]);
@@ -119,48 +119,48 @@ fn a_run_is_the_part_it_was_joined_of() {
     let (joined, starts) = b.join_starts(&[one, two, empty, four]).unwrap();
     let by = b.constant::<f32>(&[10.]);
     let shifted = b.node(&OFFSET, &[joined, by]).unwrap()[0];
-    for run in 0..4 {
-        let cut = b.run(shifted, starts, run..run + 1);
-        b.output(format!("run {run}"), cut);
+    for slice in 0..4 {
+        let cut = b.slice(shifted, starts, slice..slice + 1);
+        b.output(format!("slice {slice}"), cut);
     }
 
     let mut engine = Engine::new(Batches::default());
     let id = engine.add_program(b.finish());
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
-    // Cutting runs out takes no batch of its own.
+    // Cutting slices out takes no batch of its own.
     assert_eq!(engine.executor().batches, 1);
-    let runs = |engine: &Engine<Batches>, instance: &Instance| -> Vec<Vec<f32>> {
+    let slices = |engine: &Engine<Batches>, instance: &Instance| -> Vec<Vec<f32>> {
         (0..4)
-            .map(|run| {
+            .map(|slice| {
                 engine
-                    .read::<f32>(instance, &format!("run {run}"))
+                    .read::<f32>(instance, &format!("slice {slice}"))
                     .unwrap()
                     .to_vec()
             })
             .collect()
     };
     assert_eq!(
-        runs(&engine, &instance),
+        slices(&engine, &instance),
         [vec![11., 12.], vec![13., 14., 15.], vec![], vec![16.]]
     );
-    // A part of another length moves the runs behind it.
+    // An input of another length moves the slices behind it.
     engine.set_param(&mut instance, "two", &[7f32]).unwrap();
     engine.evaluate([&mut instance]);
     assert_eq!(
-        runs(&engine, &instance),
+        slices(&engine, &instance),
         [vec![11., 12.], vec![17.], vec![], vec![16.]]
     );
 
-    // Runs count elements, of however many words.
-    let mut b = ProgramBuilder::new("wide runs");
+    // Slices count elements, of however many words.
+    let mut b = ProgramBuilder::new("wide slices");
     let one = b.constant(&[Vec2::new(1., 2.)]);
     let two = b.constant(&[Vec2::new(3., 4.), Vec2::new(5., 6.)]);
     let (joined, starts) = b.join_starts(&[one, two]).unwrap();
-    let second = b.run(joined, starts, 1..2);
+    let second = b.slice(joined, starts, 1..2);
     b.output("second", second);
-    // A run of several parts is all of them.
-    let both = b.run(joined, starts, 0..2);
+    // A slice of several inputs is all of them.
+    let both = b.slice(joined, starts, 0..2);
     b.output("both", both);
     let (engine, instance) = evaluated(b);
     assert_eq!(
@@ -180,7 +180,7 @@ fn a_join_of_shapes_is_a_list_of_them() {
     let two = b.param_grouped("two", SEGMENT, bytemuck::cast_slice(&[3f32, 4., 5., 6.]));
     let three = segments(&mut b, &[7.]);
     let joined = b.join(&[one, two, three]).unwrap();
-    assert_eq!(b.slot(joined).card, Card::Grouped);
+    assert_eq!(b.slot(joined).cardinality, Cardinality::Grouped);
     b.output("joined", joined);
 
     let mut engine = Engine::default();
@@ -397,10 +397,10 @@ fn joins_side_by_side_wait_for_one_batch_together() {
     );
 }
 
-/// One run of what a node makes of a join, of parts which are all constant
+/// One slice of what a node makes of a join, of inputs which are all constant
 /// or not.
-fn one_run(constant: bool) -> (Engine, Instance) {
-    let mut b = ProgramBuilder::new("run");
+fn one_slice(constant: bool) -> (Engine, Instance) {
+    let mut b = ProgramBuilder::new("slice");
     let one = b.constant::<f32>(&[1., 2.]);
     let two = match constant {
         true => b.constant::<f32>(&[3., 4., 5.]),
@@ -409,20 +409,20 @@ fn one_run(constant: bool) -> (Engine, Instance) {
     let (joined, starts) = b.join_starts(&[one, two]).unwrap();
     let by = b.constant::<f32>(&[10.]);
     let shifted = b.node(&OFFSET, &[joined, by]).unwrap()[0];
-    let run = b.run(shifted, starts, 1..2);
-    b.output("run", run);
+    let slice = b.slice(shifted, starts, 1..2);
+    b.output("slice", slice);
     evaluated(b)
 }
 
 #[test]
-fn a_run_stays_while_its_instance_holds_it() {
+fn a_slice_stays_while_its_instance_holds_it() {
     for constant in [true, false] {
-        let (mut engine, mut instance) = one_run(constant);
+        let (mut engine, mut instance) = one_slice(constant);
         for _ in 0..5 {
             engine.evaluate([&mut instance]);
             engine.end_frame(0);
             assert_eq!(
-                engine.read::<f32>(&instance, "run"),
+                engine.read::<f32>(&instance, "slice"),
                 Some(&[13., 14., 15.][..]),
                 "constant: {constant}"
             );

@@ -267,7 +267,7 @@ return in_instances_prototype(start + index % max(end - start, 1u)) + row.transf
                 len: |inputs| inputs.prototype_len(0),
                 words: None,
             }],
-            requires: crate::node::Caps::NONE,
+            requires: crate::node::DeviceCaps::NONE,
             reads: &[],
             accepts: None,
             examples: &[],

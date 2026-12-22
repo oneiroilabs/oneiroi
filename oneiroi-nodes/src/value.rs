@@ -6,7 +6,7 @@ use glam::Vec3;
 use oneiroi_core::{
     material::{Fineness, FinenessOf, Known, Shaded, ShaderOp},
     node::{
-        Caps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
+        DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
     types::{DataType, TypeInfo},
@@ -125,7 +125,7 @@ impl MathOperation {
     }
 }
 
-/// What both versions of [`MATH`] compute of a pair, the same as
+/// What both variants of [`MATH`] compute of a pair, the same as
 /// [`MathOperation::of`].
 const MATH_WGSL: &str = wgsl!(
     MathOperation::WGSL,
@@ -143,7 +143,7 @@ fn value_math(a: f32, b: f32, operation: u32) -> f32 {
 "
 );
 
-/// What both versions of [`MIX`] compute, the way WGSL's `mix` does.
+/// What both variants of [`MIX`] compute, the way WGSL's `mix` does.
 macro_rules! mix_wgsl {
     () => {
         "
@@ -225,7 +225,7 @@ fn math(index: u32) -> f32 {
             len: |inputs| paired(&[inputs.len(0), inputs.len(1)]),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[
@@ -304,7 +304,7 @@ fn combine(index: u32) -> vec3<f32> {
             len: |inputs| paired(&[inputs.len(0), inputs.len(1), inputs.len(2)]),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[
@@ -405,7 +405,7 @@ fn separate_z(index: u32) -> f32 { return in_vectors(index).z; }
                 words: None,
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[|| {
@@ -494,7 +494,7 @@ fn mix_vectors(index: u32) -> vec3<f32> {
             len: |inputs| paired(&[inputs.len(0), inputs.len(1), inputs.len(2)]),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[
@@ -560,7 +560,7 @@ describe_type! {
     Vec3 { label: "Vector", hue: Violet }
 }
 
-/// A function of a library, which the version per pixel calls.
+/// A function of a library, which the variant per pixel calls.
 const fn call(
     name: &'static str,
     library: &'static [&'static str],
@@ -622,10 +622,10 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
             f32::INFINITY
         },
     };
-    match operation.min(5) {
-        0 => sum(fold(|x, y| x + y)),
-        1 => sum(fold(|x, y| x - y)),
-        2 => Fineness {
+    match MathOperation::from_choice(operation as usize) {
+        MathOperation::Add => sum(fold(|x, y| x + y)),
+        MathOperation::Subtract => sum(fold(|x, y| x - y)),
+        MathOperation::Multiply => Fineness {
             rate: times(a.rate, y) + times(b.rate, x),
             // Where both change, their patterns beat against each other.
             texels: if x.is_some() || y.is_some() {
@@ -637,7 +637,7 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
             period,
             step: Fineness::common_step(times(a.step, y), times(b.step, x)),
         },
-        3 => match y {
+        MathOperation::Divide => match y {
             Some(y) if y != 0.0 => Fineness {
                 rate: a.rate / y.abs(),
                 texels: a.texels,
@@ -647,8 +647,8 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
             },
             _ => Fineness::UNKNOWN,
         },
-        4 => bent(fold(f32::min)),
-        _ => bent(fold(f32::max)),
+        MathOperation::Minimum => bent(fold(f32::min)),
+        MathOperation::Maximum => bent(fold(f32::max)),
     }
 }
 
@@ -717,7 +717,7 @@ fn mix_fineness(args: &[Fineness]) -> Fineness {
 pub fn register(registry: &mut NodeRegistry) {
     registry.register(&F32);
     registry.register(&VEC3);
-    let versions: [(
+    let variants: [(
         &'static GenericNode,
         &'static NodeDef,
         &'static NodeDef,
@@ -766,9 +766,9 @@ pub fn register(registry: &mut NodeRegistry) {
             ),
         ),
     ];
-    for (generic, values, pixels, op) in versions {
-        registry.register_instance(generic, values);
-        registry.register_instance(generic, pixels);
+    for (generic, values, pixels, op) in variants {
+        registry.register_variant(generic, values);
+        registry.register_variant(generic, pixels);
         registry.register_shader(pixels, op);
     }
 }

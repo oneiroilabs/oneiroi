@@ -66,20 +66,20 @@ impl Drop for Words {
     }
 }
 
-/// How many dirty runs a page keeps at least before it merges them.
-pub(super) const DIRTY_RUNS: usize = 1024;
+/// How many dirty ranges a page keeps at least before it merges them.
+pub(super) const DIRTY_RANGES: usize = 1024;
 
 pub(super) struct Page {
     pub(super) words: Words,
-    /// Free runs, `offset → len`, never adjacent. [`Store::free_runs`] has
+    /// Free ranges, `offset → len`, never adjacent. [`Store::free_ranges`] has
     /// them by size.
     pub(super) free: BTreeMap<u32, u32>,
-    /// The runs of words written since somebody last asked, as
+    /// The ranges of words written since somebody last asked, as
     /// `(start, end)`, in the order they were written. Without anybody
     /// asking, as when nothing mirrors the pages, they are merged once
     /// there are many, so they never grow without bound.
     dirty: Vec<(u32, u32)>,
-    /// How many dirty runs there may be before they are merged again: twice
+    /// How many dirty ranges there may be before they are merged again: twice
     /// what was left the last time, so merging costs as much as they grew.
     merge_at: usize,
 }
@@ -90,7 +90,7 @@ impl Page {
             words: Words::zeroed(words as usize),
             free: BTreeMap::new(),
             dirty: Vec::new(),
-            merge_at: DIRTY_RUNS,
+            merge_at: DIRTY_RANGES,
         }
     }
 
@@ -101,7 +101,7 @@ impl Page {
         }
     }
 
-    /// The dirty runs sorted and merged where they touch. Gaps stay out,
+    /// The dirty ranges sorted and merged where they touch. Gaps stay out,
     /// however small: what is in one may be a value only the backend has,
     /// which uploading the gap would overwrite.
     fn merge_dirty(&mut self) {
@@ -119,11 +119,11 @@ impl Page {
             }
         }
         dirty.truncate(kept);
-        self.merge_at = (2 * kept).max(DIRTY_RUNS);
+        self.merge_at = (2 * kept).max(DIRTY_RANGES);
     }
 
     #[cfg(test)]
-    pub(super) fn dirty_runs(&self) -> usize {
+    pub(super) fn dirty_ranges(&self) -> usize {
         self.dirty.len()
     }
 
@@ -134,13 +134,13 @@ impl Page {
 }
 
 impl Store {
-    /// Room for `len` words: the smallest free run which fits, or a new
+    /// Room for `len` words: the smallest free range which fits, or a new
     /// page if none does.
     pub(super) fn alloc(&mut self, len: u32) -> Handle {
         if len == 0 {
             if self.pages.is_empty() {
                 self.pages.push(Page::new(self.page_words));
-                self.add_free_run(0, 0, self.page_words);
+                self.add_free_range(0, 0, self.page_words);
             }
             return Handle {
                 page: 0,
@@ -148,11 +148,11 @@ impl Store {
                 len,
             };
         }
-        if let Some(&(run, page, offset)) = self.free_runs.range((len, 0, 0)..).next() {
-            self.free_runs.remove(&(run, page, offset));
+        if let Some(&(found, page, offset)) = self.free_ranges.range((len, 0, 0)..).next() {
+            self.free_ranges.remove(&(found, page, offset));
             self.pages[page as usize].free.remove(&offset);
-            if run > len {
-                self.add_free_run(page, offset + len, run - len);
+            if found > len {
+                self.add_free_range(page, offset + len, found - len);
             }
             return Handle { page, offset, len };
         }
@@ -161,7 +161,7 @@ impl Store {
         let words = self.page_words.max(len);
         self.pages.push(Page::new(words));
         if words > len {
-            self.add_free_run(page, len, words - len);
+            self.add_free_range(page, len, words - len);
         }
         Handle {
             page,
@@ -170,7 +170,7 @@ impl Store {
         }
     }
 
-    /// Gives the room of `handle` back, merged with the free runs next to
+    /// Gives the room of `handle` back, merged with the free ranges next to
     /// it.
     pub(super) fn free(&mut self, handle: Handle) {
         if handle.len == 0 {
@@ -181,26 +181,26 @@ impl Store {
             mut offset,
             mut len,
         } = handle;
-        let runs = &mut self.pages[page as usize].free;
-        if let Some((&before, &before_len)) = runs.range(..offset).next_back()
+        let free = &mut self.pages[page as usize].free;
+        if let Some((&before, &before_len)) = free.range(..offset).next_back()
             && before + before_len == offset
         {
-            runs.remove(&before);
-            self.free_runs.remove(&(before_len, page, before));
+            free.remove(&before);
+            self.free_ranges.remove(&(before_len, page, before));
             offset = before;
             len += before_len;
         }
-        if let Some(after_len) = runs.remove(&(handle.offset + handle.len)) {
-            self.free_runs
+        if let Some(after_len) = free.remove(&(handle.offset + handle.len)) {
+            self.free_ranges
                 .remove(&(after_len, page, handle.offset + handle.len));
             len += after_len;
         }
-        self.add_free_run(page, offset, len);
+        self.add_free_range(page, offset, len);
     }
 
-    fn add_free_run(&mut self, page: u32, offset: u32, len: u32) {
+    fn add_free_range(&mut self, page: u32, offset: u32, len: u32) {
         self.pages[page as usize].free.insert(offset, len);
-        self.free_runs.insert((len, page, offset));
+        self.free_ranges.insert((len, page, offset));
     }
 
     /// The part of every page which was written since the last call, as

@@ -27,7 +27,7 @@ use crate::{
     engine::{
         constant::AllStatics,
         for_each::Expansion,
-        join::{Join, Run},
+        join::{Join, Slice},
     },
     program::{Program, ProgramId, ProgramSet},
     store::{KeySet, Store},
@@ -39,7 +39,7 @@ enum Step {
     Work(Work),
     ForEach(Expansion),
     Join(Join),
-    Run(Run),
+    Slice(Slice),
 }
 
 /// Owns the programs, the store and the backend that fills it.
@@ -51,7 +51,7 @@ pub struct Engine<E: Executor = CpuExecutor> {
     scheduled: KeySet,
     overflows: Vec<Overflow>,
     statics: AllStatics,
-    /// The programs whose constant edge is pinned once what was planned ran.
+    /// The programs whose constant boundary is pinned once what was planned ran.
     to_pin: Vec<ProgramId>,
     /// How many times anything was planned: whether an instance was given
     /// to a plan, or planned in it, is known by this.

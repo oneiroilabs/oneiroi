@@ -43,13 +43,13 @@ macro_rules! __or_empty {
 ///         version: 1,
 ///         inputs {
 ///             /// How the node uses the port.
-///             port PortDecl::new::<CubicNurbsSegmentCache>("segments").grouped();
+///             port PortDecl::new::<CurveSegment>("segments").grouped();
 ///             /// A port can have a label other than its name.
 ///             port PortDecl::new::<Vec3>("offset").one(), "Offset";
 ///         }
 ///         outputs {
 ///             /// ...
-///             port PortDecl::new::<CubicNurbsSegmentCache>("segments").grouped_like(0);
+///             port PortDecl::new::<CurveSegment>("segments").grouped_like(0);
 ///         }
 ///         cpu: translate,
 ///         gpu: &[],
@@ -105,7 +105,7 @@ macro_rules! node {
 
 /// A [`GenericNode`](oneiroi_core::node::GenericNode) with its
 /// documentation, written like [`node!`] without version and kernels. Its
-/// versions are described by it.
+/// variants are described by it.
 #[macro_export]
 macro_rules! generic_node {
     (
