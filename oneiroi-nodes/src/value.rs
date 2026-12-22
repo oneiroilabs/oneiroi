@@ -807,6 +807,25 @@ mod tests {
         Fineness::single(Known::Value(Vec3::new(x, 0.0, 0.0)))
     }
 
+    #[test]
+    fn an_operation_is_the_choice_of_its_number() {
+        use MathOperation::*;
+        let named = [
+            (Add, "add", 8.0),
+            (Subtract, "subtract", 4.0),
+            (Multiply, "multiply", 12.0),
+            (Divide, "divide", 3.0),
+            (Minimum, "minimum", 2.0),
+            (Maximum, "maximum", 6.0),
+        ];
+        assert_eq!(MathOperation::CHOICES.len(), named.len());
+        for (operation, name, result) in named {
+            assert_eq!(MathOperation::CHOICES[operation as usize], name);
+            assert_eq!(MathOperation::from_choice(operation as usize), operation);
+            assert_eq!(operation.of(6.0, 2.0), result, "{name}");
+        }
+    }
+
     /// A point scaled by Math before Noise reads it makes the noise as
     /// fine as scaling the noise would; added to itself as fine as
     /// doubling it. A quotient by a number it does not know, or by `0`,
