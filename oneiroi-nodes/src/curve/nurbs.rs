@@ -1,6 +1,8 @@
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat3, Mat4, Quat, Vec3, Vec3A, Vec4, Vec4Swizzles};
+use glam::{Mat3, Mat3A, Mat4, Quat, Vec3, Vec3A, Vec4, Vec4Swizzles};
 use oneiroi_core::types::{DataType, Field, FieldType, Layout, Scalar};
+
+use crate::lanes::{LANES, Lanes, Lanes3};
 
 // 5-Point Gauss–Legendre Quadrature
 const GAUSS_NODES: [f32; 5] = [0.0, -0.538_469_3, 0.538_469_3, -0.906_179_85, 0.906_179_85];
@@ -12,12 +14,23 @@ const GAUSS_WEIGHTS: [f32; 5] = [
     0.236_926_89,
 ];
 
+/// Where a segment is looked at to find its length up to `u`, as a part of `u`:
+/// at the nodes, and at `u` itself in the lanes left.
+const GAUSS_LANES: [f32; LANES] = {
+    let mut lanes = [1.0; LANES];
+    let mut node = 0;
+    while node < GAUSS_NODES.len() {
+        lanes[node] = 0.5 * (GAUSS_NODES[node] + 1.0);
+        node += 1;
+    }
+    lanes
+};
+
 /// At most this many Newton steps find where a segment is how long.
 pub const NEWTON_STEPS: u32 = 8;
 
 /// How many double reflection steps carry the frame across one segment.
-/// This is one less than the 32 lanes the GPU evaluates per segment, so
-/// both walk over the same samples.
+/// With the start they make 32 samples of each segment, on the GPU as well.
 pub const RMF_STEPS: u32 = 31;
 
 /// A cubic segment of a curve, with what evaluating it needs kept next to its
@@ -219,12 +232,65 @@ impl CurveSegment {
             return 0.0;
         }
 
-        let mut integral = 0.0;
-        for i in 0..5 {
-            let sample = 0.5 * u * (GAUSS_NODES[i] + 1.0);
-            integral += GAUSS_WEIGHTS[i] * self.evaluate(sample).1.length();
+        self.length_and_speed(u).0
+    }
+
+    /// The length of the segment between `0` and `u`, and how fast it runs at
+    /// `u`.
+    #[inline(always)]
+    fn length_and_speed(&self, u: f32) -> (f32, f32) {
+        let samples = Lanes::from_array(GAUSS_LANES) * Lanes::splat(u);
+        let speeds = self.evaluate_lanes(samples).1.length().to_array();
+        let integral: f32 = GAUSS_WEIGHTS
+            .iter()
+            .zip(speeds)
+            .map(|(weight, speed)| weight * speed)
+            .sum();
+        (integral * 0.5 * u, speeds[LANES - 1])
+    }
+
+    /// Position and velocity at eight `u` at once.
+    #[inline(always)]
+    fn evaluate_lanes(&self, u: Lanes) -> (Lanes3, Lanes3) {
+        let [a, b, c, d] = self.coefficients;
+        // One component of the homogeneous point and of its derivative.
+        let point = |i: usize| {
+            ((Lanes::splat(a[i]) * u + Lanes::splat(b[i])) * u + Lanes::splat(c[i])) * u
+                + Lanes::splat(d[i])
+        };
+        let derivative = |i: usize| {
+            (Lanes::splat(3.0 * a[i]) * u + Lanes::splat(2.0 * b[i])) * u + Lanes::splat(c[i])
+        };
+        let per_weight = Lanes::splat(1.0) / point(3);
+        let position = Lanes3([0, 1, 2].map(point)).scaled(per_weight);
+        let velocity = Lanes3([0, 1, 2].map(derivative))
+            .minus(position.scaled(derivative(3)))
+            .scaled(per_weight);
+        (position, velocity)
+    }
+
+    /// Position and unit tangent at eight `u` at once.
+    #[inline(always)]
+    fn positions_and_tangents(&self, u: [f32; LANES]) -> (Lanes3, Lanes3) {
+        let (positions, velocities) = self.evaluate_lanes(Lanes::from_array(u));
+        let per_speed = Lanes::splat(1.0) / velocities.length();
+        let tangents = velocities.scaled(per_speed);
+        let stands_still = |per_speed: &f32| !(per_speed.is_finite() && *per_speed > 0.0);
+        let per_speed = per_speed.to_array();
+        if !per_speed.iter().any(stands_still) {
+            return (positions, tangents);
         }
-        integral * 0.5 * u
+        // There the tangent is the one close by, see `evaluate`.
+        let mut arrays = tangents.to_arrays();
+        for lane in 0..LANES {
+            if stands_still(&per_speed[lane]) {
+                let tangent = self.evaluate(u[lane]).2.to_array();
+                for axis in 0..3 {
+                    arrays[axis][lane] = tangent[axis];
+                }
+            }
+        }
+        (positions, Lanes3(arrays.map(Lanes::from_array)))
     }
 
     /// The `u` at which the segment is `distance` long.
@@ -237,12 +303,12 @@ impl CurveSegment {
         // The start is a guess which assumes the segment is as fast
         // everywhere. Where it is not, a few steps are needed.
         for _ in 0..NEWTON_STEPS {
-            let speed = self.evaluate(u).1.length();
+            let (length, speed) = self.length_and_speed(u);
             if speed < 1e-5 {
                 break;
             }
 
-            let delta_u = (self.length_until(u) - distance) / speed;
+            let delta_u = (length - distance) / speed;
             u = (u - delta_u).clamp(0.0, 1.0);
 
             if delta_u.abs() < 1e-5 {
@@ -381,26 +447,17 @@ impl UnjoinedSegment {
         // the shape is moved back to where it is.
         let (local, origin) = local_span_segment(points, knots, span);
         let segment = local.translated(origin);
-        let at = |step: u32| local.evaluate(step as f32 / RMF_STEPS as f32);
-        let mut transport = Mat3::IDENTITY;
-        let (mut position, _, mut tangent) = at(0);
-        for step in 1..=RMF_STEPS {
-            let (next_position, _, next_tangent) = at(step);
-            transport =
-                double_reflection(position, tangent, next_position, next_tangent) * transport;
-            (position, tangent) = (next_position, next_tangent);
-        }
-        let column = |v: Vec3| v.extend(0.0).to_array();
+        let transport = Transport::along(&local);
         Self {
             coefficients: segment.coefficients,
-            start_tangent: local.evaluate(0.0).2.to_array(),
+            start_tangent: transport.start_tangent,
             length: local.length_until(1.0),
-            end_tangent: tangent.to_array(),
+            end_tangent: transport.end_tangent,
             _padding: 0.0,
             transport: [
-                column(transport.x_axis),
-                column(transport.y_axis),
-                column(transport.z_axis),
+                transport.matrix.x_axis.extend(0.0).to_array(),
+                transport.matrix.y_axis.extend(0.0).to_array(),
+                transport.matrix.z_axis.extend(0.0).to_array(),
             ],
         }
     }
@@ -412,6 +469,72 @@ impl UnjoinedSegment {
             column(self.transport[1]),
             column(self.transport[2]),
         )
+    }
+}
+
+/// How many steps of a segment each lane carries a normal across.
+const STEPS_PER_LANE: usize = (RMF_STEPS as usize).div_ceil(LANES);
+
+/// How a normal gets from the start of a segment to its end, and the unit
+/// tangents there.
+struct Transport {
+    start_tangent: [f32; 3],
+    end_tangent: [f32; 3],
+    /// Carries a normal at the start to the one at the end.
+    matrix: Mat3A,
+}
+
+impl Transport {
+    /// By the double reflection method: every step from one sample to the next
+    /// mirrors a normal twice, which does not twist it around the tangent. The
+    /// samples are the ones of the GPU.
+    ///
+    /// Each lane takes a run of steps on its own, one after the other, and the
+    /// runs are put together at the end. The last lane has fewer, and stays at
+    /// the end of the segment then, which changes nothing.
+    #[inline(always)]
+    fn along(segment: &CurveSegment) -> Self {
+        let samples = |step: usize| {
+            segment.positions_and_tangents(std::array::from_fn(|lane| {
+                let sample = (lane * STEPS_PER_LANE + step).min(RMF_STEPS as usize);
+                sample as f32 / RMF_STEPS as f32
+            }))
+        };
+        let (zero, one) = (Lanes::splat(0.0), Lanes::splat(1.0));
+        let mut columns = [
+            Lanes3([one, zero, zero]),
+            Lanes3([zero, one, zero]),
+            Lanes3([zero, zero, one]),
+        ];
+        let start = samples(0);
+        let (mut position, mut tangent) = start;
+        for step in 1..=STEPS_PER_LANE {
+            let (next_position, next_tangent) = samples(step);
+            // Both mirrors: the normal of the plane, and 2 over the square of
+            // its length, or 0 for one which leaves everything as it is.
+            let v1 = next_position.minus(position);
+            let c1 = v1.dot(v1);
+            let k1 = (Lanes::splat(2.0) / c1).where_above(c1, 1e-8);
+            let v2 = next_tangent.minus(tangent.mirrored(v1, k1));
+            let c2 = v2.dot(v2);
+            // A step of no length does not turn anything.
+            let k2 = (Lanes::splat(2.0) / c2)
+                .where_above(c2, 1e-8)
+                .where_above(c1, 1e-8);
+            columns = columns.map(|column| column.mirrored(v1, k1).mirrored(v2, k2));
+            (position, tangent) = (next_position, next_tangent);
+        }
+
+        let columns = columns.map(Lanes3::to_arrays);
+        let matrix = (0..LANES).fold(Mat3A::IDENTITY, |before, lane| {
+            let [x, y, z] = columns.map(|column| Vec3A::from_array(column.map(|axis| axis[lane])));
+            Mat3A::from_cols(x, y, z) * before
+        });
+        Self {
+            start_tangent: start.1.to_arrays().map(|axis| axis[0]),
+            end_tangent: tangent.to_arrays().map(|axis| axis[LANES - 1]),
+            matrix,
+        }
     }
 }
 
@@ -503,37 +626,6 @@ fn turn(from: Vec3, to: Vec3, normal: Vec3) -> Vec3 {
     (turned - to * turned.dot(to))
         .try_normalize()
         .unwrap_or_else(|| reference_normal(to))
-}
-
-/// One step of the double reflection method as a matrix: carries a normal
-/// from one sample of the curve to the next without twisting it around the
-/// tangent. The same as on the GPU.
-fn double_reflection(
-    position: Vec3,
-    tangent: Vec3,
-    next_position: Vec3,
-    next_tangent: Vec3,
-) -> Mat3 {
-    let v1 = next_position - position;
-    let c1 = v1.length_squared();
-    if c1 <= 1e-8 {
-        return Mat3::IDENTITY;
-    }
-    let reflect = |v: Vec3, c: f32| {
-        let k = 2.0 / c;
-        Mat3::from_cols(
-            Vec3::X - (k * v.x) * v,
-            Vec3::Y - (k * v.y) * v,
-            Vec3::Z - (k * v.z) * v,
-        )
-    };
-    let first = reflect(v1, c1);
-    let v2 = next_tangent - first * tangent;
-    let c2 = v2.length_squared();
-    if c2 <= 1e-8 {
-        return first;
-    }
-    reflect(v2, c2) * first
 }
 
 /// The knot spans of a curve of `points` with these knots which are no
@@ -682,6 +774,37 @@ pub struct MovingFrame {
 mod tests {
     use super::*;
 
+    /// One step of the double reflection method as a matrix: carries a normal
+    /// from one sample of the curve to the next without twisting it around the
+    /// tangent.
+    fn double_reflection(
+        position: Vec3,
+        tangent: Vec3,
+        next_position: Vec3,
+        next_tangent: Vec3,
+    ) -> Mat3 {
+        let v1 = next_position - position;
+        let c1 = v1.length_squared();
+        if c1 <= 1e-8 {
+            return Mat3::IDENTITY;
+        }
+        let reflect = |v: Vec3, c: f32| {
+            let k = 2.0 / c;
+            Mat3::from_cols(
+                Vec3::X - (k * v.x) * v,
+                Vec3::Y - (k * v.y) * v,
+                Vec3::Z - (k * v.z) * v,
+            )
+        };
+        let first = reflect(v1, c1);
+        let v2 = next_tangent - first * tangent;
+        let c2 = v2.length_squared();
+        if c2 <= 1e-8 {
+            return first;
+        }
+        reflect(v2, c2) * first
+    }
+
     fn points() -> Vec<Vec4> {
         vec![
             Vec4::new(0.0, 0.0, 0.0, 1.),
@@ -777,6 +900,49 @@ mod tests {
         }
         // A curve which stands still heads nowhere, and turns nothing.
         assert_eq!(rotate_arc(Vec3A::ZERO, Vec3A::ZERO, v.into()), v.into());
+    }
+
+    /// Segments of curves which are weighted, tiny, a point or stand still at
+    /// their ends, against walking over them a sample at a time.
+    #[test]
+    fn samples_made_together_are_the_ones_made_alone() {
+        let mut weighted = points();
+        weighted[2] *= 3.0;
+        weighted[5] *= 0.25;
+        let mut repeated = points();
+        repeated[1] = repeated[0];
+        repeated[2] = repeated[0];
+        let sized = |size: f32| -> Vec<Vec4> {
+            points()
+                .iter()
+                .map(|point| (point.xyz() * size).extend(1.0))
+                .collect()
+        };
+        let knots = clamped_uniform_knots(8);
+        for points in [points(), weighted, repeated, sized(1e-3), sized(0.0)] {
+            for span in spans(points.len(), &knots) {
+                let (local, _) = local_span_segment(&points, &knots, span);
+                let at = |step: u32| local.evaluate(step as f32 / RMF_STEPS as f32);
+                let mut transport = Mat3::IDENTITY;
+                for step in 0..RMF_STEPS {
+                    let ((from, _, tangent), (to, _, next)) = (at(step), at(step + 1));
+                    transport = double_reflection(from, tangent, to, next) * transport;
+                }
+                let length: f32 = (0..5)
+                    .map(|i| {
+                        let u = 0.5 * (GAUSS_NODES[i] + 1.0);
+                        0.5 * GAUSS_WEIGHTS[i] * local.evaluate(u).1.length()
+                    })
+                    .sum();
+
+                let made = UnjoinedSegment::new(&points, &knots, span);
+                assert!(made.transport().abs_diff_eq(transport, 1e-4), "span {span}");
+                assert!((made.length - length).abs() <= 1e-5 * length, "span {span}");
+                for (found, step) in [(made.start_tangent, 0), (made.end_tangent, RMF_STEPS)] {
+                    assert!(Vec3::from_array(found).distance(at(step).2) < 1e-5);
+                }
+            }
+        }
     }
 
     /// The frame at either end of a segment has the normal it keeps, so

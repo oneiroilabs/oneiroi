@@ -21,6 +21,7 @@ pub use generic::with_defaults;
 #[cfg(feature = "meta")]
 pub mod gizmo;
 pub mod instance;
+mod lanes;
 pub mod material;
 pub mod nurbs_surface;
 mod parallel;
