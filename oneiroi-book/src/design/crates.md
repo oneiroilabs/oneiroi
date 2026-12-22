@@ -8,7 +8,7 @@ hosts:
 |---|---|---|
 | `oneiroi::{engine, key, material, node, program, shader, store, tasks, types}` | `oneiroi-core` | always |
 | `oneiroi::nodes` | `oneiroi-nodes` | always |
-| `oneiroi::graph` | `oneiroi-graph` | `graph`, on by default |
+| `oneiroi::graph` | `oneiroi-graph` | always, see [Files](./files.md) |
 | `oneiroi::gpu` | `oneiroi-wgpu` | `gpu`; `dxc` adds DXC for DX12 |
 | `oneiroi::nodes::meta` | `oneiroi-meta` | `meta`, for editors |
 | `oneiroi::glam` | `glam` | always |

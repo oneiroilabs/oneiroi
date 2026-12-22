@@ -103,6 +103,34 @@ impl<E: Executor> Engine<E> {
         }
     }
 
+    /// A new instance of `program`, which can be another one, with what was
+    /// set on `other`: for a program which was edited while it is in use.
+    ///
+    /// Parameters go by their names. One which is not in `program`, or has
+    /// another type there, is left out. One which was still at its default
+    /// gets the new default. Nothing is followed anymore, a parameter which
+    /// did follow something keeps its value.
+    pub fn instantiate_like(&mut self, program: ProgramId, other: &Instance) -> Instance {
+        let mut instance = self.instantiate(program);
+        let (from, to) = (self.programs.get(other.program), self.programs.get(program));
+        for (index, param) in to.params.iter().enumerate() {
+            let slot = to.slot(param.slot);
+            let Some(old) = from.param_index(&param.name) else {
+                continue;
+            };
+            let old_slot = from.slot(from.params[old].slot);
+            if (old_slot.ty, old_slot.cardinality) != (slot.ty, slot.cardinality) {
+                continue;
+            }
+            let key = other.param_keys[old];
+            if key != ContentKey::of_data(&old_slot.ty, &from.params[old].default) {
+                instance.param_keys[index] = key;
+                self.store.hold(key, &instance.alive);
+            }
+        }
+        instance
+    }
+
     pub fn set_param<T: DataType>(
         &mut self,
         instance: &mut Instance,
