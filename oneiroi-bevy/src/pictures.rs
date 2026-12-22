@@ -4,9 +4,10 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bevy::{
-    asset::RenderAssetUsages,
+    asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
     camera::{Hdr, RenderTarget},
     core_pipeline::tonemapping::Tonemapping,
+    image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     prelude::*,
     render::{
@@ -23,7 +24,8 @@ use bevy::{
 };
 use oneiroi::{
     glam as math,
-    graph::{Graph, Library},
+    graph::{Context, Graph, Library, Value},
+    material::{ColorSpace, Lighting},
     node::NodeRegistry,
     nodes::{
         curve::{EvaluatedFrame, nurbs::MovingFrame},
@@ -329,7 +331,7 @@ fn a_surface_is_lit_like_the_same_mesh_of_bevy() {
 }
 
 /// Puts lights into a studio whose own are out.
-type Lighting = fn(&mut Studio);
+type LightUp = fn(&mut Studio);
 
 /// A box of Bevy between the origin and a light at `from`.
 fn shade_from(studio: &mut Studio, from: Vec3) {
@@ -437,7 +439,7 @@ fn sun_without_hdr(studio: &mut Studio) {
 /// Asserts that a sphere from oneiroi looks like one from Bevy in the light of
 /// `light`, with a box of Bevy which throws its shadow on it if it is
 /// `shaded`.
-fn assert_lit_alike(light: Lighting, shaded: bool) {
+fn assert_lit_alike(light: LightUp, shaded: bool) {
     let _one = one_at_a_time();
     let mut studio = Studio::new(Msaa::Off);
     studio.lights_out();
@@ -692,4 +694,188 @@ fn an_instance_is_a_mesh_where_it_is_asked_for() {
         .remove::<ShowAsMesh>();
     assert_eq!(studio.picture(), drawn);
     assert!(!studio.app.world().entity(entity).contains::<Mesh3d>());
+}
+
+/// Makes a file of `image` at `path` of the embedded assets.
+fn save(studio: &Studio, path: &str, image: &Image) {
+    let file = std::env::temp_dir().join(format!("oneiroi-{}-{path}", std::process::id()));
+    let picture = image.clone().try_into_dynamic().unwrap();
+    picture.save(&file).unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let files = studio.app.world().resource::<EmbeddedAssetRegistry>();
+    files.insert_asset(file, path.as_ref(), bytes);
+}
+
+/// An image of `side` by `side` pixels.
+fn image(side: u32, format: TextureFormat, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Image {
+    let pixels = (0..side * side).flat_map(|at| pixel(at % side, at / side));
+    let size = Extent3d {
+        width: side,
+        height: side,
+        ..default()
+    };
+    let mut image = Image::new(
+        size,
+        TextureDimension::D2,
+        pixels.collect(),
+        format,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        ..ImageSamplerDescriptor::linear()
+    });
+    image
+}
+
+/// A sphere with a radius of 1 whose colour is the file at `path`, once for
+/// every unit of x and y.
+fn sphere_graph(path: &str, color: ColorSpace, lit: Lighting) -> Graph {
+    let mut graph = Graph::new("sphere with an image");
+    let sphere = graph.add(SPHERE.id);
+    graph.set(sphere, "radius", 1.0f32).unwrap();
+    let position = graph.add("material.position");
+    let texture = graph.add("material.texture");
+    graph.connect(position, "position", texture, "uv").unwrap();
+    let path = Value::Text(format!("embedded://{path}"));
+    graph.set(texture, "image", path).unwrap();
+    graph.set(texture, "color_space", color as u32).unwrap();
+    let look = graph.add("material.output");
+    graph.connect(texture, "color", look, "base_color").unwrap();
+    graph.set(look, "lighting", lit as u32).unwrap();
+    let set = graph.add("material.set");
+    graph.connect(sphere, "surface", set, "shape").unwrap();
+    graph.connect(look, "material", set, "material").unwrap();
+    graph.add_output("surface", set, "shape").unwrap();
+    graph
+}
+
+/// The program of [`sphere_graph`].
+fn sphere_with(oneiroi: &mut Oneiroi, path: &str, color: ColorSpace, lit: Lighting) -> ProgramId {
+    let graph = sphere_graph(path, color, lit);
+    let mut registry = NodeRegistry::new();
+    oneiroi::nodes::register(&mut registry);
+    let context = Context {
+        registry: &registry,
+        programs: oneiroi.programs(),
+        graphs: &default(),
+    };
+    let program = graph.lower(context).unwrap();
+    oneiroi.add_program(program)
+}
+
+/// A colour from a file is what Bevy makes of the same image on its own mesh,
+/// also once the file has changed.
+#[test]
+fn an_image_looks_like_on_a_mesh() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let blocks = |format, turn: u32| {
+        image(4, format, move |x, y| {
+            let (x, y) = if turn == 0 { (x, y) } else { (3 - y, x) };
+            [60 * x as u8 + 40, 60 * y as u8 + 40, 120, 255]
+        })
+    };
+    let formats = [
+        (ColorSpace::Srgb, TextureFormat::Rgba8UnormSrgb, "color.png"),
+        (ColorSpace::Linear, TextureFormat::Rgba8Unorm, "data.png"),
+    ];
+    for (color, format, path) in formats {
+        save(&studio, path, &blocks(TextureFormat::Rgba8UnormSrgb, 0));
+        let program = sphere_with(&mut studio.oneiroi(), path, color, Lighting::Lit);
+        let entity = studio.spawn(program, Transform::default());
+        let ours = studio.picture();
+        // As a file which is saved again while it is seen.
+        let world = studio.app.world_mut();
+        let server = world.resource::<AssetServer>();
+        let shown: Handle<Image> = server.get_handle(format!("embedded://{path}")).unwrap();
+        let mut images = world.resource_mut::<Assets<Image>>();
+        images.get_mut(&shown).unwrap().data = blocks(format, 1).data;
+        drop(shown);
+        let turned = studio.picture();
+        studio.app.world_mut().despawn(entity);
+        assert!(ours.iter().zip(&turned).filter(|(a, b)| a != b).count() > 1000);
+
+        for (turn, ours) in [ours, turned].iter().enumerate() {
+            let mut mesh = Sphere::new(1.0).mesh().uv(128, 64);
+            let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap();
+            let uvs = positions
+                .as_float3()
+                .unwrap()
+                .iter()
+                .map(|at| [at[0], at[1]]);
+            let uvs: Vec<_> = uvs.collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+            let image = blocks(format, turn as u32);
+            let world = studio.app.world_mut();
+            let image = world.resource_mut::<Assets<Image>>().add(image);
+            let look = StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(image),
+                ..default_look()
+            };
+            let entity = studio.spawn_mesh(mesh, look, Transform::default());
+            let bevys = studio.picture();
+            studio.app.world_mut().despawn(entity);
+            assert_alike(ours, &bevys, &format!("{path} turned {turn} times"));
+        }
+    }
+}
+
+/// A graph which is saved with nothing but another image is seen with it, though
+/// none of its values changed.
+#[test]
+fn another_image_in_a_library_is_seen() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    for (path, pixel) in [
+        ("red.png", [200, 0, 0, 255]),
+        ("green.png", [0, 200, 0, 255]),
+    ] {
+        let format = TextureFormat::Rgba8UnormSrgb;
+        save(&studio, path, &image(4, format, |_, _| pixel));
+    }
+    let library = |path| {
+        let mut library = Library::new();
+        library.insert(sphere_graph(path, ColorSpace::Srgb, Lighting::Unlit));
+        GraphLibrary(library)
+    };
+    oneiroi::nodes::material::register(&mut studio.oneiroi().registry);
+
+    let world = studio.app.world_mut();
+    let mut libraries = world.resource_mut::<Assets<GraphLibrary>>();
+    let handle = libraries.add(library("red.png"));
+    world.spawn(OneiroiGraph::new(handle.clone(), "sphere with an image"));
+    let middle = SIZE / 2 * SIZE + SIZE / 2;
+    assert_eq!(studio.picture()[middle], [200, 0, 0, 255]);
+    let mut libraries = studio
+        .app
+        .world_mut()
+        .resource_mut::<Assets<GraphLibrary>>();
+    *libraries.get_mut(&handle).unwrap() = library("green.png");
+    assert_eq!(studio.picture()[middle], [0, 200, 0, 255]);
+}
+
+/// Black and white pixels far smaller than those of the camera are grey, and
+/// do not sparkle: Bevy loads a file without the mips that takes.
+#[test]
+fn an_image_seen_from_afar_is_smooth() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let fine = image(512, TextureFormat::Rgba8UnormSrgb, |x, y| {
+        let value = 255 * ((x + y) % 2) as u8;
+        [value, value, value, 255]
+    });
+    save(&studio, "fine.png", &fine);
+    let oneiroi = &mut studio.oneiroi();
+    let program = sphere_with(oneiroi, "fine.png", ColorSpace::Srgb, Lighting::Unlit);
+    studio.spawn(program, Transform::default());
+    let picture = studio.picture();
+    let seen = || picture.iter().filter(|pixel| is_lit(pixel));
+    assert!(seen().count() > SIZE * SIZE / 20);
+    // Half of the light.
+    let off = seen().filter(|pixel| pixel[0].abs_diff(188) > 3).count();
+    assert_eq!(off, 0);
 }

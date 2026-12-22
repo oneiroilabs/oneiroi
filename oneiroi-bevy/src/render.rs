@@ -12,8 +12,10 @@ use bevy::{
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         camera::ExtractedCamera,
+        render_asset::RenderAssets,
         render_resource::{PipelineCache, RenderPassDescriptor, StoreOp, TextureFormat},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+        texture::GpuImage,
         view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
     },
 };
@@ -28,7 +30,12 @@ use oneiroi::{
     shader::{HOST_LIGHT_GROUPS, LodColors},
 };
 
-use crate::{Oneiroi, OneiroiInstance, light::BevyLight, shown::Drawn};
+use crate::{
+    Oneiroi, OneiroiInstance,
+    light::BevyLight,
+    shown::Drawn,
+    textures::{GpuTextures, StageTextures},
+};
 
 /// How many steps every piece of a line is drawn with.
 const LINE_STEPS: u32 = 64;
@@ -110,6 +117,7 @@ struct Stages(HashMap<Entity, Stage>);
 
 struct Stage {
     stage: DrawStage,
+    textures: StageTextures,
     /// What lights it, see [`HostLight::id`].
     light: u64,
     target: (TextureFormat, u32),
@@ -149,6 +157,7 @@ impl Stage {
         );
         Self {
             stage,
+            textures: StageTextures::default(),
             light: light.id(),
             target,
             logged: 0,
@@ -174,6 +183,7 @@ fn can_draw_into(format: TextureFormat) -> bool {
 fn prepare(
     mut stages: ResMut<Stages>,
     mut light: ResMut<BevyLight>,
+    (mut textures, loaded): (ResMut<GpuTextures>, Res<RenderAssets<GpuImage>>),
     extracted: Res<Extracted>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     (keys, meshes, layouts): (Res<ViewKeyCache>, Res<MeshPipeline>, Res<PipelineCache>),
@@ -254,7 +264,15 @@ fn prepare(
                 count: false,
             }),
         };
-        let stage = &mut stage.stage;
+        let Stage {
+            stage,
+            textures: known,
+            ..
+        } = stage;
+        let mut image = |stage: &mut DrawStage, image: Option<AssetId<Image>>| {
+            let images = stage.images(device.wgpu_device(), &queue);
+            known.id(image, images, &mut textures, &loaded, (&device, &queue))
+        };
         stage.clear();
         let views: usize = seen().map(|instance| instance.drawn.views.len()).sum();
         stage.share_split_room(views as u32);
@@ -264,8 +282,10 @@ fn prepare(
                 world: instance.world,
                 ..from
             };
-            prepare_views(stage, &mut index, &device, &queue, &instance.drawn, &from);
+            let drawn = &instance.drawn;
+            prepare_views(stage, &mut index, &device, &queue, drawn, &from, &mut image);
         }
+        known.drop_unused(stage.images(device.wgpu_device(), &queue));
     }
 }
 
@@ -277,26 +297,35 @@ fn prepare_views(
     queue: &RenderQueue,
     drawn: &Drawn,
     from: &DrawView,
+    image: &mut impl FnMut(&mut DrawStage, Option<AssetId<Image>>) -> ImageId,
 ) {
     let constants = drawn.constants.iter();
     let constants: Vec<_> = constants.map(|(page, at)| (page, *at)).collect();
-    // No image is loaded here yet, so all of them are the checker.
-    let most = drawn.materials.iter().flatten().map(|of| of.images).max();
-    let images = vec![ImageId::CHECKER; most.unwrap_or(0)];
+    let materials = drawn.materials.iter().map(|of| {
+        let images = of.iter().flat_map(|of| &of.images);
+        images
+            .map(|of| image(stage, of.as_ref().map(Handle::id)))
+            .collect()
+    });
+    // Of each material.
+    let images: Vec<Vec<ImageId>> = materials.collect();
     let default = default_material();
     for view in &drawn.views {
         let material = |material: &Option<u32>| {
             if view.placed.drawable.topology != Topology::Surface {
                 return None;
             }
-            let of = material.and_then(|material| drawn.materials[material as usize].as_ref());
+            let of = material.and_then(|material| {
+                let at = material as usize;
+                Some((drawn.materials[at].as_ref()?, &images[at]))
+            });
             Some(match of {
-                Some(of) => ViewMaterial {
+                Some((of, images)) => ViewMaterial {
                     wgsl: &of.wgsl,
                     structure: of.structure,
                     settings: of.settings,
                     constants: &constants[of.constants.clone()],
-                    images: &images[..of.images],
+                    images,
                 },
                 None => ViewMaterial {
                     wgsl: &default.wgsl,

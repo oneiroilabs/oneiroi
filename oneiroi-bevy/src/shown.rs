@@ -7,6 +7,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use bevy::prelude::{Handle, Image};
 use oneiroi::{
     engine::{Engine, Instance},
     gpu::{
@@ -14,9 +15,10 @@ use oneiroi::{
         items::{constants_of, slices_of},
         wgpu::Buffer,
     },
-    material::MaterialSettings,
+    material::{MaterialSettings, TextureDecl},
     node::NodeRegistry,
-    store::{ContentKey, Handle, Store},
+    program::ProgramId,
+    store::{self, ContentKey, Store},
 };
 
 /// The elements and offsets of a shape which is copied.
@@ -40,7 +42,7 @@ pub struct Drawn {
     pub views: Vec<DrawnView>,
     pub materials: Vec<Option<DrawnMaterial>>,
     /// The constants of all materials, one after the other.
-    pub constants: Vec<(Buffer, Handle)>,
+    pub constants: Vec<(Buffer, store::Handle)>,
     _holder: Arc<()>,
 }
 
@@ -56,9 +58,12 @@ pub struct DrawnMaterial {
     pub settings: MaterialSettings,
     /// Where its constants are in [`Drawn::constants`].
     pub constants: Range<usize>,
-    /// How many images it reads.
-    pub images: usize,
+    /// The images it reads, `None` where it names none.
+    pub images: Box<[Option<Handle<Image>>]>,
 }
+
+/// Loads the image a material names.
+pub type LoadImage<'a> = &'a mut dyn FnMut(&TextureDecl) -> Option<Handle<Image>>;
 
 struct Scene {
     items: DrawItems,
@@ -68,6 +73,9 @@ struct Scene {
 /// What an instance shows and is about to.
 #[derive(Default)]
 pub struct Shown {
+    /// What the latest scene is of: another program with the same values can
+    /// still have other materials.
+    program: Option<ProgramId>,
     /// The values the latest scene is made of, and the shapes they copy.
     keys: Vec<(Option<ContentKey>, Option<ShapeKey>)>,
     /// The scene of the last change, until it is waited for.
@@ -96,7 +104,9 @@ impl Shown {
                 engine.prototype_keys_at(instance, index),
             )
         });
-        if !self.keys.iter().copied().eq(keys.clone()) {
+        let program = Some(instance.program());
+        if self.program != program || !self.keys.iter().copied().eq(keys.clone()) {
+            self.program = program;
             self.keys.clear();
             self.keys.extend(keys);
             let items = DrawItems::of(engine, registry, instance);
@@ -131,11 +141,17 @@ impl Shown {
 
     /// Draws the next scene from now on if all it needs is there. Goes after
     /// [`GpuExecutor::sync`], which makes the buffers it is drawn from.
-    pub fn place(&mut self, store: &Store, gpu: &GpuExecutor, summaries: &mut Summaries) {
+    pub fn place(
+        &mut self,
+        store: &Store,
+        gpu: &GpuExecutor,
+        summaries: &mut Summaries,
+        load: LoadImage<'_>,
+    ) {
         let Some(scene) = &self.awaited else {
             return;
         };
-        if let Some(drawn) = place(store, gpu, summaries, scene) {
+        if let Some(drawn) = place(store, gpu, summaries, scene, load) {
             self.drawn = Some(Arc::new(drawn));
             self.awaited = None;
         }
@@ -151,6 +167,7 @@ fn place(
     gpu: &GpuExecutor,
     summaries: &mut Summaries,
     scene: &Scene,
+    load: LoadImage<'_>,
 ) -> Option<Drawn> {
     let items = &scene.items;
     let mut found: Vec<Arc<ShapeSummary>> = Vec::new();
@@ -179,7 +196,7 @@ fn place(
             structure: material.structure,
             settings: material.settings,
             constants: first..constants.len(),
-            images: material.textures.len(),
+            images: material.textures.iter().map(&mut *load).collect(),
         })
     };
     let materials = items.materials.iter();

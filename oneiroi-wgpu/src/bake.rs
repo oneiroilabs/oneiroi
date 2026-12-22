@@ -229,8 +229,6 @@ impl Baker {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Oneiroi Bake"),
         });
-        let mips: [wgpu::RenderPipeline; 3] =
-            BakeImage::ALL.map(|image| images.mip_pipeline(device, bake_format(image)));
         let mut done = Vec::with_capacity(materials.len());
         let mut recorded = false;
         for material in materials {
@@ -335,8 +333,7 @@ impl Baker {
                 layout: &self.samplers,
                 entries: &sampler_entries,
             });
-            for (at, image) in BakeImage::ALL.into_iter().enumerate() {
-                let texture = &textures[at];
+            for (at, texture) in textures.iter().enumerate() {
                 let target = texture.create_view(&wgpu::TextureViewDescriptor {
                     base_mip_level: 0,
                     mip_level_count: Some(1),
@@ -364,14 +361,7 @@ impl Baker {
                     pass.set_bind_group(LIGHTING_GROUP, &samplers, &[]);
                     pass.draw(0..3, 0..1);
                 }
-                images.record_mips(
-                    device,
-                    &mut encoder,
-                    texture,
-                    bake_format(image),
-                    texture.mip_level_count(),
-                    &mips[at],
-                );
+                images.mips().record(device, &mut encoder, texture);
             }
             recorded = true;
             done.push(Some(ids));

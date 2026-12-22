@@ -88,6 +88,17 @@ They stay ours. The generated `fn material` reads images and constants from our
 groups, and only what comes out goes into `host_light`. Bevy never knows that
 there was an image, so nothing has to become a `StandardMaterial`.
 
+The files are **assets of Bevy**, by the path a texture node names. So they are
+found where the other images of a game are, are processed and packed with them,
+and show at once when they are saved again. Any format Bevy reads works, also
+compressed ones.
+
+Bevy makes no mips for a PNG or a JPEG, and without them an image sparkles from
+afar. We copy those once on the GPU with all their mips, and every camera reads
+the same copy. An image which has mips already, or is compressed, is read as it
+is. That is the better choice for a game, since the original of a copy stays in
+memory next to it.
+
 A sphere of ours and one of Bevy's in the same light are 0.1 to 0.2 of 255 apart
 on average. The tests compare such pictures for every kind of light, with the
 shadow of a Bevy mesh on them.
@@ -138,7 +149,9 @@ drawn whole, and coarser up close.
 - `StandardMaterial` has more than our materials: clearcoat, transmission and
   anisotropy stay at nothing.
 - How much Bevy's light costs per pixel against our own is not measured yet.
-- Images of materials are a checker, and nothing is baked.
+- Materials are never baked, so one with many layers costs the same from afar.
+- A file is read as colours or as numbers. Bevy keeps one image for each path, so
+  a file which is used as both is what it was asked for first.
 - Not in the depth or motion prepass, so SSAO and TAA don't know of our surfaces.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
 - An entity is a view of its own even where many show the same. Drawing those as
@@ -158,4 +171,6 @@ drawn whole, and coarser up close.
 | Our groups behind Bevy's | Every shader of ours would have other numbers in Bevy than elsewhere |
 | Prefiltering a black sky for the stages of Bevy | Bevy brings the light, and compiling the shader for the harmonics of the sky froze the start on DX12 for 11 to 14 s (RX 7800 XT). `Environment::dark` binds cleared textures instead |
 | Joining Bevy's modules in the frame which needs it | 40 ms is several frames |
+| Reading image files with the loader of the editor | It only knows files on disk, so nothing packed into a game, and each camera would hold every image again |
+| An asset type of our own for images | No second copy, but only PNG and JPEG, and nothing of what Bevy does for images |
 | A `StandardMaterial` for each of our materials | Its values are uniforms and images. Ours are worked out for each pixel by the graph |
