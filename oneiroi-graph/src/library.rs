@@ -14,6 +14,8 @@ use crate::{Context, Graph, LowerError};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LibraryError {
+    /// There is no graph with this name.
+    Unknown(String),
     /// The graph uses itself, directly or through other graphs.
     Cycle(String),
     Lower {
@@ -25,6 +27,7 @@ pub enum LibraryError {
 impl fmt::Display for LibraryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Unknown(graph) => write!(f, "there is no graph `{graph}`"),
             Self::Cycle(graph) => write!(f, "the graph `{graph}` uses itself"),
             Self::Lower { graph, error } => write!(f, "graph `{graph}`, {error}"),
         }
@@ -156,6 +159,23 @@ impl Library {
             }
         }
         Ok(library)
+    }
+
+    /// The program of the graph `name`, for a host which runs it: lowers
+    /// only that graph and the ones it uses. What is broken elsewhere in the
+    /// library does not matter.
+    pub fn program(
+        &self,
+        name: &str,
+        registry: &NodeRegistry,
+        programs: &mut ProgramSet,
+    ) -> Result<ProgramId, LibraryError> {
+        let mut lowered = HashMap::new();
+        self.lower_graph(name, registry, programs, &mut lowered, &mut Vec::new())?;
+        // A graph which is not in here is the only one left out silently.
+        lowered
+            .remove(name)
+            .ok_or_else(|| LibraryError::Unknown(name.into()))
     }
 
     /// Like [`Library::lower_into`], but a graph which is broken does not

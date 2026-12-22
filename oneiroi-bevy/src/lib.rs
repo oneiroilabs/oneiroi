@@ -1,8 +1,9 @@
 //! Runs oneiroi graphs inside bevy.
 //!
-//! Add the [`OneiroiPlugin`], put programs into the [`Oneiroi`] resource and
-//! spawn [`OneiroiInstance`]s with a [`Transform`]. Programs run on the
-//! device Bevy draws with, and every output which can be drawn as it is, a
+//! Add the [`OneiroiPlugin`] and spawn an [`OneiroiGraph`] with a
+//! [`Transform`]: a graph of a file, as the editor saves it. Programs built
+//! in Rust go into the [`Oneiroi`] resource, and [`OneiroiInstance`]s of them
+//! are spawned. Both run on the device Bevy draws with, and every output which can be drawn as it is, a
 //! surface, a curve or copies of them, is drawn in Bevy's main pass right
 //! from where it was computed: with as much detail as there is to see, the
 //! materials of its graph, the brightest [`DirectionalLight`] and the
@@ -14,7 +15,10 @@
 //! with nothing to draw as it is, and every instance while there is no
 //! device.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use bevy::{
     asset::RenderAssetUsages,
@@ -25,6 +29,7 @@ use bevy::{
 use oneiroi::{
     engine::{Engine, Instance, ParamError},
     gpu::DeferredExecutor,
+    graph::{Library, LibraryError},
     node::NodeRegistry,
     program::{Program, ProgramId, ProgramSet},
     store::ContentKey,
@@ -32,11 +37,13 @@ use oneiroi::{
 };
 
 mod global;
+mod graph;
 #[cfg(test)]
 mod pictures;
 mod render;
 mod shown;
 
+pub use graph::{GraphLibrary, GraphLibraryLoader, LoadError, OneiroiGraph};
 use shown::{Shown, Summaries};
 
 /// `vec3` output with one position per vertex.
@@ -53,7 +60,12 @@ pub struct OneiroiPlugin;
 impl Plugin for OneiroiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Oneiroi>()
-            .add_systems(PostUpdate, evaluate_instances);
+            .init_asset::<GraphLibrary>()
+            .init_asset_loader::<GraphLibraryLoader>()
+            .add_systems(
+                PostUpdate,
+                (graph::instantiate_graphs, evaluate_instances).chain(),
+            );
         render::build(app);
     }
 }
@@ -77,6 +89,9 @@ pub struct OneiroiStats {
 pub struct Oneiroi {
     engine: Engine<DeferredExecutor>,
     registry: NodeRegistry,
+    /// The programs which were added by hand, which stay.
+    added: Vec<ProgramId>,
+    graphs: graph::Loaded,
     meshes: HashMap<MeshKey, Handle<Mesh>>,
     summaries: Summaries,
     stats: OneiroiStats,
@@ -95,6 +110,8 @@ impl Default for Oneiroi {
         Self {
             engine: Engine::new(DeferredExecutor::default()),
             registry,
+            added: Vec::new(),
+            graphs: graph::Loaded::default(),
             meshes: HashMap::new(),
             summaries: Summaries::default(),
             stats: OneiroiStats::default(),
@@ -121,13 +138,23 @@ impl Oneiroi {
     }
 
     pub fn add_program(&mut self, program: Program) -> ProgramId {
-        self.engine.add_program(program)
+        let id = self.engine.add_program(program);
+        self.added.push(id);
+        id
+    }
+
+    /// The program of the graph `name` of a library which is no asset.
+    pub fn add_graph(&mut self, library: &Library, name: &str) -> Result<ProgramId, LibraryError> {
+        let id = library.program(name, &self.registry, self.engine.programs_mut())?;
+        self.added.push(id);
+        Ok(id)
     }
 
     /// A new instance with every parameter at its default.
     pub fn instantiate(&self, program: ProgramId) -> OneiroiInstance {
         OneiroiInstance {
             instance: self.engine.instantiate(program),
+            program_holder: self.graphs.hold(program),
             mesh: None,
             shown: Shown::default(),
         }
@@ -183,6 +210,8 @@ impl Oneiroi {
 #[require(Transform, Visibility)]
 pub struct OneiroiInstance {
     instance: Instance,
+    /// Keeps its program while its graph changes.
+    program_holder: Option<Arc<()>>,
     /// The mesh the entity currently shows.
     mesh: Option<MeshKey>,
     /// What the GPU draws of it.

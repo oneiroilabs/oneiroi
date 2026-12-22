@@ -1244,23 +1244,20 @@ impl Editor {
                 }
             }
             Message::Save => {
-                self.note = Some(match std::fs::write(FILE, self.document.to_json()) {
+                self.note = Some(match self.document.save(FILE) {
                     Ok(()) => format!("saved to {FILE}"),
-                    Err(error) => format!("could not save to {FILE}: {error}"),
+                    Err(error) => format!("could not save {error}"),
                 });
             }
             Message::Load => {
-                let loaded = std::fs::read_to_string(FILE)
-                    .map_err(|error| error.to_string())
-                    .and_then(|json| Document::from_json(&json).map_err(|error| error.to_string()));
-                self.note = Some(match loaded {
+                self.note = Some(match Document::load(FILE) {
                     Ok(document) => {
                         self.document = document;
                         self.reset_tabs();
                         self.switched();
                         format!("loaded {FILE}")
                     }
-                    Err(error) => format!("could not load {FILE}: {error}"),
+                    Err(error) => format!("could not load {error}"),
                 });
             }
             Message::EditNotes(edit) => self.edit_notes = edit,
