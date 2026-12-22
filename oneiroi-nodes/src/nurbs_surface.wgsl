@@ -19,7 +19,7 @@ fn nurbs_bernstein_derivative(t: f32) -> vec4<f32> {
     return vec4<f32>(-3.0 * s * s, 3.0 * s * (s - 2.0 * t), 3.0 * t * (2.0 * s - t), 3.0 * t * t);
 }
 
-// Not `surface_row` itself, which instances wrap under the same name.
+// Not `surface_row` itself, which copies wrap under the same name.
 fn nurbs_row(piece: NurbsPatch, u: f32) -> NurbsRow {
     let b = nurbs_bernstein(u);
     let db = nurbs_bernstein_derivative(u);

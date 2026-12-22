@@ -1,6 +1,6 @@
-//! Instances: what is drawn of them, and what their shaders bind.
+//! Copies: what is drawn of them, and what their shaders bind.
 
-use oneiroi_core::{node::SingleStep, shader::InstanceArgs, store::Handle};
+use oneiroi_core::{node::SingleStep, shader::CopyArgs, store::Handle};
 
 use super::{
     DrawStage,
@@ -11,46 +11,46 @@ use super::{
     uniforms::{BufferRange, UniformSlot},
 };
 
-/// Instances of a shape: a row for each, in the buffer of their page.
+/// Copies of a shape: a row for each, in the buffer of their page.
 #[derive(Debug, Clone, Copy)]
-pub struct Instanced<'a> {
+pub struct Copies<'a> {
     pub rows: (&'a wgpu::Buffer, Handle),
-    pub shape: InstancedShape<'a>,
-    /// Instances smaller than this many pixels across are left out.
+    pub shape: CopiedShape<'a>,
+    /// Copies smaller than this many pixels across are left out.
     pub min_pixels: f32,
 }
 
 /// A shape which is drawn many times: its elements and the offsets of its
 /// groups, each in the buffer of its page, and what is known of it.
 #[derive(Debug, Clone, Copy)]
-pub struct InstancedShape<'a> {
+pub struct CopiedShape<'a> {
     pub elements: (&'a wgpu::Buffer, Handle),
     pub groups: (&'a wgpu::Buffer, Handle),
     /// A sphere around each group: center and radius, a negative radius
     /// for a group without anything in it.
     pub spheres: &'a [[f32; 4]],
     /// [`Drawable::single_step`](oneiroi_core::node::Drawable::single_step),
-    /// which lets small instances be drawn without looking at their patches
+    /// which lets small copies be drawn without looking at their patches
     /// first. `None` looks at all of them.
     pub single_step: Option<SingleStep>,
     /// How many elements its longest group has.
     pub slots: u32,
 }
 
-/// What the shaders of a view read of its instances.
+/// What the shaders of a view read of its copies.
 #[derive(Clone, PartialEq)]
-pub(super) struct InstanceBindings {
+pub(super) struct CopyBindings {
     /// The pages of the rows and of the offsets of the groups.
     rows: wgpu::Buffer,
     groups: wgpu::Buffer,
-    /// The [`InstanceArgs`].
+    /// The [`CopyArgs`].
     args: BufferRange,
-    /// Where the culling puts the instances which are seen.
+    /// Where the culling puts the copies which are seen.
     visible: wgpu::Buffer,
 }
 
-impl InstanceBindings {
-    /// What is bound to the bindings of [`instanced_entries`].
+impl CopyBindings {
+    /// What is bound to the bindings of [`copy_entries`].
     pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
         [
             whole(3, &self.rows),
@@ -72,17 +72,17 @@ impl InstanceBindings {
 }
 
 impl DrawStage {
-    /// Makes room to cull `count` instances, and sets their arguments.
-    pub(super) fn bind_instances(
+    /// Makes room to cull `count` copies, and sets their arguments.
+    pub(super) fn bind_copies(
         &mut self,
         preparing: &Preparing<'_>,
-        instanced: &Instanced<'_>,
+        copies: &Copies<'_>,
         count: u32,
         scattered: bool,
-    ) -> InstanceBindings {
-        let Instanced { rows, shape, .. } = instanced;
+    ) -> CopyBindings {
+        let Copies { rows, shape, .. } = copies;
         let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
-        let args = InstanceArgs {
+        let args = CopyArgs {
             rows_offset: rows.1.offset,
             rows: count,
             groups_offset: shape.groups.1.offset,
@@ -95,13 +95,13 @@ impl DrawStage {
             scattered: scattered as u32,
             _padding: [0; 2],
         };
-        let args = self.set_args(preparing.index, UniformSlot::Instance, &args);
+        let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let culling = self.views[preparing.index]
             .culling
             .get_or_insert_with(|| Culling::new(preparing.device));
         culling.fit(preparing.device, count, shape.spheres.len());
         culling.upload(preparing.queue, shape.spheres);
-        InstanceBindings {
+        CopyBindings {
             rows: rows.0.clone(),
             groups: shape.groups.0.clone(),
             args,
@@ -110,9 +110,9 @@ impl DrawStage {
     }
 }
 
-/// The bindings a shader of instances has besides the others, see
+/// The bindings a shader of copies has besides the others, see
 /// [`shader::draw`].
-pub(super) fn instanced_entries(
+pub(super) fn copy_entries(
     buffer: impl Fn(u32, wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry,
 ) -> [wgpu::BindGroupLayoutEntry; 4] {
     [

@@ -8,13 +8,13 @@ use oneiroi_core::{
         SCATTER_TILES_ARGS, ScatterArgs, ShaderError,
     },
     store::Handle,
-    types::{DataType, DistributeRecipe, InstanceRow},
+    types::{CopyRow, DataType, DistributeRecipe},
 };
 
 use super::{
     DrawStage,
     bound::whole,
-    instanced::InstancedShape,
+    copies::CopiedShape,
     lod::LOD_SPLIT_CAPACITY,
     prepare::Preparing,
     uniforms::UniformSlot,
@@ -24,7 +24,7 @@ use crate::background::PipelineCache;
 
 /// What is drawn of points spread over a shape with a shape put on each:
 /// the elements they are spread over, each with its recipe, and the shape
-/// on them, like instances. The copies are made for every view anew, as
+/// on them. The copies are made for every view anew, as
 /// many as can be seen from there, and never more than `budget`.
 #[derive(Debug, Clone, Copy)]
 pub struct Scattered<'a> {
@@ -35,7 +35,7 @@ pub struct Scattered<'a> {
     /// the buffer of their page.
     pub elements: (&'a wgpu::Buffer, Handle),
     /// The shape on the points.
-    pub shape: InstancedShape<'a>,
+    pub shape: CopiedShape<'a>,
     /// How many copies a view makes at most, a row for every group of
     /// the shape each. Where more would be seen, points are left out
     /// further away, see `fade`.
@@ -48,8 +48,8 @@ pub struct Scattered<'a> {
     pub min_pixels: f32,
 }
 
-/// How many words a row of an instance has.
-const ROW_WORDS: u32 = <InstanceRow as DataType>::INFO.words;
+/// How many words a row of a copy has.
+const ROW_WORDS: u32 = <CopyRow as DataType>::INFO.words;
 
 /// How many words an element with its recipe has, of points spread over
 /// `source`: the element, the recipe, and the scale and align of copies.

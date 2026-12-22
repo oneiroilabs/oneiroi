@@ -12,7 +12,7 @@ mod timestamps;
 pub use background::PipelineCache;
 pub use budget::DetailBudget;
 pub use draw::{
-    AutoDetail, DrawSource, DrawStage, DrawView, Instanced, InstancedShape, PassKind, PassTime,
+    AutoDetail, CopiedShape, Copies, DrawSource, DrawStage, DrawView, PassKind, PassTime,
     Scattered, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
 };
 pub use executor::{

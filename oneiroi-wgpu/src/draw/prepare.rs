@@ -9,7 +9,7 @@ use oneiroi_core::{
 use super::{
     AutoDetail, DrawStage, DrawView,
     bound::whole,
-    instanced::{InstanceBindings, Instanced, InstancedShape},
+    copies::{CopiedShape, Copies, CopyBindings},
     lod::ViewPrepass,
     material::UsedMaterial,
     pipelines::{DrawKey, Kind, MaterialKey, Pass},
@@ -25,20 +25,20 @@ pub enum DrawSource<'a> {
     /// Elements of the type of the drawable, in the buffer which mirrors
     /// their page of the store.
     Elements(&'a wgpu::Buffer, Handle),
-    /// Instances of a shape, of the type of the drawable. Each is drawn
+    /// Copies of a shape, of the type of the drawable. Each is drawn
     /// with the detail it needs where it is.
-    Instances(Instanced<'a>),
+    Copies(Copies<'a>),
     /// Copies of a shape on points spread over another, whose drawable has
     /// [`Drawable::scatter`]. Every view makes its own, as many as can be
-    /// seen and the budget allows, and draws them like instances.
+    /// seen and the budget allows, and draws them like [`Self::Copies`].
     Scattered(Scattered<'a>),
 }
 
 impl<'a> DrawSource<'a> {
-    fn shape(&self) -> Option<InstancedShape<'a>> {
+    fn shape(&self) -> Option<CopiedShape<'a>> {
         match self {
             Self::Elements(..) => None,
-            Self::Instances(instanced) => Some(instanced.shape),
+            Self::Copies(copies) => Some(copies.shape),
             Self::Scattered(scattered) => Some(scattered.shape),
         }
     }
@@ -47,7 +47,7 @@ impl<'a> DrawSource<'a> {
     fn elements(&self) -> (&'a wgpu::Buffer, Handle) {
         match self {
             Self::Elements(page, handle) => (page, *handle),
-            Self::Instances(instanced) => instanced.shape.elements,
+            Self::Copies(copies) => copies.shape.elements,
             Self::Scattered(scattered) => scattered.shape.elements,
         }
     }
@@ -132,7 +132,7 @@ impl DrawStage {
         };
         let ready = match &source {
             DrawSource::Elements(..) => true,
-            DrawSource::Instances(_) => self.cull_ready(device),
+            DrawSource::Copies(_) => self.cull_ready(device),
             DrawSource::Scattered(scattered) => self.scatter_ready(device, scattered.source),
         };
         let key = DrawKey::new(&preparing.drawable, kind);
@@ -142,14 +142,14 @@ impl DrawStage {
         let in_slices = matches!(source, DrawSource::Elements(..));
         let materials = self.view_materials(preparing, kind, in_slices);
 
-        // Copies on points are instances whose rows the view makes.
+        // Copies on points are copies whose rows the view makes.
         let made;
-        let instanced = match &source {
+        let copies = match &source {
             DrawSource::Elements(..) => None,
-            DrawSource::Instances(instanced) => Some(*instanced),
+            DrawSource::Copies(copies) => Some(*copies),
             DrawSource::Scattered(scattered) => {
                 made = self.fit_scattering(preparing, scattered);
-                Some(Instanced {
+                Some(Copies {
                     rows: (&made.0, made.1),
                     shape: scattered.shape,
                     min_pixels: scattered.min_pixels,
@@ -157,18 +157,18 @@ impl DrawStage {
             }
         };
         let (page, elements) = source.elements();
-        let count = match &instanced {
-            Some(instanced) if instanced.shape.slots == 0 => 0,
-            Some(instanced) => instanced.rows.1.len / preparing.drawable.ty.words,
+        let count = match &copies {
+            Some(copies) if copies.shape.slots == 0 => 0,
+            Some(copies) => copies.rows.1.len / preparing.drawable.ty.words,
             None => elements.len / preparing.drawable.ty.words,
         };
         if count == 0 {
             return;
         }
         let scattered = matches!(source, DrawSource::Scattered(_));
-        let instances = instanced
+        let copy_bindings = copies
             .as_ref()
-            .map(|instanced| self.bind_instances(preparing, instanced, count, scattered));
+            .map(|copies| self.bind_copies(preparing, copies, count, scattered));
 
         let (args, draw) = match (kind.lod(), preparing.auto()) {
             (Some(method), Some(auto)) => {
@@ -191,8 +191,8 @@ impl DrawStage {
         };
         let (cull, scatter) = match &source {
             DrawSource::Elements(..) => (None, None),
-            DrawSource::Instances(instanced) => {
-                let cull = self.cull_work(preparing, instanced, count, vertices);
+            DrawSource::Copies(copies) => {
+                let cull = self.cull_work(preparing, copies, count, vertices);
                 (Some((cull, count)), None)
             }
             DrawSource::Scattered(scattered) => (
@@ -201,7 +201,7 @@ impl DrawStage {
             ),
         };
         let draw = match (draw, &self.views[index].culling) {
-            (Draw::Vertices { .. }, Some(culling)) if instances.is_some() => Draw::Indirect {
+            (Draw::Vertices { .. }, Some(culling)) if copy_bindings.is_some() => Draw::Indirect {
                 buffer: culling.indirect.clone(),
             },
             (draw, _) => draw,
@@ -213,7 +213,16 @@ impl DrawStage {
             count: false,
             batches: materials.batch_count(),
         };
-        self.bind_view(preparing, key, page, args, instances, materials, draw, work);
+        self.bind_view(
+            preparing,
+            key,
+            page,
+            args,
+            copy_bindings,
+            materials,
+            draw,
+            work,
+        );
     }
 
     /// Makes everything a view needs whatever it draws, and forgets what it
@@ -373,7 +382,7 @@ impl DrawStage {
         key: DrawKey,
         page: &wgpu::Buffer,
         args: BufferRange,
-        instances: Option<InstanceBindings>,
+        copy_bindings: Option<CopyBindings>,
         materials: ViewMaterials,
         draw: Draw,
         mut work: Work,
@@ -393,14 +402,14 @@ impl DrawStage {
             pipeline: key,
             page: page.clone(),
             args: args.clone(),
-            instances: instances.clone(),
+            copy_bindings: copy_bindings.clone(),
             records: lod_buffers
                 .as_ref()
                 .map(|buffers| (buffers.records.clone(), buffers.state.clone())),
         };
         let mut entries = vec![whole(0, page), args.entry(1)];
-        if let Some(instances) = &instances {
-            entries.extend(instances.entries());
+        if let Some(copy_bindings) = &copy_bindings {
+            entries.extend(copy_bindings.entries());
         }
         if let Some(buffers) = &lod_buffers {
             entries.extend(buffers.entries());
@@ -435,7 +444,7 @@ impl DrawStage {
 
         work.prepass = lod_buffers.map(|buffers| {
             let mut bound = vec![args.clone()];
-            bound.extend(instances.iter().flat_map(InstanceBindings::slices));
+            bound.extend(copy_bindings.iter().flat_map(CopyBindings::slices));
             bound.extend(buffers.buffers().map(BufferRange::whole));
             ViewPrepass {
                 page: page.clone(),

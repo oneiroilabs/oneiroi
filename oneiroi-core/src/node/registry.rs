@@ -228,12 +228,12 @@ pub struct Drawable {
 }
 
 impl Drawable {
-    /// What is drawn in the end: for copies on points the instances of the
+    /// What is drawn in the end: for scattered points the copies of the
     /// shape a view makes of them, else itself.
     pub fn drawn(&self) -> Drawable {
         match self.scatter {
             Some(types) => Drawable {
-                ty: types.instances,
+                ty: types.copies,
                 scatter: None,
                 ..*self
             },
@@ -244,11 +244,11 @@ impl Drawable {
 
 /// What [`Drawable::scatter`] says: the type of the shape the points are
 /// spread over, whose drawable says how to evaluate it, and the type of
-/// instances of the shape put on them, which are drawn like any.
+/// copies of the shape put on them, which are drawn like any.
 #[derive(Debug, Clone, Copy)]
 pub struct ScatterTypes {
     pub source: TypeInfo,
-    pub instances: TypeInfo,
+    pub copies: TypeInfo,
 }
 
 struct Generic {
@@ -387,14 +387,10 @@ impl NodeRegistry {
             .copied()
     }
 
-    /// Says which generic node copies instances back into their shape: it
-    /// takes instances as its only input and gives the shape. It is put in
-    /// front of a port which takes a shape where instances are linked.
     /// Lets `conversion` turn values into others implicitly: a value
     /// linked to a port which does not take it goes through the variant of
     /// `conversion` whose input is its type and whose output the port takes.
-    /// Copying instances back into their shape is one, making a curve of a
-    /// circle another.
+    /// Realizing copies is one, making a curve of a circle another.
     ///
     /// Panics unless `conversion` has a single input and a single output.
     pub fn add_conversion(&mut self, conversion: &'static GenericNode) {

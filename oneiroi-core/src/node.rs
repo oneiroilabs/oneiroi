@@ -47,9 +47,9 @@ impl NodeDef {
         (0..self.inputs.len()).filter(|index| hidden_input(self.inputs, *index).is_some())
     }
 
-    /// The inputs of instances, whose shapes are handed over behind the
+    /// The inputs of copies, whose shapes are handed over behind the
     /// offsets of the grouped ones: the shape, its offsets and the total of
-    /// the instances each.
+    /// the copies each.
     pub fn prototype_inputs(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.inputs.len()).filter(|index| self.inputs[*index].ty.prototype.is_some())
     }
@@ -66,7 +66,7 @@ impl NodeDef {
         (0..self.outputs.len()).filter(|index| hidden_output(self.outputs, *index).is_some())
     }
 
-    /// The outputs of instances, whose totals are made behind the offsets
+    /// The outputs of copies, whose totals are made behind the offsets
     /// of the outputs with groups of their own.
     pub fn total_outputs(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.outputs.len()).filter(|index| self.outputs[*index].ty.prototype.is_some())
@@ -74,7 +74,7 @@ impl NodeDef {
 
     /// How many outputs a call of the node makes: the declared ones, the
     /// offsets of those with groups of their own, and the totals of
-    /// instances. All of them but the declared ones are single `u32`s or
+    /// copies. All of them but the declared ones are single `u32`s or
     /// lists of them.
     pub fn all_outputs(&self) -> usize {
         self.outputs.len() + self.hidden_outputs().count() + self.total_outputs().count()

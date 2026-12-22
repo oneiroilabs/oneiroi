@@ -9,7 +9,7 @@ use crate::{
         BINDLESS, ShaderError, WORKGROUP_SIZE, bindless, declare, layout::write_element,
         read_element, validate_with,
     },
-    types::{DataType, InstanceRow, TypeInfo},
+    types::{CopyRow, DataType, TypeInfo},
 };
 
 /// A compute shader which fills the output of one node, for any number
@@ -202,11 +202,11 @@ fn in_{name}_group_of(index: u32) -> u32 {{
         );
     }
 
-    // The shapes instances refer to, and their groups, read like inputs.
+    // The shapes copies refer to, and their groups, read like inputs.
     for (place, index) in prototypes.iter().enumerate() {
         let port = &node.inputs[*index];
         let name = port.name;
-        let shape = port.ty.prototype.expect("only instances have a shape");
+        let shape = port.ty.prototype.expect("only copies have a shape");
         let (ty, words) = (shape.wgsl, shape.words);
         let at = (node.inputs.len() + hidden.len() + 3 * place) * 3;
         let groups = at + 3;
@@ -246,8 +246,8 @@ fn in_{name}_prototype_end(group: u32) -> u32 {{
     return min(pages[calls[call + {groups}u]].words[calls[call + {groups_offset}u] + group + 1u], in_{name}_prototype_len());
 }}
 
-// How many elements all copies of the instances have together, and how
-// their rows repeat: see `InstanceTotal`.
+// How many elements all copies have together, and how
+// their rows repeat: see `CopyTotal`.
 fn in_{name}_total_word(word: u32) -> u32 {{
     if (calls[call + {total_len}u] <= word) {{
         return 0u;
@@ -295,8 +295,8 @@ fn in_{name}_row_of(index: u32) -> u32 {{
             total_offset = total + 1,
             rows_page = *index * 3,
             rows_offset = *index * 3 + 1,
-            row_words = InstanceRow::INFO.words,
-            first_word = InstanceRow::INFO.words - 1,
+            row_words = CopyRow::INFO.words,
+            first_word = CopyRow::INFO.words - 1,
         );
     }
 

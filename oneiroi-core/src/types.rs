@@ -133,37 +133,37 @@ pub struct TypeInfo {
     /// such shape is all elements of a value without offsets, and a list of
     /// them comes with offsets, a group for each. See [`Items`].
     pub parts: bool,
-    /// For instances of a shape: the type of the shape they refer to. A
-    /// value of such a type is a table of [`InstanceRow`]s, and the shape
+    /// For copies of a shape: the type of the shape they refer to. A
+    /// value of such a type is a table of [`CopyRow`]s, and the shape
     /// comes along with it as a value of its own, see
-    /// [`TypeInfo::instances`].
+    /// [`TypeInfo::copies`].
     pub prototype: Option<&'static TypeInfo>,
 }
 
 impl TypeInfo {
-    /// The type of instances of `prototype`: rows which each put a group of
+    /// The type of copies of `prototype`: rows which each put a group of
     /// a value of `prototype` somewhere. Nothing of the shape is copied,
     /// it is passed along by reference, behind the rows. `name` has to be
     /// unique like any other, `instances<name of the prototype>` by
     /// convention.
-    pub const fn instances(name: &'static str, prototype: &'static TypeInfo) -> TypeInfo {
+    pub const fn copies(name: &'static str, prototype: &'static TypeInfo) -> TypeInfo {
         TypeInfo {
             name,
             prototype: Some(prototype),
-            ..InstanceRow::INFO
+            ..CopyRow::INFO
         }
     }
 }
 
 impl TypeInfo {
     /// Whether values of this type are stored as elements of `element`:
-    /// of the type itself, or for a type with a prototype, instance rows or
+    /// of the type itself, or for a type with a prototype, copy rows or
     /// any other type which is laid out the same, which a type for every
-    /// shape is made of the way [`TypeInfo::instances`] makes instances.
+    /// shape is made of the way [`TypeInfo::copies`] makes copies.
     pub fn stored_as(&self, element: &TypeInfo) -> bool {
         self == element
             || (self.prototype.is_some()
-                && (*element == InstanceRow::INFO
+                && (*element == CopyRow::INFO
                     || (self.words == element.words && self.layout == element.layout)))
     }
 }
@@ -337,39 +337,39 @@ impl Align {
     }
 }
 
-/// One instance of a shape: where a group of the shape goes.
+/// One copy of a shape: where a group of the shape goes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
-pub struct InstanceRow {
+pub struct CopyRow {
     pub transform: Similarity,
     /// Which group of the shape.
     pub group: u32,
     /// How many elements of the shape all rows before this one have
-    /// together. Every element of all instances has an index of its own
+    /// together. Every element of all copies has an index of its own
     /// that way, and the row of one is found by a binary search.
     ///
-    /// In the rows a view makes for itself, a number of the instance which
+    /// In the rows a view makes for itself, a number of the copy which
     /// stays the same from frame to frame.
     pub first: u32,
 }
 
-/// How many elements all copies of instances have together, and how their
+/// How many elements all copies have together, and how their
 /// rows repeat: in blocks of `block_rows` rows which cover `block_elements`
 /// elements each, every block with the same groups in the same order.
 ///
-/// Instances on points are a block per point, for example. The row of an
+/// Copies on points are a block per point, for example. The row of an
 /// element of all copies is then found by dividing, and by looking among
 /// the rows of one block only. Without any blocks (`block_rows` of zero)
 /// all rows are a single one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct InstanceTotal {
+pub struct CopyTotal {
     pub elements: u32,
     pub block_rows: u32,
     pub block_elements: u32,
 }
 
-impl InstanceTotal {
-    /// Instances which are a single block.
+impl CopyTotal {
+    /// Copies which are a single block.
     pub fn single(rows: u32, elements: u32) -> Self {
         Self {
             elements,
@@ -378,8 +378,8 @@ impl InstanceTotal {
         }
     }
 
-    /// `count` times the instances of `block`, one after the other.
-    pub fn repeated(count: u32, block: InstanceTotal, rows: u32) -> Self {
+    /// `count` times the copies of `block`, one after the other.
+    pub fn repeated(count: u32, block: CopyTotal, rows: u32) -> Self {
         Self {
             elements: count * block.elements,
             block_rows: rows,
@@ -401,9 +401,9 @@ impl InstanceTotal {
     }
 }
 
-impl DataType for InstanceRow {
-    const NAME: &'static str = "instance_row";
-    const WGSL: &'static str = "InstanceRow";
+impl DataType for CopyRow {
+    const NAME: &'static str = "copy_row";
+    const WGSL: &'static str = "CopyRow";
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::nested("transform", Similarity::INFO),

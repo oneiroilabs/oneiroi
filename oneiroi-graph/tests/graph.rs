@@ -856,7 +856,7 @@ fn instances_are_copied_where_the_shape_is_needed() {
     let segments = POINTS.len() - 3;
     let copies = engine.read::<oneiroi_nodes::curve::nurbs::CurveSegment>(&instance, "segments");
     assert_eq!(copies.map(<[_]>::len), Some(3 * segments));
-    let rows = engine.read::<oneiroi_core::types::InstanceRow>(&instance, "instances");
+    let rows = engine.read::<oneiroi_core::types::CopyRow>(&instance, "instances");
     assert_eq!(rows.map(<[_]>::len), Some(3));
 }
 
@@ -1125,7 +1125,7 @@ fn the_output_node_holds_the_outputs() {
 
 #[test]
 fn the_fence_stands() {
-    use oneiroi_core::types::InstanceRow;
+    use oneiroi_core::types::CopyRow;
     use oneiroi_nodes::curve::SweptPatch;
 
     let fence = oneiroi_graph::examples::fence();
@@ -1143,9 +1143,7 @@ fn the_fence_stands() {
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     fn rows(engine: &Engine, instance: &oneiroi_core::engine::Instance, name: &str) -> usize {
-        engine
-            .read::<InstanceRow>(instance, name)
-            .map_or(0, <[_]>::len)
+        engine.read::<CopyRow>(instance, name).map_or(0, <[_]>::len)
     }
     // A rail of 4 sides and 2 caps of 4 each, put at 3 heights; a post the
     // same, and its pointed cap, the tip of which is not there, put at
@@ -1251,7 +1249,7 @@ fn palace_extent(
     instance: &oneiroi_core::engine::Instance,
     name: &str,
 ) -> (Vec3, Vec3) {
-    use oneiroi_core::types::{DataType, InstanceRow, Similarity};
+    use oneiroi_core::types::{CopyRow, DataType, Similarity};
     use oneiroi_nodes::{curve::SweptPatch, nurbs_surface::NurbsPatch, surface::Surface};
 
     fn corners<S: Surface + DataType>(
@@ -1283,7 +1281,7 @@ fn palace_extent(
     let (rows, key) = match ty.starts_with("instances") {
         true => (
             engine
-                .read::<InstanceRow>(instance, name)
+                .read::<CopyRow>(instance, name)
                 .unwrap()
                 .iter()
                 .map(|row| row.transform)
@@ -1309,7 +1307,7 @@ fn palace_extent(
 
 #[test]
 fn the_palace_stands() {
-    use oneiroi_core::types::InstanceRow;
+    use oneiroi_core::types::CopyRow;
 
     let library = oneiroi_graph::examples::palace();
     assert_eq!(Library::from_json(&library.to_json()).unwrap(), library);
@@ -1327,9 +1325,7 @@ fn the_palace_stands() {
     engine.evaluate([&mut instance]);
     assert!(engine.overflows().is_empty());
     let rows = |engine: &Engine, instance: &oneiroi_core::engine::Instance, name: &str| {
-        engine
-            .read::<InstanceRow>(instance, name)
-            .map_or(0, <[_]>::len)
+        engine.read::<CopyRow>(instance, name).map_or(0, <[_]>::len)
     };
 
     // Three wings of five bays, a window on each of two storeys of a bay,
@@ -1706,7 +1702,7 @@ fn a_join_of_nothing_is_an_error() {
 
 #[test]
 fn the_meadow_grows() {
-    use oneiroi_core::types::InstanceRow;
+    use oneiroi_core::types::CopyRow;
     use oneiroi_nodes::distribute::Scattered;
     use oneiroi_nodes::primitive::dim3::{Disk, Plane};
 
@@ -1732,15 +1728,12 @@ fn the_meadow_grows() {
 
     // Every tree stands upright on the ground, on a spot of its own with
     // room for the trunks, and they are not all turned alike.
-    let trees = |engine: &Engine, instance: &Instance| -> Vec<InstanceRow> {
+    let trees = |engine: &Engine, instance: &Instance| -> Vec<CopyRow> {
         ["cherry", "young cherry", "apple"]
             .into_iter()
             .flat_map(|tree| {
                 let name = format!("{tree} trunk");
-                engine
-                    .read::<InstanceRow>(instance, &name)
-                    .unwrap()
-                    .to_vec()
+                engine.read::<CopyRow>(instance, &name).unwrap().to_vec()
             })
             .collect()
     };
@@ -1755,8 +1748,8 @@ fn the_meadow_grows() {
             assert!(at.distance(other.transform.offset) > 2.0, "{at}");
         }
     }
-    let ahead = |tree: &InstanceRow| tree.transform.rotation() * Vec3::X;
-    let turned = |tree: &&InstanceRow| ahead(tree).dot(ahead(&stand[0])) < 0.0;
+    let ahead = |tree: &CopyRow| tree.transform.rotation() * Vec3::X;
+    let turned = |tree: &&CopyRow| ahead(tree).dot(ahead(&stand[0])) < 0.0;
     assert!((3..=9).contains(&stand.iter().filter(turned).count()));
 
     // Petals only fall onto the ground, under every grown cherry.

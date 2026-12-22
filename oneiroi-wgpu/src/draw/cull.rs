@@ -1,14 +1,14 @@
-//! Finding the instances worth drawing.
+//! Finding the copies worth drawing.
 
 use oneiroi_core::shader::{self, CULL_WORDS, CullArgs};
 
 use super::{
-    DrawStage, bound::whole, instanced::Instanced, pipelines::Job, prepare::Preparing,
+    DrawStage, bound::whole, copies::Copies, pipelines::Job, prepare::Preparing,
     uniforms::UniformSlot, view::CullKey,
 };
 use crate::background::PipelineCache;
 
-/// The pipelines which find the instances worth drawing, see
+/// The pipelines which find the copies worth drawing, see
 /// [`shader::cull`]. The same for every type.
 #[derive(Clone)]
 pub(super) struct CullPipelines {
@@ -17,7 +17,7 @@ pub(super) struct CullPipelines {
     pub(super) finish: wgpu::ComputePipeline,
 }
 
-/// What a view needs to cull instances: where the visible ones go, the
+/// What a view needs to cull copies: where the visible ones go, the
 /// arguments of the draw after it, and the spheres around the shape. Its
 /// own arguments are a slot of [`Uniforms`](super::uniforms::Uniforms).
 pub(super) struct Culling {
@@ -104,7 +104,7 @@ impl Culling {
         })
     }
 
-    /// Makes the buffers large enough for `rows` instances and `spheres`.
+    /// Makes the buffers large enough for `rows` copies and `spheres`.
     pub(super) fn fit(&mut self, device: &wgpu::Device, rows: u32, spheres: usize) {
         let visible = 4 * (1 + rows as u64);
         if self.visible.size() < visible {
@@ -118,7 +118,7 @@ impl Culling {
     }
 
     /// Uploads the spheres of a shape, unless it still is the last one: it
-    /// seldom changes while its instances are drawn.
+    /// seldom changes while its copies are drawn.
     pub(super) fn upload(&mut self, queue: &wgpu::Queue, spheres: &[[f32; 4]]) {
         if !spheres.is_empty() && self.uploaded != spheres {
             queue.write_buffer(&self.spheres, 0, bytemuck::cast_slice(spheres));
@@ -129,7 +129,7 @@ impl Culling {
 }
 
 impl DrawStage {
-    /// Whether instances can be culled. Compiles what does it, at once if
+    /// Whether copies can be culled. Compiles what does it, at once if
     /// no other thread is at it already.
     pub(super) fn cull_ready(&mut self, device: &wgpu::Device) -> bool {
         if self.cull.is_none() {
@@ -143,11 +143,11 @@ impl DrawStage {
     }
 
     /// The bind group which finds the ones worth drawing among `count`
-    /// instances, each drawn with `vertices` if its detail is fixed.
+    /// copies, each drawn with `vertices` if its detail is fixed.
     pub(super) fn cull_work(
         &mut self,
         preparing: &Preparing<'_>,
-        instanced: &Instanced<'_>,
+        copies: &Copies<'_>,
         count: u32,
         vertices: u32,
     ) -> wgpu::BindGroup {
@@ -155,19 +155,19 @@ impl DrawStage {
         let args = CullArgs {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
             viewport: preparing.viewport(),
-            min_pixels: instanced.min_pixels,
-            rows_offset: instanced.rows.1.offset,
+            min_pixels: copies.min_pixels,
+            rows_offset: copies.rows.1.offset,
             rows: count,
-            slots: instanced.shape.slots,
+            slots: copies.shape.slots,
             vertices,
             _padding: 0,
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.cull.as_ref().expect("the view waited for it");
         let slot = &mut self.views[index];
-        let culling = slot.culling.as_ref().expect("made with the instances");
+        let culling = slot.culling.as_ref().expect("made with the copies");
         let key = CullKey {
-            rows: instanced.rows.0.clone(),
+            rows: copies.rows.0.clone(),
             args,
             spheres: culling.spheres.clone(),
             visible: culling.visible.clone(),

@@ -314,7 +314,7 @@ fn every_part_of_an_id_changes_its_hash() {
 
 /// Distribute Points and then Instance on Points make no point at all:
 /// every part of the shape carries its recipe, and the shape put on the
-/// points comes along by reference, as for instances. Nothing but a view
+/// points comes along by reference, as for copies. Nothing but a view
 /// can make the copies yet, so whatever wants them as values is refused.
 #[test]
 fn instances_on_spread_points_are_a_recipe_per_part() {

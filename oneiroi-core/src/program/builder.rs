@@ -47,8 +47,8 @@ pub enum BuildError {
     Element { target: String },
     /// A port takes a single element and is given a list.
     Cardinality { target: String, port: String },
-    /// A program which gives or takes instances is called for each element.
-    Instances { target: String },
+    /// A program which gives or takes copies is called for each element.
+    Copies { target: String },
     /// A join is given nothing to join.
     JoinNothing,
     /// A join is given parts of different types. `part` counts from 0.
@@ -57,8 +57,8 @@ pub enum BuildError {
         expected: &'static str,
         found: &'static str,
     },
-    /// A join is given instances, whose shapes it can not join yet.
-    JoinInstances,
+    /// A join is given copies, whose shapes it can not join yet.
+    JoinCopies,
 }
 
 impl fmt::Display for BuildError {
@@ -99,7 +99,7 @@ impl fmt::Display for BuildError {
                     "`{target}.{port}` takes a single value but is given a list"
                 )
             }
-            Self::Instances { target } => {
+            Self::Copies { target } => {
                 write!(
                     f,
                     "`{target}` gives or takes instances and can not run for each element"
@@ -115,7 +115,7 @@ impl fmt::Display for BuildError {
                 "part {} of a join is a `{found}`, but the parts before it are `{expected}`",
                 part + 1
             ),
-            Self::JoinInstances => write!(f, "a join can not join instances yet"),
+            Self::JoinCopies => write!(f, "a join can not join instances yet"),
         }
     }
 }
@@ -204,7 +204,7 @@ impl ProgramBuilder {
             default: default.into(),
             hidden: false,
         });
-        // Instances come with their shape, in hidden parameters of its own.
+        // Copies come with their shape, in hidden parameters of its own.
         if let Some(prototype) = ty.prototype {
             let shape = prototype_param(&name);
             let elements = self.param_words(shape.clone(), *prototype, &[]);
@@ -299,7 +299,7 @@ impl ProgramBuilder {
         }
 
         // The offsets of every grouped input go along, behind the others,
-        // and then the shapes of instances.
+        // and then the shapes of copies.
         let mut all = inputs.to_vec();
         for index in node.hidden_inputs() {
             let groups = match self.slot(inputs[index]).groups {
@@ -353,7 +353,7 @@ impl ProgramBuilder {
         Ok(slots[..visible].to_vec())
     }
 
-    /// The shape of instances in `slot`, or an empty one if nothing says
+    /// The shape of copies in `slot`, or an empty one if nothing says
     /// what it is.
     fn prototype_of(&mut self, slot: SlotId) -> Prototype {
         if let Some(prototype) = self.slot(slot).prototype {
@@ -363,13 +363,13 @@ impl ProgramBuilder {
             .slot(slot)
             .ty
             .prototype
-            .expect("only instances have a shape");
+            .expect("only copies have a shape");
         let elements = self.constant_words(*ty, &[]);
         let groups = self.no_groups();
         Prototype { elements, groups }
     }
 
-    /// The total of instances in `slot`, or none at all if nothing says.
+    /// The total of copies in `slot`, or none at all if nothing says.
     fn total_of(&mut self, slot: SlotId) -> SlotId {
         match self.slot(slot).total {
             Some(total) => total,
@@ -377,7 +377,7 @@ impl ProgramBuilder {
         }
     }
 
-    /// The shape `slot` is or refers to: its own if it is instances, else
+    /// The shape `slot` is or refers to: its own if it is copies, else
     /// the value itself with its groups.
     fn shape_of(&mut self, slot: SlotId) -> Prototype {
         if self.slot(slot).ty.prototype.is_some() {
@@ -550,7 +550,7 @@ impl ProgramBuilder {
                 None => cardinality,
             };
         }
-        // The shapes of instances come back behind all offsets.
+        // The shapes of copies come back behind all offsets.
         for (output, slot) in program.outputs.iter().zip(slots) {
             if program.slot(output.slot).ty.prototype.is_some() {
                 let elements = *hidden.next().unwrap();
@@ -584,13 +584,13 @@ impl ProgramBuilder {
                 target: program.name.clone(),
             });
         };
-        // What every run gives is put one after the other, which instances
+        // What every run gives is put one after the other, which copies
         // can not be: each run could refer to a shape of its own.
         let instances = |slot: SlotId| program.slot(slot).ty.prototype.is_some();
         if program.outputs.iter().any(|output| instances(output.slot))
             || self.slot(source).ty.prototype.is_some()
         {
-            return Err(BuildError::Instances {
+            return Err(BuildError::Copies {
                 target: program.name.clone(),
             });
         }
@@ -659,7 +659,7 @@ impl ProgramBuilder {
         let first = *parts.first().ok_or(BuildError::JoinNothing)?;
         let ty = self.slot_type(first);
         if ty.prototype.is_some() {
-            return Err(BuildError::JoinInstances);
+            return Err(BuildError::JoinCopies);
         }
         if let Some((part, found)) = parts
             .iter()

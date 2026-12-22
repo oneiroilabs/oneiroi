@@ -4,7 +4,7 @@ use crate::{
     node::{NodeDef, PortDecl, hidden_input, hidden_output, hidden_prototype, hidden_total},
     store::{ContentKey, Handle, Store},
     tasks::{Inline, TaskPool},
-    types::{DataType, InstanceTotal},
+    types::{CopyTotal, DataType},
 };
 
 /// The inputs handed to a [`CpuKernel`], in the order of [`NodeDef::inputs`].
@@ -151,25 +151,25 @@ impl<'a> Inputs<'a> {
         }
     }
 
-    /// The shape an input of instances refers to.
+    /// The shape an input of copies refers to.
     pub fn prototype<T: DataType>(&self, index: usize) -> &'a [T] {
-        let hidden = hidden_prototype(self.ports, index).expect("only instances have a shape");
+        let hidden = hidden_prototype(self.ports, index).expect("only copies have a shape");
         self.slice(hidden)
     }
 
-    /// How many elements the shape of an input of instances has.
+    /// How many elements the shape of an input of copies has.
     pub fn prototype_len(&self, index: usize) -> usize {
-        let hidden = hidden_prototype(self.ports, index).expect("only instances have a shape");
+        let hidden = hidden_prototype(self.ports, index).expect("only copies have a shape");
         let prototype = self.ports[index]
             .ty
             .prototype
-            .expect("only instances have a shape");
+            .expect("only copies have a shape");
         (self.handles[hidden].len / prototype.words) as usize
     }
 
-    /// The groups of the shape an input of instances refers to.
+    /// The groups of the shape an input of copies refers to.
     pub fn prototype_groups(&self, index: usize) -> Vec<std::ops::Range<usize>> {
-        let hidden = hidden_prototype(self.ports, index).expect("only instances have a shape");
+        let hidden = hidden_prototype(self.ports, index).expect("only copies have a shape");
         let len = self.prototype_len(index);
         let offsets: &[u32] = self.slice(hidden + 1);
         match offsets.is_empty() {
@@ -181,12 +181,12 @@ impl<'a> Inputs<'a> {
         }
     }
 
-    /// How many elements all copies of an input of instances have together.
+    /// How many elements an input of copies has with its shape repeated for each.
     /// Its producer says so without looking at any rows, so it is known on
     /// the CPU while the rows may be on the GPU only.
-    pub fn total(&self, index: usize) -> InstanceTotal {
-        let hidden = hidden_prototype(self.ports, index).expect("only instances have a total");
-        InstanceTotal::of_words(self.slice(hidden + 2))
+    pub fn total(&self, index: usize) -> CopyTotal {
+        let hidden = hidden_prototype(self.ports, index).expect("only copies have a total");
+        CopyTotal::of_words(self.slice(hidden + 2))
     }
 
     /// How many groups an input has, without looking at its offsets: they
@@ -278,10 +278,10 @@ impl<'a> Outputs<'a> {
         bytemuck::cast_slice_mut(self.words(index, len * T::INFO.words as usize))
     }
 
-    /// How many elements all copies of an output of instances have
+    /// How many elements the copies of an output have
     /// together, see [`Inputs::total`].
-    pub fn set_total(&mut self, index: usize, total: InstanceTotal) {
-        let hidden = hidden_total(self.ports, index).expect("only instances have a total");
+    pub fn set_total(&mut self, index: usize, total: CopyTotal) {
+        let hidden = hidden_total(self.ports, index).expect("only copies have a total");
         self.words(hidden, 3).copy_from_slice(&total.words());
     }
 

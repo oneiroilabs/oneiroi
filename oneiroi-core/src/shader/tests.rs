@@ -351,7 +351,7 @@ macro_rules! assert_same_layout {
 /// that is behind it without any error: the bytes are only copied.
 #[test]
 fn arguments_are_laid_out_as_the_shaders_read_them() {
-    static INSTANCES: TypeInfo = TypeInfo::instances("instances<particle>", &Particle::INFO);
+    static INSTANCES: TypeInfo = TypeInfo::copies("instances<particle>", &Particle::INFO);
     let material = standard_material(&MaterialSettings::default());
     let material = DrawMaterial {
         wgsl: &material.wgsl,
@@ -383,7 +383,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
     );
     assert_same_layout!(
         &super::draw(&instances).unwrap().wgsl,
-        InstanceArgs {
+        CopyArgs {
             rows_offset,
             rows,
             groups_offset,

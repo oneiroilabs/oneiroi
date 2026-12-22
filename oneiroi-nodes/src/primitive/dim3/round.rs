@@ -496,9 +496,8 @@ fn surface_at(piece: Cone, row: RoundRow, uv: vec2<f32>) -> SurfacePoint {
 }
 
 impl Shape for Cylinder {
-    const INSTANCES: TypeInfo =
-        TypeInfo::instances("instances<cylinder>", &<Cylinder as DataType>::INFO);
-    const INSTANCES_LABEL: &'static str = "Cylinder instances";
+    const COPIES: TypeInfo = TypeInfo::copies("instances<cylinder>", &<Cylinder as DataType>::INFO);
+    const COPIES_LABEL: &'static str = "Cylinder instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         let mut faces = Cylinder::faces(0.5, 2.0, EndCaps::Both);
@@ -535,8 +534,8 @@ fn placed(value: Shape, place: Placement) -> Shape {
 }
 
 impl Shape for Cone {
-    const INSTANCES: TypeInfo = TypeInfo::instances("instances<cone>", &<Cone as DataType>::INFO);
-    const INSTANCES_LABEL: &'static str = "Cone instances";
+    const COPIES: TypeInfo = TypeInfo::copies("instances<cone>", &<Cone as DataType>::INFO);
+    const COPIES_LABEL: &'static str = "Cone instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         let mut faces = Cone::faces(1.0, 0.25, 2.0, EndCaps::Both);

@@ -17,7 +17,7 @@ use oneiroi_core::{
     node::{Cardinality, Drawable, Items, NodeRegistry, PortType, SingleStep},
     store::ContentKey,
     tasks::RayonPool,
-    types::{DataType, InstanceRow, Scalar, Trait, TypeInfo},
+    types::{CopyRow, DataType, Scalar, Trait, TypeInfo},
 };
 use oneiroi_graph::{
     About, Context, EnvironmentImage, Graph, GraphParam, Inline, Input, JOINED, Library,
@@ -753,7 +753,7 @@ impl Session {
 
     /// A sphere around all instances: the one around each group of the
     /// shape, put where every instance is, and a sphere around those.
-    fn instances_bounds(
+    fn copies_bounds(
         &mut self,
         rows: ContentKey,
         drawable: &Drawable,
@@ -764,7 +764,7 @@ impl Session {
             .shape_summary(drawable, elements, groups)?
             .spheres
             .clone();
-        let rows = self.engine.fetch_key::<InstanceRow>(rows)?;
+        let rows = self.engine.fetch_key::<CopyRow>(rows)?;
         around(rows.iter().filter_map(|row| {
             let [x, y, z, radius] = *spheres.get(row.group as usize)?;
             (radius >= 0.0).then(|| {
@@ -820,7 +820,7 @@ impl Session {
                 self.scattered_bounds(drawn.key, drawable, &source, elements, groups)
             }
             (Some((elements, groups)), None) => {
-                self.instances_bounds(drawn.key, drawable, elements, groups)
+                self.copies_bounds(drawn.key, drawable, elements, groups)
             }
         };
         self.bounds.values.insert(key, sphere);
@@ -1164,7 +1164,7 @@ impl Document {
     pub fn example() -> Self {
         let mut library = Library::new();
         library.insert(Self::tube_example());
-        library.insert(Self::instances_example());
+        library.insert(Self::copies_example());
         library.insert(oneiroi_graph::examples::fence());
         for example in [
             oneiroi_graph::examples::meadow(),
@@ -1231,7 +1231,7 @@ impl Document {
 
     /// Small rings, a thin tube swept around a circle of a curve, put onto
     /// frames along the curve of the tube.
-    fn instances_example() -> Graph {
+    fn copies_example() -> Graph {
         let mut graph = Graph::new("instances");
         let curve = Self::example_curve(&mut graph);
         let around: Vec<f32> = (0..=12)
@@ -4491,7 +4491,7 @@ mod tests {
         } = drawn[0];
         let types = drawable.scatter.expect("drawn as copies on points");
         assert_eq!(types.source.name, "plane");
-        assert_eq!(types.instances.name, "instances<sphere>");
+        assert_eq!(types.copies.name, "instances<sphere>");
         assert_eq!(source.map(|source| source.ty.name), Some("plane"));
         assert!(shape.is_some());
 

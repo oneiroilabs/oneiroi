@@ -242,10 +242,10 @@ pub enum ShadedInput {
     /// Which part of the shape it is on, like the side of a box, as a
     /// number.
     Part,
-    /// A number which is the same for the whole of an instance and
+    /// A number which is the same for the whole of a copy and
     /// different for every other one, whatever it is drawn among.
     Instance,
-    /// Where the origin of the instance is in the world.
+    /// Where the origin of the copy is in the world.
     InstancePosition,
 }
 
@@ -452,7 +452,7 @@ impl LayerMask {
 /// costs a branch every pixel of a draw takes the same way.
 ///
 /// - `tint`: how far the hue (in turns), saturation and value of each
-///   instance stray from the base colour, at most.
+///   copy stray from the base colour, at most.
 /// - The second layer has a colour, metallic and roughness of its own and
 ///   covers the first by `mask`, see [`LayerMask`]: fully above
 ///   `threshold + softness`, not at all below `threshold - softness`.

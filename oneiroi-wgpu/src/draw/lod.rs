@@ -76,8 +76,8 @@ pub(super) struct LodBuffers {
 
 /// What the LOD prepass of a view binds, see [`LodShader`]: the page,
 /// which all views of a dispatch share, and an element of each binding
-/// array. Those are its [`LodArgs`], for instances the page of the rows,
-/// the one of the offsets of the groups, the [`InstanceArgs`] and where
+/// array. Those are its [`LodArgs`], for copies the page of the rows,
+/// the one of the offsets of the groups, the [`CopyArgs`] and where
 /// the visible ones are, and then the records, the sorted list and the
 /// state.
 pub(super) struct ViewPrepass {
@@ -244,7 +244,7 @@ impl LodBuffers {
 
 impl DrawStage {
     /// Draws elements from `offset` on, each patch as fine as `auto` asks
-    /// for where it is. `patches` is how many elements or instances the
+    /// for where it is. `patches` is how many elements or copies the
     /// prepass goes over, and how many patches those can have.
     pub(super) fn lod_draw(
         &mut self,
