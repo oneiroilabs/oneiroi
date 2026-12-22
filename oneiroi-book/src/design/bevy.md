@@ -238,6 +238,7 @@ drawn whole, and coarser up close.
 | A shadow map of our own next to Bevy's | Every light would have to read two, and ours only knew one sun |
 | Drawing shadows inside Bevy's pass | It is a phase of Bevy, and our surfaces are none for the reasons above |
 | Reading Bevy's SSAO without being in the prepass | It is the occlusion of what is behind our surfaces |
+| Prefiltering a black sky for the stages of Bevy | Bevy brings the light, and compiling the shader for the harmonics of the sky froze the start on DX12 for 11 to 14 s (RX 7800 XT). `Environment::dark` binds cleared textures instead |
 | Joining Bevy's modules in the frame which needs it | 40 ms is several frames |
 | Reading image files with the loader of the editor | It only knows files on disk, so nothing packed into a game, and each camera would hold every image again |
 | An asset type of our own for images | No second copy, but only PNG and JPEG, and nothing of what Bevy does for images |
