@@ -9,12 +9,12 @@ pub type CpuKernel = fn(&Inputs<'_>, &mut Outputs<'_>);
 
 /// What a GPU kernel needs from the device it runs on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Caps {
+pub struct DeviceCaps {
     pub subgroups: bool,
     pub mesh_shaders: bool,
 }
 
-impl Caps {
+impl DeviceCaps {
     pub const NONE: Self = Self {
         subgroups: false,
         mesh_shaders: false,
@@ -45,7 +45,7 @@ pub struct GpuKernel {
     /// one per output of instances: their total, a single `u32` which has
     /// to be known on the CPU, see [`Inputs::total`].
     pub outputs: &'static [GpuOutput],
-    pub requires: Caps,
+    pub requires: DeviceCaps,
     /// The inputs `len` and `accepts` read the values of, by their index
     /// among all inputs, the offsets behind the declared ones included. Of
     /// every other input they may only ask how long it is, since its

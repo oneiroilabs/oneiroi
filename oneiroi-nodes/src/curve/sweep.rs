@@ -6,7 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 use oneiroi_core::{
     node::{
-        Caps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
+        DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
     program::{BuildError, Program, ProgramBuilder, SlotId},
@@ -848,7 +848,7 @@ impl<P: Profile> Ports<P> {
             },
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // Whether there are caps.
         reads: &[2],
         accepts: None,
@@ -886,7 +886,7 @@ impl<P: Profile> Ports<P> {
                 }),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // Whether there are caps, where the curves of the spine start, and
         // how long the curves of the scale are.
         reads: &[2, 4, 5],

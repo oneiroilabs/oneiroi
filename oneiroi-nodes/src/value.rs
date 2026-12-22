@@ -6,7 +6,7 @@ use glam::Vec3;
 use oneiroi_core::{
     material::{Fineness, FinenessOf, Known, Shaded, ShaderOp},
     node::{
-        Caps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
+        DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
     types::{DataType, TypeInfo},
@@ -225,7 +225,7 @@ fn math(index: u32) -> f32 {
             len: |inputs| paired(&[inputs.len(0), inputs.len(1)]),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[
@@ -304,7 +304,7 @@ fn combine(index: u32) -> vec3<f32> {
             len: |inputs| paired(&[inputs.len(0), inputs.len(1), inputs.len(2)]),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[
@@ -405,7 +405,7 @@ fn separate_z(index: u32) -> f32 { return in_vectors(index).z; }
                 words: None,
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[|| {
@@ -494,7 +494,7 @@ fn mix_vectors(index: u32) -> vec3<f32> {
             len: |inputs| paired(&[inputs.len(0), inputs.len(1), inputs.len(2)]),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[

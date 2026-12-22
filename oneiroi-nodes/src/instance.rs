@@ -13,8 +13,8 @@ use std::marker::PhantomData;
 use glam::{Mat3, Quat, Vec3};
 use oneiroi_core::{
     node::{
-        Caps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
-        PortDecl,
+        DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
+        Outputs, PortDecl,
     },
     shader::{ALIGNED_WGSL, ROTATE_WGSL, SIMILARITY_WGSL},
     tasks::TaskPool,
@@ -798,7 +798,7 @@ fn instance_offsets(point: u32) -> u32 {
                 words: Some(|inputs| instance_total(inputs).words()),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The offsets of the shape, for the total.
         reads: &[4],
         accepts: None,
@@ -859,7 +859,7 @@ fn instance_offsets(point: u32) -> u32 {
                 words: Some(|inputs| instance_instances_total(inputs).words()),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The total of the instances which are put onto the points.
         reads: &[7],
         accepts: None,
@@ -916,7 +916,7 @@ fn transform_offsets(group: u32) -> u32 {
                 }),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The offsets of the shape, for the total.
         reads: &[4],
         accepts: None,
@@ -967,7 +967,7 @@ fn transform_rows(index: u32) -> InstanceRow {
                 words: Some(|inputs| inputs.total(0).words()),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The total of the instances which are put further.
         reads: &[7],
         accepts: None,
@@ -1011,7 +1011,7 @@ impl<P: Placeable> Ports<P> {
                 words: None,
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The total of the instances.
         reads: &[3],
         accepts: None,

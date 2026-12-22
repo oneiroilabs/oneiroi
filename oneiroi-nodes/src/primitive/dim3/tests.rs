@@ -181,9 +181,9 @@ fn tori() -> Vec<Torus> {
 }
 
 fn cylinders() -> Vec<Cylinder> {
-    let mut cylinders = Cylinder::faces(0.5, 2.0, Caps::Both);
+    let mut cylinders = Cylinder::faces(0.5, 2.0, EndCaps::Both);
     cylinders.extend(
-        Cylinder::faces(1.5, 0.25, Caps::Both)
+        Cylinder::faces(1.5, 0.25, EndCaps::Both)
             .iter()
             .map(|face| Cylinder::at(awkward(), 1.5, 0.25, face.face())),
     );
@@ -191,9 +191,9 @@ fn cylinders() -> Vec<Cylinder> {
 }
 
 fn cones() -> Vec<Cone> {
-    let mut cones = Cone::faces(1.0, 0.0, 2.0, Caps::Both);
+    let mut cones = Cone::faces(1.0, 0.0, 2.0, EndCaps::Both);
     cones.extend(
-        Cone::faces(0.5, 1.5, 1.0, Caps::Both)
+        Cone::faces(0.5, 1.5, 1.0, EndCaps::Both)
             .iter()
             .map(|face| Cone::at(awkward(), 0.5, 1.5, 1.0, face.face())),
     );
@@ -540,21 +540,21 @@ fn caps_say_which_faces_there_are() {
             .map(Cylinder::face)
             .collect()
     };
-    assert_eq!(faces(Caps::Both), [Side, Bottom, Top]);
-    assert_eq!(faces(Caps::Bottom), [Side, Bottom]);
-    assert_eq!(faces(Caps::Top), [Side, Top]);
-    assert_eq!(faces(Caps::None), [Side]);
+    assert_eq!(faces(EndCaps::Both), [Side, Bottom, Top]);
+    assert_eq!(faces(EndCaps::Bottom), [Side, Bottom]);
+    assert_eq!(faces(EndCaps::Top), [Side, Top]);
+    assert_eq!(faces(EndCaps::None), [Side]);
 
     // The input is the index of the choice, which is the number of the
     // caps, and a word read back is the caps it was made from.
     for (caps, name) in [
-        (Caps::Both, "both"),
-        (Caps::Bottom, "bottom"),
-        (Caps::Top, "top"),
-        (Caps::None, "none"),
+        (EndCaps::Both, "both"),
+        (EndCaps::Bottom, "bottom"),
+        (EndCaps::Top, "top"),
+        (EndCaps::None, "none"),
     ] {
-        assert_eq!(Caps::CHOICES[caps as usize], name);
-        assert_eq!(Caps::from_word(caps as u32), caps);
+        assert_eq!(EndCaps::CHOICES[caps as usize], name);
+        assert_eq!(EndCaps::from_word(caps as u32), caps);
     }
     for face in [Side, Bottom, Top] {
         assert_eq!(round::Face::from_word(face as u32), face);

@@ -7,8 +7,8 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use glam::{Vec2, Vec3, Vec4};
 use oneiroi_core::{
     node::{
-        Caps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry, Outputs,
-        PortDecl,
+        DeviceCaps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
+        Outputs, PortDecl,
     },
     types::DataType,
 };
@@ -287,7 +287,7 @@ node! {
                 len: polyline_len,
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             // Whether it is closed, which is a parameter where it is not
             // linked to anything.
             reads: &[1],

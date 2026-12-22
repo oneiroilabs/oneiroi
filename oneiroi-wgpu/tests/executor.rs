@@ -462,7 +462,9 @@ fn edge_cases_match_the_cpu() {
 
 mod staying_on_the_gpu {
     use glam::Vec3;
-    use oneiroi_core::node::{Caps, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl};
+    use oneiroi_core::node::{
+        DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl,
+    };
     use oneiroi_nodes::curve::nurbs::MovingFrame;
 
     use super::*;
@@ -493,7 +495,7 @@ mod staying_on_the_gpu {
                 len: |inputs| inputs.len(0),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             reads: &[],
             accepts: None,
             examples: &[],

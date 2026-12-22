@@ -5,7 +5,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use oneiroi_core::{
-    node::{Caps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
+    node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
     wgsl, wgsl_words,
 };
@@ -603,7 +603,7 @@ fn revolve_offset(group: u32) -> u32 {
                     }),
                 },
             ],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             // The axis and the angle say how many patches there are, and
             // where the curves start where they come out.
             reads: &[1, 2, 3],
@@ -796,7 +796,7 @@ fn loft_patch(index: u32) -> NurbsPatch {
                 },
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             // How many segments each curve has says how many patches
             // there are.
             reads: &[2],

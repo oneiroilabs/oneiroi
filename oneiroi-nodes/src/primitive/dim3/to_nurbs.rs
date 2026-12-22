@@ -5,7 +5,8 @@ use std::marker::PhantomData;
 use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use oneiroi_core::{
     node::{
-        Caps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl,
+        DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
+        PortDecl,
     },
     shader::ROTATE_WGSL,
     wgsl,
@@ -318,7 +319,7 @@ impl<T: ToNurbs> Ports<T> {
                 words: Some(Self::offsets),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // Where the primitives of every group start says where their
         // patches do.
         reads: &[1],

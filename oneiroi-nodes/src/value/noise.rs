@@ -10,7 +10,7 @@
 use glam::{IVec3, Vec3};
 use oneiroi_core::{
     material::{Fineness, Known, Shaded},
-    node::{Caps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
+    node::{DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
     types::DataType,
 };
 
@@ -160,7 +160,7 @@ fn noise(index: u32) -> f32 {
             len: |inputs| inputs.len(0),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[

@@ -47,15 +47,15 @@ impl Face {
 /// choice.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caps {
+pub enum EndCaps {
     Both = 0,
     Bottom = 1,
     Top = 2,
     None = 3,
 }
 
-impl Caps {
-    pub(crate) const WGSL: &str = wgsl_words!(Caps {
+impl EndCaps {
+    pub(crate) const WGSL: &str = wgsl_words!(EndCaps {
         Both,
         Bottom,
         Top,
@@ -247,7 +247,7 @@ impl Cylinder {
     }
 
     /// The faces of a cylinder which has `caps`.
-    pub fn faces(radius: f32, height: f32, caps: Caps) -> Vec<Self> {
+    pub fn faces(radius: f32, height: f32, caps: EndCaps) -> Vec<Self> {
         (0..caps.faces())
             .map(|index| Self::new(radius, height, caps.face(index)))
             .collect()
@@ -394,7 +394,7 @@ impl Cone {
     }
 
     /// The faces of a cone which has `caps`.
-    pub fn faces(bottom: f32, top: f32, height: f32, caps: Caps) -> Vec<Self> {
+    pub fn faces(bottom: f32, top: f32, height: f32, caps: EndCaps) -> Vec<Self> {
         (0..caps.faces())
             .map(|index| Self::new(bottom, top, height, caps.face(index)))
             .collect()
@@ -501,8 +501,8 @@ impl Shape for Cylinder {
     const INSTANCES_LABEL: &'static str = "Cylinder instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
-        let mut faces = Cylinder::faces(0.5, 2.0, Caps::Both);
-        faces.extend(Cylinder::faces(1.0, 0.5, Caps::None));
+        let mut faces = Cylinder::faces(0.5, 2.0, EndCaps::Both);
+        faces.extend(Cylinder::faces(1.0, 0.5, EndCaps::None));
         vec![(faces, vec![0, 3, 4])]
     }
 }
@@ -539,8 +539,8 @@ impl Shape for Cone {
     const INSTANCES_LABEL: &'static str = "Cone instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
-        let mut faces = Cone::faces(1.0, 0.25, 2.0, Caps::Both);
-        faces.extend(Cone::faces(0.5, 0.0, 1.0, Caps::Bottom));
+        let mut faces = Cone::faces(1.0, 0.25, 2.0, EndCaps::Both);
+        faces.extend(Cone::faces(0.5, 0.0, 1.0, EndCaps::Bottom));
         vec![(faces, vec![0, 3, 5])]
     }
 }
@@ -575,16 +575,16 @@ fn placed(value: Shape, place: Placement) -> Shape {
 }
 
 /// Which face element `index` of something round with `caps` is: the same
-/// as [`Caps::face`].
+/// as [`EndCaps::face`].
 const ROUND_FACE: &str = wgsl!(
     Face::WGSL,
-    Caps::WGSL,
+    EndCaps::WGSL,
     "
 fn round_face(caps: u32, index: u32) -> u32 {
     if (index == 0u) {
         return Face_Side;
     }
-    if (index == 1u && caps != Caps_Top) {
+    if (index == 1u && caps != EndCaps_Top) {
         return Face_Bottom;
     }
     return Face_Top;
@@ -597,7 +597,7 @@ fn round_face(caps: u32, index: u32) -> u32 {
 fn round_len(sizes: usize, caps: u32) -> usize {
     match sizes {
         0 => 0,
-        _ => Caps::from_word(caps).faces(),
+        _ => EndCaps::from_word(caps).faces(),
     }
 }
 
@@ -614,7 +614,7 @@ node! {
             /// How high it goes.
             port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one();
             /// Which ends are closed: both, the bottom, the top, or none.
-            port PortDecl::new::<u32>("caps").choices(Caps::CHOICES);
+            port PortDecl::new::<u32>("caps").choices(EndCaps::CHOICES);
         }
         outputs {
             /// The cylinder: its side, then the caps it has.
@@ -633,15 +633,15 @@ fn cylinder(index: u32) -> Cylinder {
                 len: |inputs| round_len(inputs.len(0).min(inputs.len(1)), inputs.value(2)),
                 words: None,
             }],
-            requires: oneiroi_core::node::Caps::NONE,
+            requires: oneiroi_core::node::DeviceCaps::NONE,
             // Which caps there are says how many faces.
             reads: &[2],
             accepts: None,
             examples: &[
-                || vec![words(&[0.5f32]), words(&[2.0f32]), vec![Caps::Both as u32]],
-                || vec![words(&[-1.0f32]), words(&[-0.5f32]), vec![Caps::Top as u32]],
-                || vec![words(&[1.0f32]), words(&[1.0f32]), vec![Caps::None as u32]],
-                || vec![Vec::new(), words(&[1.0f32]), vec![Caps::Bottom as u32]],
+                || vec![words(&[0.5f32]), words(&[2.0f32]), vec![EndCaps::Both as u32]],
+                || vec![words(&[-1.0f32]), words(&[-0.5f32]), vec![EndCaps::Top as u32]],
+                || vec![words(&[1.0f32]), words(&[1.0f32]), vec![EndCaps::None as u32]],
+                || vec![Vec::new(), words(&[1.0f32]), vec![EndCaps::Bottom as u32]],
             ],
             stages: &[],
         }],
@@ -665,8 +665,8 @@ node! {
             port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one();
             /// Which ends are closed: both, the bottom, the top, or none.
             port PortDecl::new::<u32>("caps")
-                .with_default(&[Caps::Bottom as u32])
-                .choices(Caps::CHOICES);
+                .with_default(&[EndCaps::Bottom as u32])
+                .choices(EndCaps::CHOICES);
         }
         outputs {
             /// The cone: its side, then the caps it has.
@@ -688,14 +688,14 @@ fn cone(index: u32) -> Cone {
                 },
                 words: None,
             }],
-            requires: oneiroi_core::node::Caps::NONE,
+            requires: oneiroi_core::node::DeviceCaps::NONE,
             reads: &[3],
             accepts: None,
             examples: &[
-                || vec![words(&[0.5f32]), words(&[0.0f32]), words(&[2.0f32]), vec![Caps::Both as u32]],
-                || vec![words(&[-1.0f32]), words(&[0.5f32]), words(&[-1.0f32]), vec![Caps::Top as u32]],
-                || vec![words(&[1.0f32]), words(&[1.0f32]), words(&[1.0f32]), vec![Caps::Bottom as u32]],
-                || vec![words(&[1.0f32]), Vec::new(), words(&[1.0f32]), vec![Caps::None as u32]],
+                || vec![words(&[0.5f32]), words(&[0.0f32]), words(&[2.0f32]), vec![EndCaps::Both as u32]],
+                || vec![words(&[-1.0f32]), words(&[0.5f32]), words(&[-1.0f32]), vec![EndCaps::Top as u32]],
+                || vec![words(&[1.0f32]), words(&[1.0f32]), words(&[1.0f32]), vec![EndCaps::Bottom as u32]],
+                || vec![words(&[1.0f32]), Vec::new(), words(&[1.0f32]), vec![EndCaps::None as u32]],
             ],
             stages: &[],
         }],
@@ -710,7 +710,7 @@ fn cylinder_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (radius, height) = (inputs.get::<f32>(0), inputs.get::<f32>(1));
     let faces = match (radius.first(), height.first()) {
         (Some(radius), Some(height)) => {
-            Cylinder::faces(*radius, *height, Caps::from_word(inputs.value(2)))
+            Cylinder::faces(*radius, *height, EndCaps::from_word(inputs.value(2)))
         }
         _ => Vec::new(),
     };
@@ -725,7 +725,7 @@ fn cone_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     );
     let faces = match sizes {
         (Some(bottom), Some(top), Some(height)) => {
-            Cone::faces(*bottom, *top, *height, Caps::from_word(inputs.value(3)))
+            Cone::faces(*bottom, *top, *height, EndCaps::from_word(inputs.value(3)))
         }
         _ => Vec::new(),
     };

@@ -10,8 +10,8 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use oneiroi_core::{
     node::{
-        Caps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
-        PortDecl, ScatterTypes,
+        DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
+        Outputs, PortDecl, ScatterTypes,
     },
     shader::distribute_surface,
     types::{DataType, Field, FieldType, InstanceTotal, Layout, TypeInfo},
@@ -199,7 +199,7 @@ fn distribute_points(index: u32) -> {distributed} {{
             len: |inputs| inputs.len(0),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: Examples::<S>::DISTRIBUTE,
@@ -362,7 +362,7 @@ fn scatter_kernel<D: Distributable + Shape, S: Shape>() -> &'static [GpuKernel] 
                 words: Some(|_| InstanceTotal::default().words()),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: Pair::<D, S>::SCATTER,

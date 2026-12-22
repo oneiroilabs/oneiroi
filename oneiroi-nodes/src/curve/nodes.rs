@@ -6,8 +6,8 @@ use crate::parallel::{self, Cost, per_group};
 use glam::{Vec3, Vec4};
 use oneiroi_core::{
     node::{
-        Caps, Drawable, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
-        Outputs, PortDecl, Topology,
+        DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef,
+        NodeRegistry, Outputs, PortDecl, Topology,
     },
     types::{DataType, Field, FieldType, Layout, Scalar},
 };
@@ -156,7 +156,7 @@ node! {
                 len: |inputs| segment_counts(inputs).sum(),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             // The knots.
             reads: &[1],
             accepts: Some(nurbs_accepts),
@@ -207,7 +207,7 @@ pub static NURBS_BATCH: NodeDef = NodeDef {
                 words: Some(|inputs| offsets(segment_counts(inputs))),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The knots, and where the points and the knots of each curve start.
         reads: &[1, 2, 3],
         accepts: Some(nurbs_accepts),
@@ -455,7 +455,7 @@ node! {
                 len: |inputs| per_curve(inputs),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             // The count and the spacing.
             reads: &[1, 2],
             accepts: Some(sample_accepts),
@@ -506,7 +506,7 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
                 }),
             },
         ],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         // The count, the spacing and the offsets of the curves.
         reads: &[1, 2, 4],
         accepts: Some(sample_accepts),
@@ -699,7 +699,7 @@ fn translate(index: u32) -> CurveSegment {
                 len: |inputs| inputs.len(0),
                 words: None,
             }],
-            requires: Caps::NONE,
+            requires: DeviceCaps::NONE,
             reads: &[],
             accepts: None,
             examples: &[
@@ -794,7 +794,7 @@ fn to_frame(index: u32) -> EvaluatedFrame {
             len: |inputs| inputs.len(0),
             words: None,
         }],
-        requires: Caps::NONE,
+        requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
         examples: &[
