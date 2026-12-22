@@ -90,12 +90,10 @@ impl<E: Executor> Engine<E> {
         self.follow(instance);
         // Nothing changed, and its outputs are held: there is nothing to
         // plan, and nothing to keep from being evicted.
-        if !instance.held.is_empty() && instance.changed.is_empty() {
+        if instance.held.is_some() && instance.changed.is_empty() {
             return;
         }
-        for key in instance.held.drain(..) {
-            self.store.release(key, &instance.alive);
-        }
+        instance.held = None;
         self.derive_keys(instance);
         let planned = self.work.len();
         let wanted = self.ensure_outputs(instance);
@@ -200,12 +198,9 @@ impl<E: Executor> Engine<E> {
             && self.work.len() == planned
             && wanted.iter().all(|key| self.store.contains(*key));
         if settled {
-            for key in &wanted {
-                self.store.hold(*key, &instance.alive);
-            }
-            // An instance without outputs which change has nothing to
-            // hold, and is planned again every time, which costs nothing.
-            instance.held = wanted;
+            let holder = Arc::new(());
+            self.store.hold_all(wanted, &holder);
+            instance.held = Some(holder);
         }
     }
 
