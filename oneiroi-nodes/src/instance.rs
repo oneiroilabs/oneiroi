@@ -149,10 +149,15 @@ pub struct Variation {
 }
 
 impl Variation {
+    /// Whether all copies are the same.
+    pub fn is_none(&self) -> bool {
+        self.scale == 0.0 && self.turn == 0.0
+    }
+
     /// `transform` of the copy on point `index`, varied. The same as
     /// `copy_frame` on the GPU.
     pub fn stored(&self, transform: Similarity, align: Align, index: u32) -> Similarity {
-        if self.scale == 0.0 && self.turn == 0.0 {
+        if self.is_none() {
             return transform;
         }
         self.of(transform, align, pcg(index ^ pcg(self.seed)))
@@ -200,10 +205,31 @@ impl Placing {
         }
     }
 
-    /// Where the copy on point `index` of `points` goes.
-    fn onto(&self, points: &[EvaluatedFrame], index: usize) -> Similarity {
-        let placed = aligned(&points[index], self.scale, self.align);
-        self.variation.stored(placed, self.align, index as u32)
+    /// Writes the `each` rows of the copy on every one of `points`, given
+    /// where it goes. Whether the copies vary is asked once and not for each
+    /// of them, so the ones which do not cost nothing for it.
+    fn write(
+        &self,
+        tasks: &dyn TaskPool,
+        points: &[EvaluatedFrame],
+        each: usize,
+        rows: &mut [CopyRow],
+        write: impl Fn(usize, Similarity, &mut [CopyRow]) + Sync,
+    ) {
+        let Self {
+            scale,
+            align,
+            variation,
+        } = *self;
+        match variation.is_none() {
+            true => for_points(tasks, points.len(), each, rows, |point, rows| {
+                write(point, aligned(&points[point], scale, align), rows)
+            }),
+            false => for_points(tasks, points.len(), each, rows, |point, rows| {
+                let placed = aligned(&points[point], scale, align);
+                write(point, variation.stored(placed, align, point as u32), rows)
+            }),
+        }
     }
 }
 
@@ -614,13 +640,12 @@ fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let placing = Placing::given(inputs);
     // A row per point and group, written right where it is kept.
     let rows = outputs.alloc_unset::<CopyRow>(0, points.len() * starts.len());
-    for_points(
+    placing.write(
         inputs.tasks(),
-        points.len(),
+        points,
         starts.len(),
         rows,
-        |point, rows| {
-            let transform = placing.onto(points, point);
+        |point, transform, rows| {
             for ((group, start), row) in starts.iter().enumerate().zip(rows) {
                 *row = CopyRow {
                     transform,
@@ -715,13 +740,12 @@ fn copies_of_copies(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let placing = Placing::given(inputs);
     let total = inputs.total(1).elements;
     let rows = outputs.alloc_unset::<CopyRow>(0, points.len() * given.len());
-    for_points(
+    placing.write(
         inputs.tasks(),
-        points.len(),
+        points,
         given.len(),
         rows,
-        |point, rows| {
-            let frame = placing.onto(points, point);
+        |point, frame, rows| {
             for (given, row) in given.iter().zip(rows) {
                 *row = CopyRow {
                     transform: frame.then(&given.transform),
