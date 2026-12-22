@@ -227,6 +227,51 @@ impl PartialEq for Shown {
     }
 }
 
+/// What is shown after an edit, and the materials it is drawn with.
+pub struct Scene {
+    /// Different whenever something else is shown.
+    pub generation: u64,
+    pub shown: Shown,
+    /// The materials of `shown`, see [`Drawn::material`]. `None` where not
+    /// all of the constants of one are there.
+    pub materials: Vec<Option<ShownMaterial>>,
+    /// Keeps the values from being evicted for as long as the scene may be
+    /// drawn, which can be some frames after the next edit.
+    holder: Arc<()>,
+}
+
+impl Scene {
+    fn new(generation: u64, shown: Shown, materials: Vec<Option<ShownMaterial>>) -> Arc<Self> {
+        Arc::new(Self {
+            generation,
+            shown,
+            materials,
+            holder: Arc::new(()),
+        })
+    }
+
+    /// Every value it is drawn from.
+    fn keys(&self) -> impl Iterator<Item = ContentKey> {
+        let (drawn, mesh) = match &self.shown {
+            Shown::Nothing => (&[][..], None),
+            Shown::Drawn(drawn) => (&drawn[..], None),
+            Shown::Mesh {
+                positions,
+                indices,
+                normals,
+            } => (&[][..], Some([Some(*positions), Some(*indices), *normals])),
+        };
+        let shapes = drawn.iter().filter_map(|drawn| drawn.shape);
+        let constants = self.materials.iter().flatten();
+        drawn
+            .iter()
+            .map(|drawn| drawn.key)
+            .chain(shapes.flat_map(|(elements, groups)| [elements, groups]))
+            .chain(mesh.into_iter().flatten().flatten())
+            .chain(constants.flat_map(|material| material.constants.iter().copied()))
+    }
+}
+
 /// A triangle mesh of the displayed node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreviewMesh {
@@ -243,9 +288,17 @@ pub struct PreviewMesh {
 pub struct Session {
     engine: Engine<DeferredExecutor>,
     instance: Option<Instance>,
-    shown: Shown,
-    /// Counts up every time something else is shown.
-    generation: u64,
+    /// What the last edit made.
+    scene: Arc<Scene>,
+    /// What is drawn: `scene`, or one before it while the CPU waits for
+    /// what it has to know to draw that.
+    drawn: Arc<Scene>,
+    /// The scene to draw next, whose values are on their way from the GPU.
+    /// One at a time: while a drag makes another every frame, what is drawn
+    /// follows it a few frames behind.
+    awaited: Option<Arc<Scene>>,
+    /// Whether the store holds the values of `scene`.
+    held: bool,
     /// The camera which was aimed at what is shown, and the request it
     /// was aimed for.
     pub framed: Option<(u64, OrbitCamera)>,
@@ -274,18 +327,12 @@ pub struct Session {
     /// Whether a material waits for its bake, which is drawn the first
     /// frame after its shader is made: drawn again until then.
     pub baking: bool,
-    /// Whether [`Session::bounds`] waits for values from the GPU: drawn
-    /// again until then.
-    pub awaiting_bounds: bool,
     /// The graphs which ran for fewer elements than they were given.
     overflows: Vec<Overflow>,
     /// The shapes of the instances which are shown.
     summaries: Vec<ShapeSummary>,
     /// The spheres around the values which are shown.
     bounds: Bounds,
-    /// The materials of what is shown, see [`Drawn::material`]. `None`
-    /// where not all of the constants of one are there.
-    pub materials: Vec<Option<ShownMaterial>>,
     /// The camera the preview drew with last, which gizmos are drawn with.
     pub camera: Option<OrbitCamera>,
     /// How long the last frames took, for the performance monitor.
@@ -351,10 +398,9 @@ type Sphere = (Vec3, f32);
 struct Bounds {
     /// Around all of it, for the [`Session::generation`] it was found for.
     scene: Option<(u64, Option<Sphere>)>,
-    /// What is shown, or was a few frames ago, whose values are on their
-    /// way from the GPU. One at a time: while a drag shows something else
-    /// every frame, `scene` follows it a few frames behind.
-    awaited: Option<(u64, Shown)>,
+    /// The scene whose values are on their way from the GPU, one at a time
+    /// like [`Session::awaited`].
+    awaited: Option<Arc<Scene>>,
     /// Around each value, `None` around an empty one.
     values: HashMap<BoundsKey, Option<Sphere>>,
 }
@@ -381,11 +427,14 @@ fn executor() -> DeferredExecutor {
 
 impl Session {
     fn new() -> Self {
+        let scene = Scene::new(0, Shown::Nothing, Vec::new());
         Self {
             engine: Engine::new(executor()),
             instance: None,
-            shown: Shown::Nothing,
-            generation: 0,
+            drawn: scene.clone(),
+            scene,
+            awaited: None,
+            held: false,
             framed: None,
             ran: 0,
             ran_on_gpu: 0,
@@ -397,11 +446,9 @@ impl Session {
             turned_away: None,
             settling: 0,
             baking: false,
-            awaiting_bounds: false,
             overflows: Vec::new(),
             summaries: Vec::new(),
             bounds: Bounds::default(),
-            materials: Vec::new(),
             camera: None,
             times: FrameTimes::default(),
             image_errors: Vec::new(),
@@ -432,16 +479,17 @@ impl Session {
         }
     }
 
-    /// Material `index` of what is shown, see [`Drawn::material`], and
-    /// where each of its constants is on the GPU: `None` until all are.
-    pub fn material(
-        &self,
+    /// Material `index` of `scene`, see [`Drawn::material`], and where each
+    /// of its constants is on the GPU: `None` until all are.
+    pub fn material<'a>(
+        &'a self,
+        scene: &'a Scene,
         index: u32,
     ) -> Option<(
-        &ShownMaterial,
-        Vec<(&iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
+        &'a ShownMaterial,
+        Vec<(&'a iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
     )> {
-        let material = self.materials.get(index as usize)?.as_ref()?;
+        let material = scene.materials.get(index as usize)?.as_ref()?;
         let gpu = self.engine.executor().gpu()?;
         let constants = material
             .constants
@@ -457,7 +505,7 @@ impl Session {
     /// What the materials shown and their light are missing, if anything.
     fn complaint(&self) -> Option<String> {
         let read = |path: &Arc<str>| {
-            let mut materials = self.materials.iter().flatten();
+            let mut materials = self.scene.materials.iter().flatten();
             materials.any(|material| material.textures.iter().any(|image| image.path == *path))
         };
         let image = self.image_errors.iter().find(|(path, _)| read(path));
@@ -475,36 +523,107 @@ impl Session {
         &mut self.engine
     }
 
-    pub fn shown(&self) -> Shown {
-        self.shown.clone()
+    /// What the last edit made. The preview draws
+    /// [`Session::scene_to_draw`].
+    pub fn scene(&self) -> &Arc<Scene> {
+        &self.scene
     }
 
-    /// Different whenever something else is shown.
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    fn show(&mut self, shown: Shown) {
-        if self.shown != shown {
-            // What is known of shapes which are not shown anymore is of no use.
-            if let Shown::Drawn(drawn) = &shown {
-                self.summaries
-                    .retain(|summary| drawn.iter().any(|drawn| drawn.shape == Some(summary.key)));
-                let shown: HashSet<BoundsKey> =
-                    drawn.iter().map(|drawn| (drawn.key, drawn.shape)).collect();
-                self.bounds.values.retain(|key, _| shown.contains(key));
-            }
-            self.shown = shown;
-            self.generation += 1;
+    fn show(&mut self, shown: Shown, materials: Vec<Option<ShownMaterial>>) {
+        let same = self.scene.shown == shown;
+        let generation = self.scene.generation + u64::from(!same);
+        self.scene = Scene::new(generation, shown, materials);
+        self.held = false;
+        if same {
+            return;
         }
+        // What is known of values which are not drawn anymore is of no use.
+        let scenes = [Some(&self.scene), Some(&self.drawn), self.awaited.as_ref()];
+        let used: HashSet<BoundsKey> = scenes
+            .into_iter()
+            .flatten()
+            .filter_map(|scene| match &scene.shown {
+                Shown::Drawn(drawn) => Some(drawn),
+                _ => None,
+            })
+            .flatten()
+            .map(|drawn| (drawn.key, drawn.shape))
+            .collect();
+        let shapes: HashSet<_> = used.iter().filter_map(|(_, shape)| *shape).collect();
+        self.summaries
+            .retain(|summary| shapes.contains(&summary.key));
+        self.bounds.values.retain(|key, _| used.contains(key));
+    }
+
+    /// The scene to draw now: what the last edit made once the CPU knows
+    /// what it takes to draw it, until then the one before. Never waits for
+    /// the GPU, see [`Session::awaiting`].
+    pub fn scene_to_draw(&mut self) -> Arc<Scene> {
+        self.run();
+        while !Arc::ptr_eq(&self.drawn, &self.scene) {
+            let next = self.awaited.take().unwrap_or_else(|| self.scene.clone());
+            // Shapes copies refer to are summed up on the CPU, and meshes
+            // are uploaded from there.
+            let keys: Vec<ContentKey> = match &next.shown {
+                Shown::Nothing => Vec::new(),
+                Shown::Drawn(drawn) => drawn
+                    .iter()
+                    .filter_map(|drawn| drawn.shape)
+                    .filter(|key| !self.summaries.iter().any(|summary| summary.key == *key))
+                    .flat_map(|(elements, groups)| [elements, groups])
+                    .collect(),
+                Shown::Mesh { .. } => next.keys().collect(),
+            };
+            if !self.arrived(&keys) {
+                self.awaited = Some(next);
+                break;
+            }
+            self.drawn = next;
+        }
+        self.drawn.clone()
+    }
+
+    /// Whether anything is on its way from the GPU which what is drawn
+    /// waits for: drawn again until it arrived.
+    pub fn awaiting(&self) -> bool {
+        self.awaited.is_some() || self.bounds.awaited.is_some()
+    }
+
+    /// Whether the CPU has all of `keys` which are in the store. Asks for
+    /// what only the GPU has if not.
+    fn arrived(&mut self, keys: &[ContentKey]) -> bool {
+        let (store, executor) = self.engine.parts_mut();
+        let Some(gpu) = executor.gpu_mut() else {
+            return true;
+        };
+        gpu.receive(store);
+        let away = |key: &ContentKey| store.contains(*key) && !store.is_resident(*key);
+        let arrived = !keys.iter().any(away);
+        if !arrived {
+            gpu.request(store, keys);
+        }
+        arrived
     }
 
     /// Runs what was planned. On the GPU once a device is attached to the
     /// executor, on the CPU before that.
     pub fn run(&mut self) -> usize {
-        if self.engine.pending() == 0 {
-            return 0;
+        let ran = match self.engine.pending() {
+            0 => 0,
+            _ => self.run_pending(),
+        };
+        if !self.held {
+            self.held = true;
+            let store = self.engine.parts_mut().0;
+            store.hold_all(self.scene.keys(), &self.scene.holder);
         }
+        if ran > 0 {
+            self.engine.end_frame(BUDGET_WORDS);
+        }
+        ran
+    }
+
+    fn run_pending(&mut self) -> usize {
         let start = std::time::Instant::now();
         let pending = self.engine.pending();
         let on_gpu = |engine: &Engine<DeferredExecutor>| {
@@ -515,9 +634,6 @@ impl Session {
         self.ran += ran;
         self.ran_on_gpu += on_gpu(&self.engine) - before;
         self.overflows = self.engine.overflows().to_vec();
-        if ran > 0 {
-            self.engine.end_frame(BUDGET_WORDS);
-        }
         let took = start.elapsed();
         self.times.ran_graph(took);
         crate::profile::record("session.run", took);
@@ -550,13 +666,14 @@ impl Session {
         }
     }
 
-    /// The mesh which is shown, brought over from the GPU if need be.
-    pub fn mesh(&mut self) -> Option<PreviewMesh> {
+    /// The mesh `scene` shows. The CPU has it already if the scene is
+    /// [to be drawn](Session::scene_to_draw), else it is waited for.
+    pub fn mesh(&mut self, scene: &Scene) -> Option<PreviewMesh> {
         let Shown::Mesh {
             positions,
             indices,
             normals,
-        } = self.shown.clone()
+        } = scene.shown
         else {
             return None;
         };
@@ -697,54 +814,35 @@ impl Session {
         sphere
     }
 
-    /// Whether the CPU has all it takes to find the sphere around `shown`.
-    /// What only the GPU has is asked for if not.
-    fn bounds_arrived(&mut self, shown: &Shown) -> bool {
-        let keys: Vec<ContentKey> = match shown {
-            Shown::Nothing => return true,
-            Shown::Drawn(drawn) => drawn
-                .iter()
-                .filter(|drawn| !self.bounds.values.contains_key(&(drawn.key, drawn.shape)))
-                .flat_map(|drawn| {
-                    let shape = drawn.shape.map(|(elements, groups)| [elements, groups]);
-                    [drawn.key].into_iter().chain(shape.into_iter().flatten())
-                })
-                .collect(),
-            Shown::Mesh { positions, .. } => vec![*positions],
-        };
-        let (store, executor) = self.engine.parts_mut();
-        let Some(gpu) = executor.gpu_mut() else {
-            return true;
-        };
-        gpu.receive(store);
-        let away = |key: &ContentKey| store.contains(*key) && !store.is_resident(*key);
-        let arrived = !keys.iter().any(away);
-        if !arrived {
-            gpu.request(store, &keys);
-        }
-        arrived
-    }
-
     /// Center and radius of a sphere around what is shown, `None` around
-    /// nothing. Never waits for the GPU: also `None` while
-    /// [`Session::awaiting_bounds`], see [`Session::last_bounds`] for then.
+    /// nothing. Never waits for the GPU: also `None` while values are
+    /// on their way, see [`Session::last_bounds`] for then.
     pub fn bounds(&mut self) -> Option<Sphere> {
         self.run();
         loop {
-            if let Some((generation, scene)) = self.bounds.scene
-                && generation == self.generation
+            if let Some((generation, sphere)) = self.bounds.scene
+                && generation == self.scene.generation
             {
-                self.awaiting_bounds = false;
-                return scene;
+                return sphere;
             }
-            let (generation, shown) = (self.bounds.awaited.take())
-                .unwrap_or_else(|| (self.generation, self.shown.clone()));
-            if !self.bounds_arrived(&shown) {
-                self.bounds.awaited = Some((generation, shown));
-                self.awaiting_bounds = true;
+            let scene = (self.bounds.awaited.take()).unwrap_or_else(|| self.scene.clone());
+            let keys: Vec<ContentKey> = match &scene.shown {
+                Shown::Nothing => Vec::new(),
+                Shown::Drawn(drawn) => drawn
+                    .iter()
+                    .filter(|drawn| !self.bounds.values.contains_key(&(drawn.key, drawn.shape)))
+                    .flat_map(|drawn| {
+                        let shape = drawn.shape.map(|(elements, groups)| [elements, groups]);
+                        [drawn.key].into_iter().chain(shape.into_iter().flatten())
+                    })
+                    .collect(),
+                Shown::Mesh { positions, .. } => vec![*positions],
+            };
+            if !self.arrived(&keys) {
+                self.bounds.awaited = Some(scene);
                 return None;
             }
-            let scene = match &shown {
+            let sphere = match &scene.shown {
                 Shown::Nothing => None,
                 Shown::Drawn(drawn) => {
                     around(drawn.iter().filter_map(|drawn| self.drawn_bounds(drawn)))
@@ -752,8 +850,14 @@ impl Session {
                 Shown::Mesh { positions, .. } => (self.engine.fetch_key::<Vec3>(*positions))
                     .and_then(|positions| around(positions.iter().map(|&p| (p, 0.0)))),
             };
-            self.bounds.scene = Some((generation, scene));
+            self.bounds.scene = Some((scene.generation, sphere));
         }
+    }
+
+    /// Stops waiting for the bounds of a scene, for frames which have no
+    /// use for them.
+    pub fn forget_awaited_bounds(&mut self) {
+        self.bounds.awaited = None;
     }
 
     /// The sphere [`Session::bounds`] found last, which may be around what
@@ -2626,11 +2730,11 @@ impl Document {
             Some(Err(error)) => {
                 self.error = Some(error);
                 session.engine.programs_mut().retain(keep);
-                return session.show(Shown::Nothing);
+                return session.show(Shown::Nothing, Vec::new());
             }
             None => {
                 session.engine.programs_mut().retain(keep);
-                return session.show(Shown::Nothing);
+                return session.show(Shown::Nothing, Vec::new());
             }
         };
 
@@ -2719,19 +2823,20 @@ impl Document {
         };
         let shown = drawn.or_else(mesh).unwrap_or(Shown::Nothing);
 
-        session.materials = materials;
         session.instance = Some(instance);
-        session.show(shown);
+        session.show(shown, materials);
     }
 
     /// The mesh of the displayed node, if it has one. This runs whatever
     /// is still planned.
     pub fn mesh(&self) -> Option<PreviewMesh> {
-        self.session.lock().unwrap().mesh()
+        let mut session = self.session.lock().unwrap();
+        let scene = session.scene().clone();
+        session.mesh(&scene)
     }
 
     pub fn shown(&self) -> Shown {
-        self.session.lock().unwrap().shown()
+        self.session.lock().unwrap().scene().shown.clone()
     }
 
     pub fn error(&self) -> Option<&LowerError> {
@@ -2769,7 +2874,7 @@ impl Document {
             return Some(error);
         }
         // Looked at in place: this is asked every frame.
-        let nothing = matches!(self.session.lock().unwrap().shown, Shown::Nothing);
+        let nothing = matches!(self.session.lock().unwrap().scene.shown, Shown::Nothing);
         match (nothing, self.displayed()) {
             (false, _) => None,
             (true, Some(_)) => Some("the displayed node has nothing to show".into()),
@@ -3021,7 +3126,8 @@ mod tests {
         let session = document.session();
         let mut session = session.lock().unwrap();
         let mut bounds = |shown: &[&Drawn]| {
-            session.show(Shown::Drawn(shown.iter().map(|drawn| **drawn).collect()));
+            let shown = shown.iter().map(|drawn| **drawn).collect();
+            session.show(Shown::Drawn(shown), Vec::new());
             let before = LOOKED.get();
             let (center, radius) = session.bounds().unwrap();
             assert_eq!(session.bounds(), Some((center, radius)));
@@ -3070,6 +3176,88 @@ mod tests {
         Some(document)
     }
 
+    /// What a frame does: hands over its work, which the device then does.
+    fn finish_frame(document: &Document) {
+        let mut session = document.session.lock().unwrap();
+        let (store, executor) = session.engine_mut().parts_mut();
+        let gpu = executor.gpu_mut().unwrap();
+        gpu.sync(store);
+        gpu.wait();
+    }
+
+    /// Copies are drawn once the CPU knows the shape they refer to, and a
+    /// mesh once it has it. Until then the scene before is drawn, all of
+    /// whose values stay in the store. Scenes a drag makes in the meantime
+    /// do not keep the one on its way from being drawn.
+    #[test]
+    fn the_scene_before_is_drawn_until_the_next_arrived() {
+        let Some(mut document) = document_on_the_gpu() else {
+            return;
+        };
+        let [_, _, sweep] = nodes(&document);
+        let plane = document.add_node("surface.plane", [0.0, 0.0]);
+        let points = document.add_node("distribute.points", [0.0, 0.0]);
+        let sphere = document.add_node("surface.sphere", [0.0, 0.0]);
+        let copies = document.add_node("instance.on_points", [0.0, 0.0]);
+        assert!(document.connect(plane, "surface", points, "shape"));
+        assert!(document.connect(points, "points", copies, "points"));
+        assert!(document.connect(sphere, "surface", copies, "shape"));
+
+        let drawn = |document: &Document| {
+            let mut session = document.session.lock().unwrap();
+            let scene = session.scene_to_draw();
+            // As if the store was full.
+            session.engine_mut().end_frame(0);
+            session.engine_mut().end_frame(0);
+            let store = session.engine_mut().store();
+            assert!(scene.keys().all(|key| store.contains(key)));
+            (scene.shown.clone(), session.awaiting())
+        };
+        // Nothing has to be known of a surface to draw it.
+        document.set_display(Some(sweep));
+        let surface = document.shown();
+        assert_eq!(drawn(&document), (surface.clone(), false));
+
+        document.set_display(Some(copies));
+        let first = document.shown();
+        assert_eq!(drawn(&document), (surface, true));
+        assert!(document.set_input(sphere, "radius", "2"));
+        let second = document.shown();
+        assert!(first != second);
+        finish_frame(&document);
+        assert_eq!(drawn(&document), (first.clone(), true));
+        finish_frame(&document);
+        assert_eq!(drawn(&document), (second.clone(), false));
+        // Drawn with the second radius, not the first.
+        {
+            let mut session = document.session.lock().unwrap();
+            let Shown::Drawn(drawn) = &second else {
+                panic!("copies are drawn");
+            };
+            let (elements, groups) = drawn[0].shape.unwrap();
+            let summary = session.shape_summary(&drawn[0].drawable, elements, groups);
+            // Around the box of the sphere of radius 2.
+            assert!((summary.unwrap().spheres[0][3] - 2.0 * 3.0f32.sqrt()).abs() < 1e-3);
+        }
+
+        // A mesh node runs on the CPU, so any value only the GPU has stands
+        // in for a mesh made there.
+        let Shown::Drawn(values) = &second else {
+            panic!("copies are drawn");
+        };
+        let mesh = Shown::Mesh {
+            positions: values[0].key,
+            indices: values[0].key,
+            normals: None,
+        };
+        let mut session = document.session.lock().unwrap();
+        session.show(mesh.clone(), Vec::new());
+        drop(session);
+        assert_eq!(drawn(&document), (second, true));
+        finish_frame(&document);
+        assert_eq!(drawn(&document), (mesh, false));
+    }
+
     /// Values only the GPU has are asked for and nothing waits for them.
     /// What is shown in the meantime does not start over: the sphere around
     /// what was shown before arrives first, then the current one.
@@ -3091,30 +3279,19 @@ mod tests {
                 "{a} {r}, {b} {s}"
             );
         };
-        // What a frame does: hands over its work, which the device then does.
-        let frame = |document: &Document| {
-            let mut session = document.session.lock().unwrap();
-            let (store, executor) = session.engine_mut().parts_mut();
-            executor.gpu_mut().unwrap().sync(store);
-            executor.gpu_mut().unwrap().wait();
-        };
         let bounds = |document: &Document| {
             let mut session = document.session.lock().unwrap();
-            (
-                session.bounds(),
-                session.last_bounds(),
-                session.awaiting_bounds,
-            )
+            (session.bounds(), session.last_bounds(), session.awaiting())
         };
 
         document.set_display(Some(curve));
         assert_eq!(bounds(&document), (None, None, true));
         document.set_display(Some(sweep));
-        frame(&document);
+        finish_frame(&document);
         let (now, last, awaiting) = bounds(&document);
         assert!(now.is_none() && awaiting);
         close(last, curve);
-        frame(&document);
+        finish_frame(&document);
         let (now, last, awaiting) = bounds(&document);
         assert!(now == last && !awaiting);
         close(now, sweep);
@@ -3210,7 +3387,7 @@ mod tests {
     fn the_light_is_saved_and_changes_nothing_a_graph_makes() {
         let mut document = Document::example();
         document.ran();
-        let generation = document.session().lock().unwrap().generation();
+        let generation = document.session().lock().unwrap().scene().generation;
         let mut image = EnvironmentImage::new("light/studio.hdr");
         image.intensity = 250.0;
         document.set_environment(Some(image.clone()));
@@ -3218,7 +3395,7 @@ mod tests {
             let session = document.session();
             let mut session = session.lock().unwrap();
             assert_eq!(session.environment, Some(image.clone()));
-            assert_eq!((session.run(), session.generation()), (0, generation));
+            assert_eq!((session.run(), session.scene().generation), (0, generation));
         }
         // It comes back with the file, for the preview too.
         let loaded = Document::from_json(&document.to_json()).unwrap();
@@ -3282,7 +3459,7 @@ mod tests {
             let session = document.session();
             let mut session = session.lock().unwrap();
             session.run();
-            let material = session.materials[drawn[0].material.unwrap() as usize]
+            let material = session.scene().materials[drawn[0].material.unwrap() as usize]
                 .clone()
                 .unwrap();
             // The constants of three words.
@@ -3327,7 +3504,7 @@ mod tests {
             let session = document.session();
             let mut session = session.lock().unwrap();
             session.run();
-            session.materials[drawn[0].material.unwrap() as usize]
+            session.scene().materials[drawn[0].material.unwrap() as usize]
                 .clone()
                 .unwrap()
                 .bake
@@ -3378,7 +3555,7 @@ mod tests {
             let session = document.session();
             let mut session = session.lock().unwrap();
             session.run();
-            let material = session.materials[drawn[0].material.unwrap() as usize]
+            let material = session.scene().materials[drawn[0].material.unwrap() as usize]
                 .clone()
                 .unwrap();
             (material.structure, material.bake.map(|plan| plan.forced))
@@ -3420,7 +3597,7 @@ mod tests {
             let session = document.session();
             let mut session = session.lock().unwrap();
             session.run();
-            session.materials[drawn[0].material.unwrap() as usize]
+            session.scene().materials[drawn[0].material.unwrap() as usize]
                 .clone()
                 .unwrap()
                 .bake
@@ -3480,23 +3657,26 @@ mod tests {
     #[test]
     fn edits_show_up_in_the_preview() {
         let (mut document, [curve, circle, sweep, mesh]) = meshed();
-        let before = document.session().lock().unwrap().generation();
+        let before = document.session().lock().unwrap().scene().generation;
 
         let fine = document.mesh().unwrap().positions.len();
         assert!(document.set_input(mesh, "tolerance", "0.05"));
-        assert_ne!(before, document.session().lock().unwrap().generation());
+        assert_ne!(
+            before,
+            document.session().lock().unwrap().scene().generation
+        );
         assert!(document.mesh().unwrap().positions.len() < fine);
         // The surface is what it was, only its mesh had to be made again.
         assert_eq!(document.ran(), 1);
 
         // Text which is not a value of the input changes nothing.
-        let after = document.session().lock().unwrap().generation();
+        let after = document.session().lock().unwrap().scene().generation;
         assert!(!document.set_input(mesh, "tolerance", "tiny"));
         // A single value, not a list.
         assert!(!document.set_input(mesh, "tolerance", "0.1, 0.2"));
         assert!(!document.set_input(curve, "points", "1, 2, 3"));
         assert!(!document.set_input(sweep, "profile", "1"));
-        assert_eq!(document.session().lock().unwrap().generation(), after);
+        assert_eq!(document.session().lock().unwrap().scene().generation, after);
 
         assert_eq!(
             document.input_text(circle, "radius").unwrap(),
@@ -4476,13 +4656,16 @@ mod tests {
         // One number of one point.
         assert!(document.set_component(&points, 1, 2, "0.75"));
         assert_eq!(document.fields(&points).unwrap().elements[1][2], "0.75");
-        let generation = document.session().lock().unwrap().generation();
+        let generation = document.session().lock().unwrap().scene().generation;
         assert!(!document.set_component(&points, 1, 2, "0.7x"));
         assert!(!document.set_component(&points, 1, 2, "inf"));
         assert!(!document.set_component(&points, count, 0, "1"));
         // The same number again changes nothing.
         assert!(document.set_component(&points, 1, 2, "0.750"));
-        assert_eq!(document.session().lock().unwrap().generation(), generation);
+        assert_eq!(
+            document.session().lock().unwrap().scene().generation,
+            generation
+        );
 
         // Another point copies the last one, and points can be taken out.
         assert!(document.add_element(&points));
@@ -4530,7 +4713,7 @@ mod tests {
         assert!(document.curve_drawing(sweep, "scale").is_none());
         assert!(document.can_draw_curve(sweep, "scale"));
         assert!(!document.can_draw_curve(sweep, "spine"));
-        let before = document.session().lock().unwrap().generation();
+        let before = document.session().lock().unwrap().scene().generation;
         assert!(document.draw_curve(sweep, "scale"));
         let drawing = document.curve_drawing(sweep, "scale").unwrap();
         assert_eq!(
@@ -4550,7 +4733,10 @@ mod tests {
             Vec2::new(1.0, 0.0),
         ];
         assert!(document.set_curve(sweep, "scale", &points, 1));
-        assert_ne!(document.session().lock().unwrap().generation(), before);
+        assert_ne!(
+            document.session().lock().unwrap().scene().generation,
+            before
+        );
         assert!(document.error().is_none(), "{:?}", document.error());
         let drawing = document.curve_drawing(sweep, "scale").unwrap();
         assert_eq!(
@@ -4602,10 +4788,13 @@ mod tests {
         assert_eq!(gizmo.handles.len(), count);
         assert_eq!(gizmo.guides.len(), 1);
 
-        let before = document.session().lock().unwrap().generation();
+        let before = document.session().lock().unwrap().scene().generation;
         let handle = gizmo.handles[2].clone();
         assert!(document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
-        assert_ne!(document.session().lock().unwrap().generation(), before);
+        assert_ne!(
+            document.session().lock().unwrap().scene().generation,
+            before
+        );
         assert_eq!(
             document.gizmo(curve).unwrap().handles[2].at,
             [1.0, 2.0, 3.0]
