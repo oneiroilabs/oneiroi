@@ -13,6 +13,7 @@ use bevy::{
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         camera::ExtractedCamera,
+        diagnostic::RecordDiagnostics,
         render_asset::RenderAssets,
         render_resource::{PipelineCache, RenderPassDescriptor, StoreOp, TextureFormat},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
@@ -168,7 +169,13 @@ impl Stage {
             queue,
             &Sky::uniform(math::Vec3::ZERO),
         ));
-        stage.use_host_light(Some(light.clone()));
+        match own_light() {
+            true => {
+                let sky = Sky::default();
+                stage.use_environment(Environment::new(device, queue, &sky));
+            }
+            false => stage.use_host_light(Some(light.clone())),
+        }
         stage.compile_in_background(device, drawables);
         let (default, settings) = (default_material(), MaterialSettings::default());
         stage.compile_materials_in_background(
@@ -228,6 +235,7 @@ pub fn prepare(
     >,
 ) {
     let mains = || cameras.iter().map(|(view, ..)| main_entity(view));
+    let _time = crate::PrepareTime::start(&crate::CAMERA_NS);
     let Stages {
         cameras: stages,
         shared,
@@ -265,7 +273,7 @@ pub fn prepare(
         if stage.target != target {
             *stage = new();
         }
-        if stage.light != light.id() {
+        if stage.light != light.id() && !own_light() {
             stage.light = light.id();
             stage.stage.use_host_light(Some(light));
         }
@@ -442,7 +450,11 @@ fn draw(
     if !stage.has_prepared() {
         return;
     }
+    let diagnostics = context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(context.command_encoder(), "oneiroi_compute");
     stage.record_before(context.command_encoder());
+    span.end(context.command_encoder());
 
     let mut color = target.get_color_attachment();
     // The pass of Bevy's meshes comes right after and resolves both.
@@ -455,6 +467,7 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    let span = diagnostics.pass_span(&mut pass, "oneiroi_main");
     let viewport = camera.viewport.as_ref();
     if let Some(viewport) = Viewport::from_viewport_and_override(viewport, resolution) {
         pass.set_camera_viewport(&viewport);
@@ -463,6 +476,7 @@ fn draw(
     pass.set_bind_group(view, &light.main, &light.main_offsets);
     pass.set_bind_group(arrays, &light.binding_array, &[]);
     stage.draw_in(pass.wgpu_pass());
+    span.end(&mut pass);
 }
 
 /// Whether anything still waits for shaders.
@@ -477,4 +491,9 @@ pub fn compiling(app: &App) -> bool {
     light.joining()
         || shadows.compiling()
         || stages.cameras.values().any(|stage| stage.stage.compiling())
+}
+
+/// For the benchmark: lit by our own light instead of Bevy's.
+fn own_light() -> bool {
+    std::env::var_os("ONEIROI_OWN_LIGHT").is_some()
 }
