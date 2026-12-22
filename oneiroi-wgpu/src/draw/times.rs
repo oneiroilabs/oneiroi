@@ -52,7 +52,7 @@ impl PassTime {
 }
 
 /// How many passes one frame can measure. Those beyond are not measured.
-const TIMED_PASSES: u32 = 32;
+const TIMED_PASSES: u32 = 256;
 
 impl PassTimes {
     fn lock(&self) -> std::sync::MutexGuard<'_, Timestamps<(PassKind, &'static str)>> {

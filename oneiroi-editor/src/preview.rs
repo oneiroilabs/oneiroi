@@ -1306,7 +1306,7 @@ mod meadow_bench {
         let descriptor = wgpu::DeviceDescriptor {
             required_features: adapter.features() & wanted,
             required_limits: wgpu::Limits {
-                max_bind_groups: 2,
+                max_bind_groups: 3,
                 max_non_sampler_bindings: 2048,
                 max_binding_array_elements_per_shader_stage: limits
                     .max_binding_array_elements_per_shader_stage,
@@ -1389,7 +1389,10 @@ mod meadow_bench {
             encoder.write_timestamp(&self.queries, 1);
             encoder.resolve_query_set(&self.queries, 0..2, &self.resolved, 0);
             encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.read, 0, 16);
-            self.pipeline.stage.resolve_pass_times(&mut encoder);
+            self.pipeline
+                .renderer
+                .stage
+                .resolve_pass_times(&mut encoder);
             self.queue.submit([encoder.finish()]);
             let cpu = start.elapsed();
             self.device
@@ -1398,6 +1401,7 @@ mod meadow_bench {
             let wall = start.elapsed();
             let passes = self
                 .pipeline
+                .renderer
                 .stage
                 .take_pass_times(&self.device)
                 .iter()
@@ -1507,7 +1511,7 @@ mod meadow_bench {
             metrics: Metrics::Off,
         };
         // Target, distance, yaw, pitch.
-        let views = [
+        let mut views = [
             ("overview", Vec3::new(0.0, 1.0, 0.0), 34.0, 0.6, 0.45),
             ("across", Vec3::new(0.0, 1.4, 0.0), 12.0, 0.6, 0.06),
             ("close", Vec3::new(0.0, 0.5, 0.0), 3.0, 0.6, 0.2),
@@ -1540,21 +1544,30 @@ mod meadow_bench {
         while done < 5 {
             bench.frame(camera(views[0], 0.0), 0.5, &small);
             let session = bench.session.lock().unwrap();
-            done = match bench.pipeline.stage.compiling() || session.baking {
+            done = match bench.pipeline.renderer.stage.compiling() || session.baking {
                 true => 0,
                 false => done + 1,
             };
         }
         println!("everything compiled after {:.1?}", start.elapsed());
-        for error in bench.pipeline.stage.errors() {
+        for error in bench.pipeline.renderer.stage.errors() {
             println!("ERROR {error}");
         }
         assert!(document.error().is_none(), "{:?}", document.error());
         println!(
             "mesh shaders: {}, bounds {:?}",
-            bench.pipeline.stage.uses_mesh_shaders(),
+            bench.pipeline.renderer.stage.uses_mesh_shaders(),
             bench.session.lock().unwrap().bounds()
         );
+        if graph != "meadow" {
+            let (center, radius) = bench.session.lock().unwrap().bounds().expect("bounds");
+            for (view, (up, distance)) in
+                views.iter_mut().zip([(0.0, 2.2), (-0.1, 1.2), (-0.2, 0.5)])
+            {
+                view.1 = center + Vec3::Y * radius * up;
+                view.2 = radius * distance;
+            }
+        }
         let sizes = match std::env::var("SMALL") {
             Ok(_) => vec![(640, 360)],
             Err(_) => vec![(2560, 1440)],
@@ -1590,7 +1603,7 @@ mod meadow_bench {
                     if moving {
                         continue;
                     }
-                    bench.save(&target, &format!("meadow-{at}-{}-{}.png", view.0, size.1));
+                    bench.save(&target, &format!("{graph}-{at}-{}-{}.png", view.0, size.1));
                     // Where the time goes, measured apart: the timestamps of
                     // the passes keep them from overlapping.
                     bench.metrics = Metrics::Gpu;
@@ -1609,6 +1622,9 @@ mod meadow_bench {
                         println!("  {label:28} {}", spread(lengths));
                     }
                 }
+            }
+            if graph != "meadow" {
+                continue;
             }
             // A new seed every frame, as while its value is dragged.
             bench.metrics = Metrics::Off;
