@@ -1035,7 +1035,7 @@ mod tests {
         // and every surface can have points spread over it where it is
         // drawn.
         for ty in registry.implementors(crate::surface::SURFACE) {
-            let drawable = registry.drawable(&ty);
+            let drawable = registry.drawable(ty);
             assert!(drawable.is_some(), "every surface can be drawn");
             oneiroi_core::shader::scatter(drawable.unwrap()).unwrap_or_else(|e| panic!("{e}"));
         }
