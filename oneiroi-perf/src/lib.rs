@@ -8,10 +8,13 @@
 //!
 //! A [`run`] puts several captures and the timestamps of the benchmark
 //! itself ([`times`]) together, which [`drive`] takes unattended. Two of
-//! them are compared by [`compare`].
+//! them are compared by [`compare`]. [`check`] does all of it for a branch
+//! and what it is based on, and keeps the times in [`history`].
 
+pub mod check;
 pub mod compare;
 pub mod drive;
+pub mod history;
 pub mod record;
 pub mod report;
 pub mod rules;

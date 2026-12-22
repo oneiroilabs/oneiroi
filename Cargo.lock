@@ -5438,6 +5438,7 @@ dependencies = [
  "oneiroi-core",
  "oneiroi-graph",
  "oneiroi-nodes",
+ "oneiroi-perf",
  "oneiroi-render",
  "oneiroi-wgpu",
  "png",

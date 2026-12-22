@@ -2,8 +2,10 @@
 //! index. Small enough to save next to a benchmark, and all the rules
 //! need, so they run on saved records without the capture.
 
+use std::path::Path;
+
 use oneiroi_rgp::{
-    capture::{Capture, Waves},
+    capture::{self, Capture, Waves},
     counters::Unit,
     isa,
     marker::{Caches, Reason, Waits},
@@ -273,6 +275,21 @@ impl Record {
             }),
             sample,
         }
+    }
+
+    /// Reads the capture `path`.
+    pub fn decode(path: &Path) -> Result<Self, String> {
+        let file = std::fs::read(path).map_err(|error| error.to_string())?;
+        let options = capture::Options { instructions: true };
+        let capture = capture::read_with(&file, options).map_err(|error| error.to_string())?;
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        Ok(Self::new(&name, &capture))
+    }
+
+    /// How many of `labels` no pass has.
+    pub fn missing(&self, labels: &[String]) -> usize {
+        let has = |label: &String| self.passes.iter().any(|p| p.path.last() == Some(label));
+        labels.iter().filter(|label| !has(label)).count()
     }
 
     /// Reads a saved record, refusing one of another version.
