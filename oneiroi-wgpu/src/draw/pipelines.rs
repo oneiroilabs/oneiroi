@@ -456,7 +456,7 @@ fn build(
             Topology::Surface => wgpu::PrimitiveTopology::TriangleList,
             Topology::Line => wgpu::PrimitiveTopology::LineList,
         },
-        cull_mode: None,
+        cull_mode: std::env::var_os("CULL").map(|_| wgpu::Face::Front),
         ..Default::default()
     };
     let depth_stencil = Some(wgpu::DepthStencilState {

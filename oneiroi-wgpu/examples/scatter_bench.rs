@@ -89,8 +89,8 @@ fn main() {
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
-            width: WIDTH,
-            height: HEIGHT,
+            width: WIDTH / shrink(),
+            height: HEIGHT / shrink(),
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -301,6 +301,11 @@ fn print_passes(passes: &[(String, Vec<(&'static str, Duration)>)]) {
     }
 }
 
+/// How many times smaller the target is than what the detail is picked for.
+fn shrink() -> u32 {
+    std::env::var("SHRINK").map_or(1, |s| s.parse().unwrap())
+}
+
 /// A ground plane, its recipe, and spheres to put on its points.
 struct Meadow {
     elements: wgpu::Buffer,
@@ -371,7 +376,7 @@ impl Meadow {
             rings: 1,
             sides: 1,
             auto: Some(AutoDetail {
-                pixels: 4.0,
+                pixels: std::env::var("PIXELS").map_or(4.0, |p| p.parse().unwrap()),
                 max_level: 6,
                 viewport: (WIDTH as f32, HEIGHT as f32),
                 colors: LodColors::Shaded,
@@ -402,7 +407,7 @@ impl Meadow {
             0,
             device,
             queue,
-            (WIDTH, HEIGHT),
+            (WIDTH / shrink(), HEIGHT / shrink()),
             instances,
             &self.shape,
             handle(self.shape_len),
