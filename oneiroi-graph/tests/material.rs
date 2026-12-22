@@ -380,18 +380,18 @@ fn is_join(kind: &OpKind) -> bool {
     matches!(kind, OpKind::Join { .. })
 }
 
-/// Of every output called `name`: the parts of the value it is a run of,
+/// Of every output called `name`: the inputs of the join it is a slice of,
 /// and its material.
-fn runs(program: &Program, name: &str) -> Vec<(Option<(u32, u32)>, Option<u32>)> {
+fn slices(program: &Program, name: &str) -> Vec<(Option<(u32, u32)>, Option<u32>)> {
     program
         .visible_outputs()
         .filter(|output| output.name == name)
         .map(|output| {
-            let run = made_by(program, output.slot).and_then(|op| match op.kind {
-                OpKind::Run { first, end } => Some((first, end)),
+            let slice = made_by(program, output.slot).and_then(|op| match op.kind {
+                OpKind::Slice { first, end } => Some((first, end)),
                 _ => None,
             });
-            (run, output.material)
+            (slice, output.material)
         })
         .collect()
 }
@@ -420,7 +420,7 @@ fn joined(graph: &mut Graph, parts: &[(NodeId, &str)]) -> NodeId {
 }
 
 #[test]
-fn shapes_of_several_materials_are_joined_once_and_drawn_in_runs() {
+fn shapes_of_several_materials_are_joined_once_and_drawn_in_slices() {
     let (mut graph, nodes) = tube(true);
     let red = colored(&mut graph, (nodes.sweep, "surface"), [1., 0., 0.]);
     let join = joined(
@@ -433,11 +433,11 @@ fn shapes_of_several_materials_are_joined_once_and_drawn_in_runs() {
     );
     graph.add_output("together", join, JOINED).unwrap();
     let program = lower(&graph, &ProgramSet::default()).unwrap();
-    // One join for all of them, and a run of it for each material, in the
+    // One join for all of them, and a slice of it for each material, in the
     // order of the parts.
     assert_eq!(ops(&program, is_join), 1);
-    let together = runs(&program, "together");
-    let parts: Vec<_> = together.iter().map(|(run, _)| *run).collect();
+    let together = slices(&program, "together");
+    let parts: Vec<_> = together.iter().map(|(slice, _)| *slice).collect();
     assert_eq!(parts, [Some((0, 1)), Some((1, 2)), Some((2, 3))]);
     let materials: Vec<_> = together.iter().map(|(_, material)| *material).collect();
     assert_eq!(materials[2], None);
@@ -452,12 +452,12 @@ fn shapes_of_several_materials_are_joined_once_and_drawn_in_runs() {
     assert!(noise.wgsl.contains("noise_pixels("));
     assert!(!red.wgsl.contains("noise_pixels("));
 
-    // Every run is the tube it was joined of.
+    // Every slice is the tube it was joined of.
     let mut program = program;
     let mut index = 0;
     for output in &mut program.outputs {
         if output.name == "together" {
-            output.name = format!("run {index}");
+            output.name = format!("slice {index}");
             index += 1;
         }
     }
@@ -467,9 +467,9 @@ fn shapes_of_several_materials_are_joined_once_and_drawn_in_runs() {
     engine.evaluate([&mut instance]);
     let tube = engine.read::<u32>(&instance, "surface").unwrap().to_vec();
     assert!(!tube.is_empty());
-    for run in 0..3 {
-        let run = engine.read::<u32>(&instance, &format!("run {run}"));
-        assert_eq!(run, Some(&tube[..]));
+    for slice in 0..3 {
+        let slice = engine.read::<u32>(&instance, &format!("slice {slice}"));
+        assert_eq!(slice, Some(&tube[..]));
     }
 }
 
@@ -492,8 +492,8 @@ fn parts_of_one_material_next_to_each_other_are_one_run() {
     graph.add_output("together", join, JOINED).unwrap();
     let program = lower(&graph, &ProgramSet::default()).unwrap();
     assert_eq!(ops(&program, is_join), 1);
-    let together = runs(&program, "together");
-    let parts: Vec<_> = together.iter().map(|(run, _)| *run).collect();
+    let together = slices(&program, "together");
+    let parts: Vec<_> = together.iter().map(|(slice, _)| *slice).collect();
     assert_eq!(
         parts,
         [Some((0, 2)), Some((2, 3)), Some((3, 4)), Some((4, 5))]
@@ -505,7 +505,7 @@ fn parts_of_one_material_next_to_each_other_are_one_run() {
 }
 
 #[test]
-fn a_join_in_a_join_keeps_the_order_of_its_runs() {
+fn a_join_in_a_join_keeps_the_order_of_its_slices() {
     let (mut graph, nodes) = tube(false);
     let surface = (nodes.sweep, "surface");
     let red = colored(&mut graph, surface, [1., 0., 0.]);
@@ -514,8 +514,8 @@ fn a_join_in_a_join_keeps_the_order_of_its_runs() {
     let outer = joined(&mut graph, &[(inner, JOINED), (red, "shape")]);
     graph.add_output("together", outer, JOINED).unwrap();
     let program = lower(&graph, &ProgramSet::default()).unwrap();
-    let together = runs(&program, "together");
-    let parts: Vec<_> = together.iter().map(|(run, _)| *run).collect();
+    let together = slices(&program, "together");
+    let parts: Vec<_> = together.iter().map(|(slice, _)| *slice).collect();
     // The parts of the inner join are parts of the outer one.
     assert_eq!(parts, [Some((0, 1)), Some((1, 2)), Some((2, 3))]);
     assert_eq!(together[0].1, together[2].1);
@@ -551,15 +551,15 @@ fn a_node_which_keeps_elements_where_they_are_moves_all_materials_at_once() {
     graph.add_output("moved", moved, "segments").unwrap();
     let program = lower(&graph, &ProgramSet::default()).unwrap();
     assert_eq!(ops(&program, is_node("curve.translate")), 1);
-    let moved = runs(&program, "moved");
-    let parts: Vec<_> = moved.iter().map(|(run, _)| *run).collect();
+    let moved = slices(&program, "moved");
+    let parts: Vec<_> = moved.iter().map(|(slice, _)| *slice).collect();
     assert_eq!(parts, [Some((0, 1)), Some((1, 2))]);
     assert!(moved[0].1.is_some() && moved[1].1.is_some());
     assert_ne!(moved[0].1, moved[1].1);
-    // The runs are of what the node made.
+    // The slices are of what the node made.
     for output in program.visible_outputs().filter(|o| o.name == "moved") {
-        let run = made_by(&program, output.slot).unwrap();
-        let of = made_by(&program, run.inputs[0]).unwrap();
+        let slice = made_by(&program, output.slot).unwrap();
+        let of = made_by(&program, slice.inputs[0]).unwrap();
         assert!(is_node("curve.translate")(&of.kind));
     }
 }
@@ -589,7 +589,7 @@ fn any_other_node_gets_the_parts_of_every_material() {
 }
 
 #[test]
-fn a_material_set_on_runs_draws_all_of_them() {
+fn a_material_set_on_slices_draws_all_of_them() {
     let (mut graph, nodes) = tube(false);
     let surface = (nodes.sweep, "surface");
     let red = colored(&mut graph, surface, [1., 0., 0.]);
@@ -599,7 +599,7 @@ fn a_material_set_on_runs_draws_all_of_them() {
     graph.add_output("green", green, "shape").unwrap();
     let program = lower(&graph, &ProgramSet::default()).unwrap();
     assert_eq!(ops(&program, is_join), 1);
-    let green = runs(&program, "green");
+    let green = slices(&program, "green");
     assert_eq!(green.len(), 1);
     assert_eq!(green[0].0, None);
     let material = program.materials[green[0].1.unwrap() as usize].wgsl.clone();

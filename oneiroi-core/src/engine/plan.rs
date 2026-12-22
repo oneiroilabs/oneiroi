@@ -5,7 +5,7 @@ use std::sync::{Arc, atomic::Ordering};
 use crate::{
     engine::{
         Engine, Executor, Instance, Step, Work,
-        join::{Join, Run},
+        join::{Join, Slice},
         keys::Keys,
         planner::{Planner, Scope},
     },
@@ -18,7 +18,7 @@ type Batch = (Vec<Work>, Vec<Between>);
 /// What the engine does itself between two batches of work.
 enum Between {
     Join(Join),
-    Run(Run),
+    Slice(Slice),
 }
 
 impl<E: Executor> Engine<E> {
@@ -220,7 +220,7 @@ impl<E: Executor> Engine<E> {
     /// Runs work and the joins between it. A join needs what it joins to
     /// be made first, so work goes to the backend in batches by how many
     /// joins it waits for one after the other, and every join right after
-    /// the batch which makes the last of its parts: as many batches as the
+    /// the batch which makes the last of its inputs: as many batches as the
     /// longest chain of joins, however many joins there are. Returns how
     /// many nodes ran.
     fn run_around_joins(&mut self, steps: Vec<Step>) -> usize {
@@ -245,7 +245,7 @@ impl<E: Executor> Engine<E> {
                 }
                 Step::Join(join) => {
                     let index = join
-                        .parts
+                        .inputs
                         .iter()
                         .chain(&join.groups)
                         .filter_map(|key| after.get(key))
@@ -257,16 +257,16 @@ impl<E: Executor> Engine<E> {
                     after.extend(join.starts.map(|key| (key, index + 1)));
                     batches[index].1.push(Between::Join(join));
                 }
-                // A run is a part of what is there already, so it is there
+                // A slice is of what is there already, so it is there
                 // in the same batch.
-                Step::Run(run) => {
-                    let index = [run.value, run.starts]
+                Step::Slice(slice) => {
+                    let index = [slice.value, slice.starts]
                         .iter()
                         .filter_map(|key| after.get(key))
                         .max();
                     let index = batch(index, &mut batches);
-                    after.insert(run.output, index);
-                    batches[index].1.push(Between::Run(run));
+                    after.insert(slice.output, index);
+                    batches[index].1.push(Between::Slice(slice));
                 }
                 Step::ForEach(_) => unreachable!("calls for each element are run apart"),
             }
@@ -280,7 +280,7 @@ impl<E: Executor> Engine<E> {
             for between in joins {
                 match between {
                     Between::Join(join) => self.join(join),
-                    Between::Run(run) => self.cut_run(run),
+                    Between::Slice(slice) => self.cut_slice(slice),
                 }
             }
         }

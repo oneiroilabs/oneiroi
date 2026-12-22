@@ -6,7 +6,7 @@ use std::{
 };
 
 mod material;
-mod runs;
+mod slices;
 
 use oneiroi_core::{
     material::{Expr, IMAGE, Shaded},
@@ -17,7 +17,7 @@ use oneiroi_core::{
 
 use crate::{Graph, Inline, Input, NodeId, NodeKind, Value};
 use material::{Lowered, MaterialId};
-use runs::{Runs, RunsId};
+use slices::{Slices, SlicesId};
 
 /// What the ids and names inside a graph are looked up in.
 #[derive(Clone, Copy)]
@@ -263,8 +263,8 @@ enum Arg {
     /// A value, and the material it is drawn with if one was set on it.
     Slot(SlotId, Option<MaterialId>),
     /// A value of one type joined of parts with several materials, drawn
-    /// in runs of [`Lowerer::runs`].
-    Runs(SlotId, RunsId),
+    /// in slices of [`Lowerer::slices`].
+    Slices(SlotId, SlicesId),
     /// A value per pixel: an expression of [`Lowerer::exprs`].
     Shaded(u32, Shaded),
     /// A material of [`Lowerer::materials`].
@@ -274,7 +274,7 @@ enum Arg {
 impl Arg {
     fn slot(self) -> Option<SlotId> {
         match self {
-            Self::Slot(slot, _) | Self::Runs(slot, _) => Some(slot),
+            Self::Slot(slot, _) | Self::Slices(slot, _) => Some(slot),
             Self::Shaded(..) | Self::Material(_) => None,
         }
     }
@@ -300,7 +300,7 @@ struct Lowerer<'a> {
     materials: Vec<Lowered>,
     /// The materials of the program, by the material they are.
     program_materials: HashMap<MaterialId, u32>,
-    runs: Vec<Runs>,
+    slices: Vec<Slices>,
     /// The names images are given by, see [`Lowerer::text`].
     texts: Vec<std::sync::Arc<str>>,
 }
@@ -850,7 +850,7 @@ impl<'a> Lowerer<'a> {
         for arg in self.output_members(node, output)? {
             match arg {
                 Arg::Slot(slot, material) => self.output_slot(name, slot, material),
-                Arg::Runs(slot, runs) => self.output_runs(name, slot, runs),
+                Arg::Slices(slot, slices) => self.output_slices(name, slot, slices),
                 Arg::Shaded(..) | Arg::Material(_) => {
                     return Err(LowerError {
                         node: Some(node),
@@ -908,7 +908,7 @@ impl Graph {
             materials: Vec::new(),
             program_materials: HashMap::new(),
             texts: Vec::new(),
-            runs: Vec::new(),
+            slices: Vec::new(),
         }
     }
 
@@ -968,11 +968,11 @@ impl Graph {
             }
         };
         for (name, arg) in shown_outputs {
-            // A value of several materials shows in runs, as it is.
-            if let Arg::Runs(slot, runs) = arg
+            // A value of several materials shows in slices, as it is.
+            if let Arg::Slices(slot, slices) = arg
                 && shown(&lowerer.builder.slot_type(slot))
             {
-                lowerer.output_runs(&name, slot, runs);
+                lowerer.output_slices(&name, slot, slices);
                 continue;
             }
             for arg in lowerer.split(vec![arg]) {

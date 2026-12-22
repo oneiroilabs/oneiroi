@@ -12,49 +12,51 @@ use crate::{
 #[derive(Debug)]
 pub(super) struct Join {
     pub(super) ty: TypeInfo,
-    pub(super) parts: Box<[ContentKey]>,
-    /// The offsets of every part if the join is grouped, else nothing.
+    pub(super) inputs: Box<[ContentKey]>,
+    /// The offsets of every input if the join is grouped, else nothing.
     pub(super) groups: Box<[ContentKey]>,
     pub(super) output: ContentKey,
     pub(super) offsets: Option<ContentKey>,
-    /// Where the element every part starts at goes, if anywhere.
+    /// Where the element every input starts at goes, if anywhere.
     pub(super) starts: Option<ContentKey>,
 }
 
-/// A run of a value to cut out, see [`OpKind::Run`](crate::program::OpKind::Run).
+/// A slice of a value to cut out, see [`OpKind::Slice`](crate::program::OpKind::Slice).
 #[derive(Debug)]
-pub(super) struct Run {
+pub(super) struct Slice {
     /// The words of an element.
     pub(super) words: u32,
     pub(super) value: ContentKey,
     pub(super) starts: ContentKey,
-    pub(super) parts: Range<u32>,
+    pub(super) inputs: Range<u32>,
     pub(super) output: ContentKey,
 }
 
 impl<E: Executor> Engine<E> {
-    /// Makes a run of parts of a value a value of its own, which is a part
-    /// of it. Where the parts start is what a join counted on the CPU, so
-    /// it is at hand: a run of starts which are not is empty, nothing is
+    /// Makes the slice an alias into its value. A join counted its starts on
+    /// the CPU. If they are not there anyway, the slice is empty: nothing is
     /// read back for it.
-    pub(super) fn cut_run(&mut self, run: Run) {
-        let Run {
+    pub(super) fn cut_slice(&mut self, slice: Slice) {
+        let Slice {
             words,
             value,
             starts,
-            parts,
+            inputs,
             output,
-        } = run;
+        } = slice;
         let range = match self.store.is_resident(starts) {
             true => {
                 let handle = self.store.get(starts).unwrap();
                 let starts = self.store.words(handle);
-                let at = |part: u32| starts.get(part as usize).copied();
-                at(parts.start).zip(at(parts.end))
+                let at = |input: u32| starts.get(input as usize).copied();
+                at(inputs.start).zip(at(inputs.end))
             }
             false => None,
         };
-        debug_assert!(range.is_some(), "the starts of runs are counted on the CPU");
+        debug_assert!(
+            range.is_some(),
+            "the starts of slices are counted on the CPU"
+        );
         let (from, to) = range.unwrap_or_default();
         if self
             .store
@@ -65,28 +67,28 @@ impl<E: Executor> Engine<E> {
         }
     }
 
-    /// Puts the parts together where they are, without bringing anything
-    /// over from the backend: how long each part is, and so where its
-    /// groups go, is known from its handle.
+    /// Puts the inputs together where they are, without bringing anything
+    /// over from the backend: their handles say how long each is, and so
+    /// where its groups go.
     pub(super) fn join(&mut self, join: Join) {
         let Join {
             ty,
-            parts,
+            inputs,
             groups,
             output,
             offsets,
             starts,
         } = join;
-        self.executor.gather(&mut self.store, &parts, output);
+        self.executor.gather(&mut self.store, &inputs, output);
         if let Some(starts) = starts {
             let mut at = 0;
-            let mut firsts: Vec<u32> = parts
+            let mut firsts: Vec<u32> = inputs
                 .iter()
-                .map(|part| {
+                .map(|input| {
                     let first = at;
                     at += self
                         .store
-                        .get(*part)
+                        .get(*input)
                         .map_or(0, |handle| handle.len / ty.words);
                     first
                 })
@@ -98,13 +100,13 @@ impl<E: Executor> Engine<E> {
             return;
         };
 
-        let mut pieces = Vec::with_capacity(parts.len());
+        let mut pieces = Vec::with_capacity(inputs.len());
         let mut known = Vec::new();
         let mut base = 0;
-        for (part, groups) in parts.iter().zip(&groups) {
+        for (input, groups) in inputs.iter().zip(&groups) {
             let len = self
                 .store
-                .get(*part)
+                .get(*input)
                 .map_or(0, |handle| handle.len / ty.words);
             let words = self.store.get(*groups).map_or(0, |handle| handle.len);
             match words {
@@ -114,7 +116,7 @@ impl<E: Executor> Engine<E> {
                     known.push(base);
                 }
                 // Where each group starts, the end of the last one is where
-                // the next part starts.
+                // the next input starts.
                 _ => pieces.push(Piece {
                     key: *groups,
                     start: 0,
@@ -129,7 +131,7 @@ impl<E: Executor> Engine<E> {
         known.push(base);
 
         // What the CPU knows goes in as a value of its own, which the pieces
-        // which are no offsets of a part are taken of.
+        // which are no offsets of an input are taken of.
         let known_key = ContentKey::of_data(&u32::INFO, &known);
         self.store.insert(known_key, &known);
         let mut at = 0;

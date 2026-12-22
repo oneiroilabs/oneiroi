@@ -131,23 +131,24 @@ pub enum OpKind {
     /// element of the first input, then every element of the second and
     /// so on. Nothing after it can tell that it was several.
     ///
-    /// Its inputs are the parts, and then, if it is `grouped`, the offsets
-    /// of every part. Its output is the parts together, and then, if it is
-    /// `grouped`, its offsets: each part brings its groups along, and a
-    /// part without groups is one group. With `starts`, a last output says
-    /// at which element every part starts, and then how many there are in
-    /// all: what the CPU knows of their lengths, never read back.
+    /// Its inputs are the values, and then, if it is `grouped`, the offsets
+    /// of each. Its output is the joined value, and then, if it is
+    /// `grouped`, its offsets: each input keeps its groups, and one without
+    /// groups is one group. With `starts`, a last output says at which
+    /// element every input starts, and then how many elements there are in
+    /// all. The CPU knows these from the lengths, nothing is read back.
     Join {
         grouped: bool,
         starts: bool,
     },
-    /// The elements of parts `first` up to `end` of its first input, where
-    /// its second input says they start: the starts of a [`OpKind::Join`]
-    /// of the parts which made the value, or of anything which keeps the
-    /// elements of it where they are. Nothing is copied: the run is a part
-    /// of the value, and only the CPU knows where it starts. Its output is
-    /// a plain list of elements, without groups.
-    Run {
+    /// The elements which inputs `first` up to `end` of a [`OpKind::Join`]
+    /// have in a value: in the join itself, or in what a node made of it
+    /// which keeps its elements where they are. Its inputs are that value
+    /// and the starts of the join.
+    ///
+    /// Its output is a list without groups. Nothing is copied: it is an
+    /// alias into the value, and only the CPU knows where it starts.
+    Slice {
         first: u32,
         end: u32,
     },

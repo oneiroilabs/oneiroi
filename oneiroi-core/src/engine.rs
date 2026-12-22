@@ -27,7 +27,7 @@ use crate::{
     engine::{
         constant::AllStatics,
         for_each::Expansion,
-        join::{Join, Run},
+        join::{Join, Slice},
     },
     program::{Program, ProgramId, ProgramSet},
     store::{KeySet, Store},
@@ -39,7 +39,7 @@ enum Step {
     Work(Work),
     ForEach(Expansion),
     Join(Join),
-    Run(Run),
+    Slice(Slice),
 }
 
 /// Owns the programs, the store and the backend that fills it.

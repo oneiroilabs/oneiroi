@@ -2264,8 +2264,8 @@ fn joined_tubes(registry: &NodeRegistry) -> oneiroi_core::program::Program {
     let a = tube(&mut b, 0.0);
     let behind = tube(&mut b, 0.8);
     let (joined, starts) = b.join_starts(&[a, behind]).unwrap();
-    let first = b.run(joined, starts, 0..1);
-    let second = b.run(joined, starts, 1..2);
+    let first = b.slice(joined, starts, 0..1);
+    let second = b.slice(joined, starts, 1..2);
     b.output("first", first);
     b.output("a", a);
     b.output("b", behind);

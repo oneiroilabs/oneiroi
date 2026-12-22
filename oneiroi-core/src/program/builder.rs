@@ -707,13 +707,13 @@ impl ProgramBuilder {
         Ok((slots[0], starts))
     }
 
-    /// The elements of the parts `parts` of `value`, where `starts` says,
-    /// the starts of [`ProgramBuilder::join_starts`]: see [`OpKind::Run`].
-    pub fn run(&mut self, value: SlotId, starts: SlotId, parts: Range<u32>) -> SlotId {
+    /// The elements which `inputs` of a join have in `value`, by the
+    /// `starts` of [`ProgramBuilder::join_starts`]: see [`OpKind::Slice`].
+    pub fn slice(&mut self, value: SlotId, starts: SlotId, inputs: Range<u32>) -> SlotId {
         let ty = self.slot_type(value);
-        let (first, end) = (parts.start, parts.end);
-        ("run", first, end, value, starts).hash(&mut self.hasher);
-        let kind = OpKind::Run { first, end };
+        let (first, end) = (inputs.start, inputs.end);
+        ("slice", first, end, value, starts).hash(&mut self.hasher);
+        let kind = OpKind::Slice { first, end };
         let slot = self.push_op(kind, vec![value, starts], vec![ty])[0];
         self.slot_mut(slot).cardinality = Cardinality::Many;
         slot

@@ -172,8 +172,8 @@ impl Keys {
                         ContentKey::derive_join(JOIN_VERSION, output as u32, inputs);
                 }
             }
-            OpKind::Run { first, end } => {
-                slots[op.outputs[0].0 as usize] = ContentKey::derive_run(first, end, inputs);
+            OpKind::Slice { first, end } => {
+                slots[op.outputs[0].0 as usize] = ContentKey::derive_slice(first, end, inputs);
             }
         }
     }
