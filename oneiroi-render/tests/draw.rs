@@ -21,7 +21,6 @@ use oneiroi_core::{
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
-    shader::{Images as Access, LodColors},
 };
 use oneiroi_nodes::{
     curve::{ControlPoint, NURBS, SweptPatch, TubePatch, nurbs::clamped_uniform_knots, swept},
@@ -41,6 +40,7 @@ use oneiroi_wgpu::{
     GpuExecutor, HostLight, PassKind, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
+    shader::{Images as Access, LodColors},
 };
 
 const SIZE: u32 = 128;

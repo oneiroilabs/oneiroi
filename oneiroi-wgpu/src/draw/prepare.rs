@@ -3,9 +3,10 @@
 use glam::{Affine3A, Mat4};
 use oneiroi_core::{
     node::{Drawable, Topology},
-    shader::{DrawArgs, LodColors},
     store::Handle,
 };
+
+use crate::shader::{DrawArgs, LodColors};
 
 use super::{
     AutoDetail, DrawStage, DrawView,

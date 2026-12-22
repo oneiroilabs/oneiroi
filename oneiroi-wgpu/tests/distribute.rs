@@ -15,7 +15,6 @@ use oneiroi_core::{
     engine::{Engine, Executor},
     node::{Cardinality, NodeRegistry},
     program::{ProgramBuilder, groups_param},
-    shader::{DISTRIBUTE_PROBE_WORDS, probe_distribute},
 };
 use oneiroi_nodes::{
     curve::{SweptPatch, TubePatch},
@@ -28,7 +27,10 @@ use oneiroi_nodes::{
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
     surface::Surface,
 };
-use oneiroi_wgpu::GpuExecutor;
+use oneiroi_wgpu::{
+    GpuExecutor,
+    shader::{DISTRIBUTE_PROBE_WORDS, probe_distribute},
+};
 use wgpu::util::DeviceExt;
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {

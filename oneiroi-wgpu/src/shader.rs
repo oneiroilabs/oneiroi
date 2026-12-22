@@ -1,0 +1,102 @@
+//! Generates the shaders which draw values and cull, cut and scatter them
+//! before that.
+//!
+//! What a type and a material compute comes from oneiroi-core, see
+//! [`shader`](oneiroi_core::shader) there. How it gets on screen is
+//! written here.
+
+mod args;
+mod distribute;
+mod draw;
+mod lod;
+mod scatter;
+#[cfg(test)]
+mod tests;
+
+pub use args::{
+    CULL_WORDS, CopyArgs, CullArgs, DrawArgs, LOD_BASES, LOD_BATCH_WORDS, LOD_BUCKET_SHIFT,
+    LOD_BUCKETS, LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_LOOK_ARGS, LOD_LOOKED,
+    LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_RECORD_WORDS, LOD_SLICE_WORDS,
+    LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES,
+    LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, ScatterArgs, eye_of, lod_bucket_vertex_count,
+    lod_bucket_vertices, mirrors,
+};
+pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
+pub use draw::{
+    DrawMaterial, DrawShader, HOST_LIGHT_GROUPS, IMAGE_SLOTS_BINDING, IMAGES_BINDING, Images,
+    MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, MATERIAL_PAGES_BINDING,
+    MATERIALS_GROUP, SAMPLERS_BINDING, bake, cull, draw, draw_with, probe_surface,
+};
+pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
+pub use scatter::{
+    SCATTER_CELLS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_COPY_WORDS, SCATTER_FADE,
+    SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS, SCATTER_TILE, SCATTER_TILES, SCATTER_TILES_ARGS,
+    SCATTER_WANTED, scatter, scatter_words,
+};
+
+use std::fmt::Write;
+
+use oneiroi_core::shader::bindless;
+use wgpu::naga;
+
+/// How many workgroups one dimension of a dispatch takes, the rest goes on
+/// in the next one: see `WORKGROUPS_PER_ROW` in the shaders.
+pub const WORKGROUPS_PER_ROW: u32 = 32768;
+
+const FRUSTUM: &str = include_str!("shader/wgsl/frustum.wgsl");
+
+/// What a device needs to draw `material`, as `naga` calls it.
+fn material_capabilities(material: Option<DrawMaterial<'_>>) -> naga::valid::Capabilities {
+    // Only the host knows what its light needs, and that the device has it.
+    if material.is_some_and(|material| material.host.is_some()) {
+        return naga::valid::Capabilities::all();
+    }
+    match reads_arrays(material) {
+        true => {
+            bindless()
+                | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY
+                | naga::valid::Capabilities::TEXTURE_AND_SAMPLER_BINDING_ARRAY_NON_UNIFORM_INDEXING
+        }
+        false => naga::valid::Capabilities::empty(),
+    }
+}
+
+/// Whether the draw shader of `material` reads out of binding arrays, the
+/// pages of its constants and the array of all images, which needs
+/// `enable wgpu_binding_array;` first. Without a material, or with one
+/// bound in [slots](Images::Slots), it draws on any device.
+fn reads_arrays(material: Option<DrawMaterial<'_>>) -> bool {
+    match material {
+        Some(material) => match material.images {
+            Images::Bindless => true,
+            Images::Slots => false,
+        },
+        None => false,
+    }
+}
+
+/// The directives the draw shader of `material` starts with.
+fn material_enables(out: &mut String, material: Option<DrawMaterial<'_>>) {
+    const ARRAYS: &str = "enable wgpu_binding_array;";
+    if reads_arrays(material) {
+        let _ = writeln!(out, "{ARRAYS}");
+    }
+    let host = material.and_then(|material| material.host);
+    for enable in host.unwrap_or_default().lines().filter(is_enable) {
+        if !(reads_arrays(material) && enable.trim() == ARRAYS) {
+            let _ = writeln!(out, "{enable}");
+        }
+    }
+    out.push('\n');
+}
+
+fn is_enable(line: &&str) -> bool {
+    line.trim_start().starts_with("enable ")
+}
+
+/// `wgsl` without its `enable` directives, which only go at the start of a
+/// shader, see [`material_enables`].
+fn without_enables(wgsl: &str) -> String {
+    let lines = wgsl.lines().filter(|line| !is_enable(line));
+    lines.flat_map(|line| [line, "\n"]).collect()
+}

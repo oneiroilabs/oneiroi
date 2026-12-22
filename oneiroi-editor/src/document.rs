@@ -16,7 +16,6 @@ use oneiroi_core::{
     engine::{Engine, Instance, Metrics, Overflow},
     material::IMAGE,
     node::{Cardinality, Drawable, Items, NodeRegistry, PortType},
-    shader::SCATTER_COPY_WORDS,
     store::ContentKey,
     tasks::RayonPool,
     types::{CopyRow, DataType, Scalar, Trait, TypeInfo},
@@ -40,6 +39,7 @@ use oneiroi_nodes::{
 use oneiroi_render::orbit::OrbitCamera;
 use oneiroi_wgpu::{
     DeferredExecutor, DrawItem, DrawItems, ItemMaterial, LevelStats, PassTime, ShapeSummary,
+    shader::SCATTER_COPY_WORDS,
 };
 
 use crate::environment::Light;

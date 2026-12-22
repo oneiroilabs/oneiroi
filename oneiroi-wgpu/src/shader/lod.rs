@@ -2,13 +2,15 @@
 
 use std::fmt::Write;
 
-use crate::{
+use oneiroi_core::{
     node::{Drawable, Topology},
-    shader::{
-        PCG, ShaderError, WORKGROUPS_PER_ROW, bindless,
-        draw::{DrawMaterial, declare_elements, material_fragment, vertex_output},
-        validate_with,
-    },
+    shader::{PCG, ShaderError, bindless, validate_with},
+};
+use wgpu::naga;
+
+use super::{
+    WORKGROUPS_PER_ROW,
+    draw::{DrawMaterial, declare_elements, material_fragment, vertex_output},
 };
 
 /// How a [`LodShader`] turns patches into triangles.
@@ -141,7 +143,7 @@ pub enum LodColors {
 }
 
 impl LodColors {
-    const WGSL: &str = crate::wgsl_words!(LodColors {
+    const WGSL: &str = oneiroi_core::wgsl_words!(LodColors {
         Shaded,
         Detail,
         Meshlets,
@@ -149,9 +151,9 @@ impl LodColors {
     });
 }
 
-const LOD_COMMON: &str = crate::wgsl!(LodColors::WGSL, include_str!("wgsl/lod_common.wgsl"));
+const LOD_COMMON: &str = oneiroi_core::wgsl!(LodColors::WGSL, include_str!("wgsl/lod_common.wgsl"));
 
-const LOD_FRAGMENT: &str = crate::wgsl!(PCG, include_str!("wgsl/lod_fragment.wgsl"));
+const LOD_FRAGMENT: &str = oneiroi_core::wgsl!(PCG, include_str!("wgsl/lod_fragment.wgsl"));
 
 const LOD_SUB: &str = include_str!("wgsl/lod_sub.wgsl");
 

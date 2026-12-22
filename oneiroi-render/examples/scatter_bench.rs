@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 use glam::{Affine3A, Vec3};
 use oneiroi_core::{
     node::{Drawable, NodeRegistry},
-    shader::{LodColors, SCATTER_WANTED},
     store::Handle,
     types::DataType,
 };
@@ -32,7 +31,10 @@ use oneiroi_nodes::{
 };
 use oneiroi_perf::times::{HOLD, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};
-use oneiroi_wgpu::{AutoDetail, CopiedShape, DrawSource, DrawView, Scattered};
+use oneiroi_wgpu::{
+    AutoDetail, CopiedShape, DrawSource, DrawView, Scattered,
+    shader::{LodColors, SCATTER_WANTED},
+};
 use wgpu::util::DeviceExt;
 
 const WIDTH: u32 = 1920;

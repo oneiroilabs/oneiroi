@@ -1,6 +1,8 @@
 //! Copies: what is drawn of them, and what their shaders bind.
 
-use oneiroi_core::{node::SingleStep, shader::CopyArgs, store::Handle};
+use oneiroi_core::{node::SingleStep, store::Handle};
+
+use crate::shader::CopyArgs;
 
 use super::{
     DrawStage,
@@ -111,7 +113,7 @@ impl DrawStage {
 }
 
 /// The bindings a shader of copies has besides the others, see
-/// [`shader::draw`](fn@oneiroi_core::shader::draw).
+/// [`shader::draw`](fn@crate::shader::draw).
 pub(super) fn copy_entries(
     buffer: impl Fn(u32, wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry,
 ) -> [wgpu::BindGroupLayoutEntry; 4] {

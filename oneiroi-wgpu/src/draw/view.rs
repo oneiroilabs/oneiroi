@@ -26,7 +26,7 @@ pub(super) enum Draw {
     },
     /// What the LOD prepass sorted, a multi draw of every bucket, which
     /// learn which bucket they are of from `vertices`, see
-    /// [`lod_bucket_vertices`](oneiroi_core::shader::lod_bucket_vertices).
+    /// [`lod_bucket_vertices`](crate::shader::lod_bucket_vertices).
     Buckets {
         state: wgpu::Buffer,
         vertices: wgpu::Buffer,
@@ -89,7 +89,7 @@ pub(super) struct View {
     pub(super) scattering: Option<Scattering>,
     pub(super) scatter_bound: Bound<ScatterKey>,
     /// Where the constants of its materials are, an entry each, see
-    /// [`MATERIAL_BINDING`](oneiroi_core::shader::MATERIAL_BINDING), and
+    /// [`MATERIAL_BINDING`](crate::shader::MATERIAL_BINDING), and
     /// what was last written into it.
     pub(super) table: Option<wgpu::Buffer>,
     pub(super) written: Vec<super::material::ConstantRef>,
