@@ -321,6 +321,7 @@ impl DrawStage {
                     ),
                     groups: scattered.groups,
                     spheres: scattered.spheres,
+                    longest_line: scattered.longest_line,
                     elements: scattered.shape_elements,
                     slots: scattered.slots,
                     min_pixels: scattered.min_pixels,
@@ -349,8 +350,10 @@ impl DrawStage {
                 groups: instanced.groups.1.len,
                 elements: instanced.elements,
                 slots: instanced.slots,
+                reach: reach(instanced.spheres),
+                longest_line: instanced.longest_line.unwrap_or(0.0),
                 scattered: scattered.is_some() as u32,
-                _padding: 0,
+                _padding: [0; 3],
             };
             let args = self.uniforms.get_mut().expect("never poisoned").set(
                 index,

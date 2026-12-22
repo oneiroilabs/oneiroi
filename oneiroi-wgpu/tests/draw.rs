@@ -1864,6 +1864,7 @@ impl Scene {
             rows: (rows_page, rows),
             groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
             spheres: &spheres,
+            longest_line: (drawable.longest_line)(&shape),
             elements: len as u32,
             slots,
             min_pixels,

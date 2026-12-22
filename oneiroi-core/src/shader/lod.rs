@@ -45,15 +45,17 @@ pub enum LodMethod {
 ///    patch, at [`LOD_SPLIT_ARGS`](super::LOD_SPLIT_ARGS).
 /// 2. `cs_split`, indirect from there, one invocation per patch in
 ///    workgroups of 64: into how many pieces it is cut, a record for each.
+///    The records to look at are listed where the sorted list goes later.
+///    Those of instances known to be too small for more than one step are
+///    done here.
 /// 3. `cs_split_done`, a single invocation per view: workgroups for the
-///    records, at [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) for `cs_look`
-///    and at [`LOD_SCATTER_ARGS`](super::LOD_SCATTER_ARGS) for
+///    listed records, at [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) for
+///    `cs_look`, and for all of them at [`LOD_SCATTER_ARGS`](super::LOD_SCATTER_ARGS) for
 ///    `cs_scatter`.
-/// 4. `cs_look`, indirect from there, two records in a workgroup of 64
-///    whose invocations each evaluate one of the points it looks at: how
-///    fine each piece is drawn,
-///    whether it is seen at all, and which bucket of the same levels it
-///    goes into. A piece is not seen when it is out of view, or when all
+/// 4. `cs_look`, indirect from there, three records in a workgroup of
+///    64 whose invocations each evaluate one of the points it looks at: how
+///    fine each piece is drawn, whether it is seen at all, and which bucket
+///    of the same levels it goes into. A piece is not seen when it is out of view, or when all
 ///    of it faces away from the camera: surfaces have one side, the one
 ///    their normals point to.
 /// 5. `cs_buckets`, a workgroup per view with an invocation for every
@@ -245,6 +247,7 @@ const LOD_EXTRA: u32 = {LOD_EXTRA}u;
 const LOD_TRIANGLES: u32 = {LOD_TRIANGLES}u;
 const LOD_TOTAL: u32 = {LOD_TOTAL}u;
 const LOD_TURNED_AWAY: u32 = {LOD_TURNED_AWAY}u;
+const LOD_LOOKED: u32 = {LOD_LOOKED}u;
 const LOD_COUNTS: u32 = {LOD_COUNTS}u;
 const LOD_CURSORS: u32 = {LOD_CURSORS}u;
 const LOD_BASES: u32 = {LOD_BASES}u;

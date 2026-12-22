@@ -5,7 +5,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use oneiroi_core::shader::{LOD_TRIANGLES, LOD_TURNED_AWAY};
+use oneiroi_core::shader::{LOD_LOOKED, LOD_TRIANGLES, LOD_TURNED_AWAY};
 
 use super::DrawStage;
 
@@ -32,11 +32,12 @@ pub(super) struct Counts {
 struct Counted {
     triangles: u32,
     turned_away: u32,
+    looked: u32,
 }
 
-/// The words of the state from [`LOD_TRIANGLES`] to [`LOD_TURNED_AWAY`],
+/// The words of the state from [`LOD_TRIANGLES`] to [`LOD_LOOKED`],
 /// which [`Counts`] reads back.
-pub(super) const COUNTED_WORDS: u64 = LOD_TURNED_AWAY - LOD_TRIANGLES + 1;
+pub(super) const COUNTED_WORDS: u64 = LOD_LOOKED - LOD_TRIANGLES + 1;
 
 impl Counts {
     pub(super) fn new(device: &wgpu::Device, views: usize) -> Self {
@@ -91,6 +92,7 @@ impl Counts {
                         *last = Some(Counted {
                             triangles: counted[0],
                             turned_away: counted[(LOD_TURNED_AWAY - LOD_TRIANGLES) as usize],
+                            looked: counted[(LOD_LOOKED - LOD_TRIANGLES) as usize],
                         });
                     }
                 }
@@ -153,5 +155,13 @@ impl DrawStage {
     /// [`LodColors::Facing`].
     pub fn turned_away(&self, index: usize) -> Option<u32> {
         Some(self.counts.last(index)?.turned_away)
+    }
+
+    /// How many pieces of a view had points of them evaluated to find how
+    /// fine they are drawn, counted with [`DrawStage::triangles`]. The
+    /// others belong to instances known to be too small for more than one
+    /// step.
+    pub fn looked_at(&self, index: usize) -> Option<u32> {
+        Some(self.counts.last(index)?.looked)
     }
 }

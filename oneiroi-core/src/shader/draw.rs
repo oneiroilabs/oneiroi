@@ -80,6 +80,10 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
                 out,
                 "fn piece_count() -> u32 {{\n    return args.patches;\n}}\n"
             );
+            let _ = writeln!(
+                out,
+                "fn piece_is_small(index: u32) -> bool {{\n    return false;\n}}\n"
+            );
         }
         let _ = writeln!(out, "{}\n", drawable.wgsl.trim());
         if drawable.topology == Topology::Surface {
@@ -132,6 +136,20 @@ fn element(index: u32) -> Placed {{
         words = shape.words,
         read = read_element(shape, "page", "base"),
     );
+    if lod {
+        let _ = writeln!(
+            out,
+            "// Whether the instance of a piece is known to be so small that every
+// piece of it takes a single step.
+fn piece_is_small(index: u32) -> bool {{
+    let t = instance_of(index).transform;
+    let scale = abs(t.scale);
+    return instance_args.longest_line > 0.0
+        && lod_is_small(t.offset, instance_args.reach * scale, instance_args.longest_line * scale);
+}}
+"
+        );
+    }
     // The functions of the shape under other names, and the ones of a
     // piece around them.
     let wgsl = drawable

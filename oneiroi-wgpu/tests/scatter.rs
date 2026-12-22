@@ -249,6 +249,8 @@ impl Scene {
                 },
             ),
             spheres: &self.spheres,
+            // Spheres go from pole to pole, which takes two steps.
+            longest_line: None,
             shape_elements: self.shape_len / Sphere::INFO.words,
             slots: self.slots,
             budget,
