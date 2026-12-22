@@ -90,6 +90,11 @@ Derivatives are taken at the start of a shader, before any branch or `discard`.
 Inside a branch they are undefined: shadows had wrong pixels on AMD, while the
 software GPU of the tests got them right.
 
+Both sides of a surface are lit alike, so a normal on the far side is turned
+around. The triangle decides which side the camera sees, by how the position
+changes between pixels, and not the normal: triangles along an outline face the
+camera while their normals already point a little away from it.
+
 ## Transparency
 
 There are opaque materials and masks. Blending needs an order from back to front,
@@ -108,6 +113,8 @@ and patches are drawn in the order of their detail. If glass is needed,
 | Choosing between whole materials for each piece | Inputs like Part or Normal do that per pixel, and can blend |
 | An atlas, or arrays of images by size | Repeating images bleed at the borders of an atlas. Arrays force images into a few sizes and formats |
 | Compiling materials on several threads | Put off. Simple to add when it is needed |
+| Turning normals which point away from the camera around | The sun lit the outline of the dark side from behind: a dotted bright line |
+| `front_facing` to tell the sides apart | Only what picks its own detail has triangles which go around the way its normal says |
 | Splitting joins by material | Every node after the join ran once for each material |
 
 ## Next

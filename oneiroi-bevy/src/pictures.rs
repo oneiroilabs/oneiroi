@@ -283,6 +283,39 @@ fn a_surface_is_lit_like_the_same_mesh_of_bevy() {
     }
 }
 
+/// Of a sphere which is drawn coarsely, all that faces away from the sun
+/// looks as it does without one. Along the outline triangles which face the
+/// camera have normals which point a little away from it.
+#[test]
+fn the_sun_does_not_reach_the_outline_of_the_dark_side() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    studio.oneiroi().error = 4.0;
+    let sphere = sphere(&mut studio.oneiroi());
+    studio.spawn(sphere, Transform::default());
+    let lit = studio.picture();
+    let world = studio.app.world_mut();
+    let mut suns = world.query::<&mut DirectionalLight>();
+    suns.single_mut(world).unwrap().illuminance = 0.0;
+    let unlit = studio.picture();
+
+    // Seen from the front the sun is towards (3, 2), and the camera sees the
+    // sphere a little larger than half of the picture.
+    let sun = Vec2::new(3.0, 2.0).normalize();
+    let (mut dark, mut reached) = (0, 0);
+    for (index, (lit, unlit)) in lit.iter().zip(&unlit).enumerate() {
+        let half = SIZE as f32 / 2.0;
+        let (x, y) = ((index % SIZE) as f32, (index / SIZE) as f32);
+        let from_middle = Vec2::new(x + 0.5 - half, half - y - 0.5);
+        if is_lit(unlit) && from_middle.dot(sun) < -0.45 * half {
+            dark += 1;
+            reached += usize::from(lit != unlit);
+        }
+    }
+    assert!(dark > 100, "only {dark} pixels face away");
+    assert_eq!(reached, 0, "of {dark} pixels which face away");
+}
+
 /// A wall of Bevy in front of the left half of a sphere and one behind the
 /// right half: each hides the other where it is nearer.
 #[test]

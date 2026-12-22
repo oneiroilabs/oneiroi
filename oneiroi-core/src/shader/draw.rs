@@ -559,7 +559,7 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
             "    if (surface.alpha < surface.alpha_cutoff) {\n        discard;\n    }\n"
         }
     };
-    // How far apart pixels are on the surface is taken before anything
+    // What compares a pixel with those next to it comes before anything
     // can branch or discard, where the derivatives of a quad still hold.
     let (footprint, shade) = match material.settings.lighting {
         Lighting::Unlit => (
@@ -567,8 +567,9 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
             "    return vec4<f32>(surface.base_color + surface.emissive, 1.0);",
         ),
         Lighting::Lit => (
-            "    let footprint = lighting_footprint(world);\n",
-            "    let lit = lighting_shade(surface, world, normal, footprint);
+            "    let footprint = lighting_footprint(world);
+    let seen = lighting_seen_side(world, normal);\n",
+            "    let lit = lighting_shade(surface, world, seen, footprint);
     return vec4<f32>(lit + surface.emissive, 1.0);",
         ),
     };
