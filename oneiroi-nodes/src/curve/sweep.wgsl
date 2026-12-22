@@ -11,16 +11,15 @@ fn sweep_caps() -> u32 {
 }
 
 // Into how many pieces a segment can be cut at most: as many as the
-// longest curve of the scale has segments.
+// longest curve of the scale has segments. Every curve has as many pieces, so
+// it follows from how many patches there are, without looking at each scale.
+// Only while the patches are made, as it asks for the length of the output.
 fn sweep_slots() -> u32 {
     if (in_scale_len() == 0u) {
         return 1u;
     }
-    var max_len = 1u;
-    for (var group = 0u; group < in_scale_groups(); group++) {
-        max_len = max(max_len, in_scale_end(group) - in_scale_start(group));
-    }
-    return max_len;
+    let sides = output_len() - in_spine_groups() * 2u * sweep_caps();
+    return sides / (in_spine_len() * sweep_profile_segments());
 }
 
 // Where the patches of each curve start, and behind the last one where

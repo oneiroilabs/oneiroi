@@ -36,6 +36,7 @@ impl DeviceCaps {
 /// per input port `name`: `in_name(index: u32) -> Type` and
 /// `in_name_len() -> u32`, and for a grouped one also `in_name_groups()`,
 /// `in_name_start(group)`, `in_name_end(group)` and `in_name_group_of(index)`.
+/// `output_len()` is how many elements the output being computed has.
 /// See [`shader::compute`](crate::shader::compute).
 #[derive(Debug, Clone, Copy)]
 pub struct GpuKernel {
