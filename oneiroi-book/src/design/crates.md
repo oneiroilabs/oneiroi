@@ -16,8 +16,9 @@ hosts:
 - The modules of `oneiroi-core` are at the root. A module called `core` would
   shadow Rust's own for whoever imports everything.
 - The GPU part is called `gpu`, so that it is not mistaken for the `wgpu` crate.
-- wgpu is off by default. A host which only runs graphs on the CPU, or an engine
-  with a renderer of its own, does not build it.
+- wgpu is off by default. A host which only runs graphs on the CPU, or whose
+  renderer is not on wgpu, does not build it. The [Bevy plugin](./bevy.md) turns
+  it on.
 - `glam` is passed on because hosts often have another version of it, as Bevy
   does. Values go across as plain arrays.
 

@@ -1,9 +1,18 @@
 //! Runs oneiroi graphs inside bevy.
 //!
 //! Add the [`OneiroiPlugin`], put programs into the [`Oneiroi`] resource and
-//! spawn [`OneiroiInstance`]s. Every instance whose program has the outputs
-//! named by [`POSITIONS`] and [`INDICES`] is given a [`Mesh3d`] which follows
-//! its parameters.
+//! spawn [`OneiroiInstance`]s with a [`Transform`]. Programs run on the
+//! device Bevy draws with, and every output which can be drawn as it is, a
+//! surface, a curve or copies of them, is drawn in Bevy's main pass right
+//! from where it was computed: with as much detail as there is to see, the
+//! materials of its graph, the brightest [`DirectionalLight`] and the
+//! ambient light. Cameras need [`Hdr`](bevy::camera::Hdr).
+//!
+//! An instance with [`ShowAsMesh`] is given a [`Mesh3d`] instead, made of the
+//! outputs named by [`POSITIONS`] and [`INDICES`]: for everything only Bevy's
+//! own meshes have, at the cost of the way over the CPU. So is an instance
+//! with nothing to draw as it is, and every instance while there is no
+//! device.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,9 +20,11 @@ use bevy::{
     asset::RenderAssetUsages,
     mesh::{Indices, PrimitiveTopology},
     prelude::*,
+    render::renderer::{RenderDevice, RenderQueue},
 };
 use oneiroi::{
     engine::{Engine, Instance, ParamError},
+    gpu::DeferredExecutor,
     node::NodeRegistry,
     program::{Program, ProgramId, ProgramSet},
     store::ContentKey,
@@ -21,6 +32,12 @@ use oneiroi::{
 };
 
 mod global;
+#[cfg(test)]
+mod pictures;
+mod render;
+mod shown;
+
+use shown::{Shown, Summaries};
 
 /// `vec3` output with one position per vertex.
 pub const POSITIONS: &str = "positions";
@@ -37,6 +54,7 @@ impl Plugin for OneiroiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Oneiroi>()
             .add_systems(PostUpdate, evaluate_instances);
+        render::build(app);
     }
 }
 
@@ -51,14 +69,20 @@ pub struct OneiroiStats {
     pub nodes_run: usize,
     /// How many different meshes all instances share.
     pub meshes: usize,
+    /// How many instances are drawn as they are, without a mesh.
+    pub drawn: usize,
 }
 
 #[derive(Resource)]
 pub struct Oneiroi {
-    engine: Engine,
+    engine: Engine<DeferredExecutor>,
     registry: NodeRegistry,
     meshes: HashMap<MeshKey, Handle<Mesh>>,
+    summaries: Summaries,
     stats: OneiroiStats,
+    /// How far surfaces may be drawn off what they are on screen, in pixels.
+    /// The less it is, the more triangles everything curved gets.
+    pub error: f32,
     /// How many 32-bit words of results are kept around before the ones
     /// nobody uses anymore are dropped.
     pub budget_words: u64,
@@ -69,10 +93,12 @@ impl Default for Oneiroi {
         let mut registry = NodeRegistry::new();
         oneiroi::nodes::register(&mut registry);
         Self {
-            engine: Engine::default(),
+            engine: Engine::new(DeferredExecutor::default()),
             registry,
             meshes: HashMap::new(),
+            summaries: Summaries::default(),
             stats: OneiroiStats::default(),
+            error: 0.5,
             // 256 MiB
             budget_words: 1 << 26,
         }
@@ -102,7 +128,8 @@ impl Oneiroi {
     pub fn instantiate(&self, program: ProgramId) -> OneiroiInstance {
         OneiroiInstance {
             instance: self.engine.instantiate(program),
-            shown: None,
+            mesh: None,
+            shown: Shown::default(),
         }
     }
 
@@ -115,13 +142,35 @@ impl Oneiroi {
         self.engine.set_param(&mut instance.instance, name, value)
     }
 
-    /// Any output of an instance, as of the last frame.
+    /// Any output of an instance, as of the last frame. `None` while only
+    /// the GPU has it: [`Oneiroi::request`] it, and read it some frames
+    /// later.
     pub fn read<T: DataType>(&self, instance: &OneiroiInstance, name: &str) -> Option<&[T]> {
         self.engine.read(&instance.instance, name)
     }
 
-    pub fn engine(&self) -> &Engine {
+    /// Asks the GPU for an output of an instance, for [`Oneiroi::read`]. Never
+    /// waits for it.
+    pub fn request(&mut self, instance: &OneiroiInstance, name: &str) {
+        let key = self.engine.output_key(&instance.instance, name);
+        let (store, executor) = self.engine.parts_mut();
+        if let (Some(gpu), Some(key)) = (executor.gpu_mut(), key) {
+            gpu.request(store, &[key]);
+        }
+    }
+
+    pub fn engine(&self) -> &Engine<DeferredExecutor> {
         &self.engine
+    }
+
+    /// Runs programs on the device Bevy draws with from here on. What has a
+    /// kernel is compiled on another thread, and runs on the CPU until then.
+    fn attach(&mut self, device: &RenderDevice, queue: &RenderQueue) {
+        let executor = self.engine.executor_mut();
+        executor.attach(device.wgpu_device().clone(), (**queue).clone());
+        if let Some(gpu) = executor.gpu_mut() {
+            gpu.compile_in_background(self.registry.iter());
+        }
     }
 
     pub fn stats(&self) -> OneiroiStats {
@@ -129,12 +178,21 @@ impl Oneiroi {
     }
 }
 
+/// An instance of a program, which shows its outputs where its entity is.
 #[derive(Component)]
+#[require(Transform, Visibility)]
 pub struct OneiroiInstance {
     instance: Instance,
     /// The mesh the entity currently shows.
-    shown: Option<MeshKey>,
+    mesh: Option<MeshKey>,
+    /// What the GPU draws of it.
+    shown: Shown,
 }
+
+/// Shows an [`OneiroiInstance`] as a [`Mesh3d`], with the materials, lights
+/// and shadows Bevy's meshes have.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct ShowAsMesh;
 
 impl OneiroiInstance {
     pub fn program(&self) -> ProgramId {
@@ -145,53 +203,121 @@ impl OneiroiInstance {
 fn evaluate_instances(
     mut oneiroi: ResMut<Oneiroi>,
     mut assets: ResMut<Assets<Mesh>>,
-    mut instances: Query<(Entity, &mut OneiroiInstance)>,
+    device: Option<Res<RenderDevice>>,
+    queue: Option<Res<RenderQueue>>,
+    mut instances: Query<(Entity, &mut OneiroiInstance, Has<ShowAsMesh>)>,
     mut commands: Commands,
 ) {
     let oneiroi = &mut *oneiroi;
+    if let (None, Some(device), Some(queue)) = (oneiroi.engine.executor().gpu(), device, queue) {
+        oneiroi.attach(&device, &queue);
+    }
 
     // Evaluating is bookkeeping and not a change somebody else should see.
     let mut all: Vec<_> = instances.iter_mut().collect();
     let nodes_run = oneiroi.engine.evaluate(
         all.iter_mut()
-            .map(|(_, instance)| &mut instance.bypass_change_detection().instance),
+            .map(|(_, instance, _)| &mut instance.bypass_change_detection().instance),
     );
-
-    let mut used = HashSet::new();
-    for (entity, instance) in &mut all {
-        let key = [POSITIONS, INDICES, NORMALS, UVS]
-            .map(|name| oneiroi.engine.output_key(&instance.instance, name));
-        used.insert(key);
-        if instance.shown == Some(key) {
-            continue;
-        }
-        instance.bypass_change_detection().shown = Some(key);
-
-        // Instances with equal results show the very same mesh.
-        let handle = match oneiroi.meshes.get(&key) {
-            Some(handle) => Some(handle.clone()),
-            None => build_mesh(&oneiroi.engine, &instance.instance).map(|mesh| {
-                let handle = assets.add(mesh);
-                oneiroi.meshes.insert(key, handle.clone());
-                handle
-            }),
-        };
-        match handle {
-            Some(handle) => commands.entity(*entity).insert(Mesh3d(handle)),
-            None => commands.entity(*entity).remove::<Mesh3d>(),
-        };
+    let (store, executor) = oneiroi.engine.parts_mut();
+    if let Some(gpu) = executor.gpu_mut() {
+        gpu.receive(store);
     }
 
+    let mut used = HashSet::new();
+    let mut drawn = 0;
+    for (entity, instance, as_mesh) in &mut all {
+        let instance = instance.bypass_change_detection();
+        let on_gpu = oneiroi.engine.executor().gpu().is_some() && !*as_mesh;
+        let engine = &mut oneiroi.engine;
+        if on_gpu
+            && instance
+                .shown
+                .follow(engine, &oneiroi.registry, &instance.instance)
+        {
+            let (store, executor) = engine.parts_mut();
+            if let Some(gpu) = executor.gpu_mut() {
+                instance.shown.request(store, gpu, &oneiroi.summaries);
+            }
+            drawn += 1;
+            if instance.mesh.take().is_some() {
+                commands.entity(*entity).remove::<Mesh3d>();
+            }
+            continue;
+        }
+        if !on_gpu {
+            instance.shown = Shown::default();
+        }
+        oneiroi.show_mesh(*entity, instance, &mut assets, &mut commands);
+        used.extend(instance.mesh);
+    }
+
+    // All of it is handed over at once, and then in the buffers it is drawn
+    // from.
+    let (store, executor) = oneiroi.engine.parts_mut();
+    if let Some(gpu) = executor.gpu_mut() {
+        gpu.sync(store);
+        for (_, instance, _) in &mut all {
+            let shown = &mut instance.bypass_change_detection().shown;
+            shown.place(store, gpu, &mut oneiroi.summaries);
+        }
+    }
+
+    oneiroi.summaries.drop_unused();
     oneiroi.meshes.retain(|key, _| used.contains(key));
     oneiroi.stats = OneiroiStats {
         instances: all.len(),
         nodes_run,
         meshes: oneiroi.meshes.len(),
+        drawn,
     };
     oneiroi.engine.end_frame(oneiroi.budget_words);
 }
 
-fn build_mesh(engine: &Engine, instance: &Instance) -> Option<Mesh> {
+impl Oneiroi {
+    /// Shows `instance` as a mesh, once the CPU has all of it. Until then it
+    /// shows the one before.
+    fn show_mesh(
+        &mut self,
+        entity: Entity,
+        instance: &mut OneiroiInstance,
+        assets: &mut Assets<Mesh>,
+        commands: &mut Commands,
+    ) {
+        let key = [POSITIONS, INDICES, NORMALS, UVS]
+            .map(|name| self.engine.output_key(&instance.instance, name));
+        if instance.mesh == Some(key) {
+            return;
+        }
+        let (store, executor) = self.engine.parts_mut();
+        let keys: Vec<ContentKey> = key.into_iter().flatten().collect();
+        if let Some(gpu) = executor.gpu_mut()
+            && keys
+                .iter()
+                .any(|&key| store.contains(key) && !store.is_resident(key))
+        {
+            gpu.request(store, &keys);
+            return;
+        }
+        instance.mesh = Some(key);
+
+        // Instances with equal results show the very same mesh.
+        let handle = match self.meshes.get(&key) {
+            Some(handle) => Some(handle.clone()),
+            None => build_mesh(&self.engine, &instance.instance).map(|mesh| {
+                let handle = assets.add(mesh);
+                self.meshes.insert(key, handle.clone());
+                handle
+            }),
+        };
+        match handle {
+            Some(handle) => commands.entity(entity).insert(Mesh3d(handle)),
+            None => commands.entity(entity).remove::<Mesh3d>(),
+        };
+    }
+}
+
+fn build_mesh(engine: &Engine<DeferredExecutor>, instance: &Instance) -> Option<Mesh> {
     let arrays = |name| {
         engine
             .read::<oneiroi::glam::Vec3>(instance, name)
@@ -296,7 +422,8 @@ mod tests {
             OneiroiStats {
                 instances: 3,
                 nodes_run: 4,
-                meshes: 1
+                meshes: 1,
+                drawn: 0
             }
         );
         assert_eq!(mesh(&app, a), mesh(&app, b));

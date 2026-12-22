@@ -1,14 +1,17 @@
 //! Profiles swept along a NURBS curve.
 //!
 //! The three tubes in the middle have the same parameters, so they are one
-//! computation and one mesh. The left one changes its radius, which makes
+//! computation. The left one changes its radius, which makes
 //! a new circle and sweeps it along the same curve. The one right of them
 //! moves its control points, which rebuilds its curve as well.
 //!
 //! The beam on the far right is the same sweep node with a curve instead
-//! of a circle as its profile.
+//! of a circle as its profile. It is a mesh of Bevy, with a material of
+//! Bevy. The tubes are drawn as they are, right from where the GPU computed
+//! them.
 
 use bevy::{
+    camera::Hdr,
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     prelude::*,
 };
@@ -54,20 +57,14 @@ fn tube_along_curve(oneiroi: &mut Oneiroi) -> ProgramId {
     let radius = b.param_one_of::<f32>("radius", 0.2);
     let knots = b.constant(&clamped_uniform_knots(8));
     let spine = b.node(&NURBS, &[points, knots]).unwrap()[0];
-    // The mesh keeps the default tolerance of the tube.
     let outputs = b
         .call(oneiroi.programs(), tube, &[Some(spine), Some(radius), None])
         .unwrap();
-    let names: Vec<_> = oneiroi
-        .programs()
-        .get(tube)
-        .outputs
-        .iter()
-        .map(|o| o.name.clone())
-        .collect();
-    for (name, slot) in names.into_iter().zip(outputs) {
-        b.output(name, slot);
-    }
+    // Only what is drawn: the mesh of the tube would be computed as well if
+    // it was an output here.
+    let program = oneiroi.programs().get(tube);
+    let surface = program.output_index("surface").unwrap();
+    b.output("surface", outputs[surface]);
     oneiroi.add_program(b.finish())
 }
 
@@ -131,25 +128,26 @@ fn setup(
         let program = if column == 5 { beam } else { tube };
         let mut tube = commands.spawn((
             oneiroi.instantiate(program),
-            MeshMaterial3d(material.clone()),
             Transform::from_xyz((column as f32 - 2.5) * 3.0, 0.0, 0.0),
         ));
         match column {
             0 => tube.insert(Pulse),
             4 => tube.insert(Wave),
+            5 => tube.insert(MeshMaterial3d(material.clone())),
             _ => &mut tube,
         };
     }
 
     commands.spawn((
-        PointLight {
-            shadow_maps_enabled: true,
+        DirectionalLight {
+            illuminance: 3000.0,
             ..default()
         },
-        Transform::from_xyz(4.0, 10.0, 8.0),
+        Transform::from_xyz(4.0, 10.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     commands.spawn((
         Camera3d::default(),
+        Hdr,
         FreeCamera::default(),
         Transform::from_xyz(0.0, 3.5, 16.0).looking_at(Vec3::new(0.0, 3.5, 0.0), Vec3::Y),
     ));

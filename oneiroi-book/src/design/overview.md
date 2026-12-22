@@ -53,6 +53,7 @@ made, and only compare within their own table.
 | Page | About |
 |---|---|
 | [Crates](./crates.md) | What hosts depend on, and how the engine is split |
+| [Bevy](./bevy.md) | How a renderer of another engine draws our surfaces |
 | [One item per node](./one-item-per-node.md) | What a socket carries |
 | [Joins](./joins.md) | Many values as one, also of several types |
 | [Constants](./constants.md) | What is not worked out again |
