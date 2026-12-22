@@ -123,6 +123,28 @@ impl PortView {
     }
 }
 
+/// The pins of `outputs`. A value of several parts, like a tree of wood and
+/// leaves, comes as an output of the same name for each, and is one pin: of
+/// their type if they share one, else of any.
+fn one_for_each_name(outputs: impl Iterator<Item = PortView>) -> Vec<PortView> {
+    let mut pins: Vec<PortView> = Vec::new();
+    for output in outputs {
+        match pins.iter_mut().find(|pin| pin.name == output.name) {
+            Some(pin) => {
+                if pin.ty != output.ty {
+                    pin.ty = PinType::Unknown;
+                }
+                pin.cardinality = match output.ty {
+                    PinType::Exact(ty) if ty.parts => Cardinality::Grouped,
+                    _ => Cardinality::Many,
+                };
+            }
+            None => pins.push(output),
+        }
+    }
+    pins
+}
+
 /// The pin of an input or output node which makes a new parameter or
 /// output of what is linked to it.
 pub const NEW_PORT: &str = "+";
@@ -1652,16 +1674,13 @@ impl Document {
                         )
                     })
                     .collect(),
-                outputs: program
-                    .visible_outputs()
-                    .map(|output| {
-                        PortView::new(
-                            output.name.clone(),
-                            PinType::Exact(program.slot(output.slot).ty),
-                            program.slot(output.slot).cardinality,
-                        )
-                    })
-                    .collect(),
+                outputs: one_for_each_name(program.visible_outputs().map(|output| {
+                    PortView::new(
+                        output.name.clone(),
+                        PinType::Exact(program.slot(output.slot).ty),
+                        program.slot(output.slot).cardinality,
+                    )
+                })),
                 known: true,
             });
         }
@@ -4243,6 +4262,29 @@ mod tests {
                 "{graph}"
             );
         }
+    }
+
+    #[test]
+    fn an_object_of_many_parts_is_one_pin() {
+        let mut document = Document::example();
+        assert!(document.open("meadow"));
+        assert!(document.error().is_none(), "{:?}", document.error());
+        let tree = document
+            .graph()
+            .nodes()
+            .find(|(_, node)| node.kind == NodeKind::Graph("cherry tree".into()))
+            .unwrap()
+            .0;
+        let outputs = &document.view(tree).unwrap().outputs;
+        assert_eq!(outputs.len(), 1, "{outputs:?}");
+        assert_eq!(outputs[0].name, "tree");
+        // Every part of it is drawn: 7 for each kind of cherry and 9 of the
+        // apple trees, next to the ground, the grass, 3 of a flower and the
+        // fallen petals.
+        let PreviewContent::Items(drawn) = document.shown() else {
+            panic!("{:?}", document.shown());
+        };
+        assert_eq!(drawn.len(), 2 * 7 + 9 + 6);
     }
 
     #[test]

@@ -501,7 +501,9 @@ fn words<T: bytemuck::Pod>(values: &[T]) -> Vec<u32> {
 
 /// The words of copies of example `which` of `S`: the rows, their
 /// offsets, the shape, its offsets and the total of the copies.
-fn copies_example<S: Shape>(which: usize) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
+pub(crate) fn copies_example<S: Shape>(
+    which: usize,
+) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
     let examples = S::examples();
     let (shape, offsets) = &examples[which.min(examples.len() - 1)];
     let rows = example_rows(shape.len(), offsets);
@@ -749,8 +751,10 @@ impl<S: Shape> Ports<S> {
 
     const TRANSFORM: &'static [PortDecl] = &TRANSFORM.inputs_of::<4>(&[S::INFO]);
     const TRANSFORM_COPIES: &'static [PortDecl] = &TRANSFORM.inputs_of::<4>(&[S::COPIES]);
-    const TRANSFORM_OUT: &'static [PortDecl] =
-        &[PortDecl::of("instances", S::COPIES).grouped().copies_of(0)];
+    const TRANSFORM_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::COPIES)
+        .grouped()
+        .copies_of(0)
+        .follows(&[0])];
     const TRANSFORM_COPIES_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::COPIES)
         .grouped_like(0)
         .copies_of(0)];
@@ -988,7 +992,8 @@ fn transform_rows(index: u32) -> CopyRow {
 
 impl<P: Placeable> Ports<P> {
     const REALIZE: &'static [PortDecl] = &[PortDecl::of("instances", P::COPIES)];
-    const REALIZE_OUT: &'static [PortDecl] = &[PortDecl::new::<P>("shapes").grouped()];
+    const REALIZE_OUT: &'static [PortDecl] =
+        &[PortDecl::new::<P>("shapes").grouped().follows(&[0])];
     const REALIZE_GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: P::REALIZE_WGSL,
         outputs: &[
@@ -1167,7 +1172,7 @@ mod tests {
     use oneiroi_core::{engine::Engine, program::ProgramBuilder};
 
     use super::*;
-    use crate::curve::{NURBS, SAMPLE_CURVE, nurbs::clamped_uniform_knots};
+    use crate::curve::{NURBS, SAMPLE_CURVE, TO_CURVE, nurbs::clamped_uniform_knots};
 
     const BENT: [[f32; 4]; 5] = [
         [0., 0., 0., 1.],
@@ -1420,8 +1425,10 @@ mod tests {
         assert_eq!(b.slot(twice).prototype, b.slot(once).prototype);
         b.output("twice", twice);
         // Circles can not be copied anywhere, they have no place of their own.
+        // But the curves of them can.
         assert!(b.generic(&registry, &REALIZE, &[twice]).is_err());
-        assert!(!registry.converts(&Circle::COPIES));
+        let (conversion, to) = registry.conversion(&Circle::COPIES, |_| true).unwrap();
+        assert_eq!((conversion.id, to), (TO_CURVE.id, CurveSegment::INFO));
         let (conversion, to) = registry.conversion(&TubePatch::COPIES, |_| true).unwrap();
         assert_eq!((conversion.id, to), (REALIZE.id, TubePatch::INFO));
 

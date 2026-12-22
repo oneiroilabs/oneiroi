@@ -62,6 +62,8 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &value::SEPARATE_XYZ_META,
         &value::MIX_META,
         &value::NOISE_META,
+        &value::TO_WHOLE_META,
+        &value::TO_NUMBER_META,
         &curve::NURBS_META,
         &curve::SAMPLE_CURVE_META,
         &curve::TRANSLATE_META,
@@ -71,6 +73,8 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &curve::POLYLINE_META,
         &curve::TO_CURVE_META,
         &curve::TO_FRAMES_META,
+        &curve::TO_POINTS_META,
+        &curve::TO_CONTROL_POINTS_META,
         &curve::CURVE_2D_META,
         &surface::MESH_META,
         &instance::INSTANCE_META,
@@ -116,6 +120,7 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
     meta.add_trait(value::VECTOR_META);
     meta.add_trait(curve::PROFILE_META);
     meta.add_trait(curve::OUTLINE_META);
+    meta.add_trait(curve::LOCATED_META);
     meta.add_trait(surface::SURFACE_META);
     meta.add_trait(instance::PLACEABLE_META);
     meta.add_trait(instance::POINTS_META);
