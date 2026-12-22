@@ -73,7 +73,7 @@ fn sweep_pieces() -> u32 {
 }
 
 fn sweep_piece(
-    segment: CubicNurbsSegmentCache,
+    segment: CurveSegment,
     curve: u32,
     piece: u32,
     along: vec2<f32>,

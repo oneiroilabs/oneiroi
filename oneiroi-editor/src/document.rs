@@ -27,7 +27,7 @@ use oneiroi_nodes::{
     curve::{
         CURVE_2D, Interpolation, curve_through,
         curve2d::INTERPOLATIONS,
-        nurbs::{CubicNurbsSegmentCache, clamped_uniform_knots},
+        nurbs::{CurveSegment, clamped_uniform_knots},
     },
     meta::{
         Hue, MetaRegistry,
@@ -2425,7 +2425,7 @@ impl Document {
         else {
             return false;
         };
-        let curve = matches!(port.ty, PinType::Exact(ty) if ty == CubicNurbsSegmentCache::INFO);
+        let curve = matches!(port.ty, PinType::Exact(ty) if ty == CurveSegment::INFO);
         let free = self
             .graph()
             .node(node)
@@ -4571,7 +4571,7 @@ mod tests {
 
     #[test]
     fn types_are_typed_in_by_their_components() {
-        use oneiroi_nodes::curve::{ControlPoint, EvaluatedFrame, nurbs::CubicNurbsSegmentCache};
+        use oneiroi_nodes::curve::{ControlPoint, EvaluatedFrame, nurbs::CurveSegment};
 
         let labels = |ty: &TypeInfo| {
             components(ty).map(|all| all.into_iter().map(|c| c.label).collect::<Vec<_>>())
@@ -4588,7 +4588,7 @@ mod tests {
             Some(vec!["x".into(), "y".into(), "z".into(), "weight".into()])
         );
         // Curves and frames are linked, never typed in.
-        assert_eq!(labels(&CubicNurbsSegmentCache::INFO), None);
+        assert_eq!(labels(&CurveSegment::INFO), None);
         assert_eq!(labels(&EvaluatedFrame::INFO), None);
     }
 

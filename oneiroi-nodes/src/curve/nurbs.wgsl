@@ -139,7 +139,7 @@ fn nurbs_piece(index: u32) -> NurbsPiece {
     let curve = nurbs_curve_of(index);
     let span = stage_spans(index);
     let origin = nurbs_origin(curve, span);
-    let local = CubicNurbsSegmentCache(
+    let local = CurveSegment(
         nurbs_basis(curve, span, origin),
         0.0,
         0.0,
@@ -159,7 +159,7 @@ fn nurbs_piece(index: u32) -> NurbsPiece {
         tangent = next_tangent;
     }
     // The shape back where it is, as `translated`.
-    let m = local.monomial_basis;
+    let m = local.coefficients;
     let basis = mat4x4<f32>(
         m[0] + vec4<f32>(origin * m[0].w, 0.0),
         m[1] + vec4<f32>(origin * m[1].w, 0.0),
@@ -178,7 +178,7 @@ fn nurbs_piece(index: u32) -> NurbsPiece {
 }
 
 // A segment joined with the pieces of its curve before it, as `join`.
-fn nurbs_segment(index: u32) -> CubicNurbsSegmentCache {
+fn nurbs_segment(index: u32) -> CurveSegment {
     let first = stage_starts(nurbs_curve_of(index));
     var tangent = stage_pieces(first).start_tangent;
     var normal = curve_reference_normal(tangent);
@@ -193,8 +193,8 @@ fn nurbs_segment(index: u32) -> CubicNurbsSegmentCache {
         total += piece.length;
     }
     let piece = stage_pieces(index);
-    return CubicNurbsSegmentCache(
-        piece.monomial_basis,
+    return CurveSegment(
+        piece.coefficients,
         piece.length,
         total,
         start_normal,

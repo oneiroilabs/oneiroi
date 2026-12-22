@@ -854,8 +854,7 @@ fn instances_are_copied_where_the_shape_is_needed() {
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     let segments = POINTS.len() - 3;
-    let copies =
-        engine.read::<oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache>(&instance, "segments");
+    let copies = engine.read::<oneiroi_nodes::curve::nurbs::CurveSegment>(&instance, "segments");
     assert_eq!(copies.map(<[_]>::len), Some(3 * segments));
     let rows = engine.read::<oneiroi_core::types::InstanceRow>(&instance, "instances");
     assert_eq!(rows.map(<[_]>::len), Some(3));
@@ -863,7 +862,7 @@ fn instances_are_copied_where_the_shape_is_needed() {
 
 #[test]
 fn circles_and_rectangles_are_curves_where_curves_are_needed() {
-    use oneiroi_nodes::curve::{SweptPatch, nurbs::CubicNurbsSegmentCache};
+    use oneiroi_nodes::curve::{SweptPatch, nurbs::CurveSegment};
 
     // A rectangular bar bent into a ring: the circle becomes the spine,
     // the rectangle the profile, both as curves.
@@ -918,9 +917,7 @@ fn circles_and_rectangles_are_curves_where_curves_are_needed() {
             .map(<[_]>::len),
         Some(16 + 8)
     );
-    let line = engine
-        .read::<CubicNurbsSegmentCache>(&instance, "line")
-        .unwrap();
+    let line = engine.read::<CurveSegment>(&instance, "line").unwrap();
     assert_eq!(line.len(), 1);
     assert!((line[0].length() - 1.0).abs() < 1e-5);
 }
@@ -932,7 +929,7 @@ fn curve_length(graph: &Graph, name: &str) -> f32 {
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     let curve = engine
-        .read::<oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache>(&instance, name)
+        .read::<oneiroi_nodes::curve::nurbs::CurveSegment>(&instance, name)
         .unwrap();
     curve.last().unwrap().cumulative_length()
 }

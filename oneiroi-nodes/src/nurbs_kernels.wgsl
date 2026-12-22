@@ -1,8 +1,8 @@
 // Revolve and Loft on the GPU, the same as `revolved` and `lofted_patch`
 // on the CPU.
 
-fn nurbs_bezier(segment: CubicNurbsSegmentCache) -> array<vec4<f32>, 4> {
-    let m = segment.monomial_basis;
+fn nurbs_bezier(segment: CurveSegment) -> array<vec4<f32>, 4> {
+    let m = segment.coefficients;
     let a = m[0];
     let b = m[1];
     let c = m[2];

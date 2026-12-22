@@ -1,5 +1,5 @@
 // Evaluates the segments of a curve. This is the same computation as the
-// methods of `CubicNurbsSegmentCache` and has to stay that way.
+// methods of `CurveSegment` and has to stay that way.
 
 struct CurvePoint {
     position: vec3<f32>,
@@ -21,8 +21,8 @@ fn curve_normalize_or_zero(v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(0.0);
 }
 
-fn curve_point(segment: CubicNurbsSegmentCache, u: f32) -> CurvePoint {
-    let m = segment.monomial_basis;
+fn curve_point(segment: CurveSegment, u: f32) -> CurvePoint {
+    let m = segment.coefficients;
     let us = vec4<f32>(u);
 
     let hom = fma(fma(fma(m[0], us, m[1]), us, m[2]), us, m[3]);
@@ -33,7 +33,7 @@ fn curve_point(segment: CubicNurbsSegmentCache, u: f32) -> CurvePoint {
     return CurvePoint(position, velocity);
 }
 
-fn curve_tangent(segment: CubicNurbsSegmentCache, u: f32) -> vec3<f32> {
+fn curve_tangent(segment: CurveSegment, u: f32) -> vec3<f32> {
     let velocity = curve_point(segment, u).velocity;
     let len = length(velocity);
     if (len > 1e-30) {
@@ -67,8 +67,8 @@ fn curve_end_tangent(point: vec4<f32>, derivative: vec4<f32>) -> vec3<f32> {
     return derivative.xyz * point.w - point.xyz * derivative.w;
 }
 
-fn curve_end_tangents(segment: CubicNurbsSegmentCache) -> array<vec3<f32>, 2> {
-    let m = segment.monomial_basis;
+fn curve_end_tangents(segment: CurveSegment) -> array<vec3<f32>, 2> {
+    let m = segment.coefficients;
     var start = curve_end_tangent(m[3], m[2]);
     var end = curve_end_tangent(m[0] + m[1] + m[2] + m[3], m[0] * 3.0 + m[1] * 2.0 + m[2]);
     if (length(start) > 1e-30) {
@@ -120,7 +120,7 @@ fn curve_turn(from_: vec3<f32>, to: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return curve_reference_normal(to);
 }
 
-fn curve_frame(segment: CubicNurbsSegmentCache, u: f32) -> CurveFrame {
+fn curve_frame(segment: CurveSegment, u: f32) -> CurveFrame {
     let position = curve_point(segment, u).position;
     let tangent = curve_tangent(segment, u);
 
@@ -141,13 +141,13 @@ fn curve_frame(segment: CubicNurbsSegmentCache, u: f32) -> CurveFrame {
     return CurveFrame(position, tangent, normal, binormal);
 }
 
-fn curve_speed(segment: CubicNurbsSegmentCache, u: f32) -> f32 {
+fn curve_speed(segment: CurveSegment, u: f32) -> f32 {
     return length(curve_point(segment, u).velocity);
 }
 
 // The length of the segment between 0 and `u`, by a Gauss-Legendre rule of
 // five points. In the same order as on the CPU, to get the same sum.
-fn curve_length_until(segment: CubicNurbsSegmentCache, u: f32) -> f32 {
+fn curve_length_until(segment: CurveSegment, u: f32) -> f32 {
     if (u <= 0.0) {
         return 0.0;
     }
@@ -163,7 +163,7 @@ fn curve_length_until(segment: CubicNurbsSegmentCache, u: f32) -> f32 {
 
 // The `u` at which the segment is `distance` long, by at most eight Newton
 // steps, as many as `NEWTON_STEPS`.
-fn curve_u_at_distance(segment: CubicNurbsSegmentCache, distance: f32) -> f32 {
+fn curve_u_at_distance(segment: CurveSegment, distance: f32) -> f32 {
     if (segment.length <= 0.0) {
         return 0.0;
     }

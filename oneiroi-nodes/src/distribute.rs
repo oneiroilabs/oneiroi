@@ -18,7 +18,7 @@ use glam::Vec3;
 use crate::{
     curve::{
         EvaluatedFrame, SweptPatch, TubePatch,
-        nurbs::{CubicNurbsSegmentCache, MovingFrame},
+        nurbs::{CurveSegment, MovingFrame},
     },
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
@@ -109,7 +109,7 @@ surfaces!(
 );
 
 /// A segment of a curve: its outline is itself, its parameter `u`.
-impl Distributable for CubicNurbsSegmentCache {
+impl Distributable for CurveSegment {
     const DISTRIBUTION: (&'static str, &'static str, &'static str) =
         ("distribution<curve>", "DistributedCurve", "ScatteredCurve");
 
@@ -121,7 +121,7 @@ impl Distributable for CubicNurbsSegmentCache {
     }
 
     fn frame(&self, _domain: Domain, p: Vec3) -> MovingFrame {
-        CubicNurbsSegmentCache::frame(self, p.x)
+        CurveSegment::frame(self, p.x)
     }
 
     fn position(&self, _domain: Domain, p: Vec3) -> Vec3 {

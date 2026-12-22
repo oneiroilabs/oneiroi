@@ -143,7 +143,7 @@ fn sweep_scale_at(curve: u32, along: f32, after: bool) -> vec2<f32> {
 
 // The scale along `span` of `segment`, which lies `along` of a spine
 // `total` long, as `a + b u + c u² + d u³`, the same as `Scaling::cubic`.
-fn sweep_scale_cubic(curve: u32, segment: CubicNurbsSegmentCache, span: vec2<f32>, along: vec2<f32>, total: f32) -> vec4<f32> {
+fn sweep_scale_cubic(curve: u32, segment: CurveSegment, span: vec2<f32>, along: vec2<f32>, total: f32) -> vec4<f32> {
     let range = sweep_scale_range(curve);
     if (range.x == range.y) {
         return vec4<f32>(1.0, 0.0, 0.0, 0.0);

@@ -27,7 +27,7 @@ pub use oneiroi_core::types::Align;
 use crate::{
     curve::{
         EvaluatedFrame, Profile, SweptPatch, TubePatch,
-        nurbs::{CubicNurbsSegmentCache, MovingFrame},
+        nurbs::{CurveSegment, MovingFrame},
     },
     generic::version,
     parallel::{self, Cost},
@@ -222,10 +222,10 @@ fn realize_offsets(group: u32) -> u32 {
 
 pub(crate) use realize_wgsl;
 
-impl Shape for CubicNurbsSegmentCache {
+impl Shape for CurveSegment {
     const INSTANCES: TypeInfo = TypeInfo::instances(
         "instances<cubic_nurbs_segment>",
-        &<CubicNurbsSegmentCache as DataType>::INFO,
+        &<CurveSegment as DataType>::INFO,
     );
     const INSTANCES_LABEL: &'static str = "Curve instances";
 
@@ -237,14 +237,14 @@ impl Shape for CubicNurbsSegmentCache {
     }
 }
 
-impl Placeable for CubicNurbsSegmentCache {
+impl Placeable for CurveSegment {
     fn placed(&self, place: &Placement) -> Self {
-        CubicNurbsSegmentCache::placed(self, place.rotation, place.scale, place.offset)
+        CurveSegment::placed(self, place.rotation, place.scale, place.offset)
     }
 
     const REALIZE_WGSL: &'static str = realize_wgsl!(
         "
-alias Shape = CubicNurbsSegmentCache;
+alias Shape = CurveSegment;
 
 fn placed(value: Shape, place: Placement) -> Shape {
     return curve_placed(value, place);
@@ -1131,7 +1131,7 @@ pub fn register_placeable<P: Placeable>(registry: &mut NodeRegistry) {
 }
 
 pub fn register(registry: &mut NodeRegistry) {
-    register_placeable::<CubicNurbsSegmentCache>(registry);
+    register_placeable::<CurveSegment>(registry);
     register_placeable::<TubePatch>(registry);
     register_placeable::<SweptPatch>(registry);
     register_shape::<Circle>(registry);
@@ -1152,7 +1152,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
                   are, and copied only where something needs the shapes themselves.",
         });
     }
-    of::<CubicNurbsSegmentCache>(meta);
+    of::<CurveSegment>(meta);
     of::<TubePatch>(meta);
     of::<SweptPatch>(meta);
     of::<Circle>(meta);
@@ -1183,7 +1183,7 @@ mod tests {
         [4., 0., -1., 1.],
     ];
 
-    fn bent() -> Vec<CubicNurbsSegmentCache> {
+    fn bent() -> Vec<CurveSegment> {
         let points: Vec<_> = BENT
             .map(|p| crate::curve::ControlPoint::from(p).homogeneous())
             .into();
@@ -1332,7 +1332,7 @@ mod tests {
         let t = b.constant::<f32>(&[]);
         let frames = b.node(&SAMPLE_CURVE, &[spine, count, spacing, t]).unwrap()[0];
         let (shape, shape_offsets) = crate::curve::example_curves(&[5, 6]);
-        let shape_slot = b.param_grouped("shape", CubicNurbsSegmentCache::INFO, &[]);
+        let shape_slot = b.param_grouped("shape", CurveSegment::INFO, &[]);
         let scale = b.constant(&[0.5f32]);
         let placed =
             crate::with_defaults(&mut b, &registry, &INSTANCE, &[frames, shape_slot, scale])
@@ -1364,7 +1364,7 @@ mod tests {
         let (elements, _) = engine.prototype_keys(&instance, "instances").unwrap();
         assert_eq!(
             engine
-                .read::<CubicNurbsSegmentCache>(&instance, "copies")
+                .read::<CurveSegment>(&instance, "copies")
                 .unwrap()
                 .len(),
             4 * shape.len()
@@ -1372,9 +1372,7 @@ mod tests {
         assert!(engine.output_key(&instance, "frames").is_some());
         // The shape is referred to, stored once.
         assert_eq!(
-            engine
-                .fetch_key::<CubicNurbsSegmentCache>(elements)
-                .unwrap(),
+            engine.fetch_key::<CurveSegment>(elements).unwrap(),
             &shape[..]
         );
 
@@ -1382,9 +1380,7 @@ mod tests {
             .read::<EvaluatedFrame>(&instance, "frames")
             .unwrap()
             .to_vec();
-        let copies = engine
-            .read::<CubicNurbsSegmentCache>(&instance, "copies")
-            .unwrap();
+        let copies = engine.read::<CurveSegment>(&instance, "copies").unwrap();
         let groups = engine.groups(&instance, "copies").unwrap();
         let per = shape.len() as u32;
         let first = shape_offsets[1];

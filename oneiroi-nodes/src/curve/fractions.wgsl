@@ -1,7 +1,7 @@
 
 // Where along its whole curve a segment starts and ends, as fractions of
 // the length, the same as `fractions` on the CPU.
-fn curve_fractions(segment: CubicNurbsSegmentCache, last: CubicNurbsSegmentCache) -> vec2<f32> {
+fn curve_fractions(segment: CurveSegment, last: CurveSegment) -> vec2<f32> {
     let total = max(last.cumulative_length, 1.1754944e-38);
     let end = segment.cumulative_length;
     return vec2<f32>((end - segment.length) / total, end / total);

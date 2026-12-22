@@ -11,7 +11,7 @@ use oneiroi_core::{
 };
 
 use crate::{
-    curve::{nurbs::CubicNurbsSegmentCache, shapes::pieces_to_curve},
+    curve::{nurbs::CurveSegment, shapes::pieces_to_curve},
     instance::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
@@ -296,7 +296,7 @@ pub(crate) fn arc_around(point: Vec3, axis: Vec3, from: f32, to: f32, weight: f3
 /// the origin: one per segment and piece of at most a quarter turn, `u`
 /// along the curve and `v` around. They face away from the axis where
 /// the curve runs along the axis, turning right-handed about it.
-pub fn revolve(curve: &[CubicNurbsSegmentCache], axis: Vec3, degrees: f32) -> Vec<NurbsPatch> {
+pub fn revolve(curve: &[CurveSegment], axis: Vec3, degrees: f32) -> Vec<NurbsPatch> {
     let Some(axis) = axis.try_normalize() else {
         return Vec::new();
     };
@@ -312,7 +312,7 @@ pub fn revolve(curve: &[CubicNurbsSegmentCache], axis: Vec3, degrees: f32) -> Ve
 /// Piece `turn` of `turns` of `segment` turned `degrees` around the unit
 /// `axis`. The same as `revolve_patch` on the GPU.
 fn revolved(
-    segment: &CubicNurbsSegmentCache,
+    segment: &CurveSegment,
     axis: Vec3,
     degrees: f32,
     turns: usize,
@@ -377,7 +377,7 @@ impl LoftMode {
 /// segments are cut into as many pieces, as many as the least common
 /// multiple of them, which changes nothing about their shape. Empty if
 /// that is more than [`MAX_LOFT_PIECES`].
-pub fn loft(curves: &[&[CubicNurbsSegmentCache]], how: LoftMode) -> Vec<NurbsPatch> {
+pub fn loft(curves: &[&[CurveSegment]], how: LoftMode) -> Vec<NurbsPatch> {
     let pieces = loft_pieces(curves.iter().map(|curve| curve.len()));
     (0..pieces * curves.len().saturating_sub(1))
         .map(|index| lofted_patch(curves, how, pieces, index))
@@ -405,7 +405,7 @@ fn loft_pieces(segments: impl ExactSizeIterator<Item = usize>) -> usize {
 }
 
 /// Piece `piece` of `pieces` of `curve`, cut evenly out of its segments.
-fn loft_piece(curve: &[CubicNurbsSegmentCache], pieces: usize, piece: usize) -> [Vec4; 4] {
+fn loft_piece(curve: &[CurveSegment], pieces: usize, piece: usize) -> [Vec4; 4] {
     let count = pieces / curve.len();
     let (segment, part) = (piece / count, piece % count);
     let mut rest = curve[segment].bezier();
@@ -421,7 +421,7 @@ fn loft_piece(curve: &[CubicNurbsSegmentCache], pieces: usize, piece: usize) -> 
 /// Patch `index` of a loft through `curves`, `pieces` across: the same as
 /// `loft_patch` on the GPU.
 fn lofted_patch(
-    curves: &[&[CubicNurbsSegmentCache]],
+    curves: &[&[CurveSegment]],
     how: LoftMode,
     pieces: usize,
     index: usize,
@@ -478,7 +478,7 @@ fn lofted_patch(
 
 /// The exact arc of `radius` around the origin in the plane of `x` and
 /// `y`, from `start` to `end` degrees, counter-clockwise from `x`.
-pub fn arc(radius: f32, start: f32, end: f32) -> Vec<CubicNurbsSegmentCache> {
+pub fn arc(radius: f32, start: f32, end: f32) -> Vec<CurveSegment> {
     if radius <= 0.0 || start == end {
         return Vec::new();
     }
@@ -513,7 +513,7 @@ node! {
         }
         outputs {
             /// The arc.
-            port PortDecl::new::<CubicNurbsSegmentCache>("curve").one();
+            port PortDecl::new::<CurveSegment>("curve").one();
         }
         cpu: arc_node,
         gpu: &[],
@@ -537,7 +537,7 @@ node! {
         version: 1,
         inputs {
             /// The curves to turn, each makes a surface of its own.
-            port PortDecl::new::<CubicNurbsSegmentCache>("profile").required().grouped();
+            port PortDecl::new::<CurveSegment>("profile").required().grouped();
             /// The direction of the axis they turn around.
             port PortDecl::new::<Vec3>("axis").with_default(&[Vec3::Y]).one();
             /// How far they turn, in degrees: 360 all the way around.
@@ -631,7 +631,7 @@ fn revolve_example(points: &[usize], axis: Vec3, degrees: f32) -> Vec<Vec<u32>> 
 }
 
 fn revolve_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let curves = inputs.get::<CubicNurbsSegmentCache>(0);
+    let curves = inputs.get::<CurveSegment>(0);
     let (axis, degrees) = (inputs.value::<Vec3>(1), inputs.value::<f32>(2));
     let mut patches = Vec::new();
     let mut offsets = vec![0];
@@ -658,7 +658,7 @@ node! {
         inputs {
             /// The curves, at least two, in the order the surface goes through
             /// them.
-            port PortDecl::new::<CubicNurbsSegmentCache>("curves").required().grouped();
+            port PortDecl::new::<CurveSegment>("curves").required().grouped();
             /// Straight from one curve to the next (`ruled`), or smoothly
             /// through all of them (`smooth`).
             port PortDecl::new::<u32>("shape").choices(LoftMode::CHOICES);
@@ -833,8 +833,8 @@ fn loft_example(points: &[usize], how: LoftMode) -> Vec<Vec<u32>> {
 }
 
 fn loft_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let curves = inputs.get::<CubicNurbsSegmentCache>(0);
-    let sections: Vec<&[CubicNurbsSegmentCache]> = inputs
+    let curves = inputs.get::<CurveSegment>(0);
+    let sections: Vec<&[CurveSegment]> = inputs
         .groups(0)
         .into_iter()
         .map(|curve| &curves[curve])

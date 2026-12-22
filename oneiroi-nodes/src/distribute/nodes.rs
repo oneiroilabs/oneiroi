@@ -19,7 +19,7 @@ use oneiroi_core::{
 
 use super::{Distributable, Distributed, Domain, Settings, Spacing, Strategy, plan};
 use crate::{
-    curve::{SweptPatch, TubePatch, nurbs::CubicNurbsSegmentCache},
+    curve::{SweptPatch, TubePatch, nurbs::CurveSegment},
     generic::version,
     instance::{Align, INSTANCE, POINTS, Shape},
     nurbs_surface::NurbsPatch,
@@ -441,7 +441,7 @@ fn register_distributable<D: Surface + Distributable + Shape>(registry: &mut Nod
     });
     registry.register_instance(&DISTRIBUTE, node);
 
-    register_scatter::<D, CubicNurbsSegmentCache>(registry);
+    register_scatter::<D, CurveSegment>(registry);
     register_scatter::<D, TubePatch>(registry);
     register_scatter::<D, SweptPatch>(registry);
     register_scatter::<D, Circle>(registry);
@@ -521,7 +521,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
                   and for every part of it how many points it has and where they go. \
                   They are made only where they are needed.",
         });
-        on::<D, CubicNurbsSegmentCache>(meta);
+        on::<D, CurveSegment>(meta);
         on::<D, TubePatch>(meta);
         on::<D, SweptPatch>(meta);
         on::<D, Circle>(meta);

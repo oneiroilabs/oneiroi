@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3, Vec4};
 use oneiroi_core::node::{Inputs, Outputs, PortDecl};
 
 use super::{
-    nurbs::{CubicNurbsSegmentCache, clamped_uniform_knots, extract_segments},
+    nurbs::{CurveSegment, clamped_uniform_knots, extract_segments},
     shapes::{pieces_to_curve, polyline},
 };
 
@@ -64,7 +64,7 @@ node! {
         }
         outputs {
             /// The curve.
-            port PortDecl::new::<CubicNurbsSegmentCache>("curve").one();
+            port PortDecl::new::<CurveSegment>("curve").one();
         }
         cpu: curve_2d,
         gpu: &[],
@@ -78,7 +78,7 @@ fn curve_2d(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 
 /// The segments of the curve of [`CURVE_2D`] through `points`, which the
 /// editor draws as well.
-pub fn curve_through(points: &[Vec2], interpolation: Interpolation) -> Vec<CubicNurbsSegmentCache> {
+pub fn curve_through(points: &[Vec2], interpolation: Interpolation) -> Vec<CurveSegment> {
     let points = by_x(points);
     match interpolation {
         Interpolation::Linear => linear(&points),
@@ -114,7 +114,7 @@ fn by_x(points: &[Vec2]) -> Vec<Vec2> {
     kept
 }
 
-fn linear(points: &[Vec2]) -> Vec<CubicNurbsSegmentCache> {
+fn linear(points: &[Vec2]) -> Vec<CurveSegment> {
     let points: Vec<Vec3> = points.iter().map(|point| point.extend(0.0)).collect();
     polyline(&points, false)
 }
@@ -123,7 +123,7 @@ fn linear(points: &[Vec2]) -> Vec<CubicNurbsSegmentCache> {
 /// rises or falls between two points only as they do, so it never goes
 /// beyond them, and it is flat where a point is higher or lower than both
 /// of its neighbours.
-fn smooth(points: &[Vec2]) -> Vec<CubicNurbsSegmentCache> {
+fn smooth(points: &[Vec2]) -> Vec<CurveSegment> {
     if points.len() < 3 {
         return linear(points);
     }
@@ -176,7 +176,7 @@ mod tests {
 
     /// `y` of the curve at `x`, found by halving along the segment which
     /// covers `x`.
-    fn y_at(curve: &[CubicNurbsSegmentCache], x: f32) -> f32 {
+    fn y_at(curve: &[CurveSegment], x: f32) -> f32 {
         let segment = curve
             .iter()
             .find(|segment| segment.evaluate(1.0).0.x >= x)

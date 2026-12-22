@@ -657,14 +657,14 @@ mod staying_on_the_gpu {
 
 mod for_each {
     use oneiroi_core::types::DataType;
-    use oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache;
+    use oneiroi_nodes::curve::nurbs::CurveSegment;
 
     use super::*;
 
     /// 16 frames along a curve.
     fn one_curve<E: Executor>(engine: &mut Engine<E>) -> ProgramId {
         let mut b = ProgramBuilder::new("one curve");
-        let segments = b.param::<CubicNurbsSegmentCache>("segments", &[]);
+        let segments = b.param::<CurveSegment>("segments", &[]);
         let samples = b.constant::<u32>(&[16]);
         let frames = sample(&mut b, segments, samples);
         b.output("frames", frames);
@@ -741,7 +741,7 @@ mod for_each {
 }
 
 mod long_curves {
-    use oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache;
+    use oneiroi_nodes::curve::nurbs::CurveSegment;
 
     use super::*;
 
@@ -754,9 +754,7 @@ mod long_curves {
         let id = engine.add_program(b.finish());
         let mut instance = engine.instantiate(id);
         engine.evaluate([&mut instance]);
-        let segments = engine
-            .fetch::<CubicNurbsSegmentCache>(&instance, "segments")
-            .unwrap();
+        let segments = engine.fetch::<CurveSegment>(&instance, "segments").unwrap();
         bytemuck::cast_slice(segments).to_vec()
     }
 
@@ -773,7 +771,7 @@ mod long_curves {
         let (a, b) = (segments(&mut gpu, 2000), segments(&mut cpu, 2000));
         assert_eq!(gpu.executor().stats().gpu, 1);
         assert_eq!(a.len(), b.len());
-        let words = size_of::<CubicNurbsSegmentCache>() / 4;
+        let words = size_of::<CurveSegment>() / 4;
         let (mut shape, mut normals) = (0.0f32, 0.0f32);
         for (a, b) in a.chunks_exact(words).zip(b.chunks_exact(words)) {
             for (a, b) in a[..18].iter().zip(&b[..18]) {
@@ -883,7 +881,7 @@ fn a_program_folds_on_the_gpu_as_on_the_cpu() {
         gpu.set_param(&mut b, "offset", &[offset]).unwrap();
         cpu.evaluate([&mut a]);
         gpu.evaluate([&mut b]);
-        use oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache as Segment;
+        use oneiroi_nodes::curve::nurbs::CurveSegment as Segment;
         let frames = numbers::<_, EvaluatedFrame>(&mut gpu, &b, "frames");
         assert_close(
             &frames,
@@ -1071,7 +1069,7 @@ mod join {
 
 #[test]
 fn many_small_uploads_leave_what_only_the_gpu_has_alone() {
-    use oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache;
+    use oneiroi_nodes::curve::nurbs::CurveSegment;
 
     let Some(mut gpu) = gpu() else {
         return;
@@ -1125,8 +1123,8 @@ fn many_small_uploads_leave_what_only_the_gpu_has_alone() {
         let mut reference = curve(&mut cpu, id, x);
         cpu.evaluate([&mut reference]);
         let [gpu, cpu] = [
-            gpu.fetch::<CubicNurbsSegmentCache>(instance, "segments"),
-            cpu.fetch::<CubicNurbsSegmentCache>(&reference, "segments"),
+            gpu.fetch::<CurveSegment>(instance, "segments"),
+            cpu.fetch::<CurveSegment>(&reference, "segments"),
         ]
         .map(|segments| bytemuck::cast_slice::<_, f32>(segments.unwrap()).to_vec());
         for (gpu, cpu) in gpu.iter().zip(&cpu) {

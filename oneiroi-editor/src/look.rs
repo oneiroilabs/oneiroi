@@ -192,18 +192,12 @@ mod tests {
     #[test]
     fn a_shape_made_of_parts_is_one() {
         use oneiroi_core::types::DataType;
-        use oneiroi_nodes::curve::{EvaluatedFrame, nurbs::CubicNurbsSegmentCache};
+        use oneiroi_nodes::curve::{EvaluatedFrame, nurbs::CurveSegment};
 
         let look = |card, ty| brackets(items(card, &PinType::Exact(ty)));
         // The segments of a curve are one curve, with offsets a list of them.
-        assert_eq!(
-            look(Card::Many, CubicNurbsSegmentCache::INFO),
-            PinBrackets::None
-        );
-        assert_eq!(
-            look(Card::Grouped, CubicNurbsSegmentCache::INFO),
-            PinBrackets::Square
-        );
+        assert_eq!(look(Card::Many, CurveSegment::INFO), PinBrackets::None);
+        assert_eq!(look(Card::Grouped, CurveSegment::INFO), PinBrackets::Square);
         // Frames are each one, so in groups they are a list of lists.
         assert_eq!(look(Card::Many, EvaluatedFrame::INFO), PinBrackets::Square);
         assert_eq!(
