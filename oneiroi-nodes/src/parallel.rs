@@ -1,15 +1,12 @@
 //! Work of a kernel split up over the [`TaskPool`] of its call.
 //!
-//! Splitting hands work to other threads and waits for the slowest of
-//! them, which costs tens of microseconds and competes with whatever else
-//! the host runs. So work is only split when every chunk is worth far more
-//! than that, by an estimate of what an element costs, and never into more
-//! chunks than the pool has threads. With [`Inline`](oneiroi_core::tasks::Inline)
-//! nothing is split, and a kernel runs as one plain loop on the thread
-//! which asked for it.
+//! Splitting costs tens of microseconds, for handing work over and waiting for
+//! the slowest thread. So work is only split when every chunk is estimated to
+//! be worth far more than that. With [`Inline`](oneiroi_core::tasks::Inline)
+//! nothing is split.
 //!
-//! Chunks are always cut along whole items and made the same way as on
-//! their own, so the result does not depend on how many threads there are.
+//! Chunks are cut along whole items, so the result does not depend on how many
+//! threads there are.
 
 use std::{
     ops::Range,
@@ -50,7 +47,7 @@ impl Cost {
 
 /// How many chunks every thread gets at most. More chunks than threads even
 /// out chunks which take longer than others, and threads which start late
-/// because the host keeps them busy: whoever is there takes the next chunk.
+/// because the host keeps them busy: a thread which is done takes the next.
 const CHUNKS_PER_THREAD: usize = 4;
 
 /// How many chunks `items`, which are `elements` of `cost` all together,
@@ -104,10 +101,9 @@ pub(crate) fn cut<T>(mut values: &mut [T], lens: impl IntoIterator<Item = usize>
         .collect()
 }
 
-/// What `each` makes of every one of `chunks`, in their order, the chunks on
-/// `tasks`. A single chunk is made right here. Every task takes the next
-/// chunk which nobody took yet, until there are none, so the calling thread
-/// does all of them itself when the others never get to start.
+/// What `each` makes of every one of `chunks`, in their order. A single chunk
+/// is made right here. Otherwise every task takes the next chunk until none is
+/// left, so the calling thread makes all of them if no other gets to start.
 pub(crate) fn run<P: Send, R: Send>(
     tasks: &dyn TaskPool,
     chunks: Vec<P>,

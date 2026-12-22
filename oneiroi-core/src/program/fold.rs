@@ -12,9 +12,9 @@ use crate::{
 };
 
 impl Program {
-    /// The slots a program cut down to the operations `keep` still needs:
-    /// the parameters, the outputs, what the kept operations read and
-    /// write, and what comes along with any of these, like groups.
+    /// The slots a program cut down to the operations `keep` still needs: the
+    /// parameters, the outputs, what the kept operations read and write, and the
+    /// companions of all of these.
     pub(crate) fn needed(&self, keep: &[bool]) -> Vec<bool> {
         let mut needed = vec![false; self.slots.len()];
         let mut open: Vec<SlotId> = self.params.iter().map(|param| param.slot).collect();

@@ -1,17 +1,16 @@
-//! The performance monitor over the preview: how long frames take, and
-//! what the preview drew and ran for them.
+//! The performance monitor over the preview: how long frames take, and what the
+//! preview drew and ran for them.
 //!
-//! Frame times are measured on the CPU, and the triangles are the counts
-//! the preview reads back a few frames late for its budget anyway. While
-//! the monitor is shown, the graph and the draw also put timestamps around
-//! their passes on the device, which arrive a frame or two late without
-//! anybody waiting for them: a few hundred bytes a frame, the only
-//! readback the monitor adds. Hidden, nothing is measured at all.
+//! Frame times are measured on the CPU, and the triangles are the counts the
+//! preview reads back for its budget anyway. While the monitor is shown, the
+//! graph and the draw also put timestamps around their passes, which arrive a
+//! frame or two late: a few hundred bytes a frame, the only readback the monitor
+//! adds. Hidden, nothing is measured.
 //!
-//! It is a canvas on top of the preview which draws whatever the session
-//! holds every time the window is drawn, so it stays current while the
-//! preview redraws without the rest of the interface being rebuilt. It
-//! takes no input, so orbiting and gizmos work through it.
+//! It is a canvas on top of the preview, drawn with every frame of the window
+//! from what the session holds, so it stays current without the rest of the
+//! interface being rebuilt. It takes no input, so orbiting and gizmos work
+//! through it.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,17 +38,13 @@ const AVERAGE: usize = 32;
 /// How long a frame may take at 60 frames a second, in milliseconds.
 const BUDGET_MS: f32 = 1000.0 / 60.0;
 
-/// How long the last [`SAMPLES`] frames took, oldest first from `next`.
-/// Each frame is a slot in arrays of their own, which the monitor reads
-/// straight through.
+/// How long the last [`SAMPLES`] frames took, oldest first from `next`, an array
+/// for each number.
 ///
-/// What a frame took is the time from when the window started to redraw
-/// until the preview recorded its draw, not the time since the frame
-/// before: the editor only draws when something happens, so while the
-/// wheel zooms the time between frames is the time between its notches.
-/// Waiting for an image of the window to draw into is part of a frame, so
-/// a frame drawn right after another takes at least the refresh interval
-/// of the display.
+/// A frame is the time from when the window started to redraw until the preview
+/// recorded its draw, not the time since the frame before: the editor only draws
+/// when something happens. It includes waiting for an image of the window, so a
+/// frame right after another takes at least the refresh interval of the display.
 #[derive(Debug, Clone)]
 pub struct FrameTimes {
     /// Milliseconds since the frame before, NaN after an idle pause.

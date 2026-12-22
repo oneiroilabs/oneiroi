@@ -85,7 +85,7 @@ impl GpuExecutor {
             });
         }
         self.level = level;
-        // Recorded with the other joins until whatever reads them comes,
-        // in one pass: they do not overlap and only read what is made.
+        // Recorded with the other joins, in one pass, before the first work which
+        // reads them: they do not overlap and only read what is made.
     }
 }

@@ -131,21 +131,19 @@ pub struct TypeInfo {
     /// Whether an element is only a part of a shape, and a whole group of
     /// them is one: the segments of a curve, the patches of a surface. One
     /// such shape is all elements of a value without offsets, and a list of
-    /// them comes with offsets, a group for each. See [`Items`].
+    /// them comes with offsets, a group for each. See [`Items`](crate::node::Items).
     pub parts: bool,
-    /// For copies of a shape: the type of the shape they refer to. A
-    /// value of such a type is a table of [`CopyRow`]s, and the shape
-    /// comes along with it as a value of its own, see
+    /// For copies of a shape: the type of the shape. A value of such a type is a
+    /// table of [`CopyRow`]s, and the shape is a companion of it, see
     /// [`TypeInfo::copies`].
     pub prototype: Option<&'static TypeInfo>,
 }
 
 impl TypeInfo {
-    /// The type of copies of `prototype`: rows which each put a group of
-    /// a value of `prototype` somewhere. Nothing of the shape is copied,
-    /// it is passed along by reference, behind the rows. `name` has to be
-    /// unique like any other, `instances<name of the prototype>` by
-    /// convention.
+    /// The type of copies of `prototype`: rows which each put a group of a value of
+    /// `prototype` somewhere. The shape is passed along by reference, behind the
+    /// rows. `name` has to be unique like any other, by convention
+    /// `instances<name of the prototype>`.
     pub const fn copies(name: &'static str, prototype: &'static TypeInfo) -> TypeInfo {
         TypeInfo {
             name,
@@ -437,9 +435,8 @@ impl PortDefault {
         words: &[],
     };
 
-    /// No default at all: the input is required, and lowering fails while
-    /// nothing is linked to it. It has no elements, like [`Self::EMPTY`],
-    /// for whoever only wants its words.
+    /// No default at all: the input is required, and lowering fails while nothing is
+    /// linked to it. It has no elements, like [`Self::EMPTY`].
     pub const NONE: Self = Self {
         ty: Some(REQUIRED),
         words: &[],

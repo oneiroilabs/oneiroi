@@ -985,10 +985,9 @@ fn sweep<P: Profile>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     outputs.set_groups(0, &offsets);
 }
 
-/// A tube is not a node of its own but this graph: a circle swept along
-/// the `spine`, and a mesh of it for whoever needs triangles. Its
-/// parameters are `spine`, `radius` and the `tolerance` of the mesh, its
-/// outputs the `surface` and the ones of [`MESH`](surface::MESH).
+/// A tube is this graph, not a node: a circle swept along the `spine`, and a
+/// mesh of it. Its parameters are `spine`, `radius` and the `tolerance` of the
+/// mesh, its outputs the `surface` and the ones of [`MESH`](surface::MESH).
 pub fn tube(registry: &NodeRegistry) -> Program {
     let mut b = ProgramBuilder::new("tube");
     let spine = b.param::<CurveSegment>("spine", &[]);

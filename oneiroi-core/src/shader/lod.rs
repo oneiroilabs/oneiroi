@@ -14,9 +14,8 @@ use crate::{
 /// How a [`LodShader`] turns patches into triangles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LodMethod {
-    /// A task shader decides per patch how fine it has to be and whether
-    /// it is in view at all, and mesh shaders make exactly that many
-    /// triangles. Needs a device with mesh shaders.
+    /// Mesh shaders which draw what the prepass sorted. Needs a device with
+    /// mesh shaders.
     MeshShader,
     /// Every patch is drawn as the finest grid there is, and the vertex
     /// shader lets the cells which are not needed collapse to nothing.
@@ -58,9 +57,9 @@ pub enum LodMethod {
 /// 4. `cs_look`, indirect from there, three records in a workgroup of
 ///    64 whose invocations each evaluate one of the points it looks at: how
 ///    fine each piece is drawn, whether it is seen at all, and which bucket
-///    of the same levels it goes into. A piece is not seen when it is out of view, or when all
-///    of it faces away from the camera: surfaces have one side, the one
-///    their normals point to.
+///    of the same levels it goes into. A piece is not seen when it is
+///    out of view, or when all of it faces away from the camera: surfaces
+///    have one side, the one their normals point to.
 /// 5. `cs_buckets`, a workgroup per view with an invocation for every
 ///    bucket: where each bucket starts, a draw for each and the mesh
 ///    shaders for all.
@@ -82,9 +81,9 @@ pub enum LodMethod {
 ///   [`LOD_BUCKET_SHIFT`](super::LOD_BUCKET_SHIFT)).
 ///
 /// Group 0 of the draw: binding 0 is the page the patches live in
-/// (read-only `array<u32>`), binding 1 a uniform [`LodArgs`]
+/// (read-only `array<u32>`), binding 1 a uniform [`LodArgs`](super::LodArgs)
 /// (super::LodArgs), bindings 3 to 6 those of copies (see
-/// [`draw`](super::draw)), binding 7 the records
+/// [`draw`](fn@super::draw)), binding 7 the records
 /// ([`LOD_RECORD_WORDS`](super::LOD_RECORD_WORDS) each), binding 8 the
 /// sorted list (a `u32` per record) and binding 9 the state
 /// ([`LOD_STATE_WORDS`](super::LOD_STATE_WORDS)), which is the indirect

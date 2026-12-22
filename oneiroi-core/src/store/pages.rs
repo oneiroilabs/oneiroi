@@ -74,10 +74,9 @@ pub(super) struct Page {
     /// Free ranges, `offset → len`, never adjacent. [`Store::free_ranges`] has
     /// them by size.
     pub(super) free: BTreeMap<u32, u32>,
-    /// The ranges of words written since somebody last asked, as
-    /// `(start, end)`, in the order they were written. Without anybody
-    /// asking, as when nothing mirrors the pages, they are merged once
-    /// there are many, so they never grow without bound.
+    /// The ranges of words written since they were last taken, as `(start, end)`,
+    /// in the order they were written. They are merged once there are many, so they
+    /// stay bounded when nothing mirrors the pages and takes them.
     dirty: Vec<(u32, u32)>,
     /// How many dirty ranges there may be before they are merged again: twice
     /// what was left the last time, so merging costs as much as they grew.

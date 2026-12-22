@@ -191,10 +191,9 @@ pub struct Point {
     pub frame: EvaluatedFrame,
 }
 
-/// An element of a shape with its [`Recipe`]: what Distribute Points
-/// gives. The points themselves are never stored; whoever needs them
-/// makes them of this, as many as it needs, where it needs them. The
-/// shape is copied in, so nothing else has to come along.
+/// An element of a shape with its [`Recipe`]: what Distribute Points gives. The
+/// points are never stored, each view makes those it needs from this. The shape
+/// is copied in, so nothing else has to be passed along.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Distributed<D> {

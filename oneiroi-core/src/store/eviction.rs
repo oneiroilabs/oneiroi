@@ -98,8 +98,8 @@ impl Store {
         }
     }
 
-    /// Undoes [`Store::add_hold`]. What nobody holds anymore is back in
-    /// line, at its front unless it was used in this frame.
+    /// Undoes [`Store::add_hold`]. A value without holds is back in line for
+    /// eviction, at the front unless it was used in this frame.
     pub(super) fn remove_hold(&mut self, key: ContentKey) {
         let Some(entry) = self.entries.get_mut(&key).filter(|entry| entry.holds > 0) else {
             return;

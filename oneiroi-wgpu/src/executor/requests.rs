@@ -62,8 +62,8 @@ impl GpuExecutor {
         });
     }
 
-    /// Maps the buffers of the requests which were just handed over: one
-    /// which is mapped can not be copied into anymore.
+    /// Maps the buffers of the requests which were just submitted. A mapped buffer
+    /// can not be copied into.
     pub(super) fn map_requests(&mut self) {
         for request in self.requests.iter_mut().filter(|r| !r.submitted) {
             let mapped = request.mapped.clone();

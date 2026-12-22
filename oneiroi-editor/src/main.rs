@@ -325,7 +325,7 @@ enum Message {
     PaneDragged(pane_grid::DragEvent),
     /// The line between two panes was dragged.
     PaneResized(pane_grid::ResizeEvent),
-    /// A pane fills the window, or no longer does.
+    /// A pane is maximized or restored.
     Maximize(pane_grid::Pane),
     /// A pane goes into a window of its own.
     PopOut(pane_grid::Pane),
@@ -556,8 +556,8 @@ impl Editor {
         self
     }
 
-    /// Parses the documentation of everything on the screen which is not
-    /// parsed yet, and forgets what is not on it anymore.
+    /// Parses the documentation of what came onto the screen, and forgets that of
+    /// what left it.
     fn parse_docs(&mut self) {
         let mut shown = std::collections::HashSet::new();
         for (id, _) in self.document.graph().nodes() {

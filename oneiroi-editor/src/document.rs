@@ -169,7 +169,7 @@ pub struct DrawItem {
     /// For copies on points, how the shape the points are spread over is
     /// drawn, which says how to evaluate it: see [`Drawable::scatter`].
     pub source: Option<Drawable>,
-    /// The material it is drawn with, of [`Session::materials`].
+    /// The material it is drawn with.
     pub material: Option<u32>,
 }
 
@@ -202,7 +202,7 @@ pub enum PreviewContent {
     /// Values drawn as they are, all together: every output of the node
     /// which can be.
     Items(Vec<DrawItem>),
-    /// A triangle mesh somebody made on purpose.
+    /// A triangle mesh, from a node which makes one.
     Mesh {
         positions: ContentKey,
         indices: ContentKey,
@@ -346,8 +346,8 @@ pub struct Session {
     pub camera: Option<OrbitCamera>,
     /// How long the last frames took, for the performance monitor.
     pub times: FrameTimes,
-    /// Why images of materials could not be loaded, by their path, also of
-    /// ones no material shown reads anymore.
+    /// Why images of materials could not be loaded, by their path. Stays when no
+    /// material shown reads the image.
     pub image_errors: Vec<(Arc<str>, String)>,
     /// Why materials could not be baked, one line each.
     pub bake_errors: Vec<String>,
@@ -404,7 +404,7 @@ type Sphere = (Vec3, f32);
 /// instances to find.
 #[derive(Default)]
 struct Bounds {
-    /// Around all of it, for the [`Session::generation`] it was found for.
+    /// Around all of it, for the generation of the session it was found for.
     scene: Option<(u64, Option<Sphere>)>,
     /// The scene whose values are on their way from the GPU, one at a time
     /// like [`Session::awaited`].
@@ -546,7 +546,7 @@ impl Session {
         if same {
             return;
         }
-        // What is known of values which are not drawn anymore is of no use.
+        // Drops what is known of values which are not drawn.
         let scenes = [Some(&self.scene), Some(&self.drawn), self.awaited.as_ref()];
         let used: HashSet<BoundsKey> = scenes
             .into_iter()
@@ -1301,10 +1301,9 @@ impl Document {
         self.palette.take();
     }
 
-    /// The graph which is being edited, to put a value into `input` of
-    /// `node`. A node looks the same with another value, unless that takes
-    /// the place of a link, or the node is one nobody knows, whose pins are
-    /// what is set on it.
+    /// The graph which is being edited, to put a value into `input` of `node`. That
+    /// keeps the views of the nodes, unless the value takes the place of a link, or
+    /// the type of the node is unknown, so its pins are the inputs set on it.
     fn graph_for_value(&mut self, node: NodeId, input: &str) -> &mut Graph {
         let linked = matches!(self.graph().input_of(node, input), Some(Input::Link { .. }));
         let known = self.view(node).is_some_and(|view| view.known);
@@ -1690,7 +1689,7 @@ impl Document {
                     .graph()
                     .outputs()
                     .iter()
-                    // It takes whatever is linked to it.
+                    // It takes any type.
                     .map(|output| PortView::new(&*output.name, PinType::Unknown, Cardinality::Many))
                     .chain([new_port()])
                     .collect();
@@ -1786,8 +1785,8 @@ impl Document {
             });
         }
 
-        // Keep showing what the file says about a node nobody knows, so
-        // its links stay visible and nothing is lost.
+        // Show what the file says about a node of an unknown type, so its links stay
+        // visible and nothing is lost.
         let unknown = |name: &str| PortView::new(name, PinType::Unknown, Cardinality::Many);
         let mut outputs: Vec<String> = self
             .graph()
@@ -2150,8 +2149,8 @@ impl Document {
         self.refresh();
     }
 
-    /// What an input holds as text, and whether that text can be edited.
-    /// A linked input and one of a type nobody can type in can not.
+    /// What an input holds as text, and whether that text can be edited: not for a
+    /// linked input, nor for a type which has no text form.
     pub fn input_text(&self, node: NodeId, input: &str) -> Option<(String, bool)> {
         let view = self.view(node)?;
         let port = view.inputs.iter().find(|port| port.name == input)?;
@@ -2716,7 +2715,7 @@ impl Document {
             Some(id) => id,
             None => session.engine.add_program(program),
         };
-        // Whatever the graphs lowered to before the edit is of no use now.
+        // Drop what the graphs lowered to before the edit.
         session
             .engine
             .programs_mut()
@@ -2724,7 +2723,7 @@ impl Document {
 
         let planning = crate::profile::span("refresh.plan");
         let mut instance = session.engine.instantiate(id);
-        // What was planned for before the edit is of no use anymore.
+        // Drop what was planned before the edit.
         session.engine.discard();
         session.engine.plan([&mut instance]);
         drop(planning);
@@ -2900,11 +2899,10 @@ impl Document {
         self.graph().exposed_as(node, input).is_some()
     }
 
-    /// Links an input to a parameter of the graph named after the input,
-    /// which is made if there is none, or makes it a plain value again: the
-    /// default of the parameter. A parameter nothing is linked to anymore,
-    /// and which has no type of its own, goes with it. Any other link stays
-    /// what it is. Returns whether anything changed.
+    /// Links an input to a parameter of the graph named after the input, which is
+    /// made if there is none, or makes it a plain value again: the default of the
+    /// parameter. A parameter which then has no links and no type of its own is
+    /// removed. Any other link stays as it is. Returns whether anything changed.
     pub fn toggle_exposed(&mut self, node: NodeId, input: &str) -> bool {
         let graph = self.graph_mut();
         let changed = match (

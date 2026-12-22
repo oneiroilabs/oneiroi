@@ -32,7 +32,8 @@ pub(super) struct Lowered {
     settings: MaterialSettings,
     /// The values the shader reads, by the index it reads them at.
     constants: Vec<SlotId>,
-    /// The images it reads, see [`Generated::textures`](oneiroi_core::material::Generated::textures).
+    /// The images it reads, see
+    /// [`Generated::textures`](oneiroi_core::material::Generated::textures).
     textures: Box<[TextureDecl]>,
     bake: Option<BakePlan>,
 }

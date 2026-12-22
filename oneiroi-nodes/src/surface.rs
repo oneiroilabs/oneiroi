@@ -68,7 +68,7 @@ pub trait Surface: DataType + Send + Sync {
     /// where it is drawn, see [`Drawable::split`]. Only for a type whose
     /// patches share no edge with a patch of another element, unless both
     /// are cut alike along it: then [`Surface::WGSL`] has
-    /// `fn surface_split_from(piece: Self) -> Self`.
+    /// `fn surface_split_from(shape: Self) -> Self`.
     const SPLIT: bool = false;
 
     /// The texture coordinate at the same place.
@@ -77,7 +77,7 @@ pub trait Surface: DataType + Send + Sync {
     }
 
     /// Whether [`Surface::meters`] is in meters, and [`Surface::WGSL`] has
-    /// `fn surface_meters(piece: Self, uv: vec2<f32>) -> vec2<f32>`, the
+    /// `fn surface_meters(shape: Self, uv: vec2<f32>) -> vec2<f32>`, the
     /// same on the GPU. See [`Drawable::meters`].
     const METERS: bool = false;
 
@@ -92,8 +92,8 @@ pub trait Surface: DataType + Send + Sync {
     /// [`Surface::row`] and [`Surface::at`] for the GPU, which draws a
     /// surface without it ever becoming a mesh: a type `SurfaceRow` (a
     /// struct or an alias),
-    /// `fn surface_row(piece: Self, u: f32) -> SurfaceRow` and
-    /// `fn surface_at(piece: Self, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint`,
+    /// `fn surface_row(shape: Self, u: f32) -> SurfaceRow` and
+    /// `fn surface_at(shape: Self, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint`,
     /// where a `SurfacePoint` is a `position` and a `normal`. Both sides
     /// have to compute the same thing. `quat_rotate` is there for it, see
     /// [`ROTATE_WGSL`](oneiroi_core::shader::ROTATE_WGSL).

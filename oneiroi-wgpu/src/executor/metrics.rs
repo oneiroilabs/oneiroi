@@ -58,8 +58,7 @@ impl GpuExecutor {
                 );
             }
             (false, true) => {
-                // Whatever is recorded with timestamps already is resolved
-                // with them.
+                // Passes recorded with timestamps already are resolved with them.
                 self.hand_over();
                 self.times = None;
                 self.wait_for_times = false;

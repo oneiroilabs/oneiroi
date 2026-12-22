@@ -4,9 +4,9 @@
 //!
 //! - [`INSTANCE`] puts a shape onto points,
 //! - [`TRANSFORM`] puts it somewhere else, or moves copies further,
-//! - [`REALIZE`] repeats the shape for each copy, for whatever needs the shapes where
-//!   they are. A port which takes a shape gets it in front of itself where
-//!   copies are linked to it.
+//! - [`REALIZE`] repeats the shape for each copy, for nodes which need the
+//!   shapes themselves. Lowering puts it in front of a port which takes a
+//!   shape where copies are linked to it.
 
 use std::marker::PhantomData;
 
@@ -992,8 +992,8 @@ impl<P: Placeable> Ports<P> {
     const REALIZE_GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: P::REALIZE_WGSL,
         outputs: &[
-            // As long as all copies together, which the total says
-            // without anybody looking at their rows.
+            // As long as all copies together, which the total says without reading
+            // their rows.
             GpuOutput {
                 entry: "realize_shapes",
                 len: |inputs| inputs.total(0).elements as usize,

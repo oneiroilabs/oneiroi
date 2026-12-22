@@ -34,7 +34,7 @@ pub(super) enum Kind {
     Fixed,
     Lod(LodMethod),
     /// [`Kind::Lod`] with the back of everything drawn as well, for
-    /// [`LodColors::Facing`](oneiroi_core::shader::LodColors::Facing).
+    /// [`LodColors::Facing`].
     /// Compiled once it is asked for, never with a material.
     LodBothSides(LodMethod),
 }
@@ -537,7 +537,7 @@ fn build(
     // naga zeroes workgroup memory with an index of the invocation of
     // its own. In SPIR-V a mesh shader then has two of them, which is
     // invalid and makes some drivers lose the device. In HLSL it is the
-    // other way round: without the zeroing the task shader uses the
+    // other way round: without the zeroing the shader uses the
     // index without declaring it. The shaders write all of the memory
     // before they read it, so it only has to be right for the backend.
     let unzeroed = wgpu::PipelineCompilationOptions {

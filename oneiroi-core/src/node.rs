@@ -54,8 +54,8 @@ impl NodeDef {
         (0..self.inputs.len()).filter(|index| self.inputs[*index].ty.prototype.is_some())
     }
 
-    /// How many inputs a call of the node gets: the declared ones and
-    /// everything which comes along with them.
+    /// How many inputs a call of the node gets: the declared ones and their
+    /// companions.
     pub fn all_inputs(&self) -> usize {
         self.inputs.len() + self.hidden_inputs().count() + 3 * self.prototype_inputs().count()
     }

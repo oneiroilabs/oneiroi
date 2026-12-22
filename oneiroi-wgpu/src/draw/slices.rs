@@ -1,11 +1,9 @@
 //! Slices of one value drawn with materials of their own, in one view.
 //!
-//! A joined value is drawn as a whole: the LOD prepass finds the slice of
-//! every patch in a table behind its records, sorts it into the batch of
-//! the pipeline of its material, and every batch is one draw. Materials
-//! of the same structure share a pipeline, so they share a batch: each
-//! pixel reads the constants of its own material, whose entries start
-//! where the prepass wrote into its record.
+//! The LOD prepass finds the slice of every patch in a table behind its
+//! records and sorts it into the batch of that slice, and every batch is one
+//! draw. Slices share a batch if they have the same pipeline, images and
+//! constants, see [`DrawBatch`].
 
 use std::ops::Range;
 
@@ -40,13 +38,12 @@ pub(super) struct UsedSlice {
     material: Option<UsedMaterial>,
 }
 
-/// A batch of the slices of a view, a draw: the pipeline of its material, or
-/// `None` for the type's own, where images are bound with every draw the
-/// ones its draw binds, the pages its constants are in, and where its
-/// entries start in the table and how many there are. Slices share a batch
-/// only if they read the same constants from the same place, so that all
-/// pixels of a draw read the same: a GPU loads what is the same for all
-/// of them once and all at once, and what may differ one after another.
+/// Slices of a view which are one draw: with the same pipeline (`None` for the
+/// one of the type), the images and pages the draw binds, and where its
+/// constants are in the table.
+///
+/// The constants have to be the same ones, not only alike: what is the same
+/// for all pixels of a draw, a GPU loads once, instead of for each of them.
 struct DrawBatch {
     key: Option<MaterialKey>,
     images: Vec<ImageId>,

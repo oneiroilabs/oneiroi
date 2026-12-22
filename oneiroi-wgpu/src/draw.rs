@@ -73,7 +73,7 @@ pub struct AutoDetail {
     pub error: f32,
     /// A piece of a patch never gets more than `2^max_level` steps along a
     /// side. Where a patch needs more and its type allows it, it is cut
-    /// into pieces, see [`Drawable::split`].
+    /// into pieces, see [`Drawable::split`](oneiroi_core::node::Drawable::split).
     pub max_level: u32,
     /// The size in pixels of the area which is drawn into.
     pub viewport: (f32, f32),
@@ -84,18 +84,16 @@ pub struct AutoDetail {
     pub count: bool,
 }
 
-/// Draws the elements of a [`Drawable`] type straight out of the page they
-/// are stored in. Every vertex is computed in the shader from the element
-/// and the index it is drawn with, so nothing but the elements themselves
-/// is ever stored or uploaded.
+/// Draws the elements of a [`Drawable`](oneiroi_core::node::Drawable) type
+/// straight out of the page they are stored in. Every vertex is computed in the
+/// shader from the element and its index, so only the elements themselves are
+/// ever stored or uploaded.
 ///
-/// It can draw into several views, like a camera and the light of a
-/// shadow. Every view reads the same elements, so what is drawn is made
-/// once however many views look at it.
+/// It can draw the same elements into several views, like a camera and the
+/// shadow map of a light.
 ///
-/// Like [`MeshPreview`](crate::MeshPreview) it draws on top of whatever
-/// the target holds, brings its own depth buffer and expects reversed
-/// depth.
+/// Like [`MeshPreview`](crate::MeshPreview) it draws on top of what the target
+/// holds, brings its own depth buffer and expects reversed depth.
 pub struct DrawStage {
     format: wgpu::TextureFormat,
     /// By the name of the data type and the kind of shader. `None` when

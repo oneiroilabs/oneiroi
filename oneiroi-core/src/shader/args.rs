@@ -29,7 +29,7 @@ pub struct LightingArgs {
     pub shadow: [[f32; 4]; 4],
 }
 
-/// The uniform of a [`DrawShader`].
+/// The uniform of a [`DrawShader`](super::DrawShader).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct DrawArgs {
@@ -73,13 +73,13 @@ pub struct CopyArgs {
     /// are in another order every frame, so [`CopyRow::first`] is the
     /// number of the copy there instead of where its row is.
     ///
-    /// [`scatter`]: super::scatter
+    /// [`scatter`]: fn@super::scatter
     /// [`CopyRow::first`]: crate::types::CopyRow::first
     pub scattered: u32,
     pub _padding: [u32; 2],
 }
 
-/// The uniform of [`cull`].
+/// The uniform of [`cull`](super::cull).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CullArgs {
@@ -100,7 +100,7 @@ pub struct CullArgs {
     pub _padding: u32,
 }
 
-/// The uniform of [`scatter`](super::scatter).
+/// The uniform of [`scatter`](fn@super::scatter).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ScatterArgs {
@@ -137,10 +137,10 @@ pub struct ScatterArgs {
     pub _padding: [u32; 3],
 }
 
-/// How many words [`cull`] writes: the arguments of an indirect draw.
+/// How many words [`cull`](super::cull) writes: the arguments of an indirect draw.
 pub const CULL_WORDS: u64 = 4;
 
-/// The uniform of a [`LodShader`].
+/// The uniform of a [`LodShader`](super::LodShader).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct LodArgs {
@@ -163,7 +163,7 @@ pub struct LodArgs {
     /// Patches never get finer than `2^max_level` steps along a side.
     /// At most [`MAX_LOD_LEVEL`].
     pub max_level: u32,
-    /// How surfaces are coloured, see [`LodColors`].
+    /// How surfaces are coloured, see [`LodColors`](super::LodColors).
     pub debug: u32,
     /// How many patches there are, unless they are copies: then the
     /// culling says how many.
@@ -187,7 +187,7 @@ pub struct LodArgs {
     /// with a pipeline of its own: at least 1, at most [`LOD_MAX_BATCHES`].
     /// Each has a block of [`LOD_BATCH_WORDS`] in the state.
     pub batches: u32,
-    /// Whether the camera [mirrors](mirrors) what it sees, 1 or 0.
+    /// Whether the camera [mirrors] what it sees, 1 or 0.
     pub mirrored: u32,
     pub _padding: [u32; 3],
 }
@@ -251,51 +251,54 @@ pub const LOD_BUCKETS: u64 = (MAX_LOD_LEVEL as u64 + 1) * (MAX_LOD_LEVEL as u64 
 // in one workgroup of 64.
 const _: () = assert!(LOD_BUCKETS <= 64);
 
-/// How many workgroups each step of the LOD prepass takes, in words of the
-/// buffer all views which go through it together share: enough for the
-/// largest of them, and a workgroup along z for each view. The workgroups
-/// which cut every patch,
+// The buffer all views which go through the LOD prepass together share, in
+// words: how many workgroups each step takes, enough along x and y for the
+// largest view, and one along z for each.
+
+/// The workgroups of `cs_split`, which cuts every patch.
 pub const LOD_SPLIT_ARGS: u64 = 0;
 
-/// those which look at every record,
+/// The workgroups of `cs_look`, which looks at every record.
 pub const LOD_LOOK_ARGS: u64 = 4;
 
-/// and those which sort every record into its bucket.
+/// The workgroups of `cs_sort`, which sorts every record into its bucket.
 pub const LOD_SORT_ARGS: u64 = 8;
 
-/// How many words that buffer has.
+/// How many words the buffer has which the views of a prepass share.
 pub const LOD_VIEWS_WORDS: u64 = 12;
 
-/// Where the LOD prepass keeps what it finds, in words of the state buffer
-/// of a view, which is the indirect buffer of its draw as well: the mesh
-/// shaders which draw the sorted patches,
+// The state the LOD prepass keeps for every batch of a view, in words. It is
+// the indirect buffer of the draw as well.
+
+/// The mesh shaders which draw the sorted pieces, as indirect arguments.
 pub const LOD_MESH_ARGS: u64 = 0;
 
-/// a draw for every bucket, four words each,
+/// An indirect draw for every bucket, four words each.
 pub const LOD_DRAW_ARGS: u64 = 4;
 
-/// how many of the extra records are taken, how many triangles all
-/// patches get together, and how many patches are drawn,
+/// How many of the extra records for pieces of cut patches are taken.
 pub const LOD_SPLIT_TAKEN: u64 = LOD_DRAW_ARGS + 4 * LOD_BUCKETS;
 
+/// How many triangles all pieces drawn have together.
 pub const LOD_TRIANGLES: u64 = LOD_SPLIT_TAKEN + 1;
 
+/// How many pieces are drawn.
 pub const LOD_TOTAL: u64 = LOD_SPLIT_TAKEN + 2;
 
-/// how many triangles the pieces which face away from the camera would
-/// have had,
+/// How many triangles the pieces which face away from the camera would have.
 pub const LOD_TURNED_AWAY: u64 = LOD_SPLIT_TAKEN + 3;
 
-/// how many pieces were looked at to find how fine they are drawn, and
-/// not known to be too small for more than one step before,
+/// How many pieces had points evaluated to find how fine they are drawn. The
+/// others were known to be too small for more than one step.
 pub const LOD_LOOKED: u64 = LOD_SPLIT_TAKEN + 4;
 
-/// how many patches each bucket gets, how many are sorted into it so far,
-/// and where its patches start in the sorted list.
+/// How many pieces each bucket gets.
 pub const LOD_COUNTS: u64 = LOD_SPLIT_TAKEN + 5;
 
+/// How many pieces are sorted into each bucket so far.
 pub const LOD_CURSORS: u64 = LOD_COUNTS + LOD_BUCKETS;
 
+/// Where the pieces of each bucket start in the sorted list.
 pub const LOD_BASES: u64 = LOD_CURSORS + LOD_BUCKETS;
 
 /// The first mesh shader of each bucket, and after the last bucket how

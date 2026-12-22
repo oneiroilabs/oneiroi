@@ -1,11 +1,9 @@
-//! Keys pressed go to what was last clicked.
+//! Sends pressed keys only to the widget which was clicked last.
 //!
-//! Every widget of a window sees every key, and a widget early in the tree
-//! sees it before a text field later in it could take it. The node graph
-//! deletes the selection on the delete key wherever it is pressed, so a
-//! delete typed into a field of the inspector would delete nodes as soon
-//! as the graph comes first. Wrapped in [`KeyFocus`], the graph only gets
-//! the keys pressed after a click into it, until a click lands elsewhere.
+//! Every widget of a window sees every key, in the order of the tree. The node
+//! graph deletes the selection on the delete key, so without this a delete typed
+//! into a field of the inspector would delete nodes. Wrapped in [`KeyFocus`], the
+//! graph only gets keys after a click into it, until a click lands elsewhere.
 
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, Widget, tree};

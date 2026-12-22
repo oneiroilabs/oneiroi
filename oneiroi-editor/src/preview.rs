@@ -147,7 +147,7 @@ impl<Message> shader::Program<Message> for Preview {
             }
             return None;
         }
-        // Whatever moves the camera changes how many triangles it takes.
+        // Moving the camera changes how many triangles it takes.
         if budget && matches!(event, Event::Mouse(_)) && cursor.position_in(bounds).is_some() {
             self.session.lock().unwrap().settling = SETTLE_FRAMES;
         }
@@ -239,7 +239,7 @@ impl<Message> shader::Program<Message> for Preview {
 pub struct Shot {
     session: Arc<Mutex<Session>>,
     camera: OrbitCamera,
-    /// A request to aim the camera which nobody answered yet.
+    /// A request to aim the camera which is not answered yet.
     frame: Option<u64>,
     detail: Detail,
     colors: LodColors,

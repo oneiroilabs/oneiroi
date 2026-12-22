@@ -12,15 +12,13 @@ use crate::{
 };
 
 impl<E: Executor> Engine<E> {
-    /// The program `id` with its constant part folded: run once, here, and
-    /// what the rest reads of it put into the new program as constants.
-    /// Only what depends on a parameter is left to run.
+    /// The program `id` with its constant part folded: run once, here, and put
+    /// into the new program as constants. Only what depends on a parameter is left
+    /// to run.
     ///
-    /// For a host which loads a graph and never edits it, as a step of its
-    /// own after loading. The folded program has the same parameters and
-    /// outputs, and gives the same results under the same keys: its
-    /// constants keep the keys they were derived under, so whatever the
-    /// program shares with others is still shared.
+    /// For a host which loads a graph and never edits it. The folded program has
+    /// the same parameters and outputs and gives the same results. Its constants
+    /// keep their keys, so they are still shared with other programs.
     pub fn fold(&mut self, id: ProgramId) -> ProgramId {
         let program = self.programs.get(id);
         let statics = &*self.statics.find(&self.programs, id);

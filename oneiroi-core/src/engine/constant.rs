@@ -9,15 +9,13 @@ use crate::{
     store::ContentKey,
 };
 
-/// What of a program does not depend on its parameters, found once for
-/// every instance of it and every value they are set to.
+/// What of a program does not depend on its parameters, found once for all of
+/// its instances.
 ///
-/// Values a host does not expose are constants of the program, so most of
-/// a graph is usually constant. Its keys are derived here once, an edit of
-/// a parameter derives again only what depends on that parameter, and the
-/// boundary of the constant part, which everything else reads of it, is
-/// pinned in the store for as long as the program is there: it is never
-/// computed twice, and planning does not even look at it anymore.
+/// Values a host does not expose are constants, so most of a graph usually is
+/// one. Its keys are derived here once, and the values the rest of the program
+/// reads of it are pinned in the store for as long as the program is there. An
+/// edit of a parameter then only looks at what depends on that parameter.
 pub(super) struct Statics {
     /// Whether each slot depends on a parameter.
     pub(super) dynamic: Vec<bool>,
@@ -30,9 +28,8 @@ pub(super) struct Statics {
     /// The outputs which depend on some parameter: the only ones planned
     /// once the boundary is pinned.
     pub(super) dynamic_outputs: Vec<usize>,
-    /// The constant slots the rest reads, and the constant outputs with
-    /// what comes along with them: all of the constant part that is ever
-    /// needed once it ran.
+    /// The constant slots the rest reads, and the constant outputs with their
+    /// companions: all that is needed of the constant part once it ran.
     pub(super) constant_boundary: Vec<SlotId>,
     /// Lives as long as the program: what it pins stays for that long.
     alive: Arc<()>,
@@ -77,8 +74,8 @@ impl Statics {
             keys.derive_op(programs, program, index);
         }
 
-        // What of the constant part is read by what is not, and the
-        // constant outputs with the values they come along with.
+        // What the rest reads of the constant part, and the constant outputs with
+        // their companions.
         let mut constant_boundary = Vec::new();
         for op in &dynamic_ops {
             constant_boundary.extend(

@@ -225,8 +225,7 @@ impl DrawStage {
         );
     }
 
-    /// Makes everything a view needs whatever it draws, and forgets what it
-    /// drew before.
+    /// Makes what every kind of view needs, and forgets what it drew before.
     fn fit_view(&mut self, preparing: &Preparing<'_>) {
         let Preparing {
             index,

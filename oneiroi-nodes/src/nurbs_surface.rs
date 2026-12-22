@@ -263,9 +263,9 @@ fn cubic(quadratic: [Vec4; 3]) -> [Vec4; 4] {
     ]
 }
 
-/// Into how many pieces of at most a quarter turn `degrees` is cut. A
-/// piece of a circle is exact either way, but past a half turn it is not
-/// a rational quadratic with positive weights anymore.
+/// How many arcs of at most a quarter turn `degrees` is cut into. Each is
+/// exact. Past a half turn an arc is no rational quadratic with positive
+/// weights.
 fn quarter_turns(degrees: f32) -> usize {
     ((degrees.abs() / 90.0).ceil() as usize).max(1)
 }

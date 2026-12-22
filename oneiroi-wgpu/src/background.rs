@@ -21,9 +21,8 @@ use std::{
 /// What is being built on another thread, by a key each: `T` once a key
 /// is done.
 pub(crate) struct Background<K, T> {
-    /// In a mutex only so that whoever holds it can be shared between
-    /// threads. It is only ever reached through `&mut self`, which never
-    /// waits for the lock.
+    /// In a mutex only to make this `Sync`. It is only reached through `&mut self`,
+    /// which never waits for the lock.
     done: Mutex<Receiver<(K, T)>>,
     pending: HashSet<K>,
     /// What the thread has not started on yet, in the order it takes them.
@@ -67,8 +66,8 @@ where
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         let next = queue.keys.pop_front();
-                        // Closed under the same lock, so that nothing is
-                        // pushed which the thread does not see anymore.
+                        // Closed under the same lock, so that nothing is pushed after the thread
+                        // looked for the last time.
                         queue.closed = next.is_none();
                         next
                     };
@@ -76,7 +75,7 @@ where
                         break;
                     };
                     let built = build(&key);
-                    // Nobody is waiting anymore when the receiver is gone.
+                    // The receiver is gone, so there is nothing left to build for.
                     if send.send((key, built)).is_err() {
                         return;
                     }
@@ -187,7 +186,7 @@ struct Keys {
     made: HashSet<u64>,
 }
 
-/// What tells a pipeline apart: its source and whatever else it is made
+/// What tells a pipeline apart: its source and everything else it is made
 /// for, hashed the same in every run.
 fn key(what: impl Hash) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};

@@ -312,10 +312,10 @@ fn every_part_of_an_id_changes_its_hash() {
     assert_ne!(id.hash(7), id.hash(8));
 }
 
-/// Distribute Points and then Instance on Points make no point at all:
-/// every part of the shape carries its recipe, and the shape put on the
-/// points comes along by reference, as for copies. Nothing but a view
-/// can make the copies yet, so whatever wants them as values is refused.
+/// Distribute Points and then Instance on Points make no point at all: every
+/// element of the shape carries its recipe, and the shape put on the points is
+/// passed by reference, as for copies. Only a view can make the copies, so a
+/// node which wants them as values is refused.
 #[test]
 fn instances_on_spread_points_are_a_recipe_per_part() {
     use oneiroi_core::{engine::Engine, node::NodeRegistry, program::ProgramBuilder};

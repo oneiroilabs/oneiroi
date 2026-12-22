@@ -7,7 +7,8 @@ use crate::{
     types::{CopyTotal, DataType},
 };
 
-/// The inputs handed to a [`CpuKernel`], in the order of [`NodeDef::inputs`].
+/// The inputs handed to a [`CpuKernel`](super::CpuKernel), in the order of
+/// [`NodeDef::inputs`].
 ///
 /// Grouped inputs come with their offsets: every group starts at an index
 /// of the elements, and the last offset is where the last group ends.
@@ -203,7 +204,8 @@ impl<'a> Inputs<'a> {
     }
 }
 
-/// The outputs a [`CpuKernel`] fills, in the order of [`NodeDef::outputs`].
+/// The outputs a [`CpuKernel`](super::CpuKernel) fills, in the order of
+/// [`NodeDef::outputs`].
 /// An output which is not written stays empty.
 ///
 /// They are written right into the store, where they are kept: nothing is
@@ -230,8 +232,8 @@ impl<'a> Outputs<'a> {
         }
     }
 
-    /// Room for `words` words of output `index` (or of what comes along
-    /// with the outputs), as it is: not zeroed.
+    /// Room for `words` words of output `index`, or of a companion of the outputs.
+    /// Not zeroed.
     fn words(&mut self, index: usize, words: usize) -> &'a mut [u32] {
         assert!(
             !self.written[index],

@@ -260,8 +260,8 @@ fn xyz(inputs: &GizmoInputs) -> Option<[Vec<f32>; 3]> {
     ])
 }
 
-/// Every list as long as it takes to hold the element, repeating its last
-/// number as it did before, and the element set.
+/// Sets the element in every list, made long enough to hold it by repeating its
+/// last number.
 fn combine_xyz_dragged(inputs: &GizmoInputs, handle: &Handle, to: Point) -> Vec<Edit> {
     let Some(mut axes) = xyz(inputs) else {
         return Vec::new();

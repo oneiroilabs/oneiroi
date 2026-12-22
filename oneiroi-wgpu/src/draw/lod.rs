@@ -77,7 +77,7 @@ pub(super) struct LodBuffers {
 /// What the LOD prepass of a view binds, see [`LodShader`]: the page,
 /// which all views of a dispatch share, and an element of each binding
 /// array. Those are its [`LodArgs`], for copies the page of the rows,
-/// the one of the offsets of the groups, the [`CopyArgs`] and where
+/// the one of the offsets of the groups, the [`CopyArgs`](oneiroi_core::shader::CopyArgs) and where
 /// the visible ones are, and then the records, the sorted list and the
 /// state.
 pub(super) struct ViewPrepass {

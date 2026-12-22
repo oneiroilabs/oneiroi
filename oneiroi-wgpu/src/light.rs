@@ -253,8 +253,8 @@ impl SunShadow {
 }
 
 impl Environment {
-    /// Prefilters `sky` on the GPU: submitted at once, nothing waits for
-    /// it, and whatever draws with it after runs after it.
+    /// Prefilters `sky` on the GPU. Submitted at once, so what is submitted later
+    /// can draw with it.
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, sky: &Sky) -> Self {
         Self::prefiltered(device, queue, *sky, 1.0, Source::Sky(sky.radiance_wgsl()))
     }

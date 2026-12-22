@@ -22,7 +22,7 @@ use crate::{
 /// - group 0, binding 0: every page, a read-write `binding_array<Page>`
 ///   where a `Page` holds `words: array<u32>`
 /// - group 1, binding 0: the calls, a read-only `array<u32>` with a dynamic
-///   offset of at most [`CALL_WINDOW`] words. A binding array and a
+///   offset of at most [`CALL_WINDOW`](super::CALL_WINDOW) words. A binding array and a
 ///   dynamic offset can not share a group. A call is
 ///   [`call_words`](ComputeShader::call_words) long: page, offset and
 ///   length in words of every input, then page and offset of its output
@@ -48,7 +48,7 @@ pub fn stage_entry(index: usize) -> String {
 /// they go, bound like a [`ComputeShader`]. A call is 7 words: page and
 /// offset it copies from, how many words, page and offset it copies to,
 /// and what is added to each word after it is clamped to the last one:
-/// `min(word, clamp) + add`, see [`Piece`](crate::engine::Piece).
+/// `min(word, clamp) + add`, see [`Piece`](crate::engine::GatherRange).
 pub const GATHER: &str = include_str!("wgsl/gather.wgsl");
 
 /// How many words a call of [`GATHER`] takes.

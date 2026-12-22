@@ -172,11 +172,10 @@ fn lod_look_point_of(line: u32, step: u32) -> u32 {
     return row * LOD_LINE_POINTS + across * 2u;
 }
 
-// What `lod_edge_of` adds up of a line, point by point: where it starts,
-// the two points before, how long it is so far, in space and in pixels,
-// and the most it bends.
-// Kept as it goes instead of holding all of its points, which would take
-// more registers than there are.
+// What `lod_edge_of` adds up of a line, point by point: where it starts, the
+// two points before, how long it is so far, in space and in pixels, and the
+// most it bends. Holding all of its points would take more registers than
+// there are.
 struct LodLine {
     first: vec3<f32>,
     before: vec4<f32>,
@@ -308,9 +307,10 @@ fn lod_look_across(sub: Sub, u: f32) -> array<vec4<f32>, 3> {
 
 // Looks at the four edges of a piece, at the lines through its middle both
 // ways, and at how twisted its quarters are. The edges say how many steps
-// each of them gets, so that a piece next to it agrees. The middle lines tell how large the inside is
-// where that is more than the edges: a sphere of a single patch has its
-// poles for edges, which are points, and its equator in the middle.
+// each of them gets, so that a piece next to it agrees. The middle lines tell
+// how large the inside is where that is more than the edges: a sphere of a
+// single patch has its poles for edges, which are points, and its equator in
+// the middle.
 //
 // The piece is hidden when all of those points are beyond the same side
 // of what the camera sees, with room to spare for what bulges out

@@ -143,8 +143,8 @@ impl<E: Executor> Engine<E> {
             }
         }
 
-        // Offsets the CPU has are put together there, so that whoever reads
-        // them later does not have to ask the backend.
+        // Offsets the CPU has are put together there, so that reading them later does
+        // not need the backend.
         let resident = groups.iter().all(|groups| {
             self.store.get(*groups).is_none_or(|handle| handle.len == 0)
                 || self.store.is_resident(*groups)

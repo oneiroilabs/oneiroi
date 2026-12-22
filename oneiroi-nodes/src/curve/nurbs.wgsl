@@ -20,10 +20,6 @@ fn nurbs_knot(curve: u32, k: u32) -> f32 {
     return in_knots(in_knots_start(group) + k);
 }
 
-
-
-
-// De Boor's algorithm with another parameter on every level.
 // The first control point of a span, which it is computed relative to,
 // as `span_origin`.
 fn nurbs_origin(curve: u32, span: u32) -> vec3<f32> {
@@ -44,6 +40,8 @@ fn nurbs_moved(point: vec4<f32>, origin: vec3<f32>) -> vec4<f32> {
     return point - vec4<f32>(origin * point.w, 0.0);
 }
 
+// The blossom of the span at the three parameters `at`: de Boor's algorithm
+// with another parameter on every level.
 fn nurbs_blossom(curve: u32, span: u32, at: vec3<f32>, origin: vec3<f32>) -> vec4<f32> {
     let first = in_points_start(curve) + span - 3u;
     var d = array<vec4<f32>, 4>(
