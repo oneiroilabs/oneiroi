@@ -25,8 +25,8 @@ use oneiroi_core::{
 use oneiroi_graph::{Context, Graph, JOINED, NodeId, NodeKind, Value};
 use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 use oneiroi_wgpu::{
-    AutoDetail, DrawStage, DrawView, GpuExecutor, PipelineCache, ViewMaterial, ViewRun,
-    light::HDR_FORMAT, orbit::OrbitCamera,
+    AutoDetail, DrawStage, DrawView, GpuExecutor, PipelineCache, SharedMaterial, ViewMaterial,
+    ViewRun, light::HDR_FORMAT, orbit::OrbitCamera,
 };
 
 const USAGE: &str = "\
@@ -423,13 +423,14 @@ impl Bench {
             &self.device,
             self.registry.drawables(),
             &[
-                (default.wgsl.clone(), default.structure, default.settings, 0),
-                (
-                    standard.wgsl,
-                    standard.structure,
-                    MaterialSettings::default(),
-                    0,
-                ),
+                SharedMaterial {
+                    wgsl: default.wgsl.clone(),
+                    structure: default.structure,
+                    settings: default.settings,
+                    constants: 0,
+                    textures: 0,
+                },
+                SharedMaterial::new(&standard, MaterialSettings::default()),
             ],
         );
         stage.wait_for_pipelines();

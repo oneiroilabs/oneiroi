@@ -27,6 +27,9 @@ pub struct Image {
     pub color: ColorSpace,
 }
 
+/// The endings of the files [`Image::decode`] reads.
+pub const IMAGE_EXTENSIONS: [&str; 3] = ["png", "jpg", "jpeg"];
+
 impl Image {
     /// What stands in for an image which is not there (yet): squares of
     /// magenta and grey, which nobody mistakes for the image.
@@ -610,7 +613,10 @@ impl ImageLoader {
                 let load = |path: PathBuf, color| {
                     let image = std::fs::read(&path)
                         .map_err(|error| format!("{}: {error}", path.display()))
-                        .and_then(|bytes| Image::decode(&bytes, color));
+                        .and_then(|bytes| {
+                            Image::decode(&bytes, color)
+                                .map_err(|error| format!("{}: {error}", path.display()))
+                        });
                     Loaded { path, color, image }
                 };
                 loop {

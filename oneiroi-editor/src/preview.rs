@@ -7,7 +7,6 @@
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex},
-    thread::JoinHandle,
 };
 
 use glam::{Vec2, Vec3};
@@ -26,15 +25,16 @@ use oneiroi_core::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DetailBudget, DrawStage, DrawView, Instanced, MeshData, MeshPreview, PipelineCache,
-    Scattered, ViewMaterial, ViewRun,
+    Scattered, SharedMaterial, ViewMaterial, ViewRun,
     bake::{BakeMaterial, Baker},
     images::ImageId,
-    light::{Environment, Equirect, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper, read_hdr},
+    light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
     orbit::OrbitCamera,
 };
 
 use crate::document::{Drawn, Session, Shown};
-use crate::textures::Textures;
+use crate::environment::EnvironmentLoader;
+use crate::textures::{Textures, wake};
 
 /// How finely surfaces are drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -281,29 +281,6 @@ fn pipeline_cache_dir() -> Option<std::path::PathBuf> {
     base.map(|base| base.join("oneiroi").join("pipelines"))
 }
 
-/// Reads the image of the light around which `ONEIROI_ENVIRONMENT` names,
-/// a Radiance `.hdr` file, on a thread of its own. Without one the preview
-/// is lit by the default sky.
-fn load_environment() -> Option<JoinHandle<Result<Equirect, String>>> {
-    let path = std::path::PathBuf::from(std::env::var_os("ONEIROI_ENVIRONMENT")?);
-    Some(std::thread::spawn(move || {
-        std::fs::read(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| read_hdr(&bytes).map_err(|error| error.to_string()))
-            .map_err(|error| format!("could not read {}: {error}", path.display()))
-    }))
-}
-
-/// How much brighter than it is stored an image of the light around is
-/// drawn, before the exposure of 9.7 EV: `ONEIROI_ENVIRONMENT_INTENSITY`,
-/// 1000 unless it says otherwise, about what Bevy's examples use.
-fn environment_intensity() -> f32 {
-    std::env::var("ONEIROI_ENVIRONMENT_INTENSITY")
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(1000.0)
-}
-
 pub struct PreviewPipeline {
     stage: DrawStage,
     mesh: MeshPreview,
@@ -311,9 +288,9 @@ pub struct PreviewPipeline {
     /// screen: everything is drawn into light first.
     tonemapper: Tonemapper,
     environment: Environment,
-    /// An image of the light around being read on another thread, which
-    /// replaces the sky once it is there.
-    loading: Option<JoinHandle<Result<Equirect, String>>>,
+    /// Makes the light which was picked ready on another thread, and
+    /// replaces `environment` with it.
+    lights: EnvironmentLoader,
     drawing: Drawing,
     /// The generation of the session the mesh was uploaded for.
     uploaded: Option<u64>,
@@ -440,7 +417,7 @@ impl Bakes {
         let errors = baker.take_errors();
         drop(bakes);
         drop(todo);
-        session.image_errors.extend(errors);
+        session.bake_errors.extend(errors);
         session.baking = self.states.contains(&BakeState::Waiting);
     }
 
@@ -476,7 +453,7 @@ impl Pipeline for PreviewPipeline {
             mesh: MeshPreview::new(device, HDR_FORMAT),
             tonemapper: Tonemapper::new(device, queue, format),
             environment,
-            loading: load_environment(),
+            lights: EnvironmentLoader::new(),
             drawing: Drawing::Nothing,
             uploaded: None,
             bounds: (0.0, 0.0, 1.0, 1.0),
@@ -577,25 +554,16 @@ impl Shot {
                 device,
                 registry.drawables(),
                 &[
-                    (default.wgsl.clone(), default.structure, default.settings, 0),
-                    (
-                        standard.wgsl,
-                        standard.structure,
-                        MaterialSettings::default(),
-                        0,
-                    ),
-                    (
-                        default_baked_material().wgsl.clone(),
-                        default_baked_material().structure,
-                        MaterialSettings::default(),
-                        default_baked_material().textures.len() as u32,
-                    ),
-                    (
-                        tiled.wgsl,
-                        tiled.structure,
-                        MaterialSettings::default(),
-                        tiled.textures.len() as u32,
-                    ),
+                    SharedMaterial {
+                        wgsl: default.wgsl.clone(),
+                        structure: default.structure,
+                        settings: default.settings,
+                        constants: 0,
+                        textures: 0,
+                    },
+                    SharedMaterial::new(&standard, MaterialSettings::default()),
+                    SharedMaterial::new(default_baked_material(), MaterialSettings::default()),
+                    SharedMaterial::new(&tiled, MaterialSettings::default()),
                 ],
             );
         }
@@ -616,25 +584,19 @@ impl Shot {
         }
         session.receive_times();
 
-        // The image of the light around, once it is read.
-        if pipeline
-            .loading
-            .as_ref()
-            .is_some_and(|loading| loading.is_finished())
-            && let Some(loading) = pipeline.loading.take()
-        {
-            let loaded = loading
-                .join()
-                .unwrap_or_else(|_| Err("reading the environment panicked".into()));
-            match loaded {
-                Ok(image) => {
-                    let environment =
-                        Environment::from_equirect(device, queue, &image, environment_intensity());
-                    pipeline.stage.use_environment(environment.clone());
-                    pipeline.environment = environment;
-                }
-                Err(error) => eprintln!("oneiroi: {error}"),
-            }
+        // The light which was picked, once it is ready.
+        if let Some(environment) = pipeline.lights.update(
+            session.environment.as_ref(),
+            &pipeline.environment,
+            device,
+            queue,
+        ) {
+            pipeline.stage.use_environment(environment.clone());
+            pipeline.environment = environment;
+        }
+        if session.light != *pipeline.lights.light() {
+            session.light = pipeline.lights.light().clone();
+            wake();
         }
 
         let mut camera = self.camera;
@@ -690,7 +652,13 @@ impl Shot {
         let images = pipeline.stage.images(device, queue);
         let images_changed = pipeline.textures.update(images, device, queue);
         if images_changed {
-            session.image_errors = pipeline.textures.errors().map(Into::into).collect();
+            session.bake_errors.clear();
+        }
+        // What went wrong is shown by the interface, which was laid out
+        // before this was known.
+        if session.image_errors != pipeline.textures.errors() {
+            session.image_errors = pipeline.textures.errors().to_vec();
+            wake();
         }
 
         pipeline.drawing = Drawing::Nothing;

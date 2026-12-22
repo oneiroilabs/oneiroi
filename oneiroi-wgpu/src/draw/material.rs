@@ -5,7 +5,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
-    material::{AlphaMode, Faces, MaterialSettings},
+    material::{AlphaMode, Faces, Generated, MaterialSettings},
     node::{Drawable, Topology},
     shader::{
         IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
@@ -23,6 +23,32 @@ use crate::{
     images::{ImageId, Images, image_access, page_count},
     light::{Environment, Sky, SunShadow, lighting_layout},
 };
+
+/// A material many surfaces are drawn with, compiled before any is: see
+/// [`DrawStage::compile_materials_in_background`].
+#[derive(Clone)]
+pub struct SharedMaterial {
+    pub wgsl: Arc<str>,
+    pub structure: u64,
+    pub settings: MaterialSettings,
+    /// How many constants and images it reads: where a shader finds its
+    /// images depends on both.
+    pub constants: u32,
+    pub textures: u32,
+}
+
+impl SharedMaterial {
+    /// `material`, which was generated with `settings`.
+    pub fn new(material: &Generated, settings: MaterialSettings) -> Self {
+        Self {
+            wgsl: material.wgsl.clone(),
+            structure: material.structure,
+            settings,
+            constants: material.constants.len() as u32,
+            textures: material.textures.len() as u32,
+        }
+    }
+}
 
 /// The material a view draws its value with, see
 /// [`DrawStage::use_material`].
@@ -452,15 +478,12 @@ impl DrawStage {
     /// Compiles the pipelines of `materials` for every surface among
     /// `drawables` on another thread, in colour and depth: the ones many
     /// surfaces are drawn with, like the default and the standard
-    /// materials, so that none of them waits for its shader. Each is
-    /// `(wgsl, structure, settings, textures)`, see [`ViewMaterial`], of a
-    /// material which reads no constants and `textures` images, like a
-    /// baked one.
+    /// materials, so that none of them waits for its shader.
     pub fn compile_materials_in_background<'a>(
         &mut self,
         device: &wgpu::Device,
         drawables: impl IntoIterator<Item = &'a Drawable>,
-        materials: &[(Arc<str>, u64, MaterialSettings, u32)],
+        materials: &[SharedMaterial],
     ) {
         let lod = Kind::Lod(match self.mesh_shaders {
             true => oneiroi_core::shader::LodMethod::MeshShader,
@@ -473,12 +496,14 @@ impl DrawStage {
                 continue;
             }
             for kind in [lod, Kind::Fixed] {
-                for (wgsl, structure, settings, textures) in materials {
-                    let depth = match settings.alpha_mode {
-                        AlphaMode::Mask => *structure,
+                for material in materials {
+                    let depth = match material.settings.alpha_mode {
+                        AlphaMode::Mask => material.structure,
                         AlphaMode::Opaque => OPAQUE_DEPTH,
                     };
-                    for (structure, pass) in [(*structure, Pass::Color), (depth, Pass::Depth)] {
+                    for (structure, pass) in
+                        [(material.structure, Pass::Color), (depth, Pass::Depth)]
+                    {
                         let key = (drawable.ty.name, kind, structure, pass, access);
                         if self.materials.contains_key(&key)
                             || jobs.iter().any(|job: &MaterialJob| job.key == key)
@@ -488,10 +513,11 @@ impl DrawStage {
                         jobs.push(MaterialJob {
                             key,
                             drawable: *drawable,
-                            wgsl: wgsl.clone(),
-                            settings: *settings,
-                            constants: 0,
-                            textures: *textures,
+                            wgsl: material.wgsl.clone(),
+                            settings: material.settings,
+                            // A shader finds its images behind them.
+                            constants: material.constants,
+                            textures: material.textures,
                             images: access,
                         });
                     }

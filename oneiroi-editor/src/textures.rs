@@ -33,6 +33,12 @@ pub fn changed() -> impl Stream<Item = ()> {
     })
 }
 
+/// Has the editor show what the preview found out while it was drawn, or
+/// draw it again.
+pub fn wake() {
+    let _ = WAKE.0.unbounded_send(());
+}
+
 /// The images of the preview, by the path and colour space they are read
 /// with.
 pub struct Textures {
@@ -54,9 +60,7 @@ impl Default for Textures {
 impl Textures {
     pub fn new() -> Self {
         Self {
-            loader: ImageLoader::new(|| {
-                let _ = WAKE.0.unbounded_send(());
-            }),
+            loader: ImageLoader::new(wake),
             ids: HashMap::new(),
             loading: 0,
             errors: Vec::new(),
@@ -102,9 +106,9 @@ impl Textures {
         changed
     }
 
-    /// Why images could not be loaded, one line each.
-    pub fn errors(&self) -> impl Iterator<Item = &str> {
-        self.errors.iter().map(|(_, error)| error.as_str())
+    /// Why images could not be loaded, by their path.
+    pub fn errors(&self) -> &[(Arc<str>, String)] {
+        &self.errors
     }
 
     /// Where the images of `textures` are, in their order: the checker

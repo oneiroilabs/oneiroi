@@ -106,6 +106,8 @@ pub const EV100_UNEXPOSED: f32 = -0.263_034_4;
 
 /// The texels along a side of the largest mip of the glossy cube map.
 const GLOSSY_SIZE: u32 = 128;
+/// The most light a texel of an image of the light around can hold.
+const BRIGHTEST: f32 = 65504.0;
 /// From the size down to 1 texel, each mip for a rougher surface.
 const GLOSSY_MIPS: u32 = GLOSSY_SIZE.ilog2() + 1;
 /// GGX samples per texel of a mip.
@@ -572,6 +574,18 @@ impl Environment {
         self.intensity * self.sky.exposure()
     }
 
+    /// How much brighter the light from around is drawn than it is stored.
+    pub fn intensity(&self) -> f32 {
+        self.intensity
+    }
+
+    /// Draws the light from around `intensity` times as bright as it is
+    /// stored from now on, see [`Environment::from_equirect`]. Nothing is
+    /// prefiltered again for it.
+    pub fn set_intensity(&mut self, intensity: f32) {
+        self.intensity = intensity;
+    }
+
     /// Lights what is drawn with it next as seen from `eye`, see
     /// [`eye_of`](oneiroi_core::shader::eye_of), in the shadows the sun
     /// casts into [`Environment::shadow_map`] from `shadow`, if any.
@@ -745,7 +759,11 @@ fn upload_equirect(device: &wgpu::Device, queue: &wgpu::Queue, image: &Equirect)
     let texels: Vec<[u16; 4]> = image
         .texels
         .iter()
-        .map(|&[r, g, b]| [r, g, b, 1.0].map(|channel| half::f16::from_f32(channel).to_bits()))
+        .map(|&[r, g, b]| {
+            // A sun can be brighter than half floats go: infinite light
+            // would spread over everything it is blurred into.
+            [r, g, b, 1.0].map(|channel| half::f16::from_f32(channel.min(BRIGHTEST)).to_bits())
+        })
         .collect();
     queue.write_texture(
         texture.as_image_copy(),
