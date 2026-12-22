@@ -330,6 +330,8 @@ pub struct ShapeSummary {
     /// Center and radius around each group, a negative radius for an
     /// empty one.
     pub spheres: Vec<[f32; 4]>,
+    /// See [`Drawable::single_step_error`].
+    pub single_step_error: Option<f32>,
     pub elements: u32,
     /// How many elements the longest group has.
     pub slots: u32,
@@ -569,6 +571,7 @@ impl Session {
             self.summaries.push(ShapeSummary {
                 key,
                 spheres,
+                single_step_error: (drawable.single_step_error)(&words),
                 elements: len as u32,
                 slots: ranges
                     .iter()

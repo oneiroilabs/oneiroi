@@ -9,6 +9,11 @@ struct InstanceArgs {
     // How many elements the shape has, and its longest group.
     elements: u32,
     slots: u32,
+    // How far from its origin the shape reaches, and how far it is off
+    // when each of its patches is drawn with a single step, both at scale
+    // 1: less than 0 where some patch takes more however small it is.
+    reach: f32,
+    single_step_error: f32,
 }
 
 @group(0) @binding(3) var<storage, read> instance_rows: array<u32>;

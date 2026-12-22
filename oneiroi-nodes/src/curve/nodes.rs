@@ -834,6 +834,7 @@ pub fn register(registry: &mut NodeRegistry) {
         topology: Topology::Line,
         wgsl: concat!(include_str!("curve.wgsl"), include_str!("curve_line.wgsl")),
         bounds: curve_bounds,
+        single_step_error: |_| None,
         split: false,
         meters: false,
         scatter: None,

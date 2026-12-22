@@ -17,9 +17,6 @@ struct LodArgs {
     runs: u32,
     groups: u32,
     mirrored: u32,
-    padding_0: u32,
-    padding_1: u32,
-    padding_2: u32,
 }
 
 @group(0) @binding(0) var<storage, read> page: array<u32>;
@@ -82,6 +79,28 @@ fn lod_scale(position: vec3<f32>) -> f32 {
     let m = args.view_projection;
     let w = m[0].w * position.x + m[1].w * position.y + m[2].w * position.z + m[3].w;
     return length(vec3<f32>(m[0].y, m[1].y, m[2].y)) * 0.5 * args.viewport.y / max(w, 1e-4);
+}
+
+// Whether nothing within `reach` of `center` takes more than one step:
+// drawn with a single one it is at most `off` away from what it should be
+// in space, which is less than was asked for on screen. Only where that is
+// all there is to find out: where nothing can be turned away, and nothing
+// is as far beside what the camera sees as `lod_beyond` asks for.
+fn lod_is_small(center: vec3<f32>, reach: f32, off: f32) -> bool {
+    let rows = transpose(args.view_projection);
+    let clip = args.view_projection * vec4<f32>(center, 1.0);
+    let nearest = clip.w - reach * length(rows[3].xyz);
+    if (any(args.eye != vec4<f32>(0.0)) || nearest <= 1e-4) {
+        return false;
+    }
+    // How far from the middle of the screen anything can be.
+    let beside = (abs(clip.xy) + reach * vec2<f32>(length(rows[0].xyz), length(rows[1].xyz))) / nearest;
+    if (any(beside > vec2<f32>(1.5))) {
+        return false;
+    }
+    // `lod_scale` where it is most, with room for rounding.
+    let scale = length(rows[1].xyz) * 0.5 * args.viewport.y / nearest;
+    return off * scale * 1.001 <= args.error;
 }
 
 fn lod_level(factor: f32) -> u32 {

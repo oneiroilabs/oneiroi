@@ -313,6 +313,7 @@ fn surface_at(piece: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
 }
 ",
     bounds: |_| None,
+    single_step_error: |_| None,
     split: false,
     meters: false,
     scatter: None,
@@ -380,9 +381,19 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             shadow
         }
     );
-    assert_same_layout!(&super::draw(&instances).unwrap().wgsl, InstanceArgs {
-        rows_offset, rows, groups_offset, groups, elements, slots; _padding
-    });
+    assert_same_layout!(
+        &super::draw(&instances).unwrap().wgsl,
+        InstanceArgs {
+            rows_offset,
+            rows,
+            groups_offset,
+            groups,
+            elements,
+            slots,
+            reach,
+            single_step_error
+        }
+    );
     assert_same_layout!(&cull().unwrap(), CullArgs {
         view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices; _padding
     });

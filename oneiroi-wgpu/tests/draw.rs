@@ -1864,6 +1864,7 @@ impl Scene {
             rows: (rows_page, rows),
             groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
             spheres: &spheres,
+            single_step_error: (drawable.single_step_error)(&shape),
             elements: len as u32,
             slots,
             min_pixels,
@@ -2822,7 +2823,7 @@ fn shadowed(
     itself: bool,
     mut occluder: Option<&mut Scene>,
 ) -> (Vec<[u8; 4]>, usize) {
-    let view = receiver.auto(4.0, LodColors::Shaded);
+    let view = receiver.auto(0.25, LodColors::Shaded);
     stage.use_environment(Environment::new(&receiver.device, &receiver.queue, sky));
     receiver.material_lit(stage, "white", Faces::Front, Lighting::Lit);
     let shadow = SunShadow::around(sky, Vec3::new(0.0, 0.5, 0.0), 4.0);
