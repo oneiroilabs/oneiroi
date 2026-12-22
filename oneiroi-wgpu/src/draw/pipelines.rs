@@ -67,15 +67,41 @@ pub(super) fn compile(
     })
 }
 
-/// A material a type is drawn with, by the type, the kind of shader, the
-/// structure of the material and what is drawn: materials of the same
-/// structure share their pipeline, whatever their constants. All which
-/// need no material for their depth share [`OPAQUE_DEPTH`].
-/// The type, how its detail is decided, the
-/// [structure](oneiroi_core::material::Generated::structure) of the
-/// material, the pass, and how images are got at, which changes the layout
-/// of every material.
-pub(super) type MaterialKey = (&'static str, Kind, u64, Pass, Images);
+/// A pipeline which draws a type without a material.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct DrawKey {
+    /// The name of the type.
+    pub(super) ty: &'static str,
+    pub(super) kind: Kind,
+}
+
+impl DrawKey {
+    pub(super) fn new(drawable: &Drawable, kind: Kind) -> Self {
+        let ty = drawable.ty.name;
+        Self { ty, kind }
+    }
+}
+
+/// A pipeline which draws a type with a material. Materials of the same
+/// structure share it, whatever their constants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct MaterialKey {
+    pub(super) draw: DrawKey,
+    /// The [structure](oneiroi_core::material::Generated::structure) of
+    /// the material, or [`OPAQUE_DEPTH`].
+    pub(super) structure: u64,
+    pub(super) pass: Pass,
+    /// How images are got at, which changes the layout.
+    pub(super) images: Images,
+}
+
+impl MaterialKey {
+    /// Whether it reads constants and images: all but the depth which every
+    /// opaque material shares do.
+    pub(super) fn reads_material(&self) -> bool {
+        self.structure != OPAQUE_DEPTH
+    }
+}
 
 /// The structure of the depth pipeline every opaque material of a type
 /// shares: it draws the type without a material.
@@ -126,7 +152,12 @@ pub(super) fn compile_material(
     cache: Option<&PipelineCache>,
     job: &MaterialJob,
 ) -> Result<Pipeline, ShaderError> {
-    let (_, kind, structure, pass, _) = job.key;
+    let MaterialKey {
+        draw: DrawKey { kind, .. },
+        structure,
+        pass,
+        ..
+    } = job.key;
     let material = DrawMaterial {
         wgsl: &job.wgsl,
         settings: job.settings,
@@ -179,7 +210,7 @@ pub struct SharedPipelines(Arc<Mutex<Shared>>);
 struct Shared {
     /// The format of the stages, set by the first which compiles.
     format: Option<wgpu::TextureFormat>,
-    draw: HashMap<(&'static str, Kind), Result<Pipeline, ShaderError>>,
+    draw: HashMap<DrawKey, Result<Pipeline, ShaderError>>,
     materials: HashMap<MaterialKey, Result<Pipeline, ShaderError>>,
     cull: Option<CullPipelines>,
     scatter: HashMap<&'static str, Result<ScatterPipelines, ShaderError>>,
@@ -221,7 +252,7 @@ impl Source<'_> {
         let mut shared = shared.lock(self.format);
         shared
             .draw
-            .entry((drawable.ty.name, kind))
+            .entry(DrawKey::new(drawable, kind))
             .or_insert_with(|| compile(device, self.format, self.cache, drawable, kind))
             .clone()
     }
@@ -275,7 +306,7 @@ impl Source<'_> {
 /// or the culling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Job {
-    Draw(&'static str, Kind),
+    Draw(DrawKey),
     Cull,
 }
 
@@ -624,11 +655,12 @@ impl DrawStage {
         let surfaces = names
             .iter()
             .filter(|name| drawables[*name].topology == Topology::Surface);
+        let draw = |ty: &&'static str, kind| Job::Draw(DrawKey { ty, kind });
         let jobs: Vec<Job> = (self.cull.is_none().then_some(Job::Cull).into_iter())
-            .chain(names.iter().map(|name| Job::Draw(name, Kind::Fixed)))
-            .chain(surfaces.map(|name| Job::Draw(name, lod)))
+            .chain(names.iter().map(|ty| draw(ty, Kind::Fixed)))
+            .chain(surfaces.map(|ty| draw(ty, lod)))
             .filter(|job| match job {
-                Job::Draw(name, kind) => !self.pipelines.contains_key(&(*name, *kind)),
+                Job::Draw(key) => !self.pipelines.contains_key(key),
                 Job::Cull => true,
             })
             .collect();
@@ -648,8 +680,8 @@ impl DrawStage {
                     shared: shared.as_ref(),
                 };
                 match *job {
-                    Job::Draw(name, kind) => {
-                        Built::Draw(source.draw(&device, &drawables[name], kind))
+                    Job::Draw(DrawKey { ty, kind }) => {
+                        Built::Draw(source.draw(&device, &drawables[ty], kind))
                     }
                     Job::Cull => Built::Cull(source.cull(&device)),
                 }
@@ -707,19 +739,21 @@ impl DrawStage {
 
     fn keep(&mut self, job: Job, built: Built) {
         match (job, built) {
-            (Job::Draw(name, kind), Built::Draw(Ok(pipeline))) => {
-                self.pipelines.insert((name, kind), Some(pipeline));
+            (Job::Draw(key), Built::Draw(Ok(pipeline))) => {
+                self.pipelines.insert(key, Some(pipeline));
             }
-            (Job::Draw(_, Kind::Lod(LodMethod::MeshShader)), Built::Draw(Err(error))) => {
+            (Job::Draw(key), Built::Draw(Err(error)))
+                if key.kind == Kind::Lod(LodMethod::MeshShader) =>
+            {
                 // Drawn with vertex shaders instead, which are compiled
                 // where they are needed.
                 eprintln!("oneiroi: drawing without mesh shaders: {error}");
                 self.errors.push(error);
                 self.mesh_shaders = false;
             }
-            (Job::Draw(name, kind), Built::Draw(Err(error))) => {
+            (Job::Draw(key), Built::Draw(Err(error))) => {
                 self.errors.push(error);
-                self.pipelines.insert((name, kind), None);
+                self.pipelines.insert(key, None);
             }
             (_, Built::Cull(cull)) => self.cull = Some(cull),
             (Job::Cull, Built::Draw(_)) => {

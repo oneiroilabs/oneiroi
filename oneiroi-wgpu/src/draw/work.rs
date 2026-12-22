@@ -11,7 +11,7 @@ use super::{
     DrawStage,
     counts::COUNTED_WORDS,
     lod::{Prepass, PrepassGroup, ViewPrepass},
-    pipelines::Kind,
+    pipelines::DrawKey,
     scatter::DISPATCH_WORDS,
     times::PassKind,
     view::View,
@@ -167,7 +167,7 @@ impl DrawStage {
         // The views of a type which read the same page go through each
         // step together, as many as the binding arrays hold at a time.
         // Each also with the most groups any of them has.
-        type Together<'a> = ((&'static str, Kind), &'a Prepass, Vec<&'a ViewPrepass>, u32);
+        type Together<'a> = (DrawKey, &'a Prepass, Vec<&'a ViewPrepass>, u32);
         let mut together: Vec<Together> = Vec::new();
         for (_, prepared, prepass, _, bound) in prepasses.clone() {
             let groups = prepared.work.groups;

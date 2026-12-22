@@ -11,14 +11,15 @@ use oneiroi_core::{
 
 use super::{
     DrawStage, DrawView,
+    bound::whole,
     cull::Culling,
     instanced::{Instanced, instanced_bindings},
     lod::{LOD_EXTRA_RECORDS, LodBuffers, ViewPrepass},
     material::UsedMaterial,
-    pipelines::{Job, Kind, Pass, bucket_vertices},
+    pipelines::{DrawKey, Job, Kind, Pass, bucket_vertices},
     scatter::{ROW_WORDS, Scattered, Scattering, reach, scattered_rows, scattered_words},
     uniforms::{Slice, UniformSlot},
-    view::{BindKey, Draw, Prepared, ScatterWork, View, Work},
+    view::{BindKey, CullKey, Draw, Prepared, ScatterKey, ScatterWork, View, Work},
 };
 
 impl DrawStage {
@@ -190,20 +191,24 @@ impl DrawStage {
                 Some(_) => Kind::Lod(LodMethod::VertexPulling),
                 None => Kind::Fixed,
             };
-            let key = (drawable.ty.name, kind);
+            let key = DrawKey::new(drawable, kind);
             if self.pipelines.contains_key(&key) {
                 break kind;
             }
-            if self.is_pending(Job::Draw(key.0, kind)) {
+            if self.is_pending(Job::Draw(key)) {
                 // What is on screen is compiled before everything else: the
                 // shader of fixed steps, then the one which picks its own
                 // detail.
-                self.hurry(Job::Draw(key.0, kind));
-                self.hurry(Job::Draw(key.0, Kind::Fixed));
+                self.hurry(Job::Draw(key));
+                let fixed = DrawKey {
+                    kind: Kind::Fixed,
+                    ..key
+                };
+                self.hurry(Job::Draw(fixed));
                 // While the shader which picks its own detail compiles, the
                 // one of fixed steps draws. Until that one is there as well,
                 // nothing is drawn.
-                if kind != Kind::Fixed && self.pipelines.contains_key(&(key.0, Kind::Fixed)) {
+                if kind != Kind::Fixed && self.pipelines.contains_key(&fixed) {
                     break Kind::Fixed;
                 }
                 return;
@@ -249,7 +254,7 @@ impl DrawStage {
             }
             self.cull = Some(self.source().cull(device));
         }
-        let key = (drawable.ty.name, kind);
+        let key = DrawKey::new(drawable, kind);
         if self.pipelines[&key].is_none() {
             return;
         }
@@ -522,49 +527,30 @@ impl DrawStage {
                     let pipelines = self.scatter[scattered.source.ty.name]
                         .as_ref()
                         .expect("only made with its pipelines");
-                    let key = (
-                        [
-                            scattered.elements.0.clone(),
-                            culling.spheres.clone(),
-                            scattering.work.clone(),
-                            scattering.rows.clone(),
-                            culling.visible.clone(),
-                        ],
+                    let key = ScatterKey {
+                        elements: scattered.elements.0.clone(),
                         args,
-                    );
-                    let bind_group = match &slot.scatter_bound {
-                        Some((bound, bind_group)) if *bound == key => bind_group.clone(),
-                        _ => {
-                            fn entry(
-                                binding: u32,
-                                buffer: &wgpu::Buffer,
-                            ) -> wgpu::BindGroupEntry<'_> {
-                                wgpu::BindGroupEntry {
-                                    binding,
-                                    resource: buffer.as_entire_binding(),
-                                }
-                            }
-                            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                                label: Some("Oneiroi Scatter"),
-                                layout: &pipelines.layout,
-                                entries: &[
-                                    entry(0, scattered.elements.0),
-                                    wgpu::BindGroupEntry {
-                                        binding: 1,
-                                        resource: key.1.resource(),
-                                    },
-                                    entry(2, &culling.spheres),
-                                    entry(3, &scattering.work),
-                                    entry(4, &scattering.rows),
-                                    entry(5, &culling.visible),
-                                    entry(6, &culling.indirect),
-                                ],
-                            });
-                            self.bind_groups += 1;
-                            slot.scatter_bound = Some((key, bind_group.clone()));
-                            bind_group
-                        }
+                        spheres: culling.spheres.clone(),
+                        work: scattering.work.clone(),
+                        rows: scattering.rows.clone(),
+                        visible: culling.visible.clone(),
                     };
+                    let made = &mut self.bind_groups;
+                    let bind_group = slot.scatter_bound.get(key, made, |key| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Oneiroi Scatter"),
+                            layout: &pipelines.layout,
+                            entries: &[
+                                whole(0, &key.elements),
+                                key.args.entry(1),
+                                whole(2, &key.spheres),
+                                whole(3, &key.work),
+                                whole(4, &key.rows),
+                                whole(5, &key.visible),
+                                whole(6, &culling.indirect),
+                            ],
+                        })
+                    });
                     scatter = Some(ScatterWork {
                         source: scattered.source.ty.name,
                         bind_group,
@@ -593,48 +579,26 @@ impl DrawStage {
                         UniformSlot::Cull,
                         &args,
                     );
-                    let key = (
-                        [
-                            instanced.rows.0.clone(),
-                            culling.spheres.clone(),
-                            culling.visible.clone(),
-                        ],
+                    let key = CullKey {
+                        rows: instanced.rows.0.clone(),
                         args,
-                    );
-                    let bind_group = match &slot.cull_bound {
-                        Some((bound, bind_group)) if *bound == key => bind_group.clone(),
-                        _ => {
-                            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                                label: Some("Oneiroi Cull"),
-                                layout: &pipelines.layout,
-                                entries: &[
-                                    wgpu::BindGroupEntry {
-                                        binding: 0,
-                                        resource: instanced.rows.0.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 1,
-                                        resource: key.1.resource(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 2,
-                                        resource: culling.spheres.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 3,
-                                        resource: culling.visible.as_entire_binding(),
-                                    },
-                                    wgpu::BindGroupEntry {
-                                        binding: 4,
-                                        resource: culling.indirect.as_entire_binding(),
-                                    },
-                                ],
-                            });
-                            self.bind_groups += 1;
-                            slot.cull_bound = Some((key, bind_group.clone()));
-                            bind_group
-                        }
+                        spheres: culling.spheres.clone(),
+                        visible: culling.visible.clone(),
                     };
+                    let made = &mut self.bind_groups;
+                    let bind_group = slot.cull_bound.get(key, made, |key| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Oneiroi Cull"),
+                            layout: &pipelines.layout,
+                            entries: &[
+                                whole(0, &key.rows),
+                                key.args.entry(1),
+                                whole(2, &key.spheres),
+                                whole(3, &key.visible),
+                                whole(4, &culling.indirect),
+                            ],
+                        })
+                    });
                     cull = Some((bind_group, instances));
                 }
             }
@@ -655,35 +619,21 @@ impl DrawStage {
                 .as_ref()
                 .map(|buffers| (buffers.records.clone(), buffers.state.clone())),
         };
-        let mut entries = vec![
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: page.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: uniform.resource(),
-            },
-        ];
+        let mut entries = vec![whole(0, page), uniform.entry(1)];
         if let Some((rows, groups, args, visible)) = &extra {
             entries.extend(instanced_bindings(rows, groups, args, visible));
         }
         if let Some(buffers) = &lod_buffers {
             entries.extend(buffers.entries());
         }
-        let bind_group = match &slot.bound {
-            Some((bound, bind_group)) if *bound == bind_key => bind_group.clone(),
-            _ => {
-                let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(key.0),
-                    layout: &pipeline.layout,
-                    entries: &entries,
-                });
-                self.bind_groups += 1;
-                slot.bound = Some((bind_key.clone(), bind_group.clone()));
-                bind_group
-            }
-        };
+        let made = &mut self.bind_groups;
+        let bind_group = slot.bound.get(bind_key.clone(), made, |_| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(key.ty),
+                layout: &pipeline.layout,
+                entries: &entries,
+            })
+        });
         let material = material.and_then(|material| {
             self.material_draw(index, device, queue, material, &entries, &bind_key)
         });

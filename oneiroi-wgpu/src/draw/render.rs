@@ -4,7 +4,6 @@ use oneiroi_core::shader::{LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
 
 use super::{
     DrawStage,
-    pipelines::OPAQUE_DEPTH,
     times::PassKind,
     view::{Draw, Prepared},
 };
@@ -71,7 +70,7 @@ fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Pre
             };
             pass.set_pipeline(&pipeline.pipeline);
             pass.set_bind_group(0, &group.bind_group, &[]);
-            if key.2 != OPAQUE_DEPTH {
+            if key.reads_material() {
                 let Some(lighting) = stage.lighting_bind_group(true) else {
                     continue;
                 };
@@ -90,7 +89,7 @@ fn draw_depth(pass: &mut wgpu::RenderPass<'_>, stage: &DrawStage, prepared: &Pre
     pass.set_pipeline(&pipeline.pipeline);
     pass.set_bind_group(0, &material.bind_group, &[]);
     // A mask reads its images with the samplers of the lighting group.
-    if material.key.2 != OPAQUE_DEPTH {
+    if material.key.reads_material() {
         let Some(lighting) = stage.lighting_bind_group(true) else {
             return;
         };
