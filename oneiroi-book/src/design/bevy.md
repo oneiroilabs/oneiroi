@@ -156,5 +156,6 @@ drawn whole, and coarser up close.
 | Bevy's lights in our own lighting shader | It was that way first, with one sun and a tinted environment. It was 1 to 2 of 255 off, and every light, shadow and fog of Bevy would have to be written and kept up again |
 | Our whole shaders as WESL | Ten times slower for each material, see above |
 | Our groups behind Bevy's | Every shader of ours would have other numbers in Bevy than elsewhere |
+| Prefiltering a black sky for the stages of Bevy | Bevy brings the light, and compiling the shader for the harmonics of the sky froze the start on DX12 for 11 to 14 s (RX 7800 XT). `Environment::dark` binds cleared textures instead |
 | Joining Bevy's modules in the frame which needs it | 40 ms is several frames |
 | A `StandardMaterial` for each of our materials | Its values are uniforms and images. Ours are worked out for each pixel by the graph |
