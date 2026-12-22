@@ -159,7 +159,7 @@ impl DrawStage {
 
     /// How many pieces of a view had points of them evaluated to find how
     /// fine they are drawn, counted with [`DrawStage::triangles`]. The
-    /// others belong to instances known to be too small for more than one
+    /// others belong to copies known to be too small for more than one
     /// step.
     pub fn looked_at(&self, index: usize) -> Option<u32> {
         Some(self.counts.last(index)?.looked)

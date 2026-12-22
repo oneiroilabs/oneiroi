@@ -3,8 +3,8 @@
 use super::{
     DrawStage,
     bound::Bound,
+    copies::CopyBindings,
     cull::Culling,
-    instanced::InstanceBindings,
     lod::{LodBuffers, ViewPrepass},
     material::MaterialDraw,
     pipelines::DrawKey,
@@ -49,11 +49,11 @@ pub(super) struct Prepared {
     pub(super) work: Work,
 }
 
-/// What a view computes before it is drawn: the culling of instances
+/// What a view computes before it is drawn: the culling of copies
 /// and the LOD prepass. It is handed over for all views together, once a
 /// frame, right before the draw, see [`DrawStage::record_work`].
 pub(super) struct Work {
-    /// The bind group of the culling and how many instances it goes over.
+    /// The bind group of the culling and how many copies it goes over.
     pub(super) cull: Option<(wgpu::BindGroup, u32)>,
     /// What makes the copies on points of the view, instead of culling.
     pub(super) scatter: Option<ScatterWork>,
@@ -110,20 +110,20 @@ pub(super) struct BindKey {
     pub(super) pipeline: DrawKey,
     pub(super) page: wgpu::Buffer,
     pub(super) args: BufferRange,
-    pub(super) instances: Option<InstanceBindings>,
+    pub(super) copy_bindings: Option<CopyBindings>,
     /// The records of the prepass, which are made anew with the sorted
     /// list when they grow, and the state, made anew for more batches.
     pub(super) records: Option<(wgpu::Buffer, wgpu::Buffer)>,
 }
 
-/// What the bind group of the culling of instances is made of.
+/// What the bind group of the culling of copies is made of.
 #[derive(PartialEq)]
 pub(super) struct CullKey {
     /// The page of the rows.
     pub(super) rows: wgpu::Buffer,
     pub(super) args: BufferRange,
     pub(super) spheres: wgpu::Buffer,
-    /// Where the instances which are seen go. The arguments of the draw are
+    /// Where the copies which are seen go. The arguments of the draw are
     /// made anew together with it.
     pub(super) visible: wgpu::Buffer,
 }

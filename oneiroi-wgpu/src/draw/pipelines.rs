@@ -17,8 +17,8 @@ use oneiroi_core::{
 
 use super::{
     DrawStage,
+    copies::copy_entries,
     cull::CullPipelines,
-    instanced::instanced_entries,
     lod::{LodPipelines, Prepass, lod_entries, prepass_views},
     prepare::Preparing,
     scatter::ScatterPipelines,
@@ -422,7 +422,7 @@ fn build(
         buffer(1, wgpu::BufferBindingType::Uniform),
     ];
     if drawable.ty.prototype.is_some() {
-        entries.extend(instanced_entries(buffer));
+        entries.extend(copy_entries(buffer));
     }
     // What the prepass found, only read.
     if kind.lod().is_some() {

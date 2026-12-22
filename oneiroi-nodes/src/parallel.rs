@@ -31,7 +31,7 @@ const PART_NANOS: usize = 200_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Cost {
     /// Writing out an element after a few multiplications, like the row
-    /// of an instance.
+    /// of a copy.
     Write = 8,
     /// Moving an element somewhere else, like placing a point or a segment.
     Place = 25,
@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn small_work_is_not_split() {
-        // 10000 instance rows took 77 µs on one core: not worth a thread.
+        // 10000 copy rows took 77 µs on one core: not worth a thread.
         assert_eq!(parts(&Backwards, 10_000, 10_000, Cost::Write), 1);
         // 20 parts' worth, but no more than 4 a thread.
         assert_eq!(parts(&Backwards, 1 << 20, 500_000, Cost::Write), 16);

@@ -28,8 +28,8 @@ use oneiroi_nodes::{
     surface,
 };
 use oneiroi_wgpu::{
-    AutoDetail, DeferredExecutor, DrawSource, DrawStage, DrawView, GpuExecutor, Instanced,
-    InstancedShape, MeshData, MeshPreview, PassKind, SharedMaterial, SharedPipelines, ViewMaterial,
+    AutoDetail, CopiedShape, Copies, DeferredExecutor, DrawSource, DrawStage, DrawView,
+    GpuExecutor, MeshData, MeshPreview, PassKind, SharedMaterial, SharedPipelines, ViewMaterial,
     ViewSlice,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
@@ -1824,7 +1824,7 @@ impl Scene {
             .unwrap();
         let drawable = *self
             .registry
-            .drawable(&<TubePatch as instance::Shape>::INSTANCES)
+            .drawable(&<TubePatch as instance::Shape>::COPIES)
             .unwrap();
 
         // What the editor knows of the shape: a sphere around each group.
@@ -1857,9 +1857,9 @@ impl Scene {
             store.get(groups).unwrap(),
         );
         let rows_page = executor.page(rows.page).unwrap();
-        let instanced = Instanced {
+        let copies = Copies {
             rows: (rows_page, rows),
-            shape: InstancedShape {
+            shape: CopiedShape {
                 elements: (executor.page(elements.page).unwrap(), elements),
                 groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
                 spheres: &spheres,
@@ -1874,7 +1874,7 @@ impl Scene {
             &self.queue,
             (SIZE, SIZE),
             &drawable,
-            DrawSource::Instances(instanced),
+            DrawSource::Copies(copies),
             &view,
         );
         picture(&self.device, &self.queue, |encoder, target| {
@@ -4044,9 +4044,9 @@ fn a_triplanar_texture_is_laid_on_from_three_sides() {
             }
         }
 
-        let [world_instances, world_copies] = drawn(&mut scene, &mut stage, halved, 0);
-        let [rest_instances, rest_copies] = drawn(&mut scene, &mut stage, halved, 1);
-        assert_eq!(different(&world_copies, &rest_copies), 0, "{name}");
-        assert!(different(&world_instances, &rest_instances) > 100, "{name}");
+        let [world_copies, world_realized] = drawn(&mut scene, &mut stage, halved, 0);
+        let [rest_copies, rest_realized] = drawn(&mut scene, &mut stage, halved, 1);
+        assert_eq!(different(&world_realized, &rest_realized), 0, "{name}");
+        assert!(different(&world_copies, &rest_copies) > 100, "{name}");
     }
 }

@@ -1,4 +1,4 @@
-//! The shaders which draw values, and cull instances before that.
+//! The shaders which draw values, and cull copies before that.
 
 use std::fmt::Write;
 
@@ -12,7 +12,7 @@ use crate::{
         FRUSTUM, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate,
         validate_with,
     },
-    types::{DataType, InstanceRow},
+    types::{CopyRow, DataType},
 };
 
 /// A shader which draws the elements of a [`Drawable`] type straight out
@@ -41,19 +41,19 @@ const LIGHTING: &str = include_str!("wgsl/lighting.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
 
-/// What a draw shader of instances has besides the rest: where the rows
+/// What a draw shader of copies has besides the rest: where the rows
 /// and the offsets of the groups of the shape are, and turning.
-const INSTANCED: &str = include_str!("wgsl/instanced.wgsl");
+const COPIES_WGSL: &str = include_str!("wgsl/copies.wgsl");
 
 /// Writes how a draw shader gets to the pieces it draws: the structs, `fn
 /// element(index: u32)` and the functions of the drawable. Returns the
 /// type of a piece.
 ///
-/// A piece of instances is a piece of the shape with the transform of its
-/// instance: the elements of all instances are counted one after the
+/// A piece of copies is a piece of the shape with the transform of its
+/// copy: the elements of all copies are counted one after the
 /// other, and the row of one is found by where the rows start. Its points
 /// are the ones of the shape, turned, scaled and moved. Everything which
-/// works on pieces, like choosing their detail, then sees each instance
+/// works on pieces, like choosing their detail, then sees each copy
 /// where it is.
 pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &'static str {
     let _ = writeln!(out, "{ROTATE_WGSL}");
@@ -95,61 +95,61 @@ pub(super) fn draw_pieces(out: &mut String, drawable: &Drawable, lod: bool) -> &
 
     declare(out, &mut declared, shape);
     declare(out, &mut declared, ty);
-    let _ = writeln!(out, "{INSTANCED}");
+    let _ = writeln!(out, "{COPIES_WGSL}");
     let _ = writeln!(
         out,
-        "struct Placed {{\n    piece: {shape},\n    transform: Similarity,\n    // Of the instance, the same from frame to frame.\n    number: u32,\n}}\n
+        "struct Placed {{\n    piece: {shape},\n    transform: Similarity,\n    // Of the copy, the same from frame to frame.\n    number: u32,\n}}\n
 
-fn instance_row(index: u32) -> {row} {{
-    let base = instance_args.rows_offset + index * {row_words}u;
+fn copy_row(index: u32) -> {row} {{
+    let base = copy_args.rows_offset + index * {row_words}u;
     return {read_row};
 }}
 
-// Every visible instance has `slots` places for pieces, as many as the
+// Every visible copy has `slots` places for pieces, as many as the
 // longest group of the shape has. Those beyond its own group are empty.
 fn piece_count() -> u32 {{
-    return instance_visible[0] * instance_args.slots;
+    return visible_copies[0] * copy_args.slots;
 }}
 
-fn instance_of(index: u32) -> {row} {{
-    return instance_row(instance_visible[1u + index / instance_args.slots]);
+fn copy_of(index: u32) -> {row} {{
+    return copy_row(visible_copies[1u + index / copy_args.slots]);
 }}
 
 fn piece_present(index: u32) -> bool {{
-    let row = instance_of(index);
-    let start = instance_group_start(row.group);
-    return start + index % instance_args.slots < instance_group_end(row.group);
+    let row = copy_of(index);
+    let start = copy_group_start(row.group);
+    return start + index % copy_args.slots < copy_group_end(row.group);
 }}
 
 fn element(index: u32) -> Placed {{
-    let at = instance_visible[1u + index / instance_args.slots];
-    let row = instance_row(at);
-    let base = args.offset + (instance_group_start(row.group) + index % instance_args.slots) * {words}u;
-    let number = select(at, row.first, instance_args.scattered != 0u);
+    let at = visible_copies[1u + index / copy_args.slots];
+    let row = copy_row(at);
+    let base = args.offset + (copy_group_start(row.group) + index % copy_args.slots) * {words}u;
+    let number = select(at, row.first, copy_args.scattered != 0u);
     return Placed({read}, row.transform, number);
 }}
 ",
         shape = shape.wgsl,
         row = ty.wgsl,
         row_words = ty.words,
-        read_row = read_element(ty, "instance_rows", "base"),
+        read_row = read_element(ty, "copy_rows", "base"),
         words = shape.words,
         read = read_element(shape, "page", "base"),
     );
     if lod {
         let _ = writeln!(
             out,
-            "// Whether the instance of a piece is known to be so small that every
+            "// Whether the copy of a piece is known to be so small that every
 // piece of it takes a single step.
 fn piece_is_small(index: u32) -> bool {{
-    let t = instance_of(index).transform;
+    let t = copy_of(index).transform;
     let scale = abs(t.scale);
-    return instance_args.single_step_error >= 0.0
+    return copy_args.single_step_error >= 0.0
         && lod_is_small(
             t.offset,
-            instance_args.reach * scale,
-            instance_args.single_step_error * scale,
-            instance_args.longest_line * scale,
+            copy_args.reach * scale,
+            copy_args.single_step_error * scale,
+            copy_args.longest_line * scale,
         );
 }}
 "
@@ -177,8 +177,8 @@ fn piece_is_small(index: u32) -> bool {{
     return shape_surface_row(placed.piece, u);
 }
 
-// In meters on the shape as it is, before the instance scales it: an
-// image laid on in meters grows with the instance.
+// In meters on the shape as it is, before the copy scales it: an
+// image laid on in meters grows with the copy.
 fn surface_meters(placed: Placed, uv: vec2<f32>) -> vec2<f32> {
     return shape_surface_meters(placed.piece, uv);
 }
@@ -186,14 +186,14 @@ fn surface_meters(placed: Placed, uv: vec2<f32>) -> vec2<f32> {
 fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
     let point = shape_surface_at(placed.piece, row, uv);
     return SurfacePoint(
-        instance_place(placed.transform, point.position),
+        copy_place(placed.transform, point.position),
         quat_rotate(placed.transform.rotation, point.normal),
     );
 }
 ",
             Topology::Line =>
                 "fn line_point(placed: Placed, u: f32) -> vec3<f32> {
-    return instance_place(placed.transform, shape_line_point(placed.piece, u));
+    return copy_place(placed.transform, shape_line_point(placed.piece, u));
 }
 ",
         }
@@ -239,11 +239,11 @@ fn surface_point(piece: &str) -> String {
     )
 }
 
-/// The shader which finds the instances which are worth drawing, before
-/// they are drawn. Instances are left out which are entirely beside what
+/// The shader which finds the copies which are worth drawing, before
+/// they are drawn. Copies are left out which are entirely beside what
 /// the camera sees, or smaller on screen than `min_pixels`. The sphere
 /// around each group of the shape is known, and turned, scaled and moved
-/// with an instance it is around it as well.
+/// with a copy it is around it as well.
 ///
 /// Bound in group 0: binding 0 the page of the rows, 1 a uniform
 /// [`CullArgs`], 2 the spheres (`array<vec4<f32>>`, center and radius),
@@ -253,7 +253,7 @@ fn surface_point(piece: &str) -> String {
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
 pub fn cull() -> Result<String, ShaderError> {
-    let row = &InstanceRow::INFO;
+    let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     let out = &mut wgsl;
     declare(out, &mut Vec::new(), row);
@@ -504,7 +504,7 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
         );
         return;
     }
-    let instanced = piece == "Placed";
+    let copies = piece == "Placed";
     let _ = writeln!(
         out,
         "    @location(3) world: vec3<f32>,
@@ -524,9 +524,9 @@ fn material_vertex(out: ptr<function, VertexOutput>, piece: {piece}, uv: vec2<f3
     let _ = writeln!(
         out,
         "{}",
-        match instanced {
-            // The point on the shape before its instance put it somewhere:
-            // the same however the instance is placed.
+        match copies {
+            // The point on the shape before its copy put it somewhere:
+            // the same however the copy is placed.
             true =>
                 "    let t = piece.transform;
     let turned_back = vec4<f32>(-t.rotation.xyz, t.rotation.w);

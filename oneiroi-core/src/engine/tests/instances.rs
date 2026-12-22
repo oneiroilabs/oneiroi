@@ -2,10 +2,10 @@ use super::*;
 use crate::{
     node::{GpuKernel, NodeDef},
     program::SlotId,
-    types::{DataType, InstanceRow, InstanceTotal, Similarity, TypeInfo},
+    types::{CopyRow, CopyTotal, DataType, Similarity, TypeInfo},
 };
 
-const NUMBERS: TypeInfo = TypeInfo::instances("instances<f32>", &f32::INFO);
+const NUMBERS: TypeInfo = TypeInfo::copies("instances<f32>", &f32::INFO);
 
 /// Puts every group of the numbers at every one of `offsets`.
 static INSTANCE: NodeDef = NodeDef {
@@ -15,11 +15,11 @@ static INSTANCE: NodeDef = NodeDef {
         PortDecl::new::<f32>("shape").grouped(),
         PortDecl::new::<f32>("offsets"),
     ],
-    outputs: &[PortDecl::of("instances", NUMBERS).instances_of(0)],
+    outputs: &[PortDecl::of("instances", NUMBERS).copies_of(0)],
     cpu: |inputs, outputs| {
         let groups = inputs.groups(0);
         let len = inputs.len(0) as u32;
-        let rows: Vec<InstanceRow> = inputs
+        let rows: Vec<CopyRow> = inputs
             .get::<f32>(1)
             .iter()
             .enumerate()
@@ -28,7 +28,7 @@ static INSTANCE: NodeDef = NodeDef {
                 groups
                     .into_iter()
                     .enumerate()
-                    .map(move |(group, range)| InstanceRow {
+                    .map(move |(group, range)| CopyRow {
                         transform: Similarity {
                             offset: Vec3::new(*offset, 0.0, 0.0),
                             ..Similarity::IDENTITY
@@ -39,14 +39,14 @@ static INSTANCE: NodeDef = NodeDef {
             })
             .collect();
         outputs
-            .alloc::<InstanceRow>(0, rows.len())
+            .alloc::<CopyRow>(0, rows.len())
             .copy_from_slice(&rows);
         let points = inputs.get::<f32>(1).len() as u32;
         outputs.set_total(
             0,
-            InstanceTotal::repeated(
+            CopyTotal::repeated(
                 points,
-                InstanceTotal::single(groups.len() as u32, len),
+                CopyTotal::single(groups.len() as u32, len),
                 groups.len() as u32,
             ),
         );
@@ -62,13 +62,13 @@ static MOVE: NodeDef = NodeDef {
         PortDecl::of("instances", NUMBERS),
         PortDecl::new::<f32>("by").one(),
     ],
-    outputs: &[PortDecl::of("instances", NUMBERS).instances_of(0)],
+    outputs: &[PortDecl::of("instances", NUMBERS).copies_of(0)],
     cpu: |inputs, outputs| {
         let by = inputs.value::<f32>(1);
-        let rows: Vec<InstanceRow> = inputs
-            .get::<InstanceRow>(0)
+        let rows: Vec<CopyRow> = inputs
+            .get::<CopyRow>(0)
             .iter()
-            .map(|row| InstanceRow {
+            .map(|row| CopyRow {
                 transform: Similarity {
                     offset: Vec3::new(row.transform.offset.x + by, 0.0, 0.0),
                     ..row.transform
@@ -77,7 +77,7 @@ static MOVE: NodeDef = NodeDef {
             })
             .collect();
         outputs
-            .alloc::<InstanceRow>(0, rows.len())
+            .alloc::<CopyRow>(0, rows.len())
             .copy_from_slice(&rows);
         outputs.set_total(0, inputs.total(0));
     },
@@ -94,7 +94,7 @@ static REALIZE: NodeDef = NodeDef {
         let shape = inputs.prototype::<f32>(0);
         let groups = inputs.prototype_groups(0);
         let values: Vec<f32> = inputs
-            .get::<InstanceRow>(0)
+            .get::<CopyRow>(0)
             .iter()
             .flat_map(|row| {
                 shape[groups[row.group as usize].clone()]
@@ -163,7 +163,7 @@ fn instances_refer_to_their_shape() {
         engine.read::<f32>(&instance, "values"),
         Some(&[111., 112., 113., 121., 122., 123.][..])
     );
-    let rows = engine.read::<InstanceRow>(&instance, "instances").unwrap();
+    let rows = engine.read::<CopyRow>(&instance, "instances").unwrap();
     assert_eq!(
         rows.iter().map(|row| row.first).collect::<Vec<_>>(),
         [0, 2, 3, 5]
@@ -223,7 +223,7 @@ fn instances_go_into_and_out_of_programs() {
     let placed = b.node(&INSTANCE, &[shape, values]).unwrap()[0];
     assert!(matches!(
         b.for_each(engine.programs(), inner, &[Some(placed)], 0, 4),
-        Err(BuildError::Instances { .. })
+        Err(BuildError::Copies { .. })
     ));
 }
 

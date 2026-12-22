@@ -1,9 +1,9 @@
 //! Draws values of the store as they are, without a mesh in between.
 
 mod bound;
+mod copies;
 mod counts;
 mod cull;
-mod instanced;
 mod lod;
 mod material;
 mod pipelines;
@@ -16,7 +16,7 @@ mod uniforms;
 mod view;
 mod work;
 
-pub use instanced::{Instanced, InstancedShape};
+pub use copies::{CopiedShape, Copies};
 pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::SharedPipelines;
 pub use prepare::DrawSource;

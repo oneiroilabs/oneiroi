@@ -140,9 +140,8 @@ impl Surface for Sphere {
 }
 
 impl Shape for Sphere {
-    const INSTANCES: TypeInfo =
-        TypeInfo::instances("instances<sphere>", &<Sphere as DataType>::INFO);
-    const INSTANCES_LABEL: &'static str = "Sphere instances";
+    const COPIES: TypeInfo = TypeInfo::copies("instances<sphere>", &<Sphere as DataType>::INFO);
+    const COPIES_LABEL: &'static str = "Sphere instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(

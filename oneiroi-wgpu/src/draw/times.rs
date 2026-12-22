@@ -23,7 +23,7 @@ pub(super) struct PassTimes {
 /// What a pass of the draw stage does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PassKind {
-    /// Culls instances against the view.
+    /// Culls copies against the view.
     Cull,
     /// Makes copies on points.
     Scatter,

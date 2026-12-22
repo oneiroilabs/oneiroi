@@ -4,7 +4,7 @@
 // tree, and every cell of a tile holds at most one point. A point is kept
 // where its level is coarse enough for how far away it is: the points of
 // a level are at least `fade` pixels apart, and the finest of them grow in
-// while they come closer. Rows of instances come out, as `cull` writes
+// while they come closer. Rows of copies come out, as `cull` writes
 // them, and as many as `capacity` has room for. Where more were wanted,
 // `fade` is scaled up for the next frame, and slowly down again when
 // there is room to spare: the GPU keeps to its budget on its own.
@@ -271,7 +271,7 @@ fn cs_tiles_args() {
     write_args(TILES_ARGS, min(atomicLoad(&work[TILES]), args.tiles_capacity));
 }
 
-// `number` is the same for the instance whenever a view makes it, while
+// `number` is the same for the copy whenever a view makes it, while
 // its row is another one every frame.
 fn write_row(row: u32, rotation: vec4<f32>, offset: vec3<f32>, scale: f32, group: u32, number: u32) {
     let at = row * ROW_WORDS;

@@ -11,8 +11,8 @@ pub struct PortDecl {
     pub cardinality: Cardinality,
     /// Only meaningful for grouped outputs.
     pub groups: Groups,
-    /// Only meaningful for outputs of instances: the input whose shape
-    /// they refer to. Either the input is the shape, or instances of it
+    /// Only meaningful for outputs of copies: the input whose shape
+    /// they refer to. Either the input is the shape, or copies of it
     /// and the shape is theirs.
     pub prototype: Option<usize>,
     /// Only meaningful for inputs: the names of what a single `u32` can
@@ -38,7 +38,7 @@ impl PortDecl {
         }
     }
 
-    /// A port of a type only known by its [`TypeInfo`], like instances.
+    /// A port of a type only known by its [`TypeInfo`], like copies.
     pub const fn of(name: &'static str, ty: TypeInfo) -> Self {
         Self {
             name,
@@ -52,9 +52,9 @@ impl PortDecl {
         }
     }
 
-    /// An output of instances of the shape of input `input`, see
+    /// An output of copies of the shape of input `input`, see
     /// [`PortDecl::prototype`].
-    pub const fn instances_of(mut self, input: usize) -> Self {
+    pub const fn copies_of(mut self, input: usize) -> Self {
         self.prototype = Some(input);
         self
     }
@@ -209,9 +209,9 @@ pub(crate) fn hidden_input(ports: &[PortDecl], index: usize) -> Option<usize> {
     })
 }
 
-/// Where the shape of input `index` of instances is handed over, its
-/// offsets right after and then the total of the instances: behind the
-/// offsets of all grouped inputs, in the order of the inputs of instances.
+/// Where the shape of input `index` of copies is handed over, its
+/// offsets right after and then the total of the copies: behind the
+/// offsets of all grouped inputs, in the order of the inputs of copies.
 pub(crate) fn hidden_prototype(ports: &[PortDecl], index: usize) -> Option<usize> {
     ports[index].ty.prototype.map(|_| {
         let grouped = ports
@@ -226,9 +226,9 @@ pub(crate) fn hidden_prototype(ports: &[PortDecl], index: usize) -> Option<usize
     })
 }
 
-/// Where the total of output `index` of instances goes: behind the
+/// Where the total of output `index` of copies goes: behind the
 /// offsets of the outputs with groups of their own, in the order of the
-/// outputs of instances.
+/// outputs of copies.
 pub(crate) fn hidden_total(ports: &[PortDecl], index: usize) -> Option<usize> {
     let own =
         |port: &PortDecl| port.cardinality == Cardinality::Grouped && port.groups == Groups::Own;

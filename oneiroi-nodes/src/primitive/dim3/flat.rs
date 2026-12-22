@@ -239,8 +239,8 @@ fn surface_at(piece: Plane, row: f32, uv: vec2<f32>) -> SurfacePoint {
 }
 
 impl Shape for Disk {
-    const INSTANCES: TypeInfo = TypeInfo::instances("instances<disk>", &<Disk as DataType>::INFO);
-    const INSTANCES_LABEL: &'static str = "Disk instances";
+    const COPIES: TypeInfo = TypeInfo::copies("instances<disk>", &<Disk as DataType>::INFO);
+    const COPIES_LABEL: &'static str = "Disk instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(vec![Disk::new(0.5), Disk::new(2.0)], vec![0, 1, 2])]
@@ -271,8 +271,8 @@ fn placed(value: Shape, place: Placement) -> Shape {
 }
 
 impl Shape for Plane {
-    const INSTANCES: TypeInfo = TypeInfo::instances("instances<plane>", &<Plane as DataType>::INFO);
-    const INSTANCES_LABEL: &'static str = "Plane instances";
+    const COPIES: TypeInfo = TypeInfo::copies("instances<plane>", &<Plane as DataType>::INFO);
+    const COPIES_LABEL: &'static str = "Plane instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(

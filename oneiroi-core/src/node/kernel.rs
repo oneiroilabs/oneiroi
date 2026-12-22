@@ -42,7 +42,7 @@ pub struct GpuKernel {
     pub wgsl: &'static str,
     /// One per output, in the order of the outputs, then one per output
     /// which makes its own groups: the offsets of those, as `u32`, and then
-    /// one per output of instances: their total, a single `u32` which has
+    /// one per output of copies: their total, a single `u32` which has
     /// to be known on the CPU, see [`Inputs::total`].
     pub outputs: &'static [GpuOutput],
     pub requires: DeviceCaps,

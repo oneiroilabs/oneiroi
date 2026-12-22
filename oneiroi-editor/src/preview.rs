@@ -26,9 +26,8 @@ use oneiroi_core::{
     store::Handle,
 };
 use oneiroi_wgpu::{
-    AutoDetail, DetailBudget, DrawSource, DrawStage, DrawView, GpuExecutor, Instanced,
-    InstancedShape, MeshData, MeshPreview, PipelineCache, Scattered, SharedMaterial, ViewMaterial,
-    ViewSlice,
+    AutoDetail, CopiedShape, Copies, DetailBudget, DrawSource, DrawStage, DrawView, GpuExecutor,
+    MeshData, MeshPreview, PipelineCache, Scattered, SharedMaterial, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::ImageId,
     light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
@@ -937,7 +936,7 @@ fn draw_source<'a>(
     };
     let summary = session.known_summary((elements, groups))?;
     let groups = store.get(groups)?;
-    let shape = InstancedShape {
+    let shape = CopiedShape {
         elements: placed(elements)?,
         // Offsets which are empty may live in no page, nothing reads them
         // then.
@@ -957,7 +956,7 @@ fn draw_source<'a>(
             fade: SCATTER_FADE,
             min_pixels,
         }),
-        None => DrawSource::Instances(Instanced {
+        None => DrawSource::Copies(Copies {
             rows: (page, handle),
             shape,
             min_pixels,

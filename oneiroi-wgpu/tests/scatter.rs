@@ -13,7 +13,7 @@ use oneiroi_core::{
     node::{Drawable, NodeRegistry},
     shader::{LodColors, SCATTER_TILES, SCATTER_WANTED},
     store::Handle,
-    types::{DataType, InstanceRow},
+    types::{CopyRow, DataType},
 };
 use oneiroi_nodes::{
     distribute::{
@@ -24,7 +24,7 @@ use oneiroi_nodes::{
     primitive::dim3::{Plane, Sphere},
 };
 use oneiroi_wgpu::{
-    AutoDetail, DrawSource, DrawStage, DrawView, InstancedShape, Scattered, ViewMaterial,
+    AutoDetail, CopiedShape, DrawSource, DrawStage, DrawView, Scattered, ViewMaterial,
     orbit::OrbitCamera,
 };
 use wgpu::util::DeviceExt;
@@ -188,7 +188,7 @@ fn scene_of(planes: Vec<Plane>, plane_offsets: Vec<u32>, points: f32) -> Option<
 
 /// What a view made: the rows, and how many points wanted to be made.
 struct Made {
-    rows: Vec<InstanceRow>,
+    rows: Vec<CopyRow>,
     wanted: u32,
     /// How many pixels were drawn.
     drawn: usize,
@@ -243,7 +243,7 @@ impl Scene {
                     len: self.elements_len,
                 },
             ),
-            shape: InstancedShape {
+            shape: CopiedShape {
                 elements: (
                     &self.shape,
                     Handle {
@@ -290,10 +290,8 @@ impl Scene {
         let count = visible[0] as u64;
         let rows = match count {
             0 => Vec::new(),
-            _ => {
-                bytemuck::cast_slice(&self.read(&rows, count * InstanceRow::INFO.words as u64 * 4))
-                    .to_vec()
-            }
+            _ => bytemuck::cast_slice(&self.read(&rows, count * CopyRow::INFO.words as u64 * 4))
+                .to_vec(),
         };
         Made {
             rows,

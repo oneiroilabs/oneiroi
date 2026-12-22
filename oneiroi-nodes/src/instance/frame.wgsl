@@ -1,6 +1,6 @@
 // Where a shape put onto point `point` goes, turned as `align` says. The
 // same as `aligned` on the CPU. Needs `aligned_rotation`.
-fn instance_frame(point: u32) -> Similarity {
+fn copy_frame(point: u32) -> Similarity {
     let frame = in_points(point);
     var scale = 1.0;
     if (in_scale_len() > 0u) {

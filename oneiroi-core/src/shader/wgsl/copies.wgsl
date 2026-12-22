@@ -1,5 +1,5 @@
-struct InstanceArgs {
-    // The word the first row starts at, in `instance_rows`.
+struct CopyArgs {
+    // The word the first row starts at, in `copy_rows`.
     rows_offset: u32,
     rows: u32,
     // The word the offsets of the groups of the shape start at, and how
@@ -20,27 +20,27 @@ struct InstanceArgs {
     scattered: u32,
 }
 
-@group(0) @binding(3) var<storage, read> instance_rows: array<u32>;
-@group(0) @binding(4) var<storage, read> instance_groups: array<u32>;
-@group(0) @binding(5) var<uniform> instance_args: InstanceArgs;
-// How many instances are visible, and then which rows they are: see
+@group(0) @binding(3) var<storage, read> copy_rows: array<u32>;
+@group(0) @binding(4) var<storage, read> copy_groups: array<u32>;
+@group(0) @binding(5) var<uniform> copy_args: CopyArgs;
+// How many copies are visible, and then which rows they are: see
 // `cull`, which made it before.
-@group(0) @binding(6) var<storage, read> instance_visible: array<u32>;
+@group(0) @binding(6) var<storage, read> visible_copies: array<u32>;
 
-fn instance_place(t: Similarity, p: vec3<f32>) -> vec3<f32> {
+fn copy_place(t: Similarity, p: vec3<f32>) -> vec3<f32> {
     return quat_rotate(t.rotation, p) * t.scale + t.offset;
 }
 
-fn instance_group_start(group: u32) -> u32 {
-    if (instance_args.groups == 0u) {
+fn copy_group_start(group: u32) -> u32 {
+    if (copy_args.groups == 0u) {
         return 0u;
     }
-    return min(instance_groups[instance_args.groups_offset + group], instance_args.elements);
+    return min(copy_groups[copy_args.groups_offset + group], copy_args.elements);
 }
 
-fn instance_group_end(group: u32) -> u32 {
-    if (instance_args.groups == 0u) {
-        return instance_args.elements;
+fn copy_group_end(group: u32) -> u32 {
+    if (copy_args.groups == 0u) {
+        return copy_args.elements;
     }
-    return min(instance_groups[instance_args.groups_offset + group + 1u], instance_args.elements);
+    return min(copy_groups[copy_args.groups_offset + group + 1u], copy_args.elements);
 }

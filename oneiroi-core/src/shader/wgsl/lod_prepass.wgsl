@@ -120,8 +120,8 @@ var<workgroup> split_first: u32;
 
 // One invocation per patch: how many pieces it is cut into, a record for
 // each of them. The records to look at are listed in `lod_order`, which
-// `cs_sort` fills only after all of them were looked at. A patch of an
-// instance known to be too small for more than one step has nothing to
+// `cs_sort` fills only after all of them were looked at. A patch of a
+// copy known to be too small for more than one step has nothing to
 // look for: its record is done here, as `cs_look` would have.
 @compute @workgroup_size(64)
 fn cs_split(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {

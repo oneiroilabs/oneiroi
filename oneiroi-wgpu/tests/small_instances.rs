@@ -13,7 +13,7 @@ use oneiroi_core::{
     node::{Drawable, NodeRegistry, SingleStep},
     shader::LodColors,
     store::Handle,
-    types::{InstanceRow, Similarity},
+    types::{CopyRow, Similarity},
 };
 use oneiroi_nodes::{
     instance::{Placement, Shape},
@@ -22,7 +22,7 @@ use oneiroi_nodes::{
     surface::Surface,
 };
 use oneiroi_wgpu::{
-    AutoDetail, DrawSource, DrawStage, DrawView, Instanced, InstancedShape, ViewMaterial,
+    AutoDetail, CopiedShape, Copies, DrawSource, DrawStage, DrawView, ViewMaterial,
 };
 use wgpu::util::DeviceExt;
 
@@ -76,7 +76,7 @@ impl<'a> Scene<'a> {
         device: &'a wgpu::Device,
         queue: &'a wgpu::Queue,
         drawable: &'a Drawable,
-        rows: &[InstanceRow],
+        rows: &[CopyRow],
         shape: Vec<u32>,
     ) -> Self {
         let rows: Vec<u32> = bytemuck::pod_collect_to_vec(rows);
@@ -168,9 +168,9 @@ impl<'a> Scene<'a> {
                 self.queue,
                 (WIDTH, HEIGHT),
                 self.drawable,
-                DrawSource::Instances(Instanced {
+                DrawSource::Copies(Copies {
                     rows: (&self.rows, handle(self.rows_len)),
-                    shape: InstancedShape {
+                    shape: CopiedShape {
                         elements: (&self.shape_page, handle(self.shape.len() as u32)),
                         groups: (&self.rows, handle(0)),
                         spheres: &[center.extend(radius).to_array()],
@@ -224,7 +224,7 @@ impl<'a> Scene<'a> {
 }
 
 /// Sheets of all sizes all over a box, turned every way, the same each time.
-fn sheets() -> Vec<InstanceRow> {
+fn sheets() -> Vec<CopyRow> {
     let mut state = 1u32;
     let mut random = || {
         state = state.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
@@ -234,7 +234,7 @@ fn sheets() -> Vec<InstanceRow> {
         .map(|_| {
             let mut place = || Vec3::new(random(), random(), random()) * 2.0 - 1.0;
             let (offset, turn) = (place(), place());
-            let mut row: InstanceRow = bytemuck::Zeroable::zeroed();
+            let mut row: CopyRow = bytemuck::Zeroable::zeroed();
             row.transform = Similarity {
                 rotation: Quat::from_scaled_axis(turn * 3.0).into(),
                 offset: offset * Vec3::new(6.0, 4.0, 6.0),
@@ -268,7 +268,7 @@ fn compare<S: Shape>(
     patches: &[S],
     flat: bool,
 ) {
-    let drawable = registry.drawable(&S::INSTANCES).unwrap();
+    let drawable = registry.drawable(&S::COPIES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(patches);
     let single_step = (drawable.single_step)(&shape);
     assert!(single_step.is_some(), "no patch goes around anything");
@@ -344,10 +344,10 @@ fn small_patches_of_a_large_instance_are_still_left_out() {
             })
         })
         .collect();
-    let drawable = registry.drawable(&NurbsPatch::INSTANCES).unwrap();
+    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&spread);
     let single_step = (drawable.single_step)(&shape);
-    let mut row: InstanceRow = bytemuck::Zeroable::zeroed();
+    let mut row: CopyRow = bytemuck::Zeroable::zeroed();
     row.transform = Similarity {
         rotation: Quat::IDENTITY.into(),
         offset: Vec3::ZERO,
@@ -381,7 +381,7 @@ fn only_open_patches_have_a_single_step() {
         (registry.drawable(shape).unwrap().single_step)(words)
     };
     let planes = [Plane::new(1.0, 0.5), Plane::new(3.0, 2.0)];
-    let found = single_step_of(&Plane::INSTANCES, bytemuck::cast_slice(&planes));
+    let found = single_step_of(&Plane::COPIES, bytemuck::cast_slice(&planes));
     let longest_line = 3.0;
     let flat = SingleStep {
         error: 0.0,
@@ -404,9 +404,7 @@ fn only_open_patches_have_a_single_step() {
             off = off.max(drawn.distance(patch.point(u, v).0));
         }
         let words: Vec<u32> = bytemuck::pod_collect_to_vec(std::slice::from_ref(patch));
-        let found = single_step_of(&NurbsPatch::INSTANCES, &words)
-            .unwrap()
-            .error;
+        let found = single_step_of(&NurbsPatch::COPIES, &words).unwrap().error;
         assert!(
             off <= found && found < 2.5 * off,
             "off by {off}, not by {found}"
@@ -414,12 +412,12 @@ fn only_open_patches_have_a_single_step() {
     }
     let sphere = [Sphere::new(Vec3::ONE)];
     assert_eq!(
-        single_step_of(&Sphere::INSTANCES, bytemuck::cast_slice(&sphere)),
+        single_step_of(&Sphere::COPIES, bytemuck::cast_slice(&sphere)),
         None
     );
     let (tori, _) = Torus::examples().remove(0);
     assert_eq!(
-        single_step_of(&Torus::INSTANCES, bytemuck::cast_slice(&tori)),
+        single_step_of(&Torus::COPIES, bytemuck::cast_slice(&tori)),
         None
     );
 }

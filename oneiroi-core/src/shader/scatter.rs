@@ -1,7 +1,7 @@
 //! The shader which makes the copies of a shape on points spread over
 //! another, for one view, where they are drawn: see `Scattered` of
 //! oneiroi-nodes. It writes what [`cull`](super::cull) writes for
-//! instances, rows and which of them are seen, so they are drawn the same
+//! copies, rows and which of them are seen, so they are drawn the same
 //! way after it.
 
 use std::fmt::Write;
@@ -12,7 +12,7 @@ use crate::{
         ALIGNED_WGSL, FRUSTUM, SIMILARITY_WGSL, ShaderError, WORKGROUPS_PER_ROW, declare,
         read_element, validate,
     },
-    types::{DataType, DistributeRecipe, InstanceRow},
+    types::{CopyRow, DataType, DistributeRecipe},
 };
 
 use super::distribute::distribute_surface;
@@ -55,7 +55,7 @@ pub const SCATTER_TILE: u32 = 64;
 /// 1 a uniform [`ScatterArgs`](super::ScatterArgs), 2 the spheres around
 /// the groups of the shape put on the points, 3 the work (see
 /// [`SCATTER_CELLS_ARGS`]), 4 the rows it writes (`array<u32>`,
-/// [`InstanceRow`]s), 5 which rows are seen (as [`cull`](super::cull)
+/// [`CopyRow`]s), 5 which rows are seen (as [`cull`](super::cull)
 /// writes it) and 6 the indirect buffer, as `cull` writes it too.
 ///
 /// Entry points, in this order: `cs_elements`, wrapped workgroups for all
@@ -71,7 +71,7 @@ pub fn scatter(source: &Drawable) -> Result<String, ShaderError> {
         });
     }
     let recipe = &DistributeRecipe::INFO;
-    let row = &InstanceRow::INFO;
+    let row = &CopyRow::INFO;
     // The source, its recipe, and the scale and align of its copies.
     let stride = ty.words + recipe.words + 2;
     let mut wgsl = String::new();

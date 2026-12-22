@@ -8,7 +8,7 @@
 //! which changed is uploaded with one write per buffer. Bind groups bind the slots
 //! of a view at their offsets, so they stay the same from frame to frame.
 
-use oneiroi_core::shader::{CullArgs, DrawArgs, InstanceArgs, LodArgs, ScatterArgs};
+use oneiroi_core::shader::{CopyArgs, CullArgs, DrawArgs, LodArgs, ScatterArgs};
 
 /// What a slot of the block of a view holds.
 #[repr(u32)]
@@ -16,9 +16,9 @@ use oneiroi_core::shader::{CullArgs, DrawArgs, InstanceArgs, LodArgs, ScatterArg
 pub(super) enum UniformSlot {
     /// Its [`DrawArgs`] or [`LodArgs`], whichever way it is drawn.
     Args,
-    /// The [`InstanceArgs`] of instances.
-    Instance,
-    /// The [`CullArgs`] of the culling of instances, or the
+    /// The [`CopyArgs`].
+    Copies,
+    /// The [`CullArgs`] of the culling of copies, or the
     /// [`ScatterArgs`] of copies on points: a view does one or the other.
     Cull,
 }
@@ -32,7 +32,7 @@ const LARGEST: u64 = {
     let sizes = [
         size_of::<DrawArgs>(),
         size_of::<LodArgs>(),
-        size_of::<InstanceArgs>(),
+        size_of::<CopyArgs>(),
         size_of::<CullArgs>(),
         size_of::<ScatterArgs>(),
     ];

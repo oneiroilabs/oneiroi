@@ -14,7 +14,7 @@ use oneiroi_core::{
         Outputs, PortDecl, ScatterTypes,
     },
     shader::distribute_surface,
-    types::{DataType, Field, FieldType, InstanceTotal, Layout, TypeInfo},
+    types::{CopyTotal, DataType, Field, FieldType, Layout, TypeInfo},
 };
 
 use super::{Distributable, Distributed, Domain, Settings, Spacing, Strategy, plan};
@@ -243,10 +243,10 @@ impl<S: Distributable + Shape> Examples<S> {
     ];
 }
 
-/// Instances on points which are only made where they are drawn: the
+/// Copies on points which are only made where they are drawn: the
 /// points of an element of the shape they are spread over, and how each
 /// gets its copy. A value of it refers to the shape which is put on the
-/// points the way instances do, see [`scattered_type`].
+/// points the way copies do, see [`scattered_type`].
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Scattered<D> {
@@ -324,7 +324,7 @@ fn scatter<D: Distributable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     }
     outputs.set_groups(0, &[0, points.len() as u32]);
     // Nobody knows how many copies there are until a view makes them.
-    outputs.set_total(0, InstanceTotal::default());
+    outputs.set_total(0, CopyTotal::default());
 }
 
 fn scatter_kernel<D: Distributable + Shape, S: Shape>() -> &'static [GpuKernel] {
@@ -359,7 +359,7 @@ fn scatter_kernel<D: Distributable + Shape, S: Shape>() -> &'static [GpuKernel] 
             GpuOutput {
                 entry: "",
                 len: |_| 1,
-                words: Some(|_| InstanceTotal::default().words()),
+                words: Some(|_| CopyTotal::default().words()),
             },
         ],
         requires: DeviceCaps::NONE,
@@ -419,7 +419,7 @@ fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static
     }
     let output = PortDecl::of("instances", scattered_type::<D, S>())
         .grouped()
-        .instances_of(1);
+        .copies_of(1);
     (Inputs::<D, S>::PORTS, Box::leak(Box::new([output])))
 }
 
@@ -468,13 +468,13 @@ fn register_scatter<D: Distributable + Shape, S: Shape>(registry: &mut NodeRegis
         }
     });
     registry.register_variant(&INSTANCE, node);
-    // Drawn as instances of the shape, which every view makes of them.
+    // Drawn as copies of the shape, which every view makes of them.
     if let Some(shape) = registry.drawable(&S::INFO).copied() {
         registry.register_drawable(Drawable {
             ty: scattered_type::<D, S>(),
             scatter: Some(ScatterTypes {
                 source: D::INFO,
-                instances: S::INSTANCES,
+                copies: S::COPIES,
             }),
             ..shape
         });
@@ -505,7 +505,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
     ) {
         meta.add_type(TypeMeta {
             name: scattered_type::<D, S>().name,
-            label: format!("{} on points of {}", S::INSTANCES_LABEL, D::META.label).leak(),
+            label: format!("{} on points of {}", S::COPIES_LABEL, D::META.label).leak(),
             hue: S::META.hue,
             doc: "Copies of a shape on points spread over another, which are made only \
                   where they are drawn: as many as can be seen from there, the ones \

@@ -47,10 +47,10 @@ pub struct DrawArgs {
     pub _padding: u32,
 }
 
-/// The uniform of a draw shader of instances, at binding 5.
+/// The uniform of a draw shader of copies, at binding 5.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct InstanceArgs {
+pub struct CopyArgs {
     pub rows_offset: u32,
     pub rows: u32,
     pub groups_offset: u32,
@@ -62,7 +62,7 @@ pub struct InstanceArgs {
     /// How far from its origin the shape reaches at scale 1.
     pub reach: f32,
     /// [`SingleStep::error`](crate::node::SingleStep::error) of the shape,
-    /// or less than 0 if it has none: instances which are close enough with
+    /// or less than 0 if it has none: copies which are close enough with
     /// a single step for every patch, or too small for more, are drawn like
     /// that, without looking at any.
     pub single_step_error: f32,
@@ -70,11 +70,11 @@ pub struct InstanceArgs {
     /// of the shape.
     pub longest_line: f32,
     /// Not zero if the view made the rows for itself, see [`scatter`]. They
-    /// are in another order every frame, so [`InstanceRow::first`] is the
-    /// number of the instance there instead of where its row is.
+    /// are in another order every frame, so [`CopyRow::first`] is the
+    /// number of the copy there instead of where its row is.
     ///
     /// [`scatter`]: super::scatter
-    /// [`InstanceRow::first`]: crate::types::InstanceRow::first
+    /// [`CopyRow::first`]: crate::types::CopyRow::first
     pub scattered: u32,
     pub _padding: [u32; 2],
 }
@@ -87,13 +87,13 @@ pub struct CullArgs {
     pub view_projection: [[f32; 4]; 4],
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
-    /// Instances smaller than this many pixels across are not drawn.
+    /// Copies smaller than this many pixels across are not drawn.
     pub min_pixels: f32,
     /// The word the first row starts at in its page, and how many there are.
     pub rows_offset: u32,
     pub rows: u32,
-    /// How many places for pieces each visible instance gets: see
-    /// [`InstanceArgs::slots`].
+    /// How many places for pieces each visible copy gets: see
+    /// [`CopyArgs::slots`].
     pub slots: u32,
     /// How many vertices a draw without mesh shaders has per piece.
     pub vertices: u32,
@@ -123,7 +123,7 @@ pub struct ScatterArgs {
     pub capacity: u32,
     /// How many groups the shape put on the points has.
     pub groups: u32,
-    /// See [`InstanceArgs::slots`].
+    /// See [`CopyArgs::slots`].
     pub slots: u32,
     /// How many vertices a draw without mesh shaders has per piece.
     pub vertices: u32,
@@ -165,11 +165,11 @@ pub struct LodArgs {
     pub max_level: u32,
     /// How surfaces are coloured, see [`LodColors`].
     pub debug: u32,
-    /// How many patches there are, unless they are instances: then the
+    /// How many patches there are, unless they are copies: then the
     /// culling says how many.
     pub patches: u32,
     /// How many patches there can be at most: as many as there are, or
-    /// every place of every instance. Each has a [record](LOD_RECORD_WORDS)
+    /// every place of every copy. Each has a [record](LOD_RECORD_WORDS)
     /// of its own, and the pieces it is cut into get records behind those.
     pub capacity: u32,
     /// How many records there are behind those, for the pieces of patches
