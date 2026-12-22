@@ -293,10 +293,17 @@ struct LodLook {
     turned_away: bool,
 }
 
-// The point at `uv` of a piece with its `lod_scale`.
-fn lod_sub_scaled(sub: Sub, uv: vec2<f32>) -> vec4<f32> {
-    let position = sub_point(sub, uv).position;
-    return vec4<f32>(position, lod_scale(lod_clip(position)));
+// The points at v = 0, 0.5 and 1 of a piece at `u`, with their `lod_scale`.
+fn lod_look_across(sub: Sub, u: f32) -> array<vec4<f32>, 3> {
+    let row = sub_row(sub, u);
+    let low = sub_at(sub, row, vec2<f32>(u, 0.0)).position;
+    let middle = sub_at(sub, row, vec2<f32>(u, 0.5)).position;
+    let high = sub_at(sub, row, vec2<f32>(u, 1.0)).position;
+    return array<vec4<f32>, 3>(
+        vec4<f32>(low, lod_scale(lod_clip(low))),
+        vec4<f32>(middle, lod_scale(lod_clip(middle))),
+        vec4<f32>(high, lod_scale(lod_clip(high))),
+    );
 }
 
 // Looks at the four edges of a piece, at the lines through its middle both
@@ -321,16 +328,21 @@ fn lod_look(sub: Sub) -> LodLook {
     let across_to = lod_edge(sub, 3u, &beyond, &facing);
     let middle_along = lod_edge(sub, 4u, &beyond, &facing);
     let middle_across = lod_edge(sub, 5u, &beyond, &facing);
-    var twist = 0.0;
-    for (var quarter = 0u; quarter < 4u; quarter++) {
-        let low = vec2<f32>(vec2<u32>(quarter & 1u, quarter >> 1u)) * 0.5;
-        twist = max(twist, lod_twist(
-            lod_sub_scaled(sub, low),
-            lod_sub_scaled(sub, low + vec2<f32>(0.0, 0.5)),
-            lod_sub_scaled(sub, low + vec2<f32>(0.5, 0.0)),
-            lod_sub_scaled(sub, low + vec2<f32>(0.5)),
-        ));
-    }
+    // Quarter by quarter, from the lines across it at both ends and in the
+    // middle.
+    let near = lod_look_across(sub, 0.0);
+    let middle = lod_look_across(sub, 0.5);
+    let far = lod_look_across(sub, 1.0);
+    let twist = max(
+        max(
+            lod_twist(near[0], near[1], middle[0], middle[1]),
+            lod_twist(near[1], near[2], middle[1], middle[2]),
+        ),
+        max(
+            lod_twist(middle[0], middle[1], far[0], far[1]),
+            lod_twist(middle[1], middle[2], far[1], far[2]),
+        ),
+    );
     return lod_look_of(
         array<vec4<f32>, LOD_LINES>(along_from, along_to, across_from, across_to, middle_along, middle_across),
         twist,
