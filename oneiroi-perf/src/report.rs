@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use crate::{
+    compare::{Comparison, Doubt, Verdict},
     record::Record,
     rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked},
     run::{Basis, Clocks, Run, Summary},
@@ -46,28 +47,24 @@ pub fn run_report(run: &Run, summary: &Summary, min: f64) -> String {
         );
     }
     let _ = writeln!(out);
-    match &run.times {
-        Some(times) => {
-            let _ = writeln!(out, "| pass | µs | with the profiler µs |");
-            let _ = writeln!(out, "|---|---:|---:|");
-            for label in &times.labels {
-                let real = times.length(label).unwrap_or(0.0);
-                let captured = run.captures.iter().filter_map(|record| {
-                    let mut own = record.passes.iter();
-                    let pass = own.find(|pass| pass.path.last() == Some(label))?;
-                    Some(pass.end - pass.start)
-                });
-                let captured = median(captured.collect());
-                let captured = captured.map_or(String::new(), |length| format!("{length:.1}"));
-                let _ = writeln!(out, "| {} | {real:.1} | {captured} |", cell(label));
-            }
-        }
-        None => {
-            let _ = writeln!(
-                out,
-                "No timestamps: times are of the captures, which slow down submits."
-            );
-        }
+    if run.times.is_empty() {
+        let _ = writeln!(
+            out,
+            "No timestamps: times are of the captures, which slow down submits."
+        );
+    } else {
+        let _ = writeln!(out, "| pass | µs | with the profiler µs |");
+        let _ = writeln!(out, "|---|---:|---:|");
+    }
+    for label in run.labels() {
+        let real = run.length(label).unwrap_or(0.0);
+        let captured = run.captures.iter().filter_map(|record| {
+            let pass = &record.passes[record.pass_named(label)?];
+            Some(pass.end - pass.start)
+        });
+        let captured = median(captured.collect());
+        let captured = captured.map_or(String::new(), |length| format!("{length:.1}"));
+        let _ = writeln!(out, "| {} | {real:.1} | {captured} |", cell(label));
     }
     let _ = writeln!(out);
     let rows = summary.findings.iter().map(|agreed| Row {
@@ -104,6 +101,92 @@ fn capture_line(out: &mut String, record: &Record) {
             out,
             "**The capture did not decode cleanly**, `oneiroi-rgp` says why: do not trust the numbers."
         );
+    }
+}
+
+/// How long the passes of two runs took, which of them clearly changed,
+/// and what else changed about those.
+pub fn comparison(a: &Run, b: &Run, comparison: &Comparison) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# {}: {} against {}", b.benchmark, b.commit, a.commit);
+    let _ = writeln!(out);
+    for doubt in &comparison.doubts {
+        let _ = writeln!(
+            out,
+            "**Not the same setup**: {}.",
+            match doubt {
+                Doubt::Device => "the runs are of different GPUs",
+                Doubt::Clocks => "the clocks were held differently",
+                Doubt::Benchmark => "the runs are of different cases",
+                Doubt::NoTimestamps => {
+                    "a run has no timestamps, so times are of the captures"
+                }
+            }
+        );
+        let _ = writeln!(out);
+    }
+    let _ = writeln!(out, "| pass | before µs | after µs | change | |");
+    let _ = writeln!(out, "|---|---:|---:|---:|---|");
+    for pass in &comparison.passes {
+        let time = |time: Option<f64>| time.map_or(String::new(), |time| format!("{time:.1}"));
+        let change = match (pass.before, pass.after) {
+            (Some(before), Some(after)) if before > 0.0 => {
+                format!("{:+.1}%", 100.0 * (after / before - 1.0))
+            }
+            _ => String::new(),
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {change} | {} |",
+            pass.label.as_deref().map_or("whole frame".into(), cell),
+            time(pass.before),
+            time(pass.after),
+            match pass.verdict {
+                Verdict::Same => "",
+                Verdict::Faster => "**faster**",
+                Verdict::Slower => "**slower**",
+                Verdict::Unknown => "too few runs to say",
+                Verdict::Only => "only in one",
+            }
+        );
+    }
+    let _ = writeln!(out);
+    for pass in comparison.passes.iter().filter(|p| !p.beside.is_empty()) {
+        let _ = writeln!(
+            out,
+            "What else changed in {}, which may be why:",
+            pass.label.as_deref().unwrap_or("the frame")
+        );
+        for beside in &pass.beside {
+            let _ = writeln!(
+                out,
+                "- {}: {} -> {}",
+                beside.what,
+                short(beside.before),
+                short(beside.after)
+            );
+        }
+        let _ = writeln!(out);
+    }
+    for (title, list) in [("New", &comparison.new), ("Gone", &comparison.gone)] {
+        for problem in list {
+            let _ = writeln!(
+                out,
+                "{title}: {}, {}, {:.1} µs at stake",
+                self::title(problem.rule),
+                problem.pass.as_deref().map_or("whole capture".into(), cell),
+                problem.at_stake
+            );
+        }
+    }
+    out
+}
+
+/// A number with a decimal where it needs one.
+fn short(number: f64) -> String {
+    match number.fract().abs() < 0.05 || number.abs() >= 1000.0 {
+        true => format!("{number:.0}"),
+        false => format!("{number:.1}"),
     }
 }
 

@@ -242,6 +242,14 @@ impl Record {
         self.shader_engines * self.limits.cus_per_engine * self.limits.simds_per_cu
     }
 
+    /// The pass with `label` as its own, if only one has it.
+    pub fn pass_named(&self, label: &str) -> Option<usize> {
+        let mut named = (0..self.passes.len())
+            .filter(|&pass| self.passes[pass].path.last().is_some_and(|l| l == label));
+        let first = named.next()?;
+        named.next().is_none().then_some(first)
+    }
+
     /// Whether no other pass is inside of pass `index`.
     pub fn is_innermost(&self, index: usize) -> bool {
         let path = &self.passes[index].path;

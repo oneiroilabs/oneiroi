@@ -1,9 +1,10 @@
 //! Runs a benchmark and captures it with the command line of the Radeon
 //! Developer Panel, unattended.
 //!
-//! First the benchmark alone, for its timestamps. Then once for every
-//! capture, with counters, and a last time with instruction tracing. The
-//! clocks are held stable for all of it and handed back in the end.
+//! First the benchmark alone, a few times, for its timestamps. Then once
+//! for every capture, with counters, and a last time with instruction
+//! tracing. The clocks are held stable for all of it and handed back in
+//! the end.
 
 use std::{
     path::{Path, PathBuf},
@@ -24,6 +25,8 @@ pub struct Job {
     pub panel: PathBuf,
     /// Where captures and timestamps go.
     pub out: PathBuf,
+    /// How often to start the benchmark for its timestamps.
+    pub starts: u32,
     /// Captures with counters. One with instruction tracing comes on top.
     pub captures: u32,
     /// The dispatches a capture covers.
@@ -44,7 +47,8 @@ pub enum Detail {
 }
 
 pub struct Files {
-    pub times: Option<PathBuf>,
+    /// Empty on devices without timestamps.
+    pub times: Vec<PathBuf>,
     pub captures: Vec<PathBuf>,
     pub clocks: Clocks,
 }
@@ -147,9 +151,17 @@ fn capture_args(job: &Job, detail: Detail, target: &Path) -> Vec<String> {
     args
 }
 
-pub fn drive(job: &Job) -> Result<Files, String> {
-    std::fs::create_dir_all(&job.out).map_err(|error| format!("{}: {error}", job.out.display()))?;
-    let stable = Stable::hold(job)?;
+/// Measures and captures each of `jobs`. Their starts take turns, there and
+/// back again, so that a GPU which warms up slows all of them alike.
+pub fn drive(jobs: &[Job]) -> Result<Vec<Files>, String> {
+    let Some(first) = jobs.first() else {
+        return Ok(Vec::new());
+    };
+    for job in jobs {
+        std::fs::create_dir_all(&job.out)
+            .map_err(|error| format!("{}: {error}", job.out.display()))?;
+    }
+    let stable = Stable::hold(first)?;
     let clocks = match &stable {
         Some(_) => Clocks::Stable,
         None => {
@@ -157,33 +169,51 @@ pub fn drive(job: &Job) -> Result<Files, String> {
             Clocks::Normal
         }
     };
-    let times = job.out.join("times.json");
+    let mut files: Vec<Files> = jobs
+        .iter()
+        .map(|_| Files {
+            times: Vec::new(),
+            captures: Vec::new(),
+            clocks,
+        })
+        .collect();
+    for start in 0..jobs.iter().map(|job| job.starts).max().unwrap_or(0) {
+        let there = 0..jobs.len();
+        let order: Vec<usize> = match start % 2 {
+            0 => there.collect(),
+            _ => there.rev().collect(),
+        };
+        for at in order.into_iter().filter(|&at| start < jobs[at].starts) {
+            files[at].times.extend(time(&jobs[at], start)?);
+        }
+    }
+    for (job, files) in jobs.iter().zip(&mut files) {
+        let details = std::iter::repeat_n(Detail::Counters, job.captures as usize);
+        for (index, detail) in details.chain([Detail::Instructions]).enumerate() {
+            let target = job.out.join(format!("capture-{index}.rgp"));
+            eprintln!("capturing {}", target.display());
+            capture(job, detail, &target)?;
+            files.captures.push(target);
+        }
+    }
+    Ok(files)
+}
+
+/// Runs the benchmark on its own for its timestamps, if the device has any.
+fn time(job: &Job, start: u32) -> Result<Option<PathBuf>, String> {
+    let times = job.out.join(format!("times-{start}.json"));
     remove(&times)?;
     let status = Command::new(&job.benchmark)
         .args(&job.args)
         .env(TIMES, &times)
         .env_remove(HOLD)
+        .stdout(Stdio::null())
         .status()
         .map_err(|error| format!("{}: {error}", job.benchmark.display()))?;
-    if !status.success() {
-        return Err(format!("{} failed: {status}", job.benchmark.display()));
+    match status.success() {
+        true => Ok(times.exists().then_some(times)),
+        false => Err(format!("{} failed: {status}", job.benchmark.display())),
     }
-    let details = std::iter::repeat_n(Detail::Counters, job.captures as usize);
-    let captures = details
-        .chain([Detail::Instructions])
-        .enumerate()
-        .map(|(index, detail)| {
-            let target = job.out.join(format!("capture-{index}.rgp"));
-            eprintln!("capturing {}", target.display());
-            capture(job, detail, &target).map(|()| target)
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(Files {
-        // Devices without timestamps write none.
-        times: times.exists().then_some(times),
-        captures,
-        clocks,
-    })
 }
 
 fn capture(job: &Job, detail: Detail, target: &Path) -> Result<(), String> {

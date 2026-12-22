@@ -7,8 +7,10 @@
 //! check. [`report`] writes them as Markdown.
 //!
 //! A [`run`] puts several captures and the timestamps of the benchmark
-//! itself ([`times`]) together, which [`drive`] takes unattended.
+//! itself ([`times`]) together, which [`drive`] takes unattended. Two of
+//! them are compared by [`compare`].
 
+pub mod compare;
 pub mod drive;
 pub mod record;
 pub mod report;
