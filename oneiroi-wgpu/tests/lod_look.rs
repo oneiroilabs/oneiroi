@@ -196,6 +196,20 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32]) -> f32 {
             }
         }
     }
+    // An edge which is a point takes the steps of the inside, so that every
+    // cell has the normal and the texture of where it goes around it.
+    let edges = [
+        ([(0.0, 0.0), (0.5, 0.0), (1.0, 0.0)], lod[0], lod[4]),
+        ([(0.0, 1.0), (0.5, 1.0), (1.0, 1.0)], lod[1], lod[4]),
+        ([(0.0, 0.0), (0.0, 0.5), (0.0, 1.0)], lod[2], lod[5]),
+        ([(1.0, 0.0), (1.0, 0.5), (1.0, 1.0)], lod[3], lod[5]),
+    ];
+    for (line, steps, inside) in edges {
+        let [a, b, c] = line.map(|uv| point(uv).0);
+        if a.distance(b).max(b.distance(c)) < 1e-6 {
+            assert_eq!(steps, inside, "the steps of an edge which is a point");
+        }
+    }
     assert_eq!(turn < 0.0, mirrored, "triangles turn by {turn}");
     most
 }
