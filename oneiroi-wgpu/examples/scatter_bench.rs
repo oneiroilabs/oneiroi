@@ -371,7 +371,7 @@ impl Meadow {
             rings: 1,
             sides: 1,
             auto: Some(AutoDetail {
-                pixels: 4.0,
+                error: 0.25,
                 max_level: 6,
                 viewport: (WIDTH as f32, HEIGHT as f32),
                 colors: LodColors::Shaded,

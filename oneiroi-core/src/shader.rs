@@ -22,7 +22,7 @@ pub use args::{
     LOD_MAX_GROUPS, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_RECORD_WORDS, LOD_RUN_WORDS,
     LOD_SCATTER_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY,
     LOD_VIEWS_WORDS, LightingArgs, LodArgs, ScatterArgs, eye_of, lod_bucket_vertex_count,
-    lod_bucket_vertices,
+    lod_bucket_vertices, mirrors,
 };
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};

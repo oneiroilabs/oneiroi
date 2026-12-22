@@ -939,7 +939,7 @@ fn main() {
         rings: 8,
         sides: 1,
         auto: Some(AutoDetail {
-            pixels: 4.0,
+            error: 0.25,
             max_level: 6,
             viewport: (SIZE.0 as f32, SIZE.1 as f32),
             colors: LodColors::Shaded,

@@ -34,10 +34,10 @@ use oneiroi_wgpu::images::IMAGE_EXTENSIONS;
 /// How finely the preview draws surfaces, from fine to coarse, and last
 /// as fine as a budget of triangles allows.
 const DETAIL: [(&str, Detail); 5] = [
-    ("finest", Detail::Pixels(4.0)),
-    ("fine", Detail::Pixels(8.0)),
-    ("coarse", Detail::Pixels(16.0)),
-    ("coarsest", Detail::Pixels(32.0)),
+    ("finest", Detail::Error(0.25)),
+    ("fine", Detail::Error(0.5)),
+    ("coarse", Detail::Error(1.0)),
+    ("coarsest", Detail::Error(2.0)),
     ("20k triangles", Detail::Triangles(20_000)),
 ];
 

@@ -138,8 +138,9 @@ pub struct LodArgs {
     pub eye: [f32; 4],
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
-    /// How long a step along an edge should be on screen, in pixels.
-    pub pixels: f32,
+    /// How far what is drawn may be off from the surface on screen, in
+    /// pixels: more than 0.
+    pub error: f32,
     /// The word the first patch starts at in the page.
     pub offset: u32,
     /// Patches never get finer than `2^max_level` steps along a side.
@@ -169,6 +170,18 @@ pub struct LodArgs {
     /// with a pipeline of its own: at least 1, at most [`LOD_MAX_GROUPS`].
     /// Each has a block of [`LOD_GROUP_WORDS`] in the state.
     pub groups: u32,
+    /// Whether the camera [mirrors](mirrors) what it sees, 1 or 0.
+    pub mirrored: u32,
+    pub _padding: [u32; 3],
+}
+
+/// Whether a camera which sees through `view_projection`, with reversed
+/// depth like everything drawn here, mirrors the world: what turns
+/// against the clock seen from in front turns with it on screen. One
+/// which looks along its own positive z does, a left-handed one, since
+/// the world is right-handed.
+pub fn mirrors(view_projection: glam::Mat4) -> bool {
+    view_projection.determinant() < 0.0
 }
 
 /// [`LodArgs::eye`] of a camera which sees through `view_projection`,

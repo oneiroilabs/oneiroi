@@ -227,7 +227,7 @@ fn compare<S: Surface>(
         color: [1.0; 4],
         eye: eye_of(view_projection),
         viewport: [WIDTH, HEIGHT],
-        pixels: 4.0,
+        error: 0.25,
         offset: 0,
         max_level: MAX_LOD_LEVEL,
         debug: 0,
@@ -237,6 +237,8 @@ fn compare<S: Surface>(
         max_split,
         runs: 0,
         groups: 1,
+        mirrored: 0,
+        _padding: [0; 3],
     };
     let page = storage(device, "page", bytemuck::cast_slice(patches));
     let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

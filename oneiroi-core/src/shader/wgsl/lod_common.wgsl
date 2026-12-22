@@ -5,7 +5,8 @@ struct LodArgs {
     // Where the camera is, w = 1, or the way back towards it, w = 0.
     eye: vec4<f32>,
     viewport: vec2<f32>,
-    pixels: f32,
+    // How far what is drawn may be off on screen, in pixels.
+    error: f32,
     offset: u32,
     max_level: u32,
     debug: u32,
@@ -15,6 +16,10 @@ struct LodArgs {
     max_split: u32,
     runs: u32,
     groups: u32,
+    mirrored: u32,
+    padding_0: u32,
+    padding_1: u32,
+    padding_2: u32,
 }
 
 @group(0) @binding(0) var<storage, read> page: array<u32>;
@@ -70,9 +75,13 @@ fn lod_vertex_detail(lod: Lod, point: SurfacePoint) -> f32 {
     return lod_detail(lod);
 }
 
-fn lod_pixels(position: vec3<f32>) -> vec2<f32> {
-    let clip = args.view_projection * vec4<f32>(position, 1.0);
-    return (clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5) * args.viewport;
+// How many pixels something of length 1 at `position` has on screen, seen
+// from the side: whichever way it points, so that turning around a shape
+// does not change how fine it is.
+fn lod_scale(position: vec3<f32>) -> f32 {
+    let m = args.view_projection;
+    let w = m[0].w * position.x + m[1].w * position.y + m[2].w * position.z + m[3].w;
+    return length(vec3<f32>(m[0].y, m[1].y, m[2].y)) * 0.5 * args.viewport.y / max(w, 1e-4);
 }
 
 fn lod_level(factor: f32) -> u32 {

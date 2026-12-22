@@ -59,12 +59,14 @@ pub struct DrawView {
     pub auto: Option<AutoDetail>,
 }
 
-/// As much detail as there is to see: every patch of a surface gets steps
-/// of about `pixels` on screen, and more of them as it comes closer.
+/// As much detail as there is to see: every patch of a surface gets as many
+/// steps as it takes to look round, more of them as it comes closer. What
+/// is flat takes a single one, however large it is.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AutoDetail {
-    /// How long a step should be on screen, in pixels.
-    pub pixels: f32,
+    /// How far what is drawn may be off from the surface on screen, in
+    /// pixels: with half a pixel the outline of a sphere looks round.
+    pub error: f32,
     /// A piece of a patch never gets more than `2^max_level` steps along a
     /// side. Where a patch needs more and its type allows it, it is cut
     /// into pieces, see [`Drawable::split`].
