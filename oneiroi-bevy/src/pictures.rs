@@ -19,6 +19,7 @@ use bevy::{
 };
 use oneiroi::{
     glam as math,
+    graph::{Graph, Library},
     node::NodeRegistry,
     nodes::{
         curve::{EvaluatedFrame, nurbs::MovingFrame},
@@ -29,7 +30,9 @@ use oneiroi::{
     program::{ProgramBuilder, ProgramId},
 };
 
-use crate::{Oneiroi, OneiroiInstance, OneiroiPlugin, ShowAsMesh, render};
+use crate::{
+    GraphLibrary, Oneiroi, OneiroiGraph, OneiroiInstance, OneiroiPlugin, ShowAsMesh, render,
+};
 
 const SIZE: usize = 128;
 
@@ -281,6 +284,45 @@ fn a_surface_is_lit_like_the_same_mesh_of_bevy() {
             assert_alike(&ours, &bevys, &format!("{name}, {msaa:?}"));
         }
     }
+}
+
+/// A graph of a library is drawn like a program, and a library which changes
+/// is seen without anything done to the entity.
+#[test]
+fn a_changed_library_changes_the_picture() {
+    let library = |radius: f32| {
+        let mut graph = Graph::new("ball");
+        let sphere = graph.add("surface.sphere");
+        graph.set(sphere, "radius", radius).unwrap();
+        graph.add_output("surface", sphere, "surface").unwrap();
+        let mut library = Library::new();
+        library.insert(graph);
+        GraphLibrary(library)
+    };
+    let covered = |picture: &Picture| picture.iter().filter(|pixel| is_lit(pixel)).count();
+
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let sphere = sphere(&mut studio.oneiroi());
+    let entity = studio.spawn(sphere, Transform::default());
+    let program = studio.picture();
+    studio.app.world_mut().despawn(entity);
+
+    let world = studio.app.world_mut();
+    let handle = world
+        .resource_mut::<Assets<GraphLibrary>>()
+        .add(library(1.0));
+    world.spawn(OneiroiGraph::new(handle.clone(), "ball"));
+    let graph = studio.picture();
+    assert!(graph == program, "the graph is drawn unlike the program");
+
+    let world = studio.app.world_mut();
+    let mut libraries = world.resource_mut::<Assets<GraphLibrary>>();
+    *libraries.get_mut(&handle).unwrap() = library(0.5);
+    let smaller = studio.picture();
+    let (before, after) = (covered(&graph), covered(&smaller));
+    // Half as wide, a bit less for how close the sphere is.
+    assert!(after * 3 < before && after * 6 > before, "{before} {after}");
 }
 
 /// Of a sphere which is drawn coarsely, all that faces away from the sun
