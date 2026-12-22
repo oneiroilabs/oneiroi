@@ -170,12 +170,7 @@ pub fn mesh(
 struct Ports<S>(PhantomData<S>);
 
 impl<S: Surface> Ports<S> {
-    const INPUTS: &'static [PortDecl] = &[
-        PortDecl::new::<S>("surface").grouped(),
-        PortDecl::new::<f32>("tolerance")
-            .with_default(&[TOLERANCE])
-            .one(),
-    ];
+    const INPUTS: &'static [PortDecl] = &MESH.inputs_of::<2>(&[S::INFO]);
 }
 
 const OUTPUTS: &[PortDecl] = &[

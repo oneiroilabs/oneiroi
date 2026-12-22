@@ -744,42 +744,16 @@ fn realize<P: Placeable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 struct Ports<S>(PhantomData<S>);
 
 impl<S: Shape> Ports<S> {
-    const INSTANCE: &'static [PortDecl] = &[
-        PortDecl::new::<EvaluatedFrame>("points").required(),
-        PortDecl::new::<S>("shape").grouped(),
-        PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-        PortDecl::new::<u32>("align").choices(Align::CHOICES),
-    ];
-    const INSTANCE_INSTANCES: &'static [PortDecl] = &[
-        PortDecl::new::<EvaluatedFrame>("points").required(),
-        PortDecl::of("shape", S::INSTANCES).grouped(),
-        PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-        PortDecl::new::<u32>("align").choices(Align::CHOICES),
-    ];
+    const INSTANCE: &'static [PortDecl] =
+        &INSTANCE.inputs_of::<4>(&[EvaluatedFrame::INFO, S::INFO]);
+    const INSTANCE_INSTANCES: &'static [PortDecl] =
+        &INSTANCE.inputs_of::<4>(&[EvaluatedFrame::INFO, S::INSTANCES]);
     const INSTANCE_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES)
         .grouped()
         .instances_of(1)];
 
-    const TRANSFORM: &'static [PortDecl] = &[
-        PortDecl::new::<S>("shape").grouped(),
-        PortDecl::new::<Vec3>("translate")
-            .with_default(&[Vec3::ZERO])
-            .one(),
-        PortDecl::new::<Vec3>("rotate")
-            .with_default(&[Vec3::ZERO])
-            .one(),
-        PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-    ];
-    const TRANSFORM_INSTANCES: &'static [PortDecl] = &[
-        PortDecl::of("shape", S::INSTANCES).grouped(),
-        PortDecl::new::<Vec3>("translate")
-            .with_default(&[Vec3::ZERO])
-            .one(),
-        PortDecl::new::<Vec3>("rotate")
-            .with_default(&[Vec3::ZERO])
-            .one(),
-        PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-    ];
+    const TRANSFORM: &'static [PortDecl] = &TRANSFORM.inputs_of::<4>(&[S::INFO]);
+    const TRANSFORM_INSTANCES: &'static [PortDecl] = &TRANSFORM.inputs_of::<4>(&[S::INSTANCES]);
     const TRANSFORM_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::INSTANCES)
         .grouped()
         .instances_of(0)];

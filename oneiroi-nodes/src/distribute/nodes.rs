@@ -414,12 +414,8 @@ impl<D: Distributable + Shape, S: Shape> Pair<D, S> {
 fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static [PortDecl]) {
     struct Inputs<D, S>(PhantomData<(D, S)>);
     impl<D: Distributable, S: Shape> Inputs<D, S> {
-        const PORTS: &'static [PortDecl] = &[
-            PortDecl::new::<Distributed<D>>("points").required(),
-            PortDecl::new::<S>("shape").grouped(),
-            PortDecl::new::<f32>("scale").with_default(&[1.0f32]).one(),
-            PortDecl::new::<u32>("align").choices(Align::CHOICES),
-        ];
+        const PORTS: &'static [PortDecl] =
+            &INSTANCE.inputs_of::<4>(&[Distributed::<D>::INFO, S::INFO]);
     }
     let output = PortDecl::of("instances", scattered_type::<D, S>())
         .grouped()
@@ -432,17 +428,7 @@ fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static
 fn register_distributable<D: Surface + Distributable + Shape>(registry: &mut NodeRegistry) {
     struct Ports<D>(PhantomData<D>);
     impl<D: Distributable> Ports<D> {
-        const INPUTS: &'static [PortDecl] = &[
-            PortDecl::new::<D>("shape").grouped().required(),
-            PortDecl::new::<f32>("density")
-                .with_default(&[DEFAULT_DENSITY])
-                .one(),
-            PortDecl::new::<u32>("seed").with_default(&[0u32]).one(),
-            PortDecl::new::<u32>("strategy").choices(Strategy::CHOICES),
-            PortDecl::new::<u32>("spacing").choices(Spacing::CHOICES),
-            PortDecl::new::<f32>("jitter").with_default(&[1.0f32]).one(),
-            PortDecl::new::<u32>("domain").choices(Domain::CHOICES),
-        ];
+        const INPUTS: &'static [PortDecl] = &DISTRIBUTE.inputs_of::<7>(&[D::INFO]);
         const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<Distributed<D>>("points")];
     }
     let node = version(&DISTRIBUTE, D::NAME, |id| NodeDef {
