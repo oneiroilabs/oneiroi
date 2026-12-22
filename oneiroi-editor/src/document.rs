@@ -95,6 +95,21 @@ pub struct PortView {
 }
 
 impl PortView {
+    /// A pin without text which nothing is typed into.
+    fn new(name: impl Into<String>, ty: PinType, card: Card) -> Self {
+        Self {
+            name: name.into(),
+            label: String::new(),
+            doc: String::new(),
+            ty,
+            card,
+            default: Vec::new(),
+            required: false,
+            choices: Vec::new(),
+            default_ty: None,
+        }
+    }
+
     /// The type of what can be typed in: of the port, or of its default.
     pub fn typed(&self) -> Option<TypeInfo> {
         match self.ty {
@@ -121,17 +136,7 @@ fn unique(name: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 fn new_port() -> PortView {
-    PortView {
-        name: NEW_PORT.into(),
-        label: String::new(),
-        doc: String::new(),
-        ty: PinType::Unknown,
-        card: Card::Many,
-        default: Vec::new(),
-        required: false,
-        default_ty: None,
-        choices: Vec::new(),
-    }
+    PortView::new(NEW_PORT, PinType::Unknown, Card::Many)
 }
 
 /// Which side of a node a port is on.
@@ -1629,20 +1634,14 @@ impl Document {
                 .map(|port| port.default.clone())
                 .unwrap_or_default(),
         };
+        let card = param
+            .card
+            .or(source.as_ref().map(|port| port.card))
+            .unwrap_or(Card::Many);
         PortView {
-            name: param.name.clone(),
-            label: String::new(),
-            doc: String::new(),
-            ty,
-            card: param
-                .card
-                .or(source.as_ref().map(|port| port.card))
-                .unwrap_or(Card::Many),
             default,
-            // A graph fills in its own defaults, so a parameter is never required.
-            required: false,
-            default_ty: None,
             choices: source.map(|port| port.choices).unwrap_or_default(),
+            ..PortView::new(param.name.clone(), ty, card)
         }
     }
 
@@ -1681,18 +1680,8 @@ impl Document {
                     .graph()
                     .outputs()
                     .iter()
-                    .map(|output| PortView {
-                        name: output.name.clone(),
-                        label: String::new(),
-                        doc: String::new(),
-                        // It takes whatever is linked to it.
-                        ty: PinType::Unknown,
-                        card: Card::Many,
-                        default: Vec::new(),
-                        required: false,
-                        default_ty: None,
-                        choices: Vec::new(),
-                    })
+                    // It takes whatever is linked to it.
+                    .map(|output| PortView::new(&*output.name, PinType::Unknown, Card::Many))
                     .chain([new_port()])
                     .collect();
                 return Some(NodeView {
@@ -1721,29 +1710,22 @@ impl Document {
                 inputs: program
                     .visible_params()
                     .map(|param| PortView {
-                        name: param.name.clone(),
-                        label: String::new(),
-                        doc: String::new(),
-                        ty: PinType::Exact(program.slot(param.slot).ty),
-                        card: program.slot(param.slot).card,
                         default: param.default.to_vec(),
-                        required: false,
-                        default_ty: None,
-                        choices: Vec::new(),
+                        ..PortView::new(
+                            param.name.clone(),
+                            PinType::Exact(program.slot(param.slot).ty),
+                            program.slot(param.slot).card,
+                        )
                     })
                     .collect(),
                 outputs: program
                     .visible_outputs()
-                    .map(|output| PortView {
-                        name: output.name.clone(),
-                        label: String::new(),
-                        doc: String::new(),
-                        ty: PinType::Exact(program.slot(output.slot).ty),
-                        card: program.slot(output.slot).card,
-                        default: Vec::new(),
-                        required: false,
-                        default_ty: None,
-                        choices: Vec::new(),
+                    .map(|output| {
+                        PortView::new(
+                            output.name.clone(),
+                            PinType::Exact(program.slot(output.slot).ty),
+                            program.slot(output.slot).card,
+                        )
                     })
                     .collect(),
                 known: true,
@@ -1753,11 +1735,6 @@ impl Document {
 
         if let Some(generic) = self.registry.generic(name).filter(|_| !is_graph) {
             let port = |port: &oneiroi_core::node::GenericPort| PortView {
-                name: port.name.into(),
-                label: String::new(),
-                doc: String::new(),
-                ty: port.ty.into(),
-                card: port.card,
                 default: port.default.words().into(),
                 required: port.is_required(),
                 default_ty: port
@@ -1769,6 +1746,7 @@ impl Document {
                     .iter()
                     .map(|choice| choice.to_string())
                     .collect(),
+                ..PortView::new(port.name, port.ty.into(), port.card)
             };
             return Some(NodeView {
                 title: custom.unwrap_or_else(|| self.label(generic.id)),
@@ -1780,19 +1758,14 @@ impl Document {
         }
         if let Some(def) = self.registry.get(name).filter(|_| !is_graph) {
             let port = |port: &oneiroi_core::node::PortDecl| PortView {
-                name: port.name.into(),
-                label: String::new(),
-                doc: String::new(),
-                ty: PinType::Exact(port.ty),
-                card: port.card,
                 default: port.default.words().into(),
                 required: port.default.is_none(),
-                default_ty: None,
                 choices: port
                     .choices
                     .iter()
                     .map(|choice| choice.to_string())
                     .collect(),
+                ..PortView::new(port.name, PinType::Exact(port.ty), port.card)
             };
             return Some(NodeView {
                 title: custom.unwrap_or_else(|| self.label(def.id)),
@@ -1805,17 +1778,7 @@ impl Document {
 
         // Keep showing what the file says about a node nobody knows, so
         // its links stay visible and nothing is lost.
-        let unknown = |name: &str| PortView {
-            name: name.into(),
-            label: String::new(),
-            doc: String::new(),
-            ty: PinType::Unknown,
-            card: Card::Many,
-            default: Vec::new(),
-            required: false,
-            default_ty: None,
-            choices: Vec::new(),
-        };
+        let unknown = |name: &str| PortView::new(name, PinType::Unknown, Card::Many);
         let mut outputs: Vec<String> = self
             .graph()
             .nodes()
@@ -1854,17 +1817,11 @@ impl Document {
             .into_iter()
             .map(|(name, input)| {
                 let source = source(input);
-                PortView {
-                    name: name.into(),
-                    label: String::new(),
-                    doc: String::new(),
-                    ty: source.as_ref().map_or(PinType::Unknown, |port| port.ty),
-                    card: source.as_ref().map_or(Card::Many, |port| port.card),
-                    default: Vec::new(),
-                    required: false,
-                    default_ty: None,
-                    choices: Vec::new(),
-                }
+                PortView::new(
+                    name,
+                    source.as_ref().map_or(PinType::Unknown, |port| port.ty),
+                    source.as_ref().map_or(Card::Many, |port| port.card),
+                )
             })
             .collect();
         // Parts of several types are a value of all of them, which nothing
@@ -1873,21 +1830,15 @@ impl Document {
             Some(first) if parts.iter().all(|part| part.ty == first) => first,
             _ => PinType::Unknown,
         };
-        let joined = PortView {
-            name: JOINED.into(),
-            label: String::new(),
-            doc: String::new(),
+        let joined = PortView::new(
+            JOINED,
             ty,
-            card: match ty {
+            match ty {
                 PinType::Exact(ty) if ty.parts => Card::Grouped,
                 _ if parts.iter().any(|part| part.card == Card::Grouped) => Card::Grouped,
                 _ => Card::Many,
             },
-            default: Vec::new(),
-            required: false,
-            default_ty: None,
-            choices: Vec::new(),
-        };
+        );
         NodeView {
             title,
             doc: String::new(),
