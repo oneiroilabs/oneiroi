@@ -80,6 +80,9 @@ The editor draws a socket by its items:
    Translate Curve, To Curve and the conversion of points into frames make an
    item per item: one curve in gives one curve out, a list gives a list.
 
+   So do Transform and Realize: a curve which was moved is still one curve, and
+   can be swept.
+
 4. **Many shapes are asked for.**
 
    - Instance on Points copies one shape (or a list of them) onto each point.
@@ -88,6 +91,36 @@ The editor draws a socket by its items:
    - A graph used as a node can run for each element of an input. That makes
      a different shape per element.
    - Join makes one value of shapes from different nodes.
+
+## What a link does on its own
+
+A link says what the artist means, so it converts where there is only one way
+to read it:
+
+| Linked | Into | Becomes |
+|---|---|---|
+| Vectors | points | frames which are not turned |
+| Frames | vectors | where the frames are |
+| Vectors or frames | control points | control points of weight 1 |
+| Circle, rectangle | a curve | its outline |
+| Copies of a shape | a shape | the shapes, each in its place |
+| Copies of a circle | a curve | the curve of each circle, four segments in its place |
+| A number | a whole number | the nearest one, never below 0 |
+| A whole number | a number | the same |
+| A surface | a NURBS surface | see [Surfaces](./surfaces.md) |
+
+- **A conversion is a node like any other**, found through the registry. It
+  runs once for all links which need the same one. Those which only links use
+  are not in the palette.
+- **A node with several inputs of any type** may take each of them and still not
+  all together, like Instance on Points with copies on the points of a surface.
+  Then one of the inputs is converted, the first for which that helps.
+- **A number measured from a shape is no count.** Whole numbers say how many
+  there are of something, which the CPU has to know. A number which comes from
+  points or curves may only be known by the GPU, so it is an error at the socket
+  instead of a wait. See [Work on the GPU](./gpu-work.md#readbacks).
+- **A list still does not go into an input which takes one.** There are many ways
+  to read that.
 
 ## Inputs without a link
 
@@ -159,6 +192,15 @@ runs fewer nodes than before.
   instead. To get several shapes, link a list of points into Instance on Points.
 - The single nodes counted their version up, so no result of the old ones is
   mistaken for theirs.
+
+## Tried or rejected
+
+| Idea | Why not |
+|---|---|
+| Rounding numbers to a count on the GPU | The count sets the length of what is made, so every edit would wait for a readback |
+| Taking the first of a list where one is wanted | It hides what is wrong, and which one is first is seldom what was meant |
+| A Realize node wherever a placed shape is scattered over | Nothing else fits there, so there was nothing to choose |
+| Leaving out the segments of placed circles without a radius | How many segments there are must not depend on a value only the GPU may have |
 
 ## Next
 

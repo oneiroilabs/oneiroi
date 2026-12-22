@@ -75,7 +75,7 @@ impl DataType for Torus {
 describe_type! {
     /// A torus, a tube around a ring, exact: every point of it is computed
     /// where it is needed.
-    Torus { label: "Torus", hue: Teal }
+    Torus { label: "Torus", kind: Surface }
 }
 
 impl Surface for Torus {

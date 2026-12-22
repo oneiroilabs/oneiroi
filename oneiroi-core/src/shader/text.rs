@@ -30,7 +30,9 @@ pub const fn text_bytes<const N: usize>(parts: &[&str]) -> [u8; N] {
 
 /// What [`wgsl_words!`](crate::wgsl_words) writes a value with: a choice
 /// has fewer than ten.
-pub const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+pub const DIGITS: [&str; 16] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15",
+];
 
 /// Like `concat!`, of constants as well as literals: a `&'static str`.
 #[macro_export]

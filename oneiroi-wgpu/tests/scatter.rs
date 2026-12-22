@@ -18,9 +18,9 @@ use oneiroi_core::{
 use oneiroi_nodes::{
     distribute::{
         Distributed, Domain, Scattered as ScatteredElement, Settings, Spacing, Strategy,
-        distribute, plan_all, scattered_type,
+        distribute, pcg, plan_all, scattered_type,
     },
-    instance::{Align, Shape},
+    instance::{Align, Shape, Variation, aligned},
     primitive::dim3::{Plane, Sphere},
 };
 use oneiroi_wgpu::{
@@ -86,8 +86,23 @@ fn scene() -> Option<Scene> {
 }
 
 /// Spheres on about `points` points spread over `planes` in groups which
-/// start at `plane_offsets`.
+/// start at `plane_offsets`, all alike.
 fn scene_of(planes: Vec<Plane>, plane_offsets: Vec<u32>, points: f32) -> Option<Scene> {
+    let alike = Variation {
+        scale: 0.0,
+        turn: 0.0,
+        seed: 0,
+    };
+    scene_varied(planes, plane_offsets, points, Align::Position, alike)
+}
+
+fn scene_varied(
+    planes: Vec<Plane>,
+    plane_offsets: Vec<u32>,
+    points: f32,
+    align: Align,
+    varied: Variation,
+) -> Option<Scene> {
     let (device, queue) = device()?;
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
@@ -120,7 +135,10 @@ fn scene_of(planes: Vec<Plane>, plane_offsets: Vec<u32>, points: f32) -> Option<
                 recipe,
             },
             scale: SCALE,
-            align: Align::Position as u32,
+            align: align as u32,
+            random_scale: varied.scale,
+            random_turn: varied.turn,
+            seed: varied.seed,
         })
         .collect();
 
@@ -474,6 +492,51 @@ fn a_view_makes_the_points_the_cpu_spreads() {
         assert_eq!(row.transform.scale, SCALE, "grown in completely");
         assert_eq!(row.transform.rotation, [0.0, 0.0, 0.0, 1.0], "not turned");
     }
+}
+
+/// The copy on a point has a size and a turn of its own, the ones the hash
+/// of the point says, on the GPU as on the CPU. Put onto the frames of the
+/// ground, its `x` still goes up from there.
+#[test]
+fn copies_vary_by_the_hash_of_their_point() {
+    let varied = Variation {
+        scale: 0.5,
+        turn: 180.0,
+        seed: 9,
+    };
+    let (planes, offsets) = Plane::examples().remove(0);
+    let align = Align::Frame;
+    let Some(scene) = scene_varied(planes, offsets, 300.0, align, varied) else {
+        return;
+    };
+    let mut stage = DrawStage::new(&scene.device, FORMAT).without_mesh_shaders();
+    let made = scene.draw(&mut stage, &scene.camera(), 1 << 16, 1e-4);
+    let reference = distribute(&scene.planes, &scene.groups, &scene.settings);
+    let mut sizes = Vec::new();
+    for point in &reference {
+        let straight = aligned(&point.frame, SCALE, align);
+        let hash = pcg(point.id.hash(scene.settings.seed) ^ varied.seed);
+        let expected = varied.of(straight, align, hash);
+        let Some(row) = made.rows.iter().find(|row| {
+            row.group == 0 && row.transform.offset.distance(expected.offset) < scene.radius * 1e-4
+        }) else {
+            continue;
+        };
+        assert!((row.transform.scale - expected.scale).abs() < SCALE * 1e-4);
+        let (turned, wanted) = (row.transform.rotation(), expected.rotation());
+        assert!(turned.dot(wanted).abs() > 0.9999, "{turned} {wanted}");
+        let normal = oneiroi_nodes::curve::nurbs::MovingFrame::from(point.frame).normal;
+        assert!((turned * Vec3::X).distance(normal) < 1e-3, "{normal}");
+        sizes.push(row.transform.scale / SCALE);
+    }
+    assert!(sizes.len() * 10 > reference.len() * 9, "{}", sizes.len());
+    assert!(sizes.iter().all(|size| (0.5..=1.0).contains(size)));
+    let below = sizes.iter().filter(|size| **size < 0.75).count();
+    let share = below as f32 / sizes.len() as f32;
+    assert!(
+        (0.35..0.65).contains(&share),
+        "as many small as large: {share}"
+    );
 }
 
 /// With less room than there are points to see, a view fades out its

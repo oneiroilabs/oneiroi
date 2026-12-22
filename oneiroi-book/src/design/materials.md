@@ -56,6 +56,10 @@ their own.
 All slices are drawn as one view, with an indirect draw for each material: 2000
 joined tubes with one shader took 1.7 ms per frame instead of 12.
 
+Outputs of a graph which are drawn with one material inside still share it where
+the graph is used. Each had a copy of its own before, so the meadow had 29
+materials for the 13 there are, and its tooltips counted them all.
+
 ## Images
 
 - All images are in **one array**, and a material stores an index. Devices

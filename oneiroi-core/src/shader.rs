@@ -34,8 +34,9 @@ pub use draw::{
 pub(crate) use layout::{declare, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
 pub use scatter::{
-    SCATTER_CELLS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_FADE, SCATTER_HEADER_WORDS,
-    SCATTER_ITEM_WORDS, SCATTER_TILE, SCATTER_TILES, SCATTER_TILES_ARGS, SCATTER_WANTED, scatter,
+    SCATTER_CELLS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_COPY_WORDS, SCATTER_FADE,
+    SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS, SCATTER_TILE, SCATTER_TILES, SCATTER_TILES_ARGS,
+    SCATTER_WANTED, scatter, scatter_words,
 };
 
 use std::fmt::{self, Write};
@@ -76,7 +77,12 @@ const SURFACE_POINT: &str = "struct SurfacePoint {
 
 const FRUSTUM: &str = include_str!("shader/wgsl/frustum.wgsl");
 
-const PCG: &str = include_str!("shader/wgsl/pcg.wgsl");
+/// `pcg`, a hash which scatters neighbouring numbers.
+pub const PCG: &str = include_str!("shader/wgsl/pcg.wgsl");
+
+/// `varied_scale` and `varied_rotation`, how the copies of a shape differ
+/// from each other. Needs [`ALIGNED_WGSL`] and [`PCG`].
+pub const VARIED_WGSL: &str = include_str!("shader/wgsl/varied.wgsl");
 
 /// What a device needs to draw `material`, as `naga` calls it.
 fn material_capabilities(material: Option<DrawMaterial<'_>>) -> naga::valid::Capabilities {

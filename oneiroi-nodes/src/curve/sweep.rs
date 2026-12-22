@@ -281,7 +281,7 @@ impl DataType for TubePatch {
 describe_type! {
     /// A tube around a piece of a curve, what a circle sweeps out, or a cap at
     /// an end of it.
-    TubePatch { label: "Tube", hue: Emerald }
+    TubePatch { label: "Tube", kind: Surface }
 }
 
 impl Surface for TubePatch {
@@ -448,7 +448,7 @@ impl DataType for SweptPatch {
 describe_type! {
     /// A piece of the surface a curve sweeps out along another one, or of a
     /// cap at an end of it.
-    SweptPatch { label: "Swept surface", hue: Teal }
+    SweptPatch { label: "Swept surface", kind: Surface }
 }
 
 impl Surface for SweptPatch {

@@ -324,7 +324,9 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     if (!(grown > 0.0)) {
         return;
     }
-    let scale = scale_of(index) * smoothstep(0.0, 1.0, grown);
+    let random = random_of(index);
+    let hash = pcg(candidate.hash ^ random.seed);
+    let scale = varied_scale(scale_of(index), random.scale, hash) * smoothstep(0.0, 1.0, grown);
     let radius = args.reach * abs(scale) * 1.1 + 1e-4;
     if (outside(args.view_projection, frame.position, radius)) {
         return;
@@ -338,8 +340,14 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     if (first + args.groups > args.capacity) {
         return;
     }
-    let rotation = aligned_rotation(frame.normal, cross(frame.normal, frame.tangent), frame.tangent, align_of(index));
-    let number = distribute_hash(id, recipe.seed);
+    let align = align_of(index);
+    let rotation = varied_rotation(
+        aligned_rotation(frame.normal, cross(frame.tangent, frame.normal), frame.tangent, align),
+        align,
+        random.turn,
+        hash,
+    );
+    let number = candidate.hash;
     for (var g = 0u; g < args.groups; g++) {
         write_row(first + g, rotation, frame.position, scale, g, number + g);
         atomicStore(&visible[1u + first + g], first + g);

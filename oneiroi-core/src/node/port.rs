@@ -163,9 +163,14 @@ pub enum Items {
 
 impl Cardinality {
     /// What a port of this cardinality carries of `ty`. All elements of a type
-    /// made of parts are one shape, and only offsets make them several.
+    /// made of parts are one shape, and only offsets make them several. Copies
+    /// are a list of shapes: that they are kept in groups, one for each value
+    /// they come from, is nothing to tell them apart by.
     pub fn items(self, ty: &TypeInfo) -> Items {
-        self.items_of(ty.parts)
+        match (self, ty.prototype) {
+            (Cardinality::Many | Cardinality::Grouped, Some(_)) => Items::Many,
+            _ => self.items_of(ty.parts),
+        }
     }
 
     /// [`Cardinality::items`] by whether the type is made of parts. A port which

@@ -148,14 +148,13 @@ macro_rules! generic_node {
 }
 
 /// A [`Trait`](oneiroi_core::types::Trait) with its documentation and the
-/// hue of the types which implement it.
+/// kinds of the types which implement it.
 #[macro_export]
 macro_rules! describe_trait {
     (
         $(#[doc = $doc:literal])*
         $vis:vis const $name:ident = $trait_name:literal {
-            label: $label:literal,
-            hue: $hue:ident $(,)?
+            kinds: [$($kind:ident),+] $(,)?
         }
     ) => {
         $(#[doc = $doc])*
@@ -165,8 +164,7 @@ macro_rules! describe_trait {
                 #[doc = concat!("What people see of [`", stringify!($name), "`].")]
                 $vis static [<$name _META>]: $crate::__meta::TraitMeta = $crate::__meta::TraitMeta {
                     name: $trait_name,
-                    label: $label,
-                    hue: $crate::__meta::Hue::$hue,
+                    kinds: &[$($crate::__meta::Kind::$kind),+],
                     doc: concat!($($doc, "\n"),*),
                 };
             }
@@ -174,7 +172,7 @@ macro_rules! describe_trait {
     };
 }
 
-/// Documentation, a label and a hue for a data type, as
+/// Documentation, a label and a kind for a data type, as
 /// [`Described`](crate::Described). The doc comments here are for people
 /// using the type in a graph, the ones on the type itself for its code.
 #[macro_export]
@@ -183,7 +181,7 @@ macro_rules! describe_type {
         $(#[doc = $doc:literal])*
         $ty:ty {
             label: $label:literal,
-            hue: $hue:ident $(,)?
+            kind: $kind:ident $(, note: $note:literal)? $(,)?
         }
     ) => {
         $crate::__if_meta! {
@@ -191,7 +189,9 @@ macro_rules! describe_type {
                 const META: $crate::__meta::TypeMeta = $crate::__meta::TypeMeta {
                     name: <$ty as $crate::__core::types::DataType>::NAME,
                     label: $label,
-                    hue: $crate::__meta::Hue::$hue,
+                    kind: $crate::__meta::Kind::$kind,
+                    note: concat!($($note)?),
+                    many: false,
                     doc: concat!($($doc, "\n"),*),
                 };
             }
