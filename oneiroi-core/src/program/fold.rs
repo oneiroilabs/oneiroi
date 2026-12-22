@@ -146,6 +146,9 @@ impl Program {
                 })
                 .collect(),
             materials: self.materials.clone(),
+            call_outputs: Box::default(),
+            param_ops: Box::default(),
         }
+        .indexed()
     }
 }
