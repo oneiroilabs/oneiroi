@@ -839,14 +839,7 @@ pub fn swept_batch(
 struct Ports<P>(PhantomData<P>);
 
 impl<P: Profile> Ports<P> {
-    const SINGLE: &'static [PortDecl] = &[
-        PortDecl::new::<CubicNurbsSegmentCache>("spine")
-            .required()
-            .one(),
-        PortDecl::new::<P>("profile").one(),
-        PortDecl::new::<u32>("ends").choices(&["capped", "open"]),
-        PortDecl::new::<CubicNurbsSegmentCache>("scale").one(),
-    ];
+    const SINGLE: &'static [PortDecl] = &SWEEP.inputs_of::<4>(&[P::INFO]);
     const SINGLE_OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<P::Patch>("surface").one()];
     const SINGLE_GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: P::SWEEP_WGSL,
@@ -868,14 +861,7 @@ impl<P: Profile> Ports<P> {
         examples: P::SWEEP_SINGLE_EXAMPLES,
         stages: &[],
     }];
-    const INPUTS: &'static [PortDecl] = &[
-        PortDecl::new::<CubicNurbsSegmentCache>("spine")
-            .required()
-            .grouped(),
-        PortDecl::new::<P>("profile"),
-        PortDecl::new::<u32>("ends").choices(&["capped", "open"]),
-        PortDecl::new::<CubicNurbsSegmentCache>("scale").grouped(),
-    ];
+    const INPUTS: &'static [PortDecl] = &SWEEP_BATCH.inputs_of::<4>(&[P::INFO]);
     const OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<P::Patch>("surface").grouped()];
     const GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: P::SWEEP_WGSL,

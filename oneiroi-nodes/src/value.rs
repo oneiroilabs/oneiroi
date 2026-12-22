@@ -206,11 +206,7 @@ generic_node! {
 pub static MATH_VALUES: NodeDef = NodeDef {
     id: "value.math<f32>",
     version: 1,
-    inputs: &[
-        PortDecl::new::<f32>("a").with_default(&[0.0f32]),
-        PortDecl::new::<f32>("b").with_default(&[0.0f32]),
-        PortDecl::new::<u32>("operation").choices(MathOperation::CHOICES),
-    ],
+    inputs: &MATH.inputs_of::<3>(&[f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<f32>("values").follows(&[0, 1])],
     cpu: math,
     gpu: &[GpuKernel {
@@ -249,11 +245,7 @@ fn math(index: u32) -> f32 {
 pub static MATH_PIXELS: NodeDef = NodeDef {
     id: "value.math<shaded<f32>>",
     version: 1,
-    inputs: &[
-        PortDecl::of("a", NUMBER_PIXELS),
-        PortDecl::of("b", NUMBER_PIXELS),
-        PortDecl::new::<u32>("operation").choices(MathOperation::CHOICES),
-    ],
+    inputs: &MATH.inputs_of::<3>(&[NUMBER_PIXELS, NUMBER_PIXELS]),
     outputs: &[PortDecl::of("values", NUMBER_PIXELS)],
     cpu: per_pixel,
     gpu: &[],
@@ -294,11 +286,7 @@ generic_node! {
 pub static COMBINE_XYZ_VALUES: NodeDef = NodeDef {
     id: "value.combine_xyz<f32>",
     version: 1,
-    inputs: &[
-        PortDecl::new::<f32>("x").with_default(&[0.0f32]),
-        PortDecl::new::<f32>("y").with_default(&[0.0f32]),
-        PortDecl::new::<f32>("z").with_default(&[0.0f32]),
-    ],
+    inputs: &COMBINE_XYZ.inputs_of::<3>(&[f32::INFO, f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<Vec3>("vectors").follows(&[0, 1, 2])],
     cpu: combine_xyz,
     gpu: &[GpuKernel {
@@ -337,11 +325,7 @@ fn combine(index: u32) -> vec3<f32> {
 pub static COMBINE_XYZ_PIXELS: NodeDef = NodeDef {
     id: "value.combine_xyz<shaded<f32>>",
     version: 1,
-    inputs: &[
-        PortDecl::of("x", NUMBER_PIXELS),
-        PortDecl::of("y", NUMBER_PIXELS),
-        PortDecl::of("z", NUMBER_PIXELS),
-    ],
+    inputs: &COMBINE_XYZ.inputs_of::<3>(&[NUMBER_PIXELS, NUMBER_PIXELS, NUMBER_PIXELS]),
     outputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
     cpu: per_pixel,
     gpu: &[],
@@ -391,7 +375,7 @@ generic_node! {
 pub static SEPARATE_XYZ_VALUES: NodeDef = NodeDef {
     id: "value.separate_xyz<vec3>",
     version: 1,
-    inputs: &[PortDecl::new::<Vec3>("vectors").required()],
+    inputs: &SEPARATE_XYZ.inputs_of::<1>(&[Vec3::INFO]),
     outputs: &[
         PortDecl::new::<f32>("x").follows(&[0]),
         PortDecl::new::<f32>("y").follows(&[0]),
@@ -439,7 +423,7 @@ fn separate_z(index: u32) -> f32 { return in_vectors(index).z; }
 pub static SEPARATE_XYZ_PIXELS: NodeDef = NodeDef {
     id: "value.separate_xyz<shaded<vec3>>",
     version: 1,
-    inputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
+    inputs: &SEPARATE_XYZ.inputs_of::<1>(&[VECTOR_PIXELS]),
     outputs: &[
         PortDecl::of("x", NUMBER_PIXELS),
         PortDecl::of("y", NUMBER_PIXELS),
@@ -489,11 +473,7 @@ generic_node! {
 pub static MIX_VALUES: NodeDef = NodeDef {
     id: "value.mix<f32>",
     version: 1,
-    inputs: &[
-        PortDecl::new::<f32>("factor").with_default(&[0.5f32]),
-        PortDecl::new::<Vec3>("a").with_default(&[Vec3::ZERO]),
-        PortDecl::new::<Vec3>("b").with_default(&[Vec3::ONE]),
-    ],
+    inputs: &MIX.inputs_of::<3>(&[f32::INFO, Vec3::INFO, Vec3::INFO]),
     outputs: &[PortDecl::new::<Vec3>("vectors").follows(&[0, 1, 2])],
     cpu: mix,
     gpu: &[GpuKernel {
@@ -535,11 +515,7 @@ fn mix_vectors(index: u32) -> vec3<f32> {
 pub static MIX_PIXELS: NodeDef = NodeDef {
     id: "value.mix<shaded<f32>>",
     version: 1,
-    inputs: &[
-        PortDecl::of("factor", NUMBER_PIXELS),
-        PortDecl::of("a", VECTOR_PIXELS),
-        PortDecl::of("b", VECTOR_PIXELS),
-    ],
+    inputs: &MIX.inputs_of::<3>(&[NUMBER_PIXELS, VECTOR_PIXELS, VECTOR_PIXELS]),
     outputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
     cpu: per_pixel,
     gpu: &[],

@@ -424,13 +424,8 @@ impl ProgramBuilder {
             }
         }
 
-        let fits = |node: &&&'static NodeDef| {
-            node.inputs
-                .iter()
-                .zip(inputs)
-                .all(|(port, slot)| port.ty == self.slots[slot.0 as usize].ty)
-        };
-        match registry.instances(generic).iter().find(fits) {
+        let types: Vec<TypeInfo> = inputs.iter().map(|slot| self.slot_type(*slot)).collect();
+        match registry.resolve(generic, &types) {
             Some(node) => self.node(node, inputs),
             None => Err(BuildError::Unresolved {
                 target: generic.id.into(),
