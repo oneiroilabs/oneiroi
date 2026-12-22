@@ -21,7 +21,7 @@ use super::{Distributable, Distributed, Domain, Settings, Spacing, Strategy, pla
 use crate::{
     curve::{SweptPatch, TubePatch, nurbs::CurveSegment},
     generic::variant,
-    instance::{Align, INSTANCE, POINTS, Shape},
+    instance::{Align, INSTANCE, POINTS, Placing, Shape, Variation},
     nurbs_surface::NurbsPatch,
     parallel::{self, Cost},
     primitive::{
@@ -48,7 +48,7 @@ generic_node! {
     /// stay put when other parts change.
     pub static DISTRIBUTE = "distribute.points" {
         label: "Distribute Points",
-        category: "Instance",
+        category: "Points",
         inputs {
             /// What the points are spread over.
             port GenericPort::implementing("shape", DISTRIBUTABLE).grouped().required();
@@ -254,6 +254,10 @@ pub struct Scattered<D> {
     pub scale: f32,
     /// An [`Align`], as a word.
     pub align: u32,
+    /// How the copies differ, see [`Variation`].
+    pub random_scale: f32,
+    pub random_turn: f32,
+    pub seed: u32,
 }
 
 // SAFETY: as for `Distributed`, every part is made of whole words.
@@ -270,6 +274,9 @@ impl<D: Distributable> DataType for Scattered<D> {
         Field::nested("points", <Distributed<D> as DataType>::INFO),
         Field::new("scale", FieldType::F32),
         Field::new("align", FieldType::U32),
+        Field::new("random_scale", FieldType::F32),
+        Field::new("random_turn", FieldType::F32),
+        Field::new("seed", FieldType::U32),
     ]);
 }
 
@@ -303,23 +310,24 @@ impl<S: DataType> Prototype<S> {
     const INFO: &'static TypeInfo = &S::INFO;
 }
 
-/// What every point gets, the same for all.
-fn placing(inputs: &Inputs<'_>) -> (f32, u32) {
-    let scale = inputs.get::<f32>(2).first().copied().unwrap_or(1.0);
-    (scale, Align::from_choice(inputs.choice(3)) as u32)
-}
-
 /// Instance on Points of points which are spread: nothing is placed yet,
 /// how is only written next to every recipe.
 fn scatter<D: Distributable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<Distributed<D>>(0);
-    let (scale, align) = placing(inputs);
+    let Placing {
+        scale,
+        align,
+        variation,
+    } = Placing::given(inputs);
     let out = outputs.alloc_unset::<Scattered<D>>(0, points.len());
     for (out, points) in out.iter_mut().zip(points) {
         *out = Scattered {
             points: *points,
             scale,
-            align,
+            align: align as u32,
+            random_scale: variation.scale,
+            random_turn: variation.turn,
+            seed: variation.seed,
         };
     }
     outputs.set_groups(0, &[0, points.len() as u32]);
@@ -339,7 +347,19 @@ fn scatter_kernel<D: Distributable + Shape, S: Shape>() -> &'static [GpuKernel] 
     if (in_align_len() > 0u) {{
         align = min(in_align(0u), 2u);
     }}
-    return {scattered}(in_points(index), scale, align);
+    var random_scale = 0.0;
+    if (in_random_scale_len() > 0u) {{
+        random_scale = in_random_scale(0u);
+    }}
+    var random_turn = 0.0;
+    if (in_random_turn_len() > 0u) {{
+        random_turn = in_random_turn(0u);
+    }}
+    var seed = 0u;
+    if (in_seed_len() > 0u) {{
+        seed = in_seed(0u);
+    }}
+    return {scattered}(in_points(index), scale, align, random_scale, random_turn, seed);
 }}
 "
     );
@@ -374,7 +394,7 @@ fn scatter_kernel<D: Distributable + Shape, S: Shape>() -> &'static [GpuKernel] 
 struct Pair<D, S>(PhantomData<(D, S)>);
 
 impl<D: Distributable + Shape, S: Shape> Pair<D, S> {
-    fn scatter(scale: Option<f32>, align: Align) -> Vec<Vec<u32>> {
+    fn scatter(scale: Option<f32>, align: Align, variation: Option<Variation>) -> Vec<Vec<u32>> {
         let (source, offsets) = D::examples().remove(0);
         let groups = crate::instance::group_ranges(source.len(), &offsets);
         let settings = Settings {
@@ -399,13 +419,23 @@ impl<D: Distributable + Shape, S: Shape> Pair<D, S> {
             words(&shape),
             scale.map_or(Vec::new(), |scale| words(&[scale])),
             vec![align as u32],
+            variation.map_or(Vec::new(), |varied| words(&[varied.scale])),
+            variation.map_or(Vec::new(), |varied| words(&[varied.turn])),
+            variation.map_or(Vec::new(), |varied| vec![varied.seed]),
             shape_offsets,
         ]
     }
 
     const SCATTER: &'static [fn() -> Vec<Vec<u32>>] = &[
-        || Self::scatter(Some(0.25), Align::Upright),
-        || Self::scatter(None, Align::Position),
+        || {
+            let varied = Variation {
+                scale: 0.5,
+                turn: 180.0,
+                seed: 9,
+            };
+            Self::scatter(Some(0.25), Align::Upright, Some(varied))
+        },
+        || Self::scatter(None, Align::Position, None),
     ];
 }
 
@@ -415,7 +445,7 @@ fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static
     struct Inputs<D, S>(PhantomData<(D, S)>);
     impl<D: Distributable, S: Shape> Inputs<D, S> {
         const PORTS: &'static [PortDecl] =
-            &INSTANCE.inputs_of::<4>(&[Distributed::<D>::INFO, S::INFO]);
+            &INSTANCE.inputs_of::<7>(&[Distributed::<D>::INFO, S::INFO]);
     }
     let output = PortDecl::of("instances", scattered_type::<D, S>())
         .grouped()
@@ -462,7 +492,7 @@ fn register_scatter<D: Distributable + Shape, S: Shape>(registry: &mut NodeRegis
             id,
             inputs,
             outputs,
-            version: 0,
+            version: 1,
             cpu: scatter::<D>,
             gpu: scatter_kernel::<D, S>(),
         }

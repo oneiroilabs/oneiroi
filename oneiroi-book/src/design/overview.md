@@ -64,6 +64,7 @@ made, and only compare within their own table.
 | [Work on the CPU](./cpu-work.md) | Threads, SIMD, alignment |
 | [Surfaces](./surfaces.md) | Exact shapes, NURBS, frames along curves |
 | [Drawing](./drawing.md) | Detail, culling, mesh shaders, shadows |
+| [Placing and varying](./placing.md) | Points on simple shapes, random sizes and turns, math |
 | [Scatter](./scatter.md) | Copies made while drawing |
 | [Materials](./materials.md) | Values per pixel, shaders, textures, baking |
 | [Editor](./editor.md) | Panes, drags, files |

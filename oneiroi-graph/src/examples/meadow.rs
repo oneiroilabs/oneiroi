@@ -12,11 +12,9 @@ use std::f32::consts::TAU;
 
 use oneiroi_core::material::Faces;
 
-use crate::{Graph, GraphParam, Inline, Library, NodeId, NodeKind, Value};
+use crate::{Graph, Inline, Library, NodeId, NodeKind, Value};
 
-use super::{
-    Arg, Operation, add, f32s, line, link, math, outputs, params, rgb, set_material, standard, xyz,
-};
+use super::{Arg, Operation, add, f32s, link, math, outputs, params, rgb, set_material, standard};
 
 /// How `instance.on_points` turns a shape, by the index of its choice.
 #[repr(u32)]
@@ -30,6 +28,28 @@ enum Align {
     Position = 2,
 }
 
+/// What `value.vector_math` does, by the index of its choice.
+#[repr(u32)]
+#[derive(Clone, Copy)]
+enum VectorOperation {
+    Multiply = 2,
+}
+
+/// How copies differ from each other, for `instance.on_points`.
+struct Varied {
+    /// How much smaller the smallest is.
+    scale: f32,
+    /// How far they are turned either way, in degrees.
+    turn: f32,
+    seed: Seed,
+}
+
+#[derive(Clone, Copy)]
+enum Seed {
+    Fixed(u32),
+    Linked(NodeId, &'static str),
+}
+
 /// Every graph of the meadow, under the names they use each other by.
 pub fn meadow() -> Library {
     let mut library = Library::new();
@@ -39,7 +59,6 @@ pub fn meadow() -> Library {
         branch(),
         cherry_tree(),
         apple_tree(),
-        spot(),
         wildflower(),
         meadow_graph(),
     ] {
@@ -154,6 +173,19 @@ fn place(
     )
 }
 
+/// Lets the copies `placed` makes differ from each other.
+fn vary(graph: &mut Graph, placed: NodeId, varied: Varied) {
+    let done = [
+        graph.set(placed, "random_scale", Value::F32(vec![varied.scale])),
+        graph.set(placed, "random_turn", Value::F32(vec![varied.turn])),
+        match varied.seed {
+            Seed::Fixed(seed) => graph.set(placed, "seed", seed),
+            Seed::Linked(from, output) => graph.connect(from, output, placed, "seed"),
+        },
+    ];
+    debug_assert!(done.iter().all(Result::is_ok), "{done:?}");
+}
+
 /// Frames which look out from the origin into `count` directions, evenly
 /// spread from the one along `z` down to `lowest`, `radius` from it: a line
 /// goes out and back into each, and a frame is where it nearly got there.
@@ -204,31 +236,18 @@ fn noise(graph: &mut Graph, position: [f32; 2], of: Arg, scale: f32, detail: f32
 }
 
 /// `values` with more contrast around `middle`: `gain` times as far from it,
-/// and `0.5` there. A Mix takes what goes beyond `0` and `1` further than
-/// its colors, so it is kept in between.
+/// and `0.5` there, from `0` to `1`.
 fn contrast(graph: &mut Graph, position: [f32; 2], values: Arg, middle: f32, gain: f32) -> NodeId {
-    let [x, y] = position;
-    let grown = math(graph, [x, y], values, f32s(&[gain]), Operation::Multiply);
-    let moved = math(
+    let reach = 0.5 / gain;
+    add(
         graph,
-        [x + 200., y],
-        link(grown, "values"),
-        f32s(&[rounded(0.5 - middle * gain)]),
-        Operation::Add,
-    );
-    let low = math(
-        graph,
-        [x + 400., y],
-        link(moved, "values"),
-        f32s(&[0.0]),
-        Operation::Maximum,
-    );
-    math(
-        graph,
-        [x + 600., y],
-        link(low, "values"),
-        f32s(&[1.0]),
-        Operation::Minimum,
+        "value.map_range",
+        position,
+        vec![
+            ("value", values),
+            ("from_min", f32s(&[rounded(middle - reach)])),
+            ("from_max", f32s(&[rounded(middle + reach)])),
+        ],
     )
 }
 
@@ -359,20 +378,13 @@ fn leaf() -> Graph {
         [-250., 700.],
         vec![("vectors", link(at, "position"))],
     );
-    // How far off the rib, the larger of `x` and `-x`.
-    let other = math(
-        g,
-        [0., 800.],
-        link(across, "x"),
-        f32s(&[-1.0]),
-        Operation::Multiply,
-    );
+    // How far off the rib, on either side.
     let off = math(
         g,
         [200., 700.],
         link(across, "x"),
-        link(other, "values"),
-        Operation::Maximum,
+        f32s(&[0.0]),
+        Operation::Absolute,
     );
     let blade = contrast(g, [400., 700.], link(off, "values"), 0.004, 200.0);
     let color = mix(
@@ -477,27 +489,15 @@ fn bark(graph: &mut Graph, position: [f32; 2], dark: Arg, light: Arg, stretch: [
         [x, y],
         vec![("space", Arg::U32(1))],
     );
-    let at = add(
+    let grain = add(
         graph,
-        "value.separate_xyz",
-        [x + 200., y],
-        vec![("vectors", link(at, "position"))],
-    );
-    let [a, b, c] = [("x", 0), ("y", 1), ("z", 2)].map(|(axis, index)| {
-        math(
-            graph,
-            [x + 400., y + 130. * index as f32],
-            link(at, axis),
-            f32s(&[stretch[index]]),
-            Operation::Multiply,
-        )
-    });
-    let grain = xyz(
-        graph,
-        [x + 600., y],
-        link(a, "values"),
-        link(b, "values"),
-        link(c, "values"),
+        "value.vector_math",
+        [x + 300., y],
+        vec![
+            ("a", link(at, "position")),
+            ("b", f32s(&stretch)),
+            ("operation", Arg::U32(VectorOperation::Multiply as u32)),
+        ],
     );
     let grain = noise(graph, [x + 800., y], link(grain, "vectors"), 1.0, 4.0);
     let streaks = contrast(graph, [x + 1000., y], link(grain, "values"), 0.5, 2.6);
@@ -829,113 +829,6 @@ fn apple_tree() -> Graph {
     graph
 }
 
-/// Where in `cell` of a square grid something stands: anywhere around its
-/// middle, turned any way. The meadow runs it for each of its trees.
-fn spot() -> Graph {
-    let mut graph = Graph::new("spot");
-    let input = params(
-        &mut graph,
-        [-750., 0.],
-        &[("spacing", 4.8), ("jitter", 0.5), ("seed", 0.0)],
-    );
-    let added = graph.add_param(GraphParam {
-        ty: Some("vec3".into()),
-        ..GraphParam::new("cell")
-    });
-    debug_assert!(added.is_ok());
-    let g = &mut graph;
-    let cell = add(
-        g,
-        "value.separate_xyz",
-        [-500., 0.],
-        vec![("vectors", link(input, "cell"))],
-    );
-    // Noise of whole numbers is a random number for each: where in the
-    // cell along `x` and `z`, and which way it looks.
-    let random = |g: &mut Graph, index: usize| {
-        let y = 300. + 150. * index as f32;
-        let layer = math(
-            g,
-            [-500., y],
-            link(input, "seed"),
-            f32s(&[100.0 * index as f32]),
-            Operation::Add,
-        );
-        let at = xyz(
-            g,
-            [-250., y],
-            link(cell, "x"),
-            link(layer, "values"),
-            link(cell, "z"),
-        );
-        let value = noise(g, [0., y], link(at, "vectors"), 1.0, 0.0);
-        math(
-            g,
-            [250., y],
-            link(value, "values"),
-            f32s(&[0.5]),
-            Operation::Subtract,
-        )
-    };
-    let [x, z, turn_x, turn_z] = [0, 1, 2, 3].map(|index| random(g, index));
-    let stand = |g: &mut Graph, y: f32, cell: Arg, random: NodeId| {
-        let moved = math(
-            g,
-            [500., y],
-            link(random, "values"),
-            link(input, "jitter"),
-            Operation::Multiply,
-        );
-        let moved = math(g, [700., y], cell, link(moved, "values"), Operation::Add);
-        math(
-            g,
-            [900., y],
-            link(moved, "values"),
-            link(input, "spacing"),
-            Operation::Multiply,
-        )
-    };
-    let x = stand(g, 0., link(cell, "x"), x);
-    let z = stand(g, 150., link(cell, "z"), z);
-    let ahead_x = math(
-        g,
-        [1100., 300.],
-        link(x, "values"),
-        link(turn_x, "values"),
-        Operation::Add,
-    );
-    let ahead_z = math(
-        g,
-        [1100., 450.],
-        link(z, "values"),
-        link(turn_z, "values"),
-        Operation::Add,
-    );
-    let from = xyz(
-        g,
-        [1100., 0.],
-        link(x, "values"),
-        f32s(&[0.0]),
-        link(z, "values"),
-    );
-    let to = xyz(
-        g,
-        [1300., 300.],
-        link(ahead_x, "values"),
-        f32s(&[0.0]),
-        link(ahead_z, "values"),
-    );
-    let ahead = line(g, [1800., 0.], link(from, "vectors"), link(to, "vectors"));
-    let frame = frames_at(g, [2050., 0.], (ahead, "curve"), vec![0.0]);
-    outputs(g, [2300., 0.], &[("frame", frame, "frames")]);
-    graph.about.doc = Some(
-        "A random place in `cell` of a grid, turned at random. Run it for each cell where \
-         something is to stand."
-            .into(),
-    );
-    graph
-}
-
 /// A daisy on its stem, a quarter of a meter high.
 fn wildflower() -> Graph {
     let mut graph = Graph::new("wildflower");
@@ -1069,7 +962,16 @@ fn grass(graph: &mut Graph, position: [f32; 2]) -> NodeId {
     join
 }
 
-/// The meadow: a ground `size` wide and deep, trees in cells of a grid
+/// Trees of any age, turned any way.
+fn grown_up(seed: Seed) -> Varied {
+    Varied {
+        scale: 0.4,
+        turn: 180.0,
+        seed,
+    }
+}
+
+/// The meadow: a ground `size` wide and deep, trees in cells of two grids
 /// `spacing` wide, grass and flowers.
 fn meadow_graph() -> Graph {
     let mut graph = Graph::new("meadow");
@@ -1080,7 +982,7 @@ fn meadow_graph() -> Graph {
             ("size", 26.0),
             ("grass", 60.0),
             ("flowers", 5.0),
-            ("spacing", 4.8),
+            ("spacing", 8.0),
             ("seed", 3.0),
         ],
     );
@@ -1174,7 +1076,16 @@ fn meadow_graph() -> Graph {
         (on_ground, "points"),
         (blades, "shape"),
         Align::Position,
-        1.0,
+        1.2,
+    );
+    vary(
+        g,
+        grown,
+        Varied {
+            scale: 0.4,
+            turn: 180.0,
+            seed: Seed::Fixed(1),
+        },
     );
 
     let flower = g.add_graph("wildflower");
@@ -1186,32 +1097,43 @@ fn meadow_graph() -> Graph {
         (on_ground, "points"),
         (flower, "flower"),
         Align::Position,
-        1.0,
+        1.2,
+    );
+    vary(
+        g,
+        flowers,
+        Varied {
+            scale: 0.4,
+            turn: 180.0,
+            seed: Seed::Fixed(2),
+        },
     );
 
-    // Where the trees stand: a random spot in each of these cells.
-    let spots = |g: &mut Graph, y: f32, cells: &[[f32; 2]]| {
-        let cells = cells.iter().flat_map(|&[x, z]| [x, 0.0, z]).collect();
-        let cells = add(g, "value.vec3", [0., y], vec![("values", Arg::F32(cells))]);
-        let spot = g.add_graph("spot");
-        g.node_mut(spot).unwrap().meta.position = [250., y];
-        let linked = [
-            g.connect(cells, "values", spot, "cell"),
-            g.connect(input, "spacing", spot, "spacing"),
-            g.connect(input, "seed", spot, "seed"),
-        ];
-        debug_assert!(linked.iter().all(Result::is_ok), "{linked:?}");
-        let each = g.set_each(spot, "cell", true);
-        debug_assert!(each);
-        spot
+    // Where the trees stand: loosely in two grids, one of three by two and
+    // one of two by three, so that each kind fills the gaps of the other.
+    let spots = |g: &mut Graph, y: f32, [x, z]: [u32; 2], seed: Arg| {
+        add(
+            g,
+            "points.grid",
+            [250., y],
+            vec![
+                ("count_x", Arg::U32(x)),
+                ("count_z", Arg::U32(z)),
+                ("spacing", link(input, "spacing")),
+                ("jitter", f32s(&[0.3])),
+                ("seed", seed),
+            ],
+        )
     };
-    let cherries = spots(
+    let other = math(
         g,
-        1200.,
-        &[[-2., 0.], [0., -1.], [2., -2.], [-1., -2.], [2., 1.]],
+        [0., 1900.],
+        link(input, "seed"),
+        f32s(&[100.0]),
+        Operation::Add,
     );
-    let young = spots(g, 1400., &[[0., 1.], [-2., 2.], [1., -2.]]);
-    let apples = spots(g, 1900., &[[1., -1.], [-1., 1.], [2., 0.], [-2., -1.]]);
+    let cherries = spots(g, 1200., [3, 2], link(input, "seed"));
+    let apples = spots(g, 1900., [2, 3], link(other, "values"));
 
     // Fallen petals under every cherry.
     let shade = add(
@@ -1233,11 +1155,13 @@ fn meadow_graph() -> Graph {
     let shade = place(
         g,
         [500., 1600.],
-        (cherries, "frame"),
+        (cherries, "points"),
         (shade, "instances"),
         Align::Upright,
         1.0,
     );
+    // As large as the tree over it, since the seed and the sizes are the same.
+    vary(g, shade, grown_up(Seed::Linked(input, "seed")));
     let on_shade = spread(g, 1750., link(shade, "instances"), f32s(&[60.0]), 5);
     let petal = add(
         g,
@@ -1264,23 +1188,24 @@ fn meadow_graph() -> Graph {
         1.0,
     );
 
-    let [cherries, young, apples] = [
-        ("cherry tree", 1.0, cherries),
-        ("cherry tree", 0.6, young),
-        ("apple tree", 1.0, apples),
+    let [cherries, apples] = [
+        ("cherry tree", cherries, Seed::Linked(input, "seed")),
+        ("apple tree", apples, Seed::Linked(other, "values")),
     ]
-    .map(|(tree, scale, spots)| {
+    .map(|(tree, spots, seed)| {
         let y = g.node(spots).unwrap().meta.position[1];
         let tree = g.add_graph(tree);
         g.node_mut(tree).unwrap().meta.position = [1250., y - 50.];
-        place(
+        let trees = place(
             g,
             [1500., y],
-            (spots, "frame"),
+            (spots, "points"),
             (tree, "tree"),
             Align::Upright,
-            scale,
-        )
+            1.0,
+        );
+        vary(g, trees, grown_up(seed));
+        trees
     });
     outputs(
         g,
@@ -1291,13 +1216,12 @@ fn meadow_graph() -> Graph {
             ("flowers", flowers, "instances"),
             ("fallen petals", petals, "instances"),
             ("cherries", cherries, "instances"),
-            ("young cherries", young, "instances"),
             ("apple trees", apples, "instances"),
         ],
     );
     graph.about.doc = Some(
-        "Cherry trees in bloom and apple trees scattered over a meadow: one spot in each of the \
-         cells typed in, anywhere for another `seed`. Grass, flowers and fallen petals are spread \
+        "Cherry trees in bloom and apple trees scattered over a meadow: loosely in two grids, \
+         every one of another size, and elsewhere for another `seed`. Grass, flowers and fallen petals are spread \
          over the ground, and every view makes the ones it sees."
             .into(),
     );

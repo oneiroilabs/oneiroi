@@ -1178,10 +1178,12 @@ mod tests {
         // surfaces and Instance on Points of each of the 11 shapes on them,
         // and Separate XYZ, Mix and Noise of lists. Then what links do on
         // their own: points of frames, control points of vectors and of
-        // frames, and the curve of placed circles.
+        // frames, and the curve of placed circles. Then points on a line, a
+        // grid and a circle, Random Value, and Map Range, Vector Math and
+        // Distance of lists.
         assert_eq!(
             checked,
-            32 + 2 + 5 + 6 * (1 + 5 + 1) + 1 + 9 * (1 + 11) + 3 + 4
+            32 + 2 + 5 + 6 * (1 + 5 + 1) + 1 + 9 * (1 + 11) + 3 + 4 + 3 + 4
         );
 
         // And so does everything which says it can be drawn as it is: the
@@ -1238,7 +1240,9 @@ mod tests {
         // Image Texture, Triplanar Texture and Set Material for each of the
         // 121 types which can be drawn. The conversions which only links use
         // are points of frames, control points of 2 types, the curve of placed
-        // circles, whole numbers and numbers of them.
+        // circles, whole numbers and numbers of them. Points come on 3 simple
+        // shapes, and of values there are Random Value, and Map Range, Vector
+        // Math and Distance of lists and per pixel.
         assert_eq!(
             registry.iter().count(),
             6 + 22
@@ -1256,6 +1260,8 @@ mod tests {
                 + 1
                 + 1
                 + 1
+                + 3
+                + (1 + 3 * 2)
                 + (10 + 12 + 9 * 11)
         );
         assert!(registry.get("curve.nurbs").is_some());
