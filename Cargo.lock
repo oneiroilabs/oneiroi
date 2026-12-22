@@ -6013,6 +6013,7 @@ dependencies = [
  "image",
  "oneiroi-core",
  "oneiroi-nodes",
+ "oneiroi-perf",
  "pollster",
  "wgpu",
 ]
