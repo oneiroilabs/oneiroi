@@ -1,105 +1,124 @@
 //! What stays in the store and what goes: the line of eviction, and the
-//! values which are held or pinned out of it.
+//! values which are held out of it.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::{key::ContentKey, store::Store};
 
+/// What one holder keeps, see [`Store::hold`].
+pub(super) struct Held {
+    holder: Weak<()>,
+    /// Each key once.
+    keys: Vec<ContentKey>,
+}
+
+/// The holders a store has at least before it looks for dead ones.
+const FEW_HOLDERS: usize = 64;
+
 impl Store {
     /// Keeps the value of `key` from being evicted for as long as `holder`
-    /// lives, or until it is [released](Store::release).
+    /// lives, or until it is [released](Store::release). Holding it twice
+    /// is the same as once. A key not in the store is left out.
     pub fn hold(&mut self, key: ContentKey, holder: &Arc<()>) {
-        if let Some(entry) = self.entries.get_mut(&key)
-            && !entry
-                .holders
-                .iter()
-                .any(|held| held.as_ptr() == Arc::as_ptr(holder))
-        {
-            entry.holders.push(Arc::downgrade(holder));
+        if !self.entries.contains_key(&key) {
+            return;
+        }
+        let held = self.held_by(holder);
+        if !held.contains(&key) {
+            held.push(key);
+            self.add_hold(key);
         }
     }
 
-    /// Keeps the values of `keys` for as long as `holder` lives, like
-    /// [`Store::hold`], but out of the line of eviction: however many there
-    /// are, evicting never looks at them, only at whether `holder` still
-    /// lives. For the many values which never change while a program is in
-    /// use, like the edge of its constant part. Keys not in the store are
-    /// left out.
-    pub fn pin(&mut self, keys: impl IntoIterator<Item = ContentKey>, holder: &Arc<()>) {
-        let keys: Vec<ContentKey> = keys
+    /// [`Store::hold`] for many values at once, which are only let go of
+    /// together, when `holder` is gone.
+    pub fn hold_all(&mut self, keys: impl IntoIterator<Item = ContentKey>, holder: &Arc<()>) {
+        let mut keys: Vec<ContentKey> = keys
             .into_iter()
-            .filter(|key| match self.entries.get_mut(key) {
-                Some(entry) => {
-                    entry.pins += 1;
-                    true
-                }
-                None => false,
-            })
+            .filter(|key| self.entries.contains_key(key))
             .collect();
-        self.pinned.push((Arc::downgrade(holder), keys));
-    }
-
-    /// Puts what nobody pins anymore back in line, as the oldest there is.
-    fn unpin_dead(&mut self) {
-        let mut index = 0;
-        while index < self.pinned.len() {
-            if self.pinned[index].0.strong_count() > 0 {
-                index += 1;
-                continue;
-            }
-            let (_, keys) = self.pinned.swap_remove(index);
-            for key in keys {
-                if let Some(entry) = self.entries.get_mut(&key) {
-                    entry.pins -= 1;
-                    if entry.pins == 0 {
-                        self.used.push_front((entry.last_used, key));
-                    }
-                }
-            }
+        keys.sort_unstable();
+        keys.dedup();
+        let held = self.held_by(holder);
+        keys.retain(|key| !held.contains(key));
+        held.extend_from_slice(&keys);
+        for key in keys {
+            self.add_hold(key);
         }
     }
 
     /// Lets the value of `key` be evicted again, as far as `holder` is
     /// concerned.
     pub fn release(&mut self, key: ContentKey, holder: &Arc<()>) {
+        let Some(held) = self.held.get_mut(&address(holder)) else {
+            return;
+        };
+        if let Some(index) = held.keys.iter().position(|held| *held == key) {
+            held.keys.swap_remove(index);
+            self.remove_hold(key);
+        }
+    }
+
+    /// The keys `holder` holds, to add to.
+    fn held_by(&mut self, holder: &Arc<()>) -> &mut Vec<ContentKey> {
+        // Looking for dead holders then costs as much as they grew.
+        if self.held.len() >= self.next_sweep {
+            self.release_dead();
+            self.next_sweep = (2 * self.held.len()).max(FEW_HOLDERS);
+        }
+        let held = self.held.entry(address(holder)).or_insert_with(|| Held {
+            holder: Arc::downgrade(holder),
+            keys: Vec::new(),
+        });
+        &mut held.keys
+    }
+
+    /// Lets go of what holders held which are gone.
+    fn release_dead(&mut self) {
+        let mut released = Vec::new();
+        self.held.retain(|_, held| {
+            let lives = held.holder.strong_count() > 0;
+            if !lives {
+                released.append(&mut held.keys);
+            }
+            lives
+        });
+        for key in released {
+            self.remove_hold(key);
+        }
+    }
+
+    /// A part has no words of its own, so holding it holds what it is a
+    /// part of.
+    fn add_hold(&mut self, key: ContentKey) {
         if let Some(entry) = self.entries.get_mut(&key) {
-            entry
-                .holders
-                .retain(|held| held.as_ptr() != Arc::as_ptr(holder));
-            if entry.holders.is_empty() && entry.out_of_line {
-                entry.out_of_line = false;
-                self.used.push_front((entry.last_used, key));
+            entry.holds += 1;
+            if entry.holds == 1
+                && let Some(parent) = entry.alias_of
+            {
+                self.add_hold(parent);
             }
         }
     }
 
-    /// Puts what nobody holds anymore back in line, as the oldest there
-    /// is. Only the holders which died are looked at.
-    fn return_released(&mut self) {
-        let mut index = 0;
-        while index < self.held.len() {
-            if self.held[index].0.strong_count() > 0 {
-                index += 1;
-                continue;
-            }
-            let (_, key) = self.held.swap_remove(index);
-            if let Some(entry) = self.entries.get_mut(&key) {
-                entry.holders.retain(|holder| holder.strong_count() > 0);
-                if entry.holders.is_empty() && entry.out_of_line {
-                    entry.out_of_line = false;
-                    self.used.push_front((entry.last_used, key));
-                }
+    /// Undoes [`Store::add_hold`]. What nobody holds anymore is back in
+    /// line, at its front unless it was used in this frame.
+    pub(super) fn remove_hold(&mut self, key: ContentKey) {
+        let Some(entry) = self.entries.get_mut(&key).filter(|entry| entry.holds > 0) else {
+            return;
+        };
+        entry.holds -= 1;
+        if entry.holds > 0 {
+            return;
+        }
+        if std::mem::take(&mut entry.out_of_line) {
+            match entry.last_used == self.frame {
+                true => self.used.push_back((entry.last_used, key)),
+                false => self.used.push_front((entry.last_used, key)),
             }
         }
-        // Holders which live and let go of what they held leave their
-        // records behind. Clearing them out costs as much as they grew.
-        if self.held.len() > 2 * self.entries.len() + 64 {
-            let entries = &self.entries;
-            self.held.retain(|(holder, key)| {
-                entries.get(key).is_some_and(|entry| {
-                    entry.out_of_line && entry.holders.iter().any(|held| held.ptr_eq(holder))
-                })
-            });
+        if let Some(parent) = entry.alias_of {
+            self.remove_hold(parent);
         }
     }
 
@@ -122,8 +141,10 @@ impl Store {
     /// are in use. Entries touched in the current frame are never freed.
     /// Returns how many entries were evicted.
     pub fn evict(&mut self, budget_words: u64) -> usize {
-        self.unpin_dead();
-        self.return_released();
+        if self.used_words <= budget_words {
+            return 0;
+        }
+        self.release_dead();
         let mut evicted = 0;
         while self.used_words > budget_words {
             let Some(&(frame, key)) = self.used.front() else {
@@ -137,18 +158,12 @@ impl Store {
             let Some(entry) = self.entries.get_mut(&key) else {
                 continue;
             };
-            // It was used again since, or is out of line while pinned.
-            if entry.last_used != frame || entry.pins > 0 {
+            // It was used again since.
+            if entry.last_used != frame {
                 continue;
             }
-            entry.holders.retain(|holder| holder.strong_count() > 0);
-            if !entry.holders.is_empty() {
-                // Out of line until nobody holds it anymore.
-                if !entry.out_of_line {
-                    entry.out_of_line = true;
-                    self.held
-                        .extend(entry.holders.iter().map(|holder| (holder.clone(), key)));
-                }
+            if entry.holds > 0 {
+                entry.out_of_line = true;
                 continue;
             }
             evicted += self.remove_entry(key);
@@ -159,4 +174,9 @@ impl Store {
     pub fn end_frame(&mut self) {
         self.frame += 1;
     }
+}
+
+/// Tells holders apart. A [`Weak`] keeps the address from being used again.
+fn address(holder: &Arc<()>) -> usize {
+    Arc::as_ptr(holder) as usize
 }

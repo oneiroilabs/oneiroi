@@ -944,3 +944,69 @@ mod join {
         assert_eq!(store.read::<u32>(moved), Some(&[0, 2, 5, 12, 14][..]));
     }
 }
+
+#[test]
+fn many_small_uploads_leave_what_only_the_gpu_has_alone() {
+    use oneiroi_nodes::curve::nurbs::CubicNurbsSegmentCache;
+
+    let Some(mut gpu) = gpu() else {
+        return;
+    };
+    fn curve<E: Executor>(engine: &mut Engine<E>, program: ProgramId, x: usize) -> Instance {
+        let mut points = points(4);
+        points[0] = ControlPoint::at(glam::Vec3::new(x as f32, 0.0, 0.0));
+        let mut instance = engine.instantiate(program);
+        engine
+            .set_param(&mut instance, "points", &points)
+            .expect("a parameter");
+        instance
+    }
+    fn program<E: Executor>(engine: &mut Engine<E>) -> ProgramId {
+        let mut b = ProgramBuilder::new("curve");
+        let points = b.param("points", &points(4));
+        let knots = b.constant(&clamped_uniform_knots(4));
+        let segments = b.node(&NURBS, &[points, knots]).unwrap()[0];
+        b.output("segments", segments);
+        engine.add_program(b.finish())
+    }
+
+    // Curves which stay next to ones which go, which leaves holes between
+    // what only the GPU has.
+    const COUNT: usize = 1400;
+    let id = program(&mut gpu);
+    let (mut kept, mut gone) = (Vec::new(), Vec::new());
+    for x in 0..COUNT {
+        for (curves, x) in [(&mut kept, x), (&mut gone, COUNT + x)] {
+            let mut instance = curve(&mut gpu, id, x);
+            gpu.evaluate([&mut instance]);
+            curves.push(instance);
+        }
+    }
+    drop(gone);
+    for _ in 0..3 {
+        gpu.evaluate(&mut kept);
+        gpu.end_frame(0);
+    }
+
+    // The parameters of new ones go into the holes, all in one upload.
+    let mut new: Vec<_> = (0..COUNT)
+        .map(|x| curve(&mut gpu, id, 2 * COUNT + x))
+        .collect();
+    gpu.evaluate(&mut new);
+
+    let mut cpu = Engine::default();
+    let id = program(&mut cpu);
+    for (x, instance) in kept.iter().chain(&new).enumerate().step_by(7) {
+        let x = if x < COUNT { x } else { COUNT + x };
+        let mut reference = curve(&mut cpu, id, x);
+        cpu.evaluate([&mut reference]);
+        let [gpu, cpu] = [
+            gpu.fetch::<CubicNurbsSegmentCache>(instance, "segments"),
+            cpu.fetch::<CubicNurbsSegmentCache>(&reference, "segments"),
+        ]
+        .map(|segments| bytemuck::cast_slice::<_, f32>(segments.unwrap()).to_vec());
+        for (gpu, cpu) in gpu.iter().zip(&cpu) {
+            assert!((gpu - cpu).abs() <= 1e-3 * cpu.abs().max(1.0), "curve {x}");
+        }
+    }
+}
