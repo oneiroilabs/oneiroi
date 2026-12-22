@@ -13,6 +13,7 @@ publish = false
 oneiroi-core = { workspace = true, features = ["rayon"] }
 oneiroi-graph.workspace = true
 oneiroi-nodes.workspace = true
+oneiroi-perf.workspace = true
 oneiroi-wgpu.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
