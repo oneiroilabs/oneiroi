@@ -269,9 +269,9 @@ impl ShadedInput {
 /// What the host puts around every material: what it gets, what it gives
 /// back, and where its constants and images are. The host defines
 /// `fn material_constant(index: u32) -> vec4<f32>` and
-/// `fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32>`,
+/// `fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32>`,
 /// which reads image `image` of the material's
-/// [textures](Generated::textures) the way [`sampler`] `way` says. It takes the
+/// [textures](Generated::textures) the way [`sampler`] `sampler_index` says. It takes the
 /// derivatives of `uv` itself, so it is only called where every pixel of
 /// a quad calls it.
 pub const MATERIAL_INTERFACE: &str = "
@@ -951,7 +951,7 @@ fn material_constant(index: u32) -> vec4<f32> {{
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @group(0) @binding(2) var picture_sampler: sampler;
 
-fn material_sample(image: u32, way: u32, uv: vec2<f32>) -> vec4<f32> {{
+fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32> {{
     return textureSampleGrad(picture, picture_sampler, uv, dpdx(uv), dpdy(uv));
 }}
 

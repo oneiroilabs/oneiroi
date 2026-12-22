@@ -133,7 +133,7 @@ fn distribute_measure(index: u32, density: f32, strategy: u32, spacing: u32) -> 
         count *= per_axis;
     }
     var size = 0.0;
-    var most = 0.0;
+    var largest = 0.0;
     for (var i = 0u; i < count; i++) {
         var p = vec3<f32>(0.0);
         var weight = 1.0;
@@ -146,7 +146,7 @@ fn distribute_measure(index: u32, density: f32, strategy: u32, spacing: u32) -> 
         }
         let s = distribute_stretch(index, p);
         size += s * weight;
-        most = max(most, s);
+        largest = max(largest, s);
     }
 
     var extent = vec3<f32>(0.0);
@@ -165,7 +165,7 @@ fn distribute_measure(index: u32, density: f32, strategy: u32, spacing: u32) -> 
 
     var measure: DistributeMeasure;
     measure.size = size;
-    measure.stretch = most * 1.1;
+    measure.stretch = largest * 1.1;
     measure.extent = extent;
     measure.base = vec3<u32>(1u);
     if (spacing != Spacing_FollowSurface) {

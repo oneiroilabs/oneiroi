@@ -418,7 +418,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             debug,
             patches,
             capacity,
-            extra,
+            split_capacity,
             max_split,
             slices,
             batches,

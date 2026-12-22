@@ -363,8 +363,8 @@ mod tests {
         let work: u64 = calls.iter().map(|groups| u64::from(*groups)).sum();
         let (dispatches, started) = started(&calls);
         assert!(dispatches <= 15, "{dispatches}");
-        let most = 2 * work + dispatches as u64 * DISPATCH_IN_WORKGROUPS;
-        assert!(started <= most, "{started} for {work}");
+        let max_started = 2 * work + dispatches as u64 * DISPATCH_IN_WORKGROUPS;
+        assert!(started <= max_started, "{started} for {work}");
         // All in one would be twice as many as any size takes on average.
         assert!(started < 16_000_000 * 3 / 4, "{started}");
     }

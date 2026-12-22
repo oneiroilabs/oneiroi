@@ -9,7 +9,8 @@ use std::fmt::Write;
 use crate::{
     node::{Drawable, Topology},
     shader::{
-        ALIGNED_WGSL, FOLD, FRUSTUM, SIMILARITY_WGSL, ShaderError, declare, read_element, validate,
+        ALIGNED_WGSL, FRUSTUM, SIMILARITY_WGSL, ShaderError, WORKGROUPS_PER_ROW, declare,
+        read_element, validate,
     },
     types::{DataType, DistributeRecipe, InstanceRow},
 };
@@ -57,7 +58,7 @@ pub const SCATTER_TILE: u32 = 64;
 /// [`InstanceRow`]s), 5 which rows are seen (as [`cull`](super::cull)
 /// writes it) and 6 the indirect buffer, as `cull` writes it too.
 ///
-/// Entry points, in this order: `cs_elements`, folded workgroups for all
+/// Entry points, in this order: `cs_elements`, wrapped workgroups for all
 /// elements, 64 in each; `cs_cells_args`, one; `cs_cells`, indirect at
 /// [`SCATTER_CELLS_ARGS`]; `cs_tiles_args`, one; `cs_points`, indirect at
 /// [`SCATTER_TILES_ARGS`]; `cs_finish`, one.
@@ -106,7 +107,7 @@ pub fn scatter(source: &Drawable) -> Result<String, ShaderError> {
 @group(0) @binding(5) var<storage, read_write> visible: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read_write> indirect: array<u32>;
 
-const FOLD: u32 = {FOLD}u;
+const WORKGROUPS_PER_ROW: u32 = {WORKGROUPS_PER_ROW}u;
 const STRIDE: u32 = {stride}u;
 const SOURCE_WORDS: u32 = {source_words}u;
 const RECIPE_WORDS: u32 = {recipe_words}u;

@@ -52,7 +52,7 @@ struct LodFacing {
     // The normal and the way the camera looks of the point before, on the
     // same line, if it has both.
     normal: vec3<f32>,
-    way: vec3<f32>,
+    direction: vec3<f32>,
     after: bool,
 }
 
@@ -69,14 +69,14 @@ fn lod_face(facing: ptr<function, LodFacing>, point: SurfacePoint, first: bool) 
         return;
     }
     let normal = normalize(point.normal);
-    let way = normalize(looking);
-    (*facing).away = min((*facing).away, dot(normal, way));
+    let direction = normalize(looking);
+    (*facing).away = min((*facing).away, dot(normal, direction));
     if (!first && (*facing).after) {
         (*facing).bend = min((*facing).bend, dot(normal, (*facing).normal));
-        (*facing).sweep = min((*facing).sweep, dot(way, (*facing).way));
+        (*facing).sweep = min((*facing).sweep, dot(direction, (*facing).direction));
     }
     (*facing).normal = normal;
-    (*facing).way = way;
+    (*facing).direction = direction;
     (*facing).after = true;
 }
 
@@ -126,11 +126,11 @@ fn lod_bend(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> f32 {
     return length(a.xyz - 2.0 * b.xyz + c.xyz) * max(a.w, max(b.w, c.w));
 }
 
-// The most a line bends anywhere, where `most` is what it was before
+// The most a line bends anywhere, where `largest` is what it was before
 // `after`, the bend a quarter of the line behind `before`: a line like an
 // S bends most where it ends, which is as much further on as it was here.
-fn lod_most_bend(most: f32, before: f32, after: f32) -> f32 {
-    return max(most, max(2.0 * before - after, 2.0 * after - before));
+fn lod_most_bend(largest: f32, before: f32, after: f32) -> f32 {
+    return max(largest, max(2.0 * before - after, 2.0 * after - before));
 }
 
 // How many different points there are on all lines: the edges share the
@@ -185,7 +185,7 @@ struct LodLine {
     pixels: f32,
     // At `last`, and the most so far.
     bend: f32,
-    most: f32,
+    max_bend: f32,
 }
 
 fn lod_line_start(point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> LodLine {
@@ -209,7 +209,7 @@ fn lod_line_step(line: ptr<function, LodLine>, step: u32, point: SurfacePoint, b
     // Vulkan on a Radeon RX 7800 XT.
     let bend = lod_bend((*line).before, (*line).last, next);
     let before = select(bend, (*line).bend, step > 2u);
-    (*line).most = select((*line).most, lod_most_bend((*line).most, before, bend), step > 1u);
+    (*line).max_bend = select((*line).max_bend, lod_most_bend((*line).max_bend, before, bend), step > 1u);
     (*line).bend = bend;
     (*line).before = (*line).last;
     (*line).last = next;
@@ -233,10 +233,10 @@ fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, pixels: f32, bend
     if (distance(first, last) < 1e-3 * length) {
         least = 4.0;
     }
-    let most = f32(1u << args.max_level);
+    let max_steps = f32(1u << args.max_level);
     let limit = lod_most_steps(pixels);
     let wanted = max(min(sqrt(LOD_OFF * bend / args.error), limit), least);
-    return vec4<f32>(min(wanted, most), wanted, length, limit);
+    return vec4<f32>(min(wanted, max_steps), wanted, length, limit);
 }
 
 // `lod_edge_of` line `line` of `sub`, through `LOD_LINE_POINTS` points of
@@ -248,7 +248,7 @@ fn lod_edge(sub: Sub, line: u32, beyond: ptr<function, u32>, facing: ptr<functio
     for (var step = 1u; step < LOD_LINE_POINTS; step++) {
         lod_line_step(&along, step, sub_point(sub, lod_line_point(line, step)), beyond, facing);
     }
-    return lod_edge_of(along.first, along.last.xyz, along.length, along.pixels, along.most);
+    return lod_edge_of(along.first, along.last.xyz, along.length, along.pixels, along.max_bend);
 }
 
 // How far a quarter of a piece is from a parallelogram, from its corners:

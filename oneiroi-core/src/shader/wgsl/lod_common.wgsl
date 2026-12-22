@@ -12,7 +12,7 @@ struct LodArgs {
     debug: u32,
     patches: u32,
     capacity: u32,
-    extra: u32,
+    split_capacity: u32,
     max_split: u32,
     slices: u32,
     batches: u32,

@@ -94,7 +94,7 @@ pub(super) struct View {
     /// [`MATERIAL_BINDING`](oneiroi_core::shader::MATERIAL_BINDING), and
     /// what was last written into it.
     pub(super) table: Option<wgpu::Buffer>,
-    pub(super) written: Vec<super::material::Entry>,
+    pub(super) written: Vec<super::material::ConstantRef>,
     pub(super) material_bound: Bound<super::material::MaterialBindKey>,
     /// One for every batch of its slices, see [`DrawStage::use_slices`].
     pub(super) batches_bound: Vec<Bound<super::slices::BatchBindKey>>,

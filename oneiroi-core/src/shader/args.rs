@@ -175,7 +175,7 @@ pub struct LodArgs {
     /// How many records there are behind those, for the pieces of patches
     /// which are cut: a patch cut into `n` takes `n - 1` of them. Where
     /// they run out, a patch stays whole.
-    pub extra: u32,
+    pub split_capacity: u32,
     /// Into how many pieces a patch can be cut at most along each side, a
     /// power of two. `1` cuts none.
     pub max_split: u32,
@@ -215,12 +215,12 @@ pub fn eye_of(view_projection: glam::Mat4) -> [f32; 4] {
     if !eye.is_finite() {
         return [0.0; 4];
     }
-    let way = eye.truncate();
-    if eye.w.abs() > 1e-6 * way.length() {
-        return (way / eye.w).extend(1.0).to_array();
+    let direction = eye.truncate();
+    if eye.w.abs() > 1e-6 * direction.length() {
+        return (direction / eye.w).extend(1.0).to_array();
     }
-    match way.try_normalize() {
-        Some(way) => way.extend(0.0).to_array(),
+    match direction.try_normalize() {
+        Some(direction) => direction.extend(0.0).to_array(),
         None => [0.0; 4],
     }
 }
@@ -276,23 +276,23 @@ pub const LOD_DRAW_ARGS: u64 = 4;
 
 /// how many of the extra records are taken, how many triangles all
 /// patches get together, and how many patches are drawn,
-pub const LOD_EXTRA: u64 = LOD_DRAW_ARGS + 4 * LOD_BUCKETS;
+pub const LOD_SPLIT_TAKEN: u64 = LOD_DRAW_ARGS + 4 * LOD_BUCKETS;
 
-pub const LOD_TRIANGLES: u64 = LOD_EXTRA + 1;
+pub const LOD_TRIANGLES: u64 = LOD_SPLIT_TAKEN + 1;
 
-pub const LOD_TOTAL: u64 = LOD_EXTRA + 2;
+pub const LOD_TOTAL: u64 = LOD_SPLIT_TAKEN + 2;
 
 /// how many triangles the pieces which face away from the camera would
 /// have had,
-pub const LOD_TURNED_AWAY: u64 = LOD_EXTRA + 3;
+pub const LOD_TURNED_AWAY: u64 = LOD_SPLIT_TAKEN + 3;
 
 /// how many pieces were looked at to find how fine they are drawn, and
 /// not known to be too small for more than one step before,
-pub const LOD_LOOKED: u64 = LOD_EXTRA + 4;
+pub const LOD_LOOKED: u64 = LOD_SPLIT_TAKEN + 4;
 
 /// how many patches each bucket gets, how many are sorted into it so far,
 /// and where its patches start in the sorted list.
-pub const LOD_COUNTS: u64 = LOD_EXTRA + 5;
+pub const LOD_COUNTS: u64 = LOD_SPLIT_TAKEN + 5;
 
 pub const LOD_CURSORS: u64 = LOD_COUNTS + LOD_BUCKETS;
 
@@ -313,8 +313,8 @@ pub const LOD_STATE_WORDS: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
 pub const LOD_BATCH_WORDS: u64 = LOD_STATE_WORDS.div_ceil(64) * 64;
 
 /// The words of the state buffer which start at 0 every frame: those
-/// from [`LOD_EXTRA`] on, up to the bases.
-pub const LOD_CLEARED: std::ops::Range<u64> = LOD_EXTRA..LOD_BASES;
+/// from [`LOD_SPLIT_TAKEN`] on, up to the bases.
+pub const LOD_CLEARED: std::ops::Range<u64> = LOD_SPLIT_TAKEN..LOD_BASES;
 
 /// Without mesh shaders every bucket of a view is a draw of the same multi
 /// draw, with nothing bound in between. Which bucket a vertex is of comes

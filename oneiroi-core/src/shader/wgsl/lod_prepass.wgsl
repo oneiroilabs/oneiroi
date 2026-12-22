@@ -31,7 +31,7 @@ fn lod_enter(view: u32) {
     LOD_ENTER
 }
 
-// The record of invocation `index` of `cs_scatter`: every
+// The record of invocation `index` of `cs_sort`: every
 // patch has one of its own, and the extra pieces of those which are cut
 // come behind all of those.
 fn lod_record_of(index: u32) -> u32 {
@@ -43,7 +43,7 @@ fn lod_record_of(index: u32) -> u32 {
 }
 
 fn lod_records_used() -> u32 {
-    return piece_count() + min(atomicLoad(&lod_state[LOD_EXTRA]), args.extra);
+    return piece_count() + min(atomicLoad(&lod_state[LOD_SPLIT_TAKEN]), args.split_capacity);
 }
 
 // The batch patch `piece` is drawn in, of its slice in the slice table, see
@@ -52,7 +52,7 @@ fn lod_batch_of(piece: u32) -> u32 {
     if (args.slices == 0u) {
         return 0u;
     }
-    let table = (args.capacity + args.extra) * LOD_RECORD_WORDS;
+    let table = (args.capacity + args.split_capacity) * LOD_RECORD_WORDS;
     // The last slice which starts at or before it.
     var low = 0u;
     var high = args.slices;
@@ -76,8 +76,8 @@ fn lod_write_sub(record: u32, piece: u32, sub: u32) {
 // Into how many pieces a side is cut which would like `wanted` steps: as
 // few as hold that many, a power of two.
 fn lod_cuts(wanted: f32) -> u32 {
-    let most = f32(1u << args.max_level);
-    let level = u32(ceil(log2(max(wanted / most, 1.0))));
+    let max_steps = f32(1u << args.max_level);
+    let level = u32(ceil(log2(max(wanted / max_steps, 1.0))));
     return min(1u << min(level, 15u), args.max_split);
 }
 
@@ -86,27 +86,27 @@ fn lod_log2(value: u32) -> u32 {
 }
 
 // Workgroups for `count` invocations which each take `per` of them,
-// folded, written to `at` of the state.
+// wrapped into rows, written to `at` of the state.
 fn lod_dispatch(at: u32, count: u32, per: u32) {
-    let groups = (count + per - 1u) / per;
-    atomicStore(&lod_state[at], min(groups, FOLD));
-    atomicStore(&lod_state[at + 1u], (groups + FOLD - 1u) / FOLD);
+    let workgroups = (count + per - 1u) / per;
+    atomicStore(&lod_state[at], min(workgroups, WORKGROUPS_PER_ROW));
+    atomicStore(&lod_state[at + 1u], (workgroups + WORKGROUPS_PER_ROW - 1u) / WORKGROUPS_PER_ROW);
     atomicStore(&lod_state[at + 2u], 1u);
 }
 
 // The same for a step of all views, at `at` of `lod_views`: as many as the
 // view which needs most, and one along z for every view up to this one.
 fn lod_dispatch_views(at: u32, count: u32, per: u32) {
-    let groups = (count + per - 1u) / per;
-    atomicMax(&lod_views[at], min(groups, FOLD));
-    atomicMax(&lod_views[at + 1u], (groups + FOLD - 1u) / FOLD);
+    let workgroups = (count + per - 1u) / per;
+    atomicMax(&lod_views[at], min(workgroups, WORKGROUPS_PER_ROW));
+    atomicMax(&lod_views[at + 1u], (workgroups + WORKGROUPS_PER_ROW - 1u) / WORKGROUPS_PER_ROW);
     atomicMax(&lod_views[at + 2u], lod_view + 1u);
 }
 
 // Per view, before anything else: workgroups for every patch.
 @compute @workgroup_size(1)
-fn cs_split_args(@builtin(workgroup_id) group: vec3<u32>) {
-    lod_enter(group.z);
+fn cs_split_args(@builtin(workgroup_id) workgroup_id: vec3<u32>) {
+    lod_enter(workgroup_id.z);
     lod_dispatch_views(LOD_SPLIT_ARGS, piece_count(), 64u);
 }
 
@@ -120,13 +120,13 @@ var<workgroup> split_first: u32;
 
 // One invocation per patch: how many pieces it is cut into, a record for
 // each of them. The records to look at are listed in `lod_order`, which
-// `cs_scatter` fills only after all of them were looked at. A patch of an
+// `cs_sort` fills only after all of them were looked at. A patch of an
 // instance known to be too small for more than one step has nothing to
 // look for: its record is done here, as `cs_look` would have.
 @compute @workgroup_size(64)
-fn cs_split(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
-    lod_enter(group.z);
-    let index = (group.x + group.y * FOLD) * 64u + local.x;
+fn cs_split(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    lod_enter(workgroup_id.z);
+    let index = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * 64u + local.x;
     // How many records to look at, and where the ones after the first are.
     var count = 0u;
     var first = 0u;
@@ -184,12 +184,12 @@ fn lod_split(index: u32) -> vec2<u32> {
     var count = cuts.x * cuts.y;
     var first = 0u;
     if (count > 1u) {
-        first = atomicAdd(&lod_state[LOD_EXTRA], count - 1u);
-        if (first + count - 1u > args.extra) {
+        first = atomicAdd(&lod_state[LOD_SPLIT_TAKEN], count - 1u);
+        if (first + count - 1u > args.split_capacity) {
             // No room for all of them: the ones there is room for stay
             // empty, and the patch whole.
-            for (var extra = first; extra < min(first + count - 1u, args.extra); extra++) {
-                lod_write_sub(args.capacity + extra, LOD_EMPTY, 0u);
+            for (var record = first; record < min(first + count - 1u, args.split_capacity); record++) {
+                lod_write_sub(args.capacity + record, LOD_EMPTY, 0u);
             }
             cuts = vec2<u32>(1u);
             count = 1u;
@@ -205,8 +205,8 @@ fn lod_split(index: u32) -> vec2<u32> {
 // Once all patches are cut: workgroups for the listed records, to look at
 // them, and for every record there is, to sort them.
 @compute @workgroup_size(1)
-fn cs_split_done(@builtin(workgroup_id) group: vec3<u32>) {
-    lod_enter(group.z);
+fn cs_split_done(@builtin(workgroup_id) workgroup_id: vec3<u32>) {
+    lod_enter(workgroup_id.z);
     lod_dispatch_views(LOD_LOOK_ARGS, atomicLoad(&lod_state[LOD_LOOKED]), LOOK_RECORDS);
     lod_dispatch_views(LOD_SORT_ARGS, lod_records_used(), 64u);
 }
@@ -233,7 +233,7 @@ var<workgroup> look_present: array<u32, LOOK_RECORDS>;
 // way is whether both are there, 1 or 0.
 var<workgroup> look_positions: array<vec4<f32>, LOOK_INVOCATIONS>;
 var<workgroup> look_normals: array<vec3<f32>, LOOK_INVOCATIONS>;
-var<workgroup> look_ways: array<vec4<f32>, LOOK_INVOCATIONS>;
+var<workgroup> look_directions: array<vec4<f32>, LOOK_INVOCATIONS>;
 // Per step of the lines of each record: its length, in space and in pixels,
 // and how far the line bends where it starts, see `lod_bend`.
 var<workgroup> look_steps: array<vec3<f32>, LOOK_RECORDS * LOOK_STEPS>;
@@ -285,14 +285,14 @@ const LOOK_MIRRORED: u32 = LOOK_TWISTS + 4u;
 // it together. Nothing holds all points at once, so nothing has to wait in
 // scratch memory.
 @compute @workgroup_size(64)
-fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
-    lod_enter(group.z);
+fn cs_look(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    lod_enter(workgroup_id.z);
     let slot = local.x / LOOK_LANES;
     let lane = local.x % LOOK_LANES;
     let first = slot * LOOK_LANES;
     // The last invocations are of no record.
     let taking_part = slot < LOOK_RECORDS;
-    let index = (group.x + group.y * FOLD) * LOOK_RECORDS + slot;
+    let index = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * LOOK_RECORDS + slot;
     if (taking_part && lane == 0u) {
         let present = index < atomicLoad(&lod_state[LOD_LOOKED]);
         look_present[slot] = u32(present);
@@ -315,17 +315,17 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
         if (dot(point.normal, point.normal) >= 1e-12) {
             normal = normalize(point.normal);
         }
-        var way = vec4<f32>(0.0);
+        var direction = vec4<f32>(0.0);
         var beyond = lod_beyond(clip);
         if (any(normal != vec3<f32>(0.0)) && dot(looking, looking) >= 1e-12) {
-            way = vec4<f32>(normalize(looking), 1.0);
+            direction = vec4<f32>(normalize(looking), 1.0);
             beyond |= LOOK_SURE;
-            atomicMin(&looked[slot].away, look_order(dot(normal, way.xyz)));
+            atomicMin(&looked[slot].away, look_order(dot(normal, direction.xyz)));
         }
         atomicAnd(&looked[slot].beyond, beyond);
         look_positions[local.x] = vec4<f32>(point.position, lod_scale(clip));
         look_normals[local.x] = normal;
-        look_ways[local.x] = way;
+        look_directions[local.x] = direction;
     }
     workgroupBarrier();
     if (present && lane < LOOK_STEPS / 2u) {
@@ -340,7 +340,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
             let at_start = look_positions[start];
             let at_before = look_positions[before];
             let at_after = look_positions[after];
-            let ways = array<vec4<f32>, 2>(look_ways[before], look_ways[after]);
+            let directions = array<vec4<f32>, 2>(look_directions[before], look_directions[after]);
             let normals = array<vec3<f32>, 2>(look_normals[before], look_normals[after]);
             let long = distance(at_before.xyz, at_after.xyz);
             look_steps[slot * LOOK_STEPS + at] = vec3<f32>(
@@ -350,9 +350,9 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
                 select(0.0, lod_bend(at_start, at_before, at_after), step > 0u),
             );
             // Both have a normal, and the camera is at neither.
-            if (ways[0].w * ways[1].w != 0.0) {
+            if (directions[0].w * directions[1].w != 0.0) {
                 atomicMin(&looked[slot].bend, look_order(dot(normals[1], normals[0])));
-                atomicMin(&looked[slot].sweep, look_order(dot(ways[1].xyz, ways[0].xyz)));
+                atomicMin(&looked[slot].sweep, look_order(dot(directions[1].xyz, directions[0].xyz)));
             }
         }
     }
@@ -459,12 +459,12 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
 var<workgroup> bucket_sums: array<vec4<u32>, 64>;
 
 @compute @workgroup_size(64)
-fn cs_buckets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) bucket: u32) {
-    lod_enter(group.z);
+fn cs_buckets(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) bucket: u32) {
+    lod_enter(workgroup_id.z);
     // The dispatch has as many workgroups as the view with most batches: the others
     // only take part in the barriers.
-    let taking_part = group.x < max(args.batches, 1u);
-    let block = group.x * LOD_BATCH_WORDS;
+    let taking_part = workgroup_id.x < max(args.batches, 1u);
+    let block = workgroup_id.x * LOD_BATCH_WORDS;
     var own = vec4<u32>(0u);
     if (taking_part && bucket < LOD_BUCKETS) {
         let levels = lod_bucket_levels(bucket);
@@ -475,7 +475,7 @@ fn cs_buckets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
         // of the batches before has.
         let count = atomicLoad(&lod_state[block + LOD_COUNTS + bucket]);
         var before = 0u;
-        for (var other = 0u; other < group.x; other++) {
+        for (var other = 0u; other < workgroup_id.x; other++) {
             before += atomicLoad(&lod_state[other * LOD_BATCH_WORDS + LOD_COUNTS + bucket]);
         }
         own = vec4<u32>(count, cells.x * cells.y * 6u, lod_mesh_groups(levels, count), before);
@@ -512,9 +512,9 @@ fn cs_buckets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
 
 // One invocation per record: sorted into its bucket.
 @compute @workgroup_size(64)
-fn cs_scatter(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
-    lod_enter(group.z);
-    let index = (group.x + group.y * FOLD) * 64u + local.x;
+fn cs_sort(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    lod_enter(workgroup_id.z);
+    let index = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * 64u + local.x;
     if (index >= lod_records_used()) {
         return;
     }

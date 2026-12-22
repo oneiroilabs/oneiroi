@@ -16,11 +16,11 @@ fn sweep_slots() -> u32 {
     if (in_scale_len() == 0u) {
         return 1u;
     }
-    var most = 1u;
+    var max_len = 1u;
     for (var group = 0u; group < in_scale_groups(); group++) {
-        most = max(most, in_scale_end(group) - in_scale_start(group));
+        max_len = max(max_len, in_scale_end(group) - in_scale_start(group));
     }
-    return most;
+    return max_len;
 }
 
 // Where the patches of each curve start, and behind the last one where

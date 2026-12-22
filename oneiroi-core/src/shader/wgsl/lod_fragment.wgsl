@@ -14,7 +14,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if (args.debug == LodColors_Detail) {
         color = mix(vec3<f32>(0.0, 0.2, 1.0), vec3<f32>(1.0, 0.2, 0.0), input.detail);
     } else if (args.debug == LodColors_Meshlets) {
-        color = lod_hue(pcg(input.group));
+        color = lod_hue(pcg(input.meshlet));
     } else if (args.debug == LodColors_Facing) {
         // Blue where it faces the camera, red where it faces away. A
         // surface which shows red faces the wrong way: in the other
