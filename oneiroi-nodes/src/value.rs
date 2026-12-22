@@ -622,10 +622,10 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
             f32::INFINITY
         },
     };
-    match operation.min(5) {
-        0 => sum(fold(|x, y| x + y)),
-        1 => sum(fold(|x, y| x - y)),
-        2 => Fineness {
+    match MathOperation::from_choice(operation as usize) {
+        MathOperation::Add => sum(fold(|x, y| x + y)),
+        MathOperation::Subtract => sum(fold(|x, y| x - y)),
+        MathOperation::Multiply => Fineness {
             rate: times(a.rate, y) + times(b.rate, x),
             // Where both change, their patterns beat against each other.
             texels: if x.is_some() || y.is_some() {
@@ -637,7 +637,7 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
             period,
             step: Fineness::common_step(times(a.step, y), times(b.step, x)),
         },
-        3 => match y {
+        MathOperation::Divide => match y {
             Some(y) if y != 0.0 => Fineness {
                 rate: a.rate / y.abs(),
                 texels: a.texels,
@@ -647,8 +647,8 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
             },
             _ => Fineness::UNKNOWN,
         },
-        4 => bent(fold(f32::min)),
-        _ => bent(fold(f32::max)),
+        MathOperation::Minimum => bent(fold(f32::min)),
+        MathOperation::Maximum => bent(fold(f32::max)),
     }
 }
 
