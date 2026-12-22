@@ -304,8 +304,8 @@ pub struct Session {
     awaited: Option<Arc<Scene>>,
     /// Whether the store holds the values of `scene`.
     held: bool,
-    /// The camera which was aimed at what is shown, and the request it
-    /// was aimed for.
+    /// The request the camera was aimed for last, and where it rests since:
+    /// without what [`Preview::orbit`](crate::preview::Preview::orbit) adds.
     pub framed: Option<(u64, OrbitCamera)>,
     /// How many nodes ran for what is shown since it was last planned.
     ran: usize,
@@ -340,9 +340,6 @@ pub struct Session {
     bounds: Bounds,
     /// The camera the preview drew with last, which gizmos are drawn with.
     pub camera: Option<OrbitCamera>,
-    /// That camera without what [`Preview::orbit`](crate::preview::Preview::orbit)
-    /// adds to it, where the next preview goes on from.
-    pub resting: Option<OrbitCamera>,
     /// How long the last frames took, for the performance monitor.
     pub times: FrameTimes,
     /// Why images of materials could not be loaded, by their path, also of
@@ -458,7 +455,6 @@ impl Session {
             summaries: Vec::new(),
             bounds: Bounds::default(),
             camera: None,
-            resting: None,
             times: FrameTimes::default(),
             image_errors: Vec::new(),
             bake_errors: Vec::new(),

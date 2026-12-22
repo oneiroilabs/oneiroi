@@ -111,21 +111,13 @@ impl Default for CameraState {
 }
 
 impl Preview {
-    /// The camera to take on where `state` was not aimed for the current
-    /// request: the one aimed for it, once drawing has found out where to
-    /// aim. A preview which is new while the request is answered
-    /// already, as when its pane moves into another window, goes on where
-    /// the last one drew from instead of aiming again.
-    fn aim(&self, state: &CameraState) -> Option<OrbitCamera> {
-        let session = self.session.lock().unwrap();
-        let (request, aimed) = session.framed?;
-        if request != self.frame {
-            return None;
-        }
-        match state.framed {
-            None => Some(session.resting.unwrap_or(aimed)),
-            Some(_) => Some(aimed),
-        }
+    /// The camera for the current request, for a preview which has none yet:
+    /// what drawing aimed for it, or where the last preview left off if
+    /// this one took over, as when its pane moves into another window.
+    /// `None` until drawing has found out where to aim.
+    fn aim(&self) -> Option<OrbitCamera> {
+        let (request, camera) = self.session.lock().unwrap().framed?;
+        (request == self.frame).then_some(camera)
     }
 }
 
@@ -160,7 +152,7 @@ impl<Message> shader::Program<Message> for Preview {
             self.session.lock().unwrap().settling = SETTLE_FRAMES;
         }
         if state.framed != Some(self.frame)
-            && let Some(camera) = self.aim(state)
+            && let Some(camera) = self.aim()
         {
             let dragging = state.camera.dragging();
             state.camera = camera;
@@ -213,7 +205,7 @@ impl<Message> shader::Program<Message> for Preview {
         let (camera, frame) = if state.framed == Some(self.frame) {
             (state.camera, None)
         } else {
-            match self.aim(state) {
+            match self.aim() {
                 Some(camera) => (camera, None),
                 None => (state.camera, Some(self.frame)),
             }
@@ -228,7 +220,9 @@ impl<Message> shader::Program<Message> for Preview {
         // Gizmos are drawn over the preview with the same camera.
         let mut session = self.session.lock().unwrap();
         session.camera = Some(camera);
-        session.resting = Some(resting);
+        if frame.is_none() {
+            session.framed = Some((self.frame, resting));
+        }
         drop(session);
         Shot {
             session: self.session.clone(),
@@ -1174,5 +1168,53 @@ mod tests {
             let share = distance(shot.camera) / distance(aimed);
             assert!((share - 0.6).abs() < 1e-3, "{share}");
         }
+    }
+
+    /// What `draw` hands to the renderer, and the camera in it.
+    fn shot(preview: &Preview, state: &CameraState) -> Shot {
+        shader::Program::<()>::draw(
+            preview,
+            state,
+            mouse::Cursor::Unavailable,
+            Rectangle::default(),
+        )
+    }
+
+    /// The first graph and one opened later are aimed at, also when no event
+    /// but redraws reaches the preview in between. A preview which takes
+    /// over goes on from where the last one was turned to.
+    #[test]
+    fn every_request_is_aimed_at_without_other_events() {
+        let session = crate::document::Document::example().session();
+        let mut preview = Preview {
+            session,
+            frame: 0,
+            detail: Detail::Triangles(1),
+            colors: LodColors::Shaded,
+            orbit: None,
+            metrics: Metrics::Off,
+        };
+        let seen = |camera: OrbitCamera| (camera.position(), camera.target());
+        let mut state = CameraState::default();
+        for request in 0..2 {
+            preview.frame = request;
+            let waiting = shot(&preview, &state);
+            assert_eq!(waiting.frame, Some(request));
+            let mut aimed = waiting.camera;
+            aimed.frame(Vec3::new(5.0, 0.0, request as f32), 2.0);
+            preview.session.lock().unwrap().framed = Some((request, aimed));
+            for _ in 0..2 {
+                let shot = shot(&preview, &state);
+                assert_eq!(shot.frame, None);
+                assert_eq!(seen(shot.camera), seen(aimed), "request {request}");
+            }
+        }
+
+        state.framed = Some(1);
+        state.camera = shot(&preview, &state).camera;
+        state.camera.yaw_pitch_delta(0.5, 0.1);
+        let turned = shot(&preview, &state).camera;
+        let taken_over = shot(&preview, &CameraState::default()).camera;
+        assert_eq!(seen(taken_over), seen(turned));
     }
 }
