@@ -99,22 +99,7 @@ fn extract_shaders(
             | AssetEvent::Unused { .. }
             | AssetEvent::LoadedWithDependencies { .. } => None,
         }));
-    if light.changed.is_empty() {
-        return;
-    }
-    // Held while a light is joined: then it is the turn of a later frame.
-    let Ok(mut shaders) = light.shaders.try_lock() else {
-        return;
-    };
-    let mut stale = Vec::new();
-    for (id, shader) in light.changed.drain(..) {
-        stale.extend(shaders.set_shader(id, shader));
-    }
-    // What was missing may be there now.
-    light.lights.retain(|key, light| {
-        matches!(light, Light::Joining(_) | Light::Joined(Some(_)))
-            && !stale.contains(&name_of(*key))
-    });
+    light.take_over_changes();
 }
 
 /// What the light for `key` is called in the cache of shaders.
@@ -123,6 +108,26 @@ fn name_of(key: MeshPipelineKey) -> CachedPipelineId {
 }
 
 impl BevyLight {
+    /// Joins from now on with the shaders which changed.
+    fn take_over_changes(&mut self) {
+        if self.changed.is_empty() {
+            return;
+        }
+        // Held while a light is joined: then it is the turn of a later frame.
+        let Ok(mut shaders) = self.shaders.try_lock() else {
+            return;
+        };
+        let mut stale = Vec::new();
+        for (id, shader) in self.changed.drain(..) {
+            stale.extend(shaders.set_shader(id, shader));
+        }
+        // What was missing may be there now. That is also so for one which looks
+        // as if it was still joined: it may have ended without what is new.
+        self.lights.retain(|key, light| {
+            matches!(light, Light::Joined(Some(_))) && !stale.contains(&name_of(*key))
+        });
+    }
+
     /// The light in the pictures of the camera of `view`. `None` until the
     /// shaders of Bevy are loaded and joined.
     pub fn of(
@@ -224,4 +229,29 @@ fn behind_ours(wgsl: &str) -> String {
     let [view, arrays] = HOST_LIGHT_GROUPS;
     wgsl.replace("@group(0)", &format!("@group({view})"))
         .replace("@group(1)", &format!("@group({arrays})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::tasks::TaskPool;
+
+    use super::*;
+
+    /// The shaders of Bevy load while the first camera is drawn already. A
+    /// light which ended without one of them, but was not asked for since, is
+    /// joined again once that is there, or nothing would ever be drawn.
+    #[test]
+    fn a_light_which_missed_a_shader_is_joined_again() {
+        let mut light = BevyLight::default();
+        let key = MeshPipelineKey::NONE;
+        let pool = AsyncComputeTaskPool::get_or_init(TaskPool::new);
+        let missed = pool.spawn(async { None });
+        while !missed.is_finished() {
+            std::thread::yield_now();
+        }
+        light.lights.insert(key, Light::Joining(missed));
+        light.take_over_changes();
+        assert!(light.changed.is_empty());
+        assert!(!light.lights.contains_key(&key));
+    }
 }
