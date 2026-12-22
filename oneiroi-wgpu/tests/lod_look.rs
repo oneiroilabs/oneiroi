@@ -114,7 +114,7 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32]) -> f32 {
         let k = (index + ((1 << shift) >> 1)) >> shift;
         let steps = (1u32 << level) as f32;
         let place = k as f32 / steps;
-        if k % 2 == 0 {
+        if k.is_multiple_of(2) {
             return place;
         }
         let coarser = steps * 0.5;

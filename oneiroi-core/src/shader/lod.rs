@@ -25,9 +25,12 @@ pub enum LodMethod {
 }
 
 /// The shaders which draw the patches of a surface as fine as they appear
-/// on screen: every edge of a patch gets as many steps as it is long in
-/// pixels, and the steps slide into place when that number changes
-/// instead of popping. Two patches which share an edge agree on its
+/// on screen: every edge of a patch gets as many steps as it takes to stay
+/// about as close to the surface as [`LodArgs::error`](super::LodArgs)
+/// asks for, a straight one a single step, and the steps slide into place
+/// when that number changes instead of popping. Triangles turn against the
+/// clock on screen where their front is seen, so that a pipeline can leave
+/// out their back. Two patches which share an edge agree on its
 /// steps, so there is no gap between them. A patch which needs more steps
 /// than one can have is cut into pieces where its type allows it, see
 /// [`Drawable::split`]: as many as it needs from where it is seen.

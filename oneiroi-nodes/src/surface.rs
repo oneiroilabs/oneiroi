@@ -118,7 +118,7 @@ fn single_step_error<S: Surface>(words: &[u32]) -> Option<f32> {
     const STEPS: usize = 4;
     const LINES: [usize; 3] = [0, STEPS / 2, STEPS];
     /// `LOD_OFF` of the shaders.
-    const OFF: f32 = 2.467_401_1;
+    const OFF: f32 = 2.467_401;
     let patches: &[S] = bytemuck::try_cast_slice(words).ok()?;
     let mut most = 0.0f32;
     for patch in patches {

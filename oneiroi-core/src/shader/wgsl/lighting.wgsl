@@ -60,8 +60,8 @@ fn lighting_irradiance(normal: vec3<f32>) -> vec3<f32> {
 // along `normal` so that it never shadows itself. By a texel or two of
 // the shadow map, more where the sun is low, and by two pixels of the
 // screen: what is drawn coarser on screen than in the shadow map lies
-// inside what the shadow map holds, by less than a pixel where steps are
-// a few pixels long.
+// inside what the shadow map holds, by about a pixel at
+// most.
 // `pixel` is the footprint of a pixel there, see `lighting_footprint`.
 fn lighting_sunlit(position: vec3<f32>, normal: vec3<f32>, n_dot_l: f32, pixel: f32) -> f32 {
     if (lighting.shadowed == 0.0) {
