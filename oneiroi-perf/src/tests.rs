@@ -9,8 +9,9 @@ use oneiroi_rgp::{
 };
 
 use crate::{
+    compare::{Doubt, Verdict, compare, verdict},
     record::Record,
-    report::report,
+    report::{comparison, report},
     rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked, analyze},
     run::{self, Basis, Clocks, Run},
     times::Times,
@@ -450,13 +451,13 @@ fn times(frames: &[(f64, f64, f64)]) -> Times {
     times
 }
 
-fn run_of(times: Option<Times>, captures: &[Capture]) -> Run {
+fn run_of(times: impl IntoIterator<Item = Times>, captures: &[Capture]) -> Run {
     Run {
         version: run::VERSION,
         benchmark: "test".into(),
         commit: "abc".into(),
         clocks: Clocks::Stable,
-        times,
+        times: times.into_iter().collect(),
         captures: captures
             .iter()
             .map(|capture| Record::new("frame", capture))
@@ -569,6 +570,149 @@ fn a_label_two_passes_share_is_not_weighed_by_timestamps() {
     assert_eq!((spill.at_stake, spill.basis), (100.0, Basis::Capture));
 }
 
+#[test]
+fn a_change_needs_every_start_on_one_side_and_enough_of_them() {
+    let steady = [100.0, 101.0, 99.0, 100.0, 102.0];
+    let slower = [106.0, 107.0, 105.0, 106.0, 108.0];
+    assert_eq!(verdict(&steady, &slower), Verdict::Slower);
+    assert_eq!(verdict(&slower, &steady), Verdict::Faster);
+    assert_eq!(verdict(&steady, &steady), Verdict::Same);
+    // One start among those of the other: this can be chance.
+    let mixed = [106.0, 107.0, 101.5, 106.0, 108.0];
+    assert_eq!(verdict(&steady, &mixed), Verdict::Same);
+    // Clearly apart, but too small to matter: 1% and 0.2 µs.
+    assert_eq!(verdict(&[100.0; 5], &[101.0; 5]), Verdict::Same);
+    assert_eq!(verdict(&[1.0; 5], &[1.2; 5]), Verdict::Same);
+    // Three starts each are all on one side by chance 1 time in 10.
+    assert_eq!(verdict(&steady[..3], &slower[..3]), Verdict::Unknown);
+    assert_eq!(verdict(&steady, &[]), Verdict::Only);
+}
+
+/// A run of 5 starts whose prepass takes about `prepass` µs, after
+/// `idle` µs of nothing before the draw, captured with `stage`.
+fn build(prepass: f64, idle: f64, stage: Stage, waves: u64) -> Run {
+    let starts = (0..5).map(|i| times(&[(prepass + 0.2 * i as f64, idle, 100.0)]));
+    let capture = || {
+        let mut capture = with_counters(NAMES, [40.0, 3.0, 0.0]);
+        capture.pipelines[0].stages = vec![stage.clone()];
+        capture.events[1].waves = waves;
+        capture
+    };
+    run_of(starts, &[capture(), capture()])
+}
+
+#[test]
+fn a_slower_pass_is_listed_with_what_else_changed_about_it() {
+    let before = build(100.0, 2.0, stage(), 1000);
+    let spilling = Stage {
+        vgprs: 84,
+        scratch: 128,
+        ..stage()
+    };
+    let after = build(120.0, 2.0, spilling, 1000);
+    let changes = compare(&before, &after);
+    assert_eq!(changes.doubts, []);
+    let verdicts: Vec<(Option<&str>, Verdict)> = changes
+        .passes
+        .iter()
+        .map(|pass| (pass.label.as_deref(), pass.verdict))
+        .collect();
+    assert_eq!(
+        verdicts,
+        [
+            (None, Verdict::Slower),
+            (Some("Prepass"), Verdict::Slower),
+            (Some("Draw Pass"), Verdict::Same),
+        ]
+    );
+    // Not the waves, the counters or the idle time, which are the same.
+    let beside: Vec<(&str, f64, f64)> = changes.passes[1]
+        .beside
+        .iter()
+        .map(|b| (b.what.as_str(), b.before, b.after))
+        .collect();
+    assert_eq!(
+        beside,
+        [
+            ("cs VGPRs", 24.0, 84.0),
+            // 24 registers: the 16 there are at most. 84 take 192: 8.
+            ("cs waves that fit on a SIMD", 16.0, 8.0),
+            ("cs scratch bytes per thread", 0.0, 128.0),
+        ]
+    );
+    let problems = |list: &[crate::compare::Problem]| -> Vec<Rule> {
+        list.iter().map(|problem| problem.rule).collect()
+    };
+    assert_eq!(problems(&changes.new), [Rule::Spill]);
+    assert_eq!(problems(&changes.gone), []);
+    let text = comparison(&before, &after, &changes);
+    assert!(
+        text.contains("| Prepass | 100.4 | 120.4 | +19.9% | **slower** |"),
+        "{text}"
+    );
+    assert!(text.contains("- cs VGPRs: 24 -> 84"), "{text}");
+    // The other way round it is an improvement.
+    let back = compare(&after, &before);
+    assert_eq!(back.passes[1].verdict, Verdict::Faster);
+    assert_eq!(problems(&back.gone), [Rule::Spill]);
+}
+
+#[test]
+fn more_work_and_longer_waits_are_told_apart() {
+    let before = build(100.0, 2.0, stage(), 1000);
+    let more = compare(&before, &build(120.0, 2.0, stage(), 1200));
+    let beside = &more.passes[1].beside;
+    assert_eq!(beside.len(), 1, "{beside:?}");
+    assert_eq!((beside[0].before, beside[0].after), (1000.0, 1200.0));
+
+    // Only the wait grew: the frame is slower, no pass of it is.
+    let waiting = compare(&before, &build(100.0, 50.0, stage(), 1000));
+    let slower: Vec<_> = waiting
+        .passes
+        .iter()
+        .filter(|pass| pass.verdict != Verdict::Same)
+        .map(|pass| pass.label.as_deref())
+        .collect();
+    assert_eq!(slower, [None]);
+    let waits = &waiting.passes[0].beside;
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert_eq!(waits[0].what, "µs idle before Draw Pass");
+    assert_eq!((waits[0].before, waits[0].after), (2.0, 50.0));
+}
+
+#[test]
+fn a_run_against_itself_changed_nothing() {
+    let run = build(100.0, 2.0, stage(), 1000);
+    let changes = compare(&run, &run);
+    assert!(changes.passes.iter().all(|p| p.verdict == Verdict::Same));
+    assert_eq!((changes.new, changes.gone), (vec![], vec![]));
+}
+
+#[test]
+fn runs_of_different_setups_are_doubted() {
+    let run = build(100.0, 2.0, stage(), 1000);
+    let mut other = run.clone();
+    other.clocks = Clocks::Normal;
+    other.captures[0].device = "another".into();
+    other.benchmark = "another".into();
+    other.times.clear();
+    let changes = compare(&run, &other);
+    assert_eq!(
+        changes.doubts,
+        [
+            Doubt::Device,
+            Doubt::Clocks,
+            Doubt::Benchmark,
+            Doubt::NoTimestamps
+        ]
+    );
+    // Captures against captures, never against timestamps: the captured
+    // prepass takes 100 µs in both.
+    let prepass = &changes.passes[1];
+    assert_eq!((prepass.before, prepass.after), (Some(100.0), Some(100.0)));
+    assert_eq!(prepass.verdict, Verdict::Unknown);
+}
+
 /// Stand-ins for the panel and a benchmark: shell scripts which log how
 /// they were called.
 #[cfg(unix)]
@@ -610,6 +754,7 @@ exec sleep "$ONEIROI_PERF_HOLD""#,
             args: vec!["--case".into(), "1000".into()],
             panel: root.join("panel"),
             out: root.join("out"),
+            starts: 1,
             captures: 1,
             dispatches: 100,
             warm: Duration::from_millis(100),
@@ -633,9 +778,9 @@ while [ "$1" != "-o" ]; do shift; done
 printf half > "$2"; sleep 1; printf whole >> "$2"
 exec sleep 60"#,
         );
-        let files = drive(&job).unwrap();
+        let files = drive(std::slice::from_ref(&job)).unwrap().remove(0);
         assert_eq!(files.clocks, Clocks::Stable);
-        assert!(files.times.is_some());
+        assert_eq!(files.times.len(), 1);
         assert_eq!(files.captures.len(), 2);
         for capture in &files.captures {
             assert_eq!(std::fs::read_to_string(capture).unwrap(), "halfwhole");
@@ -652,6 +797,35 @@ exec sleep 60"#,
     }
 
     #[test]
+    fn the_starts_of_two_builds_take_turns_there_and_back() {
+        let (mut first, log) = job(
+            "turns",
+            r#"case "$*" in *clocks*) exit 0;; esac
+while [ "$1" != "-o" ]; do shift; done
+echo capture > "$2""#,
+        );
+        first.starts = 3;
+        first.captures = 0;
+        let second = Job {
+            benchmark: first.benchmark.clone(),
+            args: vec!["other".into()],
+            panel: first.panel.clone(),
+            out: first.out.join("against"),
+            ..first
+        };
+        let files = drive(&[first, second]).unwrap();
+        assert_eq!(files[0].times.len(), 3);
+        assert_ne!(files[0].times, files[1].times);
+        let log = std::fs::read_to_string(log).unwrap();
+        let order: Vec<bool> = log
+            .lines()
+            .filter(|line| line.contains("times=yes"))
+            .map(|line| line.contains("other"))
+            .collect();
+        assert_eq!(order, [false, true, true, false, false, true]);
+    }
+
+    #[test]
     fn a_panel_which_gives_up_ends_the_run_and_still_frees_the_clocks() {
         let (job, log) = job(
             "gives-up",
@@ -664,7 +838,7 @@ exit 0"#,
         for capture in ["capture-0.rgp", "capture-1.rgp"] {
             std::fs::write(job.out.join(capture), "stale").unwrap();
         }
-        let why = drive(&job).err().unwrap();
+        let why = drive(std::slice::from_ref(&job)).err().unwrap();
         assert!(why.contains("without a capture"), "{why}");
         let log = std::fs::read_to_string(log).unwrap();
         assert!(log.lines().last().unwrap().contains("normal"), "{log}");

@@ -8,14 +8,24 @@
 //! records and findings instead of tables.
 //!
 //! `cargo run --release -p oneiroi-perf -- run --panel <directory>
-//! [--out <directory>] [--captures <n>] [--dispatches <n>] [--warm <s>]
-//! [--min <µs>] [--json] -- <benchmark> [<arguments>]`
+//! [--out <directory>] [--against <other build>] [--accept] [--starts <n>]
+//! [--captures <n>] [--dispatches <n>] [--warm <s>] [--min <µs>] [--json]
+//! -- <benchmark> [<arguments>]`
 //!
-//! Measures the benchmark with timestamps, captures it `n` times with
+//! Measures the benchmark with timestamps in `n` starts (default 5),
+//! captures it `n` times with
 //! counters (default 5) and once with instruction tracing, and lists what
 //! the captures agree on. `--panel` is the directory of the Radeon
 //! Developer Tool Suite (or `ONEIROI_PERF_PANEL`). All of it is kept in
 //! `--out` (default `profiles/run`), where `run.json` can be read again.
+//!
+//! The run is compared with the baseline of its GPU and case, if there is
+//! one: `--accept` makes it the baseline, in `benchmarks/profiles`. With
+//! `--against` it is compared with another build of the benchmark instead,
+//! whose starts take turns with its own.
+//!
+//! `cargo run --release -p oneiroi-perf -- compare <before.json>
+//! <after.json> [--json]` compares two runs kept before.
 
 use std::{
     path::{Path, PathBuf},
@@ -24,7 +34,8 @@ use std::{
 };
 
 use oneiroi_perf::{
-    drive::{Job, drive},
+    compare::compare,
+    drive::{Files, Job, drive},
     record::Record,
     report,
     rules::{self, Analysis},
@@ -36,7 +47,8 @@ use serde::Serialize;
 
 const USAGE: &str = "\
 usage: oneiroi-perf <capture.rgp | saved.json>... [--min <µs>] [--save <directory>] [--json]
-       oneiroi-perf run --panel <directory> [--out <directory>] [--captures <n>] [--dispatches <n>] [--warm <s>] [--min <µs>] [--json] -- <benchmark> [<arguments>]";
+       oneiroi-perf run --panel <directory> [--out <directory>] [--against <other build>] [--accept] [--starts <n>] [--captures <n>] [--dispatches <n>] [--warm <s>] [--min <µs>] [--json] -- <benchmark> [<arguments>]
+       oneiroi-perf compare <before.json> <after.json> [--json]";
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -54,6 +66,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.split_first() {
         Some((first, rest)) if first == "run" => measure(rest),
+        Some((first, rest)) if first == "compare" => compare_saved(rest),
         _ => read(&args),
     };
     if let Err(why) = done {
@@ -96,7 +109,9 @@ fn read(args: &[String]) -> Result<(), String> {
 fn measure(args: &[String]) -> Result<(), String> {
     let mut panel = std::env::var_os("ONEIROI_PERF_PANEL").map(PathBuf::from);
     let mut out = PathBuf::from("profiles/run");
-    let (mut captures, mut dispatches, mut warm) = (5, 100, 15);
+    let mut against = None;
+    let mut accept = false;
+    let (mut starts, mut captures, mut dispatches, mut warm) = (5, 5, 100, 15);
     let mut min = None;
     let mut json = false;
     let mut args = args.iter();
@@ -104,6 +119,9 @@ fn measure(args: &[String]) -> Result<(), String> {
         match args.next().ok_or(USAGE)?.as_str() {
             "--panel" => panel = Some(args.next().ok_or(USAGE)?.into()),
             "--out" => out = args.next().ok_or(USAGE)?.into(),
+            "--against" => against = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+            "--accept" => accept = true,
+            "--starts" => starts = number(args.next())?,
             "--captures" => captures = number(args.next())?,
             "--dispatches" => dispatches = number(args.next())?,
             "--warm" => warm = number(args.next())?,
@@ -116,39 +134,118 @@ fn measure(args: &[String]) -> Result<(), String> {
     let benchmark = PathBuf::from(args.next().ok_or(USAGE)?);
     let args: Vec<String> = args.cloned().collect();
     let panel = panel.ok_or("--panel names the directory of the Radeon Developer Tool Suite")?;
-    let job = Job {
-        panel: panel
-            .join("RadeonDeveloperPanelCLI")
-            .with_extension(std::env::consts::EXE_EXTENSION),
+    let panel = panel
+        .join("RadeonDeveloperPanelCLI")
+        .with_extension(std::env::consts::EXE_EXTENSION);
+    let job = |benchmark: PathBuf, out: PathBuf| Job {
+        benchmark,
+        args: args.clone(),
+        panel: panel.clone(),
         out,
+        starts,
         captures,
         dispatches,
         warm: Duration::from_secs(warm),
         patience: Duration::from_secs(60),
-        benchmark,
-        args,
     };
-    let files = drive(&job)?;
-    let name = job.benchmark.file_stem().unwrap_or_default();
-    let run = Run {
-        version: run::VERSION,
-        benchmark: [&*name.to_string_lossy()]
-            .into_iter()
-            .chain(job.args.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(" "),
-        commit: commit(),
-        clocks: files.clocks,
-        times: files.times.as_deref().map(Times::load).transpose()?,
-        captures: files
-            .captures
-            .iter()
-            .map(|path| decode(path).map_err(|why| format!("{}: {why}", path.display())))
-            .collect::<Result<_, _>>()?,
+    let mut jobs = vec![job(benchmark, out.clone())];
+    if let Some(against) = against {
+        jobs.push(job(against, out.join("against")));
+    }
+    let files = drive(&jobs)?;
+    let mut runs = jobs
+        .iter()
+        .zip(&files)
+        .map(|(job, files)| collect(job, files))
+        .collect::<Result<Vec<Run>, String>>()?;
+    let other = runs.drain(1..).next();
+    let run = runs.remove(0);
+    let baseline = baseline_path(&run);
+    let before = match other {
+        // Not a commit's: say which file it was instead.
+        Some(other) => Some(Run {
+            commit: jobs[1].benchmark.display().to_string(),
+            ..other
+        }),
+        None if baseline.exists() => match load(&baseline)? {
+            Input::Run(run) => Some(run),
+            Input::Capture(_) => return Err(format!("{} is no run", baseline.display())),
+        },
+        None => None,
     };
-    write(&job.out.join("run.json"), &run)?;
+    if let (Some(before), false) = (&before, json) {
+        let changes = compare(before, &run);
+        println!("{}", report::comparison(before, &run, &changes));
+    }
+    if accept {
+        std::fs::create_dir_all(baseline.with_file_name(""))
+            .map_err(|error| format!("{}: {error}", baseline.display()))?;
+        write(&baseline, &run)?;
+        eprintln!("the new baseline is {}", baseline.display());
+    }
     print(&[analyze(Input::Run(run))], min, json);
     Ok(())
+}
+
+/// Reads what `job` left behind, and keeps it as one file next to it.
+fn collect(job: &Job, files: &Files) -> Result<Run, String> {
+    fn all<T>(
+        paths: &[PathBuf],
+        read: impl Fn(&Path) -> Result<T, String>,
+    ) -> Result<Vec<T>, String> {
+        let read = |path: &PathBuf| read(path).map_err(|why| format!("{}: {why}", path.display()));
+        paths.iter().map(read).collect()
+    }
+    let name = job.benchmark.file_stem().unwrap_or_default();
+    let name = [name.to_string_lossy().into_owned()];
+    let run = Run {
+        version: run::VERSION,
+        benchmark: [&name[..], &job.args].concat().join(" "),
+        commit: commit(),
+        clocks: files.clocks,
+        times: all(&files.times, Times::load)?,
+        captures: all(&files.captures, decode)?,
+    };
+    write(&job.out.join("run.json"), &run)?;
+    Ok(run)
+}
+
+fn compare_saved(args: &[String]) -> Result<(), String> {
+    let (json, paths): (Vec<&String>, Vec<&String>) = args.iter().partition(|a| *a == "--json");
+    let [before, after] = paths[..] else {
+        return Err(USAGE.into());
+    };
+    let load = |path: &str| match load(Path::new(path)) {
+        Ok(Input::Run(run)) => Ok(run),
+        Ok(Input::Capture(_)) => Err(format!("{path}: one capture, not a run")),
+        Err(why) => Err(format!("{path}: {why}")),
+    };
+    let (before, after) = (load(before)?, load(after)?);
+    let changes = compare(&before, &after);
+    match json.is_empty() {
+        true => println!("{}", report::comparison(&before, &after, &changes)),
+        false => println!(
+            "{}",
+            serde_json::to_string_pretty(&changes).expect("changes are plain data")
+        ),
+    }
+    Ok(())
+}
+
+/// Where the baseline of the GPU and case of `run` is kept.
+fn baseline_path(run: &Run) -> PathBuf {
+    let device = run.captures.first().map_or("", |c| &c.device);
+    let mut name = String::new();
+    for c in format!("{device} {}", run.benchmark).chars() {
+        if c.is_ascii_alphanumeric() {
+            name.push(c.to_ascii_lowercase());
+        } else if !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../benchmarks/profiles")
+        .join(format!("{}.json", name.trim_matches('-')))
 }
 
 fn analyze(input: Input) -> Analyzed {

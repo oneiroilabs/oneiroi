@@ -79,6 +79,20 @@ impl Times {
         )
     }
 
+    /// From the start of the first pass of a frame to the end of the last:
+    /// the median of all frames.
+    pub fn whole(&self) -> Option<f64> {
+        median(
+            self.ranges()
+                .filter_map(|frame| {
+                    let start = self.start[frame.clone()].iter().copied().reduce(f64::min)?;
+                    let end = self.end[frame].iter().copied().reduce(f64::max)?;
+                    Some(end - start)
+                })
+                .collect(),
+        )
+    }
+
     /// How long the device had nothing to do before the first pass called
     /// `name`: the median of all frames where one was before it.
     pub fn idle_before(&self, name: &str) -> Option<f64> {

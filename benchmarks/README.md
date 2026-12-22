@@ -66,9 +66,16 @@ cargo build --release -p oneiroi-wgpu --example scatter_bench
 cargo run --release -p oneiroi-perf -- run --panel <Radeon Developer Tool Suite> -- target/release/examples/scatter_bench --case 1000 0
 ```
 
-It measures the case with timestamps first, as the profiler slows down what
+It measures the case with timestamps in five starts first, as the profiler slows down what
 it looks at, then takes five captures with counters and one with
 instruction tracing. All of it is kept in `profiles/run`.
+
+`--accept` keeps the run as the baseline of the GPU and the case, in
+`benchmarks/profiles`, and later runs are compared with it. `--against
+<other build>` compares two builds right away, whose starts take turns.
+A pass counts as changed only if every start of one build is slower than
+every start of the other. What else changed about it, such as registers,
+waves or cache hits, is listed with it.
 
 Any benchmark can be measured which draws one case and heeds two
 variables: with `ONEIROI_PERF_TIMES` it writes the `Times` of its passes to

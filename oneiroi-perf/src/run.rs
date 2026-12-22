@@ -30,7 +30,9 @@ pub struct Run {
     pub benchmark: String,
     pub commit: String,
     pub clocks: Clocks,
-    pub times: Option<Times>,
+    /// The timestamps of each time the benchmark was started. Frames of one
+    /// start are alike, so only several starts show how much runs vary.
+    pub times: Vec<Times>,
     pub captures: Vec<Record>,
 }
 
@@ -137,6 +139,22 @@ impl Run {
         }
     }
 
+    /// [`Times::length`], the median of all starts.
+    pub fn length(&self, label: &str) -> Option<f64> {
+        median(self.times.iter().filter_map(|t| t.length(label)).collect())
+    }
+
+    /// [`Times::idle_before`], the median of all starts.
+    pub fn idle_before(&self, label: &str) -> Option<f64> {
+        let idle = self.times.iter().filter_map(|t| t.idle_before(label));
+        median(idle.collect())
+    }
+
+    /// The labels of the passes with timestamps, in the order of a frame.
+    pub fn labels(&self) -> &[String] {
+        self.times.first().map_or(&[], |times| &times.labels)
+    }
+
     pub fn summarize(&self) -> Summary {
         let analyses: Vec<_> = self.captures.iter().map(analyze).collect();
         let traced = |capture: &usize| self.captures[*capture].instructions;
@@ -206,20 +224,13 @@ impl Run {
     /// What is at stake without a profiler, where timestamps cover it.
     fn real(&self, key: &Key, record: &Record, finding: &Finding) -> (f64, Basis) {
         let captured = (finding.at_stake, Basis::Capture);
-        let Some(times) = &self.times else {
-            return captured;
-        };
         // Timestamps know a pass by its own label: no other may have it.
         let label = |path: &Option<Vec<String>>| -> Option<String> {
             let label = path.as_ref()?.last()?;
-            let named = record
-                .passes
-                .iter()
-                .filter(|p| p.path.last() == Some(label));
-            (named.count() == 1).then(|| label.clone())
+            record.pass_named(label).map(|_| label.clone())
         };
         let real = match key.rule {
-            Rule::Starved => label(&key.after).and_then(|label| times.idle_before(&label)),
+            Rule::Starved => label(&key.after).and_then(|label| self.idle_before(&label)),
             // Barriers are inside of passes too, where no timestamp is.
             Rule::HeldBack => None,
             Rule::Spill
@@ -228,7 +239,7 @@ impl Run {
             | Rule::Memory
             | Rule::LdsConflicts
             | Rule::Hotspot => label(&key.pass)
-                .and_then(|label| times.length(&label))
+                .and_then(|label| self.length(&label))
                 .zip(finding.pass)
                 .and_then(|(real, pass)| {
                     let pass = &record.passes[pass];
