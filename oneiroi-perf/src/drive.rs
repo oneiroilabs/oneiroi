@@ -7,8 +7,10 @@
 //! the end.
 
 use std::{
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::mpsc,
     time::{Duration, Instant},
 };
 
@@ -59,6 +61,14 @@ const LOOK: Duration = Duration::from_millis(200);
 const SETTLED: Duration = Duration::from_secs(2);
 /// How long the panel gets to change the clocks.
 const CLOCKS: Duration = Duration::from_secs(3);
+/// What the panel says once it can find programs, about a second after it
+/// started. It can not capture one which started before.
+const READY: &str = "Capture API initialized";
+/// How long it gets for that. A panel which words it another way was ready
+/// by then as well.
+const START: Duration = Duration::from_secs(5);
+/// How long after that the benchmark starts, to be on the safe side.
+const MARGIN: Duration = Duration::from_secs(1);
 
 /// Kills its process when dropped, so none is left when a step fails.
 struct Running(Child);
@@ -71,56 +81,94 @@ impl Drop for Running {
     }
 }
 
-/// Holds the clocks until dropped.
+/// Holds the clocks of all GPUs until dropped: the panel only takes one at
+/// a time, and the one which draws need not be the first.
 struct Stable<'a> {
     job: &'a Job,
-    panel: Option<Running>,
+    panels: Vec<Running>,
 }
 
 impl<'a> Stable<'a> {
     /// The panel may set them and exit, or have to stay for as long as
     /// they should hold: both work.
     fn hold(job: &'a Job) -> Result<Option<Self>, String> {
-        let mut panel = Running(start(
-            Command::new(&job.panel).args(clock_args(Clocks::Stable)),
-        )?);
-        let from = Instant::now();
-        while from.elapsed() < CLOCKS {
-            match panel.0.try_wait() {
-                Ok(Some(status)) if !status.success() => return Ok(None),
-                Ok(Some(_)) => break,
-                _ => std::thread::sleep(LOOK),
+        // Dropped on every way out, which frees the clocks held so far.
+        let mut stable = Self {
+            job,
+            panels: Vec::new(),
+        };
+        for gpu in 0..gpus(job)? {
+            let mut panel = Running(start(
+                Command::new(&job.panel).args(clock_args(Clocks::Stable, gpu)),
+            )?);
+            let given = wait(&mut panel, CLOCKS);
+            stable.panels.push(panel);
+            if given == Some(false) {
+                return Ok(None);
             }
         }
-        Ok(Some(Self {
-            job,
-            panel: Some(panel),
-        }))
+        Ok(Some(stable))
     }
 }
 
 impl Drop for Stable<'_> {
     fn drop(&mut self) {
-        self.panel = None;
-        let normal = start(Command::new(&self.job.panel).args(clock_args(Clocks::Normal)));
-        match normal.map(Running) {
-            Ok(mut panel) => {
-                let from = Instant::now();
-                while from.elapsed() < CLOCKS && matches!(panel.0.try_wait(), Ok(None)) {
-                    std::thread::sleep(LOOK);
+        for gpu in 0..std::mem::take(&mut self.panels).len() {
+            let args = clock_args(Clocks::Normal, gpu);
+            match start(Command::new(&self.job.panel).args(args)).map(Running) {
+                Ok(mut panel) => {
+                    wait(&mut panel, CLOCKS);
                 }
+                Err(why) => eprintln!("the clocks may still be held stable: {why}"),
             }
-            Err(why) => eprintln!("the clocks may still be held stable: {why}"),
         }
     }
 }
 
-fn clock_args(clocks: Clocks) -> [&'static str; 4] {
+/// Waits for `panel` to exit, at most as long as `most`, and says whether
+/// it did well if it did.
+fn wait(panel: &mut Running, most: Duration) -> Option<bool> {
+    let from = Instant::now();
+    loop {
+        if let Ok(Some(status)) = panel.0.try_wait() {
+            return Some(status.success());
+        }
+        if from.elapsed() >= most {
+            return None;
+        }
+        std::thread::sleep(LOOK);
+    }
+}
+
+/// How many GPUs the panel knows.
+fn gpus(job: &Job) -> Result<usize, String> {
+    let info = Command::new(&job.panel)
+        .arg("--system-info")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| format!("{}: {error}", job.panel.display()))?;
+    Ok(gpus_in(&String::from_utf8_lossy(&info.stdout)))
+}
+
+/// How many GPUs `info` lists, below a line like `GPUs (2):`. One if it
+/// does not say.
+fn gpus_in(info: &str) -> usize {
+    info.lines()
+        .find_map(|line| {
+            let count = line.trim().strip_prefix("GPUs (")?;
+            count.strip_suffix("):")?.parse().ok()
+        })
+        .unwrap_or(1)
+}
+
+fn clock_args(clocks: Clocks, gpu: usize) -> [String; 6] {
     let mode = match clocks {
         Clocks::Normal => "normal",
         Clocks::Stable => "stable",
     };
-    ["-m", "clocks", "--clock-mode", mode]
+    let gpu = gpu.to_string();
+    ["-m", "clocks", "--clock-mode", mode, "--gpu-index", &gpu].map(String::from)
 }
 
 /// The arguments of the panel for one capture of `job` into `target`.
@@ -220,9 +268,14 @@ fn capture(job: &Job, detail: Detail, target: &Path) -> Result<(), String> {
     // One of an earlier run would pass for this one.
     remove(target)?;
     // The panel first: it has to be there when the driver looks for it.
-    let mut panel = Running(start(
-        Command::new(&job.panel).args(capture_args(job, detail, target)),
+    let mut panel = Running(spawn(
+        Command::new(&job.panel)
+            .args(capture_args(job, detail, target))
+            .stdout(Stdio::piped()),
     )?);
+    if ready(&mut panel) {
+        std::thread::sleep(MARGIN);
+    }
     let hold = job.warm + job.patience;
     let _benchmark = Running(start(
         Command::new(&job.benchmark)
@@ -249,12 +302,31 @@ fn capture(job: &Job, detail: Detail, target: &Path) -> Result<(), String> {
             return match (written, status.success()) {
                 (true, true) => Ok(()),
                 _ => Err(format!(
-                    "the panel stopped without a capture ({status}); a RadeonDeveloperService left over from before has to be ended first"
+                    "the panel stopped without a capture ({status}); what it says is above. A RadeonDeveloperService left over from before has to be ended first"
                 )),
             };
         }
     }
     Err(format!("no capture after {} s", hold.as_secs()))
+}
+
+/// Waits until `panel` says that it is ready, or for as long as it may
+/// take, and whether it said so. What it prints is read until it exits, so
+/// that it never waits for that.
+fn ready(panel: &mut Running) -> bool {
+    let Some(printed) = panel.0.stdout.take() else {
+        return false;
+    };
+    let (send, said) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(printed).split(b'\n').map_while(Result::ok) {
+            if String::from_utf8_lossy(&line).contains(READY) {
+                let _ = send.send(());
+            }
+        }
+    });
+    // Gone without a word is an error as well, and nothing to wait for.
+    said.recv_timeout(START).is_ok()
 }
 
 fn remove(path: &Path) -> Result<(), String> {
@@ -267,9 +339,12 @@ fn remove(path: &Path) -> Result<(), String> {
 }
 
 fn start(command: &mut Command) -> Result<Child, String> {
+    spawn(command.stdout(Stdio::null()))
+}
+
+fn spawn(command: &mut Command) -> Result<Child, String> {
     command
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
         .spawn()
         .map_err(|error| format!("{}: {error}", command.get_program().display()))
 }
