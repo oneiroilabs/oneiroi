@@ -16,7 +16,7 @@ use super::{
     lod::{LOD_EXTRA_RECORDS, LodBuffers, ViewPrepass},
     material::UsedMaterial,
     pipelines::{Job, Kind, Pass, bucket_vertices},
-    scatter::{ROW_WORDS, Scattered, Scattering, reach, scattered_words},
+    scatter::{ROW_WORDS, Scattered, Scattering, reach, scattered_rows, scattered_words},
     uniforms::{Slice, UniformSlot},
     view::{BindKey, Draw, Prepared, ScatterWork, View, Work},
 };
@@ -303,8 +303,8 @@ impl DrawStage {
         let rows;
         let instanced = match &scattered {
             Some(scattered) => {
-                let groups = (scattered.spheres.len() as u32).max(1);
-                let capacity = scattered.budget / groups * groups;
+                let groups = scattered.spheres.len() as u32;
+                let capacity = scattered_rows(scattered.budget, groups, scattered.slots);
                 let scattering = slot
                     .scattering
                     .get_or_insert_with(|| Scattering::new(device));
