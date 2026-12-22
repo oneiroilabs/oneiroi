@@ -6,7 +6,8 @@
 //! surface, a curve or copies of them, is drawn in Bevy's main pass right
 //! from where it was computed: with as much detail as there is to see, and
 //! the materials of its graph in the light of Bevy, with every light,
-//! environment map and fog its own meshes have.
+//! environment map and fog its own meshes have. The images materials read are
+//! assets of Bevy, by their path.
 //!
 //! An instance with [`ShowAsMesh`] is given a [`Mesh3d`] instead, made of the
 //! outputs named by [`POSITIONS`] and [`INDICES`]: for everything only Bevy's
@@ -37,8 +38,10 @@ mod light;
 mod pictures;
 mod render;
 mod shown;
+mod textures;
 
 use shown::{Shown, Summaries};
+use textures::Textures;
 
 /// `vec3` output with one position per vertex.
 pub const POSITIONS: &str = "positions";
@@ -56,6 +59,7 @@ impl Plugin for OneiroiPlugin {
         app.init_resource::<Oneiroi>()
             .add_systems(PostUpdate, evaluate_instances);
         light::build(app);
+        textures::build(app);
         render::build(app);
     }
 }
@@ -81,6 +85,7 @@ pub struct Oneiroi {
     registry: NodeRegistry,
     meshes: HashMap<MeshKey, Handle<Mesh>>,
     summaries: Summaries,
+    textures: Textures,
     stats: OneiroiStats,
     /// How far surfaces may be drawn off what they are on screen, in pixels.
     /// The less it is, the more triangles everything curved gets.
@@ -99,6 +104,7 @@ impl Default for Oneiroi {
             registry,
             meshes: HashMap::new(),
             summaries: Summaries::default(),
+            textures: Textures::default(),
             stats: OneiroiStats::default(),
             error: 0.5,
             // 256 MiB
@@ -205,6 +211,7 @@ impl OneiroiInstance {
 fn evaluate_instances(
     mut oneiroi: ResMut<Oneiroi>,
     mut assets: ResMut<Assets<Mesh>>,
+    server: Res<AssetServer>,
     device: Option<Res<RenderDevice>>,
     queue: Option<Res<RenderQueue>>,
     mut instances: Query<(Entity, &mut OneiroiInstance, Has<ShowAsMesh>)>,
@@ -261,11 +268,13 @@ fn evaluate_instances(
         gpu.sync(store);
         for (_, instance, _) in &mut all {
             let shown = &mut instance.bypass_change_detection().shown;
-            shown.place(store, gpu, &mut oneiroi.summaries);
+            let mut load = |texture: &_| oneiroi.textures.load(&server, texture);
+            shown.place(store, gpu, &mut oneiroi.summaries, &mut load);
         }
     }
 
     oneiroi.summaries.drop_unused();
+    oneiroi.textures.drop_unused();
     oneiroi.meshes.retain(|key, _| used.contains(key));
     oneiroi.stats = OneiroiStats {
         instances: all.len(),

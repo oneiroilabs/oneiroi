@@ -179,8 +179,7 @@ pub struct Images {
     /// Counts up whenever an image changes, so that what binds them all
     /// knows when to bind them again.
     version: u64,
-    mips: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
-    mip_sampler: wgpu::Sampler,
+    mips: Mips,
 }
 
 impl Images {
@@ -223,20 +222,13 @@ impl Images {
                 })
             })
             .collect();
-        let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Oneiroi Mips"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         let mut images = Self {
             access,
             views: Vec::new(),
             free: Vec::new(),
             samplers,
             version: 0,
-            mips: Vec::new(),
-            mip_sampler,
+            mips: Mips::new(device),
         };
         let checker = images.upload(device, queue, &Image::checker());
         images.views.push(checker);
@@ -265,7 +257,16 @@ impl Images {
         if id == ImageId::CHECKER || id.0 as usize >= self.views.len() {
             return;
         }
-        self.views[id.0 as usize] = self.upload(device, queue, image);
+        let view = self.upload(device, queue, image);
+        self.replace_view(id, view);
+    }
+
+    /// Puts `view` where `id` is, see [`Images::add_view`].
+    pub fn replace_view(&mut self, id: ImageId, view: wgpu::TextureView) {
+        if id == ImageId::CHECKER || id.0 as usize >= self.views.len() {
+            return;
+        }
+        self.views[id.0 as usize] = view;
         self.version += 1;
     }
 
@@ -300,8 +301,9 @@ impl Images {
     }
 
     /// Keeps `view` from now on, of a texture made on the GPU, like an
-    /// image a material is baked into.
-    pub(crate) fn add_view(&mut self, view: wgpu::TextureView) -> ImageId {
+    /// image a material is baked into, or of one of a host. It is of two
+    /// dimensions and can be filtered.
+    pub fn add_view(&mut self, view: wgpu::TextureView) -> ImageId {
         self.version += 1;
         match self.free.pop() {
             Some(index) => {
@@ -407,104 +409,138 @@ impl Images {
                 depth_or_array_layers: 1,
             },
         );
-        if levels > 1 {
-            self.make_mips(device, queue, &texture, format, levels);
-        }
-        texture.create_view(&Default::default())
-    }
-
-    /// Fills every mip of `texture` but the first from the one before, by
-    /// drawing it at half the size with a linear filter: in the light the
-    /// colours stand for, as the format reads and writes them so.
-    fn make_mips(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        texture: &wgpu::Texture,
-        format: wgpu::TextureFormat,
-        levels: u32,
-    ) {
-        let pipeline = self.mip_pipeline(device, format);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Oneiroi Mips"),
         });
-        self.record_mips(device, &mut encoder, texture, format, levels, &pipeline);
+        self.mips.record(device, &mut encoder, &texture);
         queue.submit([encoder.finish()]);
+        texture.create_view(&Default::default())
     }
 
-    /// The mip pipeline of `format`, made the first time it is asked for.
-    pub(crate) fn mip_pipeline(
-        &mut self,
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-    ) -> wgpu::RenderPipeline {
-        match self.mips.iter().find(|(of, _)| *of == format) {
-            Some((_, pipeline)) => pipeline.clone(),
-            None => {
-                let pipeline = mip_pipeline(device, format);
-                self.mips.push((format, pipeline.clone()));
-                pipeline
-            }
+    /// What makes the mips of images made on the GPU.
+    pub(crate) fn mips(&mut self) -> &mut Mips {
+        &mut self.mips
+    }
+}
+
+/// Makes the mips of images, by drawing each at half the size of the one
+/// before with a linear filter: in the light the colours stand for, as the
+/// format reads and writes them so.
+pub struct Mips {
+    pipelines: Vec<(wgpu::TextureFormat, wgpu::RenderPipeline)>,
+    sampler: wgpu::Sampler,
+}
+
+impl Mips {
+    pub fn new(device: &wgpu::Device) -> Self {
+        Self {
+            pipelines: Vec::new(),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Oneiroi Mips"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            }),
         }
     }
 
-    /// Records into `encoder` what [`Images::make_mips`] does, with
-    /// `pipeline`, the [`Images::mip_pipeline`] of `format`.
-    pub(crate) fn record_mips(
-        &self,
+    /// Records into `encoder` how every mip of `texture` but the first is
+    /// filled.
+    pub fn record(
+        &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
-        format: wgpu::TextureFormat,
-        levels: u32,
-        pipeline: &wgpu::RenderPipeline,
     ) {
-        debug_assert_eq!(texture.format(), format);
-        let layout = pipeline.get_bind_group_layout(0);
-        let level = |level: u32| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level: level,
-                mip_level_count: Some(1),
-                ..Default::default()
-            })
-        };
-        for target in 1..levels {
-            let (from, to) = (level(target - 1), level(target));
-            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Oneiroi Mips"),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&from),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.mip_sampler),
-                    },
-                ],
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Oneiroi Mip"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &to,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.draw(0..3, 0..1);
+        for level in 1..texture.mip_level_count() {
+            let (from, to) = (one_level(texture, level - 1), one_level(texture, level));
+            self.draw(device, encoder, texture.format(), &from, &to);
         }
     }
+
+    /// Records into `encoder` how a copy of the first mip of `texture` is
+    /// made which has all of them. Nothing but reading it in a shader is
+    /// asked of `texture`, so it may be one of a host.
+    pub fn copy(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> wgpu::Texture {
+        let (size, format) = (texture.size(), texture.format());
+        let copy = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Oneiroi Image"),
+            size,
+            mip_level_count: size.max_mips(wgpu::TextureDimension::D2),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let (from, to) = (one_level(texture, 0), one_level(&copy, 0));
+        self.draw(device, encoder, format, &from, &to);
+        self.record(device, encoder, &copy);
+        copy
+    }
+
+    /// Draws `from` over all of `to`, which has `format`.
+    fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        format: wgpu::TextureFormat,
+        from: &wgpu::TextureView,
+        to: &wgpu::TextureView,
+    ) {
+        let known = self.pipelines.iter().position(|(of, _)| *of == format);
+        let at = known.unwrap_or_else(|| {
+            self.pipelines.push((format, mip_pipeline(device, format)));
+            self.pipelines.len() - 1
+        });
+        let pipeline = &self.pipelines[at].1;
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Oneiroi Mips"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(from),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Oneiroi Mip"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: to,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+fn one_level(texture: &wgpu::Texture, level: u32) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor {
+        base_mip_level: level,
+        mip_level_count: Some(1),
+        ..Default::default()
+    })
 }
 
 const MIP_WGSL: &str = "

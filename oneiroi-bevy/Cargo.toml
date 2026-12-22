@@ -13,5 +13,8 @@ publish = true
 bevy = { version = "0.20.1", features = ["free_camera"] }
 oneiroi = { workspace = true, features = ["gpu"] }
 
+[dev-dependencies]
+oneiroi = { workspace = true, features = ["graph"] }
+
 [lints]
 workspace = true
