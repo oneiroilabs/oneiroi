@@ -54,6 +54,7 @@ made, and only compare within their own table.
 | Page | About |
 |---|---|
 | [Crates](./crates.md) | What hosts depend on, and how the engine is split |
+| [Files](./files.md) | Saving and loading graphs, and running what was loaded |
 | [Bevy](./bevy.md) | How a renderer of another engine draws our surfaces |
 | [What artists see](./kinds.md) | Seven kinds instead of the types inside |
 | [One item per node](./one-item-per-node.md) | What a socket carries |

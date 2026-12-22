@@ -6,6 +6,7 @@
 use std::{
     cell::OnceCell,
     collections::{HashMap, HashSet},
+    path::Path,
     sync::{Arc, LazyLock, Mutex},
 };
 
@@ -21,8 +22,8 @@ use oneiroi_core::{
     types::{CopyRow, DataType, Scalar, Trait, TypeInfo},
 };
 use oneiroi_graph::{
-    About, Carried, Context, EnvironmentImage, Graph, GraphParam, Inline, Input, JOINED, Library,
-    LibraryError, LowerError, LowerErrorKind, NodeId, NodeKind, Note, Value,
+    About, Carried, Context, EnvironmentImage, FileError, Graph, GraphParam, Inline, Input, JOINED,
+    Library, LibraryError, LowerError, LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
 use oneiroi_nodes::{
     curve::{
@@ -2969,7 +2970,7 @@ impl Document {
                         Some(inner) => format!("in `{graph}`, {}", self.explain(inner, error)),
                         None => inner.to_string(),
                     },
-                    LibraryError::Cycle(_) => inner.to_string(),
+                    LibraryError::Unknown(_) | LibraryError::Cycle(_) => inner.to_string(),
                 });
             }
             return Some(self.explain(self.graph(), error));
@@ -3108,14 +3109,24 @@ impl Document {
         self.refresh();
     }
 
-    /// All graphs of the document as one file.
+    /// Saves all graphs of the document as one file.
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), FileError> {
+        self.library.save(path)
+    }
+
+    /// Opens a file, also one of a single graph.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, FileError> {
+        Library::load(path).map(|library| Self::with_library(library, ""))
+    }
+
+    /// What is saved in a file.
     pub fn to_json(&self) -> String {
         self.library.to_json()
     }
 
-    /// Reads a document back, also one which was saved as a single graph.
-    pub fn from_json(json: &str) -> Result<Self, oneiroi_graph::FormatError> {
-        Library::from_json(json).map(|library| Self::with_library(library, ""))
+    #[cfg(test)]
+    fn reopened(&self) -> Self {
+        Self::with_library(Library::from_json(&self.to_json()).unwrap(), "")
     }
 }
 
@@ -3529,7 +3540,7 @@ mod tests {
             assert_eq!((session.run(), session.scene().generation), (0, generation));
         }
         // It comes back with the file, for the preview too.
-        let loaded = Document::from_json(&document.to_json()).unwrap();
+        let loaded = document.reopened();
         assert_eq!(loaded.environment(), Some(&image));
         assert_eq!(loaded.session().lock().unwrap().environment, Some(image));
 
@@ -4235,7 +4246,7 @@ mod tests {
             ("Thickness", "How large.")
         );
 
-        let mut loaded = Document::from_json(&document.to_json()).unwrap();
+        let mut loaded = document.reopened();
         loaded.open("tube");
         assert_eq!(loaded.view(used), document.view(used));
     }
@@ -4304,7 +4315,7 @@ mod tests {
         drop(session);
 
         // All of it survives its file.
-        let loaded = Document::from_json(&document.to_json()).unwrap();
+        let loaded = document.reopened();
         assert_eq!(
             loaded.graphs(),
             [
@@ -4534,7 +4545,7 @@ mod tests {
     #[test]
     fn a_document_survives_its_file() {
         let document = Document::example();
-        let mut loaded = Document::from_json(&document.to_json()).unwrap();
+        let mut loaded = document.reopened();
         assert_eq!(loaded.graphs(), EXAMPLES);
         assert!(loaded.open("tube"));
         assert_eq!(loaded.graph(), document.graph());
@@ -5098,7 +5109,7 @@ mod tests {
     /// What is kept from edit to edit has to be what a document which was
     /// just opened makes of the same graphs.
     fn assert_like_new(document: &Document, edit: &str) {
-        let mut new = Document::from_json(&document.to_json()).unwrap();
+        let mut new = document.reopened();
         assert!(new.open(document.current()));
         for (id, _) in document.graph().nodes() {
             assert_eq!(document.view(id), new.view(id), "{edit}: node {id:?}");
