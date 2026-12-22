@@ -5858,6 +5858,7 @@ dependencies = [
  "oneiroi-core",
  "oneiroi-graph",
  "oneiroi-nodes",
+ "oneiroi-perf",
  "oneiroi-wgpu",
  "pollster 0.4.0",
  "serde",
