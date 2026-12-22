@@ -14,7 +14,6 @@ use oneiroi_core::{
     engine::{Engine, Instance},
     node::NodeRegistry,
     program::ProgramBuilder,
-    shader::LodColors,
     types::DataType,
 };
 use oneiroi_nodes::{
@@ -23,7 +22,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_perf::times::{HOLD, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};
-use oneiroi_wgpu::{AutoDetail, DrawSource, DrawView, GpuExecutor};
+use oneiroi_wgpu::{AutoDetail, DrawSource, DrawView, GpuExecutor, shader::LodColors};
 
 const SIZE: (u32, u32) = (1920, 1080);
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;

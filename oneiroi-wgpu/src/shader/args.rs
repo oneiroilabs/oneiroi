@@ -39,12 +39,12 @@ pub struct CopyArgs {
     pub slots: u32,
     /// How far from its origin the shape reaches at scale 1.
     pub reach: f32,
-    /// [`SingleStep::error`](crate::node::SingleStep::error) of the shape,
+    /// [`SingleStep::error`](oneiroi_core::node::SingleStep::error) of the shape,
     /// or less than 0 if it has none: copies which are close enough with
     /// a single step for every patch, or too small for more, are drawn like
     /// that, without looking at any.
     pub single_step_error: f32,
-    /// [`SingleStep::longest_line`](crate::node::SingleStep::longest_line)
+    /// [`SingleStep::longest_line`](oneiroi_core::node::SingleStep::longest_line)
     /// of the shape.
     pub longest_line: f32,
     /// Not zero if the view made the rows for itself, see [`scatter`]. They
@@ -52,7 +52,7 @@ pub struct CopyArgs {
     /// number of the copy there instead of where its row is.
     ///
     /// [`scatter`]: fn@super::scatter
-    /// [`CopyRow::first`]: crate::types::CopyRow::first
+    /// [`CopyRow::first`]: oneiroi_core::types::CopyRow::first
     pub scattered: u32,
     pub _padding: [u32; 2],
 }

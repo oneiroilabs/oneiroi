@@ -7,11 +7,12 @@ use std::{collections::HashMap, sync::Arc};
 use oneiroi_core::{
     material::{AlphaMode, Faces, Generated, MaterialSettings},
     node::{Drawable, Topology},
-    shader::{
-        IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
-        MATERIAL_PAGE_SLOTS_BINDING,
-    },
     store::Handle,
+};
+
+use crate::shader::{
+    IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
+    MATERIAL_PAGE_SLOTS_BINDING,
 };
 
 use super::{
@@ -510,8 +511,8 @@ impl DrawStage {
         materials: &[SharedMaterial],
     ) {
         let lod = Kind::Lod(match self.mesh_shaders {
-            true => oneiroi_core::shader::LodMethod::MeshShader,
-            false => oneiroi_core::shader::LodMethod::VertexPulling,
+            true => crate::shader::LodMethod::MeshShader,
+            false => crate::shader::LodMethod::VertexPulling,
         });
         let access = self.image_access(device);
         let mut jobs = Vec::new();

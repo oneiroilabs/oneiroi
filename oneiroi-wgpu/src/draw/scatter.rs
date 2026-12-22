@@ -3,12 +3,14 @@
 
 use oneiroi_core::{
     node::Drawable,
-    shader::{
-        self, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
-        SCATTER_TILES_ARGS, ScatterArgs, ShaderError, scatter_words,
-    },
+    shader::ShaderError,
     store::Handle,
     types::{CopyRow, DataType},
+};
+
+use crate::shader::{
+    self, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
+    SCATTER_TILES_ARGS, ScatterArgs, scatter_words,
 };
 
 use super::{

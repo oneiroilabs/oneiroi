@@ -19,7 +19,6 @@ use oneiroi_core::{
     material::{MaterialSettings, default_material, standard_material},
     node::{Drawable, NodeRegistry},
     program::ProgramId,
-    shader::LodColors,
     store::Handle,
 };
 use oneiroi_graph::{Context, Graph, JOINED, NodeId, NodeKind, Value};
@@ -27,7 +26,7 @@ use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 use oneiroi_render::{HDR_FORMAT, Renderer, orbit::OrbitCamera};
 use oneiroi_wgpu::{
     AutoDetail, DrawSource, DrawView, GpuExecutor, PipelineCache, SharedMaterial, ViewMaterial,
-    ViewSlice,
+    ViewSlice, shader::LodColors,
 };
 
 const USAGE: &str = "\

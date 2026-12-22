@@ -6,16 +6,16 @@
 
 use std::fmt::Write;
 
-use crate::{
+use oneiroi_core::{
     node::{Drawable, Topology},
     shader::{
-        ALIGNED_WGSL, FRUSTUM, SIMILARITY_WGSL, ShaderError, VARIED_WGSL, WORKGROUPS_PER_ROW,
-        declare, read_element, validate,
+        ALIGNED_WGSL, SIMILARITY_WGSL, ShaderError, VARIED_WGSL, declare, distribute_surface,
+        read_element, validate,
     },
     types::{CopyRow, DataType, DistributeRecipe, TypeInfo},
 };
 
-use super::distribute::distribute_surface;
+use super::{FRUSTUM, WORKGROUPS_PER_ROW};
 
 /// Where the generator keeps its work in the buffer at binding 3, in
 /// words: the arguments of its indirect passes, how many items it made of
@@ -186,7 +186,7 @@ fn align_of(index: u32) -> u32 {{
     Ok(wgsl)
 }
 
-const SCATTER: &str = crate::wgsl!(
+const SCATTER: &str = oneiroi_core::wgsl!(
     SIMILARITY_WGSL,
     ALIGNED_WGSL,
     VARIED_WGSL,

@@ -24,11 +24,12 @@ use oneiroi::{
     glam as math,
     gpu::{
         AutoDetail, DrawStage, DrawView, HostLight, SharedMaterial, SharedPipelines, ViewMaterial,
-        ViewSlice, images::ImageId,
+        ViewSlice,
+        images::ImageId,
+        shader::{HOST_LIGHT_GROUPS, LodColors},
     },
     material::{MaterialSettings, default_material, standard_material},
     node::{Drawable, Topology},
-    shader::{HOST_LIGHT_GROUPS, LodColors},
 };
 
 use crate::{

@@ -25,8 +25,12 @@ hosts:
 ## Who depends on what
 
 - Hosts depend on `oneiroi`.
+- `oneiroi-core` knows no backend, but it writes WGSL: what a node, a type and a
+  material compute. The shaders which run nodes are made there, and what a
+  surface has to bring for points to be spread over it.
 - `oneiroi-wgpu` runs nodes and draws what they make: pipelines, detail, culling,
-  copies, images. It does not know what light is.
+  copies, images. The shaders which draw are generated in its `shader` module,
+  next to the pipelines which bind them. It does not know what light is.
 - `oneiroi-render` is **the look**, for where no engine brings one: our light and
   sky, the shadow map of the sun, the tonemapper, the orbit camera. Only the
   editor and the benchmarks use it.
@@ -56,5 +60,7 @@ Polygon, Extrude and Bevel, colliders, and scripts on properties. It is in
 |---|---|
 | All of the code in one crate | Crates are what Cargo builds side by side and again after an edit: an edit of a kernel would build the wgpu backend again too. The kernels are optimized in dev so that drags stay smooth, which Cargo sets per crate. And the compiler could no longer check that the core does not use wgpu |
 | Drawing as a whole in `oneiroi-render` | Bevy draws with the same detail, culling and pipelines. It would depend on our look to get them |
+| The shaders which draw in `oneiroi-core` | It was that way first, as all WGSL comes from there. Their bindings, indirect arguments and uniforms belong to `DrawStage`, so each change of them was in two crates. The price of moving them: a backend on another API than wgpu would have to depend on `oneiroi-wgpu` or move them out again, and a new type is only checked to draw by the tests of `oneiroi-wgpu`, no longer by those of `oneiroi-nodes` |
+| All WGSL out of `oneiroi-core` | A material is written as WGSL while a graph is lowered, and Distribute Points evaluates surfaces in its kernel. Both run without wgpu as well |
 | The look inside of `oneiroi-wgpu` | It was that way first. Hosts built a sky, a tonemapper and its image of 440 KB which they never use, and nothing kept our light out of what they draw with |
 | Keeping the old engine as a crate of its own | Only the unported Godot and C++ hosts use it, and Git has it. Everyone would build and maintain its dependencies |

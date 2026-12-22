@@ -10,10 +10,12 @@ use std::{
 use oneiroi_core::{
     material::{Faces, MaterialSettings},
     node::{Drawable, Topology},
-    shader::{
-        self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, MATERIAL_BINDING,
-        MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, ShaderError, lod_bucket_vertices,
-    },
+    shader::ShaderError,
+};
+
+use crate::shader::{
+    self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, MATERIAL_BINDING,
+    MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, lod_bucket_vertices,
 };
 
 use super::{

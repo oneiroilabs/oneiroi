@@ -7,10 +7,9 @@
 
 use std::ops::Range;
 
-use oneiroi_core::{
-    node::Drawable,
-    shader::{Images as Access, LOD_BATCH_WORDS, LOD_MAX_BATCHES, MATERIAL_BINDING},
-};
+use oneiroi_core::node::Drawable;
+
+use crate::shader::{Images as Access, LOD_BATCH_WORDS, LOD_MAX_BATCHES, MATERIAL_BINDING};
 
 use super::{
     DrawStage,
@@ -55,7 +54,7 @@ struct DrawBatch {
 /// table the prepass sorts the patches with.
 pub(super) struct DrawBatches {
     draws: Vec<DrawBatch>,
-    /// The slice table, see [`LOD_SLICE_WORDS`](oneiroi_core::shader::LOD_SLICE_WORDS).
+    /// The slice table, see [`LOD_SLICE_WORDS`](crate::shader::LOD_SLICE_WORDS).
     pub(super) table: Vec<u32>,
     /// How many slices there are.
     slices: u32,

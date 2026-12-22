@@ -2,18 +2,19 @@
 
 use std::fmt::Write;
 
-use crate::{
+use oneiroi_core::{
     material::{
         AlphaMode, BAKE_ENTRIES, Lighting, MATERIAL_INTERFACE, MAX_MATERIAL_TEXTURES,
         MaterialSettings, SAMPLERS,
     },
     node::{Drawable, Topology},
     shader::{
-        FRUSTUM, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate,
-        validate_with,
+        ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate, validate_with,
     },
     types::{CopyRow, DataType},
 };
+
+use super::FRUSTUM;
 
 /// A shader which draws the elements of a [`Drawable`] type straight out
 /// of a page of the store. No vertices are stored anywhere: every one is
@@ -383,8 +384,8 @@ pub fn draw_with(
     Ok(DrawShader { wgsl })
 }
 
-/// The shader of a material, see [`crate::material`], as a draw shader
-/// puts it in: [`Generated::wgsl`](crate::material::Generated::wgsl) and
+/// The shader of a material, see [`oneiroi_core::material`], as a draw shader
+/// puts it in: [`Generated::wgsl`](oneiroi_core::material::Generated::wgsl) and
 /// its settings.
 #[derive(Debug, Clone, Copy)]
 pub struct DrawMaterial<'a> {
@@ -393,7 +394,7 @@ pub struct DrawMaterial<'a> {
     /// How many constants it reads.
     pub constants: u32,
     /// How many images it reads, see
-    /// [`Generated::textures`](crate::material::Generated::textures).
+    /// [`Generated::textures`](oneiroi_core::material::Generated::textures).
     pub textures: u32,
     pub images: Images,
     /// What lights it: WGSL of whoever draws, see [`HOST_LIGHT_GROUPS`].
@@ -481,7 +482,7 @@ pub const MATERIAL_PAGE_SLOTS: u32 = 4;
 pub const IMAGE_SLOTS_BINDING: u32 = 12;
 
 /// Where in [`MATERIALS_GROUP`] the samplers of images are, one for every
-/// [sampler](crate::material::sampler), from this binding on: filtering
+/// [sampler](oneiroi_core::material::sampler), from this binding on: filtering
 /// samplers with mips, in any way images are bound.
 pub const SAMPLERS_BINDING: u32 = 0;
 
@@ -734,13 +735,13 @@ fn material_constant(index: u32) -> vec4<f32> {{
 }
 
 /// The shader a material is baked with, see
-/// [`BAKE_ENTRIES`](crate::material::BAKE_ENTRIES): its `constants` in group
+/// [`BAKE_ENTRIES`](oneiroi_core::material::BAKE_ENTRIES): its `constants` in group
 /// 0 at [`MATERIAL_BINDING`], its `textures` images bound one each from
 /// [`IMAGE_SLOTS_BINDING`] on, since the images it bakes into are among
 /// all the others, and the samplers in group [`MATERIALS_GROUP`] from
 /// [`SAMPLERS_BINDING`] on, the same as for drawing. Behind its constants
 /// is one more, the period of its tile in `x`, see
-/// [`BakePlan::period`](crate::material::BakePlan::period).
+/// [`BakePlan::period`](oneiroi_core::material::BakePlan::period).
 pub fn bake(wgsl: &str, constants: u32, textures: u32) -> String {
     let images = material_images(DrawMaterial {
         wgsl,
@@ -769,7 +770,7 @@ fn bake_period() -> f32 {{
 
 /// The samplers and images of a material, and
 /// `fn material_sample(image, sampler_index, uv)`, see
-/// [`MATERIAL_INTERFACE`](crate::material::MATERIAL_INTERFACE).
+/// [`MATERIAL_INTERFACE`](oneiroi_core::material::MATERIAL_INTERFACE).
 fn material_images(material: DrawMaterial<'_>) -> String {
     let mut out = String::new();
     if material.textures == 0 {

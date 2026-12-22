@@ -27,8 +27,9 @@ pub use times::{PassKind, PassTime};
 use std::{collections::HashMap, sync::Mutex};
 
 use glam::{Affine3A, Mat4, Vec3};
-use oneiroi_core::shader::{LodColors, ShaderError};
+use oneiroi_core::shader::ShaderError;
 
+use crate::shader::LodColors;
 use crate::{
     background::{Background, PipelineCache},
     images::Images,
@@ -120,7 +121,7 @@ pub struct DrawStage {
     host: Option<HostLight>,
     /// The images materials read, made the first time they are needed.
     images: Option<Images>,
-    /// The bind group of [`MATERIALS_GROUP`](oneiroi_core::shader::MATERIALS_GROUP).
+    /// The bind group of [`MATERIALS_GROUP`](crate::shader::MATERIALS_GROUP).
     materials_bound: Option<(material::MaterialsKey, wgpu::BindGroup)>,
     /// Every page constants of materials are read from, which that group binds
     /// for devices with binding arrays.
