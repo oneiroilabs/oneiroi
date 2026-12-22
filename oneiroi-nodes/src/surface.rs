@@ -227,11 +227,12 @@ pub fn detail_on<S: Surface>(
     patches: &[S],
     tolerance: f32,
 ) -> (usize, usize) {
-    let at = |step: usize| step as f32 / PROBES as f32;
     // The largest sag along and across of every patch. The largest is the
-    // same in any order. Every patch is probed at about as many points as
-    // it has steps.
-    let probes = (PROBES + 1) * PROBES * 6;
+    // same in any order. The ends of a step are on the lines of the grid,
+    // its middle is halfway between two.
+    const HALVES: usize = 2 * PROBES;
+    let at = |half: usize| half as f32 / HALVES as f32;
+    let probes = (PROBES + 1) * HALVES * 2;
     let runs = parallel::even(
         patches.len(),
         parallel::parts(tasks, patches.len(), patches.len() * probes, Cost::Evaluate),
@@ -240,18 +241,12 @@ pub fn detail_on<S: Surface>(
         patches[run]
             .iter()
             .fold((0.0f32, 0.0f32), |largest, patch| {
+                let rows: [_; HALVES + 1] = std::array::from_fn(|half| patch.row(at(half)));
+                let point = |u: usize, v: usize| patch.at(&rows[u], at(u), at(v)).0;
                 let (mut along, mut across) = largest;
-                for line in 0..=PROBES {
-                    let row = patch.row(at(line));
-                    for step in 0..PROBES {
-                        let (from, to) = (at(step), at(step + 1));
-                        let middle = (from + to) * 0.5;
-                        let sag = |point: &dyn Fn(f32) -> Vec3| {
-                            point(middle).distance((point(from) + point(to)) * 0.5)
-                        };
-                        along = along.max(sag(&|u| patch.point(u, at(line)).0));
-                        across = across.max(sag(&|v| patch.at(&row, at(line), v).0));
-                    }
+                for line in (0..=HALVES).step_by(2) {
+                    along = along.max(sag(|half| point(half, line)));
+                    across = across.max(sag(|half| point(line, half)));
                 }
                 (along, across)
             })
@@ -267,6 +262,18 @@ pub fn detail_on<S: Surface>(
         (steps as usize).clamp(1, MAX_STEPS)
     };
     (steps(along), steps(across))
+}
+
+/// How far the middle of any of the [`PROBES`] steps along a line is off the
+/// straight one between its ends, from the points at every half step.
+fn sag(point: impl Fn(usize) -> Vec3) -> f32 {
+    let mut from = point(0);
+    (0..PROBES).fold(0.0, |largest, step| {
+        let (middle, to) = (point(2 * step + 1), point(2 * step + 2));
+        let sag = middle.distance((from + to) * 0.5);
+        from = to;
+        sag.max(largest)
+    })
 }
 
 /// How many steps [`detail`] looks at a patch in, both ways.
