@@ -16,6 +16,7 @@ use iced::{
     widget::shader::{self, Action, Pipeline, Primitive},
 };
 use oneiroi_core::{
+    engine::Metrics,
     material::{
         BAKED_ORDER, BakeDomain, BakePlan, Generated, MaterialSettings, baked_material,
         default_baked_material, default_material, standard_material,
@@ -83,6 +84,9 @@ pub struct Preview {
     /// closer (a share of the distance), on top of where the camera is:
     /// how the run of `ONEIROI_PROFILE=script` orbits.
     pub orbit: Option<(f32, f32)>,
+    /// What the graph and the draw measure of themselves: only while the
+    /// performance monitor shows it, it costs a little otherwise.
+    pub metrics: Metrics,
 }
 
 pub struct CameraState {
@@ -226,6 +230,7 @@ impl<Message> shader::Program<Message> for Preview {
             frame,
             detail: self.detail,
             colors: self.colors,
+            metrics: self.metrics,
         }
     }
 }
@@ -238,6 +243,7 @@ pub struct Shot {
     frame: Option<u64>,
     detail: Detail,
     colors: LodColors,
+    metrics: Metrics,
 }
 
 impl std::fmt::Debug for Shot {
@@ -515,6 +521,9 @@ impl Primitive for Shot {
                 Drawing::Mesh => pipeline.mesh.render(encoder, hdr, None),
             }
         }
+        // The timestamps of the passes of the stage, picked up a frame or
+        // two later, see `Session::draw_times`.
+        pipeline.stage.resolve_pass_times(encoder);
         pipeline
             .tonemapper
             .resolve(encoder, target, Some(pipeline.bounds));
@@ -591,10 +600,21 @@ impl Shot {
             );
         }
         compiled(session, &pipeline.stage);
+        // What arrived of what was measured of earlier frames, before this
+        // one is measured the way the monitor asks.
+        session.set_metrics(self.metrics);
+        pipeline.stage.set_metrics(device, queue, self.metrics);
+        pipeline.stage.receive_pass_times();
+        session.draw_times.clear();
+        session
+            .draw_times
+            .extend_from_slice(pipeline.stage.pass_times());
+        session.measures_gpu = pipeline.stage.measures_gpu();
         {
             let _span = crate::profile::span("prepare.run");
             session.run();
         }
+        session.receive_times();
 
         // The image of the light around, once it is read.
         if pipeline

@@ -273,7 +273,7 @@ impl GpuExecutor {
     fn run_on_cpu(&mut self, store: &mut Store, item: &Work) {
         // A node on the CPU reads all of its inputs.
         self.download(store, &item.inputs);
-        let start = std::time::Instant::now();
+        let start = self.phases.start();
         self.cpu.execute(store, std::slice::from_ref(item));
         self.phases.since("cpu", start);
         self.stats.cpu += 1;

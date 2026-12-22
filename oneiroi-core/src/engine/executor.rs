@@ -109,28 +109,90 @@ impl Piece {
     }
 }
 
-/// Time an executor spent on named parts of its work, added up until
-/// somebody takes it. Only parts which do not contain each other are
-/// timed, so they can be added up.
-#[derive(Debug, Default, Clone)]
-pub struct Phases(Vec<(&'static str, Duration)>);
+/// How much an executor measures of its own work, for monitors and
+/// benchmarks. A host which shows none of it turns it [`Metrics::Off`] and
+/// saves what measuring costs: a clock read around every node and pass on
+/// the CPU, and timestamps around every pass on the device.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Metrics {
+    /// Nothing is measured.
+    Off,
+    /// What the CPU spends, measured on the CPU: no clock is read without.
+    #[default]
+    Cpu,
+    /// What the CPU spends, and how long the device works on each pass,
+    /// with timestamps it brings back without anybody waiting for them,
+    /// where it has them. An executor on the CPU measures what [`Cpu`]
+    /// does.
+    ///
+    /// [`Cpu`]: Metrics::Cpu
+    Gpu,
+}
 
-impl Phases {
-    pub fn add(&mut self, name: &'static str, time: Duration) {
-        match self.0.iter_mut().find(|(phase, _)| *phase == name) {
-            Some((_, total)) => *total += time,
-            None => self.0.push((name, time)),
+impl Metrics {
+    /// Whether the CPU's time is measured.
+    pub fn cpu(self) -> bool {
+        match self {
+            Metrics::Off => false,
+            Metrics::Cpu | Metrics::Gpu => true,
         }
     }
 
-    /// Adds the time since `start` to `name`.
-    pub fn since(&mut self, name: &'static str, start: Instant) {
-        self.add(name, start.elapsed());
+    /// Whether the device's time is measured, where it can be.
+    pub fn gpu(self) -> bool {
+        match self {
+            Metrics::Off | Metrics::Cpu => false,
+            Metrics::Gpu => true,
+        }
+    }
+}
+
+/// Time an executor spent on named parts of its work, added up until
+/// somebody takes it. Only parts which do not contain each other are
+/// timed, so they can be added up. While it is off no clock is read.
+#[derive(Debug, Clone)]
+pub struct Phases {
+    times: Vec<(&'static str, Duration)>,
+    on: bool,
+}
+
+impl Default for Phases {
+    fn default() -> Self {
+        Self {
+            times: Vec::new(),
+            on: true,
+        }
+    }
+}
+
+impl Phases {
+    /// Whether parts are timed from now on.
+    pub fn set_on(&mut self, on: bool) {
+        self.on = on;
+    }
+
+    /// Now, to time a part from, if parts are timed.
+    pub fn start(&self) -> Option<Instant> {
+        self.on.then(Instant::now)
+    }
+
+    pub fn add(&mut self, name: &'static str, time: Duration) {
+        match self.times.iter_mut().find(|(phase, _)| *phase == name) {
+            Some((_, total)) => *total += time,
+            None => self.times.push((name, time)),
+        }
+    }
+
+    /// Adds the time since `start` to `name`, if it was timed.
+    pub fn since(&mut self, name: &'static str, start: Option<Instant>) {
+        if let Some(start) = start {
+            self.add(name, start.elapsed());
+        }
     }
 
     /// What `name` added up to so far.
     pub fn get(&self, name: &str) -> Duration {
-        self.0
+        self.times
             .iter()
             .find(|(phase, _)| *phase == name)
             .map_or(Duration::ZERO, |(_, time)| *time)
@@ -138,7 +200,7 @@ impl Phases {
 
     /// Everything added up so far, and starts again from nothing.
     pub fn take(&mut self) -> Vec<(&'static str, Duration)> {
-        std::mem::take(&mut self.0)
+        std::mem::take(&mut self.times)
     }
 }
 
@@ -175,6 +237,12 @@ impl CpuExecutor {
         &self.tasks
     }
 
+    /// Whether the kernels and writing what they made are timed, see
+    /// [`CpuExecutor::take_phases`]. [`Metrics::Cpu`] unless set.
+    pub fn set_metrics(&mut self, metrics: Metrics) {
+        self.phases.set_on(metrics.cpu());
+    }
+
     /// How long the kernels took, and writing what they made into the
     /// store, since the last call.
     pub fn take_phases(&mut self) -> Vec<(&'static str, Duration)> {
@@ -199,11 +267,11 @@ impl Executor for CpuExecutor {
             let inputs =
                 unsafe { Inputs::unbound(store, item.node.inputs, &self.handles, &*self.tasks) };
             let mut outputs = Outputs::new(store, item.node.outputs, &item.outputs);
-            let start = Instant::now();
+            let start = self.phases.start();
             (item.node.cpu)(&inputs, &mut outputs);
             self.phases.since("kernels", start);
 
-            let start = Instant::now();
+            let start = self.phases.start();
             outputs.finish();
             self.phases.since("store", start);
         }

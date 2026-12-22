@@ -5,6 +5,7 @@ use oneiroi_core::shader::{CULL_DRAW, LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS}
 use super::{
     DrawStage,
     pipelines::OPAQUE_DEPTH,
+    times::PassKind,
     view::{Draw, Prepared},
 };
 use crate::mesh::restrict;
@@ -167,7 +168,7 @@ impl DrawStage {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self.render_times("Oneiroi Draw Pass"),
+            timestamp_writes: self.render_times(PassKind::Draw, "Oneiroi Draw Pass"),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -222,7 +223,7 @@ impl DrawStage {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self.render_times("Oneiroi Draw All Pass"),
+            timestamp_writes: self.render_times(PassKind::Draw, "Oneiroi Draw All Pass"),
             occlusion_query_set: None,
             multiview_mask: None,
         });
@@ -255,7 +256,7 @@ impl DrawStage {
                 }),
                 stencil_ops: None,
             }),
-            timestamp_writes: self.render_times("Oneiroi Shadow Pass"),
+            timestamp_writes: self.render_times(PassKind::Shadow, "Oneiroi Shadow Pass"),
             occlusion_query_set: None,
             multiview_mask: None,
         });

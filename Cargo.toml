@@ -82,9 +82,9 @@ insta = { version = "1", features = ["yaml"] }
 
 
 [patch.crates-io]
-iced = { git = "https://github.com/kistz/iced.git", rev = "2f6f271070c2104c23af9f6b921217a63d99e581" }
-iced_core = { git = "https://github.com/kistz/iced.git", rev = "2f6f271070c2104c23af9f6b921217a63d99e581" }
-iced_runtime = { git = "https://github.com/kistz/iced.git", rev = "2f6f271070c2104c23af9f6b921217a63d99e581" }
-iced_widget = { git = "https://github.com/kistz/iced.git", rev = "2f6f271070c2104c23af9f6b921217a63d99e581" }
-iced_wgpu = { git = "https://github.com/kistz/iced.git", rev = "2f6f271070c2104c23af9f6b921217a63d99e581" }
+iced = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
+iced_core = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
+iced_runtime = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
+iced_widget = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
+iced_wgpu = { git = "https://github.com/kistz/iced.git", rev = "20d99855b5dec976a7f8ea6ad9ed0f15ac210d1e" }
 iced_nodegraph = { git = "https://github.com/kistz/iced_nodegraph.git", rev = "69503b7b76173c5c2e04a32566a3f2057fd691b6" }

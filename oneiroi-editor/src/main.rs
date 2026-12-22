@@ -10,6 +10,7 @@ use iced_nodegraph::{
     ColorQuad, EdgeStyle, Keymap, NodeGraph, NodeStyle, Pattern, PinDirection, PinRef,
     default_can_connect, default_edge_style, default_node_style, edge, node, node_header, pin,
 };
+use oneiroi_core::engine::Metrics;
 use oneiroi_core::node::Card;
 use oneiroi_core::shader::LodColors;
 use oneiroi_editor::curve_edit::CurveEdit;
@@ -1463,6 +1464,11 @@ impl Editor {
             detail: DETAIL[self.detail].1,
             colors: self.colors,
             orbit: self.script.orbit,
+            // Measured only while the monitor shows it.
+            metrics: match self.monitor {
+                true => Metrics::Gpu,
+                false => Metrics::Off,
+            },
         })
         .width(Fill)
         .height(Fill);

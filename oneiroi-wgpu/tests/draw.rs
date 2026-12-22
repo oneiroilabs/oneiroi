@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
-    engine::{Engine, Instance},
+    engine::{Engine, Instance, Metrics},
     material::{
         AlphaMode, BAKED_ORDER, BakeDomain, BakePlan, ColorSpace, ConstantKind, Expr, Faces,
         Fineness, LayerMask, Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput,
@@ -29,7 +29,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_wgpu::{
     AutoDetail, DeferredExecutor, DrawStage, DrawView, GpuExecutor, Instanced, MeshData,
-    MeshPreview, SharedPipelines, ViewMaterial, ViewRun,
+    MeshPreview, PassKind, SharedPipelines, ViewMaterial, ViewRun,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
     light::{
@@ -74,7 +74,8 @@ fn editor_device() -> Option<(wgpu::Device, wgpu::Queue)> {
             .ok()?;
     let wanted = wgpu::Features::EXPERIMENTAL_MESH_SHADER
         | oneiroi_wgpu::FEATURES
-        | oneiroi_wgpu::images::IMAGE_FEATURES;
+        | oneiroi_wgpu::images::IMAGE_FEATURES
+        | wgpu::Features::TIMESTAMP_QUERY;
     let descriptor = wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
         required_limits: {
@@ -136,7 +137,8 @@ fn new_device() -> Result<(wgpu::Device, wgpu::Queue), &'static str> {
     );
     let wanted = wgpu::Features::EXPERIMENTAL_MESH_SHADER
         | oneiroi_wgpu::FEATURES
-        | oneiroi_wgpu::images::IMAGE_FEATURES;
+        | oneiroi_wgpu::images::IMAGE_FEATURES
+        | wgpu::Features::TIMESTAMP_QUERY;
     let descriptor = wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
         required_limits: adapter.limits(),
@@ -1393,6 +1395,49 @@ fn arrived(scene: &Scene, stage: &mut DrawStage) {
             .poll(wgpu::PollType::wait_indefinitely())
             .unwrap();
         stage.receive_counts();
+    }
+}
+
+#[test]
+fn passes_are_timed_without_anybody_waiting() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut stage) in stages(&scene) {
+        stage.set_metrics(&scene.device, &scene.queue, Metrics::Gpu);
+        if !stage.measures_gpu() {
+            common::unchecked("no timestamps, passes were not timed");
+            return;
+        }
+        let view = scene.auto(8.0, LodColors::Shaded);
+        scene.prepare_at(&mut stage, 0, "surface", (SIZE, SIZE), view);
+        // The picture is read back, so the device is done with the frame
+        // before the timestamps are even asked for.
+        picture(&scene.device, &scene.queue, |encoder, target| {
+            stage.render(encoder, target, None);
+            stage.resolve_pass_times(encoder);
+        });
+        // Asking maps them, it does not wait until they are there.
+        stage.receive_pass_times();
+        assert!(stage.pass_times().is_empty(), "{name}");
+        scene
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        stage.receive_pass_times();
+        // The LOD prepass, then the draw, in the order they ran.
+        let times = stage.pass_times();
+        let kinds: Vec<PassKind> = times.iter().map(|pass| pass.kind).collect();
+        assert_eq!(kinds.first(), Some(&PassKind::Prepass), "{name}: {kinds:?}");
+        assert_eq!(kinds.last(), Some(&PassKind::Draw), "{name}: {kinds:?}");
+        assert!(
+            times.windows(2).all(|pair| pair[0].end <= pair[1].end),
+            "{name}: {times:?}"
+        );
+
+        // Off, no pass gets timestamps and nothing is left to arrive.
+        stage.set_metrics(&scene.device, &scene.queue, Metrics::Off);
+        assert!(!stage.measures_gpu() && stage.pass_times().is_empty());
     }
 }
 

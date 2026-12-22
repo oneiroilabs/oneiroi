@@ -18,7 +18,7 @@ mod planner;
 #[cfg(test)]
 mod tests;
 
-pub use executor::{CpuExecutor, Executor, Phases, Piece, Work};
+pub use executor::{CpuExecutor, Executor, Metrics, Phases, Piece, Work};
 pub use for_each::Overflow;
 pub use instance::{Instance, ParamError};
 pub use link::LinkError;
