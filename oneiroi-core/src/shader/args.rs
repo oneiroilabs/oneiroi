@@ -61,11 +61,15 @@ pub struct InstanceArgs {
     pub slots: u32,
     /// How far from its origin the shape reaches at scale 1.
     pub reach: f32,
-    /// [`Drawable::single_step_error`](crate::node::Drawable::single_step_error) of
-    /// the shape, or less than 0 if it has none: instances which are no
-    /// further off on screen than they may be with a single step for every
-    /// patch are drawn like that, without looking at any.
+    /// [`SingleStep::error`](crate::node::SingleStep::error) of the shape,
+    /// or less than 0 if it has none: instances which are close enough with
+    /// a single step for every patch, or too small for more, are drawn like
+    /// that, without looking at any.
     pub single_step_error: f32,
+    /// [`SingleStep::longest_line`](crate::node::SingleStep::longest_line)
+    /// of the shape.
+    pub longest_line: f32,
+    pub _padding: [u32; 3],
 }
 
 /// The uniform of [`cull`].

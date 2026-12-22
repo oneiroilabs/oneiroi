@@ -66,6 +66,8 @@ pub struct DrawView {
 pub struct AutoDetail {
     /// How far what is drawn may be off from the surface on screen, in
     /// pixels: with half a pixel the outline of a sphere looks round.
+    /// What is tighter than a circle with a radius of 16 pixels may be off
+    /// further: it gets steps no shorter than such a circle does.
     pub error: f32,
     /// A piece of a patch never gets more than `2^max_level` steps along a
     /// side. Where a patch needs more and its type allows it, it is cut

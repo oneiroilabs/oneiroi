@@ -313,7 +313,7 @@ fn surface_at(piece: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
 }
 ",
     bounds: |_| None,
-    single_step_error: |_| None,
+    single_step: |_| None,
     split: false,
     meters: false,
     scatter: None,
@@ -391,7 +391,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             elements,
             slots,
             reach,
-            single_step_error
+            single_step_error,
+            longest_line; _padding
         }
     );
     assert_same_layout!(&cull().unwrap(), CullArgs {

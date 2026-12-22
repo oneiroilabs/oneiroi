@@ -120,9 +120,16 @@ fn lod_line_point(line: u32, step: u32) -> vec2<f32> {
 // How far a line is from going on straight and evenly at `b`, between its
 // neighbours `a` and `c` a quarter of the line either way: the difference
 // of its two steps, in pixels. A line which is straight but uneven counts
-// as well: what is drawn with it slides along, texture and shading.
-fn lod_bend(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> f32 {
-    return length(a - 2.0 * b + c) * max(lod_scale(a), max(lod_scale(b), lod_scale(c)));
+// as well: what is drawn with it slides along, texture and shading. Each
+// point comes with its `lod_scale`, see `lod_scaled`.
+fn lod_bend(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> f32 {
+    return length(a.xyz - 2.0 * b.xyz + c.xyz) * max(a.w, max(b.w, c.w));
+}
+
+// A point with its `lod_scale`, so that all which is measured with it
+// works that out only once.
+fn lod_scaled(position: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(position, lod_scale(position));
 }
 
 // The most a line bends anywhere, where `most` is what it was before
@@ -172,14 +179,16 @@ fn lod_look_point_of(line: u32, step: u32) -> u32 {
 }
 
 // What `lod_edge_of` adds up of a line, point by point: where it starts,
-// the two points before, how long it is so far, and the most it bends.
+// the two points before, how long it is so far, in space and in pixels,
+// and the most it bends.
 // Kept as it goes instead of holding all of its points, which would take
 // more registers than there are.
 struct LodLine {
     first: vec3<f32>,
-    before: vec3<f32>,
-    last: vec3<f32>,
+    before: vec4<f32>,
+    last: vec4<f32>,
     length: f32,
+    pixels: f32,
     // At `last`, and the most so far.
     bend: f32,
     most: f32,
@@ -188,14 +197,17 @@ struct LodLine {
 fn lod_line_start(point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> LodLine {
     *beyond &= lod_beyond(point.position);
     lod_face(facing, point, true);
-    return LodLine(point.position, point.position, point.position, 0.0, 0.0, 0.0);
+    let at = lod_scaled(point.position);
+    return LodLine(point.position, at, at, 0.0, 0.0, 0.0, 0.0);
 }
 
 fn lod_line_step(line: ptr<function, LodLine>, step: u32, point: SurfacePoint, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) {
-    let next = point.position;
-    *beyond &= lod_beyond(next);
+    let next = lod_scaled(point.position);
+    *beyond &= lod_beyond(point.position);
     lod_face(facing, point, false);
-    (*line).length += distance((*line).last, next);
+    let long = distance((*line).last.xyz, next.xyz);
+    (*line).length += long;
+    (*line).pixels += long * max((*line).last.w, next.w);
     if (step > 1u) {
         let bend = lod_bend((*line).before, (*line).last, next);
         let before = select(bend, (*line).bend, step > 2u);
@@ -213,10 +225,11 @@ fn lod_line_step(line: ptr<function, LodLine>, step: u32, point: SurfacePoint, b
 // is a little less than it really is, this makes up for it.
 const LOD_OFF: f32 = 2.4674011;
 
-// How many steps the edge from `first` to `last` gets, `length` long, how
-// many it would like to get so that it is nowhere further off than was
-// asked for, and its length. `bend` is the most it bends, see `lod_bend`.
-fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, bend: f32) -> vec3<f32> {
+// How many steps the edge from `first` to `last` gets, `length` long and
+// `pixels` on screen, how many it would like to get so that it is nowhere
+// further off than was asked for, its length, and its `lod_most_steps`.
+// `bend` is the most it bends, see `lod_bend`.
+fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, pixels: f32, bend: f32) -> vec4<f32> {
     // An edge which ends where it starts goes around something. With
     // fewer than four steps there would be nothing left of that.
     var least = 1.0;
@@ -224,20 +237,21 @@ fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, bend: f32) -> vec
         least = 4.0;
     }
     let most = f32(1u << args.max_level);
-    let wanted = max(sqrt(LOD_OFF * bend / args.error), least);
-    return vec3<f32>(min(wanted, most), wanted, length);
+    let limit = lod_most_steps(pixels);
+    let wanted = max(min(sqrt(LOD_OFF * bend / args.error), limit), least);
+    return vec4<f32>(min(wanted, most), wanted, length, limit);
 }
 
 // `lod_edge_of` line `line` of `sub`, through `LOD_LINE_POINTS` points of
 // it. `beyond` keeps the sides of what the camera sees which all points
 // looked at so far are beyond, `facing` which way they face, see
 // `lod_look`.
-fn lod_edge(sub: Sub, line: u32, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec3<f32> {
+fn lod_edge(sub: Sub, line: u32, beyond: ptr<function, u32>, facing: ptr<function, LodFacing>) -> vec4<f32> {
     var along = lod_line_start(sub_point(sub, lod_line_point(line, 0u)), beyond, facing);
     for (var step = 1u; step < LOD_LINE_POINTS; step++) {
         lod_line_step(&along, step, sub_point(sub, lod_line_point(line, step)), beyond, facing);
     }
-    return lod_edge_of(along.first, along.last, along.length, along.most);
+    return lod_edge_of(along.first, along.last.xyz, along.length, along.pixels, along.most);
 }
 
 // How far a quarter of a piece is from a parallelogram, from its corners:
@@ -245,9 +259,8 @@ fn lod_edge(sub: Sub, line: u32, beyond: ptr<function, u32>, facing: ptr<functio
 // pixels. A piece can be twisted while all lines along and across it are
 // straight, or narrower at one end, like the side of a cone, whose texture
 // and shading would be bent at the diagonal of every cell.
-fn lod_twist(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>) -> f32 {
-    let scale = max(max(lod_scale(a), lod_scale(b)), max(lod_scale(c), lod_scale(d)));
-    return length(a - b - c + d) * scale;
+fn lod_twist(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>, d: vec4<f32>) -> f32 {
+    return length(a.xyz - b.xyz - c.xyz + d.xyz) * max(max(a.w, b.w), max(c.w, d.w));
 }
 
 // The steps a piece needs which needs `steps` for the lines along and
@@ -255,11 +268,12 @@ fn lod_twist(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, d: vec3<f32>) -> f32 {
 // `lod_twist` finds of its quarters. The triangles of a cell are off by a
 // quarter of the twist of the cell, and the whole piece is twisted four
 // times as much as a quarter: so that many cells it takes. The way with
-// fewer steps gets more of them first.
-fn lod_twist_steps(steps: vec2<f32>, twist: f32) -> vec2<f32> {
+// fewer steps gets more of them first, up to `limit`, see
+// `lod_most_steps`.
+fn lod_twist_steps(steps: vec2<f32>, twist: f32, limit: vec2<f32>) -> vec2<f32> {
     let cells = twist / args.error;
     let even = sqrt(cells);
-    return max(steps, min(vec2<f32>(even), cells / steps.yx));
+    return max(steps, min(min(vec2<f32>(even), cells / steps.yx), limit));
 }
 
 // Whether the triangles of a piece go around the other way than those of
@@ -308,14 +322,14 @@ fn lod_look(sub: Sub) -> LodLook {
     for (var quarter = 0u; quarter < 4u; quarter++) {
         let low = vec2<f32>(vec2<u32>(quarter & 1u, quarter >> 1u)) * 0.5;
         twist = max(twist, lod_twist(
-            sub_point(sub, low).position,
-            sub_point(sub, low + vec2<f32>(0.0, 0.5)).position,
-            sub_point(sub, low + vec2<f32>(0.5, 0.0)).position,
-            sub_point(sub, low + vec2<f32>(0.5)).position,
+            lod_scaled(sub_point(sub, low).position),
+            lod_scaled(sub_point(sub, low + vec2<f32>(0.0, 0.5)).position),
+            lod_scaled(sub_point(sub, low + vec2<f32>(0.5, 0.0)).position),
+            lod_scaled(sub_point(sub, low + vec2<f32>(0.5)).position),
         ));
     }
     return lod_look_of(
-        array<vec3<f32>, LOD_LINES>(along_from, along_to, across_from, across_to, middle_along, middle_across),
+        array<vec4<f32>, LOD_LINES>(along_from, along_to, across_from, across_to, middle_along, middle_across),
         twist,
         beyond,
         facing,
@@ -331,7 +345,7 @@ fn lod_pointed(first: f32, second: f32, middle: f32) -> bool {
 // `lod_look` from what `lod_edge_of` says of each of `LOD_LINES`, in turn,
 // the most `lod_twist` does of its quarters, and what `beyond` and `facing` are after all of
 // them.
-fn lod_look_of(lines: array<vec3<f32>, LOD_LINES>, twist: f32, beyond: u32, facing: LodFacing) -> LodLook {
+fn lod_look_of(lines: array<vec4<f32>, LOD_LINES>, twist: f32, beyond: u32, facing: LodFacing) -> LodLook {
     let along_from = lines[0];
     let along_to = lines[1];
     let across_from = lines[2];
@@ -359,8 +373,12 @@ fn lod_look_of(lines: array<vec3<f32>, LOD_LINES>, twist: f32, beyond: u32, faci
         vec2<f32>(middle_along.y, middle_across.y),
     );
     // The edges stay as they are: a twist does not bend them.
-    inside = min(lod_twist_steps(inside, twist), vec2<f32>(f32(1u << args.max_level)));
-    wanted = lod_twist_steps(wanted, twist);
+    let limit = vec2<f32>(
+        max(middle_along.w, max(along_from.w, along_to.w)),
+        max(middle_across.w, max(across_from.w, across_to.w)),
+    );
+    inside = min(lod_twist_steps(inside, twist, limit), vec2<f32>(f32(1u << args.max_level)));
+    wanted = lod_twist_steps(wanted, twist, limit);
     // An edge which is a point, like the tip of a cone, meets what is next
     // to it however many steps it has. With those of the inside, each cell
     // has the normal and texture there of where it goes around the point.

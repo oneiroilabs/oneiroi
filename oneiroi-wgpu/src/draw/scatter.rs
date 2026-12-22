@@ -2,7 +2,7 @@
 //! where they are drawn: see [`shader::scatter`].
 
 use oneiroi_core::{
-    node::Drawable,
+    node::{Drawable, SingleStep},
     shader::{
         self, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
         SCATTER_TILES_ARGS, ShaderError,
@@ -30,10 +30,10 @@ pub struct Scattered<'a> {
     /// known of it, as for instances. Its rows are what is made here.
     pub groups: (&'a wgpu::Buffer, Handle),
     pub spheres: &'a [[f32; 4]],
-    /// [`Drawable::single_step_error`](oneiroi_core::node::Drawable::single_step_error)
+    /// [`Drawable::single_step`](oneiroi_core::node::Drawable::single_step)
     /// of the shape, which lets small instances be drawn without looking
     /// at their patches first. `None` looks at all of them.
-    pub single_step_error: Option<f32>,
+    pub single_step: Option<SingleStep>,
     pub shape_elements: u32,
     pub slots: u32,
     /// How many copies a view makes at most, a row for every group of

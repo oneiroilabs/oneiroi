@@ -81,12 +81,24 @@ fn lod_scale(position: vec3<f32>) -> f32 {
     return length(vec3<f32>(m[0].y, m[1].y, m[2].y)) * 0.5 * args.viewport.y / max(w, 1e-4);
 }
 
+// The most steps a line gets which is `pixels` long, unless it takes more
+// to be anything at all: as many as a circle with a radius of 16 pixels
+// gets of the same length. What is tighter than that looks round without,
+// and there are a lot of such small things: each with a few triangles more
+// they would take longer than all which is large. A step of a circle is off
+// by `step^2 / (8 radius)`, and a step as long as it may be for that
+// radius is `sqrt(128 error)`.
+fn lod_most_steps(pixels: f32) -> f32 {
+    return pixels / sqrt(128.0 * args.error);
+}
+
 // Whether nothing within `reach` of `center` takes more than one step:
 // drawn with a single one it is at most `off` away from what it should be
-// in space, which is less than was asked for on screen. Only where that is
-// all there is to find out: where nothing can be turned away, and nothing
-// is as far beside what the camera sees as `lod_beyond` asks for.
-fn lod_is_small(center: vec3<f32>, reach: f32, off: f32) -> bool {
+// in space, which is less than was asked for on screen, or no line of it is
+// longer than `longest`, which is too short on screen for more. Only where
+// that is all there is to find out: where nothing can be turned away, and
+// nothing is as far beside what the camera sees as `lod_beyond` asks for.
+fn lod_is_small(center: vec3<f32>, reach: f32, off: f32, longest: f32) -> bool {
     let rows = transpose(args.view_projection);
     let clip = args.view_projection * vec4<f32>(center, 1.0);
     let nearest = clip.w - reach * length(rows[3].xyz);
@@ -100,7 +112,7 @@ fn lod_is_small(center: vec3<f32>, reach: f32, off: f32) -> bool {
     }
     // `lod_scale` where it is most, with room for rounding.
     let scale = length(rows[1].xyz) * 0.5 * args.viewport.y / nearest;
-    return off * scale * 1.001 <= args.error;
+    return off * scale * 1.001 <= args.error || lod_most_steps(longest * scale * 1.001) <= 1.0;
 }
 
 fn lod_level(factor: f32) -> u32 {

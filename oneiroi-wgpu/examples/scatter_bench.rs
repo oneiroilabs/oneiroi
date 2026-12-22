@@ -393,7 +393,7 @@ impl Meadow {
             groups: (&self.offsets, handle(2)),
             spheres: &self.spheres,
             // Spheres go from pole to pole, which takes two steps.
-            single_step_error: None,
+            single_step: None,
             shape_elements: 1,
             slots: 1,
             budget: BUDGET,

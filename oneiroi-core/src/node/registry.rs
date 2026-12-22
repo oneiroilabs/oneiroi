@@ -171,6 +171,17 @@ pub enum Topology {
     Line,
 }
 
+/// How patches look with a single step both ways, see
+/// [`Drawable::single_step`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SingleStep {
+    /// How far one is off at most: 0 where all are flat.
+    pub error: f32,
+    /// How long the longest of the lines is along which the detail of a
+    /// patch is found.
+    pub longest_line: f32,
+}
+
 /// A data type a backend can draw as it is, without anybody having turned
 /// it into triangles first.
 ///
@@ -190,12 +201,12 @@ pub struct Drawable {
     /// Center and radius of a sphere around all of `words`, which are
     /// elements of the type. `None` if there is nothing to be around.
     pub bounds: fn(words: &[u32]) -> Option<(glam::Vec3, f32)>,
-    /// How far a patch of `words` is off at most when it is drawn with a
-    /// single step both ways, the way [`shader::draw_lod`](crate::shader::draw_lod)
-    /// finds how fine it has to be: 0 where it is flat. `None` where there
-    /// is a patch which takes more than one step however small it is: one
-    /// which goes around something, or from one point to another.
-    pub single_step_error: fn(words: &[u32]) -> Option<f32>,
+    /// What tells whether every patch of `words` is fine with a single step
+    /// both ways, the way [`shader::draw_lod`](crate::shader::draw_lod)
+    /// finds how fine it has to be. `None` where there is a patch which
+    /// takes more than one step however small it is: one which goes around
+    /// something, or from one point to another.
+    pub single_step: fn(words: &[u32]) -> Option<SingleStep>,
     /// Whether a patch of a surface may be drawn as several, as many as
     /// it looks like it needs where it is drawn: one far away, more up
     /// close. Its WGSL then has

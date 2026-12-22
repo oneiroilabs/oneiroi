@@ -327,7 +327,7 @@ impl DrawStage {
                     ),
                     groups: scattered.groups,
                     spheres: scattered.spheres,
-                    single_step_error: scattered.single_step_error,
+                    single_step: scattered.single_step,
                     elements: scattered.shape_elements,
                     slots: scattered.slots,
                     min_pixels: scattered.min_pixels,
@@ -357,7 +357,9 @@ impl DrawStage {
                 elements: instanced.elements,
                 slots: instanced.slots,
                 reach: reach(instanced.spheres),
-                single_step_error: instanced.single_step_error.unwrap_or(-1.0),
+                single_step_error: instanced.single_step.map_or(-1.0, |step| step.error),
+                longest_line: instanced.single_step.map_or(0.0, |step| step.longest_line),
+                _padding: [0; 3],
             };
             let args = self.uniforms.get_mut().expect("never poisoned").set(
                 index,

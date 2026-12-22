@@ -1864,7 +1864,7 @@ impl Scene {
             rows: (rows_page, rows),
             groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
             spheres: &spheres,
-            single_step_error: (drawable.single_step_error)(&shape),
+            single_step: (drawable.single_step)(&shape),
             elements: len as u32,
             slots,
             min_pixels,

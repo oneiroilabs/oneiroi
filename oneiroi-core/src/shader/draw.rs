@@ -144,7 +144,12 @@ fn piece_is_small(index: u32) -> bool {{
     let t = instance_of(index).transform;
     let scale = abs(t.scale);
     return instance_args.single_step_error >= 0.0
-        && lod_is_small(t.offset, instance_args.reach * scale, instance_args.single_step_error * scale);
+        && lod_is_small(
+            t.offset,
+            instance_args.reach * scale,
+            instance_args.single_step_error * scale,
+            instance_args.longest_line * scale,
+        );
 }}
 "
         );

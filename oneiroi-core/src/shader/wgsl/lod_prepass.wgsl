@@ -228,11 +228,11 @@ const LOOK_STEPS: u32 = LOD_LINES * LOOK_LINE_STEPS;
 // record for all of them, and whether there is one.
 var<workgroup> look_subs: array<Sub, LOOK_RECORDS>;
 var<workgroup> look_present: array<u32, LOOK_RECORDS>;
-// Per point: where it is, its normal and the way the camera looks at it,
+// Per point: where it is with its `lod_scale`, its normal and the way the camera looks at it,
 // both of length 1 or 0 where there is none, how much it faces away, 1
 // where it says nothing of that, and the sides of what the camera sees it
 // is beyond, with `LOOK_UNSURE` where it says nothing.
-var<workgroup> look_positions: array<vec3<f32>, LOOK_INVOCATIONS>;
+var<workgroup> look_positions: array<vec4<f32>, LOOK_INVOCATIONS>;
 var<workgroup> look_normals: array<vec3<f32>, LOOK_INVOCATIONS>;
 var<workgroup> look_ways: array<vec3<f32>, LOOK_INVOCATIONS>;
 var<workgroup> look_away: array<f32, LOOK_INVOCATIONS>;
@@ -244,7 +244,7 @@ var<workgroup> look_beyond: array<u32, LOOK_INVOCATIONS>;
 var<workgroup> look_steps: array<vec4<f32>, LOOK_RECORDS * LOOK_STEPS>;
 // Per line of each record: what `lod_edge_of` says of it, and the least of
 // the cosines of its steps.
-var<workgroup> look_edges: array<vec3<f32>, LOOK_RECORDS * LOD_LINES>;
+var<workgroup> look_edges: array<vec4<f32>, LOOK_RECORDS * LOD_LINES>;
 var<workgroup> look_turns: array<vec2<f32>, LOOK_RECORDS * LOD_LINES>;
 
 const LOOK_UNSURE: u32 = 32u;
@@ -291,7 +291,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
         } else {
             beyond |= LOOK_UNSURE;
         }
-        look_positions[local.x] = point.position;
+        look_positions[local.x] = lod_scaled(point.position);
         look_normals[local.x] = normal;
         look_ways[local.x] = way;
         look_away[local.x] = away;
@@ -318,7 +318,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
                 sweep = dot(look_ways[after], look_ways[before]);
             }
             look_steps[slot * LOOK_STEPS + at] = vec4<f32>(
-                distance(look_positions[before], look_positions[after]),
+                distance(look_positions[before].xyz, look_positions[after].xyz),
                 off,
                 bend,
                 sweep,
@@ -328,12 +328,17 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
     workgroupBarrier();
     if (present && lane < LOD_LINES) {
         var length = 0.0;
+        var pixels = 0.0;
+        var from_scale = look_positions[first + lod_look_point_of(lane, 0u)].w;
         var off = 0.0;
         var turns = vec2<f32>(1.0);
         let steps = slot * LOOK_STEPS + lane * LOOK_LINE_STEPS;
         for (var at = steps; at < steps + LOOK_LINE_STEPS; at++) {
             let taken = look_steps[at];
             length += taken.x;
+            let to_scale = look_positions[first + lod_look_point_of(lane, at - steps + 1u)].w;
+            pixels += taken.x * max(from_scale, to_scale);
+            from_scale = to_scale;
             // The first step has no bend where it starts, and the second
             // none before.
             if (at > steps) {
@@ -343,9 +348,10 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
             turns = min(turns, taken.zw);
         }
         look_edges[slot * LOD_LINES + lane] = lod_edge_of(
-            look_positions[first + lod_look_point_of(lane, 0u)],
-            look_positions[first + lod_look_point_of(lane, LOOK_LINE_STEPS)],
+            look_positions[first + lod_look_point_of(lane, 0u)].xyz,
+            look_positions[first + lod_look_point_of(lane, LOOK_LINE_STEPS)].xyz,
             length,
+            pixels,
             off,
         );
         look_turns[slot * LOD_LINES + lane] = turns;
@@ -368,7 +374,7 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
         facing.bend = min(facing.bend, turns.x);
         facing.sweep = min(facing.sweep, turns.y);
     }
-    let lines = array<vec3<f32>, LOD_LINES>(
+    let lines = array<vec4<f32>, LOD_LINES>(
         look_edges[edges],
         look_edges[edges + 1u],
         look_edges[edges + 2u],
@@ -391,8 +397,8 @@ fn cs_look(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
     }
     let normal = look_normals[first + lod_look_point_of(4u, 2u)];
     let mirrored = lod_mirrored(
-        look_positions[first + lod_look_point_of(4u, 3u)] - look_positions[first + lod_look_point_of(4u, 1u)],
-        look_positions[first + lod_look_point_of(5u, 3u)] - look_positions[first + lod_look_point_of(5u, 1u)],
+        look_positions[first + lod_look_point_of(4u, 3u)].xyz - look_positions[first + lod_look_point_of(4u, 1u)].xyz,
+        look_positions[first + lod_look_point_of(5u, 3u)].xyz - look_positions[first + lod_look_point_of(5u, 1u)].xyz,
         normal,
     );
     let look = lod_look_of(lines, twist, beyond, facing);

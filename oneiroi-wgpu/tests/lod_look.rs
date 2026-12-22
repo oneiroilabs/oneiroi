@@ -92,6 +92,8 @@ struct Seen {
     /// Drawn, and no finer than it has to be.
     close: usize,
     mirrored: usize,
+    /// Drawn further off than asked for, too small for more triangles.
+    tight: usize,
 }
 
 /// `LOD_MIRRORED` of the shaders.
@@ -101,12 +103,18 @@ const MIRRORED: u32 = 1 << 24;
 /// bends along and how it bends across are each held to that, and add up.
 const MOST_OFF: f32 = 2.5;
 
+/// What gets no finer the tighter it is: a circle with a radius of so many
+/// pixels, see `lod_most_steps` of the shaders.
+const TIGHTEST: f32 = 16.0;
+
 /// How far a piece is off where it is drawn, in pixels, at most: the
 /// triangles of its record against the surface at the same place of it,
 /// measured the way `lod_scale` does. Like `lod_uv` and `lod_morph` place
 /// them. They turn against the clock seen from where the surface
-/// faces, once those of a mirrored piece are turned over.
-fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32]) -> f32 {
+/// faces, once those of a mirrored piece are turned over. Triangles with a
+/// side of up to `small` pixels may be off as far as they like and are not
+/// taken in. Also gives how many there were of those.
+fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32], small: f32) -> (f32, usize) {
     let level = |factor: f32| (factor.max(1.0).log2().ceil() as u32).min(MAX_LOD_LEVEL);
     let morph = |index: u32, grid: u32, factor: f32| {
         let level = level(factor).min(grid);
@@ -153,7 +161,7 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32]) -> f32 {
         rows.y_axis.truncate().length() * 0.5 * args.viewport[1] / depth
     };
     let mirrored = sub & MIRRORED != 0;
-    let (mut most, mut turn) = (0.0f32, 0.0f32);
+    let (mut most, mut turn, mut left_out) = (0.0f32, 0.0f32, 0);
     // Some of the cells of fine ones, the first and the last among them.
     let some = |cells: u32| {
         (0..cells).filter(move |cell| cell % (cells / 8).max(1) == 0 || cell + 1 == cells)
@@ -176,9 +184,9 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32]) -> f32 {
                     let (i, j, k) = (corners[i], corners[j], corners[k]);
                     // At the pole of a sphere two corners are one point,
                     // whose place around it says nothing.
-                    let sides =
+                    let corner_lengths =
                         [(i, j), (j, k), (k, i)].map(|(a, b)| point(a).0.distance(point(b).0));
-                    if sides.iter().any(|side| *side < 1e-5) {
+                    if corner_lengths.iter().any(|side| *side < 1e-5) {
                         continue;
                     }
                     let uv = (i.0 * a + j.0 * b + k.0 * c, i.1 * a + j.1 * b + k.1 * c);
@@ -191,7 +199,12 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32]) -> f32 {
                         true => off.dot(normal).abs(),
                         false => off.length(),
                     };
-                    most = most.max(off * scale(there));
+                    let longest = (corner_lengths.into_iter()).fold(0.0, f32::max) * scale(there);
+                    if longest <= small && off * scale(there) > MOST_OFF * args.error {
+                        left_out += 1;
+                    } else {
+                        most = most.max(off * scale(there));
+                    }
                 }
             }
         }
@@ -211,7 +224,7 @@ fn drawn_off<S: Surface>(args: &LodArgs, patch: &S, record: &[u32]) -> f32 {
         }
     }
     assert_eq!(turn < 0.0, mirrored, "triangles turn by {turn}");
-    most
+    (most, left_out)
 }
 
 fn storage(device: &wgpu::Device, label: &str, words: &[u32]) -> wgpu::Buffer {
@@ -451,7 +464,11 @@ fn compare<S: Surface>(
                 "{what}: hidden {hidden}, turned away {turned_away}"
             );
         } else {
-            let off = drawn_off(&args, &patches[got[0] as usize], got);
+            // How long a step is which is as short as they get, and across
+            // the diagonal of a cell, with room for steps of uneven length.
+            let shortest = (8.0 * TIGHTEST * args.error).sqrt();
+            let (off, left_out) = drawn_off(&args, &patches[got[0] as usize], got, 2.5 * shortest);
+            seen.tight += usize::from(left_out > 0);
             let limit = MOST_OFF * args.error;
             // What is as fine as it gets may be off as far as it likes.
             let finest = got[2..8]
@@ -562,6 +579,7 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
     assert!(seen.cut > 0, "nothing was cut: {seen:?}");
     assert!(seen.hidden > 0, "nothing was hidden: {seen:?}");
     assert!(seen.turned_away > 0, "nothing faced away: {seen:?}");
+    assert!(seen.tight > 0, "nothing was too small: {seen:?}");
     assert!(seen.close > seen.drawn / 4, "finer than needed: {seen:?}");
     assert!(seen.drawn > seen.pieces / 4, "little was drawn: {seen:?}");
 }

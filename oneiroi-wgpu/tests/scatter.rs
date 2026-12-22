@@ -247,7 +247,7 @@ impl Scene {
             ),
             spheres: &self.spheres,
             // Spheres go from pole to pole, which takes two steps.
-            single_step_error: None,
+            single_step: None,
             shape_elements: self.shape_len / Sphere::INFO.words,
             slots: self.slots,
             budget,
