@@ -190,14 +190,19 @@ impl LodBuffers {
         })
     }
 
+    /// How large the buffer of `records` with a run table of `table` words
+    /// behind them is.
+    pub(super) fn record_bytes(records: u32, table: u32) -> u64 {
+        4 * (u64::from(records.max(1)) * LOD_RECORD_WORDS + u64::from(table)).next_power_of_two()
+    }
+
     /// Makes the buffers large enough for `records`, the run table of
     /// `table` words behind them, and the state of `groups` groups.
     pub(super) fn fit(&mut self, device: &wgpu::Device, records: u32, table: u32, groups: u32) {
-        let words =
-            (u64::from(records.max(1)) * LOD_RECORD_WORDS + u64::from(table)).next_power_of_two();
+        let bytes = Self::record_bytes(records, table);
         let records = (records.max(1) as u64).next_power_of_two();
-        if self.order.size() < 4 * records || self.records.size() < 4 * words {
-            self.records = Self::storage(device, "Oneiroi Lod Records", 4 * words);
+        if self.order.size() < 4 * records || self.records.size() < bytes {
+            self.records = Self::storage(device, "Oneiroi Lod Records", bytes);
             self.order = Self::storage(device, "Oneiroi Lod Order", 4 * records);
         }
         if self.state.size() < 4 * LOD_GROUP_WORDS * u64::from(groups.max(1)) {
