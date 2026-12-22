@@ -10,7 +10,6 @@ pub use glam;
 pub use oneiroi_core::{
     engine, key, material, node, program, shader, store, tasks, types, wgsl, wgsl_words,
 };
-#[cfg(feature = "graph")]
 #[doc(inline)]
 pub use oneiroi_graph as graph;
 #[doc(inline)]

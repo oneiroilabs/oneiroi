@@ -1,6 +1,5 @@
 //! What a host does with oneiroi, with nothing but this crate: it reads a
 //! saved graph, runs it and follows a parameter.
-#![cfg(feature = "graph")]
 
 use std::collections::HashMap;
 
