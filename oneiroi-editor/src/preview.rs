@@ -35,7 +35,7 @@ use oneiroi_wgpu::{
     orbit::OrbitCamera,
 };
 
-use crate::document::{Drawn, Scene, Session, Shown};
+use crate::document::{DrawItem, PreviewContent, Scene, Session};
 use crate::environment::EnvironmentLoader;
 use crate::textures::{Textures, wake};
 
@@ -256,7 +256,7 @@ impl std::fmt::Debug for Shot {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Drawing {
+enum DrawState {
     Nothing,
     /// Straight from the store, by the [`DrawStage`].
     Value,
@@ -292,7 +292,7 @@ pub struct PreviewPipeline {
     /// Makes the light which was picked ready on another thread, and
     /// replaces `environment` with it.
     lights: EnvironmentLoader,
-    drawing: Drawing,
+    draw_state: DrawState,
     /// The generation of the session the mesh was uploaded for.
     uploaded: Option<u64>,
     /// Where the widget is, in pixels of the target.
@@ -461,7 +461,7 @@ impl Pipeline for PreviewPipeline {
             tonemapper: Tonemapper::new(device, queue, format),
             environment,
             lights: EnvironmentLoader::new(),
-            drawing: Drawing::Nothing,
+            draw_state: DrawState::Nothing,
             uploaded: None,
             bounds: (0.0, 0.0, 1.0, 1.0),
             hdr: None,
@@ -500,10 +500,10 @@ impl Primitive for Shot {
         // Into light over the sky, then to the screen.
         pipeline.tonemapper.draw_sky(encoder);
         if let Some(hdr) = &pipeline.hdr {
-            match pipeline.drawing {
-                Drawing::Nothing => {}
-                Drawing::Value => pipeline.stage.render_all(encoder, hdr, None),
-                Drawing::Mesh => pipeline.mesh.render(encoder, hdr, None),
+            match pipeline.draw_state {
+                DrawState::Nothing => {}
+                DrawState::Value => pipeline.stage.render_all(encoder, hdr, None),
+                DrawState::Mesh => pipeline.mesh.render(encoder, hdr, None),
             }
         }
         // The timestamps of the passes of the stage, picked up a frame or
@@ -577,7 +577,7 @@ impl Shot {
         };
         let images_changed = pipeline.update_images(session, device, queue);
 
-        pipeline.drawing = Drawing::Nothing;
+        pipeline.draw_state = DrawState::Nothing;
         let _span = crate::profile::span("prepare.views");
         // What the CPU wrote and the kernels recorded is handed over once,
         // before any view reads it.
@@ -590,8 +590,8 @@ impl Shot {
             gpu.sync(store);
         }
         match &scene.shown {
-            Shown::Nothing => {}
-            Shown::Drawn(drawn) => {
+            PreviewContent::Nothing => {}
+            PreviewContent::Items(drawn) => {
                 pipeline.stage.clear();
                 // Materials which can be baked are, before anything is drawn
                 // with them: again whenever their values or images changed.
@@ -622,7 +622,7 @@ impl Shot {
                     }
                 }
             }
-            Shown::Mesh { .. } => {
+            PreviewContent::Mesh { .. } => {
                 pipeline.prepare_mesh(session, device, queue, size, &scene, &view)
             }
         }
@@ -785,7 +785,7 @@ impl PreviewPipeline {
         device: &iced::wgpu::Device,
         queue: &iced::wgpu::Queue,
         size: (u32, u32),
-        drawn: &[Drawn],
+        drawn: &[DrawItem],
         view: &DrawView,
     ) {
         let sky = *self.environment.sky();
@@ -843,7 +843,7 @@ impl PreviewPipeline {
                         self.stage.use_material(index, material);
                     }
                     _ => {
-                        let offset = |drawn: &Drawn| store.get(drawn.key).map(|at| at.offset);
+                        let offset = |drawn: &DrawItem| store.get(drawn.key).map(|at| at.offset);
                         let start = offset(first).unwrap_or(0);
                         let runs: Vec<ViewRun> = runs
                             .iter()
@@ -865,7 +865,7 @@ impl PreviewPipeline {
                     let drawable = &first.drawable;
                     self.stage
                         .prepare_view(index, device, queue, size, drawable, source, &view);
-                    self.drawing = Drawing::Value;
+                    self.draw_state = DrawState::Value;
                 }
                 // What was counted arrives a few frames later, for every
                 // surface which is drawn.
@@ -909,7 +909,7 @@ impl PreviewPipeline {
         }
         self.mesh
             .prepare(device, queue, size, view.view_projection, view.light);
-        self.drawing = Drawing::Mesh;
+        self.draw_state = DrawState::Mesh;
     }
 }
 
@@ -918,7 +918,7 @@ impl PreviewPipeline {
 fn draw_source<'a>(
     session: &'a Session,
     gpu: &'a GpuExecutor,
-    runs: &'a [Drawn],
+    runs: &'a [DrawItem],
 ) -> Option<DrawSource<'a>> {
     let store = session.engine().store();
     let placed = |key| {
@@ -1058,7 +1058,7 @@ impl FrameMaterials {
     /// one the default material.
     fn of<'a>(
         &'a self,
-        drawn: &Drawn,
+        drawn: &DrawItem,
         constants: &'a [(&'a iced::wgpu::Buffer, Handle)],
     ) -> Option<ViewMaterial<'a>> {
         let material = drawn
@@ -1088,7 +1088,7 @@ impl FrameMaterials {
 /// the same page, of one value which was joined, share a view; anything
 /// else has a view of its own. `handle` says where a value is.
 pub(crate) fn runs_of(
-    drawn: &[Drawn],
+    drawn: &[DrawItem],
     handle: impl Fn(oneiroi_core::store::ContentKey) -> Option<Handle>,
 ) -> Vec<std::ops::Range<usize>> {
     let mut spans = Vec::new();
@@ -1096,7 +1096,7 @@ pub(crate) fn runs_of(
     for at in 1..=drawn.len() {
         let joins = at < drawn.len() && {
             let (before, next) = (&drawn[at - 1], &drawn[at]);
-            let alone = |drawn: &Drawn| {
+            let alone = |drawn: &DrawItem| {
                 drawn.shape.is_some()
                     || drawn.source.is_some()
                     || drawn.drawable.topology != Topology::Surface
