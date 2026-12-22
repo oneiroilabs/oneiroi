@@ -27,9 +27,9 @@ pub use args::{
 pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, distribute_surface, probe_distribute};
 pub use draw::{
-    DrawMaterial, DrawShader, IMAGE_SLOTS_BINDING, IMAGES_BINDING, Images, LIGHTING_GROUP,
-    MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, MATERIAL_PAGES_BINDING,
-    SAMPLERS_BINDING, bake, cull, draw, draw_with, probe_surface,
+    DrawMaterial, DrawShader, HOST_LIGHT_GROUPS, IMAGE_SLOTS_BINDING, IMAGES_BINDING, Images,
+    LIGHTING_GROUP, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING,
+    MATERIAL_PAGES_BINDING, SAMPLERS_BINDING, bake, cull, draw, draw_with, probe_surface,
 };
 pub(crate) use layout::{declare, read_element};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
@@ -39,7 +39,7 @@ pub use scatter::{
     SCATTER_WANTED, scatter, scatter_words,
 };
 
-use std::fmt;
+use std::fmt::{self, Write};
 
 use crate::types::Align;
 
@@ -86,6 +86,10 @@ pub const VARIED_WGSL: &str = include_str!("shader/wgsl/varied.wgsl");
 
 /// What a device needs to draw `material`, as `naga` calls it.
 fn material_capabilities(material: Option<DrawMaterial<'_>>) -> naga::valid::Capabilities {
+    // Only the host knows what its light needs, and that the device has it.
+    if material.is_some_and(|material| material.host.is_some()) {
+        return naga::valid::Capabilities::all();
+    }
     match reads_arrays(material) {
         true => {
             bindless()
@@ -112,9 +116,28 @@ fn reads_arrays(material: Option<DrawMaterial<'_>>) -> bool {
 
 /// The directives the draw shader of `material` starts with.
 fn material_enables(out: &mut String, material: Option<DrawMaterial<'_>>) {
+    const ARRAYS: &str = "enable wgpu_binding_array;";
     if reads_arrays(material) {
-        out.push_str("enable wgpu_binding_array;\n\n");
+        let _ = writeln!(out, "{ARRAYS}");
     }
+    let host = material.and_then(|material| material.host);
+    for enable in host.unwrap_or_default().lines().filter(is_enable) {
+        if !(reads_arrays(material) && enable.trim() == ARRAYS) {
+            let _ = writeln!(out, "{enable}");
+        }
+    }
+    out.push('\n');
+}
+
+fn is_enable(line: &&str) -> bool {
+    line.trim_start().starts_with("enable ")
+}
+
+/// `wgsl` without its `enable` directives, which only go at the start of a
+/// shader, see [`material_enables`].
+fn without_enables(wgsl: &str) -> String {
+    let lines = wgsl.lines().filter(|line| !is_enable(line));
+    lines.flat_map(|line| [line, "\n"]).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -600,6 +600,7 @@ mod tests {
             constants: generated.constants.len() as u32,
             textures: generated.textures.len() as u32,
             images,
+            host: None,
         }
     }
 

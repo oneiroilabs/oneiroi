@@ -11,18 +11,14 @@ struct LightingArgs {
     sun_direction: vec4<f32>,
     // The illuminance of the sun times its colour, exposed.
     sun: vec4<f32>,
-    // How much brighter the environment is drawn than it is stored, exposed,
-    // per channel.
-    environment: vec3<f32>,
+    // How much brighter the environment is drawn than it is stored, exposed.
+    environment: f32,
     // How many mips the glossy cube map has.
     mips: f32,
     // 1 where the sun casts shadows into `lighting_shadow`, 0 where not.
     shadowed: f32,
     // The size of a texel of the shadow map, in world units.
     shadow_texel: f32,
-    // How much of the environment a surface scatters, on top of its colour: 1
-    // for light which is really there.
-    scattered: f32,
     // From the world to the clip space of the sun's shadow map, with
     // reversed depth.
     shadow: mat4x4<f32>,
@@ -168,7 +164,7 @@ fn lighting_shade(surface: MaterialSurface, position: vec3<f32>, normal: vec3<f3
     }
 
     // The environment.
-    let diffuse = diffuse_color * lighting_irradiance(n) / LIGHTING_PI * lighting.scattered;
+    let diffuse = diffuse_color * lighting_irradiance(n) / LIGHTING_PI;
     let lod = perceptual * (lighting.mips - 1.0);
     let glossy = textureSampleLevel(lighting_glossy, lighting_sampler, reflect(-view, n), lod).rgb;
     let around = (diffuse + glossy * lighting_environment_brdf(f0, perceptual, n_dot_v))

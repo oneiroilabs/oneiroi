@@ -128,10 +128,6 @@ pub struct Environment {
     /// How much brighter the light from around is drawn than it is stored,
     /// before the exposure.
     intensity: f32,
-    /// What the light from around is multiplied by, a colour.
-    tint: Vec3,
-    /// See [`Environment::set_scattered`].
-    scattered: f32,
     args: wgpu::Buffer,
     /// What `args` was last written with, shared by clones like the
     /// buffer: every view of a frame looks from the same eye, so most
@@ -268,6 +264,16 @@ impl Environment {
         Self::prefiltered(device, queue, *sky, 1.0, Source::Sky(sky.radiance_wgsl()))
     }
 
+    /// No light at all, for a stage which the host lights: nothing is prefiltered,
+    /// so no shader has to be compiled, which takes DX12 more than ten seconds.
+    /// There is no sun to cast shadows, so its shadow map is a texel.
+    pub fn dark(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        // wgpu clears both before they are read.
+        let glossy = glossy_texture(device, 1);
+        let sh = sh_buffer(device);
+        Self::of(device, queue, Sky::uniform(Vec3::ZERO), 1.0, &glossy, sh, 1)
+    }
+
     /// Prefilters an image of the light from all around, `intensity` times
     /// as bright as it is stored, on the GPU: see [`Environment::new`]. The
     /// texels of `image` wrap around the sphere from its top row, straight
@@ -312,28 +318,22 @@ impl Environment {
         intensity: f32,
         source: Source,
     ) -> Self {
-        let glossy = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Oneiroi Glossy Environment"),
-            size: wgpu::Extent3d {
-                width: GLOSSY_SIZE,
-                height: GLOSSY_SIZE,
-                depth_or_array_layers: 6,
-            },
-            mip_level_count: GLOSSY_MIPS,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let sh = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Oneiroi Environment SH"),
-            size: 9 * 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        let glossy = glossy_texture(device, GLOSSY_SIZE);
+        let sh = sh_buffer(device);
         Self::prefilter(device, queue, &source, &glossy, &sh);
+        Self::of(device, queue, sky, intensity, &glossy, sh, SHADOW_SIZE)
+    }
 
+    /// What is lit by `glossy` and `sh`, with a shadow map of `shadow_size`.
+    fn of(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        sky: Sky,
+        intensity: f32,
+        glossy: &wgpu::Texture,
+        sh: wgpu::Buffer,
+        shadow_size: u32,
+    ) -> Self {
         let args = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Oneiroi Lighting Args"),
             size: size_of::<LightingArgs>() as u64,
@@ -353,7 +353,7 @@ impl Environment {
         });
         let shadow = crate::mesh::depth_texture_for(
             device,
-            (SHADOW_SIZE, SHADOW_SIZE),
+            (shadow_size, shadow_size),
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let no_shadow =
@@ -368,8 +368,6 @@ impl Environment {
         let environment = Self {
             sky,
             intensity,
-            tint: Vec3::ONE,
-            scattered: 1.0,
             args,
             written: Arc::new(Mutex::new(None)),
             sh,
@@ -581,9 +579,9 @@ impl Environment {
     }
 
     /// How much brighter the light from around is drawn than it is stored,
-    /// exposed, per channel.
-    pub fn exposed(&self) -> Vec3 {
-        self.tint * self.intensity * self.sky.exposure()
+    /// exposed.
+    pub fn exposed(&self) -> f32 {
+        self.intensity * self.sky.exposure()
     }
 
     /// How much brighter the light from around is drawn than it is stored.
@@ -596,32 +594,6 @@ impl Environment {
     /// prefiltered again for it.
     pub fn set_intensity(&mut self, intensity: f32) {
         self.intensity = intensity;
-    }
-
-    /// Draws the light from around in the colour of `tint` times its own
-    /// from now on. Nothing is prefiltered again for it.
-    pub fn set_tint(&mut self, tint: Vec3) {
-        self.tint = tint;
-    }
-
-    /// Has surfaces scatter only `share` of the light from around from now on,
-    /// what they reflect stays: for a host whose ambient light is made up that
-    /// way.
-    pub fn set_scattered(&mut self, share: f32) {
-        self.scattered = share;
-    }
-
-    /// Lights with another sun and exposure from now on, those of `sky`.
-    /// Nothing is prefiltered again: the light from around stays as it was
-    /// made, also a glow around the sun.
-    pub fn set_sun(&mut self, sky: &Sky) {
-        self.sky = Sky {
-            sun_direction: sky.sun_direction,
-            sun_illuminance: sky.sun_illuminance,
-            sun_color: sky.sun_color,
-            ev100: sky.ev100,
-            ..self.sky
-        };
     }
 
     /// Lights what is drawn with it next as seen from `eye`, see
@@ -639,12 +611,10 @@ impl Environment {
                 .extend(0.0)
                 .to_array(),
             sun: sun.extend(0.0).to_array(),
-            environment: self.exposed().to_array(),
+            environment: self.exposed(),
             mips: GLOSSY_MIPS as f32,
             shadowed: f32::from(u8::from(shadow.is_some())),
             shadow_texel: shadow.map_or(0.0, |shadow| shadow.texel),
-            scattered: self.scattered,
-            _padding: 0.0,
             shadow: shadow
                 .map_or(Mat4::IDENTITY, |shadow| shadow.view_projection)
                 .to_cols_array_2d(),
@@ -729,6 +699,34 @@ impl Environment {
     pub fn mips(&self) -> u32 {
         GLOSSY_MIPS
     }
+}
+
+/// The glossy cube map, with a mip for each size from `size` down to a texel.
+fn glossy_texture(device: &wgpu::Device, size: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Oneiroi Glossy Environment"),
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 6,
+        },
+        mip_level_count: size.ilog2() + 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+/// The buffer of the 9 spherical harmonics.
+fn sh_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Oneiroi Environment SH"),
+        size: 9 * 16,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    })
 }
 
 /// What an environment is prefiltered from.

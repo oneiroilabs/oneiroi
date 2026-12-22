@@ -19,7 +19,7 @@ mod work;
 
 pub use copies::{CopiedShape, Copies};
 pub use material::{SharedMaterial, ViewMaterial};
-pub use pipelines::SharedPipelines;
+pub use pipelines::{HostLight, SharedPipelines};
 pub use prepare::DrawSource;
 pub use scatter::Scattered;
 pub(crate) use shadows::ShadowContent;
@@ -121,6 +121,8 @@ pub struct DrawStage {
     slices: Vec<Vec<slices::UsedSlice>>,
     /// What lit materials are lit with, see [`DrawStage::use_environment`].
     environment: Option<Environment>,
+    /// What lights them instead, see [`DrawStage::use_host_light`].
+    host: Option<HostLight>,
     /// The images materials read, made the first time they are needed.
     images: Option<Images>,
     /// The bind groups of the lighting group, in colour and in depth.
@@ -188,6 +190,7 @@ impl DrawStage {
             used: Vec::new(),
             slices: Vec::new(),
             environment: None,
+            host: None,
             images: None,
             lighting_bound: None,
             pages: Default::default(),

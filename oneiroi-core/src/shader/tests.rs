@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    material::{MaterialSettings, standard_material},
+    material::{Lighting, MaterialSettings, standard_material},
     node::{DeviceCaps, Drawable, GpuKernel, GpuOutput, NodeDef, PortDecl, Topology},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
@@ -359,6 +359,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
         textures: material.textures.len() as u32,
         settings: MaterialSettings::default(),
         images: Images::Slots,
+        host: None,
     };
     let instances = Drawable {
         ty: INSTANCES,
@@ -378,8 +379,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             mips,
             shadowed,
             shadow_texel,
-            scattered,
-            shadow; _padding
+            shadow
         }
     );
     assert_same_layout!(
@@ -428,4 +428,43 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             _padding
         }
     );
+}
+
+/// A host brings `enable` directives along, which only go in front of
+/// everything else and may be among ours already.
+#[test]
+fn a_host_lights_what_a_material_gives_it() {
+    let host = "enable wgpu_binding_array;
+enable f16;
+@group(2) @binding(0) var<uniform> host_tint: vec4<f32>;
+fn host_light(base_color: vec3<f32>, metallic: f32, perceptual_roughness: f32,
+    reflectance: f32, occlusion: f32, emissive: vec3<f32>, lit: bool,
+    position: vec3<f32>, normal: vec3<f32>, pixel: vec4<f32>) -> vec4<f32> {
+    return host_tint * f32(f16(metallic));
+}";
+    for (lighting, images) in [
+        (Lighting::Lit, Images::Bindless),
+        (Lighting::Lit, Images::Slots),
+        (Lighting::Unlit, Images::Slots),
+    ] {
+        let settings = MaterialSettings {
+            lighting,
+            ..Default::default()
+        };
+        let material = standard_material(&settings);
+        let material = DrawMaterial {
+            wgsl: &material.wgsl,
+            constants: material.constants.len() as u32,
+            textures: material.textures.len() as u32,
+            settings,
+            images,
+            host: Some(host),
+        };
+        // Validated as it is made.
+        let draw = draw_with(&PATCH, Some(material)).unwrap().wgsl;
+        assert_eq!(draw.matches("enable wgpu_binding_array;").count(), 1);
+        let fragment = draw.split("fn fs_main").nth(1).unwrap();
+        assert!(fragment.contains("host_light("));
+        assert!(!fragment.contains("lighting_shade("));
+    }
 }

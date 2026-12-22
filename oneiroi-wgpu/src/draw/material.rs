@@ -495,6 +495,7 @@ impl DrawStage {
             structure,
             pass,
             images: access,
+            host: self.host_id(pass),
         };
         if let Some(pipeline) = self.materials.get(&key) {
             return pipeline.as_ref().map(|_| key);
@@ -512,6 +513,7 @@ impl DrawStage {
             constants: shape.as_ref().map_or(0, |shape| shape.constants),
             textures: shape.as_ref().map_or(0, |shape| shape.textures),
             images: access,
+            host: self.host.clone().filter(|_| pass == Pass::Color),
         };
         self.queue_materials(device, vec![job.clone()]);
         // It is on screen, so it goes before the ones which are only
@@ -520,6 +522,14 @@ impl DrawStage {
             background.hurry(&job);
         }
         None
+    }
+
+    /// What lights `pass`, see [`MaterialKey::host`].
+    fn host_id(&self, pass: Pass) -> u64 {
+        match (pass, &self.host) {
+            (Pass::Color, Some(host)) => host.id(),
+            (Pass::Color, None) | (Pass::Depth, _) => 0,
+        }
     }
 
     /// Compiles the pipelines of `materials` for every surface among
@@ -556,6 +566,7 @@ impl DrawStage {
                             structure,
                             pass,
                             images: access,
+                            host: self.host_id(pass),
                         };
                         if self.materials.contains_key(&key)
                             || jobs.iter().any(|job: &MaterialJob| job.key == key)
@@ -571,6 +582,7 @@ impl DrawStage {
                             constants: material.constants,
                             textures: material.textures,
                             images: access,
+                            host: self.host.clone().filter(|_| pass == Pass::Color),
                         });
                     }
                 }

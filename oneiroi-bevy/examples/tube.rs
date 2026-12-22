@@ -9,9 +9,11 @@
 //! of a circle as its profile. It is a mesh of Bevy, with a material of
 //! Bevy. The tubes are drawn as they are, right from where the GPU computed
 //! them.
+//!
+//! All of them are lit by Bevy: by the sun, and by a lamp which moves in
+//! front of them behind a grille, a few boxes whose shadows fall on both.
 
 use bevy::{
-    camera::Hdr,
     camera_controller::free_camera::{FreeCamera, FreeCameraPlugin},
     prelude::*,
 };
@@ -26,7 +28,7 @@ fn main() {
     App::new()
         .add_plugins((DefaultPlugins, FreeCameraPlugin, OneiroiPlugin))
         .add_systems(Startup, setup)
-        .add_systems(Update, (pulse, wave, report))
+        .add_systems(Update, (pulse, wave, swing, report))
         .run();
 }
 
@@ -115,9 +117,14 @@ struct Pulse;
 #[derive(Component)]
 struct Wave;
 
+/// The lamp and what is in front of it.
+#[derive(Component)]
+struct Swing;
+
 fn setup(
     mut commands: Commands,
     mut oneiroi: ResMut<Oneiroi>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let tube = tube_along_curve(&mut oneiroi);
@@ -140,14 +147,31 @@ fn setup(
 
     commands.spawn((
         DirectionalLight {
-            illuminance: 3000.0,
+            illuminance: 800.0,
+            shadow_maps_enabled: true,
             ..default()
         },
         Transform::from_xyz(4.0, 10.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
+    let bar = meshes.add(Cuboid::new(0.08, 1.6, 0.08));
+    let lamp = PointLight {
+        intensity: 600_000.0,
+        shadow_maps_enabled: true,
+        ..default()
+    };
+    commands
+        .spawn((Swing, lamp, Transform::from_xyz(0.0, 3.5, 4.0)))
+        .with_children(|lamp| {
+            for bar_index in -2..=2 {
+                lamp.spawn((
+                    Mesh3d(bar.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_xyz(bar_index as f32 * 0.35, 0.0, -1.0),
+                ));
+            }
+        });
     commands.spawn((
         Camera3d::default(),
-        Hdr,
         FreeCamera::default(),
         Transform::from_xyz(0.0, 3.5, 16.0).looking_at(Vec3::new(0.0, 3.5, 0.0), Vec3::Y),
     ));
@@ -173,6 +197,12 @@ fn wave(
         oneiroi
             .set(&mut tube, "points", &points(time.elapsed_secs()))
             .unwrap();
+    }
+}
+
+fn swing(time: Res<Time>, mut lamps: Query<&mut Transform, With<Swing>>) {
+    for mut lamp in &mut lamps {
+        lamp.translation.x = 6.0 * (time.elapsed_secs() * 0.4).sin();
     }
 }
 

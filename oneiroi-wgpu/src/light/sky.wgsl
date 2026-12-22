@@ -3,9 +3,8 @@
 struct Background {
     // From the clip space of the camera back to the world.
     inverse_view_projection: mat4x4<f32>,
-    // How much brighter the sky is drawn than it is stored, exposed,
-    // per channel.
-    environment: vec3<f32>,
+    // How much brighter the sky is drawn than it is stored, exposed.
+    environment: f32,
     // Which mip of the glossy cube map: a blurred sky keeps the eye on
     // what is drawn.
     lod: f32,
