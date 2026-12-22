@@ -62,7 +62,7 @@ needless_range_loop = "allow"
 result_large_err = "allow"
 
 [workspace.dependencies]
-oneiroi = { path = "./oneiroi", default-features = false }
+oneiroi = { path = "./oneiroi" }
 oneiroi-core = { path = "./oneiroi-core" }
 oneiroi-nodes = { path = "./oneiroi-nodes", default-features = false }
 oneiroi-graph = { path = "./oneiroi-graph" }

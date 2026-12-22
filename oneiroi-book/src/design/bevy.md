@@ -5,6 +5,9 @@ out in Bevy's main pass, straight from the pages it was computed in. No mesh is
 made and nothing goes over the CPU. It uses the same wgpu as Bevy, so the device
 is handed over as it is.
 
+A graph saved in the editor is shown with an `OneiroiGraph`, and follows its file
+while a game runs: see [Files](./files.md).
+
 ## A frame
 
 1. **Main world:** all instances are evaluated together, and the work is
@@ -137,6 +140,7 @@ drawn whole, and coarser up close.
 - How much Bevy's light costs per pixel against our own is not measured yet.
 - Images of materials are a checker, and nothing is baked.
 - Not in the depth or motion prepass, so SSAO and TAA don't know of our surfaces.
+- What the editor only shows after a conversion, a Rectangle, is not drawn.
 - An entity is a view of its own even where many show the same. Drawing those as
   copies of one is the next step.
 
