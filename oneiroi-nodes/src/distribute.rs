@@ -209,7 +209,7 @@ impl<D: Distributable> DataType for Distributed<D> {
 }
 
 /// A hash which scatters neighbouring numbers far apart (PCG). The same as
-/// `lod_hash` in the shaders.
+/// `pcg` in the shaders.
 pub fn pcg(value: u32) -> u32 {
     let state = value.wrapping_mul(747796405).wrapping_add(2891336453);
     let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277803737);

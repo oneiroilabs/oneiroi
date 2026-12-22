@@ -21,6 +21,12 @@ pub enum Domain {
 }
 
 impl Domain {
+    pub const WGSL: &str = crate::wgsl_words!(Domain {
+        Outline,
+        Inside,
+        Edges
+    });
+
     /// What a stored word is, the same as [`Domain::from_choice`].
     pub fn from_word(word: u32) -> Self {
         Self::from_choice(word as usize)
@@ -53,6 +59,12 @@ pub enum Strategy {
 }
 
 impl Strategy {
+    pub const WGSL: &str = crate::wgsl_words!(Strategy {
+        Random,
+        Grid,
+        GridRandom
+    });
+
     /// What a stored word is, the same as [`Strategy::from_choice`].
     pub fn from_word(word: u32) -> Self {
         Self::from_choice(word as usize)
@@ -82,6 +94,11 @@ pub enum Spacing {
 }
 
 impl Spacing {
+    pub const WGSL: &str = crate::wgsl_words!(Spacing {
+        Even,
+        FollowSurface
+    });
+
     pub const CHOICES: &[&str] = &["even", "follow_surface"];
 
     pub fn from_choice(index: usize) -> Self {

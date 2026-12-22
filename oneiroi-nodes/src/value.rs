@@ -10,6 +10,7 @@ use oneiroi_core::{
         Outputs, PortDecl,
     },
     types::{DataType, TypeInfo},
+    wgsl, wgsl_words,
 };
 
 #[cfg(feature = "meta")]
@@ -73,28 +74,74 @@ fn at<T: Copy>(values: &[T], index: usize) -> T {
     values[index.min(values.len() - 1)]
 }
 
-const OPERATIONS: &[&str] = &[
-    "add", "subtract", "multiply", "divide", "minimum", "maximum",
-];
+/// What [`MATH`] does with each pair, its `operation` input as a choice.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MathOperation {
+    Add = 0,
+    Subtract = 1,
+    Multiply = 2,
+    Divide = 3,
+    Minimum = 4,
+    Maximum = 5,
+}
 
-/// What both versions of [`MATH`] compute of a pair.
-macro_rules! math_wgsl {
-    () => {
-        "
+impl MathOperation {
+    pub const CHOICES: &[&str] = &[
+        "add", "subtract", "multiply", "divide", "minimum", "maximum",
+    ];
+
+    const WGSL: &str = wgsl_words!(MathOperation {
+        Add,
+        Subtract,
+        Multiply,
+        Divide,
+        Minimum,
+        Maximum,
+    });
+
+    /// The operation of choice `index`. Like the shader, anything beyond
+    /// the last is the last.
+    pub fn from_choice(index: usize) -> Self {
+        match index {
+            0 => Self::Add,
+            1 => Self::Subtract,
+            2 => Self::Multiply,
+            3 => Self::Divide,
+            4 => Self::Minimum,
+            _ => Self::Maximum,
+        }
+    }
+
+    pub fn of(self, a: f32, b: f32) -> f32 {
+        match self {
+            Self::Add => a + b,
+            Self::Subtract => a - b,
+            Self::Multiply => a * b,
+            Self::Divide => a / b,
+            Self::Minimum => a.min(b),
+            Self::Maximum => a.max(b),
+        }
+    }
+}
+
+/// What both versions of [`MATH`] compute of a pair, the same as
+/// [`MathOperation::of`].
+const MATH_WGSL: &str = wgsl!(
+    MathOperation::WGSL,
+    "
 fn value_math(a: f32, b: f32, operation: u32) -> f32 {
-    switch (min(operation, 5u)) {
-        case 0u: { return a + b; }
-        case 1u: { return a - b; }
-        case 2u: { return a * b; }
-        case 3u: { return a / b; }
-        case 4u: { return min(a, b); }
+    switch (operation) {
+        case MathOperation_Add: { return a + b; }
+        case MathOperation_Subtract: { return a - b; }
+        case MathOperation_Multiply: { return a * b; }
+        case MathOperation_Divide: { return a / b; }
+        case MathOperation_Minimum: { return min(a, b); }
         default: { return max(a, b); }
     }
 }
 "
-    };
-}
-const MATH_WGSL: &str = math_wgsl!();
+);
 
 /// What both versions of [`MIX`] compute, the way WGSL's `mix` does.
 macro_rules! mix_wgsl {
@@ -145,7 +192,7 @@ generic_node! {
             /// The numbers on the right.
             port GenericPort::implementing("b", NUMBER).with_default(&[0.0f32]);
             /// What is done with each pair.
-            port GenericPort::exact::<u32>("operation").choices(OPERATIONS);
+            port GenericPort::exact::<u32>("operation").choices(MathOperation::CHOICES);
         }
         outputs {
             /// What came out, as many as the longer list has: a single number of
@@ -162,13 +209,13 @@ pub static MATH_VALUES: NodeDef = NodeDef {
     inputs: &[
         PortDecl::new::<f32>("a").with_default(&[0.0f32]),
         PortDecl::new::<f32>("b").with_default(&[0.0f32]),
-        PortDecl::new::<u32>("operation").choices(OPERATIONS),
+        PortDecl::new::<u32>("operation").choices(MathOperation::CHOICES),
     ],
     outputs: &[PortDecl::new::<f32>("values").follows(&[0, 1])],
     cpu: math,
     gpu: &[GpuKernel {
-        wgsl: concat!(
-            math_wgsl!(),
+        wgsl: wgsl!(
+            MATH_WGSL,
             "
 fn math(index: u32) -> f32 {
     let a = in_a(min(index, in_a_len() - 1u));
@@ -205,7 +252,7 @@ pub static MATH_PIXELS: NodeDef = NodeDef {
     inputs: &[
         PortDecl::of("a", NUMBER_PIXELS),
         PortDecl::of("b", NUMBER_PIXELS),
-        PortDecl::new::<u32>("operation").choices(OPERATIONS),
+        PortDecl::new::<u32>("operation").choices(MathOperation::CHOICES),
     ],
     outputs: &[PortDecl::of("values", NUMBER_PIXELS)],
     cpu: per_pixel,
@@ -214,16 +261,9 @@ pub static MATH_PIXELS: NodeDef = NodeDef {
 
 fn math(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (a, b) = (inputs.get::<f32>(0), inputs.get::<f32>(1));
-    let operation: fn(f32, f32) -> f32 = match inputs.choice(2) {
-        0 => |a, b| a + b,
-        1 => |a, b| a - b,
-        2 => |a, b| a * b,
-        3 => |a, b| a / b,
-        4 => f32::min,
-        _ => f32::max,
-    };
+    let operation = MathOperation::from_choice(inputs.choice(2));
     let values: Vec<f32> = (0..paired(&[a.len(), b.len()]))
-        .map(|index| operation(at(a, index), at(b, index)))
+        .map(|index| operation.of(at(a, index), at(b, index)))
         .collect();
     outputs.set(0, &values);
 }

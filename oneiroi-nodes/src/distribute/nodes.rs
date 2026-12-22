@@ -157,25 +157,25 @@ fn distribute_points(index: u32) -> {distributed} {{
     if (in_seed_len() > 0u) {{
         seed = in_seed(0u);
     }}
-    var strategy = 0u;
+    var strategy = Strategy_Random;
     if (in_strategy_len() > 0u) {{
-        strategy = min(in_strategy(0u), 2u);
+        strategy = min(in_strategy(0u), Strategy_GridRandom);
     }}
-    var spacing = 0u;
+    var spacing = Spacing_Even;
     if (in_spacing_len() > 0u) {{
-        spacing = min(in_spacing(0u), 1u);
+        spacing = min(in_spacing(0u), Spacing_FollowSurface);
     }}
     var jitter = 1.0;
     if (in_jitter_len() > 0u) {{
         jitter = in_jitter(0u);
     }}
-    var domain = 0u;
+    var domain = Domain_Outline;
     if (in_domain_len() > 0u) {{
-        domain = min(in_domain(0u), 2u);
+        domain = min(in_domain(0u), Domain_Edges);
     }}
     var recipe = DistributeRecipe(group, index - in_shape_start(group), seed, strategy, domain, jitter, density, 0.0, 0.0, 1u, 1u, 1u, 0u, 0.0);
     // A surface has only its outline so far.
-    if (domain == 0u) {{
+    if (domain == Domain_Outline) {{
         let measure = distribute_measure(index, density, strategy, spacing);
         recipe.size = measure.size;
         recipe.stretch = measure.stretch;

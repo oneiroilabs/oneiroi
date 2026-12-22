@@ -1,7 +1,3 @@
-// Workgroups which go beyond what one dimension can count go on in the
-// next one: workgroup `x + y * FOLD`.
-const FOLD: u32 = 32768u;
-
 struct LodArgs {
     view_projection: mat4x4<f32>,
     light: vec4<f32>,
@@ -55,13 +51,6 @@ fn lod_looking(position: vec3<f32>) -> vec3<f32> {
     return position * args.eye.w - args.eye.xyz;
 }
 
-// What `debug` asks for: in their own colour, by detail, by meshlet, or
-// by which way they face.
-const LOD_SHADED: u32 = 0u;
-const LOD_DETAIL: u32 = 1u;
-const LOD_MESHLETS: u32 = 2u;
-const LOD_FACING: u32 = 3u;
-
 // How much a point with `normal` faces the camera, from -1 for straight
 // away to 1 for straight at it, 0 where it can not tell.
 fn lod_facing(position: vec3<f32>, normal: vec3<f32>) -> f32 {
@@ -75,7 +64,7 @@ fn lod_facing(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 // What a vertex hands on as its `detail`: how fine its patch is drawn, or
 // coloured by facing, how much it faces the camera.
 fn lod_vertex_detail(lod: Lod, point: SurfacePoint) -> f32 {
-    if (args.debug == LOD_FACING) {
+    if (args.debug == LodColors_Facing) {
         return lod_facing(point.position, point.normal);
     }
     return lod_detail(lod);

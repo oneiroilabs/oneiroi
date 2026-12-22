@@ -92,7 +92,8 @@ pub trait Surface: DataType + Send + Sync {
     /// `fn surface_row(piece: Self, u: f32) -> SurfaceRow` and
     /// `fn surface_at(piece: Self, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint`,
     /// where a `SurfacePoint` is a `position` and a `normal`. Both sides
-    /// have to compute the same thing.
+    /// have to compute the same thing. `quat_rotate` is there for it, see
+    /// [`ROTATE_WGSL`](oneiroi_core::shader::ROTATE_WGSL).
     const WGSL: &'static str;
 }
 

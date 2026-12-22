@@ -2,10 +2,12 @@ use bytemuck::{Pod, Zeroable};
 use oneiroi_core::{
     node::{Caps, Drawable, GpuKernel, GpuOutput, Inputs, Outputs, PortDecl, Topology},
     types::{DataType, Field, FieldType, Layout, Scalar},
+    wgsl,
 };
 
 use crate::curve::{
-    Piece, Profile, TubePatch, cornered_curve, example_curve, sweep_example, sweep_single_example,
+    PatchKind, Piece, Profile, TubePatch, cornered_curve, example_curve, sweep_example,
+    sweep_single_example,
 };
 
 /// A circle around the origin. It is its radius and nothing else, every
@@ -58,7 +60,8 @@ impl Profile for Circle {
         TubePatch::of(piece, profile[0].radius)
     }
 
-    const SWEEP_WGSL: &'static str = concat!(
+    const SWEEP_WGSL: &'static str = wgsl!(
+        PatchKind::WGSL,
         include_str!("../../curve/curve.wgsl"),
         include_str!("../../curve/fractions.wgsl"),
         include_str!("../../curve/sweep.wgsl"),

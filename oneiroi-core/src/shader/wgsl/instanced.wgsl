@@ -18,13 +18,8 @@ struct InstanceArgs {
 // `cull`, which made it before.
 @group(0) @binding(6) var<storage, read> instance_visible: array<u32>;
 
-fn instance_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
-    let t = 2.0 * cross(q.xyz, v);
-    return v + q.w * t + cross(q.xyz, t);
-}
-
 fn instance_place(t: Similarity, p: vec3<f32>) -> vec3<f32> {
-    return instance_rotate(t.rotation, p) * t.scale + t.offset;
+    return quat_rotate(t.rotation, p) * t.scale + t.offset;
 }
 
 fn instance_group_start(group: u32) -> u32 {

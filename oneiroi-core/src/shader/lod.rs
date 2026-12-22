@@ -5,7 +5,7 @@ use std::fmt::Write;
 use crate::{
     node::{Drawable, Topology},
     shader::{
-        ShaderError, bindless,
+        FOLD, PCG, ShaderError, bindless,
         draw::{DrawMaterial, draw_pieces, material_fragment, vertex_output},
         validate_with,
     },
@@ -116,7 +116,9 @@ impl LodShader {
 /// The finest a patch can get: `2^MAX_LOD_LEVEL` steps along each side.
 pub const MAX_LOD_LEVEL: u32 = 7;
 
-/// How a surface drawn as fine as it appears is coloured.
+/// How a surface drawn as fine as it appears is coloured, the `debug` of
+/// [`LodArgs`](super::LodArgs) as a choice.
+#[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LodColors {
     /// In its own colour, lit.
@@ -135,20 +137,17 @@ pub enum LodColors {
 }
 
 impl LodColors {
-    /// What the shader is told in `debug`.
-    pub fn word(self) -> u32 {
-        match self {
-            Self::Shaded => 0,
-            Self::Detail => 1,
-            Self::Meshlets => 2,
-            Self::Facing => 3,
-        }
-    }
+    const WGSL: &str = crate::wgsl_words!(LodColors {
+        Shaded,
+        Detail,
+        Meshlets,
+        Facing,
+    });
 }
 
-const LOD_COMMON: &str = include_str!("wgsl/lod_common.wgsl");
+const LOD_COMMON: &str = crate::wgsl!(LodColors::WGSL, include_str!("wgsl/lod_common.wgsl"));
 
-const LOD_FRAGMENT: &str = include_str!("wgsl/lod_fragment.wgsl");
+const LOD_FRAGMENT: &str = crate::wgsl!(PCG, include_str!("wgsl/lod_fragment.wgsl"));
 
 const LOD_SUB: &str = include_str!("wgsl/lod_sub.wgsl");
 
@@ -232,7 +231,8 @@ fn constants(out: &mut String) {
     use super::args::*;
     let _ = writeln!(
         out,
-        "const LOD_RECORD_WORDS: u32 = {LOD_RECORD_WORDS}u;
+        "const FOLD: u32 = {FOLD}u;
+const LOD_RECORD_WORDS: u32 = {LOD_RECORD_WORDS}u;
 const LOD_MAX_LEVEL: u32 = {MAX_LOD_LEVEL}u;
 const LOD_BUCKETS: u32 = {LOD_BUCKETS}u;
 const LOD_BUCKET_SHIFT: u32 = {LOD_BUCKET_SHIFT}u;
@@ -258,10 +258,6 @@ const LOD_GROUP_WORDS: u32 = {LOD_GROUP_WORDS}u;
 /// What both the prepass and the draw start with: the patches and the
 /// pieces of them.
 fn pieces(out: &mut String, drawable: &Drawable) -> &'static str {
-    let _ = writeln!(
-        out,
-        "struct SurfacePoint {{\n    position: vec3<f32>,\n    normal: vec3<f32>,\n}}\n"
-    );
     constants(out);
     let _ = writeln!(out, "{LOD_COMMON}");
     let piece = draw_pieces(out, drawable, true);

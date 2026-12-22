@@ -121,8 +121,8 @@ fn surface_at(piece: Disk, row: f32, uv: vec2<f32>) -> SurfacePoint {
     let around = primitive_turn(uv.y);
     let local = vec3<f32>(around.x, 0.0, around.y) * row;
     return SurfacePoint(
-        primitive_rotate(piece.rotation, local) + piece.origin,
-        primitive_rotate(piece.rotation, vec3<f32>(0.0, 1.0, 0.0)),
+        quat_rotate(piece.rotation, local) + piece.origin,
+        quat_rotate(piece.rotation, vec3<f32>(0.0, 1.0, 0.0)),
     );
 }
 "
@@ -230,8 +230,8 @@ fn surface_row(piece: Plane, u: f32) -> f32 {
 fn surface_at(piece: Plane, row: f32, uv: vec2<f32>) -> SurfacePoint {
     let local = vec3<f32>(piece.size.x * (uv.y - 0.5), 0.0, row);
     return SurfacePoint(
-        primitive_rotate(piece.rotation, local) + piece.origin,
-        primitive_rotate(piece.rotation, vec3<f32>(0.0, 1.0, 0.0)),
+        quat_rotate(piece.rotation, local) + piece.origin,
+        quat_rotate(piece.rotation, vec3<f32>(0.0, 1.0, 0.0)),
     );
 }
 "
