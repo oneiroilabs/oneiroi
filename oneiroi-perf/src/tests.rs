@@ -926,7 +926,7 @@ mod driving {
         script(
             &root.join("bench"),
             &logged(
-                r#"echo "bench $* times=${ONEIROI_PERF_TIMES:+yes} hold=${ONEIROI_PERF_HOLD:+yes}" >> "$LOG"
+                r#"echo "bench $* times=${ONEIROI_PERF_TIMES:+yes} hold=${ONEIROI_PERF_HOLD:+yes} labels=$WGPU_DEBUG" >> "$LOG"
 [ -n "$ONEIROI_PERF_TIMES" ] && echo times > "$ONEIROI_PERF_TIMES" && exit 0
 exec sleep "$ONEIROI_PERF_HOLD""#,
             ),
@@ -977,7 +977,7 @@ exec sleep 60"#,
         assert_eq!(lines[0], "panel --system-info");
         assert!(lines[1].contains(&clocks("stable", 0)), "{log}");
         assert!(lines[2].contains(&clocks("stable", 1)), "{log}");
-        assert_eq!(lines[3], "bench --case 1000 times=yes hold=");
+        assert_eq!(lines[3], "bench --case 1000 times=yes hold= labels=");
         let [.., first, second] = lines[..] else {
             panic!("{log}");
         };
@@ -990,11 +990,15 @@ exec sleep 60"#,
             assert!(capture[0].contains("-m profiling"), "{log}");
             assert_eq!(
                 capture[1..],
-                ["panel ready", "bench --case 1000 times= hold=yes"]
+                ["panel ready", "bench --case 1000 times= hold=yes labels=1"]
             );
         }
         let count = |what: &str| lines.iter().filter(|line| line.contains(what)).count();
-        assert_eq!(count("bench --case 1000 times= hold=yes"), 2, "{log}");
+        assert_eq!(
+            count("bench --case 1000 times= hold=yes labels=1"),
+            2,
+            "{log}"
+        );
         assert_eq!(count("--rgp-counter-collection"), 1, "{log}");
         assert_eq!(count("--rgp-instruction-tracing"), 1, "{log}");
     }

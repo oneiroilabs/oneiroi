@@ -281,6 +281,8 @@ fn capture(job: &Job, detail: Detail, target: &Path) -> Result<(), String> {
         Command::new(&job.benchmark)
             .args(&job.args)
             .env(HOLD, hold.as_secs().max(1).to_string())
+            // Labels its passes, which is all a capture knows them by.
+            .env("WGPU_DEBUG", "1")
             .env_remove(TIMES),
     )?);
     let from = Instant::now();
