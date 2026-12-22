@@ -2,7 +2,7 @@
 
 use glam::Mat4;
 
-use super::{DrawStage, view::Prepared};
+use super::DrawStage;
 
 /// What a shadow map was drawn from: two with the same content look the
 /// same.
@@ -83,18 +83,9 @@ impl DrawStage {
     /// What the shadow map holds once it is drawn this frame, `None` if it
     /// has to be drawn again.
     pub(super) fn drawn_shadows(&self) -> Option<ShadowContent> {
-        let ShadowPlan::Draw(content) = self.shadow_plan else {
-            return None;
-        };
-        let whole = |prepared: &Prepared| match &prepared.batches {
-            Some(batches) => batches.draws.iter().all(|batch| batch.material.is_some()),
-            None => prepared.material.is_some(),
-        };
-        let mut views = self.views.iter().enumerate();
-        views
-            .all(|(index, view)| {
-                !self.is_shadow_view(index) || view.prepared.as_ref().is_none_or(whole)
-            })
-            .then_some(content)
+        match self.shadow_plan {
+            ShadowPlan::Draw(content) => Some(content),
+            ShadowPlan::Redraw | ShadowPlan::Keep(_) => None,
+        }
     }
 }
