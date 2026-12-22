@@ -118,8 +118,8 @@ fn every_node_port_type_and_trait_is_described() {
     for name in &traits {
         match meta.tr(name) {
             None => errors.push(format!("trait {name}: not described")),
-            Some(tr) if tr.doc.trim().is_empty() || tr.label.is_empty() => {
-                errors.push(format!("trait {name}: needs a label and documentation"))
+            Some(tr) if tr.doc.trim().is_empty() || tr.kinds.is_empty() => {
+                errors.push(format!("trait {name}: needs kinds and documentation"))
             }
             Some(_) => {}
         }

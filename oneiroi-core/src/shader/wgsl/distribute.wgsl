@@ -219,9 +219,11 @@ fn distribute_place(cell: vec3<u32>, level: u32, hash: u32, strategy: u32, jitte
 }
 
 // Whether the candidate `id` of the element at `index` is a point, and
-// where it is in the parameters of the element.
+// where it is in the parameters of the element. `hash` is its own, wherever
+// it is made.
 struct DistributeCandidate {
     kept: bool,
+    hash: u32,
     p: vec3<f32>,
 }
 
@@ -233,7 +235,7 @@ fn distribute_candidate(
     strategy: u32,
     jitter: f32,
 ) -> DistributeCandidate {
-    var candidate = DistributeCandidate(false, vec3<f32>(0.0));
+    var candidate = DistributeCandidate(false, 0u, vec3<f32>(0.0));
     if (id.level > 0u) {
         // The first child of a cell has the place of its parent.
         var first = true;
@@ -260,6 +262,7 @@ fn distribute_candidate(
         }
     }
     candidate.kept = true;
+    candidate.hash = hash;
     candidate.p = p;
     return candidate;
 }

@@ -49,8 +49,7 @@ enum Operation {
     Add = 0,
     Subtract = 1,
     Multiply = 2,
-    Minimum = 4,
-    Maximum = 5,
+    Absolute = 9,
 }
 
 fn math(graph: &mut Graph, position: [f32; 2], a: Arg, b: Arg, operation: Operation) -> NodeId {

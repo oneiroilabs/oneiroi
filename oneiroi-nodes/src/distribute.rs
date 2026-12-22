@@ -69,7 +69,7 @@ fn surface_frame<S: Surface>(patch: &S, u: f32, v: f32) -> MovingFrame {
         position,
         tangent,
         normal,
-        binormal: normal.cross(tangent),
+        binormal: tangent.cross(normal),
     }
 }
 

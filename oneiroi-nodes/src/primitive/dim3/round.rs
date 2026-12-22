@@ -283,7 +283,7 @@ impl DataType for Cylinder {
 describe_type! {
     /// A cylinder, exact: its side and the caps it has, every point
     /// computed where it is needed.
-    Cylinder { label: "Cylinder", hue: Teal }
+    Cylinder { label: "Cylinder", kind: Surface }
 }
 
 impl Surface for Cylinder {
@@ -428,7 +428,7 @@ impl DataType for Cone {
 describe_type! {
     /// A cone, pointed or cut off flat, exact: its side and the caps it
     /// has, every point computed where it is needed.
-    Cone { label: "Cone", hue: Teal }
+    Cone { label: "Cone", kind: Surface }
 }
 
 impl Surface for Cone {

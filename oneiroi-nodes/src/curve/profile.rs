@@ -10,7 +10,7 @@ describe_trait! {
     /// A flat outline which can be swept along a curve, like a circle or a
     /// curve in the plane of `x` and `y`. It has to run counter-clockwise for
     /// the surface it sweeps out to face outwards.
-    pub const PROFILE = "profile" { label: "Profile", hue: Orange }
+    pub const PROFILE = "profile" { kinds: [Curve] }
 }
 
 /// A flat outline, the cross-section of a sweep.

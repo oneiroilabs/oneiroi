@@ -346,9 +346,13 @@ fn instances_on_spread_points_are_a_recipe_per_part() {
     let sphere = b.constant(&spheres);
     let scale = b.constant(&[0.25f32]);
     let align = b.constant(&[Align::Upright as u32]);
-    let placed = b
-        .generic(&registry, &INSTANCE, &[points, sphere, scale, align])
-        .unwrap()[0];
+    let placed = with_defaults(
+        &mut b,
+        &registry,
+        &INSTANCE,
+        &[points, sphere, scale, align],
+    )
+    .unwrap()[0];
     let ty = scattered_type::<Plane, Sphere>();
     assert_eq!(b.slot(placed).ty, ty);
     assert_eq!(ty.prototype, Some(&Sphere::INFO));

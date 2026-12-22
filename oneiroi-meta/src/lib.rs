@@ -1,5 +1,5 @@
 //! What people see of nodes, ports, data types and traits: their names,
-//! their documentation in markdown, and the colors of types.
+//! their documentation in markdown, and the kinds and colors of values.
 //!
 //! Nothing here is needed to run a graph, so none of it lives with what
 //! runs. Everything is looked up by the ids which are there already: the
@@ -17,8 +17,8 @@ pub mod gizmo;
 
 use gizmo::GizmoMeta;
 
-/// The hues of the Tailwind palette. Types are drawn in the shade 300 of
-/// their hue, a pastel. Similar types take neighbouring hues.
+/// The hues of the Tailwind palette. Each [`Kind`] is drawn in the shade 300
+/// of its hue, a pastel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Hue {
     Red,
@@ -100,12 +100,144 @@ impl Hue {
     }
 }
 
+/// What people see a value as. There are many more data types than these:
+/// how a circle is stored makes it cheap, but whoever links it only wants to
+/// know that it is a curve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Number,
+    Vector,
+    Points,
+    Curve,
+    Surface,
+    Material,
+    Image,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 7] = [
+        Kind::Number,
+        Kind::Vector,
+        Kind::Points,
+        Kind::Curve,
+        Kind::Surface,
+        Kind::Material,
+        Kind::Image,
+    ];
+
+    pub const fn text(self) -> KindText {
+        match self {
+            Kind::Number => KindText {
+                label: "Number",
+                noun: "a number",
+                plural: "numbers",
+                hue: Hue::Sky,
+                doc: "A number, like a length in meters, an angle in degrees or a count.",
+            },
+            Kind::Vector => KindText {
+                label: "Vector",
+                noun: "a vector",
+                plural: "vectors",
+                hue: Hue::Violet,
+                doc: "Three numbers together: a place, a direction, a size or a color.",
+            },
+            Kind::Points => KindText {
+                label: "Points",
+                noun: "points",
+                plural: "points",
+                hue: Hue::Yellow,
+                doc: "Places to put something, each with the way it is turned. \
+                      Vectors can be linked wherever points are taken.",
+            },
+            Kind::Curve => KindText {
+                label: "Curve",
+                noun: "a curve",
+                plural: "curves",
+                hue: Hue::Amber,
+                doc: "A line through space, open or closed, like a circle or the path of a \
+                      sweep. It is exact at any size.",
+            },
+            Kind::Surface => KindText {
+                label: "Surface",
+                noun: "a surface",
+                plural: "surfaces",
+                hue: Hue::Teal,
+                doc: "A shape which can be seen and spread points over, like a sphere or \
+                      what a sweep leaves behind. It is exact at any size.",
+            },
+            Kind::Material => KindText {
+                label: "Material",
+                noun: "a material",
+                plural: "materials",
+                hue: Hue::Pink,
+                doc: "How a surface looks at every pixel, made by Material Output.",
+            },
+            Kind::Image => KindText {
+                label: "Image",
+                noun: "an image",
+                plural: "images",
+                hue: Hue::Rose,
+                doc: "An image file, by its path relative to the project.",
+            },
+        }
+    }
+
+    /// What values of any of `kinds` are called together: curves and surfaces
+    /// are shapes.
+    pub fn text_of(kinds: &[Kind]) -> KindText {
+        match kinds {
+            [kind, rest @ ..] if rest.iter().all(|other| other == kind) => kind.text(),
+            [_, ..]
+                if kinds
+                    .iter()
+                    .all(|kind| matches!(kind, Kind::Curve | Kind::Surface)) =>
+            {
+                KindText {
+                    label: "Shape",
+                    noun: "a shape",
+                    plural: "shapes",
+                    hue: Hue::Lime,
+                    doc: "A curve or a surface.",
+                }
+            }
+            _ => KindText {
+                label: "Anything",
+                noun: "anything",
+                plural: "anything",
+                hue: Hue::Zinc,
+                doc: "",
+            },
+        }
+    }
+}
+
+/// How a [`Kind`], or several of them together, is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KindText {
+    pub label: &'static str,
+    /// One of them within a sentence, like `a curve`.
+    pub noun: &'static str,
+    /// Many of them within a sentence, like `curves`.
+    pub plural: &'static str,
+    /// Its color. No two kinds share one.
+    pub hue: Hue,
+    pub doc: &'static str,
+}
+
 /// A data type, by the name it is registered under.
 #[derive(Debug, Clone, Copy)]
 pub struct TypeMeta {
     pub name: &'static str,
+    /// What it is called where it matters how a value is made, like `Tube`.
+    /// Everywhere else its `kind` says enough.
     pub label: &'static str,
-    pub hue: Hue,
+    pub kind: Kind,
+    /// What people have to know besides its kind, as it decides where a value
+    /// fits, like `per pixel`. Empty if there is nothing.
+    pub note: &'static str,
+    /// Whether a value stands for many, however few elements hold it, like
+    /// points spread over a surface which are made where they are drawn.
+    pub many: bool,
     pub doc: &'static str,
 }
 
@@ -113,8 +245,8 @@ pub struct TypeMeta {
 #[derive(Debug, Clone, Copy)]
 pub struct TraitMeta {
     pub name: &'static str,
-    pub label: &'static str,
-    pub hue: Hue,
+    /// What values of its types are seen as.
+    pub kinds: &'static [Kind],
     pub doc: &'static str,
 }
 
@@ -257,6 +389,24 @@ mod tests {
             "The first line.\ncontinued.\n\nMore `detail`."
         );
         assert_eq!(summary(doc), "The first line.\ncontinued.");
+    }
+
+    #[test]
+    fn kinds_are_told_apart() {
+        let texts: Vec<_> = Kind::ALL.iter().map(|kind| kind.text()).collect();
+        for (i, a) in texts.iter().enumerate() {
+            for b in &texts[i + 1..] {
+                assert!(a.hue != b.hue && a.label != b.label, "{a:?} {b:?}");
+            }
+        }
+        let of = |kinds: &[Kind]| Kind::text_of(kinds).label;
+        assert_eq!(of(&[Kind::Curve]), "Curve");
+        assert_eq!(of(&[Kind::Surface, Kind::Surface]), "Surface");
+        assert_eq!(of(&[Kind::Surface, Kind::Curve]), "Shape");
+        assert_eq!(of(&[Kind::Surface, Kind::Number]), "Anything");
+        assert_eq!(of(&[]), "Anything");
+        let shape = Kind::text_of(&[Kind::Surface, Kind::Curve]);
+        assert!(texts.iter().all(|kind| kind.hue != shape.hue));
     }
 
     #[test]
