@@ -1,10 +1,10 @@
 //! Runs a benchmark and captures it with the command line of the Radeon
 //! Developer Panel, unattended.
 //!
-//! First the benchmark alone, a few times, for its timestamps. Then once
-//! for every capture, with counters, and a last time with instruction
-//! tracing. The clocks are held stable for all of it and handed back in
-//! the end.
+//! First the benchmark alone, a few times, for its timestamps ([`time`]).
+//! Then once for every capture, with counters, and a last time with
+//! instruction tracing ([`capture`]). [`Held`] keeps the clocks stable for
+//! all of it and hands them back in the end.
 
 use std::{
     io::{BufRead, BufReader},
@@ -19,6 +19,7 @@ use crate::{
     times::{HOLD, TIMES},
 };
 
+#[derive(Clone)]
 pub struct Job {
     /// The benchmark and its arguments.
     pub benchmark: PathBuf,
@@ -33,9 +34,10 @@ pub struct Job {
     pub captures: u32,
     /// The dispatches a capture covers.
     pub dispatches: u32,
-    /// How long the benchmark draws before it is captured: until its
-    /// shaders are compiled.
-    pub warm: Duration,
+    /// How long the benchmark draws before it is captured, until its
+    /// shaders are compiled. Without one, twice as long as it took to
+    /// measure: it had compiled them by then.
+    pub warm: Option<Duration>,
     /// How long to wait for a capture after that.
     pub patience: Duration,
 }
@@ -48,13 +50,20 @@ pub enum Detail {
     Instructions = 1,
 }
 
-pub struct Files {
+/// What [`time`] leaves behind.
+#[derive(Default)]
+pub struct Timed {
     /// Empty on devices without timestamps.
     pub times: Vec<PathBuf>,
-    pub captures: Vec<PathBuf>,
-    pub clocks: Clocks,
+    /// How long the slowest start took, from end to end.
+    pub took: Duration,
 }
 
+/// The shortest time a benchmark draws before it is captured.
+const LEAST_WARM: Duration = Duration::from_secs(3);
+/// How often a capture is taken again which does not hold a whole frame,
+/// with twice the dispatches and twice as long to compile each time.
+const AGAIN: u32 = 3;
 /// How often to look whether a capture is there.
 const LOOK: Duration = Duration::from_millis(200);
 /// A capture which has not grown for this long is complete.
@@ -83,39 +92,48 @@ impl Drop for Running {
 
 /// Holds the clocks of all GPUs until dropped: the panel only takes one at
 /// a time, and the one which draws need not be the first.
-struct Stable<'a> {
-    job: &'a Job,
+pub struct Held {
+    panel: PathBuf,
     panels: Vec<Running>,
 }
 
-impl<'a> Stable<'a> {
+impl Held {
     /// The panel may set them and exit, or have to stay for as long as
-    /// they should hold: both work.
-    fn hold(job: &'a Job) -> Result<Option<Self>, String> {
+    /// they should hold: both work. `None` if it can not set them.
+    pub fn stable(panel: &Path) -> Result<Option<Self>, String> {
         // Dropped on every way out, which frees the clocks held so far.
-        let mut stable = Self {
-            job,
+        let mut held = Self {
+            panel: panel.into(),
             panels: Vec::new(),
         };
-        for gpu in 0..gpus(job)? {
-            let mut panel = Running(start(
-                Command::new(&job.panel).args(clock_args(Clocks::Stable, gpu)),
+        for gpu in 0..gpus(panel)? {
+            let mut running = Running(start(
+                Command::new(panel).args(clock_args(Clocks::Stable, gpu)),
             )?);
-            let given = wait(&mut panel, CLOCKS);
-            stable.panels.push(panel);
+            let given = wait(&mut running, CLOCKS);
+            held.panels.push(running);
             if given == Some(false) {
+                eprintln!("the panel did not hold the clocks: numbers will vary more");
                 return Ok(None);
             }
         }
-        Ok(Some(stable))
+        Ok(Some(held))
+    }
+
+    /// How they are while `held` lives.
+    pub fn clocks(held: &Option<Self>) -> Clocks {
+        match held {
+            Some(_) => Clocks::Stable,
+            None => Clocks::Normal,
+        }
     }
 }
 
-impl Drop for Stable<'_> {
+impl Drop for Held {
     fn drop(&mut self) {
         for gpu in 0..std::mem::take(&mut self.panels).len() {
             let args = clock_args(Clocks::Normal, gpu);
-            match start(Command::new(&self.job.panel).args(args)).map(Running) {
+            match start(Command::new(&self.panel).args(args)).map(Running) {
                 Ok(mut panel) => {
                     wait(&mut panel, CLOCKS);
                 }
@@ -141,13 +159,13 @@ fn wait(panel: &mut Running, most: Duration) -> Option<bool> {
 }
 
 /// How many GPUs the panel knows.
-fn gpus(job: &Job) -> Result<usize, String> {
-    let info = Command::new(&job.panel)
+fn gpus(panel: &Path) -> Result<usize, String> {
+    let info = Command::new(panel)
         .arg("--system-info")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .map_err(|error| format!("{}: {error}", job.panel.display()))?;
+        .map_err(|error| format!("{}: {error}", panel.display()))?;
     Ok(gpus_in(&String::from_utf8_lossy(&info.stdout)))
 }
 
@@ -171,8 +189,15 @@ fn clock_args(clocks: Clocks, gpu: usize) -> [String; 6] {
     ["-m", "clocks", "--clock-mode", mode, "--gpu-index", &gpu].map(String::from)
 }
 
+/// How much a capture covers, and after how long.
+#[derive(Clone, Copy)]
+struct Span {
+    dispatches: u32,
+    warm: Duration,
+}
+
 /// The arguments of the panel for one capture of `job` into `target`.
-fn capture_args(job: &Job, detail: Detail, target: &Path) -> Vec<String> {
+fn capture_args(job: &Job, detail: Detail, span: Span, target: &Path) -> Vec<String> {
     let process = job.benchmark.file_stem().unwrap_or_default();
     let mut args: Vec<String> = [
         "-m",
@@ -183,9 +208,9 @@ fn capture_args(job: &Job, detail: Detail, target: &Path) -> Vec<String> {
         &target.to_string_lossy(),
         "--rgp-capture-mode",
         "dispatch",
-        &format!("--rgp-auto-capture=dispatch:1:{}", job.dispatches),
+        &format!("--rgp-auto-capture=dispatch:1:{}", span.dispatches),
         "--rgp-auto-capture-delay",
-        &job.warm.as_millis().to_string(),
+        &span.warm.as_millis().to_string(),
     ]
     .map(String::from)
     .to_vec();
@@ -199,32 +224,14 @@ fn capture_args(job: &Job, detail: Detail, target: &Path) -> Vec<String> {
     args
 }
 
-/// Measures and captures each of `jobs`. Their starts take turns, there and
-/// back again, so that a GPU which warms up slows all of them alike.
-pub fn drive(jobs: &[Job]) -> Result<Vec<Files>, String> {
-    let Some(first) = jobs.first() else {
-        return Ok(Vec::new());
-    };
+/// Measures each of `jobs`. Their starts take turns, there and back again,
+/// so that a GPU which warms up slows all of them alike.
+pub fn time(jobs: &[Job]) -> Result<Vec<Timed>, String> {
     for job in jobs {
         std::fs::create_dir_all(&job.out)
             .map_err(|error| format!("{}: {error}", job.out.display()))?;
     }
-    let stable = Stable::hold(first)?;
-    let clocks = match &stable {
-        Some(_) => Clocks::Stable,
-        None => {
-            eprintln!("the panel did not hold the clocks: numbers will vary more");
-            Clocks::Normal
-        }
-    };
-    let mut files: Vec<Files> = jobs
-        .iter()
-        .map(|_| Files {
-            times: Vec::new(),
-            captures: Vec::new(),
-            clocks,
-        })
-        .collect();
+    let mut timed: Vec<Timed> = jobs.iter().map(|_| Timed::default()).collect();
     for start in 0..jobs.iter().map(|job| job.starts).max().unwrap_or(0) {
         let there = 0..jobs.len();
         let order: Vec<usize> = match start % 2 {
@@ -232,23 +239,17 @@ pub fn drive(jobs: &[Job]) -> Result<Vec<Files>, String> {
             _ => there.rev().collect(),
         };
         for at in order.into_iter().filter(|&at| start < jobs[at].starts) {
-            files[at].times.extend(time(&jobs[at], start)?);
+            let from = Instant::now();
+            let times = time_once(&jobs[at], start)?;
+            timed[at].times.extend(times);
+            timed[at].took = timed[at].took.max(from.elapsed());
         }
     }
-    for (job, files) in jobs.iter().zip(&mut files) {
-        let details = std::iter::repeat_n(Detail::Counters, job.captures as usize);
-        for (index, detail) in details.chain([Detail::Instructions]).enumerate() {
-            let target = job.out.join(format!("capture-{index}.rgp"));
-            eprintln!("capturing {}", target.display());
-            capture(job, detail, &target)?;
-            files.captures.push(target);
-        }
-    }
-    Ok(files)
+    Ok(timed)
 }
 
 /// Runs the benchmark on its own for its timestamps, if the device has any.
-fn time(job: &Job, start: u32) -> Result<Option<PathBuf>, String> {
+fn time_once(job: &Job, start: u32) -> Result<Option<PathBuf>, String> {
     let times = job.out.join(format!("times-{start}.json"));
     remove(&times)?;
     let status = Command::new(&job.benchmark)
@@ -264,19 +265,63 @@ fn time(job: &Job, start: u32) -> Result<Option<PathBuf>, String> {
     }
 }
 
-fn capture(job: &Job, detail: Detail, target: &Path) -> Result<(), String> {
+/// Captures `job`, whose slowest start took as long as `took`. `missing`
+/// counts the passes of a frame which are not in a capture. It is taken
+/// again with more dispatches then, as the panel counts those and knows
+/// nothing of frames, until none is missing or more brought nothing new: a
+/// pass without any work is in no capture.
+pub fn capture(
+    job: &Job,
+    took: Duration,
+    missing: &dyn Fn(&Path) -> Result<usize, String>,
+) -> Result<Vec<PathBuf>, String> {
+    std::fs::create_dir_all(&job.out).map_err(|error| format!("{}: {error}", job.out.display()))?;
+    let mut span = Span {
+        dispatches: job.dispatches,
+        warm: job.warm.unwrap_or((2 * took).max(LEAST_WARM)),
+    };
+    let details = std::iter::repeat_n(Detail::Counters, job.captures as usize);
+    let mut captures = Vec::new();
+    // How many passes captures lack for good.
+    let mut never = 0;
+    for (index, detail) in details.chain([Detail::Instructions]).enumerate() {
+        let target = job.out.join(format!("capture-{index}.rgp"));
+        let mut before = None;
+        for left in (0..=AGAIN).rev() {
+            eprintln!("capturing {}", target.display());
+            capture_once(job, detail, span, &target)?;
+            let lacks = missing(&target)?;
+            if lacks <= never {
+                break;
+            }
+            if before == Some(lacks) || left == 0 {
+                eprintln!("{lacks} passes of a frame are not in {}", target.display());
+                never = lacks;
+                break;
+            }
+            before = Some(lacks);
+            // Those after it start with what was enough.
+            span.dispatches *= 2;
+            span.warm *= 2;
+        }
+        captures.push(target);
+    }
+    Ok(captures)
+}
+
+fn capture_once(job: &Job, detail: Detail, span: Span, target: &Path) -> Result<(), String> {
     // One of an earlier run would pass for this one.
     remove(target)?;
     // The panel first: it has to be there when the driver looks for it.
     let mut panel = Running(spawn(
         Command::new(&job.panel)
-            .args(capture_args(job, detail, target))
+            .args(capture_args(job, detail, span, target))
             .stdout(Stdio::piped()),
     )?);
     if ready(&mut panel) {
         std::thread::sleep(MARGIN);
     }
-    let hold = job.warm + job.patience;
+    let hold = span.warm + job.patience;
     let _benchmark = Running(start(
         Command::new(&job.benchmark)
             .args(&job.args)

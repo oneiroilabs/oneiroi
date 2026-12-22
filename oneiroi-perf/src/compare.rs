@@ -15,7 +15,7 @@ use crate::{
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
-    /// Within what runs vary anyway.
+    /// Too little to matter.
     Same = 0,
     Faster = 1,
     Slower = 2,
@@ -23,6 +23,8 @@ pub enum Verdict {
     Unknown = 3,
     /// The pass is only in one of the runs.
     Only = 4,
+    /// Enough to matter, but less than what starts vary: it may have changed.
+    Unsteady = 5,
 }
 
 /// Why the runs may not be comparable.
@@ -75,6 +77,13 @@ pub struct Comparison {
     pub gone: Vec<Problem>,
 }
 
+impl Comparison {
+    /// What clearly got slower.
+    pub fn slower(&self) -> impl Iterator<Item = &PassChange> {
+        self.passes.iter().filter(|p| p.verdict == Verdict::Slower)
+    }
+}
+
 /// The starts each run needs. If nothing changed, all of 4 are slower than
 /// all of 4 others, or all faster, in 2 of 70 comparisons; with 5, in 2 of
 /// 252.
@@ -102,7 +111,7 @@ pub fn verdict(before: &[f64], after: &[f64]) -> Verdict {
         return Verdict::Same;
     }
     match apart(before, after) {
-        false => Verdict::Same,
+        false => Verdict::Unsteady,
         true if b < a => Verdict::Faster,
         true => Verdict::Slower,
     }
@@ -132,8 +141,15 @@ fn plain(run: &Run) -> Vec<&Record> {
 
 pub fn compare(before: &Run, after: &Run) -> Comparison {
     let mut doubts = Vec::new();
-    let device = |run: &Run| run.captures.first().map(|c| c.device.clone());
-    if device(before) != device(after) {
+    // Captures and timestamps call it by different names, and not every
+    // benchmark says what it ran on.
+    let captured = |run: &Run| run.captures.first().map(|c| c.device.clone());
+    let timed = |run: &Run| run.times.first().map(|t| t.device.clone());
+    let differ = |of: &dyn Fn(&Run) -> Option<String>| {
+        let both = of(before).zip(of(after));
+        both.is_some_and(|(a, b)| a != b && !a.is_empty() && !b.is_empty())
+    };
+    if differ(&captured) || differ(&timed) {
         doubts.push(Doubt::Device);
     }
     if before.clocks != after.clocks {

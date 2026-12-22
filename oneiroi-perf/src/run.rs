@@ -147,6 +147,11 @@ impl Run {
         median(self.times.iter().filter_map(|t| t.length(label)).collect())
     }
 
+    /// [`Times::whole`], the median of all starts.
+    pub fn whole(&self) -> Option<f64> {
+        median(self.times.iter().filter_map(Times::whole).collect())
+    }
+
     /// [`Times::idle_before`], the median of all starts.
     pub fn idle_before(&self, label: &str) -> Option<f64> {
         let idle = self.times.iter().filter_map(|t| t.idle_before(label));

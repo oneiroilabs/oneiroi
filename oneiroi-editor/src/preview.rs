@@ -22,6 +22,7 @@ use oneiroi_core::{
         default_baked_material, default_material, standard_material,
     },
     node::{NodeRegistry, Topology},
+    shader::ShaderError,
     store::Handle,
 };
 use oneiroi_render::{
@@ -655,6 +656,17 @@ impl Shot {
 }
 
 impl PreviewPipeline {
+    /// Whether shaders of what is shown are still being compiled, which it
+    /// is not drawn with until then.
+    pub fn compiling(&self) -> bool {
+        self.renderer.stage.compiling()
+    }
+
+    /// The shaders which did not compile. What needs them is not drawn.
+    pub fn shader_errors(&self) -> &[ShaderError] {
+        self.renderer.stage.errors()
+    }
+
     /// Runs the graph on the device the interface draws with from here on.
     /// Every kernel and shader there is gets compiled on threads of their
     /// own right away, so that no graph waits for them when it is loaded.

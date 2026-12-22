@@ -19,6 +19,9 @@ pub const HOLD: &str = "ONEIROI_PERF_HOLD";
 /// The passes of many frames, a column for each value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Times {
+    /// The GPU and the API it was used with, if the benchmark says so.
+    #[serde(default)]
+    pub device: String,
     /// The labels of passes, each once.
     pub labels: Vec<String>,
     /// Where each frame starts in the columns below.

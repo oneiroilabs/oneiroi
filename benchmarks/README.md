@@ -56,6 +56,23 @@ It is a snapshot test instead, `oneiroi-bench/tests/counters.rs`, which runs
 with the other tests. After an intended change, `cargo insta review`
 accepts the new snapshot.
 
+## Whether a branch draws slower
+
+```bash
+cargo run --release -p oneiroi-perf -- check --panel <Radeon Developer Tool Suite>
+```
+
+builds the branch and the commit it left `origin/main` at, and times both in
+turns over a fixed set of cases, two of them the meadow and the palace as the
+editor draws them. A pass which is slower in two rounds is captured with the
+Radeon GPU Profiler on both builds, and what else changed about it is listed.
+
+The times go to `frames/`, a file per GPU. Commit it with the branch: its
+history shows how they changed. `--only <text>` checks only cases with that in
+their name, `--base <branch>` compares with another branch. Without `--panel`
+(or `ONEIROI_PERF_PANEL`) it only times: the clocks are not held, and nothing
+is captured or kept.
+
 ## Why a frame takes as long as it does
 
 `oneiroi-perf` captures a benchmark with the Radeon GPU Profiler and lists

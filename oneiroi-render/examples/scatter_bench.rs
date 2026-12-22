@@ -219,7 +219,10 @@ fn main() {
             // the timestamps waits for the device.
             if renderer.stage.time_passes(&device, &queue) {
                 let mut times: Vec<(&'static str, Vec<Duration>)> = Vec::new();
-                let mut frames = Times::default();
+                let mut frames = Times {
+                    device: format!("{} {:?}", info.name, info.backend),
+                    ..Times::default()
+                };
                 for _ in 0..FRAMES {
                     meadow.prepare(&mut renderer, &device, &queue, &registry, &camera);
                     let mut encoder = device.create_command_encoder(&Default::default());

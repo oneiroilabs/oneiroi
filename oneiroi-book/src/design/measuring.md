@@ -14,6 +14,25 @@
     hide how much starts differ.
   - Times come from timestamps. A capture makes the gaps between submits longer:
     893 µs, where it really was 105.
+- **Every branch which touches performance is checked** with `oneiroi-perf
+  check`, on a real card. It builds the branch and the commit it left main at,
+  and times both over six cases: the meadow and the palace as the editor draws
+  them, a million copies from close by and from above, and tubes drawn and
+  swept.
+  - Main is built again each time, as a new driver or a busy PC would look like
+    a slower branch next to old numbers. That costs a second build.
+  - What got slower is timed a second time. With about 40 passes and five
+    starts, chance alone could call one slower in up to every seventh check.
+  - Only what is slower twice is captured, on both builds, to say what else
+    changed. One capture with counters and one with instructions are enough:
+    six captures of the same frame had the same events, and their main findings
+    were those of any two of them.
+  - Starts which vary more than the change are not passed over: such a case is
+    said to maybe be slower, to be measured again on an idle PC.
+  - The panel counts dispatches and not frames. A capture is taken again with
+    more of them until it has every pass the timestamps have.
+  - The times go to `benchmarks/frames` and into git. Small losses, each below
+    what a check reports, add up there where they can be seen.
 - **A sum of passes is not a frame.** 24 ms of copies between the passes stayed
   hidden that way for a while.
 
@@ -43,3 +62,8 @@
 | A job for Vulkan on Windows | It would run the same software GPU and the same code of wgpu |
 | Profiling only with the window of the Radeon profiler | Its numbers could not be compared or searched. That is why `oneiroi-rgp` reads the files |
 | Finding small triangles from the counters of a capture | The captures have no counters for geometry |
+| Capturing every case of every run | 45 s for each case, for branches which slow nothing down. A capture of main can be taken when one is needed |
+| Capturing the edits of `oneiroi-bench` too | 90 cases on the GPU: more than an hour |
+| Calling the capture library of the Radeon panel | It comes without a header or documentation. The command line does the same |
+| Comparing with saved times only | They also change with the driver and what else the PC does |
+| Marking frames for the profiler | Its command line starts a capture at a frame which is presented, a draw or a dispatch. Benchmarks present nothing |
