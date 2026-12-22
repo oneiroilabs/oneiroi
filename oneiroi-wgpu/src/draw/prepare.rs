@@ -357,6 +357,8 @@ impl DrawStage {
                 slots: instanced.slots,
                 reach: reach(instanced.spheres),
                 longest_line: instanced.longest_line.unwrap_or(0.0),
+                scattered: scattered.is_some() as u32,
+                _padding: [0; 3],
             };
             let args = self.uniforms.get_mut().expect("never poisoned").set(
                 index,

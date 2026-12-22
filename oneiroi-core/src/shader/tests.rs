@@ -363,7 +363,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             elements,
             slots,
             reach,
-            longest_line
+            longest_line,
+            scattered; _padding
         }
     );
     assert_same_layout!(&cull().unwrap(), CullArgs {

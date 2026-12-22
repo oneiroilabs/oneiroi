@@ -15,6 +15,8 @@ struct InstanceArgs {
     // small they are.
     reach: f32,
     longest_line: f32,
+    // Whether the view made the rows, in another order every frame.
+    scattered: u32,
 }
 
 @group(0) @binding(3) var<storage, read> instance_rows: array<u32>;

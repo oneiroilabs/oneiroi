@@ -347,6 +347,9 @@ pub struct InstanceRow {
     /// How many elements of the shape all rows before this one have
     /// together. Every element of all instances has an index of its own
     /// that way, and the row of one is found by a binary search.
+    ///
+    /// In the rows a view makes for itself, a number of the instance which
+    /// stays the same from frame to frame.
     pub first: u32,
 }
 
