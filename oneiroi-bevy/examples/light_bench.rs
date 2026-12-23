@@ -44,7 +44,7 @@ enum Of {
     Stretched,
     /// A trunk with 64 leaves, which are copies on points.
     Trees,
-    /// With eight layers of noise, each in one of 8 colours.
+    /// With eight layers of noise (or LAYERS), each in one of 8 colours.
     Layers,
     /// Each with one of 16 images.
     Images,
@@ -151,7 +151,7 @@ fn coloured(registry: &NodeRegistry, oneiroi: &Oneiroi, index: usize) -> Program
     graph.lower(context).unwrap()
 }
 
-/// A sphere in eight layers of noise on its surface UV.
+/// A sphere in layers of noise on its surface UV.
 fn layers(registry: &NodeRegistry, oneiroi: &Oneiroi, index: usize) -> Program {
     let mut graph = Graph::new("sphere in layers");
     let sphere = graph.add(SPHERE.id);
@@ -159,7 +159,8 @@ fn layers(registry: &NodeRegistry, oneiroi: &Oneiroi, index: usize) -> Program {
     let uv = graph.add("material.surface_uv");
     let look = graph.add("material.output");
     let mut last = None;
-    for layer in 0..8 {
+    let layers = std::env::var("LAYERS").map_or(8, |given| given.parse().expect("a number"));
+    for layer in 0..layers {
         let noise = graph.add("value.noise");
         graph.connect(uv, "uv", noise, "vectors").unwrap();
         graph.set(noise, "scale", 2.0f32 + layer as f32).unwrap();
@@ -407,8 +408,16 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
     let warm = std::env::var("WARM")
         .ok()
         .and_then(|warm| warm.parse().ok());
+    let mut warmed = 0;
+    let mut longest = 0.0f64;
     while start.elapsed().as_secs_f32() < warm.unwrap_or(6.0) {
+        let frame = Instant::now();
         app.update();
+        warmed += 1;
+        // The first ones make everything there is.
+        if warmed > 5 {
+            longest = longest.max(frame.elapsed().as_secs_f64() * 1e3);
+        }
     }
     let mut found: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for _ in 0..frames {
@@ -443,6 +452,7 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
         }
     }
     println!("\n{name}");
+    println!("  longest frame while warming ms: {longest:.3}");
     println!("  {:?}", app.world().resource::<Oneiroi>().stats());
     for (what, mut values) in found {
         values.sort_by(f64::total_cmp);
