@@ -49,6 +49,7 @@ env:
     -p oneiroi-meta
     -p oneiroi-nodes
     -p oneiroi-graph
+    -p oneiroi-document
     -p oneiroi-wgpu
     -p oneiroi-render
     -p oneiroi-editor

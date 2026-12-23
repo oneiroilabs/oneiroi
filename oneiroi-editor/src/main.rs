@@ -1469,10 +1469,10 @@ impl Editor {
             }
             Message::Sky => self.document.set_environment(None),
             Message::Brightness(stops) => {
-                if let Some(image) = self.document.environment() {
+                if let Some(image) = self.document.environment().cloned() {
                     self.document.set_environment(Some(EnvironmentImage {
                         intensity: environment::intensity(stops),
-                        ..image.clone()
+                        ..image
                     }));
                 }
             }
