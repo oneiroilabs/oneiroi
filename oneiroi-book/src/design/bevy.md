@@ -308,8 +308,16 @@ and six for a lamp (2026-12-23, all passes in `benchmarks/entities.md`):
 | The same, all of different sizes | 11.2 | 1.5 | | 2.1 | 0.38 |
 | 500 entities, a sun and a lamp with shadows | 25.0 | 2.8 | | 7.0 | 0.67 |
 | 2000 entities, a sun with shadows | 50.1 | 2.6 | 1.6 | 8.7 | 0.53 |
+| 500 entities in other colours, a sun with shadows | 12.6 | 1.6 | | 2.1 | 0.37 |
+| 2000 entities in other colours, a sun with shadows | 56.1 | 3.9 | | 8.8 | 0.54 |
 
-The left numbers are still what entities cost whose materials all differ.
+The left numbers are still what entities cost whose materials are all built
+differently or have other images.
+
+Few entities in other colours cost a little more on the GPU than on their own: two of
+them with one filling the picture take 0.07 ms more, with shadows. About half is the
+pixel shader, which waits for where the values of its shape are before it can read
+them, and most of the rest is culling the copies (captures: `benchmarks/entities.md`).
 
 On DX12 the 500 entities with shadows went from 57 ms of GPU time to 1.0. Half of the
 57 came from the checks of indirect draws Bevy leaves on there, which its own draws
@@ -347,5 +355,6 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | Only entities which show the very same as copies | Built first. Every tree with another seed was a view of its own again |
 | Buffers which many views share, each bound at its own offset | Fewer buffers for wgpu to keep track of, but as many bind groups, clears and draws. One view for all of them has none of that |
 | One shader which always reads values for each shape | Every pixel of all copies would pay for it, also in a meadow where all have the same |
+| Sharing a view only from a dozen entities on | By our estimate the GPU breaks even there: a view of its own costs it about 5 µs for each entity with shadows, sharing one 70 µs at most. But the CPU gains 20 µs with each entity, and the picture would switch shaders whenever one appears or goes |
 | Other images in one view | A pixel then picks its image out of an array by a number which is not the same for the whole draw, which not every device can |
 | Entities as instances of the graph | It would evaluate a graph again for every entity that moves |

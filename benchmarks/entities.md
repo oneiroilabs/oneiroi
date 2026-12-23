@@ -2,8 +2,80 @@
 
 What drawing many entities costs in the Bevy plugin, before and after a change.
 Newest first. The scenes are in the example `light_bench` on the branches
-`entities-bench-main` and `entities-bench-copies`: spheres in a grid, all of one
-radius or each with its own, one material.
+`entities-bench-main` and `entities-bench-copies`, with colours on
+`colours-bench-main` and `colours-bench-colours`: spheres in a grid, all of one
+radius, each with its own, or each in its own colour.
+
+## 2026-12-23: entities whose materials differ in values in one view (#143)
+
+RX 7800 XT, driver 26.12.1, 2560×1440, release. `1e8f43b` (main) against
+`29b0229`, starts taking turns. Medians of the medians of each start, in ms.
+
+Vulkan, 5 starts:
+
+| Scene | Value | main | #143 |
+|---|---|---|---|
+| 500 in other colours, sun with shadows | CPU frame | 12.635 | 1.618 |
+| | CPU preparing the camera | 0.958 | 0.016 |
+| | CPU preparing the shadows | 2.855 | 0.031 |
+| | GPU compute | 0.245 | 0.055 |
+| | GPU main pass | 0.375 | 0.347 |
+| | GPU compute for shadows | 0.919 | 0.070 |
+| | GPU shadow maps | 1.211 | 0.302 |
+| 2000 in other colours, sun with shadows | CPU frame | 56.054 | 3.883 |
+| | CPU preparing the camera | 4.271 | 0.065 |
+| | CPU preparing the shadows | 12.724 | 0.096 |
+| | GPU compute | 0.940 | 0.062 |
+| | GPU main pass | 1.293 | 0.370 |
+| | GPU compute for shadows | 3.776 | 0.086 |
+| | GPU shadow maps | 5.002 | 0.452 |
+| 500 which look alike, sun with shadows | CPU frame | 1.459 | 1.435 |
+| | GPU compute | 0.055 | 0.055 |
+| | GPU main pass | 0.317 | 0.319 |
+| | GPU compute for shadows | 0.070 | 0.070 |
+| | GPU shadow maps | 0.303 | 0.303 |
+| 500 of other sizes, sun with shadows | CPU frame | 1.477 | 1.475 |
+| | GPU compute | 0.055 | 0.055 |
+| | GPU main pass | 0.327 | 0.327 |
+| | GPU compute for shadows | 0.071 | 0.070 |
+| | GPU shadow maps | 0.309 | 0.309 |
+| One which fills the picture, sun | CPU frame | 1.101 | 1.088 |
+| | GPU compute | 0.052 | 0.052 |
+| | GPU main pass | 0.207 | 0.207 |
+| The same, and a hidden one in another colour | CPU frame | 1.082 | 1.099 |
+| | GPU compute | 0.051 | **0.064** |
+| | GPU main pass | 0.246 | **0.261** |
+| The same two, sun with shadows | CPU frame | 1.224 | 1.217 |
+| | GPU compute | 0.051 | **0.064** |
+| | GPU main pass | 0.337 | **0.370** |
+| | GPU compute for shadows | 0.043 | **0.065** |
+| | GPU shadow maps | 0.092 | **0.098** |
+
+DX12 with FXC, 2 starts, while a video played on the same GPU:
+
+| Scene | Value | main | #143 |
+|---|---|---|---|
+| 500 in other colours, sun with shadows | CPU frame | 67.903 | 2.518 |
+| | GPU compute | 6.033 | 0.064 |
+| | GPU main pass | 5.987 | 1.006 |
+| | GPU compute for shadows | 25.075 | 0.141 |
+| | GPU shadow maps | 24.038 | 0.232 |
+
+Bold is what got slower by more than starts differ: only where few entities share
+a view, 0.07 ms in all with shadows. Captures of that scene with both builds (main
+to #143, their clocks differ from the ones above):
+
+- **Main pass, 212 to 229 µs:** a pixel reads its values from buffers, 12 loads for
+  each wave of the pixel shader instead of 6, and waits for where they are before
+  it can read them. That is 145 of 3,707 clocks more for a wave. Nearly all loads
+  hit the first cache. It explains 4 of the 8 %. The rest is not explained by a
+  number of its own: the memory unit is busy for 78 % of the pass instead of 68 %,
+  and the mesh shader runs 448 instead of 380 instructions for each wave.
+- **Compute:** copies are culled first, which two views of one entity each have no
+  need of. With its clears that is about 12 µs for the shadows and 5 µs for the
+  camera. Splitting patches takes 2 µs more in each.
+- **Shadow maps:** 0.5 to 1 µs more for each cascade. The mesh shader for copies
+  takes 36 vector registers instead of 30.
 
 ## 2026-12-23: entities which look alike in one view (#140)
 
