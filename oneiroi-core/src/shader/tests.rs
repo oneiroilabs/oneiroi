@@ -50,6 +50,7 @@ fn node(wgsl: &'static str) -> (NodeDef, GpuKernel) {
         reads: &[],
         accepts: None,
         examples: &[],
+        work: crate::cost::write,
         stages: &[],
     };
     (node, kernel)
@@ -129,6 +130,7 @@ fn structs_can_be_made_of_structs() {
         reads: &[],
         accepts: None,
         examples: &[],
+        work: crate::cost::write,
         stages: &[],
     };
     let shader = compute(&node, &kernel).unwrap().wgsl;
@@ -214,6 +216,7 @@ fn groups_can_be_read_and_made() {
         reads: &[],
         accepts: None,
         examples: &[],
+        work: crate::cost::write,
         stages: &[],
     };
     let shader = compute(&node, &kernel).unwrap();

@@ -40,7 +40,7 @@ fn gpu() -> Option<Engine<GpuExecutor>> {
     }
     let mut executor = GpuExecutor::new(device, queue);
     // Else the small examples would be compared with the CPU on the CPU.
-    executor.set_small_on_cpu(0);
+    executor.set_placing(oneiroi_wgpu::Placing::Device);
     Some(Engine::new(executor))
 }
 

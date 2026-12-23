@@ -6,7 +6,7 @@ hosts:
 
 | Path | Crate | Feature |
 |---|---|---|
-| `oneiroi::{engine, key, material, node, program, shader, store, tasks, types}` | `oneiroi-core` | always |
+| `oneiroi::{cost, engine, key, material, node, program, shader, store, tasks, types}` | `oneiroi-core` | always |
 | `oneiroi::nodes` | `oneiroi-nodes` | always |
 | `oneiroi::graph` | `oneiroi-graph` | always, see [Files](./files.md) |
 | `oneiroi::gpu` | `oneiroi-wgpu` | `gpu`; `dxc` adds DXC for DX12 |
@@ -25,7 +25,8 @@ hosts:
 ## Who depends on what
 
 - Hosts depend on `oneiroi`.
-- `oneiroi-core` knows no backend, but it writes WGSL: what a node, a type and a
+- `oneiroi-core` knows no backend, but it plans the dispatches of
+  [every backend](./gpu-work.md#backends) and writes WGSL: what a node, a type and a
   material compute. The shaders which run nodes are made there, and what a
   surface has to bring for points to be spread over it.
 - `oneiroi-wgpu` runs nodes and draws what they make: pipelines, detail, culling,

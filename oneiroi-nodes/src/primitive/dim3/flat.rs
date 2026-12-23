@@ -4,6 +4,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
+    cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
@@ -340,6 +341,7 @@ fn disk(index: u32) -> Disk {
                 || vec![words(&[-0.25f32])],
                 || vec![Vec::new()],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }
@@ -382,6 +384,7 @@ fn plane(index: u32) -> Plane {
                 || vec![words(&[-1.0f32]), words(&[0.5f32])],
                 || vec![words(&[1.0f32]), Vec::new()],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }

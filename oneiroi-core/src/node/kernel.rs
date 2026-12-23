@@ -1,6 +1,7 @@
 //! The kernels a node brings: one for the CPU, and any for GPUs.
 
 use crate::{
+    cost::WorkOf,
     node::{Inputs, Outputs},
     types::TypeInfo,
 };
@@ -59,6 +60,9 @@ pub struct GpuKernel {
     /// compares the results of. As words, for every input and then the
     /// offsets of every grouped one.
     pub examples: &'static [fn() -> Vec<Vec<u32>>],
+    /// How much the CPU would have to do instead, to run the node where it
+    /// is done sooner. Most are one of the functions of [`crate::cost`].
+    pub work: WorkOf,
     /// Results in between, made before the outputs in this order, which
     /// the passes after them read. The graph never sees them.
     pub stages: &'static [GpuStage],

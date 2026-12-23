@@ -9,9 +9,13 @@
 //! - [`program`]: the static, compiled form of a graph.
 //! - [`engine`]: instances, planning, the [`engine::Executor`] interface and
 //!   the CPU backend.
+//! - [`cost`]: which of several ways to do the same work is the cheapest.
+//! - [`device`]: planning the work of a GPU backend.
 //! - [`tasks`]: where the CPU kernels of nodes run.
 //! - [`shader`]: the shaders GPU backends run, generated around the kernels.
 
+pub mod cost;
+pub mod device;
 pub mod engine;
 pub mod key;
 pub mod material;

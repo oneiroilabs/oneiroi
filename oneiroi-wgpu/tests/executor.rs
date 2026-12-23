@@ -6,7 +6,7 @@
 
 mod common;
 
-use oneiroi_core::program::SlotId;
+use oneiroi_core::{cost::Prices, program::SlotId};
 use oneiroi_core::{
     engine::{Engine, Executor, Instance, Metrics},
     program::{ProgramBuilder, ProgramId},
@@ -56,7 +56,7 @@ fn executor() -> Option<GpuExecutor> {
     }
     let mut executor = GpuExecutor::new(device, queue);
     // What is checked here is what the device does, however small.
-    executor.set_small_on_cpu(0);
+    executor.set_placing(oneiroi_wgpu::Placing::Device);
     Some(executor)
 }
 
@@ -298,7 +298,7 @@ fn small_work_the_cpu_can_read_runs_there() {
     let Some(mut gpu) = executor() else {
         return;
     };
-    gpu.set_small_on_cpu(oneiroi_wgpu::SMALL_ON_CPU);
+    gpu.set_placing(oneiroi_wgpu::Placing::Cheapest);
     let mut gpu = Engine::new(gpu);
     let mut cpu = Engine::default();
     let (gpu_program, cpu_program) = (program(&mut gpu, 9), program(&mut cpu, 9));
@@ -321,7 +321,7 @@ fn small_work_the_cpu_can_read_runs_there() {
 
     // Many frames are made on the device, from the curve the CPU made,
     // which goes up instead of anything coming back.
-    let samples = (oneiroi_wgpu::SMALL_ON_CPU / FLOATS + 1) as u32;
+    let samples = 4096u32;
     gpu.set_param(&mut a, "samples", &[samples]).unwrap();
     cpu.set_param(&mut b, "samples", &[samples]).unwrap();
     gpu.evaluate([&mut a]);
@@ -331,6 +331,18 @@ fn small_work_the_cpu_can_read_runs_there() {
         (1, 2, 1, 0)
     );
     assert_close(&frames(&mut gpu, &mut a), &frames(&mut cpu, &mut b));
+
+    // Where handing work over costs nothing, a few frames go there too.
+    gpu.executor_mut().set_prices(Prices {
+        submit: 0.0,
+        record: 0.0,
+        barrier: 0.0,
+        ..Prices::DESKTOP
+    });
+    gpu.set_param(&mut a, "samples", &[5u32]).unwrap();
+    gpu.evaluate([&mut a]);
+    let stats = gpu.executor().stats();
+    assert_eq!((stats.gpu, stats.cpu), (2, 2));
 }
 
 #[test]
@@ -499,6 +511,7 @@ mod staying_on_the_gpu {
             reads: &[],
             accepts: None,
             examples: &[],
+            work: oneiroi_core::cost::write,
             stages: &[],
         }],
     };
@@ -1013,7 +1026,7 @@ mod join {
         let Some(mut gpu) = executor() else {
             return;
         };
-        gpu.set_small_on_cpu(oneiroi_wgpu::SMALL_ON_CPU);
+        gpu.set_placing(oneiroi_wgpu::Placing::Cheapest);
         let mut gpu = Engine::new(gpu);
         let mut cpu = Engine::default();
         let (on_gpu, on_cpu) = (program(&mut gpu), program(&mut cpu));

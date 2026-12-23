@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use oneiroi_core::{
+    cost,
     node::{DeviceCaps, Drawable, GpuKernel, GpuOutput, Inputs, Outputs, PortDecl, Topology},
     types::{DataType, Field, FieldType, Layout, Scalar},
     wgsl,
@@ -192,6 +193,7 @@ node! {
                 || vec![bytemuck::cast_slice(&[-2.0f32]).to_vec()],
                 || vec![Vec::new()],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }

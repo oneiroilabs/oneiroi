@@ -350,7 +350,9 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     let number = candidate.hash;
     for (var g = 0u; g < args.groups; g++) {
         write_row(first + g, rotation, frame.position, scale, g, number + g);
-        atomicStore(&visible[1u + first + g], first + g);
+        // Drawn as large as its row says.
+        atomicStore(&visible[1u + (first + g) * 2u], first + g);
+        atomicStore(&visible[2u + (first + g) * 2u], bitcast<u32>(1.0));
     }
 }
 

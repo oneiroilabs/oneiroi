@@ -44,7 +44,7 @@ impl GpuExecutor {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        self.stats.buffers += 1;
+        self.plan.stats.buffers += 1;
         let mut encoder = self.encoder.take().unwrap_or_else(|| self.new_encoder());
         let mut offset = 0;
         for (_, handle) in &values {
@@ -79,7 +79,7 @@ impl GpuExecutor {
     /// Puts what arrived of the values asked for into the store. The device
     /// calls back when anything is handed over to it, so this never polls.
     pub fn receive(&mut self, store: &mut Store) {
-        let stats = &mut self.stats;
+        let stats = &mut self.plan.stats;
         self.requests.retain(|request| {
             let Some(&mapped) = request.mapped.get() else {
                 return true;

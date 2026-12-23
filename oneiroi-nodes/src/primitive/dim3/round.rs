@@ -4,6 +4,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
+    cost,
     node::{GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
     wgsl, wgsl_words,
@@ -638,6 +639,7 @@ fn cylinder(index: u32) -> Cylinder {
                 || vec![words(&[1.0f32]), words(&[1.0f32]), vec![EndCaps::None as u32]],
                 || vec![Vec::new(), words(&[1.0f32]), vec![EndCaps::Bottom as u32]],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }
@@ -692,6 +694,7 @@ fn cone(index: u32) -> Cone {
                 || vec![words(&[1.0f32]), words(&[1.0f32]), words(&[1.0f32]), vec![EndCaps::Bottom as u32]],
                 || vec![words(&[1.0f32]), Vec::new(), words(&[1.0f32]), vec![EndCaps::None as u32]],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }

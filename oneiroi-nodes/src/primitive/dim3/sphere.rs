@@ -3,6 +3,7 @@ use std::f32::consts::{PI, TAU};
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
+    cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
@@ -215,6 +216,7 @@ fn sphere(index: u32) -> Sphere {
                 || vec![words(&[-0.5f32]), words(&[Vec3::new(1.0, 2.0, -3.0)])],
                 || vec![Vec::new(), words(&[Vec3::ONE])],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }

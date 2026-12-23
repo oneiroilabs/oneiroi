@@ -466,7 +466,7 @@ fn recipes_are_the_same_on_any_pool() {
             &Backwards,
             planes.len(),
             planes.len() * 150,
-            crate::parallel::Cost::Evaluate
+            oneiroi_core::cost::ElementCost::Evaluate
         ) > 1,
         "the work is split"
     );

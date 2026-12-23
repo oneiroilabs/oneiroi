@@ -101,13 +101,12 @@ fn lod_most_steps(pixels: f32) -> f32 {
 // drawn with a single one it is at most `off` away from what it should be
 // in space, which is less than was asked for on screen, or no line of it is
 // longer than `longest`, which is too short on screen for more. Only where
-// that is all there is to find out: where nothing can be turned away, and
 // nothing is as far beside what the camera sees as `lod_beyond` asks for.
 fn lod_is_small(center: vec3<f32>, reach: f32, off: f32, longest: f32) -> bool {
     let rows = transpose(args.view_projection);
     let clip = args.view_projection * vec4<f32>(center, 1.0);
     let nearest = clip.w - reach * length(rows[3].xyz);
-    if (any(args.eye != vec4<f32>(0.0)) || nearest <= 1e-4) {
+    if (nearest <= 1e-4) {
         return false;
     }
     // How far from the middle of the screen anything can be.

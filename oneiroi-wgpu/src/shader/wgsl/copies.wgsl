@@ -28,10 +28,20 @@ struct CopyArgs {
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;
 @group(0) @binding(4) var<storage, read> copy_groups: array<u32>;
 @group(0) @binding(5) var<uniform> copy_args: CopyArgs;
-// How many copies are visible, and then which rows they are: see
-// `cull`, which made it before.
+// How many copies are visible, and then for each its row and how many times
+// its size it is drawn at: see `cull`, which made it before.
 @group(0) @binding(6) var<storage, read> visible_copies: array<u32>;
 
 fn copy_place(t: Similarity, p: vec3<f32>) -> vec3<f32> {
     return quat_rotate(t.rotation, p) * t.scale + t.offset;
+}
+
+// The row of the copy of element `index`.
+fn copy_at(index: u32) -> u32 {
+    return visible_copies[1u + index / copy_args.slots * 2u];
+}
+
+// How many times its size that copy is drawn at.
+fn copy_size(index: u32) -> f32 {
+    return bitcast<f32>(visible_copies[2u + index / copy_args.slots * 2u]);
 }

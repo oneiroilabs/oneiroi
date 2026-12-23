@@ -61,6 +61,7 @@ made, and only compare within their own table.
 | [Joins](./joins.md) | Many values as one, also of several types |
 | [Constants](./constants.md) | What is not worked out again |
 | [Scenes](./scenes.md) | Many graphs and instances |
+| [Choosing the cheaper way](./cost.md) | CPU or GPU, threads, dispatches |
 | [Work on the GPU](./gpu-work.md) | Levels, passes, readbacks, pipelines, the store |
 | [Work on the CPU](./cpu-work.md) | Threads, SIMD, alignment |
 | [Surfaces](./surfaces.md) | Exact shapes, NURBS, frames along curves |

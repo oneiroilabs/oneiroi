@@ -2,6 +2,7 @@
 
 use glam::Vec3;
 use oneiroi_core::{
+    cost,
     material::{Fineness, Known},
     node::{DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
     types::DataType,
@@ -182,6 +183,7 @@ fn vector_math(index: u32) -> vec3<f32> {
             || example(VectorOperation::Normalize),
             || vec![Vec::new(), words(&[Vec3::ONE]), vec![0]],
         ],
+        work: cost::write,
         stages: &[],
     }],
 };
@@ -324,6 +326,7 @@ fn distances(index: u32) -> f32 {
             },
             || vec![Vec::new(), words(&[Vec3::ZERO])],
         ],
+        work: cost::write,
         stages: &[],
     }],
 };

@@ -407,18 +407,46 @@ fn lod_look_of(lines: array<vec4<f32>, LOD_LINES>, twist: f32, beyond: u32, faci
 // either the piece is mirrored, see `lod_mirrored`, or the camera is.
 const LOD_MIRRORED: u32 = 1u << 24u;
 
+// Set in an entry of the sorted list which is not a record but a patch,
+// drawn whole with a single step: see `cs_split`. What reads an entry takes
+// both.
+const LOD_SINGLE: u32 = 1u << 31u;
+
+// `LOD_MIRRORED` of such a patch, in its entry. There are never as many
+// patches.
+const LOD_SINGLE_MIRRORED: u32 = 1u << 30u;
+
+// Only copies are ever drawn without a record.
+fn lod_is_single(record: u32) -> bool {
+    return DRAWS_COPIES && (record & LOD_SINGLE) != 0u;
+}
+
 fn lod_record_mirrored(record: u32) -> bool {
+    if (lod_is_single(record)) {
+        return (record & LOD_SINGLE_MIRRORED) != 0u;
+    }
     return (lod_records[record * LOD_RECORD_WORDS + 1u] & LOD_MIRRORED) != 0u;
 }
 
 // Record `record` of the prepass: the piece it is, and how fine it is
 // drawn.
 fn lod_record_sub(record: u32) -> Sub {
-    let base = record * LOD_RECORD_WORDS;
-    return sub_of(element(lod_records[base]), lod_records[base + 1u]);
+    // The element is read in one place for both: in two, the mesh shader
+    // would hold it twice, and fewer of them would run at once.
+    var index = record & ~(LOD_SINGLE | LOD_SINGLE_MIRRORED);
+    var piece = 0u;
+    if (!lod_is_single(record)) {
+        let base = record * LOD_RECORD_WORDS;
+        index = lod_records[base];
+        piece = lod_records[base + 1u];
+    }
+    return sub_of(element(index), piece);
 }
 
 fn lod_record_lod(record: u32) -> Lod {
+    if (lod_is_single(record)) {
+        return Lod(vec2<f32>(1.0), vec2<f32>(1.0), vec2<f32>(1.0));
+    }
     let base = record * LOD_RECORD_WORDS + 2u;
     let words = array<u32, 6>(
         lod_records[base], lod_records[base + 1u], lod_records[base + 2u],

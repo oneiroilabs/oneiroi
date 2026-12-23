@@ -35,18 +35,35 @@ count depends on the length of the curve.
 - **Submits:** a flush is handed over once, after all of its batches. Joins
   of the same depth run after the same batch, so many joins side by side do not
   split the work up.
-- **Small work stays on the CPU:** calls of a node whose inputs the CPU has, and
-  which make at most 4096 words together, run there. An edit of a fence of
-  10 pickets takes 44 µs this way and 565 µs all on the device, one of the
-  palace 365 and 577 µs.
+- **Small work stays on the CPU:** calls of a node whose inputs the CPU has run
+  there if it is [done sooner](./cost.md). An edit of a fence of 10 pickets
+  takes 52 µs this way and 736 µs all on the device, one of the palace 128
+  and 608 µs.
 - **Uneven calls:** a dispatch gives every call as many workgroups as its
-  largest one. It is split only where that saves more than 16384 empty
-  workgroups, which is about what another dispatch costs (5 to 8 µs). The
-  first guess, 4096, made some batches slower.
+  largest one. It is split only where that saves more empty
+  workgroups than start in the time another dispatch costs (5 to 8 µs), about
+  16000. The first guess, 4096, made some batches slower.
 
 wgpu puts a barrier between any two dispatches whose bindings can be written,
 also inside a pass. The pages of the store are always bound like that, so fewer
 passes save work on the CPU but no barriers on the GPU.
+
+## Backends
+
+What runs where, in which order and in which dispatch is worked out in
+`oneiroi_core::device`, without any graphics API. A backend implements its
+`Device` trait and adds what differs between APIs: buffers, pipelines,
+barriers and timestamps. `GpuExecutor` does that with wgpu. The
+[port to Godot](./crates.md#godot-and-c) will do it with Godot's `RenderingDevice`.
+
+- **The plan is data:** a level is a list of dispatches and one list of the
+  words of all calls. A dispatch names its node and pass, not a pipeline.
+  The backend looks up its own while it records.
+- **Steps:** a backend records the dispatches of a level step by step. Those of
+  one step may run at the same time, so there is one barrier for a step, as
+  AMD's RDNA guide advises (batch barriers).
+- **Tested without a GPU:** the tests of `device` have a backend of a hundred
+  lines, whose kernels read only what was there before their step.
 
 ## Pipelines
 
@@ -95,6 +112,8 @@ passes save work on the CPU but no barriers on the GPU.
 | The material on the fixed steps which stand in | On DX12 it takes as long as the one which stays, and holds it up. Compiled up front for every type it was half of the time all materials take |
 | Comparing the pipeline cache with what is on disk | AMD's driver shuffles it on every run |
 | Types aligned to 16 bytes | See [Work on the CPU](./cpu-work.md#alignment-of-the-store) |
+| A copy of the planning in each backend | It is where most of the tuning went: batches, uneven calls, the choice between CPU and GPU. Copies would drift apart |
+| A crate of its own for the planning | It only needs what `oneiroi-core` has, and brings no dependency. Another crate would be one more name to look in |
 | GL as a backend | AMD's OpenGL driver crashed while a process exited, and GL lacks what Oneiroi needs. `WGPU_BACKEND=gl` still asks for it |
 
 **A trap:** a stage adds a pass, and so a barrier, to its whole level, also

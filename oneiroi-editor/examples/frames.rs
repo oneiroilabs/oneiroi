@@ -4,6 +4,12 @@
 //! `cargo run --release -p oneiroi-editor --example frames -- <graph>
 //! <overview|across|close> [<width>x<height>]`
 //!
+//! Besides the graphs of the example there is `forest`: the meadow with 400
+//! trees of each kind, more copies than any of them has.
+//!
+//! With `PICTURE` it saves the frame as a png file of that name instead of
+//! measuring it.
+//!
 //! Every frame is the same, and waited for. Drives with `oneiroi-perf run`
 //! and is one of the cases of `oneiroi-perf check`.
 
@@ -19,6 +25,7 @@ use oneiroi_editor::{
     document::Document,
     preview::{CameraState, Detail, Preview, PreviewPipeline},
 };
+use oneiroi_graph::NodeKind;
 use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::orbit::OrbitCamera;
 use oneiroi_wgpu::shader::LodColors;
@@ -31,6 +38,9 @@ const SIZE: (u32, u32) = (2560, 1440);
 /// frames late have settled by then.
 const WARM: usize = 30;
 const FRAMES: usize = 100;
+/// The meadow with [`TREES`] by as many trees of each kind.
+const FOREST: &str = "forest";
+const TREES: &str = "20";
 /// How long shaders may take to compile. One which never gets done would
 /// hold up everything after it.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -89,6 +99,30 @@ fn case() -> Option<Case> {
     })
 }
 
+/// The example with `graph` open. `None` if there is no such graph.
+fn open(graph: &str) -> Option<Document> {
+    let mut document = Document::example();
+    let name = match graph {
+        FOREST => "meadow",
+        graph => graph,
+    };
+    if document.current() != name && !document.open(name) {
+        return None;
+    }
+    if graph == FOREST {
+        let nodes = document.graph().nodes();
+        let grids = nodes.filter(|(_, node)| node.kind == NodeKind::Node("points.grid".into()));
+        let grids: Vec<_> = grids.map(|(id, _)| id).collect();
+        assert_eq!(grids.len(), 2, "a grid for each kind of tree");
+        for grid in grids {
+            for input in ["count_x", "count_z"] {
+                assert!(document.set_input(grid, input, TREES));
+            }
+        }
+    }
+    Some(document)
+}
+
 /// A device with what the one of the editor has, see the fork of iced.
 fn device() -> (wgpu::Device, wgpu::Queue, wgpu::AdapterInfo) {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -105,9 +139,15 @@ fn device() -> (wgpu::Device, wgpu::Queue, wgpu::AdapterInfo) {
         | wgpu::Features::PIPELINE_CACHE
         | oneiroi_wgpu::images::IMAGE_FEATURES
         | oneiroi_wgpu::FEATURES;
+    let default = wgpu::Limits::default();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
-        required_limits: adapter.limits(),
+        // iced asks for no larger buffers than any device has.
+        required_limits: wgpu::Limits {
+            max_storage_buffer_binding_size: default.max_storage_buffer_binding_size,
+            max_buffer_size: default.max_buffer_size,
+            ..adapter.limits()
+        },
         // SAFETY: the editor draws with mesh shaders as well.
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         ..Default::default()
@@ -121,6 +161,7 @@ struct Bench {
     queue: wgpu::Queue,
     pipeline: PreviewPipeline,
     preview: Preview,
+    texture: wgpu::Texture,
     target: wgpu::TextureView,
     size: (u32, u32),
 }
@@ -190,6 +231,48 @@ impl Bench {
         }
     }
 
+    /// Saves the last frame as a png file.
+    fn save(&self, path: &std::ffi::OsStr) {
+        let (width, height) = self.size;
+        let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * height),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            self.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            self.texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., |mapped| mapped.unwrap());
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let bytes = buffer.get_mapped_range(..).unwrap();
+        let rows = bytes.chunks(row as usize);
+        let pixels: Vec<u8> = rows
+            .flat_map(|row| &row[..width as usize * 4])
+            .copied()
+            .collect();
+        let file = std::fs::File::create(path).expect("the picture can be written");
+        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&pixels).unwrap();
+    }
+
     /// The passes of [`FRAMES`] frames.
     fn measure(&mut self, device: String) -> Times {
         self.preview.metrics = Metrics::Gpu;
@@ -218,11 +301,11 @@ fn main() {
         std::process::exit(2);
     };
     let hold = Hold::asked();
-    let mut document = Document::example();
-    if document.current() != graph && !document.open(&graph) {
-        eprintln!("there is no graph `{graph}`: {:?}", document.graphs());
+    let Some(document) = open(&graph) else {
+        let graphs = Document::example().graphs();
+        eprintln!("there is no graph `{graph}`: {FOREST:?}, {graphs:?}");
         std::process::exit(2);
-    }
+    };
     assert!(document.error().is_none(), "{:?}", document.error());
 
     let (device, queue, info) = device();
@@ -238,7 +321,7 @@ fn main() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let mut bench = Bench {
@@ -252,6 +335,7 @@ fn main() {
             metrics: Metrics::Off,
         },
         target: target.create_view(&Default::default()),
+        texture: target,
         size,
         device,
         queue,
@@ -259,6 +343,10 @@ fn main() {
     bench.settle(view);
     if let Some(hold) = hold {
         hold.draw(|| bench.frame());
+        return;
+    }
+    if let Some(path) = std::env::var_os("PICTURE") {
+        bench.save(&path);
         return;
     }
     let times = bench.measure(format!("{} {:?}", info.name, info.backend));

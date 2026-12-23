@@ -45,8 +45,8 @@ impl Case {
     }
 }
 
-/// Copies, tubes, and what artists see: two whole graphs in the editor.
-pub const CASES: [Case; 6] = [
+/// Copies, tubes, and what artists see: whole graphs in the editor.
+pub const CASES: [Case; 8] = [
     Case {
         kind: Kind::Example,
         benchmark: "frames",
@@ -56,6 +56,16 @@ pub const CASES: [Case; 6] = [
         kind: Kind::Example,
         benchmark: "frames",
         args: &["palace", "overview"],
+    },
+    Case {
+        kind: Kind::Example,
+        benchmark: "frames",
+        args: &["forest", "overview"],
+    },
+    Case {
+        kind: Kind::Example,
+        benchmark: "frames",
+        args: &["forest", "across"],
     },
     Case {
         kind: Kind::Example,

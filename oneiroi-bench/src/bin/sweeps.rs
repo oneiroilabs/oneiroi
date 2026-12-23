@@ -143,7 +143,7 @@ impl Bench {
         oneiroi_nodes::register(&mut registry);
         let mut executor = GpuExecutor::new(device.clone(), queue.clone());
         assert!(executor.is_supported(), "the device can not run graphs");
-        executor.set_small_on_cpu(0);
+        executor.set_placing(oneiroi_wgpu::Placing::Device);
         let mut engine = Engine::new(executor);
 
         let mut b = ProgramBuilder::new("sweeps");

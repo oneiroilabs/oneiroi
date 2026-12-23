@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 
 use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use oneiroi_core::{
+    cost,
     node::{
         DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
         PortDecl,
@@ -325,6 +326,7 @@ impl<T: ToNurbs> Ports<T> {
         reads: &[1],
         accepts: None,
         examples: &[Self::example],
+        work: cost::measure,
         stages: &[],
     }];
 

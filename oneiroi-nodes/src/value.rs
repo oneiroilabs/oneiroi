@@ -7,6 +7,7 @@ mod vector;
 
 use glam::Vec3;
 use oneiroi_core::{
+    cost,
     material::{CostOf, Fineness, FinenessOf, Known, Shaded, ShaderOp, Work, cheap},
     node::{
         DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
@@ -334,6 +335,7 @@ fn math(index: u32) -> f32 {
             || vec![words(&[30.0f32, -90.0, 200.0]), words(&[2.0f32]), vec![10]],
             || vec![words(&[30.0f32, -90.0, 200.0]), words(&[2.0f32]), vec![11]],
         ],
+        work: cost::write,
         stages: &[],
     }],
 };
@@ -414,6 +416,7 @@ fn combine(index: u32) -> vec3<f32> {
             },
             || vec![words(&[1.0f32]), Vec::new(), words(&[2.0f32])],
         ],
+        work: cost::write,
         stages: &[],
     }],
 };
@@ -511,6 +514,7 @@ fn separate_z(index: u32) -> f32 { return in_vectors(index).z; }
                 Vec3::new(-4.0, 5.5, 0.0),
             ])]
         }],
+        work: cost::write,
         stages: &[],
     }],
 };
@@ -604,6 +608,7 @@ fn mix_vectors(index: u32) -> vec3<f32> {
             },
             || vec![Vec::new(), words(&[Vec3::ONE]), words(&[Vec3::ZERO])],
         ],
+        work: cost::write,
         stages: &[],
     }],
 };

@@ -118,11 +118,14 @@ pub struct CullArgs {
     pub slots: u32,
     /// How many vertices a draw without mesh shaders has per element.
     pub vertices: u32,
+    /// Of copies which are fewer pixels across, only some are drawn, and larger
+    /// for it. 0 draws all.
+    pub thin_pixels: f32,
     /// See [`CopyArgs::places_offset`]: no `rows_each` if nothing is placed.
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
-    pub _padding: [u32; 2],
+    pub _padding: u32,
 }
 
 /// The uniform of [`scatter`](fn@super::scatter).
@@ -194,12 +197,13 @@ pub struct LodArgs {
     pub max_level: u32,
     /// How surfaces are coloured, see [`LodColors`](super::LodColors).
     pub debug: u32,
-    /// How many patches there are, unless they are copies: then the
-    /// culling says how many.
+    /// How many patches there are. For copies the culling says how many, and
+    /// this is how many the sorted list has room for.
     pub patches: u32,
-    /// How many patches there can be at most: as many as there are, or
-    /// every place of every copy. Each has a [record](LOD_RECORD_WORDS)
-    /// of its own, and the pieces it is cut into get records behind those.
+    /// How many patches can be looked at. Each of those gets a
+    /// [record](LOD_RECORD_WORDS), and the pieces it is cut into get records
+    /// behind all of those. Where they run out, patches of copies are drawn
+    /// with a single step, and left out if that is not enough for any of them.
     pub capacity: u32,
     /// How many records there are behind those, for the pieces of patches
     /// which are cut: a patch cut into `n` takes `n - 1` of them. Where
@@ -321,8 +325,11 @@ pub const LOD_TURNED_AWAY: u64 = LOD_SPLIT_TAKEN + 3;
 /// others were known to be too small for more than one step.
 pub const LOD_LOOKED: u64 = LOD_SPLIT_TAKEN + 4;
 
+/// How many patches asked for a record.
+pub const LOD_PATCHES_TAKEN: u64 = LOD_SPLIT_TAKEN + 5;
+
 /// How many pieces each bucket gets.
-pub const LOD_COUNTS: u64 = LOD_SPLIT_TAKEN + 5;
+pub const LOD_COUNTS: u64 = LOD_SPLIT_TAKEN + 6;
 
 /// How many pieces are sorted into each bucket so far.
 pub const LOD_CURSORS: u64 = LOD_COUNTS + LOD_BUCKETS;
@@ -340,7 +347,7 @@ pub const LOD_STATE_WORDS: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
 /// How far apart the states of the batches of a view are, in words: the
 /// state, at the alignment of offsets of storage bindings, since the draw
 /// of each batch binds its own as if it were all there is. Batch 0 has
-/// what all batches count together: how many extra records are taken,
+/// what all batches count together: how many records are taken,
 /// how many triangles, patches, ones turned away and looked at there are.
 pub const LOD_BATCH_WORDS: u64 = LOD_STATE_WORDS.div_ceil(64) * 64;
 

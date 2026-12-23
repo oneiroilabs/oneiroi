@@ -58,6 +58,57 @@ left out in the look, and triangles by the rasterizer. A material can ask for
 both faces, as leaves and grass do. The *facing* colours of the viewport show
 what is turned the wrong way in red.
 
+## Many copies
+
+A piece which is looked at has a record of 36 bytes. Reserving one for each patch
+of each copy, seen or not, crashed the editor: 180 cherry trees in the meadow
+needed more than the 128 MiB a device binds by default. The blossoms of 400 of
+them have 16.2 million patches, and in the views we measured none of those needed
+a record.
+- **Copies which skip the look have no record.** Their patches go right into the
+  sorted list, 4 bytes each. Its first bucket is the one of a single step and
+  starts at 0, so their places are known before anything is sorted, and the
+  sort does not go over them again.
+- **Which way such a patch goes around** is kept in its entry. The mesh shader
+  found it at first, from five more points: it took up to 135 instead of 89 vector
+  registers, so fewer of them ran at once, and small scenes were drawn 2 to 4%
+  slower.
+- **There are records for 2^20 pieces at most** where every patch can be drawn
+  with a single step. Should they run out, the rest is drawn with one: coarser,
+  but there.
+- **Spheres, and leaves which end in a point both ways,** would vanish with a
+  single step. They keep a record for each patch, up to what the device binds. Copies
+  beyond that are left out.
+- **Materials with one side** look at small copies as well while there is room
+  for all, since the look leaves out what faces away. With more copies than
+  that the rasterizer does it.
+
+## Far copies
+
+Blossoms of two pixels each still take two triangles for each of their 13
+patches. So copies smaller than 6 pixels are **thinned out**: the smaller they
+are, the fewer stay, and those are drawn larger, so that all together cover as
+much as before. This is the stochastic simplification of Cook et al. (2007).
+- **Which ones stay** follows from a number of the copy, not from the camera:
+  coming closer only adds some, which grow in. Nothing pops.
+- **At least one in 16 stays**, four times as large. Leaves used to vanish below
+  a pixel and left bare trees. Now they do so at a quarter of the size.
+- **Only in values of 8192 copies or more.** Fewer cost little, and are more
+  often things of their own, like the posts of a fence. Of entities which are
+  drawn at once in Bevy, it is how many copies each of them has, so that a tree
+  looks the same however many others there are.
+- The culling decides it, for each view on its own, so the shadow map has its own
+  selection. What it decides goes next to the row in the list of visible copies.
+
+A meadow with 800 trees went from 63 to 20 ms seen from above and from 172 to
+32 ms from within (RX 7800 XT at held clocks, 1440p). A million scattered copies,
+which are thinned out by their own generator already, take 1 to 2% longer: their
+size is read as well, though it is always 1.
+
+What is left there: leaves which end in a point both ways are looked at however
+small they are, since a single step of them covers nothing. They need two, which
+could be known without looking.
+
 ## Mesh shaders and vertices
 
 Both ways draw the same picture and are about equally fast: 2.59 ms each for a
@@ -91,6 +142,8 @@ saves about 1 ms per frame in the meadow.
 | Holding all points of a piece in one thread | It spilled registers into memory: 54 MB of writes per frame. A thread for each point took the look from 362 to 162 µs |
 | Finer steps for everything small | See the limit above |
 | Longer steps for small copies only | 4% faster. Measuring the error replaced it |
+| Asking for larger bindings in the fork of iced | It moves the crash to more trees, and 400 cherry trees would hold 2 GB of records |
+| Counting the visible copies first and making room for those | The CPU only learns the number by a readback |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
 **A trap:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
