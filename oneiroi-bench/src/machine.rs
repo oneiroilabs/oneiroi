@@ -82,10 +82,21 @@ pub fn gpu_device_or_why() -> Result<(wgpu::Device, wgpu::Queue, wgpu::AdapterIn
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = oneiroi_wgpu::instance_backends();
     descriptor.flags = oneiroi_wgpu::instance_flags();
+    let backends = descriptor.backends;
     let instance = wgpu::Instance::new(descriptor);
-    let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-            .map_err(|error| format!("no adapter: {error}"))?;
+    let adapter = match std::env::var("WGPU_ADAPTER_NAME") {
+        Ok(name) => pollster::block_on(instance.enumerate_adapters(backends))
+            .into_iter()
+            .find(|adapter| {
+                let found = adapter.get_info().name.to_lowercase();
+                found.contains(&name.to_lowercase())
+            })
+            .ok_or_else(|| format!("no adapter is called {name}"))?,
+        Err(_) => {
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .map_err(|error| format!("no adapter: {error}"))?
+        }
+    };
     let info = adapter.get_info();
     let wanted = oneiroi_wgpu::FEATURES
         | oneiroi_wgpu::images::IMAGE_FEATURES
