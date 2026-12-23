@@ -731,7 +731,7 @@ fn a_change_needs_every_start_on_one_side_and_enough_of_them() {
     assert_eq!(verdict(&steady, &steady), Verdict::Same);
     // One start among those of the other: this can be chance.
     let mixed = [106.0, 107.0, 101.5, 106.0, 108.0];
-    assert_eq!(verdict(&steady, &mixed), Verdict::Same);
+    assert_eq!(verdict(&steady, &mixed), Verdict::Unsteady);
     // Clearly apart, but too small to matter: 1% and 0.2 µs.
     assert_eq!(verdict(&[100.0; 5], &[101.0; 5]), Verdict::Same);
     assert_eq!(verdict(&[1.0; 5], &[1.2; 5]), Verdict::Same);
@@ -884,8 +884,8 @@ fn runs_of_different_setups_are_doubted() {
             Doubt::Device,
             Doubt::Clocks,
             Doubt::Benchmark,
-            Doubt::Speed,
-            Doubt::NoTimestamps
+            Doubt::NoTimestamps,
+            Doubt::Speed
         ]
     );
     // Captures against captures, never against timestamps: the captured
@@ -906,8 +906,12 @@ mod driving {
     };
 
     use crate::{
-        drive::{Job, drive},
+        check::{self, Checked, Side, check_case},
+        drive::{self, Held, Job},
+        history::History,
+        record::Record,
         run::Clocks,
+        times::Times,
     };
 
     /// Written by a shell: a process which another test starts would inherit
@@ -946,7 +950,7 @@ exec sleep "$ONEIROI_PERF_HOLD""#,
             starts: 1,
             captures: 1,
             dispatches: 100,
-            warm: Duration::from_millis(100),
+            warm: Some(Duration::from_millis(100)),
             patience: Duration::from_secs(20),
         };
         (job, log)
@@ -969,11 +973,14 @@ sleep 1; echo "panel ready" >> "$LOG"; echo "Capture API initialized successfull
 printf half > "$2"; sleep 1; printf whole >> "$2"
 exec sleep 60"#,
         );
-        let files = drive(std::slice::from_ref(&job)).unwrap().remove(0);
-        assert_eq!(files.clocks, Clocks::Stable);
-        assert_eq!(files.times.len(), 1);
-        assert_eq!(files.captures.len(), 2);
-        for capture in &files.captures {
+        let held = Held::stable(&job.panel).unwrap();
+        assert_eq!(Held::clocks(&held), Clocks::Stable);
+        let timed = drive::time(std::slice::from_ref(&job)).unwrap().remove(0);
+        assert_eq!(timed.times.len(), 1);
+        let captures = drive::capture(&job, timed.took, &|_| Ok(0)).unwrap();
+        drop(held);
+        assert_eq!(captures.len(), 2);
+        for capture in &captures {
             assert_eq!(std::fs::read_to_string(capture).unwrap(), "halfwhole");
         }
         let log = std::fs::read_to_string(log).unwrap();
@@ -1019,7 +1026,6 @@ while [ "$1" != "-o" ]; do shift; done
 echo capture > "$2""#,
         );
         first.starts = 3;
-        first.captures = 0;
         let second = Job {
             benchmark: first.benchmark.clone(),
             args: vec!["other".into()],
@@ -1027,9 +1033,9 @@ echo capture > "$2""#,
             out: first.out.join("against"),
             ..first
         };
-        let files = drive(&[first, second]).unwrap();
-        assert_eq!(files[0].times.len(), 3);
-        assert_ne!(files[0].times, files[1].times);
+        let timed = drive::time(&[first, second]).unwrap();
+        assert_eq!(timed[0].times.len(), 3);
+        assert_ne!(timed[0].times, timed[1].times);
         let log = std::fs::read_to_string(log).unwrap();
         let order: Vec<bool> = log
             .lines()
@@ -1052,9 +1058,214 @@ exit 0"#,
         for capture in ["capture-0.rgp", "capture-1.rgp"] {
             std::fs::write(job.out.join(capture), "stale").unwrap();
         }
-        let why = drive(std::slice::from_ref(&job)).err().unwrap();
+        let held = Held::stable(&job.panel).unwrap();
+        let why = drive::capture(&job, Duration::ZERO, &|_| Ok(0)).unwrap_err();
+        drop(held);
         assert!(why.contains("without a capture"), "{why}");
         let log = std::fs::read_to_string(log).unwrap();
         assert!(log.lines().last().unwrap().contains("normal"), "{log}");
+    }
+
+    /// A panel which logs what it is asked for, and captures right away.
+    const PANEL: &str = r#"echo "panel $*" >> "$LOG"
+while [ "$1" != "-o" ]; do shift; done
+echo capture > "$2""#;
+
+    /// The dispatches of every capture the panel was asked for.
+    fn dispatches(log: &Path) -> Vec<u32> {
+        let log = std::fs::read_to_string(log).unwrap_or_default();
+        log.lines()
+            .filter_map(|line| line.split_once("dispatch:1:"))
+            .map(|(_, rest)| rest.split(' ').next().unwrap().parse().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_capture_grows_until_a_whole_frame_fits() {
+        let (job, log) = job("grows", PANEL);
+        let lacks = std::cell::RefCell::new(vec![0, 0, 1, 3]);
+        let missing = |_: &Path| Ok(lacks.borrow_mut().pop().unwrap());
+        let captures = drive::capture(&job, Duration::ZERO, &missing).unwrap();
+        assert_eq!(captures.len(), 2);
+        // The second one starts with what the first one took.
+        assert_eq!(dispatches(&log), [100, 200, 400, 400]);
+    }
+
+    #[test]
+    fn a_pass_which_is_never_captured_is_not_waited_for() {
+        let (job, log) = job("never", PANEL);
+        drive::capture(&job, Duration::ZERO, &|_| Ok(1)).unwrap();
+        // Twice as much brought nothing new, and the next one knows.
+        assert_eq!(dispatches(&log), [100, 200, 200]);
+    }
+
+    #[test]
+    fn a_benchmark_is_captured_after_twice_the_time_it_took() {
+        let (mut job, log) = job("warm", PANEL);
+        job.warm = None;
+        drive::capture(&job, Duration::from_secs(7), &|_| Ok(0)).unwrap();
+        drive::capture(&job, Duration::ZERO, &|_| Ok(0)).unwrap();
+        let log = std::fs::read_to_string(log).unwrap();
+        let count = |delay: &str| log.matches(&format!("capture-delay {delay} ")).count();
+        assert_eq!((count("14000"), count("3000")), (2, 2), "{log}");
+    }
+
+    #[test]
+    fn a_benchmark_which_had_not_settled_is_captured_again_later() {
+        let (mut job, log) = job("settles", PANEL);
+        job.warm = Some(Duration::from_millis(100));
+        // Says how far it is, and takes a second.
+        job.benchmark = job.benchmark.with_file_name("slow");
+        script(
+            &job.benchmark,
+            r#"echo settling > "$ONEIROI_PERF_STATE"; sleep 1
+printf settled > "$ONEIROI_PERF_STATE"; exec sleep "$ONEIROI_PERF_HOLD""#,
+        );
+        drive::capture(&job, Duration::ZERO, &|_| Ok(0)).unwrap();
+        // The first one was too early, those after it are not.
+        assert_eq!(dispatches(&log), [100, 100, 100]);
+        let log = std::fs::read_to_string(log).unwrap();
+        let delays: Vec<u64> = log
+            .lines()
+            .filter_map(|line| line.split_once("capture-delay "))
+            .map(|(_, rest)| rest.split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(delays[0], 100);
+        assert!((1500..10_000).contains(&delays[1]), "{delays:?}");
+        assert_eq!(delays[2], delays[1]);
+    }
+
+    /// Checks a case whose pass `Prepass` takes 100 µs before, and each of
+    /// `after` in turn after, and how many captures that took.
+    fn check(name: &str, after: &[f64], clocks: Clocks) -> (Checked, usize) {
+        let (mut before, log) = job(&format!("{name}-before"), PANEL);
+        let (mut slower, _) = job(&format!("{name}-after"), PANEL);
+        slower.panel = before.panel.clone();
+        let bench = |job: &mut Job, lengths: &[f64]| {
+            let root = job.benchmark.parent().unwrap().to_path_buf();
+            for (start, length) in lengths.iter().enumerate() {
+                let mut times = Times {
+                    device: "Test GPU".into(),
+                    ..Times::default()
+                };
+                times.push([("Prepass", 0.0, *length), ("Draw Pass", 200.0, 300.0)]);
+                times.save(&root.join(format!("start-{start}"))).unwrap();
+            }
+            job.benchmark = root.join("timed");
+            script(
+                &job.benchmark,
+                &format!(
+                    r#"cd '{}'
+[ -z "$ONEIROI_PERF_TIMES" ] && exec sleep "$ONEIROI_PERF_HOLD"
+start=$(cat count 2> /dev/null || echo 0)
+echo $((start + 1)) > count
+cp "start-$start" "$ONEIROI_PERF_TIMES""#,
+                    root.display()
+                ),
+            );
+            job.starts = 5;
+        };
+        bench(&mut before, &[100.0, 101.0, 99.0, 100.0, 100.0].repeat(2));
+        bench(&mut slower, after);
+        let [before, after] = [(&before, "a"), (&slower, "b")];
+        let side = |(job, commit)| Side { job, commit };
+        // What the capture says does not matter here, only that it is there.
+        let decode = |_: &Path| Ok(Record::new("capture", &super::frame(super::stage())));
+        let checked = check_case(
+            "case",
+            Some(side(before)),
+            side(after),
+            clocks,
+            true,
+            &decode,
+        )
+        .unwrap();
+        (checked, dispatches(&log).len())
+    }
+
+    #[test]
+    fn only_a_pass_slower_in_both_rounds_is_captured_on_both_builds() {
+        let slow = [120.0, 121.0, 119.0, 120.0, 122.0];
+        let same = [100.0, 99.0, 101.0, 100.0, 100.0];
+
+        let (checked, captures) = check("same", &same, Clocks::Stable);
+        assert!(!checked.slower());
+        assert_eq!((checked.passing.len(), captures), (0, 0));
+
+        // Slower once is chance, and nothing is captured for it.
+        let (checked, captures) = check("once", &[slow, same].concat(), Clocks::Stable);
+        assert!(!checked.slower());
+        assert_eq!(
+            (checked.passing.as_slice(), captures),
+            (&["Prepass".to_string()][..], 0)
+        );
+
+        // Counters and instructions, for each build.
+        let (checked, captures) = check("twice", &[slow, slow].concat(), Clocks::Stable);
+        let changes = checked.changes.as_ref().unwrap();
+        let slower: Vec<_> = changes.slower().map(|p| p.label.as_deref()).collect();
+        assert_eq!((slower, captures), (vec![Some("Prepass")], 4));
+        assert_eq!(checked.before.unwrap().captures.len(), 2);
+        assert_eq!(checked.after.captures.len(), 2);
+
+        // Faster is no reason either.
+        let fast = [80.0, 81.0, 79.0, 80.0, 80.0];
+        let (checked, captures) = check("faster", &fast, Clocks::Stable);
+        assert!(!checked.slower());
+        assert_eq!(captures, 0);
+    }
+
+    #[test]
+    fn a_frame_which_may_be_slower_is_not_passed_over() {
+        // The prepass ends after the draw in all starts but one, so the
+        // frame, which takes 300 µs before, is longer in all but that one.
+        let spread = [250.0, 330.0, 332.0, 331.0, 330.0];
+        let (checked, _) = check("spread", &spread.repeat(2), Clocks::Stable);
+        let text = crate::report::check(&[checked]);
+        assert!(text.contains("**case may be slower**"), "{text}");
+
+        let (checked, _) = check("steady", &[100.0; 5], Clocks::Stable);
+        let text = crate::report::check(&[checked]);
+        assert!(!text.contains("may be slower"), "{text}");
+    }
+
+    #[test]
+    fn only_times_at_held_clocks_are_kept_next_to_those_of_other_cases() {
+        let root = std::env::temp_dir().join(format!("oneiroi-perf-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let same = [100.0, 99.0, 101.04, 100.0, 100.0];
+        let (mut checked, _) = check("kept", &same, Clocks::Stable);
+        let path = check::keep(&root, std::slice::from_ref(&checked))
+            .unwrap()
+            .unwrap();
+        assert_eq!(path, root.join("test-gpu.json"));
+
+        checked.case = "other".into();
+        checked.after.clocks = Clocks::Normal;
+        assert_eq!(
+            check::keep(&root, std::slice::from_ref(&checked)).unwrap(),
+            None
+        );
+        checked.after.clocks = Clocks::Stable;
+        checked.after.commit = "b-dirty".into();
+        assert_eq!(
+            check::keep(&root, std::slice::from_ref(&checked)).unwrap(),
+            None
+        );
+        checked.after.commit = "b".into();
+        check::keep(&root, &[checked]).unwrap();
+        let history = History::load(&root, "Test GPU").unwrap();
+        assert_eq!(history.cases.keys().collect::<Vec<_>>(), ["case", "other"]);
+        let kept = &history.cases["case"];
+        assert_eq!((kept.commit.as_str(), kept.frame), ("b", 300.0));
+        assert_eq!(kept.passes["Prepass"], 100.0);
+    }
+
+    #[test]
+    fn a_capture_lacks_the_passes_it_does_not_hold() {
+        let record = Record::new("capture", &super::frame(super::stage()));
+        let labels = ["Prepass", "Draw Pass", "Shadow Pass"].map(String::from);
+        assert_eq!(record.missing(&labels), 1);
+        assert_eq!(record.missing(&labels[..2]), 0);
     }
 }

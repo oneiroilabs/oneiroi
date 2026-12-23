@@ -29,7 +29,7 @@ use oneiroi_nodes::{
     instance::Align,
     primitive::dim3::{Plane, Sphere},
 };
-use oneiroi_perf::times::{HOLD, TIMES, Times};
+use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};
 use oneiroi_wgpu::{
     AutoDetail, CopiedShape, DrawSource, DrawView, GroupOffsets, Scattered,
@@ -52,6 +52,8 @@ const WARM: usize = 30;
 const FRAMES: usize = 100;
 
 fn main() {
+    // `oneiroi-perf` asks for one case, either to hold or to measure.
+    let asked = Hold::asked();
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = oneiroi_wgpu::instance_backends();
     descriptor.flags = oneiroi_wgpu::instance_flags();
@@ -115,20 +117,13 @@ fn main() {
                 .collect::<Vec<u64>>(),
         )
     };
-    // `oneiroi-perf` asks for one case, either to hold or to measure.
-    let held = std::env::var(HOLD).ok();
     let times_file = std::env::var_os(TIMES);
     let hold = match (numbers("--hold").as_deref(), numbers("--case").as_deref()) {
         (Some(&[thousands, view, seconds]), None) => {
             Some((thousands as u32, view as usize, seconds))
         }
-        (None, Some(&[thousands, view])) => {
-            let seconds = held.as_ref().map_or(0, |held| {
-                held.parse().expect("seconds to hold the case for")
-            });
-            Some((thousands as u32, view as usize, seconds))
-        }
-        (None, None) if held.is_none() && times_file.is_none() => None,
+        (None, Some(&[thousands, view])) => Some((thousands as u32, view as usize, 0)),
+        (None, None) if asked.is_none() && times_file.is_none() => None,
         _ => panic!("--hold <thousands> <view> <seconds> or --case <thousands> <view>"),
     };
 
@@ -165,27 +160,30 @@ fn main() {
             }),
         ];
         for (view, (name, camera)) in views.into_iter().enumerate() {
-            let frames_wanted = match hold {
-                Some((_, held, _)) if held != view => continue,
-                Some((_, _, seconds)) if seconds > 0 => {
-                    println!("holding {thousands}k, {name}, for {seconds} s");
-                    let until = Instant::now() + Duration::from_secs(seconds);
-                    while Instant::now() < until {
-                        meadow.prepare(&mut renderer, &device, &queue, &registry, &camera);
-                        let mut encoder = device.create_command_encoder(&Default::default());
-                        clear(&mut encoder, &target);
-                        renderer.render_all(&mut encoder, &target, None);
-                        queue.submit([encoder.finish()]);
-                        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-                    }
-                    if held.is_some() {
-                        return;
-                    }
-                    FRAMES
-                }
-                _ => FRAMES,
+            if hold.is_some_and(|(_, held, _)| held != view) {
+                continue;
+            }
+            let mut draw = || {
+                meadow.prepare(&mut renderer, &device, &queue, &registry, &camera);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                clear(&mut encoder, &target);
+                renderer.render_all(&mut encoder, &target, None);
+                queue.submit([encoder.finish()]);
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             };
-            let mut frames = Vec::with_capacity(frames_wanted);
+            if let Some(asked) = &asked {
+                (0..WARM).for_each(|_| draw());
+                asked.draw(draw);
+                return;
+            }
+            if let Some((_, _, seconds)) = hold.filter(|&(_, _, seconds)| seconds > 0) {
+                println!("holding {thousands}k, {name}, for {seconds} s");
+                let until = Instant::now() + Duration::from_secs(seconds);
+                while Instant::now() < until {
+                    draw();
+                }
+            }
+            let mut frames = Vec::with_capacity(FRAMES);
             let mut prepares = Vec::with_capacity(FRAMES);
             for frame in 0..WARM + FRAMES {
                 let start = Instant::now();
@@ -219,7 +217,10 @@ fn main() {
             // the timestamps waits for the device.
             if renderer.stage.time_passes(&device, &queue) {
                 let mut times: Vec<(&'static str, Vec<Duration>)> = Vec::new();
-                let mut frames = Times::default();
+                let mut frames = Times {
+                    device: format!("{} {:?}", info.name, info.backend),
+                    ..Times::default()
+                };
                 for _ in 0..FRAMES {
                     meadow.prepare(&mut renderer, &device, &queue, &registry, &camera);
                     let mut encoder = device.create_command_encoder(&Default::default());

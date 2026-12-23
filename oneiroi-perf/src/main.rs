@@ -24,6 +24,16 @@
 //! `--against` it is compared with another build of the benchmark instead,
 //! whose starts take turns with its own.
 //!
+//! `cargo run --release -p oneiroi-perf -- check [--panel <directory>]
+//! [--base <branch>] [--only <text>] [--starts <n>] [--out <directory>]`
+//!
+//! Compares the branch which is checked out with where it left `--base`
+//! (default `origin/main`), over the cases of [`oneiroi_perf::check`]. A
+//! case is captured on both only if it got slower. The times are kept in
+//! `benchmarks/frames`, to be committed with the branch, unless something
+//! is not committed yet. Without the panel it only times, at whatever clocks
+//! the GPU picks, and keeps nothing. It exits with 2 if something got slower.
+//!
 //! `cargo run --release -p oneiroi-perf -- compare <before.json>
 //! <after.json> [--json]` compares two runs kept before.
 
@@ -34,20 +44,25 @@ use std::{
 };
 
 use oneiroi_perf::{
+    check::{self, Options},
     compare::compare,
-    drive::{Files, Job, drive},
+    drive::{self, Held, Job, Timed},
+    history::file_name,
     record::Record,
     report,
     rules::{self, Analysis},
-    run::{self, Run, Summary},
+    run::{self, Clocks, Run, Summary},
     times::Times,
 };
-use oneiroi_rgp::capture;
 use serde::Serialize;
+
+/// The directory of the Radeon Developer Tool Suite.
+const PANEL: &str = "ONEIROI_PERF_PANEL";
 
 const USAGE: &str = "\
 usage: oneiroi-perf <capture.rgp | saved.json>... [--min <µs>] [--save <directory>] [--json]
        oneiroi-perf run --panel <directory> [--out <directory>] [--against <other build>] [--accept] [--starts <n>] [--captures <n>] [--dispatches <n>] [--warm <s>] [--min <µs>] [--json] -- <benchmark> [<arguments>]
+       oneiroi-perf check [--panel <directory>] [--base <branch>] [--only <text>] [--starts <n>] [--out <directory>]
        oneiroi-perf compare <before.json> <after.json> [--json]";
 
 #[derive(Serialize)]
@@ -66,6 +81,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.split_first() {
         Some((first, rest)) if first == "run" => measure(rest),
+        Some((first, rest)) if first == "check" => check_branch(rest),
         Some((first, rest)) if first == "compare" => compare_saved(rest),
         _ => read(&args),
     };
@@ -107,11 +123,12 @@ fn read(args: &[String]) -> Result<(), String> {
 }
 
 fn measure(args: &[String]) -> Result<(), String> {
-    let mut panel = std::env::var_os("ONEIROI_PERF_PANEL").map(PathBuf::from);
+    let mut panel = std::env::var_os(PANEL).map(PathBuf::from);
     let mut out = PathBuf::from("profiles/run");
     let mut against = None;
     let mut accept = false;
-    let (mut starts, mut captures, mut dispatches, mut warm) = (5, 5, 100, 15);
+    let (mut starts, mut captures, mut dispatches) = (5, 5, 100);
+    let mut warm = None;
     let mut min = None;
     let mut json = false;
     let mut args = args.iter();
@@ -124,7 +141,7 @@ fn measure(args: &[String]) -> Result<(), String> {
             "--starts" => starts = number(args.next())?,
             "--captures" => captures = number(args.next())?,
             "--dispatches" => dispatches = number(args.next())?,
-            "--warm" => warm = number(args.next())?,
+            "--warm" => warm = Some(number(args.next())?),
             "--min" => min = Some(number(args.next())?),
             "--json" => json = true,
             "--" => break,
@@ -134,9 +151,7 @@ fn measure(args: &[String]) -> Result<(), String> {
     let benchmark = PathBuf::from(args.next().ok_or(USAGE)?);
     let args: Vec<String> = args.cloned().collect();
     let panel = panel.ok_or("--panel names the directory of the Radeon Developer Tool Suite")?;
-    let panel = panel
-        .join("RadeonDeveloperPanelCLI")
-        .with_extension(std::env::consts::EXE_EXTENSION);
+    let panel = command_line(&panel);
     let job = |benchmark: PathBuf, out: PathBuf| Job {
         benchmark,
         args: args.clone(),
@@ -145,19 +160,20 @@ fn measure(args: &[String]) -> Result<(), String> {
         starts,
         captures,
         dispatches,
-        warm: Duration::from_secs(warm),
+        warm: warm.map(Duration::from_secs),
         patience: Duration::from_secs(60),
     };
     let mut jobs = vec![job(benchmark, out.clone())];
     if let Some(against) = against {
         jobs.push(job(against, out.join("against")));
     }
-    let files = drive(&jobs)?;
+    let held = Held::stable(&jobs[0].panel)?;
     let mut runs = jobs
         .iter()
-        .zip(&files)
-        .map(|(job, files)| collect(job, files))
+        .zip(drive::time(&jobs)?)
+        .map(|(job, timed)| collect(job, &timed, Held::clocks(&held)))
         .collect::<Result<Vec<Run>, String>>()?;
+    drop(held);
     let other = runs.drain(1..).next();
     let run = runs.remove(0);
     let baseline = baseline_path(&run);
@@ -187,8 +203,16 @@ fn measure(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads what `job` left behind, and keeps it as one file next to it.
-fn collect(job: &Job, files: &Files) -> Result<Run, String> {
+/// The panel without a window in `directory`.
+fn command_line(directory: &Path) -> PathBuf {
+    directory
+        .join("RadeonDeveloperPanelCLI")
+        .with_extension(std::env::consts::EXE_EXTENSION)
+}
+
+/// Captures `job` and puts that together with its times, kept as one file
+/// next to them.
+fn collect(job: &Job, timed: &Timed, clocks: Clocks) -> Result<Run, String> {
     fn all<T>(
         paths: &[PathBuf],
         read: impl Fn(&Path) -> Result<T, String>,
@@ -198,16 +222,61 @@ fn collect(job: &Job, files: &Files) -> Result<Run, String> {
     }
     let name = job.benchmark.file_stem().unwrap_or_default();
     let name = [name.to_string_lossy().into_owned()];
-    let run = Run {
+    let mut run = Run {
         version: run::VERSION,
         benchmark: [&name[..], &job.args].concat().join(" "),
         commit: commit(),
-        clocks: files.clocks,
-        times: all(&files.times, Times::load)?,
-        captures: all(&files.captures, decode)?,
+        clocks,
+        times: all(&timed.times, Times::load)?,
+        captures: Vec::new(),
     };
+    let missing = |path: &Path| Ok(Record::decode(path)?.missing(run.labels()));
+    let captures = drive::capture(job, timed.took, &missing)?;
+    run.captures = all(&captures, Record::decode)?;
     write(&job.out.join("run.json"), &run)?;
     Ok(run)
+}
+
+/// What the program exits with when a check found something slower.
+const SLOWER: i32 = 2;
+
+fn check_branch(args: &[String]) -> Result<(), String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut options = Options {
+        panel: std::env::var_os(PANEL).map(PathBuf::from),
+        base: "origin/main".into(),
+        only: None,
+        starts: 5,
+        out: root.join("profiles/check"),
+        root,
+    };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = args.next().ok_or(USAGE)?;
+        match arg.as_str() {
+            "--panel" => options.panel = Some(value.into()),
+            "--base" => options.base = value.clone(),
+            "--only" => options.only = Some(value.clone()),
+            "--starts" => options.starts = number(Some(value))?,
+            "--out" => options.out = value.into(),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    options.panel = options.panel.map(|panel| command_line(&panel));
+    if options.panel.is_none() {
+        eprintln!("without `--panel` the clocks are not held, and nothing is captured or kept");
+    }
+    let checked = check::check(&options, &mut |checked| {
+        println!("{}", report::checked(checked));
+    })?;
+    println!("{}", report::check(&checked));
+    if let Some(kept) = check::keep(&options.root.join("benchmarks/frames"), &checked)? {
+        println!("The times are kept in {}.", kept.display());
+    }
+    if checked.iter().any(|checked| checked.slower()) {
+        std::process::exit(SLOWER);
+    }
+    Ok(())
 }
 
 fn compare_saved(args: &[String]) -> Result<(), String> {
@@ -235,17 +304,10 @@ fn compare_saved(args: &[String]) -> Result<(), String> {
 /// Where the baseline of the GPU and case of `run` is kept.
 fn baseline_path(run: &Run) -> PathBuf {
     let device = run.captures.first().map_or("", |c| &c.device);
-    let mut name = String::new();
-    for c in format!("{device} {}", run.benchmark).chars() {
-        if c.is_ascii_alphanumeric() {
-            name.push(c.to_ascii_lowercase());
-        } else if !name.ends_with('-') {
-            name.push('-');
-        }
-    }
+    let name = file_name(&format!("{device} {}", run.benchmark));
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../benchmarks/profiles")
-        .join(format!("{}.json", name.trim_matches('-')))
+        .join(format!("{name}.json"))
 }
 
 fn analyze(input: Input) -> Analyzed {
@@ -284,7 +346,7 @@ fn print(all: &[Analyzed], min: Option<f64>, json: bool) {
 
 fn load(path: &Path) -> Result<Input, String> {
     if path.extension().is_none_or(|extension| extension != "json") {
-        return decode(path).map(Input::Capture);
+        return Record::decode(path).map(Input::Capture);
     }
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
     #[derive(serde::Deserialize)]
@@ -296,14 +358,6 @@ fn load(path: &Path) -> Result<Input, String> {
         Some(_) => Run::load(&text).map(Input::Run),
         None => Record::load(&text).map(Input::Capture),
     }
-}
-
-fn decode(path: &Path) -> Result<Record, String> {
-    let file = std::fs::read(path).map_err(|error| error.to_string())?;
-    let options = capture::Options { instructions: true };
-    let capture = capture::read_with(&file, options).map_err(|error| error.to_string())?;
-    let name = path.file_stem().unwrap_or_default().to_string_lossy();
-    Ok(Record::new(&name, &capture))
 }
 
 fn write(path: &Path, value: &impl Serialize) -> Result<(), String> {

@@ -3,9 +3,12 @@
 //! at, submits most of all.
 //!
 //! A benchmark `oneiroi-perf run` can drive looks at two variables:
-//! [`TIMES`] and [`HOLD`].
+//! [`TIMES`] and [`HOLD`], the latter with [`Hold`].
 
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,9 +19,54 @@ pub const TIMES: &str = "ONEIROI_PERF_TIMES";
 /// exit, for a profiler to capture. It may be killed before.
 pub const HOLD: &str = "ONEIROI_PERF_HOLD";
 
+/// Names a file in which a benchmark that holds its case says how far it
+/// is, see [`Hold`].
+pub const STATE: &str = "ONEIROI_PERF_STATE";
+/// In that file once every frame is like the one before.
+pub const SETTLED: &str = "settled";
+
+/// Asks a benchmark to draw its case until it is captured. A profiler slows
+/// compiling down, so only the benchmark knows from when on that is worth it.
+pub struct Hold {
+    time: Duration,
+    state: Option<PathBuf>,
+}
+
+impl Hold {
+    /// What [`HOLD`] asks for, if it is set. Call it before anything is
+    /// drawn: from then on the benchmark is known to say when it settled.
+    pub fn asked() -> Option<Self> {
+        let seconds = std::env::var(HOLD).ok()?;
+        let hold = Self {
+            time: Duration::from_secs(seconds.parse().expect("seconds to hold the case for")),
+            state: std::env::var_os(STATE).map(PathBuf::from),
+        };
+        hold.say("settling");
+        Some(hold)
+    }
+
+    /// Calls `frame` over and over. All of them are alike.
+    pub fn draw(&self, mut frame: impl FnMut()) {
+        self.say(SETTLED);
+        let until = Instant::now() + self.time;
+        while Instant::now() < until {
+            frame();
+        }
+    }
+
+    fn say(&self, state: &str) {
+        if let Some(path) = &self.state {
+            std::fs::write(path, state).expect("the state can be written");
+        }
+    }
+}
+
 /// The passes of many frames, a column for each value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Times {
+    /// The GPU and the API it was used with, if the benchmark says so.
+    #[serde(default)]
+    pub device: String,
     /// The labels of passes, each once.
     pub labels: Vec<String>,
     /// Where each frame starts in the columns below.

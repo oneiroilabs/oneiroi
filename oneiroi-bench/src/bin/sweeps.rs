@@ -7,7 +7,7 @@
 //!
 //! Drives with `oneiroi-perf run`, see `oneiroi_perf::times`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use glam::{Affine3A, Vec3};
 use oneiroi_core::{
@@ -20,7 +20,7 @@ use oneiroi_nodes::{
     curve::{ControlPoint, NURBS_BATCH, SWEEP_BATCH, TubePatch, nurbs::CurveSegment, polyline},
     primitive::CIRCLE,
 };
-use oneiroi_perf::times::{HOLD, TIMES, Times};
+use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};
 use oneiroi_wgpu::{AutoDetail, DrawSource, DrawView, GpuExecutor, shader::LodColors};
 
@@ -61,7 +61,8 @@ fn case() -> Option<(Case, usize)> {
     Some((case, tubes.parse().ok().filter(|&tubes| tubes > 0)?))
 }
 
-fn device() -> (wgpu::Device, wgpu::Queue) {
+/// A device and its name.
+fn device() -> (wgpu::Device, wgpu::Queue, String) {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = oneiroi_wgpu::instance_backends();
     descriptor.flags = oneiroi_wgpu::instance_flags();
@@ -77,14 +78,15 @@ fn device() -> (wgpu::Device, wgpu::Queue) {
         | oneiroi_wgpu::FEATURES;
     let info = adapter.get_info();
     println!("{} ({:?}, {})", info.name, info.backend, info.driver_info);
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
         required_limits: adapter.limits(),
         // SAFETY: tubes are drawn as the editor does, with mesh shaders.
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         ..Default::default()
     }))
-    .expect("a device")
+    .expect("a device");
+    (device, queue, format!("{} {:?}", info.name, info.backend))
 }
 
 /// The control points of `tubes` spines, side by side on a square, and
@@ -123,6 +125,7 @@ fn scales(count: usize) -> (Vec<CurveSegment>, Vec<u32>) {
 struct Bench {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    device_name: String,
     registry: NodeRegistry,
     engine: Engine<GpuExecutor>,
     instance: Instance,
@@ -135,7 +138,7 @@ struct Bench {
 
 impl Bench {
     fn new(case: Case, tubes: usize) -> Self {
-        let (device, queue) = device();
+        let (device, queue, device_name) = device();
         let mut registry = NodeRegistry::new();
         oneiroi_nodes::register(&mut registry);
         let mut executor = GpuExecutor::new(device.clone(), queue.clone());
@@ -216,6 +219,7 @@ impl Bench {
             target: target.create_view(&Default::default()),
             device,
             queue,
+            device_name,
             registry,
             engine,
             instance,
@@ -287,7 +291,10 @@ impl Bench {
         };
         assert!(timed, "the device has no timestamps");
         let us = |time: Duration| time.as_secs_f64() * 1e6;
-        let mut times = Times::default();
+        let mut times = Times {
+            device: self.device_name.clone(),
+            ..Times::default()
+        };
         for frame in 0..WARM + FRAMES {
             self.frame(case);
             let passes = match case {
@@ -328,13 +335,13 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    let hold = Hold::asked();
     let mut bench = Bench::new(case, tubes);
-    if let Ok(held) = std::env::var(HOLD) {
-        let seconds = held.parse().expect("seconds to hold the case for");
-        let until = Instant::now() + Duration::from_secs(seconds);
-        while Instant::now() < until {
+    if let Some(hold) = hold {
+        for _ in 0..WARM {
             bench.frame(case);
         }
+        hold.draw(|| bench.frame(case));
         return;
     }
     let times = bench.measure(case);

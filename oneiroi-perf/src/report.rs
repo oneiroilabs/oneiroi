@@ -3,6 +3,7 @@
 use std::fmt::Write;
 
 use crate::{
+    check::{Checked, FRAME},
     compare::{Comparison, Doubt, Verdict},
     record::Record,
     rules::{Analysis, Confidence, Evidence, Finding, Missing, Rule, Unchecked, unexplained},
@@ -159,7 +160,7 @@ pub fn comparison(a: &Run, b: &Run, comparison: &Comparison) -> String {
         let _ = writeln!(
             out,
             "| {} | {} | {} | {change} | {} |",
-            pass.label.as_deref().map_or("whole frame".into(), cell),
+            pass.label.as_deref().map_or(FRAME.into(), cell),
             time(pass.before),
             time(pass.after),
             match pass.verdict {
@@ -168,6 +169,7 @@ pub fn comparison(a: &Run, b: &Run, comparison: &Comparison) -> String {
                 Verdict::Slower => "**slower**",
                 Verdict::Unknown => "too few runs to say",
                 Verdict::Only => "only in one",
+                Verdict::Unsteady => "starts vary more",
             }
         );
     }
@@ -199,6 +201,89 @@ pub fn comparison(a: &Run, b: &Run, comparison: &Comparison) -> String {
                 problem.at_stake
             );
         }
+    }
+    out
+}
+
+/// What a check found out about one case.
+pub fn checked(checked: &Checked) -> String {
+    let mut out = String::new();
+    match (&checked.before, &checked.changes) {
+        (Some(before), Some(changes)) => {
+            out += &comparison(before, &checked.after, changes);
+        }
+        _ => {
+            let _ = writeln!(out, "# {}", checked.case);
+            let _ = writeln!(out);
+            let _ = writeln!(out, "Nothing to compare with: the base does not have it.");
+            let _ = writeln!(out);
+            for label in checked.after.labels() {
+                let length = checked.after.length(label).unwrap_or(0.0);
+                let _ = writeln!(out, "- {label}: {length:.1} µs");
+            }
+        }
+    }
+    if !checked.passing.is_empty() {
+        let passes = checked.passing.join(", ");
+        let _ = writeln!(
+            out,
+            "Slower only when first measured, not again: {passes}. That is chance."
+        );
+    }
+    out
+}
+
+/// All cases of a check at a glance.
+pub fn check(all: &[Checked]) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "# All cases");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "| case | before µs | after µs | change | slower |");
+    let _ = writeln!(out, "|---|---:|---:|---:|---|");
+    for checked in all {
+        let after = checked.after.whole();
+        let before = checked.before.as_ref().and_then(Run::whole);
+        let time = |time: Option<f64>| time.map_or(String::new(), |time| format!("{time:.1}"));
+        let change = before.zip(after).map_or(String::new(), |(before, after)| {
+            format!("{:+.1}%", 100.0 * (after / before - 1.0))
+        });
+        let slower: Vec<String> = checked
+            .changes
+            .iter()
+            .flat_map(Comparison::slower)
+            .map(|pass| pass.label.as_deref().map_or(FRAME.into(), cell))
+            .collect();
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {change} | {} |",
+            cell(&checked.case),
+            time(before),
+            time(after),
+            slower.join(", ")
+        );
+    }
+    let _ = writeln!(out);
+    let slower = all.iter().filter(|checked| checked.slower()).count();
+    let _ = match slower {
+        0 => writeln!(out, "Nothing got slower."),
+        _ => writeln!(out, "{slower} of {} cases got slower.", all.len()),
+    };
+    let unsteady = |checked: &&Checked| {
+        let mut passes = checked.changes.iter().flat_map(|changes| &changes.passes);
+        passes.any(|p| p.label.is_none() && p.verdict == Verdict::Unsteady && p.after > p.before)
+    };
+    for checked in all.iter().filter(unsteady) {
+        let _ = writeln!(
+            out,
+            "**{} may be slower**, but its starts vary more than that. Measure it again while nothing else runs.",
+            cell(&checked.case)
+        );
+    }
+    if all.iter().any(|c| c.after.clocks == Clocks::Normal) {
+        let _ = writeln!(
+            out,
+            "The clocks were not held stable: times vary with the load."
+        );
     }
     out
 }
