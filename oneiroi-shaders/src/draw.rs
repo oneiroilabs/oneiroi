@@ -8,11 +8,11 @@ use oneiroi_core::{
         MaterialSettings, SAMPLERS,
     },
     node::{Drawable, Topology},
-    shader::{
+    types::{CopyRow, DataType, TypeInfo},
+    wgsl::{
         PCG, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate,
         validate_with,
     },
-    types::{CopyRow, DataType, TypeInfo},
 };
 
 use super::{FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS};

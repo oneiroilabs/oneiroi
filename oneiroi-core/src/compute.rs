@@ -1,16 +1,32 @@
-//! The compute shaders which run the kernels of nodes, and the one which
-//! gathers parts together.
+//! Generates the compute shaders which run the kernels of nodes, and the one
+//! which gathers parts together.
+//!
+//! A node only brings the function which computes one element of its
+//! output. Everything around it is written here: the declarations of the
+//! data types, the functions which read the inputs out of the pages of the
+//! store, and the entry point which writes the output.
+
+mod distribute;
+#[cfg(test)]
+mod tests;
+
+pub use distribute::{distribute_surface, distribute_tree};
 
 use std::fmt::Write;
 
 use crate::{
     node::{GpuKernel, NodeDef},
-    shader::{
-        BINDLESS, ShaderError, WORKGROUP_SIZE, bindless, declare, layout::write_element,
-        read_element, validate_with,
-    },
     types::{CopyRow, DataType, TypeInfo},
+    wgsl::{ShaderError, bindless, declare, read_element, validate_with, write_element},
 };
+
+/// How many elements one workgroup of a generated compute shader covers.
+pub const WORKGROUP_SIZE: u32 = 64;
+
+/// How many words of calls one dispatch can see.
+pub const CALL_WINDOW: u32 = 1 << 14;
+
+const BINDLESS: &str = include_str!("compute/wgsl/bindless.wgsl");
 
 /// A compute shader which fills the output of one node, for any number
 /// of calls of that node at once.
@@ -22,7 +38,7 @@ use crate::{
 /// - group 0, binding 0: every page, a read-write `binding_array<Page>`
 ///   where a `Page` holds `words: array<u32>`
 /// - group 1, binding 0: the calls, a read-only `array<u32>` with a dynamic
-///   offset of at most [`CALL_WINDOW`](super::CALL_WINDOW) words. A binding array and a
+///   offset of at most [`CALL_WINDOW`] words. A binding array and a
 ///   dynamic offset can not share a group. A call is
 ///   [`call_words`](ComputeShader::call_words) long: page, offset and
 ///   length in words of every input, then page and offset of its output
@@ -49,7 +65,7 @@ pub fn stage_entry(index: usize) -> String {
 /// offset it copies from, how many words, page and offset it copies to,
 /// and what is added to each word after it is clamped to the last one:
 /// `min(word, clamp) + add`, see [`Piece`](crate::engine::GatherRange).
-pub const GATHER: &str = include_str!("wgsl/gather.wgsl");
+pub const GATHER: &str = include_str!("compute/wgsl/gather.wgsl");
 
 /// How many words a call of [`GATHER`] takes.
 pub const GATHER_CALL_WORDS: usize = 7;

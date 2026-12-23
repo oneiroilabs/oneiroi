@@ -22,9 +22,8 @@ use oneiroi_nodes::{
     surface::Surface,
 };
 use oneiroi_render::Renderer;
-use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial, shader::LodColors,
-};
+use oneiroi_shaders::LodColors;
+use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -357,7 +356,7 @@ fn more_patches_than_can_be_looked_at_are_all_drawn() {
     let single_step = (drawable.single_step)(&shape);
     let rows = sheets();
     let limit = device.limits().max_storage_buffer_binding_size;
-    let record = 4 * oneiroi_wgpu::shader::LOD_RECORD_WORDS;
+    let record = 4 * oneiroi_shaders::LOD_RECORD_WORDS;
     let patches = limit / record + 1;
     let times = patches.div_ceil((rows.len() * planes.len()) as u64) as usize;
     let many: Vec<u32> = shape.repeat(times);

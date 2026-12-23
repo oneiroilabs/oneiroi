@@ -1186,7 +1186,7 @@ mod tests {
         let mut checked = 0;
         for node in registry.iter() {
             for kernel in node.gpu {
-                oneiroi_core::shader::compute(node, kernel).unwrap_or_else(|e| panic!("{e}"));
+                oneiroi_core::compute::compute(node, kernel).unwrap_or_else(|e| panic!("{e}"));
                 checked += 1;
             }
         }

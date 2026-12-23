@@ -5,8 +5,7 @@ use oneiroi_core::{
     node::{Drawable, Topology},
     store::Handle,
 };
-
-use crate::shader::{DrawArgs, LodColors};
+use oneiroi_shaders::{DrawArgs, LodColors};
 
 use super::{
     AutoDetail, DrawStage, DrawView,

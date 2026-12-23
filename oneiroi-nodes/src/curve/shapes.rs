@@ -11,9 +11,9 @@ use oneiroi_core::{
         DeviceCaps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
-    shader::{ROTATE_WGSL, SIMILARITY_WGSL},
     types::{CopyRow, CopyTotal, DataType},
     wgsl,
+    wgsl::{ROTATE_WGSL, SIMILARITY_WGSL},
 };
 
 use super::nurbs::{CurveSegment, extract_segments, polyline_edges, polyline_segments};

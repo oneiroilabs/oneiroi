@@ -17,10 +17,10 @@ use oneiroi_core::{
         DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
-    shader::{ALIGNED_WGSL, PCG, ROTATE_WGSL, SIMILARITY_WGSL, VARIED_WGSL},
     tasks::TaskPool,
     types::{CopyRow, CopyTotal, DataType, Similarity, TypeInfo},
     wgsl,
+    wgsl::{ALIGNED_WGSL, PCG, ROTATE_WGSL, SIMILARITY_WGSL, VARIED_WGSL},
 };
 
 pub use oneiroi_core::types::Align;
@@ -285,8 +285,8 @@ macro_rules! realize_wgsl {
     };
     (@entries $body:literal) => {
         oneiroi_core::wgsl!(
-            oneiroi_core::shader::ROTATE_WGSL,
-            oneiroi_core::shader::SIMILARITY_WGSL,
+            oneiroi_core::wgsl::ROTATE_WGSL,
+            oneiroi_core::wgsl::SIMILARITY_WGSL,
             $body,
             "
 fn placement_of(t: Similarity) -> Placement {

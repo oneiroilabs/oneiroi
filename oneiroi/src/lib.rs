@@ -8,13 +8,15 @@
 pub use glam;
 #[doc(inline)]
 pub use oneiroi_core::{
-    cost, device, engine, key, material, node, program, shader, store, tasks, types, wgsl,
+    compute, cost, device, engine, key, material, node, program, store, tasks, types, wgsl,
     wgsl_words,
 };
 #[doc(inline)]
 pub use oneiroi_graph as graph;
 #[doc(inline)]
 pub use oneiroi_nodes as nodes;
+#[doc(inline)]
+pub use oneiroi_shaders as shaders;
 #[cfg(feature = "gpu")]
 #[doc(inline)]
 pub use oneiroi_wgpu as gpu;

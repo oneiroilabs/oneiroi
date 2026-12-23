@@ -4,9 +4,8 @@ use std::fmt::Write;
 
 use oneiroi_core::{
     node::{Drawable, Topology},
-    shader::{PCG, ShaderError, bindless, validate_with},
+    wgsl::{PCG, ShaderError, bindless, validate_with},
 };
-use wgpu::naga;
 
 use super::{
     WORKGROUPS_PER_ROW,

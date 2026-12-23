@@ -10,6 +10,7 @@ on:
       - oneiroi/**
       - oneiroi-core/**
       - oneiroi-nodes/**
+      - oneiroi-shaders/**
       - oneiroi-wgpu/**
       - oneiroi-graph/**
       - oneiroi-meta/**
@@ -22,6 +23,7 @@ on:
       - oneiroi/**
       - oneiroi-core/**
       - oneiroi-nodes/**
+      - oneiroi-shaders/**
       - oneiroi-wgpu/**
       - oneiroi-graph/**
       - oneiroi-meta/**

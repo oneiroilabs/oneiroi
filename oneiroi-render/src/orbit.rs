@@ -87,7 +87,7 @@ impl OrbitCamera {
 
 #[cfg(test)]
 mod tests {
-    use oneiroi_wgpu::shader::mirrors;
+    use oneiroi_shaders::mirrors;
 
     use super::*;
 

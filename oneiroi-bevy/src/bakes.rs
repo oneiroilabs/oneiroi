@@ -19,11 +19,11 @@ use oneiroi::{
         SharedMaterial,
         bake::{BakeMaterial, Baker},
         images::{ImageId, Images, image_access},
-        shader::{self, Looks},
         wgpu::{self, TextureView},
     },
     material::{AlphaMode, BAKED_ORDER, BakeDomain, BakePlan, MaterialSettings, baked_material},
     node::{Drawable, Topology},
+    shaders::{self, Looks},
     store,
 };
 
@@ -331,7 +331,7 @@ impl Bakes {
         let together = together.flat_map(|part| {
             [Looks::Same, Looks::Images].map(|looks| (part.value.drawable, part.material, looks))
         });
-        let slots = image_access(device) == shader::Images::Slots;
+        let slots = image_access(device) == shaders::Images::Slots;
         let mut all = true;
         for (drawable, material, looks) in alone.chain(together) {
             let material = material.and_then(|at| drawn.materials[at as usize].as_ref());

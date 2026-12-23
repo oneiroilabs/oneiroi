@@ -10,11 +10,10 @@ use std::{
 use oneiroi_core::{
     material::{Faces, MaterialSettings},
     node::{Drawable, Topology},
-    shader::ShaderError,
+    wgsl::ShaderError,
 };
-
-use crate::shader::{
-    self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, Looks, MATERIAL_BINDING,
+use oneiroi_shaders::{
+    DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, Looks, MATERIAL_BINDING,
     MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, lod_bucket_vertices,
 };
 
@@ -61,8 +60,8 @@ pub(super) fn compile(
     kind: Kind,
 ) -> Result<Pipeline, ShaderError> {
     let (wgsl, prepass) = match kind.lod() {
-        None => shader::draw(drawable).map(|shader| (shader.wgsl, None)),
-        Some(method) => shader::draw_lod(drawable, method).map(|shader| {
+        None => oneiroi_shaders::draw(drawable).map(|shader| (shader.wgsl, None)),
+        Some(method) => oneiroi_shaders::draw_lod(drawable, method).map(|shader| {
             let prepass = match prepass_views(device) {
                 Some(_) => shader.prepass,
                 None => shader.prepass_alone,
@@ -153,7 +152,7 @@ pub(super) enum Pass {
 /// brings: see [`DrawStage::use_host_light`].
 #[derive(Clone)]
 pub struct HostLight {
-    /// See [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS).
+    /// See [`HOST_LIGHT_GROUPS`](oneiroi_shaders::HOST_LIGHT_GROUPS).
     wgsl: Arc<str>,
     /// What it binds in those groups.
     layouts: Vec<wgpu::BindGroupLayout>,
@@ -162,11 +161,11 @@ pub struct HostLight {
 
 impl HostLight {
     /// The light `wgsl` computes from what is bound with `layouts`, see
-    /// [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS) for both: one layout
+    /// [`HOST_LIGHT_GROUPS`](oneiroi_shaders::HOST_LIGHT_GROUPS) for both: one layout
     /// for each of the groups it needs, from the first on.
     pub fn new(wgsl: Arc<str>, layouts: Vec<wgpu::BindGroupLayout>) -> Self {
         let mut hasher = DefaultHasher::new();
-        debug_assert!(layouts.len() <= shader::HOST_LIGHT_GROUPS.len());
+        debug_assert!(layouts.len() <= oneiroi_shaders::HOST_LIGHT_GROUPS.len());
         (&wgsl, &layouts).hash(&mut hasher);
         // 0 is no light.
         let id = hasher.finish().max(1);
@@ -243,12 +242,16 @@ pub(super) fn compile_material(
         (Pass::Depth, _) => Variant::MaskDepth(job.images, slots),
     };
     let wgsl = match (kind.lod(), variant) {
-        (None, Variant::OpaqueDepth) => shader::draw(&job.drawable).map(|shader| shader.wgsl),
-        (Some(method), Variant::OpaqueDepth) => {
-            shader::draw_lod(&job.drawable, method).map(|shader| shader.wgsl)
+        (None, Variant::OpaqueDepth) => {
+            oneiroi_shaders::draw(&job.drawable).map(|shader| shader.wgsl)
         }
-        (None, _) => shader::draw_with(&job.drawable, Some(material)).map(|shader| shader.wgsl),
-        (Some(method), _) => shader::draw_lod_with(&job.drawable, method, material),
+        (Some(method), Variant::OpaqueDepth) => {
+            oneiroi_shaders::draw_lod(&job.drawable, method).map(|shader| shader.wgsl)
+        }
+        (None, _) => {
+            oneiroi_shaders::draw_with(&job.drawable, Some(material)).map(|shader| shader.wgsl)
+        }
+        (Some(method), _) => oneiroi_shaders::draw_lod_with(&job.drawable, method, material),
     }?;
     // The depth of opaque materials is shared by those of either faces.
     let faces = match (kind, variant) {
@@ -815,7 +818,7 @@ impl DrawStage {
 
     /// Lights materials with `host` from now on. Until this is called, or with
     /// `None`, they are drawn in their own colour. Whoever draws binds what the
-    /// light needs to [`HOST_LIGHT_GROUPS`](shader::HOST_LIGHT_GROUPS) before
+    /// light needs to [`HOST_LIGHT_GROUPS`](oneiroi_shaders::HOST_LIGHT_GROUPS) before
     /// [`DrawStage::draw_in`]. Every light has shaders of its own, and until one
     /// is compiled what it is on is drawn without a material.
     pub fn use_host_light(&mut self, host: Option<HostLight>) {

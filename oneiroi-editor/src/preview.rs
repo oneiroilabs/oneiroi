@@ -22,20 +22,20 @@ use oneiroi_core::{
         default_baked_material, default_material, standard_material,
     },
     node::{NodeRegistry, Topology},
-    shader::ShaderError,
     store::Handle,
+    wgsl::ShaderError,
 };
 use oneiroi_render::{
     DetailBudget, MeshData, MeshPreview, Renderer,
     light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
     orbit::OrbitCamera,
 };
+use oneiroi_shaders::LodColors;
 use oneiroi_wgpu::{
     AutoDetail, DrawStage, DrawView, PipelineCache, SharedMaterial, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::ImageId,
     items::{DrawItem, Placed, slices_of},
-    shader::LodColors,
 };
 
 use crate::document::{PreviewContent, Scene, Session};

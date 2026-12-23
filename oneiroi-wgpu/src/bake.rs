@@ -10,17 +10,16 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use crate::{
+    background::Background,
+    images::{ImageId, Images},
+};
 use oneiroi_core::{
     material::{BakeImage, BakePlan, Prices},
     store::Handle,
 };
-
-use crate::shader::{
+use oneiroi_shaders::{
     IMAGE_SLOTS_BINDING, MATERIAL_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake,
-};
-use crate::{
-    background::Background,
-    images::{ImageId, Images},
 };
 
 /// How much GPU memory bakes take at most unless the host says otherwise:

@@ -5,11 +5,9 @@ use oneiroi_core::{
     store::Handle,
     types::{CopyRow, DataType},
 };
+use oneiroi_shaders::{CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS};
 
-use crate::{
-    images::ImageId,
-    shader::{CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS},
-};
+use crate::images::ImageId;
 
 use super::{
     DrawStage,
@@ -35,7 +33,7 @@ pub struct Copies<'a> {
 ///
 /// Every value has the shape of the drawable, or copies of it which are in `rows`.
 /// Each place makes as many copies as its value has: which those are is worked out
-/// where they are drawn, so a place takes no more than its [`Place`](crate::shader::Place), however many
+/// where they are drawn, so a place takes no more than its [`Place`](oneiroi_shaders::Place), however many
 /// copies its value has.
 #[derive(Debug, Clone, Copy)]
 pub struct Places<'a> {
@@ -47,9 +45,9 @@ pub struct Places<'a> {
     pub rows_each: u32,
     /// What the next two are in.
     pub table: &'a wgpu::Buffer,
-    /// A [`Place`](crate::shader::Place) for each.
+    /// A [`Place`](oneiroi_shaders::Place) for each.
     pub places: Handle,
-    /// A [`PlacedValue`](crate::shader::PlacedValue) for each value, and behind all of them the words of
+    /// A [`PlacedValue`](oneiroi_shaders::PlacedValue) for each value, and behind all of them the words of
     /// `elements` each of their groups starts and ends at.
     pub values: Handle,
     /// How many values there are.
@@ -69,7 +67,7 @@ pub struct Places<'a> {
     pub looks: &'a [u32],
     /// The images of the material of each value, one after the other in the order
     /// it reads them. Empty where they are the same for all, as they have to be
-    /// without [`Images::Bindless`](crate::shader::Images::Bindless).
+    /// without [`Images::Bindless`](oneiroi_shaders::Images::Bindless).
     pub images: &'a [ImageId],
 }
 
@@ -279,7 +277,7 @@ impl DrawStage {
 }
 
 /// The bindings a shader of copies has besides the others, see
-/// [`shader::draw`](fn@crate::shader::draw).
+/// [`draw`](fn@oneiroi_shaders::draw).
 pub(super) fn copy_entries(
     buffer: impl Fn(u32, wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry,
 ) -> [wgpu::BindGroupLayoutEntry; 4] {

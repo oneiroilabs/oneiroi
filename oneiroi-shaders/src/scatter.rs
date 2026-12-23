@@ -7,12 +7,12 @@
 use std::fmt::Write;
 
 use oneiroi_core::{
+    compute::distribute_surface,
     node::{Drawable, Topology},
-    shader::{
-        ALIGNED_WGSL, SIMILARITY_WGSL, ShaderError, VARIED_WGSL, declare, distribute_surface,
-        read_element, validate,
-    },
     types::{CopyRow, DataType, DistributeRecipe, TypeInfo},
+    wgsl::{
+        ALIGNED_WGSL, SIMILARITY_WGSL, ShaderError, VARIED_WGSL, declare, read_element, validate,
+    },
 };
 
 use super::{FRUSTUM, WORKGROUPS_PER_ROW};
