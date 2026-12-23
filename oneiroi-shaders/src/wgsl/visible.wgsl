@@ -25,33 +25,55 @@ fn visible_list(center: vec3<f32>, radius: f32, size: f32) -> u32 {
     return select(short + 1u, 0u, short == 3u);
 }
 
-// Takes the next place in `list`. Each counter has an atomic of its own: where all
-// threads of a wave add to the same one, the driver adds once for all of them, which
-// it can't where each thread picks one.
-fn visible_take(list: u32) -> u32 {
-    switch list {
-        case 0u: { return atomicAdd(&visible[0], 1u); }
-        case 1u: { return atomicAdd(&visible[1], 1u); }
-        case 2u: { return atomicAdd(&visible[2], 1u); }
-        default: { return atomicAdd(&visible[3], 1u); }
-    }
+// Which list a copy goes to and at how many times its size it is drawn, where
+// `list` is `NOT_VISIBLE` for one which is not drawn.
+struct Visible {
+    list: u32,
+    size: f32,
 }
 
-// Puts the copy of `row` into `wanted`, drawn at `size` times its size. Where there
-// is no room to look at more, it is drawn with the finest grid instead: that is only
-// done where there is one.
-fn visible_add(row: u32, size: f32, wanted: u32, rows: u32) {
-    var list = wanted;
-    var count = visible_take(list);
+const VISIBLE_LISTS: u32 = 4u;
+const NOT_VISIBLE: u32 = VISIBLE_LISTS;
+
+// How many places a workgroup takes in each list, and which is its first. All of
+// them are taken at once: when each thread did it for itself, they waited for each
+// other most of the time.
+var<workgroup> visible_taken: array<atomic<u32>, VISIBLE_LISTS>;
+var<workgroup> visible_first: array<u32, VISIBLE_LISTS>;
+
+// Takes `count` places in `list` and returns the first. Every thread of a workgroup
+// has to call it, once, also those with nothing for any list.
+fn visible_take(lane: u32, list: u32, count: u32) -> u32 {
+    var within = 0u;
+    if (list < VISIBLE_LISTS) {
+        within = atomicAdd(&visible_taken[list], count);
+    }
+    workgroupBarrier();
+    if (lane < VISIBLE_LISTS) {
+        let taken = atomicLoad(&visible_taken[lane]);
+        if (taken > 0u) {
+            visible_first[lane] = atomicAdd(&visible[lane], taken);
+        }
+    }
+    workgroupBarrier();
+    return visible_first[min(list, VISIBLE_LISTS - 1u)] + within;
+}
+
+// Puts the copy of `row` where `taken` in the list of `wanted` is. Where there is no
+// room to look at more, it is drawn with the finest grid instead: that is only done
+// where there is one.
+fn visible_put(row: u32, wanted: Visible, taken: u32, rows: u32) {
+    var list = wanted.list;
+    var count = taken;
     if (list == 0u && count >= args.most_looked_at) {
         list = 3u;
-        count = visible_take(list);
+        count = atomicAdd(&visible[3], 1u);
     }
     // Lists 0 and 1 share the first buffer, 2 and 3 the second.
     let half = (list >> 1u) * rows;
     let place = half + select(count, rows - 1u - count, (list & 1u) == 1u);
     atomicStore(&visible[VISIBLE_HEADER + place * 2u], row);
-    atomicStore(&visible[VISIBLE_HEADER + 1u + place * 2u], bitcast<u32>(size));
+    atomicStore(&visible[VISIBLE_HEADER + 1u + place * 2u], bitcast<u32>(wanted.size));
 }
 
 // How many copies there are to look at.
