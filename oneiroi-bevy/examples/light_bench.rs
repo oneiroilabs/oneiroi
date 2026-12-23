@@ -39,6 +39,10 @@ enum Of {
     Differ,
     /// Each entity in a colour of its own.
     Colours,
+    /// Stretched, each another way.
+    Stretched,
+    /// A trunk with 64 leaves, which are copies on points.
+    Trees,
     Bevys,
 }
 
@@ -82,12 +86,22 @@ fn main() {
         ("2000 objects, sun with shadows", 2000, shadows),
     ];
     for (name, count, lights) in lights {
-        for of in [Of::Ours, Of::Differ, Of::Colours, Of::Bevys] {
+        for of in [
+            Of::Ours,
+            Of::Differ,
+            Of::Colours,
+            Of::Stretched,
+            Of::Trees,
+            Of::Bevys,
+        ] {
             let who = match of {
                 Of::Ours => "ours",
                 Of::Differ if count > 1 => "all differ",
                 Of::Differ => continue,
                 Of::Colours => "other colours",
+                Of::Stretched if count > 1 => "stretched",
+                Of::Stretched => continue,
+                Of::Trees => "trees",
                 Of::Bevys => "bevy",
             };
             let name = format!("{name}, {who}");
@@ -120,6 +134,30 @@ fn coloured(registry: &NodeRegistry, oneiroi: &Oneiroi, index: usize) -> Program
     graph.connect(sphere, "surface", set, "shape").unwrap();
     graph.connect(look, "material", set, "material").unwrap();
     graph.add_output("surface", set, "shape").unwrap();
+    let context = Context {
+        registry,
+        programs: oneiroi.programs(),
+        graphs: &default(),
+    };
+    graph.lower(context).unwrap()
+}
+
+/// A sphere with smaller ones around it as copies.
+fn tree(registry: &NodeRegistry, oneiroi: &Oneiroi) -> Program {
+    let mut graph = Graph::new("tree");
+    let trunk = graph.add(SPHERE.id);
+    graph.set(trunk, "radius", 0.6f32).unwrap();
+    graph.add_output("trunk", trunk, "surface").unwrap();
+    let points = graph.add("points.grid");
+    graph.set(points, "count_x", 8u32).unwrap();
+    graph.set(points, "count_z", 8u32).unwrap();
+    graph.set(points, "spacing", 0.3f32).unwrap();
+    let leaf = graph.add(SPHERE.id);
+    graph.set(leaf, "radius", 0.13f32).unwrap();
+    let leaves = graph.add(instance::INSTANCE.id);
+    graph.connect(points, "points", leaves, "points").unwrap();
+    graph.connect(leaf, "surface", leaves, "shape").unwrap();
+    graph.add_output("leaves", leaves, "instances").unwrap();
     let context = Context {
         registry,
         programs: oneiroi.programs(),
@@ -211,6 +249,11 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
     let look = world.resource_mut::<Assets<StandardMaterial>>().add(look);
     let mut every = NodeRegistry::new();
     oneiroi::nodes::register(&mut every);
+    let tree = (of == Of::Trees).then(|| {
+        let mut oneiroi = world.resource_mut::<Oneiroi>();
+        let program = tree(&every, &oneiroi);
+        oneiroi.add_program(program)
+    });
     // Another colour besides the one which fills the picture, hidden behind it.
     let hidden = (of == Of::Colours && count == 1) as usize;
     for index in 0..count + hidden {
@@ -227,6 +270,19 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
                 let program = coloured(&every, &oneiroi, index);
                 let program = oneiroi.add_program(program);
                 let instance = oneiroi.instantiate(program);
+                world.spawn((instance, at));
+            }
+            Of::Trees => {
+                let mut oneiroi = world.resource_mut::<Oneiroi>();
+                let instance = oneiroi.instantiate(tree.expect("it was made"));
+                let turn = Quat::from_rotation_y(index as f32);
+                world.spawn((instance, at.with_rotation(turn)));
+            }
+            Of::Stretched => {
+                let mut oneiroi = world.resource_mut::<Oneiroi>();
+                let instance = oneiroi.instantiate(program);
+                let by = 0.5 + 0.5 * (index as f32 * 0.7).sin().abs();
+                let at = at.with_scale(Vec3::new(by, 1.0, 1.0));
                 world.spawn((instance, at));
             }
             Of::Ours | Of::Differ => {
