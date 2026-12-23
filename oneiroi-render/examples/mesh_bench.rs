@@ -72,7 +72,8 @@ fn cull(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
     let away = max(distance(center, args.eye.xyz) - radius, 0.01);
     let off = args.error * scale * args.pixels / away;
     let steps = sqrt(off / args.allowed);
-    let level = u32(clamp(ceil(log2(max(steps, 1.0))), 0.0, 4.0));
+    // A single step would leave nothing of a leaf, whose sides meet at its ends.
+    let level = u32(clamp(ceil(log2(max(steps, 1.0))), 1.0, 4.0));
     let slot = atomicAdd(&draws[level].instances, 1u);
     visible[level * args.count + slot] = index;
 }
@@ -80,6 +81,9 @@ fn cull(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index
 struct Out { @builtin(position) position: vec4<f32>, @location(0) normal: vec3<f32>, }
 @vertex
 fn vs(@location(0) position: vec3<f32>, @location(1) normal: vec4<f32>, @location(2) index: u32) -> Out {
+    return placed(position, normal, index);
+}
+fn placed(position: vec3<f32>, normal: vec4<f32>, index: u32) -> Out {
     let at = index * 10u;
     let rotation = vec4<f32>(rows[at], rows[at + 1u], rows[at + 2u], rows[at + 3u]);
     let offset = vec3<f32>(rows[at + 4u], rows[at + 5u], rows[at + 6u]);
@@ -88,6 +92,46 @@ fn vs(@location(0) position: vec3<f32>, @location(1) normal: vec4<f32>, @locatio
     out.position = args.view_projection * vec4<f32>(offset + scale * rotate(rotation, position), 1.0);
     out.normal = rotate(rotation, normal.xyz);
     return out;
+}
+
+@group(0) @binding(4) var<storage, read> patches: array<f32>;
+fn bernstein(t: f32) -> vec4<f32> {
+    let s = 1.0 - t;
+    return vec4<f32>(s * s * s, 3.0 * t * s * s, 3.0 * t * t * s, t * t * t);
+}
+fn slopes(t: f32) -> vec4<f32> {
+    let s = 1.0 - t;
+    return vec4<f32>(-3.0 * s * s, 3.0 * s * (s - 2.0 * t), 3.0 * t * (2.0 * s - t), 3.0 * t * t);
+}
+fn control(patch_at: u32, i: u32) -> mat4x4<f32> {
+    let at = patch_at + i * 16u;
+    return mat4x4<f32>(
+        patches[at], patches[at + 1u], patches[at + 2u], patches[at + 3u],
+        patches[at + 4u], patches[at + 5u], patches[at + 6u], patches[at + 7u],
+        patches[at + 8u], patches[at + 9u], patches[at + 10u], patches[at + 11u],
+        patches[at + 12u], patches[at + 13u], patches[at + 14u], patches[at + 15u]);
+}
+// The same, but nothing of the leaf is stored: `at` is which patch, u and v.
+@vertex
+fn vs_evaluated(@location(0) at: vec3<f32>, @location(1) unused: vec4<f32>, @location(2) index: u32) -> Out {
+    let start = u32(at.x) * 68u;
+    let bu = bernstein(at.y);
+    let du = slopes(clamp(at.y, 0.001, 0.999));
+    let bv = bernstein(at.z);
+    let dv = slopes(at.z);
+    var point = vec4<f32>(0.0);
+    var along = vec4<f32>(0.0);
+    var across = vec4<f32>(0.0);
+    let inner = bernstein(clamp(at.y, 0.001, 0.999));
+    for (var i = 0u; i < 4u; i++) {
+        let row = control(start, i);
+        point += bu[i] * (row * bv);
+        along += du[i] * (row * bv);
+        across += inner[i] * (row * dv);
+    }
+    let position = point.xyz / point.w;
+    let normal = normalize(cross(across.xyz - position * across.w, along.xyz - position * along.w));
+    return placed(position, vec4<f32>(normal, 0.0), index);
 }
 @fragment
 fn fs(in: Out) -> @location(0) vec4<f32> { return vec4<f32>(abs(normalize(in.normal)), 1.0); }
@@ -204,6 +248,10 @@ struct Mesh {
     fresh: Vec<u32>,
     visible: wgpu::Buffer,
     vertices: wgpu::Buffer,
+    /// The patch, u and v of each of `vertices`.
+    places: wgpu::Buffer,
+    evaluated: wgpu::RenderPipeline,
+    evaluated_group: wgpu::BindGroup,
     indices: wgpu::Buffer,
     cull: wgpu::ComputePipeline,
     cull_group: wgpu::BindGroup,
@@ -215,15 +263,21 @@ struct Mesh {
 
 impl Mesh {
     fn new(device: &wgpu::Device, rows: &wgpu::Buffer, count: u32) -> Self {
+        let mut places = Vec::new();
         let (mut vertices, mut indices, mut fresh) = (Vec::new(), Vec::<u16>::new(), Vec::new());
         for level in 0..LEVELS {
             let steps = 1usize << level;
             let (first, base) = (indices.len() as u32, vertices.len());
-            for patch in &leaf() {
+            for (which, patch) in leaf().iter().enumerate() {
                 let start = (vertices.len() - base) as u16;
                 for i in 0..=steps {
                     for v in [0.0, 1.0] {
-                        vertices.push(point(patch, i as f32 / steps as f32, v));
+                        let u = i as f32 / steps as f32;
+                        vertices.push(point(patch, u, v));
+                        places.push(Vertex {
+                            position: [which as f32, u, v],
+                            normal: [0; 4],
+                        });
                     }
                 }
                 for i in 0..steps as u16 {
@@ -268,44 +322,47 @@ impl Mesh {
             compilation_options: Default::default(),
             cache: None,
         });
-        let draw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Mesh Draw"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 16,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4],
-                    }),
-                    Some(wgpu::VertexBufferLayout {
-                        array_stride: 4,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![2 => Uint32],
-                    }),
-                ],
-            },
-            primitive: Default::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(FORMAT.into())],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Mesh Draw"),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    buffers: &[
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: 16,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Snorm8x4],
+                        }),
+                        Some(wgpu::VertexBufferLayout {
+                            array_stride: 4,
+                            step_mode: wgpu::VertexStepMode::Instance,
+                            attributes: &wgpu::vertex_attr_array![2 => Uint32],
+                        }),
+                    ],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let (draw, evaluated) = (pipeline("vs"), pipeline("vs_evaluated"));
         fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry {
                 binding,
@@ -327,6 +384,12 @@ impl Mesh {
             layout: &draw.get_bind_group_layout(0),
             entries: &[entry(0, &args), entry(1, rows)],
         });
+        let patches = filled(bytemuck::cast_slice(&leaf()), U::STORAGE);
+        let evaluated_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &evaluated.get_bind_group_layout(0),
+            entries: &[entry(0, &args), entry(1, rows), entry(4, &patches)],
+        });
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: extent(),
@@ -344,6 +407,9 @@ impl Mesh {
             visible,
             vertices: filled(bytemuck::cast_slice(&vertices), U::VERTEX),
             indices: filled(bytemuck::cast_slice(&indices), U::INDEX),
+            places: filled(bytemuck::cast_slice(&places), U::VERTEX),
+            evaluated,
+            evaluated_group,
             cull,
             cull_group,
             draw,
@@ -362,6 +428,7 @@ impl Mesh {
         sphere: Vec4,
         error: f32,
         allowed: f32,
+        evaluate: bool,
     ) {
         let m = camera.0.transpose();
         let planes = [
@@ -412,9 +479,13 @@ impl Mesh {
             }),
             ..Default::default()
         });
-        pass.set_pipeline(&self.draw);
-        pass.set_bind_group(0, &self.draw_group, &[]);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        let (pipeline, group, vertices) = match evaluate {
+            true => (&self.evaluated, &self.evaluated_group, &self.places),
+            false => (&self.draw, &self.draw_group, &self.vertices),
+        };
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_vertex_buffer(1, self.visible.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
         pass.multi_draw_indexed_indirect(&self.draws, 0, LEVELS as u32);
@@ -450,6 +521,7 @@ fn main() {
         | wgpu::Features::TIMESTAMP_QUERY
         | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
         | wgpu::Features::INDIRECT_FIRST_INSTANCE
+        | wgpu::Features::CLEAR_TEXTURE
         | oneiroi_wgpu::FEATURES;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
@@ -490,7 +562,9 @@ fn main() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
     let target = texture.create_view(&Default::default());
@@ -516,6 +590,63 @@ fn main() {
     });
     let period = f64::from(queue.get_timestamp_period());
 
+    let prepare = |renderer: &mut Renderer, camera: Mat4, count: bool| {
+        let view = DrawView {
+            view_projection: camera,
+            world: Affine3A::IDENTITY,
+            light: Vec3::Y,
+            color: Vec3::ONE,
+            rings: 1,
+            sides: 1,
+            auto: Some(AutoDetail {
+                error: ERROR,
+                max_level: 6,
+                viewport: (WIDTH as f32, HEIGHT as f32),
+                colors: LodColors::Shaded,
+                count,
+            }),
+        };
+        let handle = |len| Handle {
+            page: 0,
+            offset: 0,
+            len,
+        };
+        renderer.stage.use_material(
+            0,
+            Some(ViewMaterial {
+                wgsl: &wgsl,
+                structure: 1,
+                settings: MaterialSettings {
+                    faces: Faces::Both,
+                    lighting: Lighting::Unlit,
+                    ..Default::default()
+                },
+                constants: &[],
+                images: &[],
+            }),
+        );
+        renderer.look_from(&device, &queue, (WIDTH, HEIGHT), camera, None);
+        renderer.stage.prepare_view(
+            0,
+            &device,
+            &queue,
+            (WIDTH, HEIGHT),
+            drawable,
+            DrawSource::Copies(Copies {
+                rows: (&rows, handle(rows_len)),
+                shape: CopiedShape {
+                    elements: (&shape_page, handle(shape.len() as u32)),
+                    groups: (&rows, handle(0)),
+                    spheres: &[sphere.to_array()],
+                    single_step,
+                    slots: 2,
+                },
+                min_pixels: 0.0,
+            }),
+            &view,
+        );
+        renderer.stage.wait_for_pipelines();
+    };
     let views = [
         (
             "under a tree",
@@ -535,67 +666,13 @@ fn main() {
     for (name, eye, look) in views {
         let camera = Mat4::perspective_infinite_reverse_rh(FOV, WIDTH as f32 / HEIGHT as f32, 0.05)
             * Mat4::look_at_rh(eye, look, Vec3::Y);
-        let mut times = [const { Vec::new() }; 4];
-        let mut triangles = [0u32; 4];
+        let mut times = [const { Vec::new() }; 6];
+        let mut triangles = [0u32; 6];
         for frame in 0..warm + frames {
-            for way in 0..4 {
+            for way in 0..6 {
                 let last = frame == warm + frames - 1;
                 if let Some(renderer) = renderers.get_mut(way) {
-                    let view = DrawView {
-                        view_projection: camera,
-                        world: Affine3A::IDENTITY,
-                        light: Vec3::Y,
-                        color: Vec3::ONE,
-                        rings: 1,
-                        sides: 1,
-                        auto: Some(AutoDetail {
-                            error: ERROR,
-                            max_level: 6,
-                            viewport: (WIDTH as f32, HEIGHT as f32),
-                            colors: LodColors::Shaded,
-                            count: last,
-                        }),
-                    };
-                    let handle = |len| Handle {
-                        page: 0,
-                        offset: 0,
-                        len,
-                    };
-                    renderer.stage.use_material(
-                        0,
-                        Some(ViewMaterial {
-                            wgsl: &wgsl,
-                            structure: 1,
-                            settings: MaterialSettings {
-                                faces: Faces::Both,
-                                lighting: Lighting::Unlit,
-                                ..Default::default()
-                            },
-                            constants: &[],
-                            images: &[],
-                        }),
-                    );
-                    renderer.look_from(&device, &queue, (WIDTH, HEIGHT), camera, None);
-                    renderer.stage.prepare_view(
-                        0,
-                        &device,
-                        &queue,
-                        (WIDTH, HEIGHT),
-                        drawable,
-                        DrawSource::Copies(Copies {
-                            rows: (&rows, handle(rows_len)),
-                            shape: CopiedShape {
-                                elements: (&shape_page, handle(shape.len() as u32)),
-                                groups: (&rows, handle(0)),
-                                spheres: &[sphere.to_array()],
-                                single_step,
-                                slots: 2,
-                            },
-                            min_pixels: 0.0,
-                        }),
-                        &view,
-                    );
-                    renderer.stage.wait_for_pipelines();
+                    prepare(renderer, camera, last);
                 }
                 let mut encoder = device.create_command_encoder(&Default::default());
                 encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -613,7 +690,7 @@ fn main() {
                     None => {
                         // Four times as exact takes twice the steps, to see
                         // what triangles cost.
-                        let allowed = if way == 2 { ERROR } else { ERROR / 4.0 };
+                        let allowed = if way % 2 == 0 { ERROR } else { ERROR / 4.0 };
                         let camera = (camera, eye);
                         mesh.render(
                             &queue,
@@ -623,6 +700,7 @@ fn main() {
                             sphere,
                             error,
                             allowed,
+                            way >= 4,
                         );
                     }
                 }
@@ -695,11 +773,48 @@ fn main() {
                 }
             }
         }
+        // What today's ways spend it on, in frames of their own.
+        for (way, renderer) in renderers.iter_mut().enumerate() {
+            if !renderer.stage.time_passes(&device, &queue) {
+                continue;
+            }
+            let mut passes: Vec<(&'static str, Vec<f64>)> = Vec::new();
+            for _ in 0..50 {
+                prepare(renderer, camera, false);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                encoder.clear_texture(&texture, &Default::default());
+                renderer.render_all(&mut encoder, &target, None);
+                renderer.stage.resolve_pass_times(&mut encoder);
+                queue.submit([encoder.finish()]);
+                for (at, pass) in renderer.stage.take_pass_times(&device).iter().enumerate() {
+                    if passes.len() <= at {
+                        passes.push((pass.label, Vec::new()));
+                    }
+                    passes[at].1.push(pass.length().as_secs_f64() * 1e3);
+                }
+            }
+            renderer.stage.stop_timing_passes();
+            let passes: Vec<String> = passes
+                .iter_mut()
+                .map(|(label, times)| {
+                    times.sort_by(f64::total_cmp);
+                    format!("{label} {:.3}", times[times.len() / 2])
+                })
+                .collect();
+            println!("{name}, passes of way {way}: {}", passes.join(", "));
+        }
         for (way, times) in times.iter_mut().enumerate() {
             times.sort_by(f64::total_cmp);
             println!(
                 "| {name} | {} | {:.3} ({:.3} - {:.3}) | {} |",
-                ["now", "now, without mesh shaders", "mesh", "mesh, finer"][way],
+                [
+                    "now",
+                    "now, without mesh shaders",
+                    "mesh",
+                    "mesh, finer",
+                    "evaluated",
+                    "evaluated, finer"
+                ][way],
                 times[frames / 2],
                 times[frames / 10],
                 times[frames * 9 / 10],
