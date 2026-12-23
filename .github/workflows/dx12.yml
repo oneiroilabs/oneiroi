@@ -1,0 +1,89 @@
+# The draw and GPU tests on DX12, with WARP, the software adapter of
+# Windows. Only DX12 hands `vertex_index` and `instance_index` to shaders
+# through root constants, which a host's instance flags can leave at 0
+# in indirect draws. WARP has no binding arrays, like an Iris Xe: nodes
+# run on the CPU.
+# Shaders are compiled with DXC: WARP translates what FXC makes of the
+# LOD prepass of swept and tube patches with a heap overflow in its own
+# shader compiler (`ShaderJIT::ParseAllocaDecl`) and the tests crash.
+name: DX12
+
+on:
+  workflow_call:
+    inputs:
+      any-processor:
+        description: Test on a processor without AVX-512 too.
+        type: boolean
+        default: false
+    outputs:
+      tested:
+        description: Whether the tests ran, "false" if the processor has no AVX-512.
+        value: ${{ jobs.tests.outputs.tested }}
+
+env:
+  # The same as in ci.yml, whose variables are not passed on.
+  RUST_TOOLCHAIN: "1.100"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  tests:
+    runs-on: windows-2025
+    outputs:
+      tested: ${{ steps.processor.outputs.fits }}
+    env:
+      ONEIROI_REQUIRE_GPU: "1"
+      ONEIROI_REQUIRE_MESH_SHADERS: "1"
+      ONEIROI_REQUIRE_BINDING_ARRAYS: "0"
+      WGPU_BACKEND: dx12
+    steps:
+      - name: Processor
+        id: processor
+        shell: pwsh
+        env:
+          ANY_PROCESSOR: ${{ inputs.any-processor }}
+        run: |
+          $wide = $false
+          Write-Output "$((Get-CimInstance Win32_Processor).Name), AVX-512: $wide"
+          $fits = if ($wide -or $env:ANY_PROCESSOR -eq "true") { "true" } else { "false" }
+          Add-Content $env:GITHUB_OUTPUT "fits=$fits"
+      - uses: actions/checkout@v6
+        if: steps.processor.outputs.fits == 'true'
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.processor.outputs.fits == 'true'
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        if: steps.processor.outputs.fits == 'true'
+        with:
+          shared-key: test-dx12
+      - name: Build tests
+        if: steps.processor.outputs.fits == 'true'
+        run: cargo test -p oneiroi-wgpu -p oneiroi-render --features dxc --no-run
+      # WARP from NuGet instead of the one of the runner's Windows: it turns
+      # each new pipeline into machine code about ten times faster when it
+      # first runs, which is most of what these tests wait for (tests 9 min
+      # -> 40 s). D3D12 loads d3d10warp.dll from the directory of the exe
+      # before the one in System32.
+      - name: WARP from NuGet
+        if: steps.processor.outputs.fits == 'true'
+        shell: pwsh
+        env:
+          WARP_VERSION: 1.0.23
+          WARP_SHA256: 700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5
+        run: |
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$env:WARP_VERSION/microsoft.direct3d.warp.$env:WARP_VERSION.nupkg"
+          Invoke-WebRequest $url -OutFile warp.zip
+          if ((Get-FileHash warp.zip -Algorithm SHA256).Hash -ne $env:WARP_SHA256) { throw "warp.zip is not WARP $env:WARP_VERSION" }
+          Expand-Archive warp.zip -DestinationPath "$env:RUNNER_TEMP/warp"
+          $dll = "$env:RUNNER_TEMP/warp/build/native/bin/x64/d3d10warp.dll"
+          $tests = cargo test -p oneiroi-wgpu -p oneiroi-render --features dxc --no-run --message-format=json |
+            ConvertFrom-Json | Where-Object { $_.executable }
+          if (-not $tests) { throw "no test executables" }
+          $tests | ForEach-Object { Split-Path $_.executable } | Sort-Object -Unique |
+            ForEach-Object { Copy-Item $dll $_ }
+      # Only this step is limited: a build without a cache takes longer, and
+      # has to finish for its cache to be saved.
+      - name: Run tests
+        if: steps.processor.outputs.fits == 'true'
+        timeout-minutes: 10
+        run: cargo test -p oneiroi-wgpu -p oneiroi-render --features dxc --no-fail-fast

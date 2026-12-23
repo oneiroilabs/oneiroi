@@ -2,51 +2,20 @@ name: DX12 slow probe
 on:
   push:
     branches: [dx12-slow-probe]
-permissions:
-  actions: read
-  contents: read
 jobs:
-  sample:
-    runs-on: windows-2025
-    strategy:
-      fail-fast: false
-      max-parallel: 14
-      matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
-    timeout-minutes: 25
-    env:
-      ONEIROI_REQUIRE_GPU: "1"
-      ONEIROI_REQUIRE_MESH_SHADERS: "1"
-      ONEIROI_REQUIRE_BINDING_ARRAYS: "0"
-      WGPU_BACKEND: dx12
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: draw
-          path: out
-          run-id: 51292961569
-          github-token: ${{ github.token }}
-      - name: Sample
-        shell: pwsh
-        run: |
-          $c = Get-CimInstance Win32_Processor
-          $wide = [System.Runtime.Intrinsics.X86.Avx512F]::IsSupported
-          "CPU: $($c.Name) AVX512F: $wide"
-          Remove-Item out/d3d10warp.dll
-          $versions = if ($wide) { @("1.65535.23-preview") } else { @("system", "1.0.16.1", "1.0.20", "1.0.22", "1.65535.23-preview") }
-          foreach ($v in $versions) {
-            $dir = "run-$v"; mkdir $dir | Out-Null; Copy-Item out/draw.exe $dir/
-            if ($v -ne "system") {
-              Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$v/microsoft.direct3d.warp.$v.nupkg" -OutFile "$v.zip"
-              Expand-Archive "$v.zip" -DestinationPath "pkg-$v"
-              Copy-Item "pkg-$v/build/native/bin/x64/d3d10warp.dll" $dir/
-            }
-            $w = [Diagnostics.Stopwatch]::StartNew()
-            $p = Start-Process "$dir/draw.exe" -WorkingDirectory $dir -PassThru -NoNewWindow -RedirectStandardOutput "$dir/o.txt" -RedirectStandardError "$dir/e.txt"
-            $null = $p.Handle
-            $done = $p.WaitForExit(200000)
-            $code = if ($done) { $p.ExitCode } else { Stop-Process $p; Start-Sleep 2; "stopped" }
-            $o = Get-Content "$dir/o.txt"
-            "RESULT $v $([int]$w.Elapsed.TotalSeconds) s, exit $code, ok $(($o | Select-String '\.\.\. ok').Count), failed $(($o | Select-String '\.\.\. FAILED').Count)"
-            $o | Select-String "FAILED" | Select-Object -First 5
-          }
+  # On a processor without AVX-512, WARP takes an hour or more instead of a
+  # minute to compile the shaders of the tests which draw. About every fifth
+  # runner has such a processor, and GitHub gives no choice: a job which gets
+  # one leaves the tests to the next. The last one tests on what it gets.
+  test-dx12:
+    uses: ./.github/workflows/dx12.yml
+  test-dx12-second:
+    needs: test-dx12
+    if: needs.test-dx12.outputs.tested == 'false'
+    uses: ./.github/workflows/dx12.yml
+  test-dx12-third:
+    needs: test-dx12-second
+    if: needs.test-dx12-second.outputs.tested == 'false'
+    uses: ./.github/workflows/dx12.yml
+    with:
+      any-processor: true
