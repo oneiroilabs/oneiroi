@@ -69,6 +69,10 @@ counted.
   sorted list, 4 bytes each. Its first bucket is the one of a single step and
   starts at 0, so their places are known before anything is sorted, and the
   sort does not go over them again.
+- **Which way such a patch goes around** is kept in its entry. The mesh shader
+  found it at first, from five more points: it took up to 135 instead of 89 vector
+  registers, so fewer of them ran at once, and small scenes were drawn 2 to 4%
+  slower.
 - **There are records for 2^20 pieces at most** where every patch can be drawn
   with a single step. Should they run out, the rest is drawn with one: coarser,
   but there.

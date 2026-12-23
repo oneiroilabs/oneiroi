@@ -163,16 +163,35 @@ fn cs_split(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoc
         }
     }
     workgroupBarrier();
-    if (small) {
-        lod_order[split_place + slot] = index | LOD_SINGLE;
-    } else if (looked_at) {
+    var single = small;
+    var place = split_place + slot;
+    if (looked_at) {
         let record = split_first + slot;
         if (record < args.capacity) {
             lod_split(index, record);
         } else if (args.slices == 0u && element_has_single_step()) {
-            lod_order[lod_take_single(1u)] = index | LOD_SINGLE;
+            single = true;
+            place = lod_take_single(1u);
         }
     }
+    if (single) {
+        lod_order[place] = lod_single_entry(index);
+    }
+}
+
+// What stands in the sorted list for a patch without a record. Which way it
+// goes around is found here, once, and not by what draws it.
+fn lod_single_entry(index: u32) -> u32 {
+    let entry = index | LOD_SINGLE;
+    // Both sides are drawn alike, whichever way they go around.
+    if (all(args.eye == vec4<f32>(0.0))) {
+        return entry;
+    }
+    let sub = lod_record_sub(entry);
+    let along = sub_point(sub, vec2<f32>(0.75, 0.5)).position - sub_point(sub, vec2<f32>(0.25, 0.5)).position;
+    let across = sub_point(sub, vec2<f32>(0.5, 0.75)).position - sub_point(sub, vec2<f32>(0.5, 0.25)).position;
+    let mirrored = lod_mirrored(along, across, sub_point(sub, vec2<f32>(0.5)).normal);
+    return select(entry, entry | LOD_SINGLE_MIRRORED, mirrored != (args.mirrored != 0u));
 }
 
 // Places in the sorted list for `count` patches with a single step and no
@@ -242,6 +261,8 @@ const LOOK_STEPS: u32 = LOD_LINES * LOOK_LINE_STEPS;
 // record for all of them, and whether there is one.
 var<workgroup> look_subs: array<Sub, LOOK_RECORDS>;
 var<workgroup> look_present: array<u32, LOOK_RECORDS>;
+// Where each of them is in `lod_records`.
+var<workgroup> look_records: array<u32, LOOK_RECORDS>;
 // Per point: where it is with its `lod_scale`, its normal, and the way the
 // camera looks at it, both of length 1 or 0 where there is none. With the
 // way is whether both are there, 1 or 0.
@@ -309,10 +330,11 @@ fn cs_look(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
     let index = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * LOOK_RECORDS + slot;
     if (taking_part && lane == 0u) {
         let record = lod_record_of(index);
-        let present = index < lod_records_used() && lod_records[record * LOD_RECORD_WORDS] != LOD_EMPTY;
+        let present = index < atomicLoad(&lod_state[LOD_LOOKED]) && lod_records[record * LOD_RECORD_WORDS] != LOD_EMPTY;
         look_present[slot] = u32(present);
         if (present) {
             look_subs[slot] = lod_record_sub(record);
+            look_records[slot] = record;
             atomicStore(&looked[slot].beyond, 31u | LOOK_SURE);
             atomicStore(&looked[slot].away, look_order(1.0));
             atomicStore(&looked[slot].bend, look_order(1.0));
@@ -433,7 +455,7 @@ fn cs_look(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
     let twist = bitcast<f32>(atomicLoad(&looked[slot].twist));
     let mirrored = look_mirrored[slot] != 0u;
     let look = lod_look_of(lines, twist, beyond & 31u, facing);
-    let base = lod_record_of(index) * LOD_RECORD_WORDS;
+    let base = look_records[slot] * LOD_RECORD_WORDS;
     let drawn_in = lod_batch_of(lod_records[base]);
     let block = drawn_in * LOD_BATCH_WORDS;
     var bucket = LOD_NO_BUCKET;
