@@ -62,9 +62,9 @@ what is turned the wrong way in red.
 
 A piece which is looked at has a record of 36 bytes. Reserving one for each patch
 of each copy, seen or not, crashed the editor: 180 cherry trees in the meadow
-needed more than the 128 MiB a device binds by default. 400 of them have
-16.2 million patches, of which less than 1% needed a record in any view we
-counted.
+needed more than the 128 MiB a device binds by default. The blossoms of 400 of
+them have 16.2 million patches, and in the views we measured none of those needed
+a record.
 - **Copies which skip the look have no record.** Their patches go right into the
   sorted list, 4 bytes each. Its first bucket is the one of a single step and
   starts at 0, so their places are known before anything is sorted, and the
@@ -76,8 +76,8 @@ counted.
 - **There are records for 2^20 pieces at most** where every patch can be drawn
   with a single step. Should they run out, the rest is drawn with one: coarser,
   but there.
-- **Spheres and what else goes around something** would vanish with a single
-  step. They keep a record for each patch, up to what the device binds. Copies
+- **Spheres, and leaves which end in a point both ways,** would vanish with a
+  single step. They keep a record for each patch, up to what the device binds. Copies
   beyond that are left out.
 - **Materials with one side** look at small copies as well while there is room
   for all, since the look leaves out what faces away. With more copies than
