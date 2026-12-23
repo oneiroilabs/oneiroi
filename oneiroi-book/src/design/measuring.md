@@ -47,6 +47,12 @@
     either.
   - The times go to `benchmarks/frames` and into git. Small losses, each below
     what a check reports, add up there where they can be seen.
+- **Benchmarks are built without fat LTO,** with `oneiroi-perf build`. In the
+  profile for releases it took 8 to 12 min of each build of a Bevy example,
+  whatever had changed. Both sides of a comparison are built the same way.
+- **Whoever measures has the PC alone,** with `oneiroi-perf alone`. Two series
+  which only looked for each other's program overlapped, and the times of both
+  were lost.
 - **A sum of passes is not a frame.** 24 ms of copies between the passes stayed
   hidden that way for a while.
 
@@ -72,10 +78,11 @@
   comes from NuGet, as that version compiles about ten times faster than the one
   in Windows.
 - **WARP needs AVX-512.** Without it, compiling the shaders of the tests which
-  draw takes an hour or more instead of a minute. About every fifth runner of
-  GitHub has no AVX-512, and it can not be chosen. A job which gets one stops at
-  once and leaves the tests to another. After two of them, the third tests on
-  what it gets, and stops after 10 minutes.
+  draw takes an hour or more instead of a minute. GitHub does not let us choose:
+  18 of 102 runs got a processor without it, and on a later day 16 of 23 jobs.
+  A job which gets one stops after some seconds and leaves the tests to the
+  next, up to ten times. If none has it, CI fails and says that nothing was
+  tested.
 
 ## Tried or rejected
 
@@ -89,7 +96,10 @@
 | Calling the capture library of the Radeon panel | It comes without a header or documentation. The command line does the same |
 | Comparing with saved times only | They also change with the driver and what else the PC does |
 | Another version of WARP for processors without AVX-512 | Four versions from NuGet and the one of Windows were all as slow: 2 of 57 tests in 200 s |
+| Testing on DX12 without AVX-512 after two tries | It never finished within its 10 min, and failed four times on the first day |
 | Building the benchmarks of main in CI, to download them | It saves no more than the shared build of main, and needs a build and a download for each merge. A pull request has to test its own code, so its tests get no faster either. It would be of use to time an old main with the driver of today |
+| One target directory for all worktrees | Cargo names the crates of two worktrees the same and only looks at the times of files. It ran the code of one from the other |
+| A compiler cache (`sccache`) for new worktrees | Only a third of the crates of a Bevy example were found again: 9:13 min instead of 10:36. The next commit in the same directory took 35 s |
 | A target directory for each commit of main | Every merge would build all dependencies again, 2 min, so that two commits can be built at once |
 | Choosing in one workflow which jobs run | A push to main cancels the run before it. The next run would skip the jobs its own change does not need, and those of the cancelled one would never finish |
 | Marking frames for the profiler | Its command line starts a capture at a frame which is presented, a draw or a dispatch. Benchmarks present nothing |
