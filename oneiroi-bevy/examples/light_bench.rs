@@ -44,7 +44,7 @@ enum Of {
     Stretched,
     /// A trunk with 64 leaves, which are copies on points.
     Trees,
-    /// With eight layers of noise (or LAYERS), each in one of 8 colours.
+    /// With eight layers of noise (or LAYERS, of DETAIL and TILE), each in one of 8 colours.
     Layers,
     /// Each with one of 16 images.
     Images,
@@ -164,6 +164,10 @@ fn layers(registry: &NodeRegistry, oneiroi: &Oneiroi, index: usize) -> Program {
         let noise = graph.add("value.noise");
         graph.connect(uv, "uv", noise, "vectors").unwrap();
         graph.set(noise, "scale", 2.0f32 + layer as f32).unwrap();
+        for (name, port, or) in [("DETAIL", "detail", 2.0f32), ("TILE", "tile", 0.0)] {
+            let given = std::env::var(name).map_or(or, |given| given.parse().expect("a number"));
+            graph.set(noise, port, given).unwrap();
+        }
         let mix = graph.add("value.mix");
         graph.connect(noise, "values", mix, "factor").unwrap();
         if let Some(last) = last {
