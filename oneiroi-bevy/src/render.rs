@@ -13,6 +13,7 @@ use bevy::{
     render::{
         Extract, ExtractSchedule, Render, RenderApp, RenderSystems,
         camera::ExtractedCamera,
+        diagnostic::RecordDiagnostics,
         render_asset::RenderAssets,
         render_resource::{PipelineCache, RenderPassDescriptor, StoreOp, TextureFormat},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
@@ -246,6 +247,7 @@ pub fn prepare(
     >,
 ) {
     let mains = || cameras.iter().map(|(view, ..)| main_entity(view));
+    let _time = crate::PrepareTime::start(&crate::CAMERA_NS);
     let Stages {
         cameras: stages,
         shared,
@@ -630,7 +632,11 @@ fn draw(
     if !stage.has_prepared() {
         return;
     }
+    let diagnostics = context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let span = diagnostics.time_span(context.command_encoder(), "oneiroi_compute");
     stage.record_before(context.command_encoder(), false);
+    span.end(context.command_encoder());
 
     let mut color = target.get_color_attachment();
     // The pass of Bevy's meshes comes right after and resolves both.
@@ -643,6 +649,7 @@ fn draw(
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    let span = diagnostics.pass_span(&mut pass, "oneiroi_main");
     let viewport = camera.viewport.as_ref();
     if let Some(viewport) = Viewport::from_viewport_and_override(viewport, resolution) {
         pass.set_camera_viewport(&viewport);
@@ -651,6 +658,7 @@ fn draw(
     pass.set_bind_group(view, &light.main, &light.main_offsets);
     pass.set_bind_group(arrays, &light.binding_array, &[]);
     stage.draw_in(pass.wgpu_pass());
+    span.end(&mut pass);
 }
 
 /// Whether anything still waits for shaders.
