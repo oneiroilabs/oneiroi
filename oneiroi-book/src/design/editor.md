@@ -85,6 +85,32 @@ for SSAO and generated environment maps.
 - **Grey around the preview,** so that the interface does not change how its colours
   are seen. The colours of pins say what they carry, and are in `look.rs`.
 
+## Undo
+
+A step keeps the graph as it was before the edit, whole, and undo swaps it with
+the one of now. A graph is small: the largest one of the meadow has 55 nodes, takes
+about 25 µs to copy and 4 µs to compare, and is 12 KB as a file. The last 256 steps
+are kept. The steps are in `oneiroi-graph`, without anything of the interface, so
+other hosts can have them too.
+
+- **No edit can be forgotten.** The editor starts a step around every message, and
+  the document copies the graph at the one place where a graph can be changed.
+  An edit which changed nothing is no step, and does not drop what can be made
+  again.
+- **A drag is one step.** Edits of the same thing, a handle or a component of an
+  input, add to the last step and copy nothing, so only the first frame of a drag
+  pays for it. Moving a link from one pin to another is one step as well.
+- **A step ends where the next press begins,** not where the button is let go,
+  because the last change of a drag can arrive after that. The whole window says so
+  before what is pressed gets the press.
+- **A step opens the graph it was made in,** so what changes can be seen. A step of
+  the light, which is the same for all graphs, stays where one is.
+- **Fields have their own undo** while they are typed into. Once a field is left, all
+  that was typed in it is one step.
+
+Which nodes are selected and where one looks at a graph are not steps. Loading a file
+starts with none.
+
 ## Files
 
 - An image under the folder of `graph.json` is stored with a relative path, so
@@ -143,3 +169,6 @@ stable. As both use the same types of widgets, it can still be added later.
 | A cargo feature to leave out measuring | It splits builds and tests in two, for one branch per level and pass |
 | Listening to the mouse all the time, to drag windows | Every move would build the whole interface again. It listens only during a drag |
 | More storage buffers in the fork, for materials on copies | The buffers of the shape were not needed in fragment shaders, so it fits the limit |
+| Undo by the reverse of every edit | Every new edit needs its reverse, and a wrong one damages the graph. Whole graphs are small enough |
+| Undo inside each method of the document | Each new method could forget it, and one gesture can call several |
+| A pause in time as the end of a step | A slow drag would be cut in two, and two quick clicks would be one |

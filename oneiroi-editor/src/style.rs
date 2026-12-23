@@ -104,6 +104,17 @@ pub fn action<'a, Message>(
     pressable(small(label), message)
 }
 
+/// An [`action`] which there is nothing to do for without a `message`.
+pub fn action_if<'a, Message>(
+    label: impl IntoFragment<'a>,
+    message: Option<Message>,
+) -> Button<'a, Message, Text<'a>> {
+    button(small(label))
+        .padding(CONTROL)
+        .style(quiet)
+        .on_press_maybe(message)
+}
+
 /// Whatever is in it, a button which looks like [`action`].
 pub fn pressable<'a, Message, W>(content: W, message: Message) -> Button<'a, Message, W> {
     button(content)

@@ -23,6 +23,7 @@ use oneiroi_core::{
 use oneiroi_graph::{
     About, Carried, Context, EnvironmentImage, FileError, Graph, GraphParam, Inline, Input, JOINED,
     Library, LibraryError, LowerError, LowerErrorKind, NodeId, NodeKind, Note, Value,
+    history::{History, Part},
 };
 use oneiroi_nodes::{
     curve::{
@@ -1040,11 +1041,44 @@ impl std::fmt::Display for PaletteEntry {
     }
 }
 
+/// What an edit is of. Edits of the same, one right after the other, are
+/// one step to take back: every frame of a drag, every letter typed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Edit {
+    /// Where nodes are.
+    Moved(Vec<NodeId>),
+    /// Links made and cut: one taken off a pin and put onto another.
+    Links,
+    /// One number of one element.
+    Component(Target, usize, usize),
+    /// A curve drawn at an input.
+    Curve(NodeId, String),
+    /// A handle of the gizmo of a node.
+    Gizmo(NodeId, usize),
+    Note(NodeId, Side, String),
+    About,
+    /// What lights the preview.
+    Light,
+}
+
+/// The step which is being made, see [`Document::begin`].
+struct Step {
+    of: Option<Edit>,
+    /// The graph which was open when it began.
+    open: String,
+    /// Whether it belongs to the step before it, so nothing is kept.
+    grows: bool,
+    /// What it changed so far, as it was before.
+    before: Vec<Part>,
+}
+
 pub struct Document {
     /// Every graph of the document. They can use each other as nodes.
     library: Library,
     /// The name of the graph which is being edited.
     current: String,
+    history: History<Edit>,
+    step: Option<Step>,
     /// What the graphs the current one uses lowered to, the ones which
     /// could be.
     programs: HashMap<String, ProgramId>,
@@ -1109,6 +1143,8 @@ impl Document {
         let mut document = Self {
             library,
             current,
+            history: History::default(),
+            step: None,
             programs: HashMap::new(),
             library_errors: Vec::new(),
             lowered_for: None,
@@ -1247,6 +1283,74 @@ impl Document {
             .expect("the current graph is in the library")
     }
 
+    /// Whatever is edited from here to [`Document::end`] is one step to take
+    /// back. It belongs to the step before if both are `of` the same, unless
+    /// that was [settled](Document::settle). Then nothing is kept for it: only the
+    /// first frame of a drag copies the graph.
+    pub fn begin(&mut self, of: Option<Edit>) {
+        self.step = Some(Step {
+            grows: self.history.grows(of.as_ref(), &self.current),
+            of,
+            open: self.current.clone(),
+            before: Vec::new(),
+        });
+    }
+
+    /// The step which [began](Document::begin) is done.
+    pub fn end(&mut self) {
+        if let Some(step) = self.step.take() {
+            let open = [step.open, self.current.clone()];
+            self.history.keep(step.of, step.before, open, &self.library);
+        }
+    }
+
+    /// Keeps what is about to be edited as it is, once for each step.
+    fn keep(&mut self, part: impl FnOnce(&Library, &str) -> Part) {
+        if let Some(step) = &mut self.step
+            && !step.grows
+            && step.before.is_empty()
+        {
+            step.before.push(part(&self.library, &self.current));
+        }
+    }
+
+    /// The next edit is a step of its own, even of the same: the mouse was
+    /// pressed again.
+    pub fn settle(&mut self) {
+        self.history.settle();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// Takes the last step back and opens the graph it was made in. Returns
+    /// whether there was one.
+    pub fn undo(&mut self) -> bool {
+        let open = self.history.undo(&mut self.library, &self.current);
+        self.went_to(open)
+    }
+
+    /// Makes the last step which was taken back again.
+    pub fn redo(&mut self) -> bool {
+        let open = self.history.redo(&mut self.library, &self.current);
+        self.went_to(open)
+    }
+
+    fn went_to(&mut self, open: Option<String>) -> bool {
+        let Some(open) = open else {
+            return false;
+        };
+        self.session.lock().unwrap().environment = self.library.environment.clone();
+        // Any graph may be another one now, also one the open one uses.
+        self.lowered_for = None;
+        self.open(&open)
+    }
+
     /// The graph which is being edited, for an edit which can change how
     /// its nodes are shown.
     fn graph_mut(&mut self) -> &mut Graph {
@@ -1257,6 +1361,7 @@ impl Document {
     /// The graph which is being edited, for an edit which changes nothing a
     /// [`NodeView`] says.
     fn graph_unshown_mut(&mut self) -> &mut Graph {
+        self.keep(Part::graph);
         self.library
             .get_mut(&self.current)
             .expect("the current graph is in the library")
@@ -1339,6 +1444,7 @@ impl Document {
         let input = graph.add_node(NodeKind::Input);
         let output = graph.add_node(NodeKind::Output);
         Self::place(&mut graph, &[(input, [40., 120.]), (output, [600., 120.])]);
+        self.keep(|library, _| Part::graph(library, &name));
         self.library.insert(graph);
         self.open(&name);
         name
@@ -2737,6 +2843,7 @@ impl Document {
     /// Lights the preview with something else. Nothing of a graph runs
     /// again for it.
     pub fn set_environment(&mut self, environment: Option<EnvironmentImage>) {
+        self.keep(|library, _| Part::Environment(library.environment.clone()));
         self.session.lock().unwrap().environment = environment.clone();
         self.library.environment = environment;
     }
@@ -5194,6 +5301,104 @@ mod tests {
         assert_like_new(&document, "a value in place of a link");
         document.remove_nodes(&[join]);
         assert_like_new(&document, "a node less");
+    }
+
+    /// Whatever is edited, taking it back gives the same graphs, views and
+    /// preview as before, and making it again the same as after.
+    #[test]
+    fn every_edit_is_taken_back_and_made_again() {
+        let mut document = Document::example();
+        let [curve, circle, sweep] = nodes(&document);
+        let handle = document.gizmo(curve).unwrap().handles[2].clone();
+        type Change<'a> = &'a dyn Fn(&mut Document);
+        let edits: [(&str, Change); 12] = [
+            ("add", &|d| _ = d.add_node("curve.circle", [1.0, 2.0])),
+            ("move", &|d| d.move_nodes(&[circle, sweep], [5.0, 5.0])),
+            ("value", &|d| assert!(d.set_input(circle, "radius", "0.4"))),
+            ("gizmo", &|d| {
+                assert!(d.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+            }),
+            ("expose", &|d| assert!(d.toggle_exposed(circle, "radius"))),
+            ("parameter", &|d| assert!(d.set_param("radius", "0.6"))),
+            ("cut", &|d| d.disconnect(circle, "circle", sweep, "profile")),
+            ("link", &|d| {
+                assert!(d.connect(circle, "circle", sweep, "profile"));
+            }),
+            ("show", &|d| d.set_display(Some(circle))),
+            ("note", &|d| {
+                let label = Some("Around".into());
+                let note = Note { label, doc: None };
+                d.set_note(sweep, Side::Input, "profile", note);
+            }),
+            ("delete", &|d| d.remove_nodes(&[curve, circle])),
+            ("new graph", &|d| _ = d.new_graph()),
+        ];
+        let state = |d: &Document| (d.to_json(), d.current().to_string());
+        let mut states = vec![state(&document)];
+        for (name, edit) in &edits {
+            document.begin(None);
+            edit(&mut document);
+            document.end();
+            assert_ne!(states.last(), Some(&state(&document)), "{name}");
+            states.push(state(&document));
+        }
+        for (index, (name, _)) in edits.iter().enumerate().rev() {
+            assert!(document.undo(), "{name}");
+            assert_eq!(state(&document), states[index], "{name}");
+            assert_like_new(&document, name);
+        }
+        assert!(!document.undo());
+        for (index, (name, _)) in edits.iter().enumerate() {
+            assert!(document.redo(), "{name}");
+            assert_eq!(state(&document), states[index + 1], "{name}");
+            assert_like_new(&document, name);
+        }
+        assert!(!document.redo());
+    }
+
+    /// The graph view unlinks when a link is picked up, and links when it is
+    /// dropped on another pin.
+    #[test]
+    fn a_link_moved_to_another_pin_is_one_step() {
+        let mut document = Document::example();
+        let [_, circle, sweep] = nodes(&document);
+        let before = document.to_json();
+        document.begin(Some(Edit::Links));
+        document.disconnect(circle, "circle", sweep, "profile");
+        document.end();
+        document.begin(Some(Edit::Links));
+        assert!(document.connect(circle, "circle", sweep, "spine"));
+        document.end();
+        assert!(document.undo());
+        assert_eq!(document.to_json(), before);
+        assert!(!document.can_undo());
+    }
+
+    /// A graph used by the open one is another one after its edit was taken
+    /// back while the open one was on the screen.
+    #[test]
+    fn taking_an_edit_back_reaches_the_graphs_which_use_it() {
+        let mut document = Document::example();
+        let user = document.new_graph();
+        assert!(document.open("tube"));
+        let circle = nodes(&document)[1];
+        assert!(document.open(&user));
+        let used = document.add(NodeKind::Graph("tube".into()), [0.0, 0.0]);
+        document.set_display(Some(used));
+        assert_like_new(&document, "used");
+        let before = document.shown();
+
+        assert!(document.open("tube"));
+        document.begin(None);
+        assert!(document.set_input(circle, "radius", "0.4"));
+        document.end();
+        assert!(document.open(&user));
+        assert!(document.shown() != before);
+
+        assert!(document.undo());
+        assert_eq!(document.current(), "tube", "where it was made");
+        assert!(document.open(&user));
+        assert!(document.shown() == before);
     }
 
     #[test]

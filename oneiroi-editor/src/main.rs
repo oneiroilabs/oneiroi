@@ -17,7 +17,8 @@ use oneiroi_core::material::IMAGE;
 use oneiroi_core::node::Cardinality;
 use oneiroi_editor::curve_edit::CurveEdit;
 use oneiroi_editor::document::{
-    CurveDrawing, Document, Fields, NEW_PORT, NodeView, PaletteEntry, Side, Target, parse_word,
+    CurveDrawing, Document, Edit, Fields, NEW_PORT, NodeView, PaletteEntry, Side, Target,
+    parse_word,
 };
 use oneiroi_editor::environment::{self, ENVIRONMENT_EXTENSIONS, Light, STOPS};
 use oneiroi_editor::files;
@@ -25,6 +26,7 @@ use oneiroi_editor::gizmo_view::GizmoOverlay;
 use oneiroi_editor::key_focus::key_focus;
 use oneiroi_editor::look::{self, PinLook};
 use oneiroi_editor::monitor::Monitor;
+use oneiroi_editor::presses::presses;
 use oneiroi_editor::preview::{Detail, Preview};
 use oneiroi_editor::profile;
 use oneiroi_editor::style;
@@ -273,6 +275,11 @@ enum Message {
     Colors(String),
     Save,
     Load,
+    /// Takes the last step back.
+    Undo,
+    Redo,
+    /// A mouse button was pressed, so the next edit is a step of its own.
+    Pressed,
     /// Whether the inspector shows the notes of the ports to edit.
     EditNotes(bool),
     /// Shows or hides the performance monitor.
@@ -349,6 +356,52 @@ enum Message {
     Released(window::Id),
     /// The bar of a popped out pane was pressed, to drag its window.
     Grab(window::Id),
+}
+
+impl Message {
+    /// What it edits, if more messages like it are the same step to take
+    /// back.
+    fn edit(&self) -> Option<Edit> {
+        Some(match self {
+            Self::Moved(_, nodes) => Edit::Moved(nodes.iter().copied().map(NodeId::from).collect()),
+            Self::Connected(..) | Self::Disconnected(..) | Self::EdgesCut(..) => Edit::Links,
+            Self::Component(target, element, component, _) => {
+                Edit::Component(target.clone(), *element, *component)
+            }
+            Self::CurveEdited(node, input, _) => Edit::Curve((*node).into(), input.clone()),
+            Self::GizmoDragged(node, handle, _) => Edit::Gizmo((*node).into(), *handle),
+            Self::NoteLabel(node, side, port, _) | Self::NoteDoc(node, side, port, _) => {
+                Edit::Note((*node).into(), *side, port.clone())
+            }
+            Self::GraphDoc(_) => Edit::About,
+            Self::Brightness(_) => Edit::Light,
+            _ => return None,
+        })
+    }
+}
+
+/// Ctrl+Z takes the last step back, Ctrl+Shift+Z and Ctrl+Y make it again. A
+/// field which is typed into has keys of its own for its text.
+fn undo_event(
+    event: iced::Event,
+    status: iced::event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    use iced::keyboard::{Event, Key};
+    let iced::Event::Keyboard(Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
+    };
+    let Key::Character(key) = key.as_ref() else {
+        return None;
+    };
+    if status == iced::event::Status::Captured || !modifiers.command() {
+        return None;
+    }
+    match (key.to_lowercase().as_str(), modifiers.shift()) {
+        ("z", false) => Some(Message::Undo),
+        ("z", true) | ("y", false) => Some(Message::Redo),
+        _ => None,
+    }
 }
 
 /// A graph open in a tab, and where its tab left off.
@@ -861,6 +914,10 @@ impl Editor {
         match message {
             Message::Script => return self.script(),
             Message::ImagesChanged => return Task::none(),
+            Message::Pressed => {
+                self.document.settle();
+                return Task::none();
+            }
             Message::PopOut(pane) => return self.pop_out(pane, None),
             Message::BrowseImage(node, input) => {
                 let current = self.document.input_text(node.into(), &input);
@@ -942,7 +999,9 @@ impl Editor {
         );
         {
             let _span = profile::span("update.on");
+            self.document.begin(message.edit());
             self.on(message);
+            self.document.end();
         }
         if docs_change {
             let _span = profile::span("update.parse_docs");
@@ -964,6 +1023,7 @@ impl Editor {
             base,
             Subscription::run(oneiroi_editor::textures::changed).map(|()| Message::ImagesChanged),
             iced::event::listen_with(placement_event),
+            iced::event::listen_with(undo_event),
             match dragging {
                 true => iced::event::listen_with(pointer_event),
                 false => Subscription::none(),
@@ -1268,6 +1328,16 @@ impl Editor {
                     Err(error) => format!("could not load {error}"),
                 });
             }
+            Message::Undo => {
+                if self.document.undo() {
+                    self.went_to_step();
+                }
+            }
+            Message::Redo => {
+                if self.document.redo() {
+                    self.went_to_step();
+                }
+            }
             Message::EditNotes(edit) => self.edit_notes = edit,
             Message::Monitor(shown) => self.monitor = shown,
             Message::PaneDragged(pane_grid::DragEvent::Dropped { pane, target }) => {
@@ -1420,6 +1490,7 @@ impl Editor {
             Message::Link
             | Message::Script
             | Message::ImagesChanged
+            | Message::Pressed
             | Message::BrowseImage(..)
             | Message::BrowseLight
             | Message::PopOut(..)
@@ -1466,6 +1537,31 @@ impl Editor {
         }
     }
 
+    /// Shows the graph a step was taken back or made again in. Tabs of graphs
+    /// which are gone close, and so does what was typed and selected.
+    fn went_to_step(&mut self) {
+        let before = self.active().graph.clone();
+        let graphs = self.document.graphs();
+        self.tabs.retain(|tab| graphs.contains(&tab.graph));
+        let current = self.document.current();
+        self.tab = match self.tabs.iter().position(|tab| tab.graph == current) {
+            Some(tab) => tab,
+            None => {
+                self.tabs.push(Tab::new(current.to_string()));
+                self.tabs.len() - 1
+            }
+        };
+        let graph = self.document.graph();
+        self.tabs[self.tab]
+            .selected
+            .retain(|node| graph.node(*node).is_some());
+        self.typing.clear();
+        self.edits.clear();
+        if before != current {
+            self.switched();
+        }
+    }
+
     /// Another graph is edited: what was typed for the last one is gone,
     /// and the preview aims at the new one.
     fn switched(&mut self) {
@@ -1489,9 +1585,8 @@ impl Editor {
             let bar = container(row![title, dock].align_y(Center))
                 .padding(iced::Padding::ZERO.right(style::GAP))
                 .style(style::bar);
-            return container(column![bar, self.pane(popped.kind)].spacing(style::GAP))
-                .padding(style::WIDE)
-                ._boxed();
+            let content = column![bar, self.pane(popped.kind)].spacing(style::GAP);
+            return presses(container(content).padding(style::WIDE), Message::Pressed)._boxed();
         }
         let message = self.note.clone().or_else(|| {
             let _span = profile::span("view.status");
@@ -1512,6 +1607,8 @@ impl Editor {
             style::picker(None::<PaletteEntry>, palette, |entry| entry.to_string())
                 .placeholder("Add node")
                 .on_select(Message::Add),
+            style::action_if("Undo", self.document.can_undo().then_some(Message::Undo)),
+            style::action_if("Redo", self.document.can_redo().then_some(Message::Redo)),
             style::action("Save", Message::Save),
             style::action("Load", Message::Load),
             style::action("Frame", Message::Frame),
@@ -1548,7 +1645,7 @@ impl Editor {
         let content = container(column![toolbar, grid].spacing(style::GAP)).padding(style::WIDE);
         match self.dock_hint() {
             Some(kind) => stack![
-                content,
+                presses(content, Message::Pressed),
                 container(style::floating(style::title(format!(
                     "Let go to dock the {}",
                     kind.title().to_lowercase()
@@ -1562,7 +1659,7 @@ impl Editor {
                 ))
             ]
             ._boxed(),
-            None => content._boxed(),
+            None => presses(content, Message::Pressed)._boxed(),
         }
     }
 
@@ -2630,5 +2727,89 @@ mod tests {
         assert_eq!(graphs(&editor), ["tube", new.as_str()]);
         let _ = editor.update(Message::TabClosed(1));
         assert_eq!((graphs(&editor), edited(&editor)), (vec!["tube"], "tube"));
+    }
+
+    fn press(character: &str, modifiers: iced::keyboard::Modifiers) -> iced::Event {
+        use iced::keyboard::{self, Key, Location, key};
+        let key = Key::Character(character.into());
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Code(key::Code::KeyZ),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn keys_take_steps_back_unless_a_field_took_them() {
+        use iced::{event::Status, keyboard::Modifiers};
+        let window = window::Id::unique();
+        let undo = |key, modifiers, status| undo_event(press(key, modifiers), status, window);
+        let (command, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+        assert!(matches!(
+            undo("z", command, Status::Ignored),
+            Some(Message::Undo)
+        ));
+        for (key, modifiers) in [("Z", command | shift), ("y", command)] {
+            let message = undo(key, modifiers, Status::Ignored);
+            assert!(matches!(message, Some(Message::Redo)), "{key}");
+        }
+        assert!(undo("z", Modifiers::empty(), Status::Ignored).is_none());
+        assert!(undo("z", command, Status::Captured).is_none());
+    }
+
+    #[test]
+    fn a_drag_is_one_step_and_the_next_press_starts_another() {
+        let (mut editor, _) = Editor::new();
+        let node = editor.document.graph().nodes().next().unwrap().0;
+        let x = |editor: &Editor| editor.document.graph().node(node).unwrap().meta.position[0];
+        let start = x(&editor);
+        for _ in 0..2 {
+            let _ = editor.update(Message::Pressed);
+            for _ in 0..10 {
+                let _ = editor.update(Message::Moved(Vector::new(1.0, 0.0), vec![node.raw()]));
+            }
+        }
+        assert_eq!(x(&editor), start + 20.0);
+        let _ = editor.update(Message::Undo);
+        assert_eq!(x(&editor), start + 10.0);
+        let _ = editor.update(Message::Undo);
+        assert_eq!(x(&editor), start);
+        assert!(!editor.document.can_undo());
+        let _ = editor.update(Message::Redo);
+        assert_eq!(x(&editor), start + 10.0);
+    }
+
+    #[test]
+    fn a_step_is_shown_where_it_was_made() {
+        let (mut editor, _) = Editor::new();
+        let node = editor.document.graph().nodes().next().unwrap().0;
+        let _ = editor.update(Message::Deleted(vec![node.raw()]));
+        let _ = editor.update(Message::Open("fence".into()));
+        let _ = editor.update(Message::NewGraph);
+        assert_eq!(graphs(&editor), ["tube", "fence", "graph"]);
+
+        // The new graph is gone, and its tab with it.
+        let _ = editor.update(Message::Undo);
+        assert_eq!(graphs(&editor), ["tube", "fence"]);
+        assert_eq!(edited(&editor), "fence");
+        // The node was deleted in another tab.
+        let _ = editor.update(Message::Undo);
+        assert_eq!(edited(&editor), "tube");
+        assert!(editor.document.graph().node(node).is_some());
+        // Also if that tab was closed since.
+        let _ = editor.update(Message::Open("fence".into()));
+        let _ = editor.update(Message::TabClosed(0));
+        let _ = editor.update(Message::Redo);
+        assert_eq!(edited(&editor), "tube");
+        assert!(editor.document.graph().node(node).is_none());
+        // Selecting it now must not keep it selected once it is gone.
+        let _ = editor.update(Message::Undo);
+        let _ = editor.update(Message::Selected(vec![node.raw()]));
+        let _ = editor.update(Message::Redo);
+        assert!(editor.active().selected.is_empty());
     }
 }
