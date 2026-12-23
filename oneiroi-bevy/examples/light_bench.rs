@@ -179,6 +179,9 @@ fn layers(registry: &NodeRegistry, oneiroi: &Oneiroi, index: usize) -> Program {
     }
     let last = last.unwrap();
     graph.connect(last, "vectors", look, "base_color").unwrap();
+    // 0 as it decides itself, 1 live, 2 baked.
+    let baking = std::env::var("BAKING").map_or(0u32, |given| given.parse().expect("a number"));
+    graph.set(look, "baking", baking).unwrap();
     let set = graph.add("material.set");
     graph.connect(sphere, "surface", set, "shape").unwrap();
     graph.connect(look, "material", set, "material").unwrap();
