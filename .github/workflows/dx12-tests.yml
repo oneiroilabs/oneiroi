@@ -10,11 +10,6 @@ name: DX12 tests
 
 on:
   workflow_call:
-    inputs:
-      any-processor:
-        description: Test on a processor without AVX-512 too.
-        type: boolean
-        default: false
     outputs:
       tested:
         description: Whether the tests ran, "false" if the processor has no AVX-512.
@@ -39,13 +34,10 @@ jobs:
       - name: Processor
         id: processor
         shell: pwsh
-        env:
-          ANY_PROCESSOR: ${{ inputs.any-processor }}
         run: |
           $wide = [System.Runtime.Intrinsics.X86.Avx512F]::IsSupported
           Write-Output "$((Get-CimInstance Win32_Processor).Name), AVX-512: $wide"
-          $fits = if ($wide -or $env:ANY_PROCESSOR -eq "true") { "true" } else { "false" }
-          Add-Content $env:GITHUB_OUTPUT "fits=$fits"
+          Add-Content $env:GITHUB_OUTPUT "fits=$("$wide".ToLower())"
       - uses: actions/checkout@v6
         if: steps.processor.outputs.fits == 'true'
       - uses: dtolnay/rust-toolchain@master
