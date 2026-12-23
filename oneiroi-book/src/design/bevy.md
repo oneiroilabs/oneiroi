@@ -192,44 +192,56 @@ and submitting that work, 18 % into preparing the views and 1 % into evaluating 
 graphs (samples of a release build on Linux, on a device in software). Each entity
 was a view for the camera and for each shadow map.
 
-So entities which **look alike** are drawn as copies, in a single view for each
-camera and shadow map. It is what draws [instances of a graph](./drawing.md), with
-rows that come from the entities:
+So entities which **look alike** are drawn at once, in a single view for each
+camera and shadow map:
 
 - **Who looks alike:** entities which show the same types of values, with materials
-  which only differ in values, like a colour. The shapes may differ as well: a row
-  names the shape it is of, and shapes are read from wherever they are in their
-  page. Each look is found once when an entity changes, so that comparing two of
-  them in a frame is comparing pointers. Entities also have to throw shadows alike
-  and be on the same layers.
-- **Their values** are read where the graph left them, as ever. The table of the view
-  has where those of each shape start, and each pixel reads the ones of the shape it
-  is on. That is a shader of its own: where all entities have the same values, they
-  are read once for the whole draw, as before.
-- **The rows** of all looks are in one buffer, 40 bytes for each entity, with two
-  words for each shape behind them. Every camera and every shadow map reads it, and
-  it is only written again if something in it changed. Which copies a view sees is
-  worked out on the GPU, for each view.
-- **They look the same** as on their own, to the pixel. Only where two entities pass
-  through each other a pixel can be off by 1 of 255, since the one drawn first
-  wins a tie of their depths, and copies are drawn in no fixed order. A material reads the place
-  of each copy, the rest position on its shape, and `0` as its number: a random
-  value never tells entities apart, or one would change its look when another like
-  it appears.
-- **Drawn on their own** are entities nobody looks like, stretched, sheared and
-  mirrored ones, since a row has only one scale, and those which show copies
-  already.
-- **Room:** a view keeps as much for each copy as its largest shape needs. Only
-  shapes with about as many patches are together, up to the next power of two, so at
-  most half of it is empty. More than 2^18 patches make another view.
-- **While the shader for copies compiles**, entities are drawn on their own, so
-  none is missing or has another material.
+  which only differ in values, like a colour. The shapes may differ as well, and so
+  may what they are copies of and how many there are, like the leaves of trees. Each
+  look is found once when an entity changes, so that comparing two of them in a
+  frame is comparing pointers. Entities also have to throw shadows alike and be on
+  the same layers.
+- **A place for each entity:** 14 words, three rows of its transform, how much that
+  stretches at most, and which value it shows. Each value has three words, where the
+  rows of its copies are, how many, and where its groups are. All of it is in one
+  buffer which every camera and every shadow map reads, and it is only written again
+  if something in it changed. Shapes and rows are read where the graph left them.
+- **Copies of copies:** a leaf is where its row puts it on the tree, and then where
+  the place puts the tree. Which row and which place that is comes out of its number,
+  which is `place * rows + row` with room for as many rows as the largest value has.
+  Nothing is added up or searched, and nothing stores where a leaf is. Culling skips
+  the numbers without a row.
+- **Stretched, sheared and mirrored** entities are among them. The transform of a
+  place is applied to points and normals once a shape has worked them out, so a
+  sphere stays a sphere to the code which draws one. How finely it is drawn is
+  measured in the world, after all of it.
+- **Their materials' values** are read where the graph left them, as ever. The table
+  of the view has where those of each value start, and each pixel reads the ones of
+  the value it is on. That is a shader of its own: where all entities have the same
+  values, they are read once for the whole draw.
+- **They look the same** as on their own but for single pixels: where two entities
+  pass through each other the one drawn first wins a tie of their depths, and they
+  are drawn in no fixed order. The outline of a stretched one can be cut otherwise,
+  since on its own that is measured before it is stretched. A material reads
+  the place of each entity, the rest position on its shape, and as its number the one
+  the graph gave a copy, or `0`: a random value never tells entities apart, or one
+  would change its look when another like it appears.
+- **Which shaders there are:** entities which show copies are always drawn this way,
+  a single one too, so the shaders of plain copies are not compiled in advance. Only
+  copies on distributed points need them, and get them on another thread once there
+  are any. Entities which show such points are still drawn on their own.
+- **Room:** a view keeps as much for each entity as its largest value needs. Only
+  values with about as many copies and patches are together, both up to the next power
+  of two, so at most three quarters of it are empty. More than 2^18 patches make
+  another view.
+- **While the shader for this compiles**, entities which are no copies are drawn on
+  their own, so none is missing or has another material.
 
 By AMD's RDNA Performance Guide:
 - *Minimize the number of barriers*: a look has one set of buffers which its passes
   write and read in turn, instead of one for each entity.
-- *Avoid just in time compilation of PSOs*: the shader for copies of a material is
-  compiled on another thread, and nothing waits for it.
+- *Avoid just in time compilation of PSOs*: the shader for this is compiled on another
+  thread when a camera appears, and nothing waits for it.
 
 ## Never waiting
 
@@ -270,7 +282,7 @@ drawn whole, and coarser up close.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
 - An entity whose material is built differently or has other images is a view of its
   own, for each camera and shadow map, also where it is not in the picture. So is one
-  which is stretched or mirrored, or shows copies, like a tree with instanced leaves.
+  which shows copies on distributed points.
 - Entities which look alike share the room for cut patches, so many of them close to
   the camera may be coarser than its entities on their own.
 - On DX12 many views are far slower than on Vulkan, see below. That is left where many
@@ -351,7 +363,10 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | An asset type of our own for images | No second copy, but only PNG and JPEG, and nothing of what Bevy does for images |
 | A `StandardMaterial` for each of our materials | Its values are uniforms and images. Ours are worked out for each pixel by the graph |
 | Numbering the copies of a group for materials | Each entity would get a random value of its own, but another one whenever one before it appears or goes, and a single entity has none |
-| Stretched entities as copies | A row would need three scales, and a sphere is no sphere then: normals and the size on the screen are worked out for shapes which keep theirs |
+| Stretched entities as rows of copies | A row has one scale, and shapes are worked out for that. Now they have a transform of their own, which comes after the one of the row |
+| A row for each leaf of each tree | 500 trees with 64 leaves are 32,000 rows of 40 bytes, written again whenever a tree moves. Both transforms are put together where a leaf is drawn instead |
+| Adding up how many copies come before each entity | No room is empty, but each copy has to search for its entity |
+| The transform of the entity in the shader of all copies | One shader less, but a meadow would pay for it in every vertex |
 | Only entities which show the very same as copies | Built first. Every tree with another seed was a view of its own again |
 | Buffers which many views share, each bound at its own offset | Fewer buffers for wgpu to keep track of, but as many bind groups, clears and draws. One view for all of them has none of that |
 | One shader which always reads values for each shape | Every pixel of all copies would pay for it, also in a meadow where all have the same |
