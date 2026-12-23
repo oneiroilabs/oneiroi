@@ -61,8 +61,11 @@
 - **Devices are made like the strictest host makes them**
   (`oneiroi_wgpu::instance_flags`), and one test uses the limits of the editor.
   With the defaults of wgpu, tests passed while the editor drew garbage.
-- **On every push** they run on two software GPUs: lavapipe for Vulkan, WARP for
-  DX12.
+- **In CI** they run on two software GPUs: lavapipe for Vulkan, WARP for DX12.
+- **Only what a change can break runs.** The book and saved timings start
+  nothing. DX12 and Bevy have workflows of their own, which list the crates they
+  use: a crate they start to use has to be added there. Everything else always
+  runs, so a new crate is tested without being listed.
 - **What those can not find** has to be checked on a real card: races between
   passes, mistakes of a driver, derivatives in branches.
 - **WARP needs DXC.** With shaders compiled by FXC it crashed on large ones. It
@@ -88,4 +91,5 @@
 | Another version of WARP for processors without AVX-512 | Four versions from NuGet and the one of Windows were all as slow: 2 of 57 tests in 200 s |
 | Building the benchmarks of main in CI, to download them | It saves no more than the shared build of main, and needs a build and a download for each merge. A pull request has to test its own code, so its tests get no faster either. It would be of use to time an old main with the driver of today |
 | A target directory for each commit of main | Every merge would build all dependencies again, 2 min, so that two commits can be built at once |
+| Choosing in one workflow which jobs run | A push to main cancels the run before it. The next run would skip the jobs its own change does not need, and those of the cancelled one would never finish |
 | Marking frames for the profiler | Its command line starts a capture at a frame which is presented, a draw or a dispatch. Benchmarks present nothing |

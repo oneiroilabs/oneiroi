@@ -173,7 +173,9 @@ impl<Message> shader::Program<Message> for Preview {
                 let position = Vec2::new(position.x, position.y);
                 let delta = (position - state.last_cursor) * 0.005;
                 state.last_cursor = position;
-                state.camera.yaw_pitch_delta(delta.x, delta.y);
+                // The camera goes the other way, so that what faces it follows
+                // the cursor to the side.
+                state.camera.yaw_pitch_delta(-delta.x, delta.y);
                 Some(Action::request_redraw())
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
@@ -1230,6 +1232,45 @@ mod tests {
         assert_ne!(mask, red);
         assert!(document.set_input(output, "alpha", "0.75"));
         assert_ne!(casters(&document), mask);
+    }
+
+    /// Dragged to the right, what faces the camera goes there too.
+    #[test]
+    fn what_faces_the_camera_follows_a_drag() {
+        let preview = Preview {
+            session: crate::document::Document::example().session(),
+            frame: 0,
+            detail: Detail::Error(1.0),
+            colors: LodColors::Shaded,
+            orbit: None,
+            metrics: Metrics::Off,
+        };
+        let mut state = CameraState::default();
+        let camera = state.camera;
+        let front = camera.target() + (camera.position() - camera.target()).normalize();
+        let mut send = |event: mouse::Event, x: f32, y: f32| {
+            let bounds = Rectangle::with_size(iced::Size::new(800.0, 600.0));
+            let cursor = mouse::Cursor::Available(iced::Point::new(x, y));
+            let event = Event::Mouse(event);
+            let _: Option<Action<()>> =
+                shader::Program::update(&preview, &mut state, &event, bounds, cursor);
+            state
+                .camera
+                .view_projection(4.0 / 3.0)
+                .project_point3(front)
+        };
+        let before = send(
+            mouse::Event::ButtonPressed(mouse::Button::Middle),
+            400.0,
+            300.0,
+        );
+        let position = iced::Point::new(440.0, 300.0);
+        let after = send(
+            mouse::Event::CursorMoved { position },
+            position.x,
+            position.y,
+        );
+        assert!(after.x > before.x + 1e-3, "{before} {after}");
     }
 
     /// What `draw` hands to the renderer, and the camera in it.

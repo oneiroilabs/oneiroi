@@ -277,10 +277,10 @@ impl SunShadow {
             true => Vec3::Z,
             false => Vec3::Y,
         };
-        let view = Mat4::look_at_lh(center + toward * radius * 2.0, center, up);
+        let view = Mat4::look_at_rh(center + toward * radius * 2.0, center, up);
         // Reversed depth: the far end maps to 0, the near one to 1.
         let projection =
-            Mat4::orthographic_lh(-radius, radius, -radius, radius, radius * 3.0, radius);
+            Mat4::orthographic_rh(-radius, radius, -radius, radius, radius * 3.0, radius);
         Self {
             view_projection: projection * view,
             texel: 2.0 * radius / SHADOW_SIZE as f32,
