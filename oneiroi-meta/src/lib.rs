@@ -270,6 +270,83 @@ pub struct PortMeta {
     /// Empty to make one of the name.
     pub label: &'static str,
     pub doc: &'static str,
+    /// What the numbers of an input are.
+    pub quantity: Quantity,
+    /// The heading it is under where the inputs of a node are listed, empty for the
+    /// ones above all headings. A node can have its inputs in another order.
+    pub section: &'static str,
+}
+
+/// What the numbers typed into an input are: how they are shown and dragged, and
+/// which ones make sense. Nothing which runs knows of it, so what is linked can be
+/// any number.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Quantity {
+    /// Nothing more is known of it.
+    #[default]
+    Number,
+    /// A place or a way, in meters.
+    Length,
+    /// A length which is never negative, like a radius.
+    Size,
+    /// In degrees.
+    Angle,
+    /// From nothing at `0` to all of it at `1`.
+    Fraction,
+    /// How many times, never negative.
+    Factor,
+    Count,
+    /// Any other gives another result, and none is larger than another.
+    Seed,
+    /// Red, green and blue from `0` to `1`, as light adds up, not as a file of an
+    /// image has them.
+    Color,
+    /// Like a color, as bright as one likes.
+    Light,
+}
+
+impl Quantity {
+    /// What stands behind the number.
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Self::Length | Self::Size => "m",
+            Self::Angle => "°",
+            Self::Number
+            | Self::Fraction
+            | Self::Factor
+            | Self::Count
+            | Self::Seed
+            | Self::Color
+            | Self::Light => "",
+        }
+    }
+
+    /// The smallest and the largest number to type in.
+    pub const fn limits(self) -> [f32; 2] {
+        match self {
+            Self::Number | Self::Length | Self::Angle => [f32::MIN, f32::MAX],
+            Self::Size | Self::Factor | Self::Count | Self::Seed | Self::Light => [0.0, f32::MAX],
+            Self::Fraction | Self::Color => [0.0, 1.0],
+        }
+    }
+
+    /// How much a number of `value` changes for each pixel it is dragged.
+    pub fn step(self, value: f64) -> f64 {
+        match self {
+            Self::Angle => 1.0,
+            Self::Fraction | Self::Color => 0.01,
+            Self::Seed => 0.1,
+            Self::Count => (value.abs() / 100.0).max(0.1),
+            // A hundredth of its size, as a power of ten: a wall of 5 m and a
+            // screw of 5 mm can both be dragged.
+            Self::Number | Self::Length | Self::Size | Self::Factor | Self::Light => {
+                match value.abs() {
+                    0.0 => 0.01,
+                    value => 10f64.powf(value.log10().floor() - 2.0).max(0.0001),
+                }
+            }
+        }
+    }
 }
 
 impl PortMeta {
@@ -417,6 +494,8 @@ mod tests {
             name: "points",
             label: "Control points",
             doc: "",
+            quantity: Quantity::Number,
+            section: "",
         };
         assert_eq!(port.label(), "Control points");
     }

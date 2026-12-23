@@ -486,22 +486,22 @@ generic_node! {
             port GenericPort::implementing("shape", PLACEABLE).grouped();
             /// How large the copies are: all of them, or the largest where
             /// `random_scale` makes some smaller.
-            port GenericPort::exact::<f32>("scale").with_default(&[1.0f32]).one();
+            port GenericPort::exact::<f32>("scale").with_default(&[1.0f32]).one() => Factor;
             /// How the copies are turned: as the frame is (`frame`), upright with
             /// their `x` where the curve heads and their `y` up, like the posts of
             /// a fence along a path (`upright`), or not at all (`position`).
             port GenericPort::exact::<u32>("align").choices(Align::CHOICES);
             /// How different the copies are in size: with `0.3` each is up to
             /// 30% smaller than `scale`, with `0` they are all the same.
-            port GenericPort::exact::<f32>("random_scale").with_default(&[0.0f32]).one();
+            port GenericPort::exact::<f32>("random_scale").with_default(&[0.0f32]).one() => Fraction in "Random";
             /// How far each copy is turned at random, in degrees either way:
             /// `180` turns them every way. Upright and unturned copies turn
             /// about their `y`, which is up, others about their `x`, which goes
             /// along the normal of the frame.
-            port GenericPort::exact::<f32>("random_turn").with_default(&[0.0f32]).one();
+            port GenericPort::exact::<f32>("random_turn").with_default(&[0.0f32]).one() => Angle in "Random";
             /// Another seed gives other random sizes and turns. The copy on a
             /// point keeps its own when more points come after it.
-            port GenericPort::exact::<u32>("seed").with_default(&[0u32]).one();
+            port GenericPort::exact::<u32>("seed").with_default(&[0u32]).one() => Seed in "Random";
         }
         outputs {
             /// The copies, a group of them per point.
@@ -522,11 +522,11 @@ generic_node! {
             /// What is put somewhere else, a shape or instances.
             port GenericPort::implementing("shape", PLACEABLE).grouped();
             /// How far it is moved.
-            port GenericPort::exact::<Vec3>("translate").with_default(&[Vec3::ZERO]).one();
+            port GenericPort::exact::<Vec3>("translate").with_default(&[Vec3::ZERO]).one() => Length;
             /// How far it is turned, in degrees: around x, then y, then z.
-            port GenericPort::exact::<Vec3>("rotate").with_default(&[Vec3::ZERO]).one();
+            port GenericPort::exact::<Vec3>("rotate").with_default(&[Vec3::ZERO]).one() => Angle;
             /// How large it gets, the same in every direction.
-            port GenericPort::exact::<f32>("scale").with_default(&[1.0f32]).one();
+            port GenericPort::exact::<f32>("scale").with_default(&[1.0f32]).one() => Factor;
         }
         outputs {
             /// Where it is now, an instance per group of the shape.

@@ -14,6 +14,11 @@ pub const ROW: f32 = 20.0;
 /// From one row to the next.
 const STEP: f32 = ROW + style::TIGHT;
 
+/// How high a list has to be to show `count` rows.
+pub const fn height(count: usize) -> f32 {
+    count as f32 * STEP
+}
+
 /// The rows of `count` which are seen where `height` is shown from `offset` on.
 fn seen(count: usize, offset: f32, height: f32) -> Range<usize> {
     // Fewer rows than before end the list further up.
@@ -30,7 +35,7 @@ pub fn rows<'a, Message: 'a>(
     count: usize,
     offset: f32,
     row: impl Fn(usize) -> Element<'a, Message> + 'a,
-    scrolled: impl Fn(f32) -> Message + Copy + 'a,
+    scrolled: impl Fn(f32) -> Message + Clone + 'a,
 ) -> Element<'a, Message> {
     responsive(move |size| {
         let seen = seen(count, offset, size.height);
@@ -46,6 +51,7 @@ pub fn rows<'a, Message: 'a>(
             );
         }
         content = content.push(usize::MAX - 1, room(count - seen.end));
+        let scrolled = scrolled.clone();
         scrollable(content.padding(Padding::ZERO.right(style::SCROLLBAR)))
             .width(Fill)
             .height(Fill)

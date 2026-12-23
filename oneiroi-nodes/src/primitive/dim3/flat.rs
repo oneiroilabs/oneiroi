@@ -315,7 +315,7 @@ node! {
         version: 1,
         inputs {
             /// How far it reaches from the middle.
-            port PortDecl::new::<f32>("radius").with_default(&[0.5f32]).one();
+            port PortDecl::new::<f32>("radius").with_default(&[0.5f32]).one() => Size;
         }
         outputs {
             /// The disk.
@@ -356,9 +356,9 @@ node! {
         version: 1,
         inputs {
             /// How wide it is along `x`.
-            port PortDecl::new::<f32>("width").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("width").with_default(&[1.0f32]).one() => Size;
             /// How deep it is along `z`.
-            port PortDecl::new::<f32>("depth").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("depth").with_default(&[1.0f32]).one() => Size;
         }
         outputs {
             /// The plane.

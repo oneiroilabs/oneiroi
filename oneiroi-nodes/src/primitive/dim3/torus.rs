@@ -169,9 +169,9 @@ node! {
         version: 1,
         inputs {
             /// The radius of the ring the tube goes around.
-            port PortDecl::new::<f32>("major").with_default(&[1.0f32]).one(), "Ring radius";
+            port PortDecl::new::<f32>("major").with_default(&[1.0f32]).one(), "Ring radius" => Size;
             /// The radius of the tube.
-            port PortDecl::new::<f32>("minor").with_default(&[0.25f32]).one(), "Tube radius";
+            port PortDecl::new::<f32>("minor").with_default(&[0.25f32]).one(), "Tube radius" => Size;
         }
         outputs {
             /// The torus.

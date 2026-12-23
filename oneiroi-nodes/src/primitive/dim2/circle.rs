@@ -171,7 +171,7 @@ node! {
         version: 2,
         inputs {
             /// The radius.
-            port PortDecl::new::<f32>("radius").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("radius").with_default(&[1.0f32]).one() => Size;
         }
         outputs {
             /// The circle.
