@@ -16,7 +16,8 @@ while a game runs: see [Files](./files.md).
    where it is. That `Arc` holds the values in the store, so the render world can
    be a frame behind on a thread of its own.
 3. **Prepare:** each camera has a `DrawStage` of its own, with a view for every
-   value of every instance.
+   value which is shown, however many entities show it, see
+   [below](#many-entities).
 4. **Main pass:** the compute work of the stage is recorded, then a render pass
    into Bevy's colour and depth, right **before** the pass of Bevy's meshes.
    What surfaces hide of the skybox is not shaded then, and Bevy's pass resolves
@@ -145,12 +146,11 @@ By AMD's RDNA Performance Guide:
 - *Avoid just in time compilation of PSOs*: cameras and shadow maps share their
   pipelines, so each is compiled once.
 
-**What it costs:** a view for each instance in each map. A sun with four cascades
-makes four of them, a point light six, and preparing one takes some microseconds
-on the CPU. With hundreds of instances that is what gets expensive first. Two
-things would help, in this order: drawing equal instances as copies of one, and
-keeping a map while neither its light nor anything in it moves, as the editor
-does.
+**What it costs:** a view in each map for whatever is shown, as many entities as
+show it. A sun with four cascades makes four of them, a point light six, see
+[many entities](#many-entities). With hundreds of entities which all differ that is
+what gets expensive first. Keeping a map while neither its light nor anything in it
+moves, as the editor does, would help those.
 
 ## SSAO and TAA
 
@@ -184,6 +184,43 @@ would start with transforms only.
 **What it costs:** our surfaces are drawn once more, without light. In return the
 main pass shades each pixel once, which pays off where Bevy's light is expensive.
 
+## Many entities
+
+A view has buffers, bind groups, compute passes and draws of its own, whatever it
+shows. wgpu keeps track of all of them, and that is what an entity costs on the
+CPU: of a frame with 500 entities and a sun with shadows, 60 % went into encoding
+and submitting that work, 18 % into preparing the views and 1 % into evaluating the
+graphs (samples of a release build on Linux, on a device in software). Each entity
+was a view for the camera and for each shadow map.
+
+So entities which show the same are **copies of one**, in a single view for each
+camera and shadow map. It is what draws [instances of a graph](./drawing.md), with
+rows that come from the entities:
+
+- **Who is alike:** entities whose values and materials have the same keys. They
+  share the `Arc` of what they show, so finding them is comparing pointers. They
+  also have to throw shadows alike and be on the same layers.
+- **The rows** of all groups are in one buffer, 40 bytes for each entity. Every
+  camera and every shadow map reads it, and it is only written again if one moved.
+  Which copies a view sees is worked out on the GPU, for each view.
+- **They look the same** as on their own, to the pixel. A material reads the place
+  of each copy, the rest position on its shape, and `0` as its number: a random
+  value never tells entities apart, or one would change its look when another like
+  it appears.
+- **Drawn on their own** are entities nobody is alike to, stretched, sheared and
+  mirrored ones, since a row has only one scale, and those which show copies
+  already.
+- **While the shader for copies compiles**, entities are drawn on their own, so
+  none is missing or has another material.
+- More than 2^18 patches make another view, or the room for them would be without
+  bounds.
+
+By AMD's RDNA Performance Guide:
+- *Minimize the number of barriers*: a group has one set of buffers which its passes
+  write and read in turn, instead of one for each entity.
+- *Avoid just in time compilation of PSOs*: the shader for copies of a material is
+  compiled on another thread, and nothing waits for it.
+
 ## Never waiting
 
 Copies need the size of their shape, which only the GPU may know. It is a small
@@ -212,7 +249,7 @@ drawn whole, and coarser up close.
 - Copies on points throw no shadow. Their generator makes them for one camera, and
   leaves out what is small to it.
 - Shadow maps are drawn again in every frame, and cost most of it with hundreds of
-  entities, see below.
+  entities which all differ, see below.
 - Lines are not lit, and not tonemapped without `Hdr`.
 - `StandardMaterial` has more than our materials: clearcoat, transmission and
   anisotropy stay at nothing.
@@ -221,8 +258,11 @@ drawn whole, and coarser up close.
   a file which is used as both is what it was asked for first.
 - Not in the prepass, so no SSAO, TAA or contact shadows, see above.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
-- An entity is a view of its own even where many show the same. Drawing those as
-  copies of one is the next step.
+- An entity which shows something of its own is a view of its own, for each camera
+  and shadow map, even where it is not in the picture. So is one which is
+  stretched or mirrored, or shows copies, like a tree with instanced leaves.
+- Copies of a group share the room for cut patches, so a large group close to the
+  camera may be coarser than its entities on their own.
 - On DX12 many entities are far slower than on Vulkan, and we don't know why yet.
 - On DX12 a first start takes long to look right, though nothing waits for it. In
   the example `tube` (RX 7800 XT) the surfaces were there after 18 s, their materials
@@ -247,8 +287,8 @@ RX 7800 XT, Vulkan, 2560×1440, medians in ms of five runs of 500 frames
 Our own light knows neither lamps nor Bevy's shadow maps, so only the first row
 compares the two. Bevy's light costs 0.04 ms more there.
 
-Every entity is a view of its own for the camera and for each shadow map it is in,
-four for a sun, six for a lamp:
+This was measured while every entity was a view of its own, for the camera and for
+each shadow map it is in, four for a sun, six for a lamp:
 
 | Scene | CPU frame, ours | CPU frame, Bevy | GPU, casting shadows, ours |
 |---|---|---|---|
@@ -258,9 +298,8 @@ four for a sun, six for a lamp:
 | 2000 entities, a sun with shadows | 56 | 1.9 | 8.8 |
 
 So the light is no reason to keep our own, and hundreds of entities with shadows
-are too slow for a game. Preparing the views is about a quarter of the CPU time;
-where the rest goes is not measured. Fewer views is what helps: equal
-entities as copies of one, and shadow maps which stay while nothing in them moves.
+are too slow for a game that way. Fewer views is what helps, see
+[many entities](#many-entities).
 
 One run on DX12: a sphere under a sun takes 0.338 ms against 0.321 of a mesh, but
 500 entities with shadows take 56 ms of GPU time, against 2.7 on Vulkan.
@@ -290,3 +329,6 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | Reading image files with the loader of the editor | It only knows files on disk, so nothing packed into a game, and each camera would hold every image again |
 | An asset type of our own for images | No second copy, but only PNG and JPEG, and nothing of what Bevy does for images |
 | A `StandardMaterial` for each of our materials | Its values are uniforms and images. Ours are worked out for each pixel by the graph |
+| Numbering the copies of a group for materials | Each entity would get a random value of its own, but another one whenever one before it appears or goes, and a single entity has none |
+| Stretched entities as copies | A row would need three scales, and a sphere is no sphere then: normals and the size on the screen are worked out for shapes which keep theirs |
+| Entities as instances of the graph | It would evaluate a graph again for every entity that moves |

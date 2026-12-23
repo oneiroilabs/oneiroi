@@ -47,13 +47,13 @@ pub struct CopyArgs {
     /// [`SingleStep::longest_line`](oneiroi_core::node::SingleStep::longest_line)
     /// of the shape.
     pub longest_line: f32,
-    /// Not zero if the view made the rows for itself, see [`scatter`]. They
-    /// are in another order every frame, so [`CopyRow::first`] is the
-    /// number of the copy there instead of where its row is.
+    /// Not zero if [`CopyRow::first`] is the number of the copy, instead of
+    /// where its row is: rows a view made for itself, see [`scatter`], are in
+    /// another order every frame.
     ///
     /// [`scatter`]: fn@super::scatter
     /// [`CopyRow::first`]: oneiroi_core::types::CopyRow::first
-    pub scattered: u32,
+    pub numbered: u32,
     pub _padding: [u32; 2],
 }
 

@@ -180,7 +180,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             reach,
             single_step_error,
             longest_line,
-            scattered; _padding
+            numbered; _padding
         }
     );
     assert_same_layout!(&cull().unwrap(), CullArgs {

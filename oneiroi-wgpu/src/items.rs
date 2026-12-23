@@ -8,6 +8,7 @@ use oneiroi_core::{
     material::{BakePlan, MaterialSettings, TextureDecl},
     node::{Drawable, NodeRegistry, SingleStep, Topology},
     store::{ContentKey, Handle, Store},
+    types::TypeInfo,
 };
 
 use crate::{
@@ -24,6 +25,9 @@ const SCATTER_FADE: f32 = 6.0;
 
 /// Copies smaller than this many pixels across are too small to see.
 const MIN_PIXELS: f32 = 1.0;
+
+/// The radius around something nobody knows the size of.
+const EVERYWHERE: f32 = 1e18;
 
 /// A value the GPU draws as it is. For copies, `key` is their rows and
 /// `shape` the elements and offsets of the shape they refer to.
@@ -244,6 +248,18 @@ struct PlacedShape {
     summary: Arc<ShapeSummary>,
 }
 
+impl PlacedShape {
+    fn copied(&self) -> CopiedShape<'_> {
+        CopiedShape {
+            elements: (&self.elements.0, self.elements.1),
+            groups: (&self.groups.0, self.groups.1),
+            spheres: &self.summary.spheres,
+            single_step: self.summary.single_step,
+            slots: self.summary.slots,
+        }
+    }
+}
+
 impl Placed {
     /// All of `slices`, one after the other in the same page, see
     /// [`slices_of`]. `summary` is the one of the shape they copy, if they
@@ -297,13 +313,7 @@ impl Placed {
         let Some(shape) = &self.shape else {
             return DrawSource::Elements(page, *handle);
         };
-        let shape = CopiedShape {
-            elements: (&shape.elements.0, shape.elements.1),
-            groups: (&shape.groups.0, shape.groups.1),
-            spheres: &shape.summary.spheres,
-            single_step: shape.summary.single_step,
-            slots: shape.summary.slots,
-        };
+        let shape = shape.copied();
         match &self.source {
             Some(source) => DrawSource::Scattered(Scattered {
                 source,
@@ -317,8 +327,86 @@ impl Placed {
                 rows: (page, *handle),
                 shape,
                 min_pixels: MIN_PIXELS,
+                numbered: false,
             }),
         }
+    }
+}
+
+/// A value which is drawn wherever a host has a row for it, all at once: what a
+/// host shows in many places is one view that way, instead of one for each. It
+/// looks the way it does on its own in each of them.
+#[derive(Clone)]
+pub struct PlacedCopies {
+    /// How copies of it are drawn.
+    pub drawable: Drawable,
+    shape: PlacedShape,
+}
+
+impl PlacedCopies {
+    /// How copies of values of type `ty` are drawn, if there are any.
+    pub fn drawable<'a>(registry: &'a NodeRegistry, ty: &TypeInfo) -> Option<&'a Drawable> {
+        registry.drawables().find(|drawable| {
+            let shape = drawable.ty.prototype;
+            drawable.scatter.is_none() && shape.is_some_and(|shape| shape.name == ty.name)
+        })
+    }
+
+    /// Copies of `item`, drawn by `drawable`. `None` for what is made of copies
+    /// itself, and while it is missing. Call [`GpuExecutor::sync`] first.
+    pub fn of(
+        store: &Store,
+        gpu: &GpuExecutor,
+        item: &DrawItem,
+        drawable: &Drawable,
+    ) -> Option<Self> {
+        if item.shape.is_some() || item.source.is_some() {
+            return None;
+        }
+        let elements = placed(store, gpu, item.key)?;
+        // Without offsets, all of it is one group.
+        let groups = Handle {
+            len: 0,
+            ..elements.1
+        };
+        let key = (item.key, item.key);
+        // Never read back for it: what only the GPU has is not culled as a
+        // whole, but patch by patch as ever.
+        let summary = match store.read::<u32>(item.key) {
+            Some(words) => ShapeSummary::new(drawable, key, words, &[])?,
+            None => ShapeSummary {
+                key,
+                spheres: vec![[0.0, 0.0, 0.0, EVERYWHERE]],
+                single_step: None,
+                slots: elements.1.len / item.drawable.ty.words,
+            },
+        };
+        Some(Self {
+            drawable: *drawable,
+            shape: PlacedShape {
+                groups: (elements.0.clone(), groups),
+                elements,
+                summary: Arc::new(summary),
+            },
+        })
+    }
+
+    /// How many patches or pieces a single copy has.
+    pub fn slots(&self) -> u32 {
+        self.shape.summary.slots
+    }
+
+    /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view) takes to
+    /// draw one for each [`CopyRow`](oneiroi_core::types::CopyRow) at `rows`.
+    /// Materials know each by the `first` of its row.
+    pub fn source<'a>(&'a self, rows: (&'a wgpu::Buffer, Handle)) -> DrawSource<'a> {
+        DrawSource::Copies(Copies {
+            rows,
+            shape: self.shape.copied(),
+            // None is left out for its size on its own either.
+            min_pixels: 0.0,
+            numbered: true,
+        })
     }
 }
 

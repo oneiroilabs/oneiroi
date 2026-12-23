@@ -20,6 +20,10 @@ pub struct Copies<'a> {
     pub shape: CopiedShape<'a>,
     /// Copies smaller than this many pixels across are left out.
     pub min_pixels: f32,
+    /// Whether the number materials know a copy by is the
+    /// [`first`](oneiroi_core::types::CopyRow::first) of its row, instead of
+    /// which row it is.
+    pub numbered: bool,
 }
 
 /// A shape which is drawn many times: its elements and the offsets of its
@@ -80,7 +84,6 @@ impl DrawStage {
         preparing: &Preparing<'_>,
         copies: &Copies<'_>,
         count: u32,
-        scattered: bool,
     ) -> CopyBindings {
         let Copies { rows, shape, .. } = copies;
         let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
@@ -94,7 +97,7 @@ impl DrawStage {
             reach: reach(shape.spheres),
             single_step_error: shape.single_step.map_or(-1.0, |step| step.error),
             longest_line: shape.single_step.map_or(0.0, |step| step.longest_line),
-            scattered: scattered as u32,
+            numbered: copies.numbered as u32,
             _padding: [0; 2],
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);

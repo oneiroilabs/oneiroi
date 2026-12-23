@@ -178,6 +178,7 @@ impl<'a> Scene<'a> {
                 (WIDTH, HEIGHT),
                 self.drawable,
                 DrawSource::Copies(Copies {
+                    numbered: false,
                     rows: (&self.rows, handle(self.rows_len)),
                     shape: CopiedShape {
                         elements: (&self.shape_page, handle(self.shape.len() as u32)),

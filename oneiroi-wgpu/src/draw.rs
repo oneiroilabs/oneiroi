@@ -288,9 +288,33 @@ impl DrawStage {
         ])
     }
 
+    /// Whether view `index` is drawn as it is meant to be from here on: every
+    /// shader it takes is there, those of its materials too.
+    pub fn is_complete(&self, index: usize) -> bool {
+        let view = self.views.get(index);
+        let Some(prepared) = view.and_then(|view| view.prepared.as_ref()) else {
+            return false;
+        };
+        let wanted = self.has_slices(index) || self.used(index).is_some();
+        !wanted
+            || prepared.material.is_some()
+            || prepared.batches.as_ref().is_some_and(|batches| {
+                let mut draws = batches.draws.iter();
+                draws.all(|batch| batch.material.is_some())
+            })
+    }
+
     /// Whether anything is prepared to be drawn.
     pub fn has_prepared(&self) -> bool {
         self.views.iter().any(|view| view.prepared.is_some())
+    }
+
+    /// Draws nothing into view `index` until it is prepared again.
+    pub fn clear_view(&mut self, index: usize) {
+        if let Some(view) = self.views.get_mut(index) {
+            view.prepared = None;
+            view.lacks_shader = false;
+        }
     }
 
     /// Draws nothing into any view until something is prepared again.

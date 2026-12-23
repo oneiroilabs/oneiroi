@@ -16,7 +16,7 @@ pub use executor::{
     DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, SMALL_ON_CPU,
     compute_disabled,
 };
-pub use items::{DrawItem, DrawItems, ItemMaterial, Placed, ShapeSummary};
+pub use items::{DrawItem, DrawItems, ItemMaterial, Placed, PlacedCopies, ShapeSummary};
 /// What devices and buffers are of. A host has to hand over a device of the
 /// same version.
 pub use wgpu;

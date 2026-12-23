@@ -11,7 +11,7 @@ use bevy::prelude::{Handle, Image};
 use oneiroi::{
     engine::{Engine, Instance},
     gpu::{
-        DeferredExecutor, DrawItems, GpuExecutor, ItemMaterial, Placed, ShapeSummary,
+        DeferredExecutor, DrawItems, GpuExecutor, ItemMaterial, Placed, PlacedCopies, ShapeSummary,
         items::{constants_of, slices_of},
         wgpu::Buffer,
     },
@@ -24,14 +24,24 @@ use oneiroi::{
 /// The elements and offsets of a shape which is copied.
 type ShapeKey = (ContentKey, ContentKey);
 
-/// What is known of the shapes which are copied, for as long as anything
-/// drawn copies them.
-#[derive(Default)]
-pub struct Summaries(HashMap<ShapeKey, Weak<ShapeSummary>>);
+/// The values an instance shows, and the shapes they copy.
+type ValueKeys = Vec<(Option<ContentKey>, Option<ShapeKey>)>;
 
-impl Summaries {
+/// What is drawn, for as long as anything draws it.
+#[derive(Default)]
+pub struct Known {
+    /// Of the shapes which are copied.
+    summaries: HashMap<ShapeKey, Weak<ShapeSummary>>,
+    /// The same for all instances which show the same. Another program with the
+    /// same values can still have other materials.
+    drawn: HashMap<(ProgramId, ValueKeys), Weak<Drawn>>,
+}
+
+impl Known {
     pub fn drop_unused(&mut self) {
-        self.0.retain(|_, summary| summary.strong_count() > 0);
+        self.summaries
+            .retain(|_, summary| summary.strong_count() > 0);
+        self.drawn.retain(|_, drawn| drawn.strong_count() > 0);
     }
 }
 
@@ -43,6 +53,8 @@ pub struct Drawn {
     pub materials: Vec<Option<DrawnMaterial>>,
     /// The constants of all materials, one after the other.
     pub constants: Vec<(Buffer, store::Handle)>,
+    /// How many copies of all of it are drawn at once, if they can be.
+    pub copies: Option<Vec<DrawnCopies>>,
     _holder: Arc<()>,
 }
 
@@ -50,6 +62,12 @@ pub struct DrawnView {
     pub placed: Placed,
     /// The material of each slice, in [`Drawn::materials`].
     pub materials: Vec<Option<u32>>,
+}
+
+/// A slice of a [`DrawnView`], since copies have one material each.
+pub struct DrawnCopies {
+    pub placed: PlacedCopies,
+    pub material: Option<u32>,
 }
 
 pub struct DrawnMaterial {
@@ -66,6 +84,7 @@ pub struct DrawnMaterial {
 pub type LoadImage<'a> = &'a mut dyn FnMut(&TextureDecl) -> Option<Handle<Image>>;
 
 struct Scene {
+    key: (ProgramId, ValueKeys),
     items: DrawItems,
     holder: Arc<()>,
 }
@@ -73,11 +92,9 @@ struct Scene {
 /// What an instance shows and is about to.
 #[derive(Default)]
 pub struct Shown {
-    /// What the latest scene is of: another program with the same values can
-    /// still have other materials.
+    /// What the latest scene is of.
     program: Option<ProgramId>,
-    /// The values the latest scene is made of, and the shapes they copy.
-    keys: Vec<(Option<ContentKey>, Option<ShapeKey>)>,
+    keys: ValueKeys,
     /// The scene of the last change, until it is waited for.
     latest: Option<Scene>,
     /// The scene whose shapes are on their way from the GPU. It is finished
@@ -104,9 +121,9 @@ impl Shown {
                 engine.prototype_keys_at(instance, index),
             )
         });
-        let program = Some(instance.program());
-        if self.program != program || !self.keys.iter().copied().eq(keys.clone()) {
-            self.program = program;
+        let program = instance.program();
+        if self.program != Some(program) || !self.keys.iter().copied().eq(keys.clone()) {
+            self.program = Some(program);
             self.keys.clear();
             self.keys.extend(keys);
             let items = DrawItems::of(engine, registry, instance);
@@ -115,7 +132,11 @@ impl Shown {
             if items.drawn.is_empty() {
                 (self.latest, self.awaited, self.drawn) = (None, None, None);
             } else {
-                self.latest = Some(Scene { items, holder });
+                self.latest = Some(Scene {
+                    key: (program, self.keys.clone()),
+                    items,
+                    holder,
+                });
             }
         }
         self.drawn.is_some() || self.awaited.is_some() || self.latest.is_some()
@@ -123,7 +144,7 @@ impl Shown {
 
     /// Asks for what the CPU has to know before the next scene is drawn.
     /// Never waits for it.
-    pub fn request(&mut self, store: &Store, gpu: &mut GpuExecutor, summaries: &Summaries) {
+    pub fn request(&mut self, store: &Store, gpu: &mut GpuExecutor, known: &Known) {
         if self.awaited.is_none() {
             self.awaited = self.latest.take();
         }
@@ -131,7 +152,7 @@ impl Shown {
             return;
         };
         let keys: Vec<ContentKey> = shapes_of(&scene.items)
-            .filter(|key| !summaries.0.contains_key(key))
+            .filter(|key| !known.summaries.contains_key(key))
             .flat_map(|(elements, groups)| [elements, groups])
             .collect();
         if !keys.is_empty() {
@@ -145,14 +166,23 @@ impl Shown {
         &mut self,
         store: &Store,
         gpu: &GpuExecutor,
-        summaries: &mut Summaries,
+        known: &mut Known,
+        registry: &NodeRegistry,
         load: LoadImage<'_>,
     ) {
         let Some(scene) = &self.awaited else {
             return;
         };
-        if let Some(drawn) = place(store, gpu, summaries, scene, load) {
-            self.drawn = Some(Arc::new(drawn));
+        let same = known.drawn.get(&scene.key).and_then(Weak::upgrade);
+        let drawn = same.or_else(|| {
+            let drawn = Arc::new(place(store, gpu, known, registry, scene, load)?);
+            known
+                .drawn
+                .insert(scene.key.clone(), Arc::downgrade(&drawn));
+            Some(drawn)
+        });
+        if drawn.is_some() {
+            self.drawn = drawn;
             self.awaited = None;
         }
     }
@@ -165,7 +195,8 @@ fn shapes_of(items: &DrawItems) -> impl Iterator<Item = ShapeKey> {
 fn place(
     store: &Store,
     gpu: &GpuExecutor,
-    summaries: &mut Summaries,
+    known: &mut Known,
+    registry: &NodeRegistry,
     scene: &Scene,
     load: LoadImage<'_>,
 ) -> Option<Drawn> {
@@ -175,15 +206,15 @@ fn place(
         let Some(key) = item.shape else {
             continue;
         };
-        let known = summaries.0.get(&key).and_then(Weak::upgrade);
-        let summary = match known {
+        let same = known.summaries.get(&key).and_then(Weak::upgrade);
+        let summary = match same {
             Some(summary) => summary,
             None => {
                 let (words, offsets) = (store.read::<u32>(key.0)?, store.read::<u32>(key.1)?);
                 Arc::new(ShapeSummary::new(&item.drawable, key, words, offsets)?)
             }
         };
-        summaries.0.insert(key, Arc::downgrade(&summary));
+        known.summaries.insert(key, Arc::downgrade(&summary));
         found.push(summary);
     }
 
@@ -216,7 +247,15 @@ fn place(
             })
         })
         .collect::<Option<_>>()?;
+    let copies = items.drawn.iter().map(|item| {
+        let drawable = PlacedCopies::drawable(registry, &item.drawable.ty)?;
+        Some(DrawnCopies {
+            placed: PlacedCopies::of(store, gpu, item, drawable)?,
+            material: item.material,
+        })
+    });
     Some(Drawn {
+        copies: copies.collect(),
         views,
         materials,
         constants,

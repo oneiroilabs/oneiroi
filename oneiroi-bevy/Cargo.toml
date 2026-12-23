@@ -11,6 +11,7 @@ publish = true
 
 [dependencies]
 bevy = { version = "0.20.1", features = ["free_camera"] }
+bytemuck.workspace = true
 oneiroi = { workspace = true, features = ["gpu"] }
 
 [dev-dependencies]

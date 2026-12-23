@@ -16,8 +16,8 @@ struct CopyArgs {
     reach: f32,
     single_step_error: f32,
     longest_line: f32,
-    // Whether the view made the rows, in another order every frame.
-    scattered: u32,
+    // Whether `first` of a row is the number of its copy.
+    numbered: u32,
 }
 
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;

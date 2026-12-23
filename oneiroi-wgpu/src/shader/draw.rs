@@ -127,7 +127,7 @@ fn element(index: u32) -> Placed {{
     let at = visible_copies[1u + index / copy_args.slots];
     let row = copy_row(at);
     let base = args.offset + (copy_group_start(row.group) + index % copy_args.slots) * {words}u;
-    let number = select(at, row.first, copy_args.scattered != 0u);
+    let number = select(at, row.first, copy_args.numbered != 0u);
     return Placed({read}, row.transform, number);
 }}
 ",

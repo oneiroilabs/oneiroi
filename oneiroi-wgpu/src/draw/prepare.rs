@@ -176,6 +176,8 @@ impl DrawStage {
                     rows: (&made.0, made.1),
                     shape: scattered.shape,
                     min_pixels: scattered.min_pixels,
+                    // In another order every frame.
+                    numbered: true,
                 })
             }
         };
@@ -188,10 +190,9 @@ impl DrawStage {
         if count == 0 {
             return;
         }
-        let scattered = matches!(source, DrawSource::Scattered(_));
         let copy_bindings = copies
             .as_ref()
-            .map(|copies| self.bind_copies(preparing, copies, count, scattered));
+            .map(|copies| self.bind_copies(preparing, copies, count));
 
         let (args, draw) = match (kind.lod(), preparing.auto()) {
             (Some(method), Some(auto)) => {
