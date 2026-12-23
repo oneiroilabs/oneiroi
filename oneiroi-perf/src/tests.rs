@@ -1269,3 +1269,98 @@ cp "start-$start" "$ONEIROI_PERF_TIMES""#,
         assert_eq!(record.missing(&labels[..2]), 0);
     }
 }
+
+#[test]
+fn worktrees_share_the_build_of_the_base() {
+    use crate::check::shared;
+    let root = std::env::temp_dir().join(format!("oneiroi-perf-shared-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let git = |at: &str, args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(root.join(at)).args(args);
+        assert!(git.output().unwrap().status.success(), "{args:?}");
+    };
+    std::fs::create_dir_all(root.join("first")).unwrap();
+    // Links in the path of the temporary directory are resolved by git.
+    let first = std::fs::canonicalize(root.join("first")).unwrap();
+    git("first", &["init", "--quiet"]);
+    let empty = ["commit", "--quiet", "--allow-empty", "-m", "a"];
+    let name = ["-c", "user.name=a", "-c", "user.email=a"];
+    git("first", &[&name[..], &empty].concat());
+    git(
+        "first",
+        &["worktree", "add", "--quiet", "--detach", "../second"],
+    );
+
+    for checkout in ["first", "second"] {
+        let shared = shared(&root.join(checkout)).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let shared = std::fs::canonicalize(shared).unwrap();
+        assert_eq!(shared, first.join("target").join("perf"), "{checkout}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn checks_build_together_and_measure_alone() {
+    use crate::check::{Turn, lock};
+    let root = std::env::temp_dir().join(format!("oneiroi-perf-turns-{}", std::process::id()));
+    let path = root.join("quiet.lock");
+    let building = lock(&path, Turn::Together).unwrap();
+    // Would never return if the first kept it out.
+    let (send, receive) = std::sync::mpsc::channel();
+    let wait = std::time::Duration::from_secs(20);
+    std::thread::scope(|scope| {
+        let other = send.clone();
+        let path = &path;
+        scope.spawn(move || {
+            let _building = lock(path, Turn::Together).unwrap();
+            other.send(Turn::Together).unwrap();
+        });
+        let next = receive.recv_timeout(wait);
+        scope.spawn(move || {
+            let _measuring = lock(path, Turn::Alone).unwrap();
+            send.send(Turn::Alone).unwrap();
+        });
+        let early = receive.recv_timeout(std::time::Duration::from_millis(200));
+        drop(building);
+        assert_eq!(next, Ok(Turn::Together));
+        assert!(early.is_err(), "measured next to a build");
+        assert_eq!(receive.recv_timeout(wait), Ok(Turn::Alone));
+    });
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_commit_of_the_base_is_built_once() {
+    use crate::check::{CASES, keep_built};
+    let root = std::env::temp_dir().join(format!("oneiroi-perf-built-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    // Two cases of one benchmark, and one of another.
+    let cases = [&CASES[2], &CASES[3], &CASES[4]];
+    let output = root.join("output");
+    let builds = std::cell::Cell::new(0);
+    let check = |commit: &str, has: usize| {
+        let build = &mut || {
+            builds.set(builds.get() + 1);
+            std::fs::write(&output, commit).unwrap();
+            Ok((0..3)
+                .map(|at| (at < has).then(|| output.clone()))
+                .collect())
+        };
+        keep_built(&root.join(commit), &cases[..], build).unwrap()
+    };
+    let (a, b) = (check("a", 3), check("b", 3));
+    assert_eq!(check("a", 3), a);
+    assert_eq!(builds.get(), 2);
+    // What was built later in the same place replaced nothing which another
+    // check may still be measuring.
+    let read = |path: &Option<_>| std::fs::read_to_string(path.as_ref().unwrap()).unwrap();
+    assert_eq!(a.iter().map(read).collect::<Vec<_>>(), ["a"; 3]);
+    assert_eq!(b.iter().map(read).collect::<Vec<_>>(), ["b"; 3]);
+    // One which the commit does not have is no copy of another.
+    let c = check("c", 2);
+    assert_eq!((read(&c[1]), &c[2]), ("c".into(), &None));
+    std::fs::remove_dir_all(&root).unwrap();
+}
