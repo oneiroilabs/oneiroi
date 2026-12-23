@@ -126,5 +126,13 @@ jobs:
           if (-not $tests) { throw "no test executables" }
           $tests | ForEach-Object { Split-Path $_.executable } | Sort-Object -Unique |
             ForEach-Object { Copy-Item $dll $_ }
+      # To find out why: on some runners the tests which draw take an hour or
+      # more, with the same image, WARP and code as those which take 2 min.
+      - name: Processor of the runner
+        shell: pwsh
+        run: Get-CimInstance Win32_Processor | Format-List Name, Description, NumberOfCores, NumberOfLogicalProcessors, MaxClockSpeed
+      # Only this step is limited: a build without a cache takes longer, and
+      # has to finish for its cache to be saved.
       - name: Run tests
+        timeout-minutes: 10
         run: cargo test -p oneiroi-wgpu -p oneiroi-render --features dxc --no-fail-fast
