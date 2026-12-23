@@ -1,5 +1,18 @@
 # Surfaces
 
+## Right-handed
+
+`x` goes to the right, `y` up, and `z` towards whoever looks at the front. Angles,
+normals and the order of triangles all follow from that: a triangle turns
+counter-clockwise seen from outside, and Revolve turns right-handed about its
+axis. Bevy, Godot and glTF have it the same way, so a host takes over points as
+they are.
+
+The camera of the editor was left-handed once. It showed every graph and every
+image of the light around as its mirror image, and nobody noticed until we put it
+next to Bevy. A test keeps it right-handed now. DX12 does not ask for either: only its clip space
+is given, and wgpu has the same one on every backend.
+
 ## Exact shapes
 
 A sphere is stored as its frame and its radii, and drawn from that. Torus,
@@ -49,4 +62,5 @@ keep a row for each ring in workgroup memory for the same reason.
 | Making every primitive a NURBS surface | It loses the exact shape, and a sphere would take 2 KB instead of a few words |
 | Leaving out the patches of faces without size | The number of patches would depend on values, which takes a readback |
 | Storing the tangents at the ends of a sweep for each ring | All vector arithmetic was only about a quarter of drawing 2000 tubes (0.38 ms), and this is a small part of it. It was judged from a capture, and not built |
+| Left-handed, as is common with Direct3D | Every host we have is right-handed. Each would have to turn `z` around, and so would a game for every point it hands to a graph or reads from one |
 | A stored material in each patch | See [Materials](./materials.md#tried-or-rejected) |
