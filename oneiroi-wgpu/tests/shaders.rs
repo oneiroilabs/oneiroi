@@ -4,7 +4,7 @@
 use oneiroi_core::{
     material::{
         AlphaMode, BakeImage, ColorSpace, ConstantKind, Expr, Fineness, Generated, Lighting,
-        MaterialSettings, ShadedInput, TextureDecl, generate,
+        MaterialSettings, ShadedInput, TextureDecl, cheap, generate,
     },
     node::{Drawable, NodeRegistry, Topology},
     shader::validate,
@@ -104,6 +104,7 @@ fn everything(settings: &MaterialSettings) -> Generated {
             library: &[RANDOM_WGSL],
             args: [2, 3].into(),
             fineness: Fineness::unknown,
+            cost: cheap,
         },
         Expr::Input(SurfaceUv),
         Expr::Field { of: 5, field: "x" },
@@ -117,6 +118,7 @@ fn everything(settings: &MaterialSettings) -> Generated {
             library: &[POSITION_WGSL],
             args: [10, 0, 3].into(),
             fineness: Fineness::unknown,
+            cost: cheap,
         },
         Expr::Texture {
             texture: TextureDecl {
@@ -133,6 +135,7 @@ fn everything(settings: &MaterialSettings) -> Generated {
             library: &[POSITION_WGSL],
             args: [9, 15, 3].into(),
             fineness: Fineness::unknown,
+            cost: cheap,
         },
     ];
     // base color, alpha, cutoff, metallic, roughness, reflectance,

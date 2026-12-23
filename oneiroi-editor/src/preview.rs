@@ -174,8 +174,8 @@ impl<Message> shader::Program<Message> for Preview {
                 let delta = (position - state.last_cursor) * 0.005;
                 state.last_cursor = position;
                 // The camera goes the other way, so that what faces it follows
-                // the cursor to the side.
-                state.camera.yaw_pitch_delta(-delta.x, delta.y);
+                // the cursor.
+                state.camera.yaw_pitch_delta(-delta.x, -delta.y);
                 Some(Action::request_redraw())
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
@@ -1234,7 +1234,7 @@ mod tests {
         assert_ne!(casters(&document), mask);
     }
 
-    /// Dragged to the right, what faces the camera goes there too.
+    /// Dragged to the right and down, what faces the camera goes there too.
     #[test]
     fn what_faces_the_camera_follows_a_drag() {
         let preview = Preview {
@@ -1264,13 +1264,14 @@ mod tests {
             400.0,
             300.0,
         );
-        let position = iced::Point::new(440.0, 300.0);
+        let position = iced::Point::new(440.0, 320.0);
         let after = send(
             mouse::Event::CursorMoved { position },
             position.x,
             position.y,
         );
         assert!(after.x > before.x + 1e-3, "{before} {after}");
+        assert!(after.y < before.y - 1e-3, "{before} {after}");
     }
 
     /// What `draw` hands to the renderer, and the camera in it.

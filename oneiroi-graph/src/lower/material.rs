@@ -10,10 +10,10 @@ use glam::Vec3;
 use oneiroi_core::{
     material::{
         AlphaMode, BakePlan, Baking, ColorSpace, ConstantKind, Expr, Faces, Fineness, Lighting,
-        MATERIAL, MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput,
+        MATERIAL, MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput, Prices,
         STANDARD_INPUTS, STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShadedInput, ShaderOp,
         TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureInput, TextureWrap, TriplanarInput,
-        bake_plan, generate, sampler,
+        bake_plan, cheap, generate, sampler,
     },
     node::{GenericNode, Items, NodeDef, PortDecl},
     program::{BuildError, Program, ProgramId, SlotId, SlotSource},
@@ -372,6 +372,7 @@ impl Lowerer<'_> {
                 library,
                 inputs,
                 fineness,
+                cost,
             } => {
                 let mut call: Vec<u32> =
                     inputs.iter().map(|input| self.read_input(*input)).collect();
@@ -383,6 +384,7 @@ impl Lowerer<'_> {
                     library,
                     args: call.into(),
                     fineness,
+                    cost,
                 });
                 Ok(match node.outputs {
                     [one] => vec![Arg::Shaded(call, per_pixel(one))],
@@ -431,6 +433,7 @@ impl Lowerer<'_> {
                     library: &[STANDARD_WGSL],
                     args: call.into(),
                     fineness: Fineness::unknown,
+                    cost: cheap,
                 });
                 let fields: Vec<u32> = SURFACE_FIELDS
                     .iter()
@@ -506,6 +509,7 @@ impl Lowerer<'_> {
                         library: &[TRIPLANAR_WGSL],
                         args: args.into(),
                         fineness: Fineness::unknown,
+                        cost: cheap,
                     })
                 };
                 let world = self.read_input(ShadedInput::WorldPosition);
@@ -579,7 +583,8 @@ impl Lowerer<'_> {
             constants,
             textures: generated.textures.into(),
             bake: match baking {
-                Baking::Auto => bake_plan(&self.exprs, fields, |expr| self.known(expr)),
+                Baking::Auto => bake_plan(&self.exprs, fields, |expr| self.known(expr))
+                    .filter(|plan| plan.is_worth_it(&Prices::REFERENCE)),
                 Baking::Live => None,
                 Baking::Bake => {
                     bake_plan(&self.exprs, fields, |expr| self.known(expr)).map(|plan| BakePlan {

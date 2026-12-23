@@ -264,9 +264,11 @@ the editor, but what is around it is not the same:
   takes 1.3 ms. A level full of them is baked over some frames instead of in a long one.
 - **By what it is made of.** Entities with the same material share a bake, whatever
   graph it is from. What nothing shows is kept for 120 frames.
-- **What is worth it.** Not a single value for all pixels, which is as cheap live. And
-  not what reads image files, unless the graph asks for it with **Bake**: how large
-  they are is not known, a bake might be coarser, and it takes three more images.
+- **What is worth it** is [decided by cost](./materials.md#baking), as in the editor.
+  What reads image files is only baked if the graph asks for it with **Bake**: how large
+  they are is not known, so a bake might be coarser.
+- **Not to share a view.** Cheap materials which are built differently would share one if
+  they were baked, but take longer for each pixel. They stay live, with a view each.
 - **`Oneiroi::bake_bytes`** says how much they take at most, 256 MB at first. With 0
   only what a graph asks for is baked.
 
@@ -366,6 +368,9 @@ and six for a lamp (2026-12-23, all passes in `benchmarks/entities.md`):
 | 2000 entities, a sun with shadows | 50.1 | 2.6 | 1.6 | 8.7 | 0.53 |
 | 500 entities in other colours, a sun with shadows | 12.6 | 1.6 | | 2.1 | 0.37 |
 | 2000 entities in other colours, a sun with shadows | 56.1 | 3.9 | | 8.8 | 0.54 |
+| 500 stretched entities, a sun with shadows | 12.5 | 1.6 | | 2.2 | 0.38 |
+| 500 trees with 64 leaves each, a sun with shadows | 35.6 | 1.7 | | 12.5 | 0.83 |
+| 2000 trees with 64 leaves each, a sun with shadows | 180.5 | 3.7 | | 51.2 | 2.2 |
 
 The left numbers are still what entities cost whose materials are all built
 differently.
@@ -418,4 +423,5 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | Baking in every camera | Each would bake the same again and hold it, 21 MB for one of 1024² |
 | Baking right when a material appears, as the editor does | Something has to stand in until its shader is there. In the editor that is a grey material, in a game it would be seen |
 | Baking everything which can be | A material of one image file would take three times the memory, and could be coarser |
+| One shader which culls copies in the editor and entities in Bevy | It took 30 registers instead of 20, and 2.5 µs more in the palace, where nothing has places. They are two now |
 | Entities as instances of the graph | It would evaluate a graph again for every entity that moves |

@@ -9,7 +9,7 @@ use glam::Vec3;
 use oneiroi_core::{
     material::{
         AlphaMode, Baking, ColorSpace, Faces, Fineness, IMAGE, LayerMask, Lighting, MATERIAL,
-        Shaded, ShadedInput, ShaderOp, TextureFilter, TextureWrap,
+        Shaded, ShadedInput, ShaderOp, TextureFilter, TextureWrap, cheap,
     },
     node::{GenericPort, NodeDef, NodeRegistry, PortDecl},
 };
@@ -281,9 +281,9 @@ generic_node! {
             port GenericPort::exact::<u32>("lighting").choices(Lighting::CHOICES);
             /// Whether it is drawn from images it is baked into, where it
             /// reads nothing of the pixel but where on the surface it is:
-            /// `auto` where there is room for it, `live` never, exact at
-            /// any distance, `bake` always, outside the budget of automatic
-            /// bakes.
+            /// `auto` where it is so expensive that this is much faster,
+            /// `live` never, exact at any distance, `bake` always, outside
+            /// the budget of automatic bakes.
             port GenericPort::exact::<u32>("baking").choices(Baking::CHOICES);
         }
         outputs {
@@ -415,6 +415,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 library: &[POSITION_WGSL],
                 inputs: &[Normal, RestNormal],
                 fineness: Fineness::unknown,
+                cost: cheap,
             },
         ),
         (&SURFACE_UV, ShaderOp::Input(SurfaceUv)),
@@ -428,6 +429,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 library: &[POSITION_WGSL],
                 inputs: &[WorldPosition, RestPosition],
                 fineness: Fineness::unknown,
+                cost: cheap,
             },
         ),
         (
@@ -437,6 +439,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 library: &[RANDOM_WGSL],
                 inputs: &[Instance],
                 fineness: Fineness::unknown,
+                cost: cheap,
             },
         ),
     ] {

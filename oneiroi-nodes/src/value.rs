@@ -7,7 +7,7 @@ mod vector;
 
 use glam::Vec3;
 use oneiroi_core::{
-    material::{Fineness, FinenessOf, Known, Shaded, ShaderOp},
+    material::{CostOf, Fineness, FinenessOf, Known, Shaded, ShaderOp, Work, cheap},
     node::{
         DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
@@ -733,12 +733,14 @@ const fn call(
     name: &'static str,
     library: &'static [&'static str],
     fineness: FinenessOf,
+    cost: CostOf,
 ) -> ShaderOp {
     ShaderOp::Function {
         name,
         library,
         inputs: &[],
         fineness,
+        cost,
     }
 }
 
@@ -836,6 +838,29 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
     }
 }
 
+/// What Math takes for each pixel.
+fn math_cost(args: &[Fineness]) -> Work {
+    let Some(Known::Choice(operation)) = args.get(2).map(|operation| operation.known) else {
+        return cheap(args);
+    };
+    Work::instructions(match MathOperation::from_choice(operation as usize) {
+        MathOperation::Add
+        | MathOperation::Subtract
+        | MathOperation::Multiply
+        | MathOperation::Minimum
+        | MathOperation::Maximum
+        | MathOperation::Absolute => 1,
+        MathOperation::Divide | MathOperation::Modulo | MathOperation::Snap => 6,
+        // These run on a unit which is four times slower.
+        MathOperation::Power | MathOperation::Sine | MathOperation::Cosine => 12,
+    })
+}
+
+/// What a function takes which only puts numbers in other places.
+fn free(_: &[Fineness]) -> Work {
+    Work::NONE
+}
+
 /// How fine what Combine XYZ gives is: as fast as its three numbers
 /// together.
 fn combine_xyz_fineness(args: &[Fineness]) -> Fineness {
@@ -917,7 +942,7 @@ pub fn register(registry: &mut NodeRegistry) {
             &MATH,
             &MATH_VALUES,
             &MATH_PIXELS,
-            call("value_math", &[MATH_WGSL], math_fineness),
+            call("value_math", &[MATH_WGSL], math_fineness, math_cost),
         ),
         (
             &COMBINE_XYZ,
@@ -927,6 +952,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 "value_combine_xyz",
                 &[COMBINE_XYZ_WGSL],
                 combine_xyz_fineness,
+                free,
             ),
         ),
         (
@@ -937,13 +963,14 @@ pub fn register(registry: &mut NodeRegistry) {
                 "value_separate_xyz",
                 &[SEPARATE_XYZ_WGSL],
                 separate_xyz_fineness,
+                free,
             ),
         ),
         (
             &MIX,
             &MIX_VALUES,
             &MIX_PIXELS,
-            call("value_mix", &[MIX_WGSL], mix_fineness),
+            call("value_mix", &[MIX_WGSL], mix_fineness, cheap),
         ),
         (
             &noise::NOISE,
@@ -953,6 +980,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 "noise_pixels",
                 &[noise::NOISE_WGSL, noise::NOISE_PIXELS_WGSL],
                 noise::noise_fineness,
+                noise::noise_cost,
             ),
         ),
         (
@@ -963,6 +991,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 "value_map_range",
                 &[range::MAP_RANGE_WGSL],
                 range::map_range_fineness,
+                cheap,
             ),
         ),
         (
@@ -973,6 +1002,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 "value_vector_math",
                 &[vector::VECTOR_MATH_WGSL],
                 vector::vector_math_fineness,
+                cheap,
             ),
         ),
         (
@@ -983,6 +1013,7 @@ pub fn register(registry: &mut NodeRegistry) {
                 "value_distance",
                 &[vector::DISTANCE_WGSL],
                 vector::distance_fineness,
+                cheap,
             ),
         ),
     ];

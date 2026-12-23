@@ -293,8 +293,9 @@ fn place(
         let first = constants.len();
         constants.extend(constants_of(store, gpu, material)?);
         let images: Box<[_]> = material.textures.iter().map(&mut *load).collect();
+        // How large images are is not known, so a bake might be coarser.
         let plan = material.bake;
-        let plan = plan.filter(|plan| bakes::is_worth_it(plan, images.len()));
+        let plan = plan.filter(|plan| plan.forced || images.is_empty());
         let bake = plan.map(|plan| DrawnBake {
             key: bakes::key(material.structure, &material.constants, &images, &plan),
             plan,

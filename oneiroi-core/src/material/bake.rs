@@ -8,6 +8,10 @@
 //! reads per pixel however many nodes it is made of. Its bake is drawn
 //! again whenever the graph is worked out again, which keeps it live
 //! while values are dragged.
+//!
+//! Reading images is not free either, and they take memory. So by itself
+//! only a material is baked which is very expensive, by what its nodes say
+//! they cost: see [`BakePlan::is_worth_it`].
 
 use std::sync::LazyLock;
 
@@ -77,6 +81,75 @@ pub const BAKE_MIN_SIZE: u32 = 64;
 /// The largest image of a bake: a pattern finer than it holds keeps only
 /// what it holds.
 pub const BAKE_MAX_SIZE: u32 = 4096;
+
+/// What a shader does for each pixel, about, whatever the graphics card.
+/// Image reads are on their own, as what they take next to instructions
+/// differs most from card to card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Work {
+    /// Arithmetic instructions. One which runs on a slower unit counts as
+    /// many as it takes the time of.
+    pub instructions: u32,
+    /// Images read, filtered between their mips.
+    pub image_reads: u32,
+}
+
+impl Work {
+    pub const NONE: Self = Self::instructions(0);
+    /// What a baked material does: it reads its images.
+    pub const BAKED: Self = Self {
+        instructions: 0,
+        image_reads: BakeImage::ALL.len() as u32,
+    };
+
+    pub const fn instructions(instructions: u32) -> Self {
+        Self {
+            instructions,
+            image_reads: 0,
+        }
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            instructions: self.instructions.saturating_add(other.instructions),
+            image_reads: self.image_reads.saturating_add(other.image_reads),
+        }
+    }
+}
+
+/// What [`Work`] takes on a graphics card, in picoseconds for each pixel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Prices {
+    pub instruction: f32,
+    pub image_read: f32,
+}
+
+impl Prices {
+    /// Measured on an RX 7800 XT.
+    pub const REFERENCE: Self = Self {
+        instruction: 0.1,
+        image_read: 6.0,
+    };
+
+    pub fn of(&self, work: Work) -> f32 {
+        work.instructions as f32 * self.instruction + work.image_reads as f32 * self.image_read
+    }
+}
+
+/// How many picoseconds a bake has to save for each pixel before a material
+/// is baked by itself: 0.37 ms for a picture of 2560 by 1440 full of it.
+pub const LEAST_SAVED: f32 = 100.0;
+
+/// What a function does for each pixel, given how fine its arguments are and
+/// what lowering knows of them: see
+/// [`ShaderOp::Function`](super::ShaderOp::Function). Only what is far more
+/// than a dozen instructions decides anything.
+pub type CostOf = fn(&[Fineness]) -> Work;
+
+/// The [`CostOf`] of a function which only does a few sums.
+pub fn cheap(_: &[Fineness]) -> Work {
+    Work::instructions(4)
+}
 
 /// How finely what an expression gives changes over the surface, in units
 /// of surface UV, as far as lowering can tell; what decides how large the
@@ -218,10 +291,8 @@ pub enum BakeDomain {
 pub struct BakePlan {
     /// The width and height of each image, by [`BakeImage`].
     pub sizes: [u32; 3],
-    /// How many expressions the material has: what baking saves per
-    /// pixel, which decides who gets the room when there is not enough
-    /// for all.
-    pub cost: u32,
+    /// What the material does for each pixel while it is drawn live.
+    pub cost: Work,
     pub domain: BakeDomain,
     /// How many meters a tile of a bake of [`BakeDomain::Meters`] is wide
     /// and high; `1` for one of the surface UV.
@@ -260,6 +331,19 @@ impl std::hash::Hash for BakePlan {
 }
 
 impl BakePlan {
+    /// How many picoseconds baking saves for each pixel, less than none if
+    /// reading the images takes longer. It decides who gets the room when
+    /// there is not enough for all.
+    pub fn saved(&self, prices: &Prices) -> f32 {
+        prices.of(self.cost) - prices.of(Work::BAKED)
+    }
+
+    /// Whether baking it gains enough that it is done without being asked
+    /// for.
+    pub fn is_worth_it(&self, prices: &Prices) -> bool {
+        self.saved(prices) >= LEAST_SAVED
+    }
+
     /// The bytes its images take on the GPU, with their mips.
     pub fn bytes(&self) -> u64 {
         BakeImage::ALL
@@ -384,11 +468,55 @@ pub fn bake_plan(
     }
     Some(BakePlan {
         sizes,
-        cost: exprs.len() as u32,
+        cost: cost(exprs, fields, &reads, &fine),
         domain,
         period,
         forced: false,
     })
+}
+
+/// What `fields` take for each pixel. What no field reads is not in the
+/// shader, and what is the same for all pixels is worked out once for many
+/// of them.
+fn cost(exprs: &[Expr], fields: &[ExprId], reads: &[Reads], fine: &[Fineness]) -> Work {
+    let mut read = vec![false; exprs.len()];
+    for field in fields {
+        read[*field as usize] = true;
+    }
+    let mut cost = Work::NONE;
+    let mut args = Vec::new();
+    // An expression only reads ones before it.
+    for (at, expr) in exprs.iter().enumerate().rev() {
+        if !read[at] {
+            continue;
+        }
+        let here = match expr {
+            Expr::Input(_) | Expr::Constant(_) | Expr::Literal(_) => Work::NONE,
+            Expr::Call { args: of, cost, .. } => {
+                args.clear();
+                for arg in of {
+                    read[*arg as usize] = true;
+                    args.push(fine[*arg as usize]);
+                }
+                cost(&args)
+            }
+            Expr::Field { of, .. } => {
+                read[*of as usize] = true;
+                Work::NONE
+            }
+            Expr::Texture { uv, .. } => {
+                read[*uv as usize] = true;
+                Work {
+                    instructions: 0,
+                    image_reads: 1,
+                }
+            }
+        };
+        if reads[at].any() {
+            cost = cost.and(here);
+        }
+    }
+    cost
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -399,6 +527,10 @@ struct Reads {
 }
 
 impl Reads {
+    fn any(self) -> bool {
+        self.uv || self.meters || self.other
+    }
+
     fn and(self, other: Self) -> Self {
         Self {
             uv: self.uv || other.uv,
@@ -506,6 +638,7 @@ pub fn baked_material(settings: &MaterialSettings, domain: BakeDomain) -> Genera
                     library: &[BAKED_TILE_WGSL],
                     args: [0, 1].into(),
                     fineness: Fineness::unknown,
+                    cost: cheap,
                 },
             ],
             sampler(TextureWrap::Repeat, TextureFilter::Linear),

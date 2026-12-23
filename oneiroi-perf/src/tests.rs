@@ -1272,7 +1272,7 @@ cp "start-$start" "$ONEIROI_PERF_TIMES""#,
 
 #[test]
 fn worktrees_share_the_build_of_the_base() {
-    use crate::check::shared;
+    use crate::build::Place;
     let root = std::env::temp_dir().join(format!("oneiroi-perf-shared-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let git = |at: &str, args: &[&str]| {
@@ -1293,7 +1293,7 @@ fn worktrees_share_the_build_of_the_base() {
     );
 
     for checkout in ["first", "second"] {
-        let shared = shared(&root.join(checkout)).unwrap();
+        let Place(shared) = Place::of(&root.join(checkout)).unwrap();
         std::fs::create_dir_all(&shared).unwrap();
         let shared = std::fs::canonicalize(shared).unwrap();
         assert_eq!(shared, first.join("target").join("perf"), "{checkout}");
@@ -1303,7 +1303,7 @@ fn worktrees_share_the_build_of_the_base() {
 
 #[test]
 fn checks_build_together_and_measure_alone() {
-    use crate::check::{Turn, lock};
+    use crate::build::{Turn, lock};
     let root = std::env::temp_dir().join(format!("oneiroi-perf-turns-{}", std::process::id()));
     let path = root.join("quiet.lock");
     let building = lock(&path, Turn::Together).unwrap();
@@ -1333,12 +1333,16 @@ fn checks_build_together_and_measure_alone() {
 
 #[test]
 fn a_commit_of_the_base_is_built_once() {
-    use crate::check::{CASES, keep_built};
+    use crate::build::{Kind, Program, keep_built};
     let root = std::env::temp_dir().join(format!("oneiroi-perf-built-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     // Two cases of one benchmark, and one of another.
-    let cases = [&CASES[2], &CASES[3], &CASES[4]];
+    let program = |name| Program {
+        kind: Kind::Bin,
+        name,
+    };
+    let cases = [program("one"), program("one"), program("other")];
     let output = root.join("output");
     let builds = std::cell::Cell::new(0);
     let check = |commit: &str, has: usize| {
@@ -1362,5 +1366,32 @@ fn a_commit_of_the_base_is_built_once() {
     // One which the commit does not have is no copy of another.
     let c = check("c", 2);
     assert_eq!((read(&c[1]), &c[2]), ("c".into(), &None));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Shell scripts are the commands.
+#[cfg(unix)]
+#[test]
+fn a_command_runs_alone_and_is_told_so() {
+    use crate::build::{Place, Turn, lock};
+    let root = std::env::temp_dir().join(format!("oneiroi-perf-command-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let place = Place(root.clone());
+    let building = place.turn(Turn::Together).unwrap();
+    let begun = root.join("begun");
+    let script = r#"touch "$0/begun"; test "$ONEIROI_PERF_HAS_TURN" = 1 || exit 1; exit 7"#;
+    std::thread::scope(|scope| {
+        let ended = scope.spawn(|| {
+            let mut command = std::process::Command::new("sh");
+            place.alone(command.args(["-c", script]).arg(&root))
+        });
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let early = begun.exists();
+        drop(building);
+        assert_eq!(ended.join().unwrap(), Ok(7));
+        assert!(!early, "ran next to a build");
+    });
+    // Its turn ended with it. Would never return otherwise.
+    drop(lock(&root.join("quiet.lock"), Turn::Alone).unwrap());
     std::fs::remove_dir_all(&root).unwrap();
 }

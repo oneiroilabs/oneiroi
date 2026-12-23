@@ -14,6 +14,8 @@ use crate::background::PipelineCache;
 pub(super) struct CullPipelines {
     pub(super) layout: wgpu::BindGroupLayout,
     pub(super) cull: wgpu::ComputePipeline,
+    /// For [placed](oneiroi_core::node::Drawable::placed) copies.
+    pub(super) cull_placed: wgpu::ComputePipeline,
     pub(super) finish: wgpu::ComputePipeline,
 }
 
@@ -30,11 +32,15 @@ pub(super) struct Culling {
 
 impl CullPipelines {
     pub(super) fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
-        let wgsl = shader::cull().expect("the cull shader is valid, a test checks it");
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Oneiroi Cull"),
-            source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),
-        });
+        let module = |placed| {
+            let wgsl = shader::cull(placed).expect("the cull shader is valid, a test checks it");
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Oneiroi Cull"),
+                source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),
+            });
+            (wgsl, module)
+        };
+        let (plain, placed) = (module(false), module(true));
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -61,19 +67,20 @@ impl CullPipelines {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry| {
+        let pipeline = |(wgsl, module): &(String, wgpu::ShaderModule), entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
-                module: &module,
+                module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: cache.map(|cache| cache.get((&*wgsl, entry))),
+                cache: cache.map(|cache| cache.get((&**wgsl, entry))),
             })
         };
         Self {
-            cull: pipeline("cs_cull"),
-            finish: pipeline("cs_finish"),
+            cull: pipeline(&plain, "cs_cull"),
+            cull_placed: pipeline(&placed, "cs_cull"),
+            finish: pipeline(&plain, "cs_finish"),
             layout,
         }
     }
