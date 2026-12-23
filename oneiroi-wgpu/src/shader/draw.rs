@@ -568,9 +568,8 @@ pub struct DrawMaterial<'a> {
     /// [`Generated::textures`](oneiroi_core::material::Generated::textures).
     pub textures: u32,
     pub images: Images,
-    /// Whether each value has constants of its own, see [`MATERIAL_BINDING`]. Only
-    /// for [placed](Drawable::placed) ones.
-    pub looks: bool,
+    /// What of it each value has of its own, see [`MATERIAL_BINDING`].
+    pub looks: Looks,
     /// What lights it: WGSL of whoever draws, see [`HOST_LIGHT_GROUPS`].
     /// Without, it is drawn in its own colour, lit or not.
     pub host: Option<&'a str>,
@@ -605,6 +604,20 @@ pub struct DrawMaterial<'a> {
 ///
 /// It may start with `enable` directives, each on a line of its own.
 pub const HOST_LIGHT_GROUPS: [u32; 2] = [MATERIALS_GROUP + 1, MATERIALS_GROUP + 2];
+
+/// What of a material differs between the values which are drawn at once. Only
+/// [placed](Drawable::placed) ones can differ: a pixel has to find out which it is
+/// of, and then where to read.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Looks {
+    #[default]
+    Same,
+    /// Where its constants are.
+    Constants,
+    /// Its images as well. Only with [`Images::Bindless`].
+    Images,
+}
 
 /// How a draw shader with a material gets at its images.
 #[repr(u32)]
@@ -712,11 +725,11 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
         return;
     };
     let (look, set_look) = match material.looks {
-        true => (
+        Looks::Constants | Looks::Images => (
             "    @location(10) @interpolate(flat) look: u32,\n",
             "    (*out).look = shape.look;\n",
         ),
-        false => ("", ""),
+        Looks::Same => ("", ""),
     };
     let _ = writeln!(
         out,
@@ -784,8 +797,8 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
 /// material says the surface is.
 pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
     let look = match material.looks {
-        true => "    material_look = input.look;\n",
-        false => "",
+        Looks::Constants | Looks::Images => "    material_look = input.look;\n",
+        Looks::Same => "",
     };
     let discard = match material.settings.alpha_mode {
         AlphaMode::Opaque => "",
@@ -881,7 +894,8 @@ fn fs_depth(input: VertexOutput) {{
 /// see [`MATERIAL_BINDING`]: `fn material_constant(index)` of the
 /// material: the same for every pixel of a draw, so read once for all of
 /// them, and all the loads at once. Only with [`DrawMaterial::looks`] each pixel
-/// reads the ones of its value.
+/// reads the ones of its value. And `fn material_image_at(image)`, where an image is
+/// in the array of all of them.
 fn material_constants(material: DrawMaterial<'_>) -> String {
     let pages = match material.images {
         Images::Bindless => format!(
@@ -921,27 +935,44 @@ fn material_word(page: u32, at: u32) -> u32 {{
             out
         }
     };
-    let at = match material.looks {
-        false => "fn material_at(index: u32) -> u32 {
+    let shared = "fn material_at(index: u32) -> u32 {
     return material_table[index].y;
-}"
-        .to_owned(),
-        true => format!(
-            "// The value the pixel is of.
-var<private> material_look: u32;
-
-fn material_at(index: u32) -> u32 {{
-    let at = material_look * {constants}u + index;
-    return material_table[{first}u + at / 4u][at % 4u];
+}";
+    let shared_image = format!(
+        "fn material_image_at(image: u32) -> u32 {{
+    return material_table[{}u + image].x;
 }}",
-            constants = material.constants,
-            // Behind the entries of the constants and the images.
-            first = material.constants
-                + match material.images {
-                    Images::Bindless => material.textures,
-                    Images::Slots => 0,
-                },
-        ),
+        material.constants
+    );
+    let own = |name: &str, stride: u32, skipped: u32| {
+        // Behind the entries of the constants and the images.
+        let first = material.constants
+            + match material.images {
+                Images::Bindless => material.textures,
+                Images::Slots => 0,
+            };
+        format!(
+            "fn {name}(index: u32) -> u32 {{
+    let at = material_look * {stride}u + {skipped}u + index;
+    return material_table[{first}u + at / 4u][at % 4u];
+}}"
+        )
+    };
+    let look = "// The value the pixel is of.
+var<private> material_look: u32;";
+    let (constants, textures) = (material.constants, material.textures);
+    let at = match material.looks {
+        Looks::Same => format!("{shared}\n{shared_image}"),
+        Looks::Constants => {
+            let at = own("material_at", constants, 0);
+            format!("{look}\n{at}\n{shared_image}")
+        }
+        // Those of the constants first, for each value.
+        Looks::Images => {
+            let at = own("material_at", constants + textures, 0);
+            let image_at = own("material_image_at", constants + textures, constants);
+            format!("{look}\n{at}\n{image_at}")
+        }
     };
     format!(
         "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_table: array<vec4<u32>>;
@@ -980,7 +1011,7 @@ pub fn bake(wgsl: &str, constants: u32, textures: u32) -> String {
         constants,
         textures,
         images: Images::Slots,
-        looks: false,
+        looks: Looks::Same,
         host: None,
     });
     format!(
@@ -1036,9 +1067,8 @@ fn material_images(material: DrawMaterial<'_>) -> String {
 fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32> {{
     let dx = dpdx(uv);
     let dy = dpdy(uv);
-    let at = material_table[{constants}u + image].x;
+    let at = material_image_at(image);
 {read}}}",
-                constants = material.constants,
                 read = read("material_images[at]"),
             );
         }

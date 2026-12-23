@@ -14,6 +14,7 @@ use oneiroi_core::{
 use crate::{
     draw::{CopiedShape, Copies, DrawSource, Places, Scattered},
     executor::GpuExecutor,
+    images::ImageId,
     shader::PlacedValue,
 };
 
@@ -530,14 +531,15 @@ impl JoinedValues {
     /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view) takes to
     /// draw one at each [`Place`](crate::shader::Place) at `places`, both in
     /// `table`. The [`value`](crate::shader::Place::value) of a place is which of
-    /// them it is. `looks` says where the constants of each are, see
-    /// [`Places::looks`].
+    /// them it is. `looks` says where the constants of each are and
+    /// `images` which it reads, see [`Places::looks`] and [`Places::images`].
     pub fn source<'a>(
         &'a self,
         table: &'a wgpu::Buffer,
         places: Handle,
         values: Handle,
         looks: &'a [u32],
+        images: &'a [ImageId],
     ) -> DrawSource<'a> {
         DrawSource::Places(Places {
             elements: &self.elements,
@@ -556,6 +558,7 @@ impl JoinedValues {
                 None => 0.0,
             },
             looks,
+            images,
         })
     }
 }

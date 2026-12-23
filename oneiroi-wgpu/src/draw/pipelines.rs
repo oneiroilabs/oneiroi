@@ -14,7 +14,7 @@ use oneiroi_core::{
 };
 
 use crate::shader::{
-    self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, MATERIAL_BINDING,
+    self, DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, Looks, MATERIAL_BINDING,
     MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, lod_bucket_vertices,
 };
 
@@ -121,9 +121,9 @@ pub(super) struct MaterialKey {
     pub(super) pass: Pass,
     /// How images are got at, which changes the layout.
     pub(super) images: Images,
-    /// Whether each value has constants of its own, see [`Places::looks`](super::Places::looks): reading
-    /// them costs every pixel more.
-    pub(super) looks: bool,
+    /// What of the material each value has of its own, see
+    /// [`Places::looks`](super::Places::looks): reading it costs every pixel more.
+    pub(super) looks: Looks,
     /// The [`HostLight::id`] of what lights it, 0 for nothing and for depth.
     pub(super) host: u64,
 }

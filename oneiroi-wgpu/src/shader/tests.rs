@@ -159,7 +159,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
         textures: material.textures.len() as u32,
         settings: MaterialSettings::default(),
         images: Images::Slots,
-        looks: false,
+        looks: Looks::Same,
         host: None,
     };
     let instances = Drawable {
@@ -255,7 +255,7 @@ fn host_light(base_color: vec3<f32>, metallic: f32, perceptual_roughness: f32,
             textures: material.textures.len() as u32,
             settings,
             images,
-            looks: false,
+            looks: Looks::Same,
             host: Some(host),
         };
         // Validated as it is made.

@@ -78,8 +78,60 @@ struct Baked {
     /// Made the first time it is baked, by [`BakeImage`].
     images: Option<([wgpu::Texture; 3], [ImageId; 3])>,
     constants: Option<wgpu::Buffer>,
-    /// Where in `constants` the period of its tile is, by constant.
-    period_at: u32,
+    /// Which of [`Periods`] is its own.
+    period: u32,
+}
+
+/// The periods of the tiles of all bakes, in a single buffer: what is drawn at once
+/// reads its constants from the same one.
+#[derive(Default)]
+struct Periods {
+    buffer: Option<wgpu::Buffer>,
+    /// By the slot of a bake.
+    values: Vec<f32>,
+    free: Vec<u32>,
+}
+
+/// How many periods there is room for at first.
+const LEAST_PERIODS: usize = 256;
+
+impl Periods {
+    fn add(&mut self, period: f32) -> u32 {
+        let slot = self.free.pop().unwrap_or_else(|| {
+            self.values.push(0.0);
+            self.values.len() as u32 - 1
+        });
+        self.values[slot as usize] = period;
+        slot
+    }
+
+    /// Hands them to the GPU: the ones of `changed`, or all if they have
+    /// outgrown the buffer.
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, changed: &[u32]) {
+        let bytes = |slots: usize| slots as u64 * CONSTANT_BYTES;
+        let fits = |buffer: &wgpu::Buffer| buffer.size() >= bytes(self.values.len());
+        let write = |buffer: &wgpu::Buffer, slot: usize| {
+            let period = [self.values[slot], 0.0, 0.0, 0.0];
+            queue.write_buffer(buffer, bytes(slot), bytemuck::cast_slice(&period));
+        };
+        if let Some(buffer) = self.buffer.as_ref().filter(|buffer| fits(buffer)) {
+            for &slot in changed {
+                write(buffer, slot as usize);
+            }
+            return;
+        }
+        let room = self.values.len().next_power_of_two().max(LEAST_PERIODS);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Oneiroi Bake Periods"),
+            size: bytes(room),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        for slot in 0..self.values.len() {
+            write(&buffer, slot);
+        }
+        self.buffer = Some(buffer);
+    }
 }
 
 /// Bakes materials, and keeps what they were baked into.
@@ -93,6 +145,7 @@ pub struct Baker {
     samplers: wgpu::BindGroupLayout,
     /// By the key of the host, every bake that has room.
     baked: HashMap<u64, Baked>,
+    periods: Periods,
     errors: Vec<String>,
 }
 
@@ -122,21 +175,27 @@ impl Baker {
             background: None,
             samplers,
             baked: HashMap::new(),
+            periods: Periods::default(),
             errors: Vec::new(),
         }
     }
 
-    /// The bytes the images of all bakes take.
+    /// How many bytes the bakes may take from the next [`Baker::admit`] on.
+    pub fn set_budget(&mut self, budget: u64) {
+        self.budget = budget;
+    }
+
     /// Where the period of the tile of bake `key` is once it is baked:
     /// the one constant a baked material of
     /// [`BakeDomain::Meters`](oneiroi_core::material::BakeDomain::Meters)
     /// reads, see [`baked_material`](oneiroi_core::material::baked_material).
     pub fn period(&self, key: u64) -> Option<(wgpu::Buffer, Handle)> {
         let baked = self.baked.get(&key)?;
-        let buffer = baked.constants.clone()?;
+        baked.images.as_ref()?;
+        let buffer = self.periods.buffer.clone()?;
         let handle = Handle {
             page: 0,
-            offset: baked.period_at * (CONSTANT_BYTES / 4) as u32,
+            offset: baked.period * (CONSTANT_BYTES / 4) as u32,
             len: 1,
         };
         Some((buffer, handle))
@@ -196,8 +255,9 @@ impl Baker {
             .collect();
         self.baked.retain(|key, baked| {
             let kept = keep.get(key) == Some(&baked.plan);
-            if !kept && let Some((_, ids)) = &baked.images {
-                for id in ids {
+            if !kept {
+                self.periods.free.push(baked.period);
+                for id in baked.images.iter().flat_map(|(_, ids)| ids) {
                     images.remove(*id);
                 }
             }
@@ -208,7 +268,7 @@ impl Baker {
                 plan,
                 images: None,
                 constants: None,
-                period_at: 0,
+                period: self.periods.add(plan.period),
             });
         }
         self.used = used;
@@ -232,7 +292,7 @@ impl Baker {
             label: Some("Oneiroi Bake"),
         });
         let mut done = Vec::with_capacity(materials.len());
-        let mut recorded = false;
+        let mut periods = Vec::new();
         for material in materials {
             let Some(pipelines) = self.pipelines_of(device, material) else {
                 done.push(None);
@@ -300,10 +360,10 @@ impl Baker {
                     );
                 }
             }
-            baked.period_at = material.constants.len() as u32;
+            periods.push(baked.period);
             queue.write_buffer(
                 &constants,
-                u64::from(baked.period_at) * CONSTANT_BYTES,
+                material.constants.len() as u64 * CONSTANT_BYTES,
                 bytemuck::cast_slice(&[baked.plan.period, 0.0, 0.0, 0.0]),
             );
             let mut entries = vec![wgpu::BindGroupEntry {
@@ -365,10 +425,10 @@ impl Baker {
                 }
                 images.mips().record(device, &mut encoder, texture);
             }
-            recorded = true;
             done.push(Some(ids));
         }
-        if recorded {
+        if !periods.is_empty() {
+            self.periods.upload(device, queue, &periods);
             queue.submit([encoder.finish()]);
         }
         done

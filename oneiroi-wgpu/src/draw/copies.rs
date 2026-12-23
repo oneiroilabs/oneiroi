@@ -6,12 +6,16 @@ use oneiroi_core::{
     types::{CopyRow, DataType},
 };
 
-use crate::shader::{CopyArgs, PLACE_WORDS, PLACED_VALUE_WORDS};
+use crate::{
+    images::ImageId,
+    shader::{CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS},
+};
 
 use super::{
     DrawStage,
     bound::whole,
     cull::Culling,
+    material::ConstantRef,
     prepare::Preparing,
     scatter::reach,
     uniforms::{BufferRange, UniformSlot},
@@ -63,6 +67,50 @@ pub struct Places<'a> {
     /// [`ViewMaterial`](super::ViewMaterial) are in. Empty where the material is
     /// the same for all.
     pub looks: &'a [u32],
+    /// The images of the material of each value, one after the other in the order
+    /// it reads them. Empty where they are the same for all, as they have to be
+    /// without [`Images::Bindless`](crate::shader::Images::Bindless).
+    pub images: &'a [ImageId],
+}
+
+/// What each value of [`Places`] has of its own in the material of a view.
+#[derive(Clone, Copy, Default)]
+pub(super) struct OwnLooks<'a> {
+    pub(super) constants: &'a [u32],
+    pub(super) images: &'a [ImageId],
+}
+
+impl OwnLooks<'_> {
+    pub(super) fn kind(&self) -> Looks {
+        match (self.constants, self.images) {
+            ([], []) => Looks::Same,
+            (_, []) => Looks::Constants,
+            _ => Looks::Images,
+        }
+    }
+
+    /// Adds them to the table of a view, four words to an entry, for a material
+    /// whose constants are at `constants` where they are the same for all.
+    pub(super) fn write(&self, constants: &[u32], textures: usize, table: &mut Vec<ConstantRef>) {
+        let mut words = Vec::new();
+        let words = match self.kind() {
+            Looks::Same => return,
+            Looks::Constants => self.constants,
+            Looks::Images => {
+                for (value, images) in self.images.chunks_exact(textures).enumerate() {
+                    let own = value * constants.len()..(value + 1) * constants.len();
+                    words.extend(self.constants.get(own).unwrap_or(constants));
+                    words.extend(images.iter().map(|image| image.index()));
+                }
+                &words
+            }
+        };
+        table.extend(words.chunks(4).map(|words| {
+            let mut entry = [0; 4];
+            entry[..words.len()].copy_from_slice(words);
+            entry
+        }));
+    }
 }
 
 /// A shape which is drawn many times: its elements and the offsets of its
