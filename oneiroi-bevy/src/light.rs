@@ -19,9 +19,9 @@ use bevy::{
     shader::{CachedPipelineId, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal},
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use oneiroi::gpu::{
-    HostLight,
-    shader::{HOST_LIGHT_GROUPS, MATERIALS_GROUP},
+use oneiroi::{
+    gpu::HostLight,
+    shaders::{HOST_LIGHT_GROUPS, MATERIALS_GROUP},
 };
 
 /// `host_eye` and `host_light`, made of the functions of Bevy.

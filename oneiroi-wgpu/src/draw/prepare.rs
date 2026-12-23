@@ -6,7 +6,7 @@ use oneiroi_core::{
     store::Handle,
 };
 
-use crate::shader::{DrawArgs, LodColors, LodMethod};
+use oneiroi_shaders::{DrawArgs, LodColors, LodMethod};
 
 use super::{
     AutoDetail, DrawStage, DrawView,

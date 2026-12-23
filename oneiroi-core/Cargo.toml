@@ -12,7 +12,7 @@ edition.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
 serde.workspace = true
-naga = { version = "30", features = ["wgsl-in"] }
+naga.workspace = true
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 nohash-hasher = "0.2"
 rayon = { workspace = true, optional = true }

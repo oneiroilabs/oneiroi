@@ -2,7 +2,8 @@
 //! before that.
 //!
 //! What a type and a material compute comes from oneiroi-core, see
-//! [`shader`](oneiroi_core::shader) there. How it gets on screen is
+//! [`node`](oneiroi_core::node), [`material`](oneiroi_core::material)
+//! and [`wgsl`](oneiroi_core::wgsl) there. How it gets on screen is
 //! written here.
 
 mod args;
@@ -14,13 +15,13 @@ mod scatter;
 mod tests;
 
 pub use args::{
-    CULL_WORDS, CopyArgs, CullArgs, DrawArgs, LOD_BASES, LOD_BATCH_WORDS, LOD_BUCKET_SHIFT,
-    LOD_BUCKETS, LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_DRAWS, LOD_GRID_CELLS,
-    LOD_GRID_FIRST, LOD_GRIDS, LOD_LOOK_ARGS, LOD_LOOKED, LOD_MAX_BATCHES, LOD_MESH_ARGS,
-    LOD_MESH_FIRST, LOD_PATCHES_TAKEN, LOD_RECORD_WORDS, LOD_SLICE_WORDS, LOD_SORT_ARGS,
-    LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY,
-    LOD_VIEWS_WORDS, LodArgs, PLACE_WORDS, PLACED_VALUE_WORDS, Place, PlacedValue, ScatterArgs,
-    VISIBLE_HEADER, eye_of, lod_bucket_vertex_count, lod_bucket_vertices, mirrors,
+    CULL_WORDS, CopyArgs, CullArgs, DrawArgs, LOD_BASES, LOD_BATCH_WORDS, LOD_BUCKETS, LOD_CLEARED,
+    LOD_CORNER_BITS, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_DRAW_WORDS, LOD_DRAWS,
+    LOD_GRID_CELLS, LOD_GRID_FIRST, LOD_GRID_MAX_LEVEL, LOD_GRIDS, LOD_LOOK_ARGS, LOD_LOOKED,
+    LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_PATCHES_TAKEN, LOD_RECORD_WORDS,
+    LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL,
+    LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, PLACE_WORDS, PLACED_VALUE_WORDS,
+    Place, PlacedValue, ScatterArgs, VISIBLE_HEADER, eye_of, lod_corners, lod_indices, mirrors,
 };
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
 pub use draw::{
@@ -38,14 +39,13 @@ pub use scatter::{
 
 use std::fmt::Write;
 
-use oneiroi_core::shader::bindless;
-use wgpu::naga;
+use oneiroi_core::wgsl::bindless;
 
 /// How many workgroups one dimension of a dispatch takes, the rest goes on
 /// in the next one: see `WORKGROUPS_PER_ROW` in the shaders.
 pub const WORKGROUPS_PER_ROW: u32 = 32768;
 
-const FRUSTUM: &str = include_str!("shader/wgsl/frustum.wgsl");
+const FRUSTUM: &str = include_str!("wgsl/frustum.wgsl");
 
 /// What a device needs to draw `material`, as `naga` calls it.
 fn material_capabilities(material: Option<DrawMaterial<'_>>) -> naga::valid::Capabilities {

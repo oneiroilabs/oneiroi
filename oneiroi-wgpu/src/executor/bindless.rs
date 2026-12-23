@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 
 use oneiroi_core::{
-    shader::{CALL_WINDOW, GATHER},
+    compute::{CALL_WINDOW, GATHER},
     store::Handle,
 };
 

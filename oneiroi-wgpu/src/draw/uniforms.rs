@@ -4,7 +4,7 @@
 //! with one write per buffer, since each write costs a GPU copy. Bind groups
 //! bind the blocks at their offsets, so they stay from frame to frame.
 
-use crate::shader::{CopyArgs, CullArgs, DrawArgs, LodArgs, ScatterArgs};
+use oneiroi_shaders::{CopyArgs, CullArgs, DrawArgs, LodArgs, ScatterArgs};
 
 /// What a slot of the block of a view holds.
 #[repr(u32)]

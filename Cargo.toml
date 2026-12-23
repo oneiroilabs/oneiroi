@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "oneiroi",
     "oneiroi-bevy",
+    "oneiroi-shaders",
     "oneiroi-wgpu",
     "oneiroi-render",
     "oneiroi-core",
@@ -69,6 +70,7 @@ oneiroi-core = { path = "./oneiroi-core" }
 oneiroi-nodes = { path = "./oneiroi-nodes", default-features = false }
 oneiroi-graph = { path = "./oneiroi-graph" }
 oneiroi-document = { path = "./oneiroi-document" }
+oneiroi-shaders = { path = "./oneiroi-shaders" }
 oneiroi-wgpu = { path = "./oneiroi-wgpu" }
 oneiroi-render = { path = "./oneiroi-render" }
 oneiroi-meta = { path = "./oneiroi-meta" }
@@ -76,6 +78,7 @@ oneiroi-rgp = { path = "./oneiroi-rgp" }
 oneiroi-perf = { path = "./oneiroi-perf" }
 
 wgpu = { version = "30.0.2", features = ["trace"] }
+naga = { version = "30", features = ["wgsl-in"] }
 glam = { version = "=0.32.1", features = ["bytemuck"] }
 bytemuck = { version = "1.25", features = ["extern_crate_alloc"] }
 half = { version = "2.7" }

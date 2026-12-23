@@ -2,10 +2,8 @@
 //! environment, in passes of its own.
 
 use glam::Mat4;
-use oneiroi_wgpu::{
-    DrawStage, HostLight, PassKind,
-    shader::{HOST_LIGHT_GROUPS, eye_of},
-};
+use oneiroi_shaders::{HOST_LIGHT_GROUPS, eye_of};
+use oneiroi_wgpu::{DrawStage, HostLight, PassKind};
 
 use crate::{
     light::{Environment, Sky, SunShadow, our_light},

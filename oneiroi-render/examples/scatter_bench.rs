@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use glam::{Affine3A, Vec3};
 use oneiroi_core::{
-    node::{Drawable, NodeRegistry},
+    node::{Drawable, NodeRegistry, PatchDetail},
     store::Handle,
     types::DataType,
 };
@@ -31,10 +31,8 @@ use oneiroi_nodes::{
 };
 use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};
-use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, DrawSource, DrawView, Scattered,
-    shader::{LodColors, SCATTER_WANTED},
-};
+use oneiroi_shaders::{LodColors, SCATTER_WANTED};
+use oneiroi_wgpu::{AutoDetail, CopiedShape, DrawSource, DrawView, Scattered};
 use wgpu::util::DeviceExt;
 
 const WIDTH: u32 = 1920;
@@ -316,6 +314,7 @@ struct Meadow {
     shape_len: u32,
     offsets: wgpu::Buffer,
     spheres: Vec<[f32; 4]>,
+    detail: Option<PatchDetail>,
 }
 
 impl Meadow {
@@ -363,6 +362,7 @@ impl Meadow {
             shape_len: words.len() as u32,
             offsets: storage(&[0, 1]),
             spheres: vec![center.extend(radius).to_array()],
+            detail: (drawable.detail)(&words),
         }
     }
 
@@ -405,8 +405,7 @@ impl Meadow {
                 elements: (&self.shape, handle(self.shape_len)),
                 groups: (&self.offsets, handle(2)),
                 spheres: &self.spheres,
-                // Spheres go from pole to pole, which takes two steps.
-                detail: None,
+                detail: self.detail,
                 slots: 1,
             },
             budget: BUDGET,

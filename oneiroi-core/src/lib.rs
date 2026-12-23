@@ -12,8 +12,10 @@
 //! - [`cost`]: which of several ways to do the same work is the cheapest.
 //! - [`device`]: planning the work of a GPU backend.
 //! - [`tasks`]: where the CPU kernels of nodes run.
-//! - [`shader`]: the shaders GPU backends run, generated around the kernels.
+//! - [`compute`]: the shaders GPU backends run, generated around the kernels.
+//! - [`mod@wgsl`]: what every shader is made of.
 
+pub mod compute;
 pub mod cost;
 pub mod device;
 pub mod engine;
@@ -21,7 +23,7 @@ pub mod key;
 pub mod material;
 pub mod node;
 pub mod program;
-pub mod shader;
 pub mod store;
 pub mod tasks;
 pub mod types;
+pub mod wgsl;

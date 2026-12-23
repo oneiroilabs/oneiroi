@@ -1,0 +1,22 @@
+[package]
+name = "oneiroi-shaders"
+description = ""
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = true
+
+[dependencies]
+oneiroi-core.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+naga.workspace = true
+
+[dev-dependencies]
+oneiroi-nodes.workspace = true
+
+[lints]
+workspace = true

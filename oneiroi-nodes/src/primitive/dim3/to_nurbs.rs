@@ -9,8 +9,8 @@ use oneiroi_core::{
         DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry, Outputs,
         PortDecl,
     },
-    shader::ROTATE_WGSL,
     wgsl,
+    wgsl::ROTATE_WGSL,
 };
 
 use super::{Cone, Cylinder, Disk, Frame, Plane, Sphere, Torus, rotate, round::Face};

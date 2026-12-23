@@ -1,32 +1,19 @@
-//! Generates the shaders GPU backends run.
+//! What every shader is made of, whether it runs a node or draws: how values
+//! of a type are declared, read and written, functions many of them share,
+//! texts put together at compile time, and checking what came out.
 //!
-//! A node only brings the function which computes one element of its
-//! output. Everything around it is written here: the declarations of the
-//! data types, the functions which read the inputs out of the pages of the
-//! store, and the entry point which writes the output.
-//!
-//! The shaders which draw are in oneiroi-wgpu.
+//! The shaders which run nodes are in [`compute`](crate::compute), those which
+//! draw in oneiroi-shaders.
 
-mod compute;
-mod distribute;
 mod layout;
-#[cfg(test)]
-mod tests;
 pub mod text;
 
-pub use compute::{ComputeShader, GATHER, GATHER_CALL_WORDS, compute, stage_entry};
-pub use distribute::{distribute_surface, distribute_tree};
+pub(crate) use layout::write_element;
 pub use layout::{declare, read_element};
 
 use std::fmt;
 
 use crate::types::Align;
-
-/// How many elements one workgroup of a generated compute shader covers.
-pub const WORKGROUP_SIZE: u32 = 64;
-
-/// How many words of calls one dispatch can see.
-pub const CALL_WINDOW: u32 = 1 << 14;
 
 /// What a device needs for shaders which reach any page of the store, as
 /// `naga` calls it.
@@ -36,18 +23,16 @@ pub fn bindless() -> naga::valid::Capabilities {
         | naga::valid::Capabilities::STORAGE_BUFFER_BINDING_ARRAY_NON_UNIFORM_INDEXING
 }
 
-const BINDLESS: &str = include_str!("shader/wgsl/bindless.wgsl");
-
 /// `quat_rotate`, which every shader with the functions of a surface has.
-pub const ROTATE_WGSL: &str = include_str!("shader/wgsl/rotate.wgsl");
+pub const ROTATE_WGSL: &str = include_str!("wgsl/rotate.wgsl");
 
 /// What works on a [`Similarity`](crate::types::Similarity) and its
 /// quaternion. Needs [`ROTATE_WGSL`].
-pub const SIMILARITY_WGSL: &str = include_str!("shader/wgsl/similarity.wgsl");
+pub const SIMILARITY_WGSL: &str = include_str!("wgsl/similarity.wgsl");
 
 /// `aligned_rotation`, how an [`Align`] turns a copy. Needs
 /// [`SIMILARITY_WGSL`].
-pub const ALIGNED_WGSL: &str = crate::wgsl!(Align::WGSL, include_str!("shader/wgsl/aligned.wgsl"));
+pub const ALIGNED_WGSL: &str = crate::wgsl!(Align::WGSL, include_str!("wgsl/aligned.wgsl"));
 
 /// `SurfacePoint`, what `surface_at` of a surface returns.
 pub const SURFACE_POINT: &str = "struct SurfacePoint {
@@ -57,11 +42,11 @@ pub const SURFACE_POINT: &str = "struct SurfacePoint {
 ";
 
 /// `pcg`, a hash which scatters neighbouring numbers.
-pub const PCG: &str = include_str!("shader/wgsl/pcg.wgsl");
+pub const PCG: &str = include_str!("wgsl/pcg.wgsl");
 
 /// `varied_scale` and `varied_rotation`, how the copies of a shape differ
 /// from each other. Needs [`ALIGNED_WGSL`] and [`PCG`].
-pub const VARIED_WGSL: &str = include_str!("shader/wgsl/varied.wgsl");
+pub const VARIED_WGSL: &str = include_str!("wgsl/varied.wgsl");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShaderError {

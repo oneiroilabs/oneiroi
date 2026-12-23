@@ -154,7 +154,7 @@ pub struct Environment {
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 struct LightingArgs {
     /// Where the camera is, `w = 1`, or the way back towards it, `w = 0`:
-    /// see [`eye_of`](oneiroi_wgpu::shader::eye_of). Never zero.
+    /// see [`eye_of`](oneiroi_shaders::eye_of). Never zero.
     eye: [f32; 4],
     /// Towards the sun.
     sun_direction: [f32; 4],
@@ -186,7 +186,7 @@ pub fn our_light(device: &wgpu::Device) -> HostLight {
 const LIGHTING: &str = include_str!("light/lighting.wgsl");
 
 /// The layout of the group [`our_light`] binds, an [`Environment`]: the first of
-/// [`HOST_LIGHT_GROUPS`](oneiroi_wgpu::shader::HOST_LIGHT_GROUPS). The same for
+/// [`HOST_LIGHT_GROUPS`](oneiroi_shaders::HOST_LIGHT_GROUPS). The same for
 /// every device of the same features.
 fn lighting_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let fragment = wgpu::ShaderStages::FRAGMENT;
@@ -621,7 +621,7 @@ impl Environment {
     }
 
     /// Lights what is drawn with it next as seen from `eye`, see
-    /// [`eye_of`](oneiroi_wgpu::shader::eye_of), in the shadows the sun
+    /// [`eye_of`](oneiroi_shaders::eye_of), in the shadows the sun
     /// casts into [`Environment::shadow_map`] from `shadow`, if any.
     pub fn look_from(&self, queue: &wgpu::Queue, eye: [f32; 4], shadow: Option<SunShadow>) {
         let sky = &self.sky;
@@ -661,7 +661,7 @@ impl Environment {
     }
 
     /// What [`our_light`] is lit by, to be bound to the first of
-    /// [`HOST_LIGHT_GROUPS`](oneiroi_wgpu::shader::HOST_LIGHT_GROUPS).
+    /// [`HOST_LIGHT_GROUPS`](oneiroi_shaders::HOST_LIGHT_GROUPS).
     pub fn bind_group(&self, device: &wgpu::Device) -> wgpu::BindGroup {
         let entries = self.entries();
         device.create_bind_group(&wgpu::BindGroupDescriptor {

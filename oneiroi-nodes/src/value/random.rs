@@ -4,8 +4,8 @@
 use oneiroi_core::{
     cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, Outputs, PortDecl},
-    shader::PCG,
     wgsl,
+    wgsl::PCG,
 };
 
 use super::words;

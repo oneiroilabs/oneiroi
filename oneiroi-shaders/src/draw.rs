@@ -8,11 +8,11 @@ use oneiroi_core::{
         MaterialSettings, SAMPLERS,
     },
     node::{Drawable, Topology},
-    shader::{
+    types::{CopyRow, DataType, TypeInfo},
+    wgsl::{
         PCG, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate,
         validate_with,
     },
-    types::{CopyRow, DataType, TypeInfo},
 };
 
 use super::{FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER};
@@ -174,7 +174,7 @@ fn element_count() -> u32 {{
 }}
 
 // Which patch is the first drawn with grid `grid`, and how many are, see
-// `visible_add`: those of the copies in the list of the grid.
+// `visible_put`: those of the copies in the list of the grid.
 fn grid_patches(grid: u32) -> vec2<u32> {{
     let copies = visible_copies[1u + grid];
     let half = (grid + 1u) / 2u * copy_args.rows;
@@ -492,7 +492,7 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
     let value = placed_value(args.values_offset, place.value);
     let at = id.x % args.rows_each;
     if (at >= value.count) {{
-        return;
+        return none;
     }}
     var group = value.groups;
     var t = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
@@ -554,16 +554,17 @@ fn row_at(base: u32) -> {name} {{
 {THIN}
 const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
 {VISIBLE}
-@compute @workgroup_size(64)
-fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
+// Whether the copy of row `id.x` is drawn, and how.
+fn look_for(id: vec3<u32>) -> Visible {{
+    let none = Visible(NOT_VISIBLE, 0.0);
     if (id.x >= args.rows) {{
-        return;
+        return none;
     }}
 {find}
     let sphere = spheres[group];
     if (sphere.w < 0.0) {{
         // An empty group: there is nothing to draw.
-        return;
+        return none;
     }}
     var center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
     // Some room for what bulges out between the points the sphere was
@@ -574,7 +575,7 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
 {center}
     let m = args.view_projection;
     if (outside(m, center, radius)) {{
-        return;
+        return none;
     }}
     // How large it is on screen, where its center is in front.
     let y = matrix_row(m, 1u);
@@ -585,11 +586,23 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
         let pixels = radius * length(y.xyz) / depth * args.viewport.y;
         size = thinned_size(at, pixels);
         if (size <= 0.0 || pixels * size < args.min_pixels) {{
-            return;
+            return none;
         }}
     }}
     let list = visible_list(center, radius * size, scale * size);
-    visible_add(id.x, size, list, args.rows);
+    return Visible(list, size);
+}}
+
+@compute @workgroup_size(64)
+fn cs_cull(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {{
+    let found = look_for(id);
+    let taken = visible_take(lane, found.list, 1u);
+    if (found.list != NOT_VISIBLE) {{
+        visible_put(id.x, found, taken, args.rows);
+    }}
 }}
 
 @compute @workgroup_size(1)

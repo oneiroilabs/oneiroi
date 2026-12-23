@@ -31,20 +31,20 @@ use std::{
 };
 
 use glam::{Affine3A, Mat4, Vec3};
-use oneiroi_core::{node::Drawable, shader::ShaderError};
+use oneiroi_core::{node::Drawable, wgsl::ShaderError};
 
-use crate::shader::{LodColors, LodMethod};
 use crate::{
     background::{Background, PipelineCache},
     images::Images,
 };
+use oneiroi_shaders::{LodColors, LodMethod};
 
 use self::{
     counts::Counts,
     cull::CullPipelines,
     lod::{LOD_LEAST_SPLIT, LOD_SPLIT_CAPACITY, PrepassViews},
     material::UsedMaterial,
-    pipelines::{Built, DrawKey, Job, MaterialJob, MaterialKey, Pipeline, Target},
+    pipelines::{Built, DrawKey, GridBuffers, Job, MaterialJob, MaterialKey, Pipeline, Target},
     scatter::ScatterPipelines,
     view::View,
 };
@@ -126,7 +126,7 @@ pub struct DrawStage {
     host: Option<HostLight>,
     /// The images materials read, made the first time they are needed.
     images: Option<Images>,
-    /// The bind group of [`MATERIALS_GROUP`](crate::shader::MATERIALS_GROUP).
+    /// The bind group of [`MATERIALS_GROUP`](oneiroi_shaders::MATERIALS_GROUP).
     materials_bound: Option<(material::MaterialsKey, wgpu::BindGroup)>,
     /// Every page constants of materials are read from, which that group binds
     /// for devices with binding arrays.
@@ -156,8 +156,8 @@ pub struct DrawStage {
     cache: Option<PipelineCache>,
     /// Where pipelines other stages compiled are taken from.
     shared: Option<SharedPipelines>,
-    /// The vertex buffer of every multi draw of buckets, made once.
-    bucket_vertices: Option<wgpu::Buffer>,
+    /// What every multi draw of buckets is made of, made once.
+    grid_buffers: Option<GridBuffers>,
     /// The device views are prepared with, which the bind groups of their LOD
     /// prepass are made on.
     device: Option<wgpu::Device>,
@@ -208,7 +208,7 @@ impl DrawStage {
             wake: None,
             cache: None,
             shared: None,
-            bucket_vertices: None,
+            grid_buffers: None,
             device: None,
             queue: None,
             uniforms: Mutex::new(uniforms::Uniforms::new()),

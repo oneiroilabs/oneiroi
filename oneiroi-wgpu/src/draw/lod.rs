@@ -3,15 +3,14 @@
 use std::num::NonZeroU32;
 
 use oneiroi_core::node::Drawable;
-
-use crate::shader::{
+use oneiroi_shaders::{
     LOD_BATCH_WORDS, LOD_RECORD_WORDS, LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader,
     MAX_LOD_LEVEL, eye_of, mirrors,
 };
 
 use super::{
     AutoDetail, DrawStage,
-    pipelines::{DrawKey, bucket_vertices},
+    pipelines::{DrawKey, GridBuffers},
     prepare::{Preparing, ViewMaterials, rows},
     slices::DrawBatches,
     uniforms::{BufferRange, UniformSlot},
@@ -84,7 +83,7 @@ pub(super) struct LodBuffers {
 /// What the LOD prepass of a view binds, see [`LodShader`]: the page,
 /// which all views of a dispatch share, and an element of each binding
 /// array. Those are its [`LodArgs`], for copies the page of the rows,
-/// the one of the offsets of the groups, the [`CopyArgs`](crate::shader::CopyArgs) and where
+/// the one of the offsets of the groups, the [`CopyArgs`](oneiroi_shaders::CopyArgs) and where
 /// the visible ones are, and then the records, the sorted list and the
 /// state.
 pub(super) struct ViewPrepass {
@@ -395,9 +394,9 @@ impl DrawStage {
             LodMethod::MeshShader => Draw::Tasks { state },
             LodMethod::VertexPulling => Draw::Buckets {
                 state,
-                vertices: self
-                    .bucket_vertices
-                    .get_or_insert_with(|| bucket_vertices(preparing.device))
+                grid: self
+                    .grid_buffers
+                    .get_or_insert_with(|| GridBuffers::new(preparing.device))
                     .clone(),
             },
         };

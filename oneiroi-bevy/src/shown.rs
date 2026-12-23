@@ -14,12 +14,12 @@ use oneiroi::{
         DeferredExecutor, DrawItems, GpuExecutor, ItemMaterial, Likeness, PlaceableValue, Placed,
         ShapeSummary,
         items::{constants_of, slices_of},
-        shader::Images,
         wgpu::Buffer,
     },
     material::{BakeDomain, BakePlan, MaterialSettings, TextureDecl},
     node::NodeRegistry,
     program::ProgramId,
+    shaders::Images,
     store::{self, ContentKey, Store},
 };
 

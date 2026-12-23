@@ -27,10 +27,8 @@ use oneiroi_nodes::{
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
     surface::Surface,
 };
-use oneiroi_wgpu::{
-    GpuExecutor,
-    shader::{DISTRIBUTE_PROBE_WORDS, probe_distribute},
-};
+use oneiroi_shaders::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
+use oneiroi_wgpu::GpuExecutor;
 use wgpu::util::DeviceExt;
 
 fn device() -> Option<(wgpu::Device, wgpu::Queue)> {

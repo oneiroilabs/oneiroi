@@ -5563,6 +5563,7 @@ dependencies = [
  "oneiroi-core",
  "oneiroi-graph",
  "oneiroi-nodes",
+ "oneiroi-shaders",
  "oneiroi-wgpu",
 ]
 
@@ -5578,6 +5579,7 @@ dependencies = [
  "oneiroi-nodes",
  "oneiroi-perf",
  "oneiroi-render",
+ "oneiroi-shaders",
  "oneiroi-wgpu",
  "pollster 0.4.0",
  "serde",
@@ -5634,6 +5636,7 @@ dependencies = [
  "oneiroi-nodes",
  "oneiroi-perf",
  "oneiroi-render",
+ "oneiroi-shaders",
  "oneiroi-wgpu",
  "png",
  "pollster 0.4.0",
@@ -5687,6 +5690,7 @@ dependencies = [
  "oneiroi-core",
  "oneiroi-nodes",
  "oneiroi-perf",
+ "oneiroi-shaders",
  "oneiroi-wgpu",
  "pollster 0.4.0",
  "wgpu",
@@ -5701,6 +5705,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneiroi-shaders"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.32.1",
+ "naga",
+ "oneiroi-core",
+ "oneiroi-nodes",
+]
+
+[[package]]
 name = "oneiroi-wgpu"
 version = "0.0.0"
 dependencies = [
@@ -5709,6 +5724,7 @@ dependencies = [
  "image",
  "oneiroi-core",
  "oneiroi-nodes",
+ "oneiroi-shaders",
  "pollster 0.4.0",
  "wgpu",
 ]

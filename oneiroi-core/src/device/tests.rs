@@ -4,11 +4,11 @@
 
 use super::*;
 use crate::{
+    compute::WORKGROUP_SIZE,
     cost,
     engine::{Engine, Executor, GatherRange},
     node::{DeviceCaps, GpuOutput, GpuStage, PortDecl},
     program::ProgramBuilder,
-    shader::WORKGROUP_SIZE,
     types::DataType,
 };
 

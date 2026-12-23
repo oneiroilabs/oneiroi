@@ -28,7 +28,7 @@ use oneiroi_editor::{
 use oneiroi_graph::NodeKind;
 use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::orbit::OrbitCamera;
-use oneiroi_wgpu::shader::LodColors;
+use oneiroi_shaders::LodColors;
 
 const USAGE: &str = "usage: frames <graph> <overview|across|close> [<width>x<height>]";
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;

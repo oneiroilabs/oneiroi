@@ -18,9 +18,8 @@ use oneiroi_core::{
 };
 use oneiroi_nodes::{instance::Shape, nurbs_surface::NurbsPatch};
 use oneiroi_render::Renderer;
-use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial, shader::LodColors,
-};
+use oneiroi_shaders::LodColors;
+use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
