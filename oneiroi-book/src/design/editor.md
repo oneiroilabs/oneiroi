@@ -100,6 +100,14 @@ for SSAO and generated environment maps.
   which calculates its numbers knows what it does.
 - **The button to reset an input is only there where something is set,** so a glance
   tells what was changed.
+- **A color is picked as a screen shows it and kept as light adds up.** Half the light
+  does not look half as bright, so a picker on the numbers of the graph would be
+  almost black for half of its height. The text beside it is what image editors use.
+- The picker keeps the hue while a color is grey or black, which the graph can not.
+  What gives off light has a strength beside its color, so one can change without the
+  other.
+- The inputs of a node with many of them are under headings which fold. A folded one
+  stays folded in every node which has it. The pins keep their order.
 - Of a list of more than twelve elements only the rows on the screen are made, like in
   the list of graphs, and it scrolls by itself.
 
@@ -227,5 +235,6 @@ stable. As both use the same types of widgets, it can still be added later.
 | Names for people beside a fixed number for each graph | Renaming would touch one graph only, but a file could not be read or merged by hand, and hosts ask for graphs by name |
 | Undoing a new name by the reverse one | A broken node which already asked for a graph of that name would be renamed back along with the others |
 | A range and a step for each input | Over a hundred inputs, each with numbers someone has to pick, and no two radii alike |
+| A picker in a window of its own over the others | It covers the preview, where one looks while picking |
 | A slider for numbers without limits | Its ends are a guess, and it is too coarse at one end and too fine at the other |
 | A pause in time as the end of a step | A slow drag would be cut in two, and two quick clicks would be one |

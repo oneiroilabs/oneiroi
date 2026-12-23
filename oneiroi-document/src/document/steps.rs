@@ -16,6 +16,8 @@ pub enum Edit {
     Links,
     /// One number of one element.
     Component(Target, usize, usize),
+    /// All numbers of one element, like the color it is.
+    Element(Target, usize),
     /// A curve drawn at an input.
     Curve(NodeId, String),
     /// A handle of the gizmo of a node.

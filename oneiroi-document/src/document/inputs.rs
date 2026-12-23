@@ -1,6 +1,10 @@
 //! What is typed into inputs and parameters.
 
-use oneiroi_core::{material::IMAGE, node::Cardinality, types::TypeInfo};
+use oneiroi_core::{
+    material::IMAGE,
+    node::Cardinality,
+    types::{Scalar, TypeInfo},
+};
 use oneiroi_graph::{Input, NodeId, Value};
 use oneiroi_nodes::meta::Quantity;
 
@@ -180,12 +184,19 @@ impl<H: Host> Document<H> {
         {
             return None;
         }
-        let components = components(&ty)?;
+        let mut components = components(&ty)?;
+        let quantity = self.quantity(target);
+        if matches!(quantity, Quantity::Color | Quantity::Light) {
+            for (component, label) in components.iter_mut().zip(["r", "g", "b"]) {
+                component.label = label.into();
+                component.axis = None;
+            }
+        }
         Some(Fields {
             components,
             words,
             cardinality,
-            quantity: self.quantity(target),
+            quantity,
         })
     }
 
@@ -237,6 +248,26 @@ impl<H: Host> Document<H> {
             }
             None => false,
         }
+    }
+
+    /// Sets all numbers of one element of `target` at once, like a color, or the closest
+    /// ones its [`Quantity`] allows. Returns whether it has as many.
+    pub fn set_element(&mut self, target: &Target, element: usize, numbers: &[f32]) -> bool {
+        let Some((ty, cardinality, mut words)) = self.typed(target) else {
+            return false;
+        };
+        let quantity = self.quantity(target);
+        let words_of = words.chunks_exact_mut(ty.words as usize).nth(element);
+        let Some(of) = words_of.filter(|words| words.len() == numbers.len()) else {
+            return false;
+        };
+        if ty.scalar != Scalar::F32 || numbers.iter().any(|number| !number.is_finite()) {
+            return false;
+        }
+        for (word, number) in of.iter_mut().zip(numbers) {
+            *word = limited(number.to_bits(), Scalar::F32, quantity);
+        }
+        self.store(target, ty, cardinality, &words)
     }
 
     /// Adds an element to the end of a list: a copy of the last one, or of

@@ -59,6 +59,8 @@ pub struct PortView {
     pub default_ty: Option<TypeInfo>,
     /// What the numbers of an input are.
     pub quantity: Quantity,
+    /// The heading an input is under, empty for none.
+    pub section: &'static str,
     /// What an output carries in this graph, as far as it runs, and an output of
     /// the graph gets: a part for each type and material.
     pub parts: Vec<Carried>,
@@ -78,6 +80,7 @@ impl PortView {
             choices: Vec::new(),
             default_ty: None,
             quantity: Quantity::Number,
+            section: "",
             parts: Vec::new(),
         }
     }

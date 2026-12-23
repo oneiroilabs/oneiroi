@@ -82,6 +82,7 @@ impl<H: Host> Document<H> {
                 (port.label, port.doc) = self.port_text(graph, id, side, &port.name, 0);
                 if side == Side::Input {
                     port.quantity = self.input_quantity(graph, id, &port.name, 0);
+                    port.section = self.section(kind, &port.name);
                 }
             }
         }
@@ -249,6 +250,15 @@ impl<H: Host> Document<H> {
             note.and_then(|note| note.label.clone()).unwrap_or(label),
             note.and_then(|note| note.doc.clone()).unwrap_or(doc),
         )
+    }
+
+    fn section(&self, kind: &NodeKind, input: &str) -> &'static str {
+        let meta = match kind {
+            NodeKind::Node(id) => self.meta.node(id),
+            NodeKind::Graph(_) | NodeKind::Input | NodeKind::Output | NodeKind::Join => None,
+        };
+        meta.and_then(|meta| meta.inputs.iter().find(|port| port.name == input))
+            .map_or("", |port| port.section)
     }
 
     /// What the numbers of an input are: what the node says, and for a node which is
