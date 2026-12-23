@@ -339,9 +339,10 @@ fn small_work_the_cpu_can_read_runs_there() {
         barrier: 0.0,
         ..Prices::DESKTOP
     });
-    gpu.set_param(&mut a, "samples", &[7u32]).unwrap();
+    gpu.set_param(&mut a, "samples", &[5u32]).unwrap();
     gpu.evaluate([&mut a]);
-    assert_eq!(gpu.executor().stats().gpu, 1);
+    let stats = gpu.executor().stats();
+    assert_eq!((stats.gpu, stats.cpu), (2, 2));
 }
 
 #[test]
