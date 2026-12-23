@@ -1,0 +1,38 @@
+// Fewer but larger copies far away: leaves and blossoms of a few pixels each
+// say no more than half as many which cover as much. Which ones stay
+// follows from a number of each copy, so coming closer only adds some, and
+// none ever jumps.
+
+// The least part of the copies which stay: the others are drawn four times
+// as large then, and get smaller again from there on.
+const THIN_LEAST: f32 = 0.0625;
+
+// How much of the copies grows in at a time, against those which are there.
+const THIN_GROWING: f32 = 0.25;
+
+// How many times its size copy `index` is drawn at, which is `pixels` across: 0
+// if it is left out. On average all copies cover as much as they would
+// without it.
+fn thinned_size(index: u32, pixels: f32) -> f32 {
+    if (pixels >= args.thin_pixels) {
+        return 1.0;
+    }
+    // The ones which stay are about `thin_pixels` across. A bit more than all
+    // where it starts, so that the last ones are grown in by then.
+    let side = pixels / args.thin_pixels;
+    let part = max((1.0 + THIN_GROWING) * side * side, THIN_LEAST);
+    // From 0 for the first to stay to 1 for the last.
+    let place = (f32(pcg(index) >> 8u) + 0.5) / 16777216.0;
+    let grown = clamp((part / place - 1.0) / THIN_GROWING, 0.0, 1.0);
+    // The area of all of them together, with 1 for each at its own size: those
+    // before `full` are grown, the others partly.
+    let full = part / (1.0 + THIN_GROWING);
+    let last = min(part, 1.0);
+    let partly = (thin_area(last / part) - thin_area(full / part)) * part / (THIN_GROWING * THIN_GROWING);
+    return grown / sqrt(full + partly);
+}
+
+// What `(1 / x - 1)^2` adds up to, up to `x`.
+fn thin_area(x: f32) -> f32 {
+    return x - 1.0 / x - 2.0 * log(x);
+}

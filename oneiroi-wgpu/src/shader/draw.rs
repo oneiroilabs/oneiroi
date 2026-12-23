@@ -9,7 +9,8 @@ use oneiroi_core::{
     },
     node::{Drawable, Topology},
     shader::{
-        ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate, validate_with,
+        PCG, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate,
+        validate_with,
     },
     types::{CopyRow, DataType, TypeInfo},
 };
@@ -39,6 +40,8 @@ const SURFACE_STAGES: &str = include_str!("wgsl/surface_stages.wgsl");
 
 const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
 const SEEN: &str = include_str!("wgsl/seen.wgsl");
+/// Fewer but larger copies far away.
+const THIN: &str = include_str!("wgsl/thin.wgsl");
 const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
@@ -241,18 +244,15 @@ fn copy_row(index: u32) -> {row} {{
 
 // Every visible copy has `slots` places for elements, as many as the
 // longest group of the shape has. Those beyond its own group are empty.
-fn copy_of(index: u32) -> {row} {{
-    return copy_row(visible_copies[1u + index / copy_args.slots]);
-}}
-
 fn element_present(index: u32) -> bool {{
-    let row = copy_of(index);
+    let row = copy_row(copy_at(index));
     return copy_group_start(row.group) + index % copy_args.slots < copy_group_end(row.group);
 }}
 
 fn element(index: u32) -> Placed {{
-    let at = visible_copies[1u + index / copy_args.slots];
-    let row = copy_row(at);
+    let at = copy_at(index);
+    var row = copy_row(at);
+    row.transform.scale *= copy_size(index);
     let base = args.offset + (copy_group_start(row.group) + index % copy_args.slots) * {words}u;
     let number = select(at, row.first, copy_args.numbered != 0u);
     return Placed({read}, row.transform, number);
@@ -260,8 +260,8 @@ fn element(index: u32) -> Placed {{
 
 // Where the copy of an element is, and how much larger than its shape.
 fn copy_sphere(index: u32) -> vec4<f32> {{
-    let t = copy_of(index).transform;
-    return vec4<f32>(t.offset, abs(t.scale));
+    let t = copy_row(copy_at(index)).transform;
+    return vec4<f32>(t.offset, abs(t.scale) * copy_size(index));
 }}
 
 fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
@@ -328,22 +328,23 @@ fn placed_copy(at: u32) -> PlacedCopy {{
 // Every visible copy has `slots` places for elements, as many as the
 // longest group of all values has. Those beyond its own group are empty.
 fn element_present(index: u32) -> bool {{
-    let copy = placed_copy(visible_copies[1u + index / copy_args.slots]);
+    let copy = placed_copy(copy_at(index));
     return copy.start + index % copy_args.slots * {words}u < copy.end;
 }}
 
 fn element(index: u32) -> Placed {{
-    let at = visible_copies[1u + index / copy_args.slots];
-    let copy = placed_copy(at);
+    let at = copy_at(index);
+    var copy = placed_copy(at);
+    copy.transform.scale *= copy_size(index);
     let base = copy.start + index % copy_args.slots * {words}u;
     return Placed({read}, copy.transform, copy.place.world, copy.place.growth, at % copy_args.rows_each, copy.place.value);
 }}
 
 // Where the copy of an element is, and how much larger than its shape.
 fn copy_sphere(index: u32) -> vec4<f32> {{
-    let copy = placed_copy(visible_copies[1u + index / copy_args.slots]);
+    let copy = placed_copy(copy_at(index));
     let center = vec4<f32>(copy.transform.offset, 1.0) * copy.place.world;
-    return vec4<f32>(center, abs(copy.transform.scale) * copy.place.growth);
+    return vec4<f32>(center, abs(copy.transform.scale) * copy_size(index) * copy.place.growth);
 }}
 
 fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
@@ -400,7 +401,8 @@ fn surface_point(element: &str) -> String {
 /// Bound in group 0: binding 0 the page of the rows, 1 a uniform
 /// [`CullArgs`](super::CullArgs), 2 the spheres (`array<vec4<f32>>`, center and radius),
 /// 3 where the visible ones go (`array<atomic<u32>>`, how many and then
-/// which rows; zero the first word before), 4 the indirect buffer, 5 the
+/// for each its row and how many times its size it is drawn at, as the bits of
+/// an `f32`; zero the first word before), 4 the indirect buffer, 5 the
 /// table of values in many places, see [`Place`], which only the shader of
 /// `placed` copies reads. That is one of its own, so that other copies are
 /// culled with fewer registers.
@@ -440,7 +442,8 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
     } else {
         (
             format!(
-                "    let row = row_at(args.rows_offset + id.x * {}u);
+                "    let at = id.x;
+    let row = row_at(args.rows_offset + at * {}u);
     let t = row.transform;
     let group = row.group;",
                 row.words
@@ -458,6 +461,7 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
     rows: u32,
     slots: u32,
     vertices: u32,
+    thin_pixels: f32,
     // Of values in many places.
     places_offset: u32,
     values_offset: u32,
@@ -475,7 +479,9 @@ fn row_at(base: u32) -> {name} {{
 }}
 
 {ROTATE_WGSL}
+{PCG}
 {FRUSTUM}
+{THIN}
 @compute @workgroup_size(64)
 fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     if (id.x >= args.rows) {{
@@ -492,7 +498,6 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     // found with.
     var radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
 {center}
-
     let m = args.view_projection;
     if (outside(m, center, radius)) {{
         return;
@@ -501,14 +506,17 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     let y = matrix_row(m, 1u);
     let w = matrix_row(m, 3u);
     let depth = dot(w.xyz, center) + w.w;
+    var size = 1.0;
     if (depth > radius) {{
         let pixels = radius * length(y.xyz) / depth * args.viewport.y;
-        if (pixels < args.min_pixels) {{
+        size = thinned_size(at, pixels);
+        if (size <= 0.0 || pixels * size < args.min_pixels) {{
             return;
         }}
     }}
     let slot = atomicAdd(&visible[0], 1u);
-    atomicStore(&visible[1u + slot], id.x);
+    atomicStore(&visible[1u + slot * 2u], id.x);
+    atomicStore(&visible[2u + slot * 2u], bitcast<u32>(size));
 }}
 
 @compute @workgroup_size(1)

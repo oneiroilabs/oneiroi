@@ -106,6 +106,14 @@ pub(super) struct Copied<'a> {
 }
 
 impl<'a> Copied<'a> {
+    /// How many copies there are at most in a single value.
+    pub(super) fn together(&self) -> u32 {
+        match self.rows_each {
+            0 => self.count,
+            each => each,
+        }
+    }
+
     /// `words` are those of an element. The rows are `numbered` if the view made
     /// them: they are in another order every frame.
     pub(super) fn of(copies: &Copies<'a>, words: u32, numbered: bool) -> Self {
