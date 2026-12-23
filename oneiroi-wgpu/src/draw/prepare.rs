@@ -203,8 +203,11 @@ impl DrawStage {
 
         let (args, draw) = match (kind.lod(), preparing.auto()) {
             (Some(method), Some(auto)) => {
-                let capacity = count * source.shape().map_or(1, |shape| shape.slots);
-                let patches = (count, capacity);
+                let (slots, single_step) = match source.shape() {
+                    Some(shape) => (shape.slots, shape.single_step.is_some()),
+                    None => (1, false),
+                };
+                let patches = (u64::from(count) * u64::from(slots), single_step);
                 self.lod_draw(
                     preparing,
                     method,

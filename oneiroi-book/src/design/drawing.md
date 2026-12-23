@@ -58,6 +58,27 @@ left out in the look, and triangles by the rasterizer. A material can ask for
 both faces, as leaves and grass do. The *facing* colours of the viewport show
 what is turned the wrong way in red.
 
+## Many copies
+
+A piece which is looked at has a record of 36 bytes. Reserving one for each patch
+of each copy, seen or not, crashed the editor: 180 cherry trees in the meadow
+needed more than the 128 MiB a device binds by default. 400 of them have
+16.2 million patches, of which less than 1% needed a record in any view we
+counted.
+- **Copies which skip the look have no record.** Their patches go right into the
+  sorted list, 4 bytes each. Its first bucket is the one of a single step and
+  starts at 0, so their places are known before anything is sorted, and the
+  sort does not go over them again.
+- **There are records for 2^20 pieces at most** where every patch can be drawn
+  with a single step. Should they run out, the rest is drawn with one: coarser,
+  but there.
+- **Spheres and what else goes around something** would vanish with a single
+  step. They keep a record for each patch, up to what the device binds. Copies
+  beyond that are left out.
+- **Materials with one side** look at small copies as well while there is room
+  for all, since the look leaves out what faces away. With more copies than
+  that the rasterizer does it.
+
 ## Mesh shaders and vertices
 
 Both ways draw the same picture and are about equally fast: 2.59 ms each for a
@@ -91,6 +112,8 @@ saves about 1 ms per frame in the meadow.
 | Holding all points of a piece in one thread | It spilled registers into memory: 54 MB of writes per frame. A thread for each point took the look from 362 to 162 µs |
 | Finer steps for everything small | See the limit above |
 | Longer steps for small copies only | 4% faster. Measuring the error replaced it |
+| Asking for larger bindings in the fork of iced | It moves the crash to more trees, and 400 cherry trees would hold 2 GB of records |
+| Counting the visible copies first and making room for those | The CPU only learns the number by a readback |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
 **A trap:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the

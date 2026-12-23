@@ -407,18 +407,39 @@ fn lod_look_of(lines: array<vec4<f32>, LOD_LINES>, twist: f32, beyond: u32, faci
 // either the piece is mirrored, see `lod_mirrored`, or the camera is.
 const LOD_MIRRORED: u32 = 1u << 24u;
 
+// Set in an entry of the sorted list which is not a record but a patch,
+// drawn whole with a single step: see `cs_split`. What reads an entry takes
+// both.
+const LOD_SINGLE: u32 = 1u << 31u;
+
 fn lod_record_mirrored(record: u32) -> bool {
+    if ((record & LOD_SINGLE) != 0u) {
+        // Both sides are drawn alike, whichever way they go around.
+        if (all(args.eye == vec4<f32>(0.0))) {
+            return false;
+        }
+        let sub = lod_record_sub(record);
+        let along = sub_point(sub, vec2<f32>(0.75, 0.5)).position - sub_point(sub, vec2<f32>(0.25, 0.5)).position;
+        let across = sub_point(sub, vec2<f32>(0.5, 0.75)).position - sub_point(sub, vec2<f32>(0.5, 0.25)).position;
+        return lod_mirrored(along, across, sub_point(sub, vec2<f32>(0.5)).normal) != (args.mirrored != 0u);
+    }
     return (lod_records[record * LOD_RECORD_WORDS + 1u] & LOD_MIRRORED) != 0u;
 }
 
 // Record `record` of the prepass: the piece it is, and how fine it is
 // drawn.
 fn lod_record_sub(record: u32) -> Sub {
+    if ((record & LOD_SINGLE) != 0u) {
+        return sub_of(element(record & ~LOD_SINGLE), 0u);
+    }
     let base = record * LOD_RECORD_WORDS;
     return sub_of(element(lod_records[base]), lod_records[base + 1u]);
 }
 
 fn lod_record_lod(record: u32) -> Lod {
+    if ((record & LOD_SINGLE) != 0u) {
+        return Lod(vec2<f32>(1.0), vec2<f32>(1.0), vec2<f32>(1.0));
+    }
     let base = record * LOD_RECORD_WORDS + 2u;
     let words = array<u32, 6>(
         lod_records[base], lod_records[base + 1u], lod_records[base + 2u],

@@ -23,6 +23,10 @@ use crate::background::PipelineCache;
 /// are cut, besides the one every patch has.
 pub(super) const LOD_SPLIT_CAPACITY: u32 = 1 << 16;
 
+/// How many patches of copies a view looks at at most, if the others can be
+/// drawn with a single step.
+pub(super) const MOST_LOOKED_AT: u32 = (1 << 20) - LOD_SPLIT_CAPACITY;
+
 /// The least of it a view is left with when many share it: 32 patches cut
 /// as far as they can be.
 pub(super) const LOD_LEAST_SPLIT: u32 = 32 * LodShader::MAX_SPLIT * LodShader::MAX_SPLIT;
@@ -171,6 +175,60 @@ impl Prepass {
     }
 }
 
+/// How large a buffer can be and still be bound as a whole.
+fn most_bytes(limits: &wgpu::Limits) -> u64 {
+    limits
+        .max_storage_buffer_binding_size
+        .min(limits.max_buffer_size)
+}
+
+/// How much the LOD prepass of a view has room for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LodRoom {
+    /// See [`LodArgs::patches`].
+    patches: u32,
+    /// See [`LodArgs::capacity`].
+    looked_at: u32,
+    /// See [`LodArgs::split_capacity`].
+    split: u32,
+}
+
+impl LodRoom {
+    /// For `patches` in all, whether they are seen or not, and `split` extra
+    /// pieces. If they can be drawn with a `single_step`, those which are small
+    /// on screen need no record, only a place in the sorted list, and
+    /// [`MOST_LOOKED_AT`] records are enough. No buffer gets larger than
+    /// `limits` allow, with a slice table of `table` words behind the records:
+    /// patches beyond that are left out.
+    fn new(patches: u64, split: u32, single_step: bool, table: u32, limits: &wgpu::Limits) -> Self {
+        // The highest bit of an entry of the sorted list is taken.
+        let words = (most_bytes(limits) / 4).min(1 << 31);
+        // The buffer has a power of two of words for the table.
+        let table = u64::from(table).next_power_of_two();
+        let most_records = words.saturating_sub(table) / LOD_RECORD_WORDS;
+        let split = u64::from(split).min(most_records / 2);
+        let patches = patches.min(words - split);
+        let most_looked_at = match single_step {
+            true => u64::from(MOST_LOOKED_AT).min(most_records - split),
+            false => most_records - split,
+        };
+        Self {
+            patches: patches as u32,
+            looked_at: patches.min(most_looked_at) as u32,
+            split: split as u32,
+        }
+    }
+
+    fn record_words(&self) -> u64 {
+        (u64::from(self.looked_at) + u64::from(self.split)) * LOD_RECORD_WORDS
+    }
+
+    /// How many entries the sorted list has.
+    fn order(&self) -> u64 {
+        u64::from(self.patches) + u64::from(self.split)
+    }
+}
+
 impl LodBuffers {
     pub(super) fn new(device: &wgpu::Device) -> Self {
         Self {
@@ -203,21 +261,26 @@ impl LodBuffers {
         })
     }
 
-    /// How large the buffer of `records` with a slice table of `table` words
-    /// behind them is.
-    pub(super) fn record_bytes(records: u32, table: u32) -> u64 {
-        4 * (u64::from(records.max(1)) * LOD_RECORD_WORDS + u64::from(table)).next_power_of_two()
-    }
-
-    /// Makes the buffers large enough for `records`, the slice table of
-    /// `table` words behind them, and the state of `batches` batches.
-    pub(super) fn fit(&mut self, device: &wgpu::Device, records: u32, table: u32, batches: u32) {
-        let bytes = Self::record_bytes(records, table);
-        let records = (records.max(1) as u64).next_power_of_two();
-        if self.order.size() < 4 * records || self.records.size() < bytes {
-            self.records = Self::storage(device, "Oneiroi Lod Records", bytes);
-            self.order = Self::storage(device, "Oneiroi Lod Order", 4 * records);
-        }
+    /// Makes the buffers large enough for `room`, the slice table of `table`
+    /// words behind its records, and the state of `batches` batches.
+    fn fit(&mut self, device: &wgpu::Device, room: &LodRoom, table: u32, batches: u32) {
+        let most = most_bytes(&device.limits());
+        // The next power of two, so that something which grows step by step
+        // does not need new ones each time.
+        let fit = |buffer: &mut wgpu::Buffer, label, words: u64, table: u64| {
+            if buffer.size() < 4 * (words + table) {
+                let words = words.next_power_of_two() + table.next_power_of_two();
+                *buffer = Self::storage(device, label, (4 * words).min(most));
+            }
+        };
+        let table = u64::from(table);
+        fit(
+            &mut self.records,
+            "Oneiroi Lod Records",
+            room.record_words(),
+            table,
+        );
+        fit(&mut self.order, "Oneiroi Lod Order", room.order(), 0);
         if self.state.size() < 4 * LOD_BATCH_WORDS * u64::from(batches.max(1)) {
             self.state = Self::state(device, batches);
         }
@@ -247,8 +310,9 @@ impl LodBuffers {
 
 impl DrawStage {
     /// Draws elements from `offset` on, each patch as fine as `auto` asks
-    /// for where it is. `patches` is how many elements or copies the
-    /// prepass goes over, and how many patches those can have.
+    /// for where it is. `patches` is how many there are at most, seen or not,
+    /// and whether all of them can be drawn with a [single
+    /// step](Drawable::single_step).
     pub(super) fn lod_draw(
         &mut self,
         preparing: &Preparing<'_>,
@@ -256,7 +320,7 @@ impl DrawStage {
         auto: AutoDetail,
         materials: &ViewMaterials,
         offset: u32,
-        (patches, capacity): (u32, u32),
+        (patches, single_step): (u64, bool),
     ) -> (BufferRange, Draw) {
         let (index, view) = (preparing.index, preparing.view);
         // Room for the pieces of patches which are cut: a patch which has
@@ -266,6 +330,13 @@ impl DrawStage {
             false => (0, 1),
         };
         let batches = materials.batch_count();
+        let table = match &materials.batches {
+            Some(batches) => &batches.table[..],
+            None => &[],
+        };
+        let table_words = table.len() as u32;
+        let limits = preparing.device.limits();
+        let room = LodRoom::new(patches, split_capacity, single_step, table_words, &limits);
         let args = LodArgs {
             view_projection: view.view_projection.to_cols_array_2d(),
             light: view.light.extend(0.0).to_array(),
@@ -285,9 +356,9 @@ impl DrawStage {
                 LodMethod::VertexPulling => MAX_LOD_LEVEL,
             }),
             debug: auto.colors as u32,
-            patches,
-            capacity,
-            split_capacity,
+            patches: room.patches,
+            capacity: room.looked_at,
+            split_capacity: room.split,
             max_split,
             slices: materials.batches.as_ref().map_or(0, DrawBatches::slices),
             batches,
@@ -300,16 +371,11 @@ impl DrawStage {
         let buffers = slot
             .lod
             .get_or_insert_with(|| LodBuffers::new(preparing.device));
-        let table = match &materials.batches {
-            Some(batches) => &batches.table[..],
-            None => &[],
-        };
-        let records = capacity + split_capacity;
-        buffers.fit(preparing.device, records, table.len() as u32, batches);
+        buffers.fit(preparing.device, &room, table_words, batches);
         // The slice table behind the records, written again only when it or
         // where it goes changes.
         if !table.is_empty() {
-            let at = u64::from(records) * LOD_RECORD_WORDS;
+            let at = room.record_words();
             let written = slot
                 .slice_table
                 .as_ref()
@@ -415,5 +481,68 @@ impl PrepassViews {
             && self.page == *page
             && self.views.len() == views.len()
             && self.views.iter().zip(views).all(|(a, b)| *a == b.buffers)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How large the buffers for `room` get, in bytes, and what an exact fit takes.
+    fn fits(room: &LodRoom, table: u32, limits: &wgpu::Limits) {
+        let most = most_bytes(limits);
+        assert!(
+            4 * (room.record_words() + u64::from(table)) <= most,
+            "{room:?}"
+        );
+        assert!(4 * room.order() <= most, "{room:?}");
+    }
+
+    /// Many trees: 672,000 blossoms of 13 patches each. All of them are drawn,
+    /// and only some need a record.
+    #[test]
+    fn small_copies_take_a_place_and_no_record() {
+        let limits = wgpu::Limits::default();
+        let patches = 672_000 * 13;
+        let room = LodRoom::new(patches, LOD_SPLIT_CAPACITY, true, 0, &limits);
+        assert_eq!(u64::from(room.patches), patches);
+        assert_eq!(room.looked_at, MOST_LOOKED_AT);
+        fits(&room, 0, &limits);
+        // As few as before while there are few.
+        let few = LodRoom::new(500, LOD_SPLIT_CAPACITY, true, 0, &limits);
+        assert_eq!((few.patches, few.looked_at), (500, 500));
+    }
+
+    #[test]
+    fn no_buffer_gets_larger_than_the_device_allows() {
+        let small = wgpu::Limits {
+            max_storage_buffer_binding_size: 1 << 20,
+            ..Default::default()
+        };
+        let buffers = wgpu::Limits {
+            max_storage_buffer_binding_size: 1 << 32,
+            max_buffer_size: 1 << 24,
+            ..Default::default()
+        };
+        let large = wgpu::Limits {
+            max_storage_buffer_binding_size: 1 << 40,
+            max_buffer_size: 1 << 40,
+            ..Default::default()
+        };
+        for limits in [small, buffers, wgpu::Limits::default()] {
+            for table in [0, 3, 5000] {
+                for single_step in [false, true] {
+                    for patches in [1, 1 << 20, 1 << 25, u64::MAX] {
+                        let split = LOD_SPLIT_CAPACITY;
+                        let room = LodRoom::new(patches, split, single_step, table, &limits);
+                        assert!(room.looked_at > 0 && room.looked_at <= room.patches);
+                        fits(&room, table, &limits);
+                    }
+                }
+            }
+        }
+        // An entry of the sorted list has a bit less than a word for the patch.
+        let most = LodRoom::new(u64::MAX, LOD_SPLIT_CAPACITY, true, 0, &large);
+        assert!(most.order() <= 1 << 31);
     }
 }
