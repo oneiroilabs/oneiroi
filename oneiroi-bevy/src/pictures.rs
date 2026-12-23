@@ -24,7 +24,7 @@ use bevy::{
 };
 use oneiroi::{
     glam as math,
-    graph::{Context, Graph, Library, Value},
+    graph::{Context, Graph, Library, NodeId, Value},
     material::{ColorSpace, Lighting},
     node::NodeRegistry,
     nodes::{
@@ -998,8 +998,8 @@ fn entities_which_look_alike_are_drawn_at_once() {
         at(0.1, 0.9, 0.3, 1.0),
         at(0.9, 0.7, 0.35, 2.0),
         at(-0.8, -0.3, 0.3, 3.0),
-        // These are not turned, moved and scaled evenly.
-        at(0.1, -0.2, 0.3, 4.0).with_scale(Vec3::new(0.2, 0.5, 0.3)),
+        at(0.1, -0.2, 0.3, 4.0),
+        // Mirrored.
         at(0.9, -0.3, 0.3, 5.0).with_scale(Vec3::new(-0.3, 0.3, 0.3)),
         // These throw no shadow.
         at(-0.6, -1.0, 0.25, 6.0),
@@ -1035,14 +1035,21 @@ fn entities_which_look_alike_are_drawn_at_once() {
     while at_once < 6 {
         assert!(waited < 2000, "they are still drawn one by one");
         studio.app.update();
-        // A group with a shadow, one without and the two others.
+        // Those with a shadow and those without.
         match views(&studio) {
-            (4, 3) => at_once += 1,
+            (2, 1) => at_once += 1,
             _ => waited += 1,
         }
         if let Some(picture) = studio.latest.lock().unwrap().take() {
-            let off = picture.iter().zip(&alone).filter(|(a, b)| a != b);
-            assert_eq!(off.count(), 0, "after {waited} and {at_once} frames");
+            let mut off = 0;
+            for (now, before) in picture.iter().zip(&alone) {
+                let by = now.iter().zip(before).map(|(a, b)| a.abs_diff(*b)).max();
+                let by = by.expect("there are four channels");
+                off += usize::from(by > 0);
+                assert!(by < 16, "{now:?} was {before:?}");
+            }
+            // Where the edge of a piece is may differ in the last bit of a number.
+            assert!(off <= 4, "{off} after {waited} and {at_once} frames");
         }
     }
     assert!(waited > 0, "the shader was there already");
@@ -1053,7 +1060,7 @@ fn entities_which_look_alike_are_drawn_at_once() {
         studio.app.world_mut().entity_mut(entity).insert(layers);
     }
     let without = studio.picture();
-    assert_eq!(views(&studio), (4, 3));
+    assert_eq!(views(&studio), (2, 1));
     let gone = |x: usize, y: usize| alone[y * SIZE + x] != without[y * SIZE + x];
     let changed = (0..SIZE * SIZE)
         .filter(|at| gone(at % SIZE, at / SIZE))
@@ -1093,4 +1100,144 @@ fn entities_of_other_colours_are_drawn_at_once() {
     assert_eq!(at(SIZE / 2), [0, 255, 0, 255]);
     assert_eq!(at(SIZE / 2 + 38), [255, 0, 0, 255]);
     assert_eq!(render::views(&studio.app), 1);
+}
+
+/// Adds a sphere with a `radius` in `color` to `graph`: `shape` of what comes back.
+fn colored(graph: &mut Graph, radius: f32, color: [f32; 3]) -> NodeId {
+    let sphere = graph.add(SPHERE.id);
+    graph.set(sphere, "radius", radius).unwrap();
+    let look = graph.add("material.output");
+    let color = Value::F32(color.to_vec());
+    graph.set(look, "base_color", color).unwrap();
+    let set = graph.add("material.set");
+    graph.connect(sphere, "surface", set, "shape").unwrap();
+    graph.connect(look, "material", set, "material").unwrap();
+    set
+}
+
+/// Entities which are stretched, mirrored or show copies, like the leaves of a
+/// tree, are drawn at once, and look like everything they show on its own.
+#[test]
+fn trees_are_drawn_at_once() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    studio.shadows_in();
+    let wall = Transform::from_xyz(0.0, 0.0, -1.0);
+    studio.spawn_mesh(Rectangle::new(6.0, 6.0).into(), default_look(), wall);
+
+    // The trunk, and the leaves in a row above it: how many, how large and in
+    // which colour.
+    let (trunk, grey) = (0.3, [0.4, 0.4, 0.4]);
+    let ends = [Vec3::new(-0.7, 0.5, 0.0), Vec3::new(0.7, 0.8, 0.3)];
+    let kinds = [
+        (3u32, 0.25, [0.9, 0.1, 0.1]),
+        (4, 0.15, [0.1, 0.8, 0.1]),
+        (4, 0.2, [0.1, 0.2, 0.9]),
+    ];
+    let trees = kinds.map(|(count, radius, color)| {
+        let mut graph = Graph::new("tree");
+        let trunk = colored(&mut graph, trunk, grey);
+        graph.add_output("trunk", trunk, "shape").unwrap();
+        let points = graph.add("points.line");
+        for (port, end) in ["from", "to"].into_iter().zip(ends) {
+            let end = Value::F32(end.to_array().to_vec());
+            graph.set(points, port, end).unwrap();
+        }
+        graph.set(points, "count", count).unwrap();
+        let leaf = colored(&mut graph, radius, color);
+        let leaves = graph.add(INSTANCE.id);
+        graph.connect(points, "points", leaves, "points").unwrap();
+        graph.connect(leaf, "shape", leaves, "shape").unwrap();
+        let align = instance::Align::Position as u32;
+        graph.set(leaves, "align", align).unwrap();
+        graph.add_output("leaves", leaves, "instances").unwrap();
+        add_graph(&mut studio.oneiroi(), &graph)
+    });
+    let at = |x: f32, y: f32, turn: f32, scale: [f32; 3]| {
+        let turn = Quat::from_euler(EulerRot::XYZ, turn, 0.5 * turn, 0.3);
+        Transform::from_xyz(x, y, 0.0)
+            .with_rotation(turn)
+            .with_scale(scale.into())
+    };
+    let places = [
+        (0, at(-0.9, 0.7, 0.0, [0.7, 0.7, 0.7])),
+        (1, at(0.8, 0.8, 0.6, [0.6, 0.6, 0.6])),
+        (2, at(-0.8, -0.8, 0.3, [0.5, 1.0, 0.7])),
+        (0, at(0.7, -0.7, -0.4, [-0.7, 0.5, 0.6])),
+    ];
+    let entities = places.map(|(kind, at)| studio.spawn(trees[kind], at));
+    let at_once = studio.picture();
+    // The trunks, and the leaves.
+    assert_eq!(render::views(&studio.app), 2);
+    let world = studio.app.sub_app(RenderApp).world();
+    let maps = world.resource::<Shadows>().views();
+    assert!(maps.iter().all(|&views| views == 2), "{maps:?}");
+
+    for entity in entities {
+        studio.app.world_mut().despawn(entity);
+    }
+    let sphere = |studio: &mut Studio, radius, color| {
+        let mut graph = Graph::new("sphere");
+        let sphere = colored(&mut graph, radius, color);
+        graph.add_output("surface", sphere, "shape").unwrap();
+        add_graph(&mut studio.oneiroi(), &graph)
+    };
+    let trunk = sphere(&mut studio, trunk, grey);
+    for (kind, at) in places {
+        studio.spawn(trunk, at);
+        let (count, radius, color) = kinds[kind];
+        let leaf = sphere(&mut studio, radius, color);
+        for index in 0..count {
+            let on = ends[0].lerp(ends[1], index as f32 / (count - 1) as f32);
+            let translation = at.transform_point(on);
+            studio.spawn(leaf, Transform { translation, ..at });
+        }
+    }
+    // On layers of their own, so that none are drawn at once.
+    let shown = |entity: EntityRef| entity.contains::<OneiroiInstance>().then(|| entity.id());
+    let world = studio.app.world_mut();
+    let spheres: Vec<Entity> = world.iter_entities().filter_map(shown).collect();
+    for (index, &sphere) in spheres.iter().enumerate() {
+        let layers = RenderLayers::from_layers(&[0, index + 1]);
+        world.entity_mut(sphere).insert(layers);
+    }
+    let one_by_one = studio.picture();
+    assert_eq!(render::views(&studio.app), 4 + 3 + 4 + 4 + 3);
+    assert_alike(&at_once, &one_by_one, "trees");
+    // The wall is most of it, so a lost leaf has to be seen as well: one of the
+    // smallest has 40 pixels.
+    let lost = at_once.iter().zip(&one_by_one).filter(|(a, b)| {
+        let by = a.iter().zip(*b).map(|(a, b)| a.abs_diff(*b)).max();
+        by > Some(40)
+    });
+    let lost = lost.count();
+    assert!(lost < 20, "{lost} pixels are lost");
+}
+
+/// Copies on the points of a shape, which every view makes for itself, are drawn
+/// once their shaders are there, which nothing compiles before.
+#[test]
+fn copies_on_distributed_points_are_drawn() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    oneiroi::nodes::distribute::register(&mut studio.oneiroi().registry);
+    let mut graph = Graph::new("beads");
+    let ground = colored(&mut graph, 1.0, [0.02, 0.02, 0.02]);
+    let points = graph.add("distribute.points");
+    graph.connect(ground, "shape", points, "shape").unwrap();
+    graph.set(points, "density", 4.0f32).unwrap();
+    let bead = colored(&mut graph, 0.1, [0.9, 0.0, 0.0]);
+    let beads = graph.add(INSTANCE.id);
+    graph.connect(points, "points", beads, "points").unwrap();
+    graph.connect(bead, "shape", beads, "shape").unwrap();
+    graph.add_output("beads", beads, "instances").unwrap();
+    let program = add_graph(&mut studio.oneiroi(), &graph);
+    studio.spawn(program, Transform::from_scale(Vec3::new(1.0, 1.4, 1.0)));
+    let picture = studio.picture();
+    let red = picture
+        .iter()
+        .filter(|pixel| pixel[0] > 60 && pixel[1] < 40);
+    // Some 25 of them face the camera, with 40 pixels each.
+    let red = red.count();
+    assert!((400..2000).contains(&red), "{red}");
 }

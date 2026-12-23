@@ -1,26 +1,25 @@
 //! Finds the instances which look alike: which show shapes of the same types with
-//! materials which only differ in their values. They are drawn as copies, in a single view for each camera
-//! and shadow map: a view takes compute passes, bind groups and draws of its own,
-//! whatever it shows.
+//! materials which only differ in their values. They are drawn at once, in a
+//! single view for each camera and shadow map: a view takes compute passes, bind
+//! groups and draws of its own, whatever it shows.
 
 use std::{ops::Range, sync::Arc};
 
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use oneiroi::{
-    glam::{Affine3A, Quat, Vec3A},
-    gpu::{DrawSource, JoinedCopies, wgpu},
+    glam::Affine3A,
+    gpu::{DrawSource, JoinedValues, shader::Place, wgpu},
     store::Handle,
-    types::{CopyRow, Similarity},
 };
 
 use crate::{render::Placement, shown::Drawn};
 
-/// How many patches the copies of a view have at most. The view keeps room for
+/// How many patches the entities of a view have at most. The view keeps room for
 /// all of them, 40 bytes each, so more get another view.
 const MAX_PATCHES: u32 = 1 << 18;
 
-/// How far a transform may be off turning, scaling evenly and moving, for its
-/// size.
+/// How far the axes of a transform may be off right angles, for its size, to
+/// still say how much it stretches.
 const SKEW: f32 = 1e-4;
 
 /// Which instances are drawn together this frame, and which on their own.
@@ -29,10 +28,10 @@ pub struct Copies {
     pub groups: Vec<Group>,
     /// The instances drawn on their own.
     pub alone: Vec<usize>,
-    /// The instances which can be copied, those of a group next to each other.
+    /// The instances which can be drawn together, those of a group next to each other.
     order: Vec<usize>,
-    /// What the views read: where each of `order` is, and then where the shapes
-    /// of the groups are.
+    /// What the views read: where each of `order` is, and then what the
+    /// values of the groups are.
     words: Vec<u32>,
     buffer: Option<wgpu::Buffer>,
     /// What `buffer` holds.
@@ -42,23 +41,26 @@ pub struct Copies {
 /// Instances which look alike to the same cameras and lights.
 pub struct Group {
     of: Range<usize>,
+    /// Whether the values which are no copies themselves are drawn at once. If
+    /// not, that would save no view, and they have no parts.
+    pub together: bool,
     /// Another view for each.
     pub parts: Vec<Part>,
 }
 
 /// One of the values all instances of a group show.
 pub struct Part {
-    pub copies: JoinedCopies,
+    pub values: JoinedValues,
     /// In the materials of the first instance.
     pub material: Option<u32>,
-    /// Where the constants of the material of each shape are, if they are not the
+    /// Where the constants of the material of each value are, if they are not the
     /// same for all.
     looks: Vec<u32>,
-    /// Where the shapes are, in the words.
-    shapes: Handle,
+    /// Where the values are, in the words.
+    table: Handle,
 }
 
-const ROW_WORDS: usize = size_of::<CopyRow>() / 4;
+const PLACE_WORDS: usize = size_of::<Place>() / 4;
 
 impl Copies {
     /// Sorts `instances` into those drawn together and those on their own.
@@ -67,13 +69,11 @@ impl Copies {
         self.alone.clear();
         self.order.clear();
         self.words.clear();
-        let mut copied = std::mem::take(&mut self.order);
+        let mut placed = std::mem::take(&mut self.order);
         for (index, instance) in instances.iter().enumerate() {
-            // What a row has no room for: it is on its own.
-            let can = instance.drawn.look.is_some() && similarity(&instance.world).is_some();
-            match can {
-                true => copied.push(index),
-                false => self.alone.push(index),
+            match instance.drawn.look {
+                Some(_) => placed.push(index),
+                None => self.alone.push(index),
             }
         }
         let alike = |&index: &usize| {
@@ -84,27 +84,33 @@ impl Copies {
         };
         // In the order they come otherwise, so that the words only change with
         // the instances.
-        copied.sort_by(|a, b| {
+        placed.sort_by(|a, b| {
             let shape = |&index: &usize| Arc::as_ptr(&instances[index].drawn);
             let order = alike(a).cmp(&alike(b));
             order.then_with(|| shape(a).cmp(&shape(b)))
         });
 
-        let mut order: Vec<usize> = Vec::with_capacity(copied.len());
-        for run in copied.chunk_by(|a, b| alike(a) == alike(b)) {
-            let copies = || {
-                let looks = run
-                    .iter()
-                    .filter_map(|&at| instances[at].drawn.look.as_ref());
-                looks.map(|look| &look.copies)
+        let mut order: Vec<usize> = Vec::with_capacity(placed.len());
+        for run in placed.chunk_by(|a, b| alike(a) == alike(b)) {
+            let parts = |index: usize| {
+                let look = instances[index].drawn.look.as_ref();
+                look.map_or(&[][..], |look| &look.parts)
             };
-            let slots = copies().flatten().map(|copies| copies.placed.slots());
-            let most = (MAX_PATCHES / slots.max().unwrap_or(0).max(1)) as usize;
-            // Each material is a view of its own for copies.
-            let parts = copies().next().map_or(0, Vec::len);
+            let room = run.iter().flat_map(|&at| parts(at));
+            let room = room.map(|part| part.value.room()).max().unwrap_or(0);
+            let most = (MAX_PATCHES / room.max(1)) as usize;
+            // Each material is a view of its own when drawn together.
+            let plain = parts(run[0]).iter();
+            let plain = plain.filter(|part| !part.value.is_copies()).count();
+            let copies = parts(run[0]).len() - plain;
             for run in run.chunks(most.max(1)) {
-                let alone = run.iter().map(|&at| instances[at].drawn.views.len());
-                if alone.sum::<usize>() <= parts {
+                let views = run
+                    .iter()
+                    .map(|&at| instances[at].drawn.plain_views().count());
+                let together = plain < views.sum();
+                // Copies have shaders for this only: there is no use in having
+                // them twice.
+                if !together && copies == 0 {
                     self.alone.extend(run);
                     continue;
                 }
@@ -112,53 +118,49 @@ impl Copies {
                 order.extend(run);
                 self.groups.push(Group {
                     of: first..order.len(),
-                    parts: Vec::with_capacity(parts),
+                    together,
+                    parts: Vec::with_capacity(parts(run[0]).len()),
                 });
             }
         }
 
-        // All rows first: a new shape does not move them.
-        let mut shapes: Vec<&Drawn> = Vec::new();
+        // All places first: a new value does not move them.
+        let mut shown: Vec<&Drawn> = Vec::new();
         for group in &mut self.groups {
-            shapes.clear();
+            shown.clear();
             for &index in &order[group.of.clone()] {
                 let instance = &instances[index];
                 let drawn = &*instance.drawn;
-                if !shapes.last().is_some_and(|last| std::ptr::eq(*last, drawn)) {
-                    shapes.push(drawn);
+                if !shown.last().is_some_and(|last| std::ptr::eq(*last, drawn)) {
+                    shown.push(drawn);
                 }
-                let transform = similarity(&instance.world).expect("the others are alone");
-                self.words
-                    .extend(bytemuck::cast::<_, [u32; ROW_WORDS]>(CopyRow {
-                        transform,
-                        group: shapes.len() as u32 - 1,
-                        // To a material all of them are the first of one, as on
-                        // their own.
-                        first: 0,
-                    }));
+                let place = place(&instance.world, shown.len() as u32 - 1);
+                let words: [u32; PLACE_WORDS] = bytemuck::cast(place);
+                self.words.extend(words);
             }
-            let first = shapes[0].look.iter().flat_map(|look| &look.copies);
+            let first = shown[0].look.iter().flat_map(|look| &look.parts);
             for (at, first) in first.enumerate() {
-                let looks = shapes.iter().filter_map(|drawn| drawn.look.as_ref());
-                let placed = looks.map(|look| &look.copies[at].placed);
-                group
-                    .parts
-                    .extend(JoinedCopies::of(placed).map(|copies| Part {
-                        copies,
-                        material: first.material,
-                        looks: looks_of(&shapes, at),
-                        shapes: Handle::default(),
-                    }));
+                if !group.together && !first.value.is_copies() {
+                    continue;
+                }
+                let looks = shown.iter().filter_map(|drawn| drawn.look.as_ref());
+                let values = JoinedValues::of(looks.map(|look| &look.parts[at].value));
+                group.parts.extend(values.map(|values| Part {
+                    values,
+                    material: first.material,
+                    looks: looks_of(&shown, at),
+                    table: Handle::default(),
+                }));
             }
         }
         for part in self.groups.iter_mut().flat_map(|group| &mut group.parts) {
-            let words = part.copies.groups();
-            part.shapes = Handle {
+            let offset = self.words.len();
+            part.values.write(&mut self.words);
+            part.table = Handle {
                 page: 0,
-                offset: self.words.len() as u32,
-                len: words.len() as u32,
+                offset: offset as u32,
+                len: (self.words.len() - offset) as u32,
             };
-            self.words.extend(words);
         }
         self.order = order;
     }
@@ -170,13 +172,13 @@ impl Copies {
 
     /// What `part` of `group` is drawn from, after [`Copies::upload`].
     pub fn source<'a>(&'a self, group: &Group, part: &'a Part) -> Option<DrawSource<'a>> {
-        let rows = Handle {
+        let places = Handle {
             page: 0,
-            offset: (group.of.start * ROW_WORDS) as u32,
-            len: (group.of.len() * ROW_WORDS) as u32,
+            offset: (group.of.start * PLACE_WORDS) as u32,
+            len: (group.of.len() * PLACE_WORDS) as u32,
         };
         let buffer = self.buffer.as_ref()?;
-        Some(part.copies.source(buffer, rows, part.shapes, &part.looks))
+        Some(part.values.source(buffer, places, part.table, &part.looks))
     }
 
     /// Hands the words to the GPU, if any changed.
@@ -203,42 +205,44 @@ impl Copies {
 }
 
 /// Where the constants of the material of the value at `at` are in each of
-/// `shapes`, or nothing if all have the same.
-fn looks_of(shapes: &[&Drawn], at: usize) -> Vec<u32> {
+/// `shown`, or nothing if all have the same.
+fn looks_of(shown: &[&Drawn], at: usize) -> Vec<u32> {
     let constants = |drawn: &&Drawn| -> Vec<u32> {
         let look = drawn.look.as_ref();
-        let material = look.and_then(|look| look.copies[at].material);
+        let material = look.and_then(|look| look.parts[at].material);
         let constants = drawn.constants_of(material).iter();
         constants.map(|(_, at)| at.offset).collect()
     };
-    let all: Vec<Vec<u32>> = shapes.iter().map(constants).collect();
+    let all: Vec<Vec<u32>> = shown.iter().map(constants).collect();
     match all.windows(2).all(|pair| pair[0] == pair[1]) {
         true => Vec::new(),
         false => all.concat(),
     }
 }
 
-/// `transform` as what copies have, which every surface stays a surface of its
-/// kind under. `None` if it stretches, shears or mirrors.
-fn similarity(transform: &Affine3A) -> Option<Similarity> {
-    let matrix = transform.matrix3;
+/// What the GPU knows of a value which is `world`.
+fn place(world: &Affine3A, value: u32) -> Place {
+    let matrix = world.matrix3;
     let (x, y, z) = (matrix.x_axis, matrix.y_axis, matrix.z_axis);
-    let squared = x.length_squared();
-    let off = |a: f32| a.abs() > SKEW * squared;
-    let skewed = off(y.length_squared() - squared)
-        || off(z.length_squared() - squared)
-        || off(x.dot(y))
-        || off(y.dot(z))
-        || off(z.dot(x));
-    let turns: Vec3A = x.cross(y);
-    if skewed || !(squared > 0.0 && squared.is_finite()) || turns.dot(z) <= 0.0 {
-        return None;
+    let squared = [x, y, z].map(|axis| axis.length_squared());
+    let longest = squared.into_iter().fold(0.0, f32::max);
+    let skew = [x.dot(y), y.dot(z), z.dot(x)];
+    // Along the axes if they are at right angles, and never more than all of
+    // them together.
+    let growth = match skew.iter().all(|dot| dot.abs() <= SKEW * longest) {
+        true => longest.sqrt() * (1.0 + SKEW),
+        false => squared.iter().sum::<f32>().sqrt(),
+    };
+    let rows = matrix.transpose();
+    let row = |axis: oneiroi::glam::Vec3A, at: f32| [axis.x, axis.y, axis.z, at];
+    let at = world.translation;
+    Place {
+        world: [
+            row(rows.x_axis, at.x),
+            row(rows.y_axis, at.y),
+            row(rows.z_axis, at.z),
+        ],
+        growth,
+        value,
     }
-    let scale = squared.sqrt();
-    let rotation = Quat::from_mat3a(&(matrix * scale.recip()));
-    Some(Similarity::new(
-        rotation,
-        scale,
-        transform.translation.into(),
-    ))
 }

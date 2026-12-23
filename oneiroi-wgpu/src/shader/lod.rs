@@ -293,7 +293,7 @@ fn lod_render(
     );
     let element = declare_subs(out, drawable);
     let _ = writeln!(out, "{LOD_DRAW_BINDINGS}");
-    vertex_output(out, element, true, material);
+    vertex_output(out, drawable, element, true, material);
     match material {
         Some(material) => material_fragment(out, material),
         None => {

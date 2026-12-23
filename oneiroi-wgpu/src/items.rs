@@ -8,12 +8,13 @@ use oneiroi_core::{
     material::{BakePlan, MaterialSettings, TextureDecl},
     node::{Drawable, NodeRegistry, SingleStep, Topology},
     store::{ContentKey, Handle, Store},
-    types::TypeInfo,
+    types::{CopyRow, DataType},
 };
 
 use crate::{
-    draw::{CopiedShape, Copies, DrawSource, GroupOffsets, Scattered},
+    draw::{CopiedShape, Copies, DrawSource, Places, Scattered},
     executor::GpuExecutor,
+    shader::PlacedValue,
 };
 
 /// How many copies on points a view draws at most, a row for each group of
@@ -147,6 +148,8 @@ impl DrawItems {
 pub struct ShapeSummary {
     /// The keys of the shape and of its offsets, see [`DrawItem::shape`].
     pub key: (ContentKey, ContentKey),
+    /// The element each group starts at and the one it ends before.
+    pub groups: Vec<[u32; 2]>,
     /// Center and radius around each group, a negative radius for an
     /// empty one.
     pub spheres: Vec<[f32; 4]>,
@@ -187,6 +190,10 @@ impl ShapeSummary {
         let slots = ranges.iter().map(|range| range.len() as u32).max();
         Some(Self {
             key,
+            groups: ranges
+                .iter()
+                .map(|range| [range.start as u32, range.end as u32])
+                .collect(),
             spheres,
             single_step: (drawable.single_step)(words),
             slots: slots.unwrap_or(0),
@@ -253,7 +260,6 @@ impl PlacedShape {
         CopiedShape {
             elements: (&self.elements.0, self.elements.1),
             groups: (&self.groups.0, self.groups.1),
-            offsets: GroupOffsets::Elements,
             spheres: &self.summary.spheres,
             single_step: self.summary.single_step,
             slots: self.summary.slots,
@@ -307,6 +313,12 @@ impl Placed {
         })
     }
 
+    /// Whether it is copies which every view draws the same of, unlike those on
+    /// points: a [`PlaceableValue`] can be made of it.
+    pub fn is_copies(&self) -> bool {
+        self.shape.is_some() && self.source.is_none()
+    }
+
     /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view)
     /// takes.
     pub fn source(&self) -> DrawSource<'_> {
@@ -328,120 +340,174 @@ impl Placed {
                 rows: (page, *handle),
                 shape,
                 min_pixels: MIN_PIXELS,
-                numbered: false,
-                looks: &[],
             }),
         }
     }
 }
 
-/// A value which can be drawn as a copy, in any place a host has for it.
+/// A value which can be drawn in any place a host has for it, together with
+/// others.
 #[derive(Clone)]
-pub struct PlacedCopies {
-    /// How copies of it are drawn.
+pub struct PlaceableValue {
+    /// How it is drawn there, see [`Drawable::placed`].
     pub drawable: Drawable,
+    /// Those of its shape if it is copies.
     elements: (wgpu::Buffer, Handle),
-    /// Around all of it.
-    sphere: [f32; 4],
-    single_step: Option<SingleStep>,
-    slots: u32,
+    /// Of the copies it is made of, if it is.
+    rows: Option<(wgpu::Buffer, Handle)>,
+    summary: Arc<ShapeSummary>,
 }
 
-impl PlacedCopies {
-    /// How copies of values of type `ty` are drawn, if there are any.
-    pub fn drawable<'a>(registry: &'a NodeRegistry, ty: &TypeInfo) -> Option<&'a Drawable> {
-        registry.drawables().find(|drawable| {
-            let shape = drawable.ty.prototype;
-            drawable.scatter.is_none() && shape.is_some_and(|shape| shape.name == ty.name)
-        })
-    }
+/// What has to be the same of values to be drawn in one view, besides what a
+/// host knows of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Likeness {
+    /// The name of the type they are drawn as, and whether they are copies.
+    ty: &'static str,
+    copies: bool,
+    /// The pages of the elements and the rows.
+    pages: (u32, Option<u32>),
+    /// Every place has room for as many copies and patches as the largest value
+    /// has, so large ones stay among themselves: the next power of two of both.
+    room: (u32, u32),
+}
 
-    /// Copies of `item`, drawn by `drawable`. `None` for what is made of copies
-    /// itself, and while it is missing. Call [`GpuExecutor::sync`] first.
+impl PlaceableValue {
+    /// The value `item` shows. `summary` is the one of the shape it copies, if it
+    /// does. `None` for copies on points, which each view makes for itself, and
+    /// while it is missing. Call [`GpuExecutor::sync`] first.
     pub fn of(
         store: &Store,
         gpu: &GpuExecutor,
+        registry: &NodeRegistry,
         item: &DrawItem,
-        drawable: &Drawable,
+        summary: Option<&Arc<ShapeSummary>>,
     ) -> Option<Self> {
-        if item.shape.is_some() || item.source.is_some() {
+        if item.source.is_some() {
             return None;
         }
+        if let Some((elements, _)) = item.shape {
+            return Some(Self {
+                drawable: item.drawable.placed(),
+                elements: placed(store, gpu, elements)?,
+                rows: Some(placed(store, gpu, item.key)?),
+                summary: summary?.clone(),
+            });
+        }
+        let drawable = registry.drawables().find(|drawable| {
+            let shape = drawable.ty.prototype;
+            drawable.scatter.is_none()
+                && shape.is_some_and(|shape| shape.name == item.drawable.ty.name)
+        })?;
         let elements = placed(store, gpu, item.key)?;
-        let slots = elements.1.len / item.drawable.ty.words;
+        let key = (item.key, item.key);
         // Never read back for it: what only the GPU has is not culled as a
         // whole, but patch by patch as ever.
-        let (sphere, single_step) = match store.read::<u32>(item.key) {
-            Some(words) => {
-                let summary = ShapeSummary::new(drawable, (item.key, item.key), words, &[])?;
-                (summary.spheres[0], summary.single_step)
+        let summary = match store.read::<u32>(item.key) {
+            Some(words) => ShapeSummary::new(drawable, key, words, &[])?,
+            None => {
+                let slots = elements.1.len / item.drawable.ty.words;
+                ShapeSummary {
+                    key,
+                    groups: vec![[0, slots]],
+                    spheres: vec![[0.0, 0.0, 0.0, EVERYWHERE]],
+                    single_step: None,
+                    slots,
+                }
             }
-            None => ([0.0, 0.0, 0.0, EVERYWHERE], None),
         };
         Some(Self {
-            drawable: *drawable,
+            drawable: drawable.placed(),
             elements,
-            sphere,
-            single_step,
-            slots,
+            rows: None,
+            summary: Arc::new(summary),
         })
     }
 
-    /// The page its elements are in: only copies in the same one can be joined.
-    pub fn page(&self) -> u32 {
-        self.elements.1.page
+    /// Whether it is made of copies itself.
+    pub fn is_copies(&self) -> bool {
+        self.rows.is_some()
     }
 
-    /// How many patches or pieces a single copy has.
-    pub fn slots(&self) -> u32 {
-        self.slots
+    pub fn likeness(&self) -> Likeness {
+        Likeness {
+            ty: self.drawable.ty.name,
+            copies: self.is_copies(),
+            pages: (
+                self.elements.1.page,
+                self.rows.as_ref().map(|(_, rows)| rows.page),
+            ),
+            room: (
+                self.rows_each().next_power_of_two(),
+                self.summary.slots.next_power_of_two(),
+            ),
+        }
+    }
+
+    /// How many patches or pieces a view keeps room for at each place it is in.
+    pub fn room(&self) -> u32 {
+        self.rows_each().saturating_mul(self.summary.slots)
+    }
+
+    fn rows_each(&self) -> u32 {
+        let rows = self.rows.as_ref();
+        rows.map_or(1, |(_, rows)| rows.len / CopyRow::INFO.words)
     }
 }
 
-/// Values of one type in one page which are drawn in a single view, each
-/// wherever a host has a row for it. They look the way they do on their own.
-pub struct JoinedCopies {
+/// Values of the same [`Likeness`] which are drawn in a single view, each
+/// wherever a host has a place for it. They look the way they do on their own.
+pub struct JoinedValues {
     pub drawable: Drawable,
-    /// All of the page up to the end of the last of them.
-    elements: (wgpu::Buffer, Handle),
-    /// The words each starts and ends at.
-    groups: Vec<u32>,
+    elements: wgpu::Buffer,
+    rows: Option<wgpu::Buffer>,
+    rows_each: u32,
+    values: Vec<PlacedValue>,
+    /// The words each group starts and ends at.
+    groups: Vec<[u32; 2]>,
     spheres: Vec<[f32; 4]>,
     single_step: Option<SingleStep>,
     slots: u32,
 }
 
-impl JoinedCopies {
-    /// Of `values`, which all have the type and the page of the first. `None`
-    /// if there are none.
-    pub fn of<'a>(values: impl IntoIterator<Item = &'a PlacedCopies>) -> Option<Self> {
+impl JoinedValues {
+    /// Of `values`, which are all like the first. `None` if there are none.
+    pub fn of<'a>(values: impl IntoIterator<Item = &'a PlaceableValue>) -> Option<Self> {
         let mut values = values.into_iter().peekable();
         let first = *values.peek()?;
         let mut joined = Self {
             drawable: first.drawable,
-            elements: (
-                first.elements.0.clone(),
-                Handle {
-                    page: first.elements.1.page,
-                    offset: 0,
-                    len: 0,
-                },
-            ),
+            elements: first.elements.0.clone(),
+            rows: first.rows.as_ref().map(|(page, _)| page.clone()),
+            rows_each: 0,
+            values: Vec::new(),
             groups: Vec::new(),
             spheres: Vec::new(),
-            single_step: first.single_step,
+            single_step: first.summary.single_step,
             slots: 0,
         };
+        let words = first.drawable.ty.prototype.map_or(1, |shape| shape.words);
         for value in values {
-            debug_assert_eq!(value.elements.0, joined.elements.0);
-            let Handle { offset, len, .. } = value.elements.1;
-            let all = &mut joined.elements.1.len;
-            *all = (*all).max(offset + len);
-            joined.groups.extend([offset, offset + len]);
-            joined.spheres.push(value.sphere);
-            joined.slots = joined.slots.max(value.slots);
+            debug_assert_eq!(value.likeness(), first.likeness());
+            let summary = &*value.summary;
+            joined.values.push(PlacedValue {
+                rows: match &value.rows {
+                    Some((_, rows)) => rows.offset,
+                    None => PlacedValue::NO_ROWS,
+                },
+                count: value.rows_each(),
+                groups: joined.groups.len() as u32,
+            });
+            let offset = value.elements.1.offset;
+            let groups = summary.groups.iter();
+            joined
+                .groups
+                .extend(groups.map(|group| group.map(|element| offset + element * words)));
+            joined.spheres.extend(&summary.spheres);
+            joined.rows_each = joined.rows_each.max(value.rows_each());
+            joined.slots = joined.slots.max(summary.slots);
             // The worst of all of them holds for each.
-            let both = joined.single_step.zip(value.single_step);
+            let both = joined.single_step.zip(summary.single_step);
             joined.single_step = both.map(|(a, b)| SingleStep {
                 error: a.error.max(b.error),
                 longest_line: a.longest_line.max(b.longest_line),
@@ -450,37 +516,45 @@ impl JoinedCopies {
         Some(joined)
     }
 
-    /// What has to be at the `groups` of [`JoinedCopies::source`].
-    pub fn groups(&self) -> &[u32] {
-        &self.groups
+    /// Whether they are made of copies themselves.
+    pub fn is_copies(&self) -> bool {
+        self.rows.is_some()
+    }
+
+    /// Adds what has to be at the `values` of [`JoinedValues::source`] to `table`.
+    pub fn write(&self, table: &mut Vec<u32>) {
+        table.extend_from_slice(bytemuck::cast_slice(&self.values));
+        table.extend_from_slice(bytemuck::cast_slice(&self.groups));
     }
 
     /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view) takes to
-    /// draw one for each [`CopyRow`](oneiroi_core::types::CopyRow) at `rows`,
-    /// both in `buffer`. The [`group`](oneiroi_core::types::CopyRow::group) of a
-    /// row is which of the values it shows, and materials know each by its
-    /// `first`. `looks` says where the constants of each value are, see
-    /// [`Copies::looks`].
+    /// draw one at each [`Place`](crate::shader::Place) at `places`, both in
+    /// `table`. The [`value`](crate::shader::Place::value) of a place is which of
+    /// them it is. `looks` says where the constants of each are, see
+    /// [`Places::looks`].
     pub fn source<'a>(
         &'a self,
-        buffer: &'a wgpu::Buffer,
-        rows: Handle,
-        groups: Handle,
+        table: &'a wgpu::Buffer,
+        places: Handle,
+        values: Handle,
         looks: &'a [u32],
     ) -> DrawSource<'a> {
-        DrawSource::Copies(Copies {
-            rows: (buffer, rows),
-            shape: CopiedShape {
-                elements: (&self.elements.0, self.elements.1),
-                groups: (buffer, groups),
-                offsets: GroupOffsets::Words,
-                spheres: &self.spheres,
-                single_step: self.single_step,
-                slots: self.slots,
+        DrawSource::Places(Places {
+            elements: &self.elements,
+            rows: self.rows.as_ref(),
+            rows_each: self.rows_each,
+            table,
+            places,
+            values,
+            count: self.values.len() as u32,
+            spheres: &self.spheres,
+            single_step: self.single_step,
+            slots: self.slots,
+            // Copies are left out for their size on their own as well, values not.
+            min_pixels: match self.rows {
+                Some(_) => MIN_PIXELS,
+                None => 0.0,
             },
-            // None is left out for its size on its own either.
-            min_pixels: 0.0,
-            numbered: true,
             looks,
         })
     }
