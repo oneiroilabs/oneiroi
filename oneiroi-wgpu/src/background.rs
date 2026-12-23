@@ -41,11 +41,13 @@ where
     T: Send + 'static,
 {
     /// Builds what every one of `keys` stands for, in that order unless
-    /// [`Background::hurry`] moves one ahead, then calls `finished`.
+    /// [`Background::hurry`] moves one ahead, then calls `finished`. After
+    /// each it calls `sent`, when [`Background::receive`] already gets it.
     pub fn spawn(
         name: &str,
         keys: Vec<K>,
         build: impl Fn(&K) -> T + Send + 'static,
+        sent: impl Fn() + Send + 'static,
         finished: impl FnOnce() + Send + 'static,
     ) -> Self {
         let (send, done) = mpsc::channel();
@@ -79,6 +81,7 @@ where
                     if send.send((key, built)).is_err() {
                         return;
                     }
+                    sent();
                 }
                 finished();
             })
@@ -311,6 +314,7 @@ mod test {
                 }
                 *key
             },
+            || {},
             || {},
         );
         wait_started.recv().unwrap();
