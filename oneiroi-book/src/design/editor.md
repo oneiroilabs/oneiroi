@@ -89,11 +89,37 @@ for SSAO and generated environment maps.
 It stays as small as possible. What
 can be solved in this repository without losing anything is solved here.
 
+It follows the master of iced, as the last release still has an old version of
+wgpu. On top there are only changes to the device iced makes: it asks for mesh
+shaders, binding arrays, subgroups, timestamps and a cache of pipelines where the
+adapter has them, and lets the environment choose (`ICED_WGPU_EXTRAS`,
+`WGPU_VALIDATION`). The node graph is a fork as well, so an update of iced needs
+one of it. Update both often: after four months of waiting, 466 commits had to be
+followed at once, among them a new layout and new types of most widgets.
+
+### Why not icedcn
+
+[icedcn](https://github.com/airstrike/icedcn) has widgets for iced in one
+consistent look. We tried its fields in the inspector, and they work. We write a
+small module of styles ourselves instead, because:
+
+- **It decides on the fork.** It needs the iced of its author, which is on another
+  version of wgpu than Bevy and has other changes to text and gradients. Our
+  changes would have to be moved with every update of it.
+- **It is made for apps with room.** The inspector shows as many inputs as it
+  can, so we would override most of its sizes.
+- **What we miss is not in it:** fields of numbers to drag, handles in the
+  preview, undo and handling of files.
+
+The nightly toolchain is not a reason: without its default features it builds on
+stable. As both use the same types of widgets, it can still be added later.
+
 ## Tried or rejected
 
 | Idea | Why not |
 |---|---|
 | Bevy as the renderer of the preview | It works, but costs more than the little it replaces, see [above](#why-it-has-a-renderer-of-its-own) |
+| icedcn for the look of the interface | It needs another fork of iced, and lacks what we need most, see [above](#why-not-icedcn) |
 | The transform gizmo of Bevy | It needs a window of Bevy, and moves entities instead of the inputs of a node |
 | A file browser of our own | It would lack the drives, favourites and thumbnails of the system |
 | A cargo feature to leave out measuring | It splits builds and tests in two, for one branch per level and pass |
