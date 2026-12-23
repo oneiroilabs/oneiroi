@@ -8,6 +8,7 @@
 use std::{collections::BTreeMap, sync::atomic::Ordering, time::Instant};
 
 use bevy::{
+    asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
     camera::{Hdr, RenderTarget},
     core_pipeline::tonemapping::Tonemapping,
     diagnostic::DiagnosticsStore,
@@ -43,6 +44,10 @@ enum Of {
     Stretched,
     /// A trunk with 64 leaves, which are copies on points.
     Trees,
+    /// With eight layers of noise, each in one of 8 colours.
+    Layers,
+    /// Each with one of 16 images.
+    Images,
     Bevys,
 }
 
@@ -92,6 +97,8 @@ fn main() {
             Of::Colours,
             Of::Stretched,
             Of::Trees,
+            Of::Layers,
+            Of::Images,
             Of::Bevys,
         ] {
             let who = match of {
@@ -102,6 +109,8 @@ fn main() {
                 Of::Stretched if count > 1 => "stretched",
                 Of::Stretched => continue,
                 Of::Trees => "trees",
+                Of::Layers => "layers",
+                Of::Images => "other images",
                 Of::Bevys => "bevy",
             };
             let name = format!("{name}, {who}");
@@ -140,6 +149,92 @@ fn coloured(registry: &NodeRegistry, oneiroi: &Oneiroi, index: usize) -> Program
         graphs: &default(),
     };
     graph.lower(context).unwrap()
+}
+
+/// A sphere in eight layers of noise on its surface UV.
+fn layers(registry: &NodeRegistry, oneiroi: &Oneiroi, index: usize) -> Program {
+    let mut graph = Graph::new("sphere in layers");
+    let sphere = graph.add(SPHERE.id);
+    graph.set(sphere, "radius", 1.0f32).unwrap();
+    let uv = graph.add("material.surface_uv");
+    let look = graph.add("material.output");
+    let mut last = None;
+    for layer in 0..8 {
+        let noise = graph.add("value.noise");
+        graph.connect(uv, "uv", noise, "vectors").unwrap();
+        graph.set(noise, "scale", 2.0f32 + layer as f32).unwrap();
+        let mix = graph.add("value.mix");
+        graph.connect(noise, "values", mix, "factor").unwrap();
+        if let Some(last) = last {
+            graph.connect(last, "vectors", mix, "a").unwrap();
+        }
+        let color = [0.2 + (index % 8) as f32 * 0.05, layer as f32 * 0.1, 0.5];
+        graph.set(mix, "b", Value::F32(color.to_vec())).unwrap();
+        last = Some(mix);
+    }
+    let last = last.unwrap();
+    graph.connect(last, "vectors", look, "base_color").unwrap();
+    let set = graph.add("material.set");
+    graph.connect(sphere, "surface", set, "shape").unwrap();
+    graph.connect(look, "material", set, "material").unwrap();
+    graph.add_output("surface", set, "shape").unwrap();
+    let context = Context {
+        registry,
+        programs: oneiroi.programs(),
+        graphs: &default(),
+    };
+    graph.lower(context).unwrap()
+}
+
+/// A sphere with an image on it.
+fn imaged(registry: &NodeRegistry, oneiroi: &Oneiroi, index: usize) -> Program {
+    let mut graph = Graph::new("sphere with an image");
+    let sphere = graph.add(SPHERE.id);
+    graph.set(sphere, "radius", 1.0f32).unwrap();
+    let texture = graph.add("material.texture");
+    let path = Value::Text(format!("embedded://bench{}.png", index % 16));
+    graph.set(texture, "image", path).unwrap();
+    let look = graph.add("material.output");
+    graph.connect(texture, "color", look, "base_color").unwrap();
+    let set = graph.add("material.set");
+    graph.connect(sphere, "surface", set, "shape").unwrap();
+    graph.connect(look, "material", set, "material").unwrap();
+    graph.add_output("surface", set, "shape").unwrap();
+    let context = Context {
+        registry,
+        programs: oneiroi.programs(),
+        graphs: &default(),
+    };
+    graph.lower(context).unwrap()
+}
+
+/// Makes the images there are: squares of 1024 pixels a side.
+fn save_images(world: &World) {
+    let files = world.resource::<EmbeddedAssetRegistry>();
+    for index in 0..16u8 {
+        let pixels = (0..1024u32 * 1024).flat_map(|at| {
+            let (x, y) = (at % 1024 / 64, at / 1024 / 64);
+            [index * 15, 200 * ((x + y) % 2) as u8, 128, 255]
+        });
+        let size = bevy::render::render_resource::Extent3d {
+            width: 1024,
+            height: 1024,
+            ..default()
+        };
+        let image = Image::new(
+            size,
+            bevy::render::render_resource::TextureDimension::D2,
+            pixels.collect(),
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        let name = format!("bench{index}.png");
+        let file = std::env::temp_dir().join(format!("oneiroi-{}-{name}", std::process::id()));
+        image.try_into_dynamic().unwrap().save(&file).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        files.insert_asset(file, name.as_ref(), bytes);
+    }
 }
 
 /// A sphere with smaller ones around it as copies.
@@ -249,6 +344,9 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
     let look = world.resource_mut::<Assets<StandardMaterial>>().add(look);
     let mut every = NodeRegistry::new();
     oneiroi::nodes::register(&mut every);
+    if of == Of::Images {
+        save_images(world);
+    }
     let tree = (of == Of::Trees).then(|| {
         let mut oneiroi = world.resource_mut::<Oneiroi>();
         let program = tree(&every, &oneiroi);
@@ -265,9 +363,13 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
             false => Transform::from_xyz(0.0, 0.0, -2.0).with_scale(Vec3::splat(0.01)),
         };
         match of {
-            Of::Colours => {
+            Of::Colours | Of::Layers | Of::Images => {
                 let mut oneiroi = world.resource_mut::<Oneiroi>();
-                let program = coloured(&every, &oneiroi, index);
+                let program = match of {
+                    Of::Layers => layers(&every, &oneiroi, index),
+                    Of::Images => imaged(&every, &oneiroi, index),
+                    _ => coloured(&every, &oneiroi, index),
+                };
                 let program = oneiroi.add_program(program);
                 let instance = oneiroi.instantiate(program);
                 world.spawn((instance, at));
