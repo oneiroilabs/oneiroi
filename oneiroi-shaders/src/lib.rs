@@ -10,6 +10,7 @@ mod args;
 mod distribute;
 mod draw;
 mod lod;
+mod pieces;
 mod scatter;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,9 @@ pub use draw::{
     probe_surface,
 };
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
+pub use pieces::{
+    PIECE_SIZES, PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, PieceShader, draw_pieces,
+};
 pub use scatter::{
     SCATTER_CELLS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_COPY_WORDS, SCATTER_FADE,
     SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS, SCATTER_TILE, SCATTER_TILES, SCATTER_TILES_ARGS,

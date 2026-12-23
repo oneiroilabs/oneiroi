@@ -22,7 +22,7 @@ godot = { git = "https://github.com/godot-rust/gdext", rev = "0d0db0ac0a22dd34a6
     "experimental-threads",
 ] }
 oneiroi = { path = "../oneiroi" }
-naga = { version = "30", features = ["wgsl-in", "spv-out"] }
+naga = { version = "30", features = ["wgsl-in", "spv-out", "glsl-out"] }
 bytemuck = "1"
 
 [profile.dev]

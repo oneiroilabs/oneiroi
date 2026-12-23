@@ -3,6 +3,7 @@
 #[cfg(feature = "check")]
 mod check;
 pub mod device;
+pub mod draw;
 
 use godot::prelude::*;
 

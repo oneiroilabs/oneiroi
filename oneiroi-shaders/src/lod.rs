@@ -163,7 +163,7 @@ const LOD_VERTEX: &str = include_str!("wgsl/lod_vertex.wgsl");
 const LOD_MESH: &str = include_str!("wgsl/lod_mesh.wgsl");
 
 /// What the draw shaders read of the prepass.
-const LOD_DRAW_BINDINGS: &str = "
+pub(super) const LOD_DRAW_BINDINGS: &str = "
 @group(0) @binding(7) var<storage, read> lod_records: array<u32>;
 @group(0) @binding(8) var<storage, read> lod_order: array<u32>;
 @group(0) @binding(9) var<storage, read> lod_state: array<u32>;
@@ -264,7 +264,7 @@ const LOD_BATCH_WORDS: u32 = {LOD_BATCH_WORDS}u;
 
 /// What both the prepass and the draw start with: the patches and the
 /// pieces of them.
-fn declare_subs(out: &mut String, drawable: &Drawable) -> &'static str {
+pub(super) fn declare_subs(out: &mut String, drawable: &Drawable) -> &'static str {
     constants(out);
     let _ = writeln!(out, "{LOD_COMMON}");
     let element = declare_elements(out, drawable, true);

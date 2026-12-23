@@ -10,7 +10,8 @@ use oneiroi_core::{
     wgsl::validate,
 };
 use oneiroi_shaders::{
-    DrawMaterial, Images, LodMethod, Looks, bake, draw, draw_lod, draw_lod_with, draw_with, scatter,
+    DrawMaterial, Images, LodMethod, Looks, bake, draw, draw_lod, draw_lod_with, draw_pieces,
+    draw_with, scatter,
 };
 
 /// Functions of a material which take what a pixel knows: where it is, and
@@ -76,6 +77,21 @@ fn everything_drawable_has_its_shaders() {
 
 /// What a material is baked with is valid WGSL around it, with an entry
 /// for each of the images.
+/// The generator checks what it writes, so this is about every type having them.
+#[test]
+fn every_surface_can_be_drawn_in_pieces() {
+    let registry = registry();
+    let surfaces = registry
+        .drawables()
+        .filter(|drawable| drawable.topology == Topology::Surface);
+    let mut copies = 0;
+    for drawable in surfaces {
+        draw_pieces(drawable).unwrap_or_else(|error| panic!("{}: {error}", drawable.ty.name));
+        copies += drawable.drawn().ty.prototype.is_some() as u32;
+    }
+    assert!(copies > 0);
+}
+
 #[test]
 fn bake_shaders_are_valid() {
     let generated = everything(&MaterialSettings::default());
