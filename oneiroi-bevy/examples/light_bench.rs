@@ -1,0 +1,256 @@
+//! What Bevy's light costs on our surfaces, and what throwing shadows does:
+//! draws scenes without a window and prints the medians of what they took.
+//!
+//! `cargo run --release -p oneiroi-bevy --example light_bench [-- filter]`,
+//! with FRAMES, WIDTH and HEIGHT from the environment. ONEIROI_OWN_LIGHT=1
+//! lights with the light of oneiroi instead.
+
+use std::{collections::BTreeMap, sync::atomic::Ordering, time::Instant};
+
+use bevy::{
+    camera::{Hdr, RenderTarget},
+    core_pipeline::tonemapping::Tonemapping,
+    diagnostic::DiagnosticsStore,
+    prelude::*,
+    render::{
+        RenderPlugin, diagnostic::RenderDiagnosticsPlugin,
+        pipelined_rendering::PipelinedRenderingPlugin, render_resource::TextureFormat,
+    },
+    window::ExitCondition,
+    winit::WinitPlugin,
+};
+use oneiroi::{
+    glam as math,
+    node::NodeRegistry,
+    nodes::{
+        instance,
+        primitive::dim3::{self, SPHERE},
+        surface,
+    },
+    program::{ProgramBuilder, ProgramId},
+};
+use oneiroi_bevy::{CAMERA_NS, Oneiroi, OneiroiPlugin, SHADOW_NS};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Of {
+    Ours,
+    /// Each entity with a shape of its own.
+    Differ,
+    Bevys,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Lights {
+    sun: bool,
+    sun_shadows: bool,
+    points: usize,
+    point_shadows: bool,
+}
+
+fn main() {
+    let number = |name: &str, or: u32| {
+        let given = std::env::var(name).ok();
+        given.map_or(or, |value| value.parse().expect("a number"))
+    };
+    let frames = number("FRAMES", 300) as usize;
+    let size = UVec2::new(number("WIDTH", 2560), number("HEIGHT", 1440));
+    let only = std::env::args().nth(1).unwrap_or_default();
+    let sun = Lights {
+        sun: true,
+        ..default()
+    };
+    let shadows = Lights {
+        sun_shadows: true,
+        ..sun
+    };
+    let points = Lights { points: 8, ..sun };
+    let all = Lights {
+        points: 1,
+        point_shadows: true,
+        ..shadows
+    };
+    let lights = [
+        ("pixels, sun", 1, sun),
+        ("pixels, sun with shadows", 1, shadows),
+        ("pixels, sun and 8 lamps", 1, points),
+        ("500 objects, sun", 500, sun),
+        ("500 objects, sun with shadows", 500, shadows),
+        ("500 objects, sun and lamp with shadows", 500, all),
+        ("2000 objects, sun with shadows", 2000, shadows),
+    ];
+    for (name, count, lights) in lights {
+        for of in [Of::Ours, Of::Differ, Of::Bevys] {
+            let who = match of {
+                Of::Ours => "ours",
+                Of::Differ if count > 1 => "all differ",
+                Of::Differ => continue,
+                Of::Bevys => "bevy",
+            };
+            let name = format!("{name}, {who}");
+            if name.contains(&only) {
+                run(&name, of, count, lights, frames, size);
+            }
+        }
+    }
+}
+
+fn sphere(oneiroi: &mut Oneiroi) -> ProgramId {
+    let mut b = ProgramBuilder::new("sphere");
+    let radius = b.param_one_of::<f32>("radius", 1.0);
+    let scale = b.constant(&[math::Vec3::ONE]);
+    let sphere = b.node(&SPHERE, &[radius, scale]).unwrap()[0];
+    b.output("surface", sphere);
+    oneiroi.add_program(b.finish())
+}
+
+fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UVec2) {
+    let mut app = App::new();
+    let plugins = DefaultPlugins
+        .set(WindowPlugin {
+            primary_window: None,
+            exit_condition: ExitCondition::DontExit,
+            ..default()
+        })
+        .set(RenderPlugin {
+            synchronous_pipeline_compilation: true,
+            ..default()
+        })
+        .disable::<PipelinedRenderingPlugin>()
+        .disable::<WinitPlugin>();
+    app.add_plugins((plugins, OneiroiPlugin, RenderDiagnosticsPlugin));
+    app.finish();
+    app.cleanup();
+    let world = app.world_mut();
+    let target = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
+    let target = world.resource_mut::<Assets<Image>>().add(target);
+    // One fills the picture, so every pixel is lit once.
+    let side = (count as f32).sqrt().ceil();
+    let eye = if count == 1 {
+        Transform::from_xyz(0.0, 0.0, 1.2)
+    } else {
+        Transform::from_xyz(0.0, side * 2.0, side * 2.2).looking_at(Vec3::ZERO, Vec3::Y)
+    };
+    world.spawn((
+        Camera3d::default(),
+        Hdr,
+        Tonemapping::None,
+        Msaa::Off,
+        RenderTarget::from(target),
+        eye,
+    ));
+    if lights.sun {
+        world.spawn((
+            DirectionalLight {
+                illuminance: 1500.0,
+                shadow_maps_enabled: lights.sun_shadows,
+                ..default()
+            },
+            Transform::from_xyz(2.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+    }
+    for lamp in 0..lights.points {
+        let around = lamp as f32 / lights.points as f32 * std::f32::consts::TAU;
+        let at = Vec3::new(around.cos(), 0.0, around.sin()) * 0.6;
+        let at = if count == 1 {
+            at + Vec3::Z * 2.0
+        } else {
+            Vec3::Y * 8.0
+        };
+        world.spawn((
+            PointLight {
+                intensity: 200_000.0,
+                range: 100.0,
+                shadow_maps_enabled: lights.point_shadows,
+                ..default()
+            },
+            Transform::from_translation(at),
+        ));
+    }
+    let program = {
+        let mut oneiroi = world.resource_mut::<Oneiroi>();
+        let mut registry = NodeRegistry::new();
+        registry.register(&SPHERE);
+        surface::register_surface::<dim3::Sphere>(&mut registry);
+        instance::register_shape::<dim3::Sphere>(&mut registry);
+        *oneiroi.registry_mut() = registry;
+        sphere(&mut oneiroi)
+    };
+    let mesh = world
+        .resource_mut::<Assets<Mesh>>()
+        .add(Sphere::new(1.0).mesh().uv(64, 32));
+    let look = StandardMaterial {
+        base_color: Color::linear_rgb(0.8, 0.8, 0.8),
+        perceptual_roughness: 0.5,
+        ..default()
+    };
+    let look = world.resource_mut::<Assets<StandardMaterial>>().add(look);
+    for index in 0..count {
+        let (x, z) = (index as f32 % side, (index as f32 / side).floor());
+        let half = (side - 1.0) / 2.0;
+        let at = Transform::from_xyz((x - half) * 2.5, 0.0, (z - half) * 2.5);
+        match of {
+            Of::Ours | Of::Differ => {
+                let mut oneiroi = world.resource_mut::<Oneiroi>();
+                let mut instance = oneiroi.instantiate(program);
+                if of == Of::Differ {
+                    let radius = 1.0 + index as f32 * 1e-4;
+                    oneiroi.set(&mut instance, "radius", &[radius]).unwrap();
+                }
+                world.spawn((instance, at));
+            }
+            Of::Bevys => {
+                world.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(look.clone()), at));
+            }
+        }
+    }
+
+    // Until every shader is there: pixels are shaded for some time.
+    let start = Instant::now();
+    let warm = std::env::var("WARM")
+        .ok()
+        .and_then(|warm| warm.parse().ok());
+    while start.elapsed().as_secs_f32() < warm.unwrap_or(6.0) {
+        app.update();
+    }
+    let mut found: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    for _ in 0..frames {
+        let start = Instant::now();
+        app.update();
+        let mut add = |name: &str, value: f64| {
+            found.entry(name.to_owned()).or_default().push(value);
+        };
+        add("cpu frame ms", start.elapsed().as_secs_f64() * 1e3);
+        let ns = |of: &std::sync::atomic::AtomicU64| of.load(Ordering::Relaxed) as f64;
+        add("cpu prepare camera ms", ns(&CAMERA_NS) / 1e6);
+        add("cpu prepare shadows ms", ns(&SHADOW_NS) / 1e6);
+        let mut sums: BTreeMap<String, f64> = BTreeMap::new();
+        for diagnostic in app.world().resource::<DiagnosticsStore>().iter() {
+            let path = diagnostic.path().as_str();
+            let gpu = path.ends_with("elapsed_gpu");
+            if !gpu && !path.ends_with("fragment_shader_invocations") {
+                continue;
+            }
+            let Some(value) = diagnostic.value() else {
+                continue;
+            };
+            // All maps of all lights are one line.
+            let key = match path.find("oneiroi_shadow_map_") {
+                Some(_) => "gpu oneiroi_shadow_maps".to_owned(),
+                None => path.replace("render/", if gpu { "gpu " } else { "" }),
+            };
+            *sums.entry(key).or_default() += value;
+        }
+        for (name, value) in sums {
+            add(&name, value);
+        }
+    }
+    println!("\n{name}");
+    println!("  {:?}", app.world().resource::<Oneiroi>().stats());
+    for (what, mut values) in found {
+        values.sort_by(f64::total_cmp);
+        let at = |share: f64| values[((values.len() - 1) as f64 * share) as usize];
+        if at(0.5) > 0.001 {
+            println!("  {what}: {:.3} (p95 {:.3})", at(0.5), at(0.95));
+        }
+    }
+}

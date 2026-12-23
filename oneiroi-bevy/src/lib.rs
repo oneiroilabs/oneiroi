@@ -47,6 +47,25 @@ mod shadows;
 mod shown;
 mod textures;
 
+/// For the benchmark: what the last prepare systems took on the CPU.
+pub static CAMERA_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SHADOW_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct PrepareTime(&'static std::sync::atomic::AtomicU64, std::time::Instant);
+
+impl PrepareTime {
+    fn start(into: &'static std::sync::atomic::AtomicU64) -> Self {
+        Self(into, std::time::Instant::now())
+    }
+}
+
+impl Drop for PrepareTime {
+    fn drop(&mut self) {
+        let time = self.1.elapsed().as_nanos() as u64;
+        self.0.store(time, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub use graph::{GraphLibrary, GraphLibraryLoader, LoadError, OneiroiGraph};
 use shown::{Shown, Summaries};
 use textures::Textures;
