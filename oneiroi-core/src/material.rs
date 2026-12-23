@@ -20,8 +20,8 @@ mod tests;
 
 pub use bake::{
     BAKE_ENTRIES, BAKE_MAX_SIZE, BAKE_MIN_SIZE, BAKE_SIZE, BAKED_ORDER, BakeDomain, BakeImage,
-    BakePlan, Fineness, FinenessOf, Known, bake_plan, baked_material, baked_textures,
-    default_baked_material,
+    BakePlan, CostOf, Fineness, FinenessOf, Known, LEAST_SAVED, Prices, Work, bake_plan,
+    baked_material, baked_textures, cheap, default_baked_material,
 };
 
 use std::{
@@ -325,12 +325,14 @@ pub enum ShaderOp {
     /// constant. `library` defines `name` and everything it uses; equal
     /// strings are written once. A node of several outputs gets the
     /// fields of what `name` returns, by the names of the outputs.
-    /// `fineness` says how fine what it gives is, for baking.
+    /// `fineness` says how fine what it gives is and `cost` what it takes
+    /// for each pixel, for baking.
     Function {
         name: &'static str,
         library: &'static [&'static str],
         inputs: &'static [ShadedInput],
         fineness: FinenessOf,
+        cost: CostOf,
     },
     /// Material Output: its inputs are the [`SURFACE_FIELDS`], and then
     /// the choices of [`MaterialSettings`], see [`OutputInput`].
@@ -573,6 +575,7 @@ pub fn standard_material(settings: &MaterialSettings) -> Generated {
         library: &[STANDARD_WGSL],
         args: (0..call).collect(),
         fineness: Fineness::unknown,
+        cost: cheap,
     });
     let fields: Vec<ExprId> = SURFACE_FIELDS
         .iter()
@@ -607,8 +610,9 @@ pub enum OutputInput {
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Baking {
-    /// Where it can be and there is room in the budget of automatic
-    /// bakes, the most nodes per byte first.
+    /// Where it is so expensive that reading images is much faster, and
+    /// there is room in the budget of automatic bakes: what saves the most
+    /// per byte first.
     #[default]
     Auto,
     /// Never: worked out for every pixel, exact at any distance.
@@ -755,12 +759,14 @@ pub enum Expr {
     /// A number which is part of the shader, like a choice.
     Literal(u32),
     /// A call of a function of a library; `fineness` says how fine what
-    /// it gives is, see [`Fineness`].
+    /// it gives is, see [`Fineness`], and `cost` what it takes, see
+    /// [`CostOf`].
     Call {
         name: &'static str,
         library: &'static [&'static str],
         args: Box<[ExprId]>,
         fineness: FinenessOf,
+        cost: CostOf,
     },
     /// A field of what an earlier expression is, like `x` of a vector.
     Field { of: ExprId, field: &'static str },

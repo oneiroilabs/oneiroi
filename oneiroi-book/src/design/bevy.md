@@ -264,9 +264,11 @@ the editor, but what is around it is not the same:
   takes 1.3 ms. A level full of them is baked over some frames instead of in a long one.
 - **By what it is made of.** Entities with the same material share a bake, whatever
   graph it is from. What nothing shows is kept for 120 frames.
-- **What is worth it.** Not a single value for all pixels, which is as cheap live. And
-  not what reads image files, unless the graph asks for it with **Bake**: how large
-  they are is not known, a bake might be coarser, and it takes three more images.
+- **What is worth it** is [decided by cost](./materials.md#baking), as in the editor.
+  What reads image files is only baked if the graph asks for it with **Bake**: how large
+  they are is not known, so a bake might be coarser.
+- **Not to share a view.** Cheap materials which are built differently would share one if
+  they were baked, but take longer for each pixel. They stay live, with a view each.
 - **`Oneiroi::bake_bytes`** says how much they take at most, 256 MB at first. With 0
   only what a graph asks for is baked.
 

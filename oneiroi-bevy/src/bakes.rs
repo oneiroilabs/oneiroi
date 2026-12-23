@@ -393,14 +393,6 @@ pub fn key(
     hasher.finish()
 }
 
-/// Whether `plan` is worth it for a material which reads `images` images.
-/// A single value for all pixels saves nothing. Images are not known to be coarse
-/// enough, and three more of the same size take as long to read, so those are only
-/// baked where the graph asks for it.
-pub fn is_worth_it(plan: &BakePlan, images: usize) -> bool {
-    plan.forced || (images == 0 && plan.sizes.iter().any(|&size| size > 1))
-}
-
 /// What `instances` show, most of it once: those which show the same are often one
 /// after the other.
 fn distinct(instances: &[Placement]) -> impl Iterator<Item = &Drawn> {

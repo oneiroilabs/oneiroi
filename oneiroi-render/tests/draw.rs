@@ -16,8 +16,8 @@ use oneiroi_core::{
     material::{
         AlphaMode, BAKED_ORDER, BakeDomain, BakePlan, ColorSpace, ConstantKind, Expr, Faces,
         Fineness, LayerMask, Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput,
-        TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureWrap, bake_plan, baked_material,
-        generate, sampler, standard_material,
+        TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureWrap, Work, bake_plan, baked_material,
+        cheap, generate, sampler, standard_material,
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
@@ -852,6 +852,7 @@ impl Scene {
             library: &[TRIPLANAR_WGSL],
             args: args.into(),
             fineness: Fineness::unknown,
+            cost: cheap,
         };
         let texture = |uv| Expr::Texture {
             texture: TextureDecl {
@@ -3755,6 +3756,7 @@ fn swapped(uv: vec3<f32>) -> vec3<f32> {
                 library: &[STRIPES],
                 args: [0].into(),
                 fineness: Fineness::unknown,
+                cost: cheap,
             },
         ]
     };
@@ -3814,6 +3816,7 @@ fn smooth_colour(uv: vec3<f32>, image: vec4<f32>) -> vec3<f32> {
                 library: &[SMOOTH],
                 args: [0, 1].into(),
                 fineness: Fineness::unknown,
+                cost: cheap,
             },
         ]
     };
@@ -3928,7 +3931,7 @@ fn a_bake_the_graph_asks_for_has_room_outside_the_budget() {
     let images = renderer.stage.images(&device, &queue);
     let plan = |size: u32, forced: bool| BakePlan {
         sizes: [size, 1, 1],
-        cost: 10,
+        cost: Work::instructions(10_000),
         domain: BakeDomain::SurfaceUv,
         period: 1.0,
         forced,
@@ -3986,6 +3989,7 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
                 library: &[TILE],
                 args: [0].into(),
                 fineness: doubled,
+                cost: cheap,
             },
             Expr::Texture {
                 texture: TextureDecl {
@@ -4000,6 +4004,7 @@ fn tile_tint(image: vec4<f32>) -> vec3<f32> {
                 library: &[TILE],
                 args: [2].into(),
                 fineness: as_it_reads,
+                cost: cheap,
             },
         ]
     };

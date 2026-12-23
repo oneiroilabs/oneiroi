@@ -1335,6 +1335,23 @@ fn baked_materials_look_like_live_ones() {
         }
         let output = graph.add("material.output");
         graph.connect(mix, "vectors", output, "base_color").unwrap();
+        // Only what is expensive is baked: octaves which add nothing cost as much.
+        let costly = graph.add("value.noise");
+        graph.connect(from, "uv", costly, "vectors").unwrap();
+        let (scale, detail) = match look.tile {
+            Some(_) => (5.0f32, 2.0f32),
+            None => (0.001, 15.0),
+        };
+        let inputs = [("scale", scale), ("detail", detail), ("roughness", 0.0)];
+        for (port, value) in inputs {
+            graph.set(costly, port, value).unwrap();
+        }
+        if let Some(tile) = look.tile {
+            graph.set(costly, "tile", tile).unwrap();
+        }
+        graph
+            .connect(costly, "values", output, "reflectance")
+            .unwrap();
         let more = [(look.rough, "perceptual_roughness"), (look.holes, "alpha")];
         for (_, port) in more.into_iter().filter(|(more, _)| *more) {
             graph.connect(noise, "values", output, port).unwrap();

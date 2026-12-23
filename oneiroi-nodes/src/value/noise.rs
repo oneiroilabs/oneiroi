@@ -9,7 +9,7 @@
 
 use glam::{IVec3, Vec3};
 use oneiroi_core::{
-    material::{Fineness, Known, Shaded},
+    material::{Fineness, Known, Shaded, Work},
     node::{DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
     types::DataType,
 };
@@ -333,6 +333,25 @@ pub(super) fn noise_fineness(args: &[Fineness]) -> Fineness {
     }
 }
 
+/// What an octave takes for each pixel: eight corners hashed and blended.
+/// Multiplying whole numbers, which the hash does, takes four times as long
+/// as other arithmetic.
+const OCTAVE_COST: u32 = 300;
+/// What an octave of noise which tiles takes more: every corner is divided
+/// by the tile, and there is no instruction to divide whole numbers.
+const TILE_COST: u32 = 600;
+
+/// What the variant per pixel takes, by its octaves. Those finer than a pixel
+/// are left out where it is drawn, which nothing knows before.
+pub(super) fn noise_cost(args: &[Fineness]) -> Work {
+    let number = |at: usize| args.get(at).and_then(Fineness::value).map(|v| v.x);
+    // What the node starts with where the graph works it out.
+    let detail = number(2).unwrap_or(2.0).clamp(0.0, 15.0);
+    let tiles = number(4).is_none_or(|tile| tile >= 1.0);
+    let octave = OCTAVE_COST + if tiles { TILE_COST } else { 0 };
+    Work::instructions((detail.ceil() as u32 + 1) * octave)
+}
+
 fn noise_kernel(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<Vec3>(0);
     let (scale, detail, roughness, tile) = (
@@ -527,5 +546,26 @@ mod tests {
         );
         // No roughness: the octaves after the first add nothing.
         assert_eq!(noise(point, 0.0, 0.0, 0.0), noise(point, 8.0, 0.0, 0.0));
+    }
+
+    /// Each octave costs as much, and tiling makes each dearer. What nothing
+    /// knows before the graph ran counts as if it tiled, with the detail the
+    /// node starts with.
+    #[test]
+    fn noise_costs_by_its_octaves() {
+        let number = |x: f32| Fineness::single(Known::Value(Vec3::splat(x)));
+        let unknown = Fineness::single(Known::No);
+        let cost = |detail, tile| {
+            noise_cost(&[Fineness::COORDINATE, unknown, detail, unknown, tile]).instructions
+        };
+        let one = cost(number(0.0), number(0.0));
+        assert_eq!(cost(number(7.0), number(0.0)), 8 * one);
+        // A part of an octave is all of the work.
+        assert_eq!(cost(number(1.5), number(0.0)), 3 * one);
+        assert_eq!(cost(number(99.0), number(0.0)), 16 * one);
+        // Below one it does not tile.
+        assert_eq!(cost(number(0.0), number(0.9)), one);
+        assert!(cost(number(0.0), number(3.0)) > one);
+        assert_eq!(cost(unknown, unknown), cost(number(2.0), number(3.0)));
     }
 }

@@ -5,13 +5,13 @@
 //!
 //! The images of all bakes together stay within a budget of GPU memory.
 //! Which materials get the room is decided by what baking saves per byte:
-//! a material of many nodes in small images first. The others are drawn
+//! an expensive material in small images first. The others are drawn
 //! live, with a shader of their own.
 
 use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
-    material::{BakeImage, BakePlan},
+    material::{BakeImage, BakePlan, Prices},
     store::Handle,
 };
 
@@ -224,9 +224,11 @@ impl Baker {
     /// which had it and still fit keep their images.
     pub fn admit(&mut self, images: &mut Images, wanted: &[(u64, BakePlan)]) -> Vec<bool> {
         let mut order: Vec<usize> = (0..wanted.len()).collect();
-        // Most nodes per byte first; ties by key, the same every frame.
+        // What saves the most per byte first; ties by key, the same every frame.
         order.sort_by(|&a, &b| {
-            let worth = |(_, plan): &(u64, BakePlan)| plan.cost as f64 / plan.bytes() as f64;
+            let worth = |(_, plan): &(u64, BakePlan)| {
+                f64::from(plan.saved(&Prices::REFERENCE)) / plan.bytes() as f64
+            };
             worth(&wanted[b])
                 .total_cmp(&worth(&wanted[a]))
                 .then(wanted[a].0.cmp(&wanted[b].0))
