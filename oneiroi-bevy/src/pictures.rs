@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bevy::{
     asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
-    camera::{Hdr, RenderTarget},
+    camera::{Hdr, RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::Tonemapping,
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
@@ -38,6 +38,7 @@ use oneiroi::{
 
 use crate::{
     GraphLibrary, Oneiroi, OneiroiGraph, OneiroiInstance, OneiroiPlugin, ShowAsMesh, render,
+    shadows::Shadows,
 };
 
 const SIZE: usize = 128;
@@ -764,7 +765,10 @@ fn sphere_graph(path: &str, color: ColorSpace, lit: Lighting) -> Graph {
 
 /// The program of [`sphere_graph`].
 fn sphere_with(oneiroi: &mut Oneiroi, path: &str, color: ColorSpace, lit: Lighting) -> ProgramId {
-    let graph = sphere_graph(path, color, lit);
+    add_graph(oneiroi, &sphere_graph(path, color, lit))
+}
+
+fn add_graph(oneiroi: &mut Oneiroi, graph: &Graph) -> ProgramId {
     let mut registry = NodeRegistry::new();
     oneiroi::nodes::register(&mut registry);
     let context = Context {
@@ -927,4 +931,161 @@ fn an_image_seen_from_afar_is_smooth() {
     // Half of the light.
     let off = seen().filter(|pixel| pixel[0].abs_diff(188) > 3).count();
     assert_eq!(off, 0);
+}
+
+/// Entities which look alike are drawn at once, whatever their shapes, and look exactly like each
+/// drawn on its own: where they are, how they are turned, where the holes of
+/// their material are and what it reads of the place, and in their shadows.
+#[test]
+fn entities_which_look_alike_are_drawn_at_once() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    studio.shadows_in();
+    let wall = Transform::from_xyz(0.0, 0.0, -1.0);
+    studio.spawn_mesh(Rectangle::new(6.0, 6.0).into(), default_look(), wall);
+    let holes = image(8, TextureFormat::Rgba8UnormSrgb, |x, y| {
+        let alpha = if (x + 2 * y) % 5 == 0 { 0 } else { 255 };
+        [30 * x as u8, 30 * y as u8, 90, alpha]
+    });
+    save(&studio, "holes.png", &holes);
+
+    let mut graph = Graph::new("sphere with holes");
+    let sphere = graph.add(SPHERE.id);
+    let look = graph.add("material.output");
+    let image = Value::Text("embedded://holes.png".to_owned());
+    // Of the shape, and of where it is.
+    let rest = graph.add("material.position");
+    graph.set(rest, "space", 1u32).unwrap();
+    let place = graph.add("material.instance_position");
+    for (from, to) in [(rest, "base_color"), (place, "emissive")] {
+        let texture = graph.add("material.texture");
+        graph.set(texture, "image", image.clone()).unwrap();
+        graph.connect(from, "position", texture, "uv").unwrap();
+        graph.connect(texture, "color", look, to).unwrap();
+        if from == rest {
+            graph.connect(texture, "alpha", look, "alpha").unwrap();
+        }
+    }
+    let random = graph.add("material.random");
+    graph
+        .connect(random, "value", look, "perceptual_roughness")
+        .unwrap();
+    let mask = oneiroi::material::AlphaMode::Mask as u32;
+    graph.set(look, "alpha_mode", mask).unwrap();
+    let set = graph.add("material.set");
+    graph.connect(sphere, "surface", set, "shape").unwrap();
+    graph.connect(look, "material", set, "material").unwrap();
+    graph.add_output("surface", set, "shape").unwrap();
+    // Shapes of different sizes have the same look.
+    let programs = [1.0f32, 0.8, 1.2].map(|radius| {
+        graph.set(sphere, "radius", radius).unwrap();
+        add_graph(&mut studio.oneiroi(), &graph)
+    });
+
+    let at = |x: f32, y: f32, size: f32, turn: f32| {
+        let turn = Quat::from_euler(EulerRot::XYZ, turn, 2.0 * turn, 0.5);
+        Transform::from_xyz(x, y, 0.1 * x)
+            .with_rotation(turn)
+            .with_scale(Vec3::splat(size))
+    };
+    let places = [
+        at(-0.9, 0.8, 0.4, 0.0),
+        at(0.1, 0.9, 0.3, 1.0),
+        at(0.9, 0.7, 0.35, 2.0),
+        at(-0.8, -0.3, 0.3, 3.0),
+        // These are not turned, moved and scaled evenly.
+        at(0.1, -0.2, 0.3, 4.0).with_scale(Vec3::new(0.2, 0.5, 0.3)),
+        at(0.9, -0.3, 0.3, 5.0).with_scale(Vec3::new(-0.3, 0.3, 0.3)),
+        // These throw no shadow.
+        at(-0.6, -1.0, 0.25, 6.0),
+        at(0.6, -1.0, 0.25, 7.0),
+    ];
+    let mut next = programs.iter().cycle();
+    let entities = places.map(|place| studio.spawn(*next.next().unwrap(), place));
+    for &entity in &entities[6..] {
+        let mut entity = studio.app.world_mut().entity_mut(entity);
+        entity.insert(NotShadowCaster);
+    }
+    let views = |studio: &Studio| {
+        let world = studio.app.sub_app(RenderApp).world();
+        let maps = world.resource::<Shadows>().views();
+        assert!(maps.len() > 1, "a sun has several maps");
+        assert!(maps.iter().all(|&views| views == maps[0]), "{maps:?}");
+        (render::views(&studio.app), maps[0])
+    };
+    // On layers of their own too, so that no two are seen by the same.
+    for (index, &entity) in entities.iter().enumerate() {
+        let layers = RenderLayers::from_layers(&[0, index + 1]);
+        studio.app.world_mut().entity_mut(entity).insert(layers);
+    }
+    let alone = studio.picture();
+    assert_eq!(views(&studio), (8, 6));
+
+    // They stay as they are until the shader for copies is there.
+    for &entity in &entities {
+        let mut entity = studio.app.world_mut().entity_mut(entity);
+        entity.remove::<RenderLayers>();
+    }
+    let (mut waited, mut at_once) = (0, 0);
+    while at_once < 6 {
+        assert!(waited < 2000, "they are still drawn one by one");
+        studio.app.update();
+        // A group with a shadow, one without and the two others.
+        match views(&studio) {
+            (4, 3) => at_once += 1,
+            _ => waited += 1,
+        }
+        if let Some(picture) = studio.latest.lock().unwrap().take() {
+            let off = picture.iter().zip(&alone).filter(|(a, b)| a != b);
+            assert_eq!(off.count(), 0, "after {waited} and {at_once} frames");
+        }
+    }
+    assert!(waited > 0, "the shader was there already");
+
+    // One of a group which is seen by no camera leaves the others.
+    for (index, &entity) in entities.iter().enumerate() {
+        let layers = RenderLayers::layer(usize::from(index == 0));
+        studio.app.world_mut().entity_mut(entity).insert(layers);
+    }
+    let without = studio.picture();
+    assert_eq!(views(&studio), (4, 3));
+    let gone = |x: usize, y: usize| alone[y * SIZE + x] != without[y * SIZE + x];
+    let changed = (0..SIZE * SIZE)
+        .filter(|at| gone(at % SIZE, at / SIZE))
+        .count();
+    assert!(changed > 200, "only {changed} pixels changed");
+}
+
+/// Entities whose materials differ in no more than a value are not drawn as if
+/// they looked alike.
+#[test]
+fn another_colour_is_another_look() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let mut graph = Graph::new("sphere in a colour");
+    let sphere = graph.add(SPHERE.id);
+    graph.set(sphere, "radius", 0.4f32).unwrap();
+    let look = graph.add("material.output");
+    let lit = Lighting::Unlit as u32;
+    graph.set(look, "lighting", lit).unwrap();
+    let set = graph.add("material.set");
+    graph.connect(sphere, "surface", set, "shape").unwrap();
+    graph.connect(look, "material", set, "material").unwrap();
+    graph.add_output("surface", set, "shape").unwrap();
+    let [red, green] = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0]].map(|color| {
+        graph
+            .set(look, "base_color", Value::F32(color.to_vec()))
+            .unwrap();
+        add_graph(&mut studio.oneiroi(), &graph)
+    });
+    for (x, program) in [(-1.0, red), (0.0, green), (1.0, red)] {
+        studio.spawn(program, Transform::from_xyz(x, 0.0, 0.0));
+    }
+    let picture = studio.picture();
+    // The camera sees 3.3 in 128 pixels.
+    let at = |x: usize| picture[SIZE / 2 * SIZE + x];
+    assert_eq!(at(SIZE / 2 - 38), [255, 0, 0, 255]);
+    assert_eq!(at(SIZE / 2), [0, 255, 0, 255]);
+    assert_eq!(at(SIZE / 2 + 38), [255, 0, 0, 255]);
+    assert_eq!(render::views(&studio.app), 2);
 }

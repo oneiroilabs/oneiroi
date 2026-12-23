@@ -8,10 +8,11 @@ use oneiroi_core::{
     material::{BakePlan, MaterialSettings, TextureDecl},
     node::{Drawable, NodeRegistry, SingleStep, Topology},
     store::{ContentKey, Handle, Store},
+    types::TypeInfo,
 };
 
 use crate::{
-    draw::{CopiedShape, Copies, DrawSource, Scattered},
+    draw::{CopiedShape, Copies, DrawSource, GroupOffsets, Scattered},
     executor::GpuExecutor,
 };
 
@@ -24,6 +25,12 @@ const SCATTER_FADE: f32 = 6.0;
 
 /// Copies smaller than this many pixels across are too small to see.
 const MIN_PIXELS: f32 = 1.0;
+
+/// The radius around something nobody knows the size of.
+const EVERYWHERE: f32 = 1e18;
+
+/// The sphere around nothing.
+const NOTHING: [f32; 4] = [0.0, 0.0, 0.0, -1.0];
 
 /// A value the GPU draws as it is. For copies, `key` is their rows and
 /// `shape` the elements and offsets of the shape they refer to.
@@ -176,7 +183,7 @@ impl ShapeSummary {
                 let group = &words[range.start * stride..range.end * stride];
                 match (drawable.bounds)(group) {
                     Some((center, radius)) => center.extend(radius).to_array(),
-                    None => [0.0, 0.0, 0.0, -1.0],
+                    None => NOTHING,
                 }
             })
             .collect();
@@ -244,6 +251,19 @@ struct PlacedShape {
     summary: Arc<ShapeSummary>,
 }
 
+impl PlacedShape {
+    fn copied(&self) -> CopiedShape<'_> {
+        CopiedShape {
+            elements: (&self.elements.0, self.elements.1),
+            groups: (&self.groups.0, self.groups.1),
+            offsets: GroupOffsets::Elements,
+            spheres: &self.summary.spheres,
+            single_step: self.summary.single_step,
+            slots: self.summary.slots,
+        }
+    }
+}
+
 impl Placed {
     /// All of `slices`, one after the other in the same page, see
     /// [`slices_of`]. `summary` is the one of the shape they copy, if they
@@ -297,13 +317,7 @@ impl Placed {
         let Some(shape) = &self.shape else {
             return DrawSource::Elements(page, *handle);
         };
-        let shape = CopiedShape {
-            elements: (&shape.elements.0, shape.elements.1),
-            groups: (&shape.groups.0, shape.groups.1),
-            spheres: &shape.summary.spheres,
-            single_step: shape.summary.single_step,
-            slots: shape.summary.slots,
-        };
+        let shape = shape.copied();
         match &self.source {
             Some(source) => DrawSource::Scattered(Scattered {
                 source,
@@ -317,8 +331,162 @@ impl Placed {
                 rows: (page, *handle),
                 shape,
                 min_pixels: MIN_PIXELS,
+                numbered: false,
             }),
         }
+    }
+}
+
+/// A value which can be drawn as a copy, in any place a host has for it.
+#[derive(Clone)]
+pub struct PlacedCopies {
+    /// How copies of it are drawn.
+    pub drawable: Drawable,
+    elements: (wgpu::Buffer, Handle),
+    /// Around all of it.
+    sphere: [f32; 4],
+    single_step: Option<SingleStep>,
+    slots: u32,
+}
+
+impl PlacedCopies {
+    /// How copies of values of type `ty` are drawn, if there are any.
+    pub fn drawable<'a>(registry: &'a NodeRegistry, ty: &TypeInfo) -> Option<&'a Drawable> {
+        registry.drawables().find(|drawable| {
+            let shape = drawable.ty.prototype;
+            drawable.scatter.is_none() && shape.is_some_and(|shape| shape.name == ty.name)
+        })
+    }
+
+    /// Copies of `item`, drawn by `drawable`. `None` for what is made of copies
+    /// itself, and while it is missing. Call [`GpuExecutor::sync`] first.
+    pub fn of(
+        store: &Store,
+        gpu: &GpuExecutor,
+        item: &DrawItem,
+        drawable: &Drawable,
+    ) -> Option<Self> {
+        if item.shape.is_some() || item.source.is_some() {
+            return None;
+        }
+        let elements = placed(store, gpu, item.key)?;
+        let slots = elements.1.len / item.drawable.ty.words;
+        // Never read back for it: what only the GPU has is not culled as a
+        // whole, but patch by patch as ever.
+        let (sphere, single_step) = match store.read::<u32>(item.key) {
+            Some(words) => {
+                let summary = ShapeSummary::new(drawable, (item.key, item.key), words, &[])?;
+                (summary.spheres[0], summary.single_step)
+            }
+            None => ([0.0, 0.0, 0.0, EVERYWHERE], None),
+        };
+        Some(Self {
+            drawable: *drawable,
+            elements,
+            sphere,
+            single_step,
+            slots,
+        })
+    }
+
+    /// The page its elements are in: only copies in the same one can be joined.
+    pub fn page(&self) -> u32 {
+        self.elements.1.page
+    }
+
+    /// How many patches or pieces a single copy has.
+    pub fn slots(&self) -> u32 {
+        self.slots
+    }
+}
+
+/// Values of one type in one page which are drawn in a single view, each
+/// wherever a host has a row for it. They look the way they do on their own.
+pub struct JoinedCopies {
+    pub drawable: Drawable,
+    /// All of the page up to the end of the last of them.
+    elements: (wgpu::Buffer, Handle),
+    /// The words each starts and ends at.
+    groups: Vec<u32>,
+    spheres: Vec<[f32; 4]>,
+    single_step: Option<SingleStep>,
+    slots: u32,
+}
+
+impl JoinedCopies {
+    /// Of `values`, which all have the type and the page of the first. `None`
+    /// if there are none.
+    pub fn of<'a>(values: impl IntoIterator<Item = &'a PlacedCopies>) -> Option<Self> {
+        let mut values = values.into_iter().peekable();
+        let first = *values.peek()?;
+        let mut joined = Self {
+            drawable: first.drawable,
+            elements: (
+                first.elements.0.clone(),
+                Handle {
+                    page: first.elements.1.page,
+                    offset: 0,
+                    len: 0,
+                },
+            ),
+            groups: Vec::new(),
+            spheres: Vec::new(),
+            single_step: first.single_step,
+            slots: 0,
+        };
+        for value in values {
+            debug_assert_eq!(value.elements.0, joined.elements.0);
+            let Handle { offset, len, .. } = value.elements.1;
+            let all = &mut joined.elements.1.len;
+            *all = (*all).max(offset + len);
+            joined.groups.extend([offset, offset + len]);
+            // What is between one and the next is a group nobody copies.
+            joined.spheres.extend([value.sphere, NOTHING]);
+            joined.slots = joined.slots.max(value.slots);
+            // The worst of all of them holds for each.
+            let both = joined.single_step.zip(value.single_step);
+            joined.single_step = both.map(|(a, b)| SingleStep {
+                error: a.error.max(b.error),
+                longest_line: a.longest_line.max(b.longest_line),
+            });
+        }
+        Some(joined)
+    }
+
+    /// The [`group`](oneiroi_core::types::CopyRow::group) of the rows of the
+    /// value which was `index`th.
+    pub fn group(index: usize) -> u32 {
+        2 * index as u32
+    }
+
+    /// What has to be at the `groups` of [`JoinedCopies::source`].
+    pub fn groups(&self) -> &[u32] {
+        &self.groups
+    }
+
+    /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view) takes to
+    /// draw one for each [`CopyRow`](oneiroi_core::types::CopyRow) at `rows`,
+    /// both in `buffer`. Materials know each by the `first` of its row.
+    pub fn source<'a>(
+        &'a self,
+        buffer: &'a wgpu::Buffer,
+        rows: Handle,
+        groups: Handle,
+    ) -> DrawSource<'a> {
+        DrawSource::Copies(Copies {
+            rows: (buffer, rows),
+            shape: CopiedShape {
+                elements: (&self.elements.0, self.elements.1),
+                groups: (buffer, groups),
+                offsets: GroupOffsets::Words,
+                spheres: &self.spheres,
+                single_step: self.single_step,
+                slots: self.slots,
+            },
+            // None is left out for its size on its own either.
+            min_pixels: 0.0,
+            numbered: true,
+        })
     }
 }
 

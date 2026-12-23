@@ -37,6 +37,7 @@ use oneiroi::{
     types::DataType,
 };
 
+mod copies;
 mod global;
 mod graph;
 mod light;
@@ -48,7 +49,7 @@ mod shown;
 mod textures;
 
 pub use graph::{GraphLibrary, GraphLibraryLoader, LoadError, OneiroiGraph};
-use shown::{Shown, Summaries};
+use shown::{Known, Shown};
 use textures::Textures;
 
 /// `vec3` output with one position per vertex.
@@ -101,7 +102,7 @@ pub struct Oneiroi {
     added: Vec<ProgramId>,
     graphs: graph::Loaded,
     meshes: HashMap<MeshKey, Handle<Mesh>>,
-    summaries: Summaries,
+    known: Known,
     textures: Textures,
     stats: OneiroiStats,
     /// How far surfaces may be drawn off what they are on screen, in pixels.
@@ -122,7 +123,7 @@ impl Default for Oneiroi {
             added: Vec::new(),
             graphs: graph::Loaded::default(),
             meshes: HashMap::new(),
-            summaries: Summaries::default(),
+            known: Known::default(),
             textures: Textures::default(),
             stats: OneiroiStats::default(),
             error: 0.5,
@@ -277,7 +278,7 @@ fn evaluate_instances(
         {
             let (store, executor) = engine.parts_mut();
             if let Some(gpu) = executor.gpu_mut() {
-                instance.shown.request(store, gpu, &oneiroi.summaries);
+                instance.shown.request(store, gpu, &oneiroi.known);
             }
             drawn += 1;
             if instance.mesh.take().is_some() {
@@ -300,11 +301,12 @@ fn evaluate_instances(
         for (_, instance, _) in &mut all {
             let shown = &mut instance.bypass_change_detection().shown;
             let mut load = |texture: &_| oneiroi.textures.load(&server, texture);
-            shown.place(store, gpu, &mut oneiroi.summaries, &mut load);
+            let registry = &oneiroi.registry;
+            shown.place(store, gpu, &mut oneiroi.known, registry, &mut load);
         }
     }
 
-    oneiroi.summaries.drop_unused();
+    oneiroi.known.drop_unused();
     oneiroi.textures.drop_unused();
     oneiroi.meshes.retain(|key, _| used.contains(key));
     oneiroi.stats = OneiroiStats {

@@ -22,10 +22,10 @@ use bevy::{
         view::ExtractedView,
     },
 };
-use oneiroi::gpu::{DrawStage, DrawView};
+use oneiroi::gpu::DrawStage;
 
 use crate::{
-    render::{self, Extracted, Stages, ViewKind},
+    render::{self, Extracted, Placement, Stages, ViewKind},
     textures::{GpuTextures, StageTextures},
 };
 
@@ -77,6 +77,12 @@ impl Shadows {
     pub fn compiling(&self) -> bool {
         self.stage.as_ref().is_some_and(DrawStage::compiling)
     }
+
+    /// How many views are drawn into each map.
+    #[cfg(test)]
+    pub fn views(&self) -> Vec<usize> {
+        self.maps.iter().map(|(_, views)| views.len()).collect()
+    }
 }
 
 fn prepare(
@@ -93,8 +99,7 @@ fn prepare(
     if let Some(stage) = &mut shadows.stage {
         stage.clear();
     }
-    let casters = || extracted.instances.iter().filter(|instance| instance.casts);
-    if lights.is_empty() || casters().next().is_none() {
+    if lights.is_empty() || !extracted.instances.iter().any(|instance| instance.casts) {
         return;
     }
     if shadows.stage.is_none() {
@@ -117,38 +122,26 @@ fn prepare(
         let images = stage.images(device.wgpu_device(), &queue);
         known.id(image, images, &mut textures, &loaded, (&device, &queue))
     };
-    let seen_by = |layers: Option<&RenderLayers>| {
-        let layers = layers.cloned().unwrap_or_default();
-        casters().filter(move |instance| instance.layers.intersects(&layers))
-    };
-    let views = lights
+    let lights: Vec<_> = lights
         .iter()
-        .flat_map(|(.., layers)| seen_by(layers))
-        .map(|instance| instance.drawn.views.len())
-        .sum::<usize>();
-    stage.share_split_room(views as u32);
+        .map(|(light, view, layers)| (light, view, layers.cloned().unwrap_or_default()))
+        .collect();
+    let views = lights.iter().map(|(.., layers)| {
+        let seen = |instance: &Placement| instance.casts && instance.layers.intersects(layers);
+        extracted.views(&seen)
+    });
+    stage.share_split_room(views.sum());
 
     let mut index = 0;
+    let on = (&*device, &*queue);
     for (light, view, layers) in &lights {
         let first = index;
         let from = render::seen_from(view, view.viewport.zw(), ERROR);
-        for instance in seen_by(layers) {
-            let from = DrawView {
-                world: instance.world,
-                ..from
-            };
-            render::prepare_views(
-                stage,
-                &mut index,
-                (&device, &queue),
-                &instance.drawn,
-                &from,
-                ViewKind::Shadow,
-                &mut image,
-            );
-        }
+        let seen = |instance: &Placement| instance.casts && instance.layers.intersects(layers);
+        let kind = ViewKind::Shadow;
+        extracted.prepare(stage, &mut index, on, &seen, &from, kind, &mut image);
         if index > first {
-            shadows.maps.push((light, first..index));
+            shadows.maps.push((*light, first..index));
         }
     }
     known.drop_unused(stage.images(device.wgpu_device(), &queue));

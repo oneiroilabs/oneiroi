@@ -100,3 +100,8 @@ variables: with `ONEIROI_PERF_TIMES` it writes the `Times` of its passes to
 that file and exits, with `ONEIROI_PERF_HOLD` it draws for that many
 seconds and exits. `Hold` does the latter, and says when all shaders are
 compiled, as a capture before that shows another frame.
+
+## Entities in Bevy
+
+[entities.md](entities.md) is the history of what many entities cost in the Bevy
+plugin.

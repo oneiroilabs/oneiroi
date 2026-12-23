@@ -5409,6 +5409,7 @@ name = "oneiroi-bevy"
 version = "0.0.0"
 dependencies = [
  "bevy",
+ "bytemuck",
  "oneiroi",
 ]
 
