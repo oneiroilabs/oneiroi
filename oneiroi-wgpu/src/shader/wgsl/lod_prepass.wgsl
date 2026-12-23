@@ -540,6 +540,24 @@ fn cs_buckets(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_inv
         atomicStore(&lod_state[draw + 2u], before.y);
         atomicStore(&lod_state[draw + 3u], 0u);
     }
+    if (taking_part && bucket < LOD_GRIDS) {
+        // The copies drawn with a grid: they are of the first batch, as copies
+        // have no other.
+        let steps = grid_steps(bucket);
+        let cells = steps.x * steps.y;
+        var patches = grid_patches(bucket);
+        if (workgroup_id.x > 0u) {
+            patches.y = 0u;
+        }
+        let draw = block + LOD_DRAW_ARGS + (LOD_BUCKETS + bucket) * 4u;
+        atomicStore(&lod_state[draw], cells * 6u);
+        atomicStore(&lod_state[draw + 1u], patches.y);
+        atomicStore(&lod_state[draw + 2u], total.y + bucket * LOD_GRID_CELLS * 6u);
+        atomicStore(&lod_state[draw + 3u], 0u);
+        atomicStore(&lod_state[block + LOD_GRID_FIRST + bucket], patches.x);
+        atomicAdd(&lod_state[LOD_TRIANGLES], patches.y * cells * 2u);
+        atomicAdd(&lod_state[LOD_TOTAL], patches.y);
+    }
     if (taking_part && bucket == 0u) {
         atomicAdd(&lod_state[LOD_TOTAL], total.x);
         atomicStore(&lod_state[block + LOD_MESH_FIRST + LOD_BUCKETS], total.z);

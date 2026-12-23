@@ -15,7 +15,8 @@ pub use kernel::{CpuKernel, DeviceCaps, GpuKernel, GpuOutput, GpuStage};
 pub use port::{Cardinality, Groups, Items, PortDecl};
 pub(crate) use port::{hidden_input, hidden_output, hidden_prototype, hidden_total};
 pub use registry::{
-    Drawable, GenericNode, GenericPort, NodeRegistry, PortType, ScatterTypes, SingleStep, Topology,
+    Drawable, GenericNode, GenericPort, NodeRegistry, PatchDetail, PortType, ScatterTypes,
+    SingleStep, Topology,
 };
 
 pub struct NodeDef {

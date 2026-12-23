@@ -94,7 +94,18 @@ fn every_bucket_finds_itself_in_the_bucket_vertices() {
         }
         first += count;
     }
-    assert_eq!(first, vertices.len());
+    // Then the grids, each with room for as many cells as one can have.
+    let count = 6 * LOD_GRID_CELLS as usize;
+    for (grid, vertices) in vertices[first..].chunks(count).enumerate() {
+        for (vertex, &word) in vertices.iter().enumerate() {
+            assert_eq!(
+                word >> LOD_BUCKET_SHIFT,
+                (LOD_BUCKETS as usize + grid) as u32
+            );
+            assert_eq!(word & ((1 << LOD_BUCKET_SHIFT) - 1), vertex as u32);
+        }
+    }
+    assert_eq!(vertices.len(), first + LOD_GRIDS as usize * count);
 }
 
 const PATCH: Drawable = Drawable {
@@ -112,7 +123,7 @@ fn surface_at(shape: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
 }
 ",
     bounds: |_| None,
-    single_step: |_| None,
+    detail: |_| None,
     split: false,
     meters: false,
     scatter: None,
@@ -173,6 +184,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
     assert_same_layout!(
         &super::draw(&instances).unwrap().wgsl,
         CopyArgs {
+            grids,
+            grids_mirrored,
             rows_offset,
             rows,
             groups_offset,
@@ -185,16 +198,17 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             numbered,
             places_offset,
             values_offset,
-            rows_each;
+            rows_each,
+            full;
             _padding
         }
     );
     assert_same_layout!(&cull(true).unwrap(), CullArgs {
-        view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices, thin_pixels,
+        view_projection, grid_scales, most_looked_at, viewport, min_pixels, rows_offset, rows, slots, vertices, thin_pixels,
         places_offset, values_offset, rows_each; _padding
     });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
-        view_projection, viewport, fade, min_pixels, offset, elements, capacity, groups, slots,
+        view_projection, grid_scales, most_looked_at, viewport, fade, min_pixels, offset, elements, capacity, groups, slots,
         vertices, reach, cells_capacity, tiles_capacity; _padding
     });
     let lod = draw_lod(&PATCH, LodMethod::VertexPulling).unwrap();

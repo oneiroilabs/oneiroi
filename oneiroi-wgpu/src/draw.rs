@@ -4,6 +4,7 @@ mod bound;
 mod copies;
 mod counts;
 mod cull;
+mod grids;
 mod lod;
 mod material;
 mod pipelines;
@@ -32,7 +33,7 @@ use std::{
 use glam::{Affine3A, Mat4, Vec3};
 use oneiroi_core::{node::Drawable, shader::ShaderError};
 
-use crate::shader::LodColors;
+use crate::shader::{LodColors, LodMethod};
 use crate::{
     background::{Background, PipelineCache},
     images::Images,
@@ -262,6 +263,16 @@ impl DrawStage {
     /// and mesh shaders. That is the case when the device has them.
     pub fn uses_mesh_shaders(&self) -> bool {
         self.mesh_shaders
+    }
+
+    /// How surfaces which choose their own detail are drawn: `copies` of a shape
+    /// always with vertex shaders. Most of them are a few triangles, and mesh
+    /// shaders take almost three times as long for those.
+    pub(crate) fn lod_method(&self, copies: bool) -> LodMethod {
+        match self.mesh_shaders && !copies {
+            true => LodMethod::MeshShader,
+            false => LodMethod::VertexPulling,
+        }
     }
 
     /// Draws with vertex shaders only, also where there are mesh shaders.

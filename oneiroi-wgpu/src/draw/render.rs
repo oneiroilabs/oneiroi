@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use crate::shader::{LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
+use crate::shader::{LOD_DRAW_ARGS, LOD_DRAWS, LOD_MESH_ARGS};
 
 use super::{
     DrawStage,
@@ -112,7 +112,7 @@ fn record(pass: &mut wgpu::RenderPass<'_>, draw: &Draw, block: u64) {
         // it, handed over at once.
         Draw::Buckets { state, vertices } => {
             pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.multi_draw_indirect(state, block + LOD_DRAW_ARGS * 4, LOD_BUCKETS as u32);
+            pass.multi_draw_indirect(state, block + LOD_DRAW_ARGS * 4, LOD_DRAWS as u32);
         }
     }
 }

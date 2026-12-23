@@ -732,10 +732,7 @@ impl DrawStage {
         let (device, drawable) = (preparing.device, &preparing.drawable);
         let colors = preparing.auto().map(|auto| auto.colors);
         loop {
-            let method = match self.mesh_shaders {
-                true => LodMethod::MeshShader,
-                false => LodMethod::VertexPulling,
-            };
+            let method = self.lod_method(drawable.ty.prototype.is_some());
             let kind = match colors {
                 Some(LodColors::Facing) => Kind::LodBothSides(method),
                 Some(LodColors::Shaded | LodColors::Detail | LodColors::Meshlets) => {
@@ -878,17 +875,20 @@ impl DrawStage {
         }
         keys.sort_unstable_by_key(|&(ty, placed, _)| (ty, placed));
         keys.dedup();
-        let lod = Kind::Lod(match self.mesh_shaders {
-            true => LodMethod::MeshShader,
-            false => LodMethod::VertexPulling,
-        });
         let surfaces = keys.iter().filter(|key| key.2 == Topology::Surface);
+        let lod = |ty| {
+            let copies = self
+                .drawables
+                .get(ty)
+                .is_some_and(|drawable| drawable.ty.prototype.is_some());
+            Kind::Lod(self.lod_method(copies))
+        };
         let draw = |&(ty, placed, _): &(&'static str, bool, Topology), kind| {
             Job::Draw(DrawKey { ty, placed, kind })
         };
         let jobs: Vec<Job> = (self.cull.is_none().then_some(Job::Cull).into_iter())
             .chain(keys.iter().map(|key| draw(key, Kind::Fixed)))
-            .chain(surfaces.map(|key| draw(key, lod)))
+            .chain(surfaces.map(|key| draw(key, lod(key.0))))
             .filter(|job| match job {
                 Job::Draw(key) => !self.pipelines.contains_key(key),
                 Job::Cull => true,

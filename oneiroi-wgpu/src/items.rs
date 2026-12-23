@@ -6,7 +6,7 @@ use std::{ops::Range, sync::Arc};
 use oneiroi_core::{
     engine::{Engine, Executor, Instance},
     material::{BakePlan, MaterialSettings, TextureDecl},
-    node::{Drawable, NodeRegistry, SingleStep, Topology},
+    node::{Drawable, NodeRegistry, PatchDetail, Topology},
     store::{ContentKey, Handle, Store},
     types::{CopyRow, DataType},
 };
@@ -154,8 +154,8 @@ pub struct ShapeSummary {
     /// Center and radius around each group, a negative radius for an
     /// empty one.
     pub spheres: Vec<[f32; 4]>,
-    /// See [`Drawable::single_step`].
-    pub single_step: Option<SingleStep>,
+    /// See [`Drawable::detail`].
+    pub detail: Option<PatchDetail>,
     /// How many elements the longest group has.
     pub slots: u32,
 }
@@ -196,7 +196,7 @@ impl ShapeSummary {
                 .map(|range| [range.start as u32, range.end as u32])
                 .collect(),
             spheres,
-            single_step: (drawable.single_step)(words),
+            detail: (drawable.detail)(words),
             slots: slots.unwrap_or(0),
         })
     }
@@ -262,7 +262,7 @@ impl PlacedShape {
             elements: (&self.elements.0, self.elements.1),
             groups: (&self.groups.0, self.groups.1),
             spheres: &self.summary.spheres,
-            single_step: self.summary.single_step,
+            detail: self.summary.detail,
             slots: self.summary.slots,
         }
     }
@@ -412,7 +412,7 @@ impl PlaceableValue {
                     key,
                     groups: vec![[0, slots]],
                     spheres: vec![[0.0, 0.0, 0.0, EVERYWHERE]],
-                    single_step: None,
+                    detail: None,
                     slots,
                 }
             }
@@ -467,7 +467,7 @@ pub struct JoinedValues {
     /// The words each group starts and ends at.
     groups: Vec<[u32; 2]>,
     spheres: Vec<[f32; 4]>,
-    single_step: Option<SingleStep>,
+    detail: Option<PatchDetail>,
     slots: u32,
 }
 
@@ -484,7 +484,7 @@ impl JoinedValues {
             values: Vec::new(),
             groups: Vec::new(),
             spheres: Vec::new(),
-            single_step: first.summary.single_step,
+            detail: first.summary.detail,
             slots: 0,
         };
         let words = first.drawable.ty.prototype.map_or(1, |shape| shape.words);
@@ -507,14 +507,20 @@ impl JoinedValues {
             joined.spheres.extend(&summary.spheres);
             joined.rows_each = joined.rows_each.max(value.rows_each());
             joined.slots = joined.slots.max(summary.slots);
-            // The worst of all of them holds for each.
-            let both = joined.single_step.zip(summary.single_step);
-            joined.single_step = both.map(|(a, b)| SingleStep {
-                error: a.error.max(b.error),
-                longest_line: a.longest_line.max(b.longest_line),
-            });
+            // What holds for all of them holds for each.
+            let both = joined.detail.zip(summary.detail);
+            joined.detail = both.map(|(a, b)| a.and(&b));
         }
         Some(joined)
+    }
+
+    fn elements_in_groups(&self) -> u32 {
+        let words = self.drawable.ty.prototype.map_or(1, |shape| shape.words);
+        let groups = self.groups.iter();
+        groups
+            .map(|[start, end]| end.saturating_sub(*start))
+            .sum::<u32>()
+            / words
     }
 
     /// Whether they are made of copies themselves.
@@ -550,7 +556,8 @@ impl JoinedValues {
             values,
             count: self.values.len() as u32,
             spheres: &self.spheres,
-            single_step: self.single_step,
+            elements_in_groups: self.elements_in_groups(),
+            detail: self.detail,
             slots: self.slots,
             // Copies are left out for their size on their own as well, values not.
             min_pixels: match self.rows {

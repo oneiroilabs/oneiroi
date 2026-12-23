@@ -336,7 +336,7 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
         return;
     }
     atomicAdd(&work[WANTED], 1u);
-    let first = atomicAdd(&visible[0], args.groups);
+    let first = atomicAdd(&work[ROWS], args.groups);
     if (first + args.groups > args.capacity) {
         return;
     }
@@ -348,20 +348,17 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
         hash,
     );
     let number = candidate.hash;
+    let list = visible_list(frame.position, radius, abs(scale));
     for (var g = 0u; g < args.groups; g++) {
         write_row(first + g, rotation, frame.position, scale, g, number + g);
         // Drawn as large as its row says.
-        atomicStore(&visible[1u + (first + g) * 2u], first + g);
-        atomicStore(&visible[2u + (first + g) * 2u], bitcast<u32>(1.0));
+        visible_add(first + g, 1.0, list, args.capacity);
     }
 }
 
 // Keeps to the budget, and writes the arguments of what is drawn.
 @compute @workgroup_size(1)
 fn cs_finish() {
-    let count = min(atomicLoad(&visible[0]), args.capacity);
-    atomicStore(&visible[0], count);
-
     // Points go with the square of their spacing on a surface, so the fade
     // grows with the root of how many too many were wanted.
     let wanted = f32(atomicLoad(&work[WANTED]) * args.groups);
@@ -381,7 +378,7 @@ fn cs_finish() {
     }
     atomicStore(&work[FADE], bitcast<u32>(min(scale, 1e6)));
 
-    let elements = count * args.slots;
+    let elements = visible_looked_at() * args.slots;
     indirect[0] = args.vertices;
     indirect[1] = elements;
     indirect[2] = 0u;

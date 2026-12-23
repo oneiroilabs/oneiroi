@@ -1,10 +1,16 @@
 //! Finding the copies worth drawing.
 
-use crate::shader::{self, CULL_WORDS, CullArgs};
+use crate::shader::{self, CULL_WORDS, CullArgs, VISIBLE_HEADER};
 
 use super::{
-    DrawStage, bound::whole, copies::Copied, pipelines::Job, prepare::Preparing,
-    uniforms::UniformSlot, view::CullKey,
+    DrawStage,
+    bound::whole,
+    copies::Copied,
+    grids::{Grids, NO_GRIDS, most_looked_at},
+    pipelines::Job,
+    prepare::Preparing,
+    uniforms::UniformSlot,
+    view::CullKey,
 };
 use crate::background::PipelineCache;
 
@@ -99,7 +105,7 @@ impl Culling {
         Self {
             spheres: Self::storage(device, "Oneiroi Spheres", 16),
             uploaded: Vec::new(),
-            visible: Self::storage(device, "Oneiroi Visible", 12),
+            visible: Self::storage(device, "Oneiroi Visible", 4 * (VISIBLE_HEADER + 2)),
             indirect: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Oneiroi Indirect"),
                 size: CULL_WORDS * 4,
@@ -120,9 +126,11 @@ impl Culling {
         })
     }
 
-    /// Makes the buffers large enough for `rows` copies and `spheres`.
-    pub(super) fn fit(&mut self, device: &wgpu::Device, rows: u32, spheres: usize) {
-        let visible = 4 * (1 + 2 * rows as u64);
+    /// Makes the buffers large enough for `rows` copies and `spheres`. With `grids`
+    /// there are twice as many places for copies, see `visible.wgsl`.
+    pub(super) fn fit(&mut self, device: &wgpu::Device, rows: u32, grids: bool, spheres: usize) {
+        let places = u64::from(rows) * if grids { 2 } else { 1 };
+        let visible = 4 * (VISIBLE_HEADER + 2 * places);
         if self.visible.size() < visible {
             self.visible = Self::storage(device, "Oneiroi Visible", visible.next_power_of_two());
         }
@@ -164,11 +172,14 @@ impl DrawStage {
         &mut self,
         preparing: &Preparing<'_>,
         copied: &Copied<'_>,
+        grids: Option<&Grids>,
         vertices: u32,
     ) -> wgpu::BindGroup {
         let index = preparing.index;
         let args = CullArgs {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
+            grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
+            most_looked_at: most_looked_at(copied, grids),
             viewport: preparing.viewport(),
             min_pixels: copied.min_pixels,
             rows_offset: copied.rows.1,
