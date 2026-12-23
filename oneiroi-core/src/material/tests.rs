@@ -15,12 +15,14 @@ fn exprs() -> (Vec<Expr>, Vec<ExprId>) {
             library: &[SCALE],
             args: [0, 1].into(),
             fineness: Fineness::unknown,
+            cost: cheap,
         },
         Expr::Call {
             name: "length_of",
             library: &[LENGTH, SCALE],
             args: [2].into(),
             fineness: Fineness::unknown,
+            cost: cheap,
         },
         Expr::Constant(ConstantKind::F32),
         Expr::Constant(ConstantKind::F32),
@@ -94,6 +96,7 @@ fn the_structure_changes_with_the_shader_and_the_settings_only() {
         library: &[LENGTH],
         args: [9].into(),
         fineness: Fineness::unknown,
+        cost: cheap,
     });
     let mut changed = fields.clone();
     changed[4] = 10;
@@ -153,7 +156,6 @@ fn only_a_material_of_its_surface_uv_is_baked() {
     let plan = bake_plan(&exprs, &fields, |_| None).unwrap();
     // The base colour and the roughness read the uv, the glow does not.
     assert_eq!(plan.sizes, [BAKE_SIZE, BAKE_SIZE, 1]);
-    assert_eq!(plan.cost, exprs.len() as u32);
 
     let constant = vec![1, 4, 5, 5, 7, 7, 6, 8];
     assert_eq!(
@@ -192,6 +194,50 @@ fn only_a_material_of_its_surface_uv_is_baked() {
         bake_plan(&uv, &reads, |_| None).unwrap().sizes,
         [BAKE_SIZE; 3]
     );
+}
+
+/// A material costs what its fields read and what differs from pixel to
+/// pixel, once however often it is read. It is only baked by itself where
+/// that takes much longer than reading the images of a bake.
+#[test]
+fn only_an_expensive_material_is_worth_a_bake() {
+    let (mut exprs, mut fields) = exprs();
+    let costs: [CostOf; 2] = [
+        |_| Work::instructions(100_000),
+        |_| Work::instructions(1_000_000),
+    ];
+    for (at, of) in [(2, costs[0]), (3, costs[1])] {
+        if let Expr::Call { cost, .. } = &mut exprs[at] {
+            *cost = of;
+        }
+    }
+    let plan = |exprs: &[Expr], fields: &[ExprId]| bake_plan(exprs, fields, |_| None).unwrap();
+    let both = plan(&exprs, &fields);
+    // The scaled uv is read by the colour and by the length.
+    assert_eq!(both.cost, Work::instructions(1_100_000));
+    assert!(both.is_worth_it(&Prices::REFERENCE));
+    fields[4] = 4;
+    assert_eq!(plan(&exprs, &fields).cost, Work::instructions(100_000));
+
+    // Of a single value it is the same everywhere.
+    let mut single = exprs.clone();
+    single[0] = Expr::Constant(ConstantKind::Vec3);
+    let single = plan(&single, &fields);
+    assert_eq!(single.cost, Work::NONE);
+    assert!(!single.is_worth_it(&Prices::REFERENCE));
+
+    // An image instead of the scaled uv is one read, and a bake three.
+    exprs[2] = Expr::Texture {
+        texture: TextureDecl {
+            path: "a.png".into(),
+            color: ColorSpace::Srgb,
+        },
+        sampler: 0,
+        uv: 0,
+    };
+    let image = plan(&exprs, &fields);
+    assert_eq!((image.cost.instructions, image.cost.image_reads), (0, 1));
+    assert!(image.saved(&Prices::REFERENCE) < 0.0);
 }
 
 /// A pattern of the uv as many texels fine as the constant it is
@@ -274,6 +320,7 @@ fn a_material_of_meters_is_baked_as_one_tile() {
             library: &[REPEAT],
             args: [0, 1].into(),
             fineness: repeating,
+            cost: cheap,
         },
         Expr::Constant(ConstantKind::F32),
         Expr::Call {
@@ -281,6 +328,7 @@ fn a_material_of_meters_is_baked_as_one_tile() {
             library: &[REPEAT],
             args: [0, 3].into(),
             fineness: repeating,
+            cost: cheap,
         },
         Expr::Input(ShadedInput::SurfaceUv),
         Expr::Constant(ConstantKind::Vec3),

@@ -8,12 +8,18 @@ use std::{ops::Range, sync::Arc};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use oneiroi::{
     glam::Affine3A,
-    gpu::{DrawSource, JoinedValues, wgpu},
+    gpu::{DrawSource, JoinedValues, images::ImageId, wgpu},
+    material::BAKED_ORDER,
     shaders::Place,
     store::Handle,
 };
 
-use crate::{render::Placement, shown::Drawn};
+use crate::{
+    bakes::Bakes,
+    render::Placement,
+    shown::{Drawn, DrawnMaterial},
+    textures::ImageOf,
+};
 
 /// How many patches the entities of a view have at most. The view keeps room for
 /// all of them, 40 bytes each, so more get another view.
@@ -62,6 +68,8 @@ pub struct Part {
     /// Where the constants of the material of each value are, if they are not the
     /// same for all.
     pub looks: Vec<u32>,
+    /// And its images.
+    pub images: Vec<ImageOf>,
     /// Where the values are, in the words.
     table: Handle,
 }
@@ -70,7 +78,7 @@ const PLACE_WORDS: usize = size_of::<Place>() / 4;
 
 impl Copies {
     /// Sorts `instances` into those drawn together and those on their own.
-    pub fn find(&mut self, instances: &[Placement]) {
+    pub fn find(&mut self, instances: &[Placement], bakes: &Bakes) {
         self.groups.clear();
         self.alone.clear();
         self.order.clear();
@@ -85,7 +93,10 @@ impl Copies {
         let alike = |&index: &usize| {
             let instance = &instances[index];
             let look = instance.drawn.look.as_ref();
-            let look = look.map(|of| Arc::as_ptr(&of.look));
+            let look = look.map(|of| match instance.baked {
+                true => Arc::as_ptr(&of.baked),
+                false => Arc::as_ptr(&of.look),
+            });
             (look, instance.casts, &instance.layers)
         };
         // In the order they come otherwise, so that the words only change with
@@ -156,11 +167,17 @@ impl Copies {
                 }
                 let looks = shown.iter().filter_map(|drawn| drawn.look.as_ref());
                 let values = JoinedValues::of(looks.map(|look| &look.parts[at].value));
+                let baked = instances[order[group.of.start]].baked;
                 group.parts.extend(values.map(|values| Part {
                     values,
                     at,
                     material: first.material,
-                    looks: looks_of(&shown, at),
+                    looks: own_of(&shown, at, |drawn, material, all| {
+                        offsets_of(drawn, material, baked, bakes, all);
+                    }),
+                    images: own_of(&shown, at, |_, material, all| {
+                        all.extend(images_of(material, baked));
+                    }),
                     table: Handle::default(),
                 }));
             }
@@ -183,14 +200,15 @@ impl Copies {
     }
 
     /// What `part` is drawn from for the instances of its group in `run`, after
-    /// [`Copies::upload`]. `looks` are those of the part, or none for a run of one
-    /// value.
+    /// [`Copies::upload`]. `looks` and `images` are those of the part, or none for a
+    /// run of one value.
     pub fn source<'a>(
         &'a self,
         group: &Group,
         part: &'a Part,
         run: Range<usize>,
         looks: &'a [u32],
+        images: &'a [ImageId],
     ) -> Option<DrawSource<'a>> {
         let places = Handle {
             page: 0,
@@ -198,7 +216,10 @@ impl Copies {
             len: (run.len() * PLACE_WORDS) as u32,
         };
         let buffer = self.buffer.as_ref()?;
-        Some(part.values.source(buffer, places, part.table, looks))
+        Some(
+            part.values
+                .source(buffer, places, part.table, looks, images),
+        )
     }
 
     /// Hands the words to the GPU, if any changed.
@@ -224,20 +245,61 @@ impl Copies {
     }
 }
 
-/// Where the constants of the material of the value at `at` are in each of
-/// `shown`, or nothing if all have the same.
-fn looks_of(shown: &[&Drawn], at: usize) -> Vec<u32> {
-    let constants = |drawn: &&Drawn| -> Vec<u32> {
+/// What `of` says of the material of the value at `at` of each of `shown`, one after
+/// the other, or nothing if it is the same for all.
+fn own_of<T: PartialEq>(
+    shown: &[&Drawn],
+    at: usize,
+    of: impl Fn(&Drawn, &DrawnMaterial, &mut Vec<T>),
+) -> Vec<T> {
+    let mut all = Vec::new();
+    let mut each = 0;
+    for (index, drawn) in shown.iter().enumerate() {
         let look = drawn.look.as_ref();
         let material = look.and_then(|look| look.parts[at].material);
-        let constants = drawn.constants_of(material).iter();
-        constants.map(|(_, at)| at.offset).collect()
-    };
-    let all: Vec<Vec<u32>> = shown.iter().map(constants).collect();
-    match all.windows(2).all(|pair| pair[0] == pair[1]) {
-        true => Vec::new(),
-        false => all.concat(),
+        if let Some(material) = drawn.material(material) {
+            of(drawn, material, &mut all);
+        }
+        if index == 0 {
+            each = all.len();
+        }
     }
+    // Every one has as many: it is the same shader.
+    match all.windows(each + 1).all(|pair| pair[0] == pair[each]) {
+        true => Vec::new(),
+        false => all,
+    }
+}
+
+/// Adds the words the constants of `material` start at to `all`.
+fn offsets_of(
+    drawn: &Drawn,
+    material: &DrawnMaterial,
+    baked: bool,
+    bakes: &Bakes,
+    all: &mut Vec<u32>,
+) {
+    match baked && material.bake.is_some() {
+        true => all.extend(bakes.constant(material).map(|(_, at)| at.offset)),
+        false => {
+            let constants = drawn.constants[material.constants.clone()].iter();
+            all.extend(constants.map(|(_, at)| at.offset));
+        }
+    }
+}
+
+/// The images `material` reads, those it is baked into if it is.
+pub fn images_of(material: &DrawnMaterial, baked: bool) -> impl Iterator<Item = ImageOf> {
+    let bake = material.bake.filter(|_| baked);
+    let live = match bake {
+        Some(_) => &[][..],
+        None => &material.images,
+    };
+    let baked = bake.into_iter().flat_map(|bake| {
+        let images = 0..BAKED_ORDER.len() as u8;
+        images.map(move |at| ImageOf::Baked(bake.key, at))
+    });
+    live.iter().map(ImageOf::from).chain(baked)
 }
 
 /// What the GPU knows of a value which is `world`.

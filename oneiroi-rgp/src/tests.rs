@@ -486,6 +486,10 @@ fn instructions_have_the_size_and_class_llvm_gives_them() {
         (&[0xCE0F0802], 4, Class::Lds),
         // scratch_load_b32
         (&[0xDC510000, 0x007C0000], 8, Class::Vmem),
+        // image_sample_d v[0:3], v[0:5], s[0:7], s[8:11], 2D
+        (&[0xF0700F04, 0x08000000], 8, Class::Vmem),
+        // image_load v[0:3], [v7, v3], s[0:7], 2D: the second address follows
+        (&[0xF0000F05, 0x00000007, 0x00000003], 12, Class::Vmem),
         // exp prim: its token names no wave
         (&[0xF8002941, 0x00000002], 8, Class::Silent),
         // s_delay_alu

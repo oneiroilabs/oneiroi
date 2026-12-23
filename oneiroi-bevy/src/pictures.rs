@@ -1265,3 +1265,162 @@ fn copies_on_distributed_points_are_drawn() {
     let red = red.count();
     assert!((400..2000).contains(&red), "{red}");
 }
+
+/// Materials which only depend on where on a surface they are look the same baked,
+/// share their views even if they are built differently, and are live again once
+/// there is no room for them.
+#[test]
+fn baked_materials_look_like_live_ones() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    studio.shadows_in();
+    studio.oneiroi().bake_bytes = 0;
+    let wall = Transform::from_xyz(0.0, 0.0, -1.0);
+    studio.spawn_mesh(Rectangle::new(6.0, 6.0).into(), default_look(), wall);
+
+    // Noise between two colours, on the UV or in meters where it repeats, and once
+    // more in the roughness or as holes.
+    struct Look {
+        colors: [[f32; 3]; 2],
+        tile: Option<f32>,
+        rough: bool,
+        holes: bool,
+    }
+    let plain = |a, b| Look {
+        colors: [a, b],
+        tile: None,
+        rough: false,
+        holes: false,
+    };
+    let looks = [
+        plain([0.9, 0.1, 0.1], [0.5, 0.5, 0.0]),
+        plain([0.1, 0.1, 0.9], [0.0, 0.5, 0.5]),
+        Look {
+            rough: true,
+            ..plain([0.1, 0.8, 0.1], [0.4, 0.4, 0.4])
+        },
+        Look {
+            tile: Some(2.0),
+            ..plain([0.9, 0.9, 0.1], [0.1, 0.1, 0.1])
+        },
+        Look {
+            tile: Some(3.0),
+            ..plain([0.9, 0.1, 0.9], [0.1, 0.3, 0.1])
+        },
+        Look {
+            holes: true,
+            ..plain([0.9, 0.9, 0.9], [0.2, 0.2, 0.2])
+        },
+    ];
+    for (index, look) in looks.iter().enumerate() {
+        let mut graph = Graph::new("noise");
+        let sphere = graph.add(SPHERE.id);
+        graph.set(sphere, "radius", 0.45f32).unwrap();
+        let from = match look.tile {
+            Some(_) => "material.uv_meters",
+            None => "material.surface_uv",
+        };
+        let from = graph.add(from);
+        let noise = graph.add("value.noise");
+        graph.connect(from, "uv", noise, "vectors").unwrap();
+        graph.set(noise, "scale", 5.0f32).unwrap();
+        graph.set(noise, "detail", 0.0f32).unwrap();
+        if let Some(tile) = look.tile {
+            graph.set(noise, "tile", tile).unwrap();
+        }
+        let mix = graph.add("value.mix");
+        graph.connect(noise, "values", mix, "factor").unwrap();
+        for (port, color) in ["a", "b"].into_iter().zip(look.colors) {
+            graph.set(mix, port, Value::F32(color.to_vec())).unwrap();
+        }
+        let output = graph.add("material.output");
+        graph.connect(mix, "vectors", output, "base_color").unwrap();
+        // Only what is expensive is baked: octaves which add nothing cost as much.
+        let costly = graph.add("value.noise");
+        graph.connect(from, "uv", costly, "vectors").unwrap();
+        let (scale, detail) = match look.tile {
+            Some(_) => (5.0f32, 2.0f32),
+            None => (0.001, 15.0),
+        };
+        let inputs = [("scale", scale), ("detail", detail), ("roughness", 0.0)];
+        for (port, value) in inputs {
+            graph.set(costly, port, value).unwrap();
+        }
+        if let Some(tile) = look.tile {
+            graph.set(costly, "tile", tile).unwrap();
+        }
+        graph
+            .connect(costly, "values", output, "reflectance")
+            .unwrap();
+        let more = [(look.rough, "perceptual_roughness"), (look.holes, "alpha")];
+        for (_, port) in more.into_iter().filter(|(more, _)| *more) {
+            graph.connect(noise, "values", output, port).unwrap();
+        }
+        if look.holes {
+            let mask = oneiroi::material::AlphaMode::Mask as u32;
+            graph.set(output, "alpha_mode", mask).unwrap();
+        }
+        let set = graph.add("material.set");
+        graph.connect(sphere, "surface", set, "shape").unwrap();
+        graph.connect(output, "material", set, "material").unwrap();
+        graph.add_output("surface", set, "shape").unwrap();
+        let program = add_graph(&mut studio.oneiroi(), &graph);
+        let (x, y) = ((index % 3) as f32 - 1.0, (index / 3) as f32 - 0.5);
+        studio.spawn(program, Transform::from_xyz(x, y, 0.0));
+    }
+    let live = studio.picture();
+    // The first two are built alike, and so are those in meters.
+    assert_eq!(render::views(&studio.app), 4);
+
+    studio.oneiroi().bake_bytes = 1 << 28;
+    let baked = studio.picture();
+    // On the UV, in meters, and with holes.
+    assert_eq!(render::views(&studio.app), 3);
+    assert_ne!(live, baked, "nothing is baked");
+    let (mut sum, mut far) = (0, 0);
+    for (a, b) in live.iter().zip(&baked) {
+        let by = a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+        let by = by.expect("there are four channels");
+        sum += u32::from(by);
+        far += usize::from(by > 24);
+    }
+    let found = format!("{sum} in all, {far} far off");
+    println!("{found}");
+    // Seen from the side, a baked pattern keeps more of what is fine: less than 1 of
+    // 255 for each pixel, and the edges of holes.
+    assert!(sum < (SIZE * SIZE) as u32 && far < 60, "{found}");
+
+    studio.oneiroi().bake_bytes = 0;
+    let again = studio.picture();
+    assert_eq!(render::views(&studio.app), 4);
+    let off = live.iter().zip(&again).filter(|(a, b)| a != b).count();
+    assert_eq!(off, 0, "it is not live again");
+}
+
+/// Entities whose materials read other images are drawn at once as well, each with
+/// its own.
+#[test]
+fn entities_with_other_images_are_drawn_at_once() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let colors = [
+        ("red.png", [255, 0, 0, 255]),
+        ("green.png", [0, 255, 0, 255]),
+        ("blue.png", [0, 0, 255, 255]),
+    ];
+    for (index, (path, color)) in colors.into_iter().enumerate() {
+        let image = image(4, TextureFormat::Rgba8UnormSrgb, |_, _| color);
+        save(&studio, path, &image);
+        let mut oneiroi = studio.oneiroi();
+        let program = sphere_with(&mut oneiroi, path, ColorSpace::Srgb, Lighting::Unlit);
+        let at = Transform::from_xyz(index as f32 - 1.0, 0.0, 0.0);
+        studio.spawn(program, at.with_scale(Vec3::splat(0.4)));
+    }
+    let picture = studio.picture();
+    // The camera sees 3.3 in 128 pixels.
+    for (index, (path, color)) in colors.into_iter().enumerate() {
+        let x = SIZE / 2 + 38 * index - 38;
+        assert_eq!(picture[SIZE / 2 * SIZE + x], color, "{path}");
+    }
+    assert_eq!(render::views(&studio.app), 1);
+}

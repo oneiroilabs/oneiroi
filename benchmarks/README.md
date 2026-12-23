@@ -10,7 +10,8 @@ cargo run -p oneiroi-bench --release
 prints a table of every scenario at every size and compares it with the
 baseline of the machine it runs on. `--quick` measures fewer sizes, `--only
 <scenario>` a single scenario, `--backends cpu,gpu` only some backends.
-`WGPU_BACKEND` picks the backend of the GPU, `--features dxc` gives DX12
+`WGPU_BACKEND` picks the backend of the GPU, `WGPU_ADAPTER_NAME` the GPU by a
+part of its name, `--features dxc` gives DX12
 its mesh shaders.
 
 ## Where the time goes
@@ -141,6 +142,11 @@ compiled, as a capture before that shows another frame.
 
 [entities.md](entities.md) is the history of what many entities cost in the Bevy
 plugin.
+
+## Baking
+
+[baking.md](baking.md) is what materials cost live and baked, and where the prices
+of the cost model come from.
 
 ## The editor
 

@@ -1,5 +1,6 @@
 [package]
 name = "oneiroi-bench"
+default-run = "oneiroi-bench"
 description = "Measures how fast nodes run on the CPU and on the GPU"
 version.workspace = true
 edition.workspace = true

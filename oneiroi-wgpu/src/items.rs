@@ -15,6 +15,7 @@ use oneiroi_shaders::PlacedValue;
 use crate::{
     draw::{CopiedShape, Copies, DrawSource, Places, Scattered},
     executor::GpuExecutor,
+    images::ImageId,
 };
 
 /// How many copies on points a view draws at most, a row for each group of
@@ -530,14 +531,15 @@ impl JoinedValues {
     /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view) takes to
     /// draw one at each [`Place`](oneiroi_shaders::Place) at `places`, both in
     /// `table`. The [`value`](oneiroi_shaders::Place::value) of a place is which of
-    /// them it is. `looks` says where the constants of each are, see
-    /// [`Places::looks`].
+    /// them it is. `looks` says where the constants of each are and
+    /// `images` which it reads, see [`Places::looks`] and [`Places::images`].
     pub fn source<'a>(
         &'a self,
         table: &'a wgpu::Buffer,
         places: Handle,
         values: Handle,
         looks: &'a [u32],
+        images: &'a [ImageId],
     ) -> DrawSource<'a> {
         DrawSource::Places(Places {
             elements: &self.elements,
@@ -556,6 +558,7 @@ impl JoinedValues {
                 None => 0.0,
             },
             looks,
+            images,
         })
     }
 }

@@ -24,20 +24,20 @@ use oneiroi::{
     glam as math,
     gpu::{
         AutoDetail, DrawSource, DrawStage, DrawView, HostLight, SharedMaterial, SharedPipelines,
-        ViewMaterial, ViewSlice,
-        images::ImageId,
+        ViewMaterial, ViewSlice, images::ImageId,
     },
-    material::{MaterialSettings, default_material, standard_material},
+    material::{AlphaMode, MaterialSettings, default_material, standard_material},
     node::{Drawable, Topology},
     shaders::{HOST_LIGHT_GROUPS, LodColors},
 };
 
 use crate::{
     Oneiroi, OneiroiInstance,
-    copies::{self, Copies, Group},
+    bakes::Bakes,
+    copies::{self, Copies, Group, images_of},
     light::BevyLight,
-    shown::{Drawn, DrawnView},
-    textures::{GpuTextures, StageTextures},
+    shown::{Drawn, DrawnMaterial, DrawnView},
+    textures::{GpuTextures, ImageOf, StageTextures},
 };
 
 /// How many steps every piece of a line is drawn with.
@@ -55,7 +55,7 @@ pub fn build(app: &mut App) {
     };
     app.init_resource::<Extracted>()
         .init_resource::<Stages>()
-        .add_systems(ExtractSchedule, extract)
+        .add_systems(ExtractSchedule, (extract, find_copies).chain())
         .add_systems(
             Render,
             (upload, prepare)
@@ -78,6 +78,8 @@ pub struct Extracted {
     copies: Copies,
     /// See [`Oneiroi::error`].
     error: f32,
+    /// See [`Oneiroi::bake_bytes`].
+    pub bake_bytes: u64,
     /// Every type there is to draw, whose shaders a new camera compiles.
     pub drawables: Vec<Drawable>,
 }
@@ -88,10 +90,12 @@ pub struct Placement {
     pub layers: RenderLayers,
     /// Whether it throws shadows.
     pub casts: bool,
+    /// Whether everything which can be is drawn baked.
+    pub baked: bool,
 }
 
 #[expect(clippy::type_complexity, reason = "queries are")]
-fn extract(
+pub fn extract(
     mut extracted: ResMut<Extracted>,
     oneiroi: Extract<Res<Oneiroi>>,
     instances: Extract<
@@ -114,17 +118,22 @@ fn extract(
                 world: math::Affine3A::from_cols_array(&at.affine().to_cols_array()),
                 layers: layers.cloned().unwrap_or_default(),
                 casts: !spared,
+                baked: false,
             })
         });
     extracted.instances.clear();
     extracted.instances.extend(instances);
-    extracted.copies.find(&extracted.instances);
-
     extracted.error = oneiroi.error;
+    extracted.bake_bytes = oneiroi.bake_bytes;
     let drawables = || oneiroi.registry().drawables();
     if drawables().count() != extracted.drawables.len() {
         extracted.drawables = drawables().copied().collect();
     }
+}
+
+pub fn find_copies(mut extracted: ResMut<Extracted>, bakes: Res<Bakes>) {
+    let extracted = &mut *extracted;
+    extracted.copies.find(&extracted.instances, &bakes);
 }
 
 /// What draws into each camera, by its entity in the main world.
@@ -137,6 +146,11 @@ pub struct Stages {
 }
 
 impl Stages {
+    /// What draws into each camera.
+    pub fn all(&mut self) -> impl Iterator<Item = &mut DrawStage> {
+        self.cameras.values_mut().map(|stage| &mut stage.stage)
+    }
+
     /// The shared pipelines of any camera, and what it draws into.
     pub fn any_shared(&self) -> Option<(Target, &SharedPipelines)> {
         let of = self.shared.iter().next()?;
@@ -232,7 +246,7 @@ pub fn prepare(
     mut stages: ResMut<Stages>,
     mut light: ResMut<BevyLight>,
     (mut textures, loaded): (ResMut<GpuTextures>, Res<RenderAssets<GpuImage>>),
-    extracted: Res<Extracted>,
+    (extracted, bakes): (Res<Extracted>, Res<Bakes>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     (keys, meshes, layouts): (Res<ViewKeyCache>, Res<MeshPipeline>, Res<PipelineCache>),
     cameras: Query<
@@ -296,15 +310,20 @@ pub fn prepare(
             textures: known,
             ..
         } = stage;
-        let mut image = |stage: &mut DrawStage, image: Option<AssetId<Image>>| {
+        let mut image = |stage: &mut DrawStage, image: ImageOf| {
             let images = stage.images(device.wgpu_device(), &queue);
-            known.id(image, images, &mut textures, &loaded, (&device, &queue))
+            let from = (&mut *textures, &*loaded, Some(&*bakes));
+            known.id(image, images, from, (&device, &queue))
         };
         stage.clear();
         let on = (&*device, &*queue);
         stage.share_split_room(extracted.views(&seen));
-        let kind = ViewKind::Camera;
-        extracted.prepare(stage, &mut 0, on, &seen, &from, kind, &mut image);
+        let from = Seen {
+            from: &from,
+            kind: ViewKind::Camera,
+            bakes: &bakes,
+        };
+        extracted.prepare(stage, &mut 0, on, &seen, from, &mut image);
         known.drop_unused(stage.images(device.wgpu_device(), &queue));
     }
 }
@@ -352,10 +371,31 @@ impl ViewKind {
     }
 }
 
-/// Sets the images of a material up for a stage.
-pub trait StageImage: FnMut(&mut DrawStage, Option<AssetId<Image>>) -> ImageId {}
+/// From where something is drawn, and into what.
+#[derive(Clone, Copy)]
+pub struct Seen<'a> {
+    pub from: &'a DrawView,
+    pub kind: ViewKind,
+    pub bakes: &'a Bakes,
+}
 
-impl<F: FnMut(&mut DrawStage, Option<AssetId<Image>>) -> ImageId> StageImage for F {}
+impl Seen<'_> {
+    /// Whether anything reads the images of `material`: a shadow map only for where
+    /// its holes are.
+    fn reads_images(&self, material: Option<&DrawnMaterial>) -> bool {
+        match self.kind {
+            ViewKind::Camera => true,
+            ViewKind::Shadow => {
+                material.is_some_and(|of| of.settings.alpha_mode == AlphaMode::Mask)
+            }
+        }
+    }
+}
+
+/// Sets the images of a material up for a stage.
+pub trait StageImage: FnMut(&mut DrawStage, ImageOf) -> ImageId {}
+
+impl<F: FnMut(&mut DrawStage, ImageOf) -> ImageId> StageImage for F {}
 
 impl Extracted {
     /// How many views it takes to draw what is `seen`, as long as no shader for
@@ -394,36 +434,39 @@ impl Extracted {
         index: &mut usize,
         on: (&RenderDevice, &RenderQueue),
         seen: &impl Fn(&Placement) -> bool,
-        from: &DrawView,
-        kind: ViewKind,
+        from: Seen<'_>,
         image: &mut impl StageImage,
     ) {
         for &at in &self.copies.alone {
             if seen(&self.instances[at]) {
                 let instance = &self.instances[at];
                 let views = instance.drawn.views.iter();
-                instance.prepare(stage, index, on, views, from, kind, image);
+                instance.prepare(stage, index, on, views, from, image);
             }
         }
         for group in &self.copies.groups {
             let same = self.copies.of(group);
-            let drawn = &self.instances[same[0]].drawn;
-            if !seen(&self.instances[same[0]]) {
+            let instance = &self.instances[same[0]];
+            if !seen(instance) {
                 continue;
             }
             let (copies, plain): (Vec<_>, Vec<_>) =
                 group.parts.iter().partition(|part| part.values.is_copies());
             for part in copies {
-                self.prepare_copies(stage, index, on, (group, part), from, kind, image);
+                self.prepare_copies(stage, index, on, (group, part), from, image);
             }
             let first = *index;
-            let plain = plain.into_iter().filter_map(|part| {
+            let ids = plain
+                .iter()
+                .map(|part| self.images_of(stage, (group, part), from, image));
+            let ids: Vec<Vec<ImageId>> = ids.collect();
+            let plain = plain.into_iter().zip(&ids).filter_map(|(part, ids)| {
                 let source = self
                     .copies
-                    .source(group, part, 0..same.len(), &part.looks)?;
+                    .source(group, part, 0..same.len(), &part.looks, ids)?;
                 Some(Part::whole(&part.values.drawable, source, part.material))
             });
-            prepare_parts(stage, index, on, drawn, plain, from, kind, image);
+            prepare_parts(stage, index, on, instance, plain, from, image);
             if group.together {
                 if (first..*index).all(|index| stage.is_complete(index)) {
                     continue;
@@ -438,8 +481,24 @@ impl Extracted {
             for &at in same {
                 let instance = &self.instances[at];
                 let views = instance.drawn.plain_views();
-                instance.prepare(stage, index, on, views, from, kind, image);
+                instance.prepare(stage, index, on, views, from, image);
             }
+        }
+    }
+
+    /// The images each value of `part` of `group` reads, if they have other ones and
+    /// anything reads them.
+    fn images_of(
+        &self,
+        stage: &mut DrawStage,
+        (group, part): (&Group, &copies::Part),
+        from: Seen<'_>,
+        image: &mut impl StageImage,
+    ) -> Vec<ImageId> {
+        let drawn = &self.instances[self.copies.of(group)[0]].drawn;
+        match from.reads_images(drawn.material(part.material)) {
+            true => part.images.iter().map(|&of| image(stage, of)).collect(),
+            false => Vec::new(),
         }
     }
 
@@ -453,36 +512,40 @@ impl Extracted {
         index: &mut usize,
         on: (&RenderDevice, &RenderQueue),
         (group, part): (&Group, &copies::Part),
-        from: &DrawView,
-        kind: ViewKind,
+        from: Seen<'_>,
         image: &mut impl StageImage,
     ) {
         let same = self.copies.of(group);
-        let mut prepare = |stage: &mut DrawStage, index: &mut usize, run: Range<usize>, looks| {
-            let drawn = &self.instances[same[run.start]].drawn;
-            let look = drawn.look.as_ref();
-            let material = look.and_then(|look| look.parts[part.at].material);
-            let source = self.copies.source(group, part, run, looks);
-            let drawable = &part.values.drawable;
-            let parts = source.map(|source| Part::whole(drawable, source, material));
-            let parts = parts.into_iter();
-            prepare_parts(stage, index, on, drawn, parts, from, kind, image);
-        };
+        let ids = self.images_of(stage, (group, part), from, image);
+        type Own<'a> = (&'a [u32], &'a [ImageId]);
+        let mut prepare =
+            |stage: &mut DrawStage, index: &mut usize, run: Range<usize>, own: Own| {
+                let instance = &self.instances[same[run.start]];
+                let look = instance.drawn.look.as_ref();
+                let material = look.and_then(|look| look.parts[part.at].material);
+                let source = self.copies.source(group, part, run, own.0, own.1);
+                let drawable = &part.values.drawable;
+                let parts = source.map(|source| Part::whole(drawable, source, material));
+                let parts = parts.into_iter();
+                prepare_parts(stage, index, on, instance, parts, from, image);
+            };
         let first = *index;
-        prepare(stage, index, 0..same.len(), &part.looks);
-        if part.looks.is_empty() || *index == first || stage.is_complete(first) {
+        let own = (&*part.looks, &*ids);
+        prepare(stage, index, 0..same.len(), own);
+        let is_same = part.looks.is_empty() && ids.is_empty();
+        if is_same || *index == first || stage.is_complete(first) {
             return;
         }
         *index = first;
         for run in &group.runs {
-            prepare(stage, index, run.clone(), &[]);
+            prepare(stage, index, run.clone(), (&[], &[]));
             if !stage.is_complete(*index - 1) {
                 // Neither shader is there.
                 for index in first..*index {
                     stage.clear_view(index);
                 }
                 *index = first;
-                prepare(stage, index, 0..same.len(), &part.looks);
+                prepare(stage, index, 0..same.len(), own);
                 return;
             }
         }
@@ -497,16 +560,19 @@ impl Placement {
         index: &mut usize,
         on: (&RenderDevice, &RenderQueue),
         views: impl Iterator<Item = &'a DrawnView>,
-        from: &DrawView,
-        kind: ViewKind,
+        from: Seen<'_>,
         image: &mut impl StageImage,
     ) {
-        let from = DrawView {
+        let placed = DrawView {
             world: self.world,
-            ..*from
+            ..*from.from
+        };
+        let from = Seen {
+            from: &placed,
+            ..from
         };
         let parts = views.map(Part::of);
-        prepare_parts(stage, index, on, &self.drawn, parts, &from, kind, image);
+        prepare_parts(stage, index, on, self, parts, from, image);
     }
 }
 
@@ -538,60 +604,72 @@ impl<'a> Part<'a> {
     }
 }
 
-/// Prepares a view for each of `parts` of `drawn`, from `index` on.
+/// Prepares a view for each of `parts` of what `instance` shows, from `index` on.
 fn prepare_parts<'a>(
     stage: &mut DrawStage,
     index: &mut usize,
     (device, queue): (&RenderDevice, &RenderQueue),
-    drawn: &Drawn,
+    instance: &Placement,
     parts: impl Iterator<Item = Part<'a>>,
-    from: &DrawView,
-    kind: ViewKind,
+    seen: Seen<'_>,
     image: &mut impl StageImage,
 ) {
+    let (drawn, baked) = (&*instance.drawn, instance.baked);
     let constants = drawn.constants.iter();
     let constants: Vec<_> = constants.map(|(page, at)| (page, *at)).collect();
-    let materials = drawn.materials.iter().map(|of| {
-        let images = of.iter().flat_map(|of| &of.images);
-        images
-            .map(|of| image(stage, of.as_ref().map(Handle::id)))
-            .collect()
-    });
-    // Of each material.
-    let images: Vec<Vec<ImageId>> = materials.collect();
     let default = default_material();
-    for part in parts.filter(|part| kind.draws(part.drawable)) {
-        let material = |material: Option<u32>| {
+    for part in parts.filter(|part| seen.kind.draws(part.drawable)) {
+        // The images of the material of each slice, and the constant of a baked one.
+        let read = part.slices.iter().map(|&(_, material)| {
+            let of = drawn.material(material);
+            let images = of.iter().flat_map(|of| images_of(of, baked));
+            let images: Vec<ImageId> = images.map(|of| image(stage, of)).collect();
+            (images, of.and_then(|of| seen.bakes.constant(of)))
+        });
+        let read: Vec<_> = read.collect();
+        let periods = read.iter().map(|(_, period)| period.as_ref());
+        let periods: Vec<_> = periods
+            .map(|period| period.map(|(page, at)| (page, *at)))
+            .collect();
+        let material = |slice: usize, material: Option<u32>| {
             if part.drawable.topology != Topology::Surface {
                 return None;
             }
-            let of = material.and_then(|material| {
-                let at = material as usize;
-                Some((drawn.materials[at].as_ref()?, &images[at]))
-            });
-            Some(match of {
-                Some((of, images)) => ViewMaterial {
+            let Some(of) = drawn.material(material) else {
+                return Some(ViewMaterial {
+                    wgsl: &default.wgsl,
+                    structure: default.structure,
+                    settings: default.settings,
+                    constants: &[],
+                    images: &[],
+                });
+            };
+            let images = &read[slice].0;
+            let shader = seen.bakes.shader(of).filter(|_| baked);
+            Some(match shader {
+                Some(shader) => ViewMaterial {
+                    wgsl: &shader.wgsl,
+                    structure: shader.structure,
+                    settings: shader.settings,
+                    constants: periods[slice].as_slice(),
+                    images,
+                },
+                None => ViewMaterial {
                     wgsl: &of.wgsl,
                     structure: of.structure,
                     settings: of.settings,
                     constants: &constants[of.constants.clone()],
                     images,
                 },
-                None => ViewMaterial {
-                    wgsl: &default.wgsl,
-                    structure: default.structure,
-                    settings: default.settings,
-                    constants: &[],
-                    images: &[],
-                },
             })
         };
-        let slices = part.slices.iter().map(|&(first, of)| ViewSlice {
+        let slices = part.slices.iter().enumerate();
+        let slices = slices.map(|(slice, &(first, of))| ViewSlice {
             first,
-            material: material(of),
+            material: material(slice, of),
         });
         let slices: Vec<ViewSlice> = slices.collect();
-        stage.shadow_view(*index, kind == ViewKind::Shadow);
+        stage.shadow_view(*index, seen.kind == ViewKind::Shadow);
         stage.use_slices(*index, &slices);
         stage.prepare_view(
             *index,
@@ -601,7 +679,7 @@ fn prepare_parts<'a>(
             (1, 1),
             part.drawable,
             part.source,
-            from,
+            seen.from,
         );
         *index += 1;
     }
@@ -663,6 +741,7 @@ pub fn compiling(app: &App) -> bool {
     let light = app.world().resource::<BevyLight>();
     let shadows = app.world().resource::<crate::shadows::Shadows>();
     light.joining()
+        || !app.world().resource::<Bakes>().rest()
         || shadows.compiling()
         || stages.cameras.values().any(|stage| stage.stage.compiling())
 }
