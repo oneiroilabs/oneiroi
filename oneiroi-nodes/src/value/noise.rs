@@ -9,8 +9,8 @@
 
 use glam::{IVec3, Vec3};
 use oneiroi_core::{
-    cost,
-    material::{Fineness, Known, Shaded, Work},
+    cost::{self, PixelWork},
+    material::{Fineness, Known, Shaded},
     node::{DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
     types::DataType,
 };
@@ -346,13 +346,13 @@ const TILE_COST: u32 = 650;
 
 /// What the variant per pixel takes, by its octaves. Those finer than a pixel
 /// are left out where it is drawn, which nothing knows before.
-pub(super) fn noise_cost(args: &[Fineness]) -> Work {
+pub(super) fn noise_cost(args: &[Fineness]) -> PixelWork {
     let number = |at: usize| args.get(at).and_then(Fineness::value).map(|v| v.x);
     // What the node starts with where the graph works it out.
     let detail = number(2).unwrap_or(2.0).clamp(0.0, 15.0);
     let tiles = number(4).is_none_or(|tile| tile >= 1.0);
     let octave = OCTAVE_COST + if tiles { TILE_COST } else { 0 };
-    Work::instructions((detail.ceil() as u32 + 1) * octave)
+    PixelWork::instructions((detail.ceil() as u32 + 1) * octave)
 }
 
 fn noise_kernel(inputs: &Inputs<'_>, outputs: &mut Outputs) {

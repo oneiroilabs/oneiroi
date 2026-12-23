@@ -84,11 +84,12 @@ shader all baked materials share.
     image reads it takes, by what lowering knows of its inputs. Noise counts its
     octaves, and whether it tiles. Only what the material reads counts, and only
     what is not the same for all pixels.
-  - `Prices` says what both take on a graphics card. They are apart, as what a
-    read takes next to an instruction differs most from card to card.
-  - A bake takes three reads. `BakePlan::is_worth_it` compares, and is the one
-    place which decides. It wants at least 250 ps for each pixel, about 0.5 ms of a
-    picture at 1440p, which is five octaves of noise.
+  - The [cost model](./cost.md) says what both take on a graphics card. They are
+    apart, as what a read takes next to an instruction differs most from card to
+    card.
+  - A bake takes three reads. The cost model compares, and wants at least 250 ps
+    for each pixel, about 0.5 ms of a picture at 1440p, which is five octaves of
+    noise.
   - On an RX 7800 XT an octave of noise takes 65 ps for each pixel, 195 if it
     tiles, and the reads of a bake 15 together (`benchmarks/baking.md`).
   - It is a guess before anything ran: how many pixels are covered would be a

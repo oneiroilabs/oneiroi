@@ -1,4 +1,5 @@
 use super::*;
+use crate::cost::{PixelWork, Prices};
 
 const SCALE: &str = "fn scale_it(v: vec3<f32>, by: f32) -> vec3<f32> { return v * by; }";
 const LENGTH: &str = "fn length_of(v: vec3<f32>) -> f32 { return length(v); }";
@@ -203,8 +204,8 @@ fn only_a_material_of_its_surface_uv_is_baked() {
 fn only_an_expensive_material_is_worth_a_bake() {
     let (mut exprs, mut fields) = exprs();
     let costs: [CostOf; 2] = [
-        |_| Work::instructions(100_000),
-        |_| Work::instructions(1_000_000),
+        |_| PixelWork::instructions(100_000),
+        |_| PixelWork::instructions(1_000_000),
     ];
     for (at, of) in [(2, costs[0]), (3, costs[1])] {
         if let Expr::Call { cost, .. } = &mut exprs[at] {
@@ -214,17 +215,17 @@ fn only_an_expensive_material_is_worth_a_bake() {
     let plan = |exprs: &[Expr], fields: &[ExprId]| bake_plan(exprs, fields, |_| None).unwrap();
     let both = plan(&exprs, &fields);
     // The scaled uv is read by the colour and by the length.
-    assert_eq!(both.cost, Work::instructions(1_100_000));
-    assert!(both.is_worth_it(&Prices::REFERENCE));
+    assert_eq!(both.cost, PixelWork::instructions(1_100_000));
+    assert!(both.is_worth_it(&Prices::DESKTOP));
     fields[4] = 4;
-    assert_eq!(plan(&exprs, &fields).cost, Work::instructions(100_000));
+    assert_eq!(plan(&exprs, &fields).cost, PixelWork::instructions(100_000));
 
     // Of a single value it is the same everywhere.
     let mut single = exprs.clone();
     single[0] = Expr::Constant(ConstantKind::Vec3);
     let single = plan(&single, &fields);
-    assert_eq!(single.cost, Work::NONE);
-    assert!(!single.is_worth_it(&Prices::REFERENCE));
+    assert_eq!(single.cost, PixelWork::NONE);
+    assert!(!single.is_worth_it(&Prices::DESKTOP));
 
     // An image instead of the scaled uv is one read, and a bake three.
     exprs[2] = Expr::Texture {
@@ -237,7 +238,7 @@ fn only_an_expensive_material_is_worth_a_bake() {
     };
     let image = plan(&exprs, &fields);
     assert_eq!((image.cost.instructions, image.cost.image_reads), (0, 1));
-    assert!(image.saved(&Prices::REFERENCE) < 0.0);
+    assert!(image.saved(&Prices::DESKTOP) < 0.0);
 }
 
 /// A pattern of the uv as many texels fine as the constant it is

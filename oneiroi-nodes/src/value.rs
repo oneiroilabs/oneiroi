@@ -7,8 +7,8 @@ mod vector;
 
 use glam::Vec3;
 use oneiroi_core::{
-    cost,
-    material::{CostOf, Fineness, FinenessOf, Known, Shaded, ShaderOp, Work, cheap},
+    cost::{self, PixelWork},
+    material::{CostOf, Fineness, FinenessOf, Known, Shaded, ShaderOp, cheap},
     node::{
         DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
@@ -844,11 +844,11 @@ fn math_fineness(args: &[Fineness]) -> Fineness {
 }
 
 /// What Math takes for each pixel.
-fn math_cost(args: &[Fineness]) -> Work {
+fn math_cost(args: &[Fineness]) -> PixelWork {
     let Some(Known::Choice(operation)) = args.get(2).map(|operation| operation.known) else {
         return cheap(args);
     };
-    Work::instructions(match MathOperation::from_choice(operation as usize) {
+    PixelWork::instructions(match MathOperation::from_choice(operation as usize) {
         MathOperation::Add
         | MathOperation::Subtract
         | MathOperation::Multiply
@@ -862,8 +862,8 @@ fn math_cost(args: &[Fineness]) -> Work {
 }
 
 /// What a function takes which only puts numbers in other places.
-fn free(_: &[Fineness]) -> Work {
-    Work::NONE
+fn free(_: &[Fineness]) -> PixelWork {
+    PixelWork::NONE
 }
 
 /// How fine what Combine XYZ gives is: as fast as its three numbers
