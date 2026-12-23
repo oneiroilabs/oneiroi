@@ -69,6 +69,8 @@ struct Scene<'a> {
     rows_len: u32,
     shape: Vec<u32>,
     shape_page: wgpu::Buffer,
+    /// Where each group of the shape starts, and where the last one ends.
+    offsets: Vec<u32>,
     faces: Faces,
     /// See [`AutoDetail::error`].
     error: f32,
@@ -97,6 +99,7 @@ impl<'a> Scene<'a> {
             rows: storage(&rows),
             rows_len: rows.len() as u32,
             shape_page: storage(&shape),
+            offsets: vec![0, shape.len() as u32 / drawable.ty.prototype.unwrap().words],
             shape,
             faces: Faces::Both,
             error: 1.0,
@@ -125,8 +128,22 @@ impl<'a> Scene<'a> {
             offset: 0,
             len,
         };
-        let (center, radius) = (self.drawable.bounds)(&self.shape).unwrap();
-        let elements = self.shape.len() as u32 / self.drawable.ty.prototype.unwrap().words;
+        let words = self.drawable.ty.prototype.unwrap().words;
+        let groups = || self.offsets.windows(2).map(|ends| ends[0]..ends[1]);
+        let spheres: Vec<[f32; 4]> = groups()
+            .map(|group| {
+                let words = (group.start * words) as usize..(group.end * words) as usize;
+                let (center, radius) = (self.drawable.bounds)(&self.shape[words]).unwrap();
+                center.extend(radius).to_array()
+            })
+            .collect();
+        let groups_page = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&self.offsets),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -184,10 +201,10 @@ impl<'a> Scene<'a> {
                     rows: (&self.rows, handle(self.rows_len)),
                     shape: CopiedShape {
                         elements: (&self.shape_page, handle(self.shape.len() as u32)),
-                        groups: (&self.rows, handle(0)),
-                        spheres: &[center.extend(radius).to_array()],
+                        groups: (&groups_page, handle(self.offsets.len() as u32)),
+                        spheres: &spheres,
                         detail,
-                        slots: elements,
+                        slots: groups().map(|group| group.end - group.start).max().unwrap(),
                     },
                     min_pixels: 0.0,
                 }),
@@ -422,6 +439,36 @@ fn more_patches_than_can_be_looked_at_are_all_drawn() {
             Faces::Front => assert!(many.triangles > once.triangles * times as u32),
         }
     }
+}
+
+/// Every copy is drawn with places for as many patches as the longest group has.
+/// The ones a shorter group leaves empty show nothing, and not what is behind it.
+#[test]
+fn groups_of_different_lengths_show_only_their_own_patches() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    // The one behind the second group is far larger than those in front of it.
+    let planes = [0.5, 0.7, 1.0, 9.0, 9.0].map(|size| Plane::new(size, size));
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&planes[..]);
+    let detail = (drawable.detail)(&shape);
+    let mut rows = sheets();
+    for (index, row) in rows.iter_mut().enumerate() {
+        row.group = index as u32 % 2;
+    }
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+    scene.offsets = vec![0, 2, 3, 5];
+    let view = Mat4::perspective_infinite_reverse_rh(0.9, WIDTH as f32 / HEIGHT as f32, 0.01)
+        * Mat4::look_at_rh(Vec3::new(9.0, 2.0, 7.0), Vec3::ZERO, Vec3::Y);
+    let all = scene.draw(view, None);
+    let some = scene.draw(view, detail);
+    assert!(all.looked_at > 1000 && some.looked_at < 50);
+    let covered = all.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+    assert!(covered > 300, "little was drawn, {covered}");
+    assert!(some.pixels == all.pixels, "another picture");
 }
 
 /// Copies whose patches there is no room to look at are drawn with the finest grid
