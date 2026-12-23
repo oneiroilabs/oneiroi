@@ -132,13 +132,7 @@ impl Checked {
 pub fn check(options: &Options, report: &mut dyn FnMut(&Checked)) -> Result<Vec<Checked>, String> {
     let root = &options.root;
     let base = merge_base(root, &options.base)?;
-    let trees = root.join("target").join("perf");
     let shared = shared(root)?;
-    // Held to the end: another check would check out another base meanwhile,
-    // and measuring two at once says nothing about either.
-    let _alone = alone(&shared)?;
-    let worktree = shared.join("base");
-    check_out(root, &worktree, &base)?;
     let wanted = |case: &&Case| {
         let only = options.only.as_ref();
         only.is_none_or(|only| case.name().contains(only.as_str()))
@@ -148,11 +142,21 @@ pub fn check(options: &Options, report: &mut dyn FnMut(&Checked)) -> Result<Vec<
         let names = CASES.map(|case| case.name()).join(", ");
         return Err(format!("no case has that in its name: {names}"));
     }
-    let commits = [describe(&worktree), describe(root)];
+    let commits = [git(root, &["describe", "--always", &base])?, describe(root)];
+    // Checks build next to each other, but measure alone.
+    let quiet = shared.join("quiet.lock");
+    let building = lock(&quiet, Turn::Together)?;
     // Their own directories: cargo takes what one checkout built for up to
     // date in another.
-    let after = build(root, &trees.join("build"), &cases)?;
-    let before = build(&worktree, &shared.join("build-base"), &cases)?;
+    let after = build(root, &root.join("target/perf/build"), &cases)?;
+    let own = shared.join(format!("{base}-{}", rustc()?));
+    let before = keep_built(&own, &cases, &mut || {
+        let worktree = shared.join("base");
+        check_out(root, &worktree, &base)?;
+        build(&worktree, &shared.join("build-base"), &cases)
+    })?;
+    drop(building);
+    let _measuring = lock(&quiet, Turn::Alone)?;
     let held = match &options.panel {
         Some(panel) => Held::stable(panel)?,
         None => None,
@@ -370,20 +374,92 @@ pub(crate) fn shared(root: &Path) -> Result<PathBuf, String> {
     Ok(first.join("target").join("perf"))
 }
 
-/// Waits until no other check runs in `shared`. The next one can start once
-/// the file is dropped, however this one ends.
-pub(crate) fn alone(shared: &Path) -> Result<File, String> {
-    let path = shared.join("lock");
+/// Who else may hold a lock at the same time.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Turn {
+    /// All who want it together.
+    Together = 0,
+    Alone = 1,
+}
+
+/// Waits for `turn` at the lock file `path`. It ends once the file is
+/// dropped, however the check ends.
+pub(crate) fn lock(path: &Path, turn: Turn) -> Result<File, String> {
     let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-    std::fs::create_dir_all(shared).map_err(failed)?;
-    let file = File::create(&path).map_err(failed)?;
-    match file.try_lock() {
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory).map_err(failed)?;
+    }
+    let file = File::create(path).map_err(failed)?;
+    let tried = match turn {
+        Turn::Together => file.try_lock_shared(),
+        Turn::Alone => file.try_lock(),
+    };
+    match tried {
         Ok(()) => return Ok(file),
-        Err(TryLockError::WouldBlock) => eprintln!("waiting for another check to end"),
+        Err(TryLockError::WouldBlock) => eprintln!("waiting for another check"),
         Err(TryLockError::Error(error)) => return Err(failed(error)),
     }
-    file.lock().map_err(failed)?;
+    match turn {
+        Turn::Together => file.lock_shared(),
+        Turn::Alone => file.lock(),
+    }
+    .map_err(failed)?;
     Ok(file)
+}
+
+/// The benchmarks of `cases` in `own`, the directory of one commit of the
+/// base, where `build` is asked for them only if one is missing.
+///
+/// Only the executables are kept for each commit. All commits are built in
+/// one place, one after the other: a target directory for each would build
+/// all dependencies again for each merge.
+pub(crate) fn keep_built(
+    own: &Path,
+    cases: &[&Case],
+    build: &mut dyn FnMut() -> Result<Vec<Option<PathBuf>>, String>,
+) -> Result<Vec<Option<PathBuf>>, String> {
+    let failed = |error: std::io::Error| format!("{}: {error}", own.display());
+    let name = |case: &Case| format!("{}{}", case.benchmark, std::env::consts::EXE_SUFFIX);
+    let kept = || {
+        let kept = cases.iter().map(|case| Some(own.join(name(case))));
+        let kept: Vec<Option<PathBuf>> = kept.collect();
+        let whole = kept.iter().flatten().all(|path| path.exists());
+        whole.then_some(kept)
+    };
+    if let Some(kept) = kept() {
+        return Ok(kept);
+    }
+    let _building = lock(&own.with_file_name("base.lock"), Turn::Alone)?;
+    // Another check may have built them while this one waited.
+    if let Some(kept) = kept() {
+        return Ok(kept);
+    }
+    let built = build()?;
+    std::fs::create_dir_all(own).map_err(failed)?;
+    let keep = |(built, case): (Option<PathBuf>, &&Case)| {
+        let Some(built) = built else {
+            return Ok(None);
+        };
+        // Another check, which does not wait, must never see half a file.
+        let (part, whole) = (own.join("part"), own.join(name(case)));
+        std::fs::copy(built, &part).map_err(failed)?;
+        std::fs::rename(&part, &whole).map_err(failed)?;
+        Ok(Some(whole))
+    };
+    built.into_iter().zip(cases).map(keep).collect()
+}
+
+/// The version of the compiler: the base is built again with a new one, as
+/// the branch is.
+fn rustc() -> Result<String, String> {
+    let output = Command::new("rustc")
+        .arg("--version")
+        .output()
+        .map_err(|error| format!("rustc: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = text.split_whitespace().nth(1);
+    version.map(String::from).ok_or("rustc: no version".into())
 }
 
 /// Checks `commit` out in `worktree`, which is only ever used for this.
