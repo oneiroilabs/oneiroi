@@ -33,8 +33,8 @@ pub struct CopyArgs {
     pub rows: u32,
     pub groups_offset: u32,
     pub groups: u32,
-    /// How many elements the shape has.
-    pub elements: u32,
+    /// How many words the elements of the shape have.
+    pub words: u32,
     /// How many elements its longest group has.
     pub slots: u32,
     /// How far from its origin the shape reaches at scale 1.
@@ -54,7 +54,10 @@ pub struct CopyArgs {
     /// [`scatter`]: fn@super::scatter
     /// [`CopyRow::first`]: oneiroi_core::types::CopyRow::first
     pub numbered: u32,
-    pub _padding: [u32; 2],
+    /// How many words the offsets of the groups count at a time: those of an
+    /// element, or one.
+    pub group_words: u32,
+    pub _padding: u32,
 }
 
 /// The uniform of [`cull`](super::cull).

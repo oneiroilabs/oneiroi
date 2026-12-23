@@ -1,18 +1,19 @@
-//! Finds the instances which show the same in different places. They are drawn as
-//! copies of one, in a single view for each camera and shadow map: a view takes
-//! compute passes, bind groups and draws of its own, whatever it shows.
+//! Finds the instances which look alike: which show shapes of the same types with
+//! the same materials. They are drawn as copies, in a single view for each camera
+//! and shadow map: a view takes compute passes, bind groups and draws of its own,
+//! whatever it shows.
 
 use std::{ops::Range, sync::Arc};
 
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use oneiroi::{
     glam::{Affine3A, Quat, Vec3A},
-    gpu::wgpu,
+    gpu::{DrawSource, JoinedCopies, wgpu},
     store::Handle,
     types::{CopyRow, Similarity},
 };
 
-use crate::render::Placement;
+use crate::{render::Placement, shown::Drawn};
 
 /// How many patches the copies of a view have at most. The view keeps room for
 /// all of them, 40 bytes each, so more get another view.
@@ -30,15 +31,31 @@ pub struct Copies {
     pub alone: Vec<usize>,
     /// The instances which can be copied, those of a group next to each other.
     order: Vec<usize>,
-    /// Where each of `order` is.
-    rows: Vec<CopyRow>,
+    /// What the views read: where each of `order` is, and then where the shapes
+    /// of the groups are.
+    words: Vec<u32>,
     buffer: Option<wgpu::Buffer>,
     /// What `buffer` holds.
-    uploaded: Vec<CopyRow>,
+    uploaded: Vec<u32>,
 }
 
-/// Instances which show the same to the same cameras and lights.
-pub struct Group(Range<usize>);
+/// Instances which look alike to the same cameras and lights.
+pub struct Group {
+    of: Range<usize>,
+    /// Another view for each.
+    pub parts: Vec<Part>,
+}
+
+/// One of the values all instances of a group show.
+pub struct Part {
+    pub copies: JoinedCopies,
+    /// In the materials of the first instance.
+    pub material: Option<u32>,
+    /// Where the shapes are, in the words.
+    shapes: Handle,
+}
+
+const ROW_WORDS: usize = size_of::<CopyRow>() / 4;
 
 impl Copies {
     /// Sorts `instances` into those drawn together and those on their own.
@@ -46,81 +63,124 @@ impl Copies {
         self.groups.clear();
         self.alone.clear();
         self.order.clear();
-        self.rows.clear();
+        self.words.clear();
+        let mut copied = std::mem::take(&mut self.order);
         for (index, instance) in instances.iter().enumerate() {
-            match instance.drawn.copies {
-                Some(_) => self.order.push(index),
-                None => self.alone.push(index),
+            // What a row has no room for: it is on its own.
+            let can = instance.drawn.look.is_some() && similarity(&instance.world).is_some();
+            match can {
+                true => copied.push(index),
+                false => self.alone.push(index),
             }
         }
-        // In the order they come otherwise, so that rows only change with
-        // their instances.
-        self.order.sort_by_key(|&index| {
+        let alike = |&index: &usize| {
             let instance = &instances[index];
-            (Arc::as_ptr(&instance.drawn), instance.casts)
+            let look = instance.drawn.look.as_ref();
+            let look = look.map(|of| Arc::as_ptr(&of.look));
+            (look, instance.casts, &instance.layers)
+        };
+        // In the order they come otherwise, so that the words only change with
+        // the instances.
+        copied.sort_by(|a, b| {
+            let shape = |&index: &usize| Arc::as_ptr(&instances[index].drawn);
+            let order = alike(a).cmp(&alike(b));
+            order.then_with(|| shape(a).cmp(&shape(b)))
         });
 
-        let alike = |a: &usize, b: &usize| {
-            let (a, b) = (&instances[*a], &instances[*b]);
-            Arc::ptr_eq(&a.drawn, &b.drawn) && a.casts == b.casts && a.layers == b.layers
-        };
-        let mut order = Vec::with_capacity(self.order.len());
-        for run in self.order.chunk_by(alike) {
-            let drawn = &instances[run[0]].drawn;
-            let copies = drawn.copies.iter().flatten();
-            let slots = copies.map(|copies| copies.placed.slots()).max();
-            let most = (MAX_PATCHES / slots.unwrap_or(0).max(1)) as usize;
+        let mut order: Vec<usize> = Vec::with_capacity(copied.len());
+        for run in copied.chunk_by(|a, b| alike(a) == alike(b)) {
+            let copies = || {
+                let looks = run
+                    .iter()
+                    .filter_map(|&at| instances[at].drawn.look.as_ref());
+                looks.map(|look| &look.copies)
+            };
+            let slots = copies().flatten().map(|copies| copies.placed.slots());
+            let most = (MAX_PATCHES / slots.max().unwrap_or(0).max(1)) as usize;
             // Each material is a view of its own for copies.
-            let views = drawn.copies.as_ref().map_or(0, Vec::len);
+            let parts = copies().next().map_or(0, Vec::len);
             for run in run.chunks(most.max(1)) {
-                if run.len() * drawn.views.len() <= views {
+                let alone = run.iter().map(|&at| instances[at].drawn.views.len());
+                if alone.sum::<usize>() <= parts {
                     self.alone.extend(run);
                     continue;
                 }
                 let first = order.len();
-                for &index in run {
-                    let Some(transform) = similarity(&instances[index].world) else {
-                        self.alone.push(index);
-                        continue;
-                    };
-                    order.push(index);
-                    // All of them look like the first of one, as on their own.
-                    self.rows.push(CopyRow {
-                        transform,
-                        group: 0,
-                        first: 0,
-                    });
-                }
-                if order.len() > first {
-                    self.groups.push(Group(first..order.len()));
-                }
+                order.extend(run);
+                self.groups.push(Group {
+                    of: first..order.len(),
+                    parts: Vec::with_capacity(parts),
+                });
             }
+        }
+
+        // All rows first: a new shape does not move them.
+        let mut shapes: Vec<&Drawn> = Vec::new();
+        for group in &mut self.groups {
+            shapes.clear();
+            for &index in &order[group.of.clone()] {
+                let instance = &instances[index];
+                let drawn = &*instance.drawn;
+                if !shapes.last().is_some_and(|last| std::ptr::eq(*last, drawn)) {
+                    shapes.push(drawn);
+                }
+                let transform = similarity(&instance.world).expect("the others are alone");
+                self.words
+                    .extend(bytemuck::cast::<_, [u32; ROW_WORDS]>(CopyRow {
+                        transform,
+                        group: JoinedCopies::group(shapes.len() - 1),
+                        // To a material all of them are the first of one, as on
+                        // their own.
+                        first: 0,
+                    }));
+            }
+            let first = shapes[0].look.iter().flat_map(|look| &look.copies);
+            for (at, first) in first.enumerate() {
+                let looks = shapes.iter().filter_map(|drawn| drawn.look.as_ref());
+                let placed = looks.map(|look| &look.copies[at].placed);
+                group
+                    .parts
+                    .extend(JoinedCopies::of(placed).map(|copies| Part {
+                        copies,
+                        material: first.material,
+                        shapes: Handle::default(),
+                    }));
+            }
+        }
+        for part in self.groups.iter_mut().flat_map(|group| &mut group.parts) {
+            let words = part.copies.groups();
+            part.shapes = Handle {
+                page: 0,
+                offset: self.words.len() as u32,
+                len: words.len() as u32,
+            };
+            self.words.extend(words);
         }
         self.order = order;
     }
 
     /// The instances of `group`.
     pub fn of(&self, group: &Group) -> &[usize] {
-        &self.order[group.0.clone()]
+        &self.order[group.of.clone()]
     }
 
-    /// Where the rows of `group` are, after [`Copies::upload`].
-    pub fn rows(&self, group: &Group) -> Option<(&wgpu::Buffer, Handle)> {
-        let words = |rows: usize| (rows * size_of::<CopyRow>() / 4) as u32;
-        let handle = Handle {
+    /// What `part` of `group` is drawn from, after [`Copies::upload`].
+    pub fn source<'a>(&'a self, group: &Group, part: &'a Part) -> Option<DrawSource<'a>> {
+        let rows = Handle {
             page: 0,
-            offset: words(group.0.start),
-            len: words(group.0.len()),
+            offset: (group.of.start * ROW_WORDS) as u32,
+            len: (group.of.len() * ROW_WORDS) as u32,
         };
-        Some((self.buffer.as_ref()?, handle))
+        let buffer = self.buffer.as_ref()?;
+        Some(part.copies.source(buffer, rows, part.shapes))
     }
 
-    /// Hands the rows to the GPU, if any changed.
+    /// Hands the words to the GPU, if any changed.
     pub fn upload(&mut self, device: &RenderDevice, queue: &RenderQueue) {
-        if self.rows.is_empty() || self.rows == self.uploaded {
+        if self.words.is_empty() || self.words == self.uploaded {
             return;
         }
-        let bytes = size_of_val(&*self.rows) as u64;
+        let bytes = size_of_val(&*self.words) as u64;
         let fits = |buffer: &wgpu::Buffer| buffer.size() >= bytes;
         if !self.buffer.as_ref().is_some_and(fits) {
             let buffer = wgpu::BufferDescriptor {
@@ -132,9 +192,9 @@ impl Copies {
             self.buffer = Some(device.wgpu_device().create_buffer(&buffer));
         }
         if let Some(buffer) = &self.buffer {
-            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.rows));
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.words));
         }
-        self.uploaded.clone_from(&self.rows);
+        self.uploaded.clone_from(&self.words);
     }
 }
 

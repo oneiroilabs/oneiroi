@@ -23,7 +23,8 @@ use oneiroi_nodes::{
 };
 use oneiroi_render::Renderer;
 use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial, shader::LodColors,
+    AutoDetail, CopiedShape, Copies, DrawSource, DrawView, GroupOffsets, ViewMaterial,
+    shader::LodColors,
 };
 use wgpu::util::DeviceExt;
 
@@ -181,6 +182,7 @@ impl<'a> Scene<'a> {
                     numbered: false,
                     rows: (&self.rows, handle(self.rows_len)),
                     shape: CopiedShape {
+                        offsets: GroupOffsets::Elements,
                         elements: (&self.shape_page, handle(self.shape.len() as u32)),
                         groups: (&self.rows, handle(0)),
                         spheres: &[center.extend(radius).to_array()],

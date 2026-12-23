@@ -933,11 +933,11 @@ fn an_image_seen_from_afar_is_smooth() {
     assert_eq!(off, 0);
 }
 
-/// Entities which show the same are drawn at once, and look exactly like each
+/// Entities which look alike are drawn at once, whatever their shapes, and look exactly like each
 /// drawn on its own: where they are, how they are turned, where the holes of
 /// their material are and what it reads of the place, and in their shadows.
 #[test]
-fn equal_entities_are_drawn_at_once() {
+fn entities_which_look_alike_are_drawn_at_once() {
     let _one = one_at_a_time();
     let mut studio = Studio::new(Msaa::Off);
     studio.shadows_in();
@@ -951,7 +951,6 @@ fn equal_entities_are_drawn_at_once() {
 
     let mut graph = Graph::new("sphere with holes");
     let sphere = graph.add(SPHERE.id);
-    graph.set(sphere, "radius", 1.0f32).unwrap();
     let look = graph.add("material.output");
     let image = Value::Text("embedded://holes.png".to_owned());
     // Of the shape, and of where it is.
@@ -977,7 +976,11 @@ fn equal_entities_are_drawn_at_once() {
     graph.connect(sphere, "surface", set, "shape").unwrap();
     graph.connect(look, "material", set, "material").unwrap();
     graph.add_output("surface", set, "shape").unwrap();
-    let program = add_graph(&mut studio.oneiroi(), &graph);
+    // Shapes of different sizes have the same look.
+    let programs = [1.0f32, 0.8, 1.2].map(|radius| {
+        graph.set(sphere, "radius", radius).unwrap();
+        add_graph(&mut studio.oneiroi(), &graph)
+    });
 
     let at = |x: f32, y: f32, size: f32, turn: f32| {
         let turn = Quat::from_euler(EulerRot::XYZ, turn, 2.0 * turn, 0.5);
@@ -997,7 +1000,8 @@ fn equal_entities_are_drawn_at_once() {
         at(-0.6, -1.0, 0.25, 6.0),
         at(0.6, -1.0, 0.25, 7.0),
     ];
-    let entities = places.map(|place| studio.spawn(program, place));
+    let mut next = programs.iter().cycle();
+    let entities = places.map(|place| studio.spawn(*next.next().unwrap(), place));
     for &entity in &entities[6..] {
         let mut entity = studio.app.world_mut().entity_mut(entity);
         entity.insert(NotShadowCaster);
@@ -1050,4 +1054,38 @@ fn equal_entities_are_drawn_at_once() {
         .filter(|at| gone(at % SIZE, at / SIZE))
         .count();
     assert!(changed > 200, "only {changed} pixels changed");
+}
+
+/// Entities whose materials differ in no more than a value are not drawn as if
+/// they looked alike.
+#[test]
+fn another_colour_is_another_look() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let mut graph = Graph::new("sphere in a colour");
+    let sphere = graph.add(SPHERE.id);
+    graph.set(sphere, "radius", 0.4f32).unwrap();
+    let look = graph.add("material.output");
+    let lit = Lighting::Unlit as u32;
+    graph.set(look, "lighting", lit).unwrap();
+    let set = graph.add("material.set");
+    graph.connect(sphere, "surface", set, "shape").unwrap();
+    graph.connect(look, "material", set, "material").unwrap();
+    graph.add_output("surface", set, "shape").unwrap();
+    let [red, green] = [[1.0f32, 0.0, 0.0], [0.0, 1.0, 0.0]].map(|color| {
+        graph
+            .set(look, "base_color", Value::F32(color.to_vec()))
+            .unwrap();
+        add_graph(&mut studio.oneiroi(), &graph)
+    });
+    for (x, program) in [(-1.0, red), (0.0, green), (1.0, red)] {
+        studio.spawn(program, Transform::from_xyz(x, 0.0, 0.0));
+    }
+    let picture = studio.picture();
+    // The camera sees 3.3 in 128 pixels.
+    let at = |x: usize| picture[SIZE / 2 * SIZE + x];
+    assert_eq!(at(SIZE / 2 - 38), [255, 0, 0, 255]);
+    assert_eq!(at(SIZE / 2), [0, 255, 0, 255]);
+    assert_eq!(at(SIZE / 2 + 38), [255, 0, 0, 255]);
+    assert_eq!(render::views(&studio.app), 2);
 }

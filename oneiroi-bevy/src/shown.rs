@@ -27,6 +27,23 @@ type ShapeKey = (ContentKey, ContentKey);
 /// The values an instance shows, and the shapes they copy.
 type ValueKeys = Vec<(Option<ContentKey>, Option<ShapeKey>)>;
 
+/// What entities have to have in common to be drawn in one view: all but where
+/// they are and the elements of their shapes. Of each value they show, in the
+/// order of [`DrawnLook::copies`].
+#[derive(PartialEq, Eq, Hash)]
+struct LookKey(Vec<(&'static str, u32, u32, Option<MaterialKey>)>);
+
+#[derive(PartialEq, Eq, Hash)]
+struct MaterialKey {
+    structure: u64,
+    settings: MaterialSettings,
+    constants: Vec<ContentKey>,
+    images: Box<[Option<Handle<Image>>]>,
+}
+
+/// Says who looks alike: the same one is the same look.
+pub struct Look;
+
 /// What is drawn, for as long as anything draws it.
 #[derive(Default)]
 pub struct Known {
@@ -35,6 +52,7 @@ pub struct Known {
     /// The same for all instances which show the same. Another program with the
     /// same values can still have other materials.
     drawn: HashMap<(ProgramId, ValueKeys), Weak<Drawn>>,
+    looks: HashMap<LookKey, Weak<Look>>,
 }
 
 impl Known {
@@ -42,6 +60,7 @@ impl Known {
         self.summaries
             .retain(|_, summary| summary.strong_count() > 0);
         self.drawn.retain(|_, drawn| drawn.strong_count() > 0);
+        self.looks.retain(|_, look| look.strong_count() > 0);
     }
 }
 
@@ -53,8 +72,8 @@ pub struct Drawn {
     pub materials: Vec<Option<DrawnMaterial>>,
     /// The constants of all materials, one after the other.
     pub constants: Vec<(Buffer, store::Handle)>,
-    /// How many copies of all of it are drawn at once, if they can be.
-    pub copies: Option<Vec<DrawnCopies>>,
+    /// How it is drawn together with others, if it can be.
+    pub look: Option<DrawnLook>,
     _holder: Arc<()>,
 }
 
@@ -62,6 +81,13 @@ pub struct DrawnView {
     pub placed: Placed,
     /// The material of each slice, in [`Drawn::materials`].
     pub materials: Vec<Option<u32>>,
+}
+
+/// How what looks alike is drawn at once.
+pub struct DrawnLook {
+    pub look: Arc<Look>,
+    /// Another view for each.
+    pub copies: Vec<DrawnCopies>,
 }
 
 /// A slice of a [`DrawnView`], since copies have one material each.
@@ -247,6 +273,25 @@ fn place(
             })
         })
         .collect::<Option<_>>()?;
+    let materials: Vec<Option<DrawnMaterial>> = materials;
+    let look = look_of(store, gpu, known, registry, items, &materials);
+    Some(Drawn {
+        look,
+        views,
+        materials,
+        constants,
+        _holder: scene.holder.clone(),
+    })
+}
+
+fn look_of(
+    store: &Store,
+    gpu: &GpuExecutor,
+    known: &mut Known,
+    registry: &NodeRegistry,
+    items: &DrawItems,
+    materials: &[Option<DrawnMaterial>],
+) -> Option<DrawnLook> {
     let copies = items.drawn.iter().map(|item| {
         let drawable = PlacedCopies::drawable(registry, &item.drawable.ty)?;
         Some(DrawnCopies {
@@ -254,11 +299,28 @@ fn place(
             material: item.material,
         })
     });
-    Some(Drawn {
-        copies: copies.collect(),
-        views,
-        materials,
-        constants,
-        _holder: scene.holder.clone(),
-    })
+    let copies: Vec<DrawnCopies> = copies.collect::<Option<_>>()?;
+    let key = copies.iter().map(|DrawnCopies { placed, material }| {
+        let material = material.and_then(|at| {
+            let of = items.materials[at as usize].as_ref()?;
+            Some(MaterialKey {
+                structure: of.structure,
+                settings: of.settings,
+                constants: of.constants.clone(),
+                images: materials[at as usize].as_ref()?.images.clone(),
+            })
+        });
+        // Every copy of a view has room for as many patches as the largest, so
+        // large ones stay among themselves.
+        let slots = placed.slots().next_power_of_two();
+        (placed.drawable.ty.name, placed.page(), slots, material)
+    });
+    let key = LookKey(key.collect());
+    let look = known.looks.get(&key).and_then(Weak::upgrade);
+    let look = look.unwrap_or_else(|| {
+        let look = Arc::new(Look);
+        known.looks.insert(key, Arc::downgrade(&look));
+        look
+    });
+    Some(DrawnLook { look, copies })
 }
