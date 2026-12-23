@@ -15,7 +15,7 @@ members = [
     "oneiroi-perf",
 ]
 # Hosts of the old engine, until they are ported.
-exclude = ["oneiroi-godot", "oneiroi-cpp"]
+exclude = ["oneiroi-godot", "oneiroi-cpp", "oneiroi-godot-spike"]
 package.authors = ["kistz (Kilian Strunz)"]
 package.repository = "https://github.com/oneiroilabs/oneiroi"
 package.license = "GPL-3.0-only"

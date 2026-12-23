@@ -1,0 +1,19 @@
+[package]
+name = "oneiroi-godot-spike"
+version = "0.0.0"
+edition = "2024"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+godot = { git = "https://github.com/godot-rust/gdext", rev = "0d0db0ac0a22dd34a606241f76e3b1ffa64709e9", features = ["api-4-8", "experimental-threads"] }
+oneiroi = { path = "../oneiroi" }
+naga = { version = "30", features = ["wgsl-in", "spv-out", "glsl-out"] }
+bytemuck = "1"
+
+[profile.dev]
+debug = 0
+opt-level = 1

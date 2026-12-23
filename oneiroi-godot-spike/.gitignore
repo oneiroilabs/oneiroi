@@ -1,0 +1,5 @@
+target
+project/.godot
+*.uid
+project/*.png
+project/shader.txt
