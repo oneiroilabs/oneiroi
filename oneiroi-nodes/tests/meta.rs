@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use oneiroi_core::node::{NodeRegistry, PortType};
-use oneiroi_nodes::meta::MetaRegistry;
+use oneiroi_nodes::meta::{MetaRegistry, Quantity};
 
 fn registries() -> (NodeRegistry, MetaRegistry) {
     let mut nodes = NodeRegistry::new();
@@ -158,4 +158,58 @@ fn documentation_reads_as_markdown() {
         .find(|port| port.name == "knots")
         .unwrap();
     assert_eq!(knots.label(), "Knots");
+}
+
+/// What an input is called says what its numbers are in the words of its
+/// documentation, so both have to agree, and so does its type.
+#[test]
+fn the_numbers_of_inputs_are_what_the_documentation_says() {
+    let (nodes, meta) = registries();
+    let mut errors = Vec::new();
+    // The type and the default of every input which is typed in.
+    let mut inputs = Vec::new();
+    for node in nodes.iter() {
+        for port in node.inputs {
+            inputs.push((node.id, port.name, port.default));
+        }
+    }
+    for node in nodes.generics() {
+        for port in node.inputs {
+            inputs.push((node.id, port.name, port.default));
+        }
+    }
+    for (id, name, default) in inputs {
+        let Some(node) = meta.node(id).filter(|node| node.id == id) else {
+            continue;
+        };
+        let port = node.inputs.iter().find(|port| port.name == name).unwrap();
+        let quantity = port.quantity;
+        let mut check = |right: bool, error: &str| {
+            if !right {
+                errors.push(format!("{id}.{name} is {quantity:?}: {error}"));
+            }
+        };
+        let degrees = port.doc.contains("in degrees");
+        check(degrees == (quantity == Quantity::Angle), "degrees");
+        let ty = default.type_name();
+        match quantity {
+            Quantity::Color | Quantity::Light => check(ty == Some("vec3"), "no vector"),
+            Quantity::Count | Quantity::Seed => check(ty == Some("u32"), "no integer"),
+            Quantity::Number
+            | Quantity::Length
+            | Quantity::Size
+            | Quantity::Angle
+            | Quantity::Fraction
+            | Quantity::Factor => {}
+        }
+        if quantity != Quantity::Number && ty != Some("u32") {
+            let [min, max] = quantity.limits();
+            let allowed = |word: &u32| (min..=max).contains(&f32::from_bits(*word));
+            check(
+                default.words().iter().all(allowed),
+                "the default is outside",
+            );
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }

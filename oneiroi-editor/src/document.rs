@@ -1490,12 +1490,12 @@ mod tests {
             (fields.components.len(), fields.cardinality),
             (4, Cardinality::Many)
         );
-        let count = fields.elements.len();
+        let count = fields.len();
         assert!(count >= 4);
 
         // One number of one point.
         assert!(document.set_component(&points, 1, 2, "0.75"));
-        assert_eq!(document.fields(&points).unwrap().elements[1][2], "0.75");
+        assert_eq!(document.fields(&points).unwrap().text(1, 2), "0.75");
         let generation = document.session().lock().unwrap().scene().generation;
         assert!(!document.set_component(&points, 1, 2, "0.7x"));
         assert!(!document.set_component(&points, 1, 2, "inf"));
@@ -1509,14 +1509,15 @@ mod tests {
 
         // Another point copies the last one, and points can be taken out.
         assert!(document.add_element(&points));
-        let elements = document.fields(&points).unwrap().elements;
-        assert_eq!(
-            (elements.len(), &elements[count]),
-            (count + 1, &elements[count - 1])
-        );
+        let fields = document.fields(&points).unwrap();
+        assert_eq!(fields.len(), count + 1);
+        for component in 0..fields.components.len() {
+            let last = fields.text(count, component);
+            assert_eq!(last, fields.text(count - 1, component));
+        }
         assert!(document.remove_element(&points, 1));
         assert!(!document.remove_element(&points, count));
-        assert_eq!(document.fields(&points).unwrap().elements.len(), count);
+        assert_eq!(document.fields(&points).unwrap().len(), count);
 
         // A single number has no elements to add or take out.
         let tolerance = Target::Input(mesh, "tolerance".into());
@@ -1543,7 +1544,7 @@ mod tests {
         // What a parameter starts at is typed in the same way.
         assert!(document.toggle_exposed(circle, "radius"));
         let radius = Target::Param("radius".into());
-        assert_eq!(document.fields(&radius).unwrap().elements, [["0.25"]]);
+        assert_eq!(document.fields(&radius).unwrap().text(0, 0), "0.25");
         assert!(document.set_component(&radius, 0, 0, "0.5"));
         assert_eq!(document.param_text("radius").as_deref(), Some("0.5"));
     }
@@ -1607,7 +1608,6 @@ mod tests {
         let count = document
             .fields(&Target::Input(curve, "points".into()))
             .unwrap()
-            .elements
             .len();
         assert_eq!(gizmo.handles.len(), count);
         assert_eq!(gizmo.guides.len(), 1);
@@ -1623,11 +1623,11 @@ mod tests {
             document.gizmo(curve).unwrap().handles[2].at,
             [1.0, 2.0, 3.0]
         );
-        let point = &document
+        let points = document
             .fields(&Target::Input(curve, "points".into()))
-            .unwrap()
-            .elements[2];
-        assert_eq!(point[..3], ["1", "2", "3"]);
+            .unwrap();
+        let point = [0, 1, 2].map(|component| points.text(2, component));
+        assert_eq!(point, ["1", "2", "3"]);
         // Dragged to where it is, nothing changes.
         let handle = document.gizmo(curve).unwrap().handles[2].clone();
         assert!(!document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));

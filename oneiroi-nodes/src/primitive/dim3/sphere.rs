@@ -187,10 +187,10 @@ node! {
         version: 1,
         inputs {
             /// How far it reaches from the middle.
-            port PortDecl::new::<f32>("radius").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("radius").with_default(&[1.0f32]).one() => Size;
             /// The radius along `x`, `y` and `z` is this times the radius:
             /// other than `1` it is an ellipsoid.
-            port PortDecl::new::<Vec3>("scale").with_default(&[Vec3::ONE]).one();
+            port PortDecl::new::<Vec3>("scale").with_default(&[Vec3::ONE]).one() => Factor;
         }
         outputs {
             /// The sphere.

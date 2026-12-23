@@ -32,6 +32,17 @@ macro_rules! __or_empty {
     };
 }
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __quantity {
+    () => {
+        $crate::__meta::Quantity::Number
+    };
+    ($quantity:ident) => {
+        $crate::__meta::Quantity::$quantity
+    };
+}
+
 /// A [`NodeDef`](oneiroi_core::node::NodeDef) with its documentation.
 ///
 /// ```ignore
@@ -46,6 +57,11 @@ macro_rules! __or_empty {
 ///             port PortDecl::new::<CurveSegment>("segments").grouped();
 ///             /// A port can have a label other than its name.
 ///             port PortDecl::new::<Vec3>("offset").one(), "Offset";
+///             /// What its numbers are, if they are more than that: a
+///             /// [`Quantity`](oneiroi_meta::Quantity).
+///             port PortDecl::new::<f32>("angle").one() => Angle;
+///             /// Where many inputs belong together, the heading they are under.
+///             port PortDecl::new::<f32>("random_turn").one() => Angle in "Random";
 ///         }
 ///         outputs {
 ///             /// ...
@@ -64,7 +80,7 @@ macro_rules! node {
             label: $label:literal,
             category: $category:literal,
             version: $version:expr,
-            inputs { $( $(#[doc = $idoc:literal])* port $input:expr $(, $ilabel:literal)? ; )* }
+            inputs { $( $(#[doc = $idoc:literal])* port $input:expr $(, $ilabel:literal)? $(=> $quantity:ident $(in $section:literal)?)? ; )* }
             outputs { $( $(#[doc = $odoc:literal])* port $output:expr $(, $olabel:literal)? ; )* }
             cpu: $cpu:expr,
             gpu: $gpu:expr $(,)?
@@ -91,11 +107,15 @@ macro_rules! node {
                         name: $input.name,
                         label: $crate::__or_empty!($($ilabel)?),
                         doc: concat!($($idoc, "\n"),*),
+                        quantity: $crate::__quantity!($($quantity)?),
+                        section: $crate::__or_empty!($($($section)?)?),
                     }),*],
                     outputs: &[$($crate::__meta::PortMeta {
                         name: $output.name,
                         label: $crate::__or_empty!($($olabel)?),
                         doc: concat!($($odoc, "\n"),*),
+                        quantity: $crate::__quantity!(),
+                        section: "",
                     }),*],
                 };
             }
@@ -113,7 +133,7 @@ macro_rules! generic_node {
         $vis:vis static $name:ident = $id:literal {
             label: $label:literal,
             category: $category:literal,
-            inputs { $( $(#[doc = $idoc:literal])* port $input:expr $(, $ilabel:literal)? ; )* }
+            inputs { $( $(#[doc = $idoc:literal])* port $input:expr $(, $ilabel:literal)? $(=> $quantity:ident $(in $section:literal)?)? ; )* }
             outputs { $( $(#[doc = $odoc:literal])* port $output:expr $(, $olabel:literal)? ; )* }
         }
     ) => {
@@ -135,11 +155,15 @@ macro_rules! generic_node {
                         name: $input.name,
                         label: $crate::__or_empty!($($ilabel)?),
                         doc: concat!($($idoc, "\n"),*),
+                        quantity: $crate::__quantity!($($quantity)?),
+                        section: $crate::__or_empty!($($($section)?)?),
                     }),*],
                     outputs: &[$($crate::__meta::PortMeta {
                         name: $output.name,
                         label: $crate::__or_empty!($($olabel)?),
                         doc: concat!($($odoc, "\n"),*),
+                        quantity: $crate::__quantity!(),
+                        section: "",
                     }),*],
                 };
             }
