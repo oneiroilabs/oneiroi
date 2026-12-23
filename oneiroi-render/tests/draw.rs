@@ -2243,6 +2243,38 @@ fn a_material_reads_its_constants_where_they_are() {
     }
 }
 
+/// A host which draws only when it is woken ends up with the material: it is
+/// woken once the shader can be drawn with, and not before.
+#[test]
+fn a_compiled_material_wakes_the_host() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut renderer) in renderers(&scene) {
+        let view = scene.view(8, 8);
+        let plain = scene.drawn(&mut renderer, view);
+        let (send, woken) = std::sync::mpsc::channel();
+        renderer.stage.wake_when_compiled(move || {
+            let _ = send.send(());
+        });
+        scene.material(&mut renderer, "red", Faces::Front);
+        assert_eq!(scene.drawn(&mut renderer, view), plain, "{name}");
+        woken
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("woken");
+        while renderer.stage.compiling() {
+            let colored = scene.drawn(&mut renderer, view);
+            if renderer.stage.compiling() {
+                woken
+                    .recv_timeout(std::time::Duration::from_secs(120))
+                    .expect("woken again");
+            } else {
+                assert_ne!(colored, plain, "{name}");
+            }
+        }
+    }
+}
+
 /// A surface with a material is drawn in its colours, once the shader of
 /// the material is compiled on another thread: until then without it. The
 /// colour is a constant read on the GPU, so another colour is the same

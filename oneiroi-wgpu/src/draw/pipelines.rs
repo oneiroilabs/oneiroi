@@ -837,6 +837,23 @@ impl DrawStage {
         self.cache = Some(cache);
     }
 
+    /// Calls `wake` whenever a shader is compiled, on the thread which did,
+    /// for a host which draws only when it is woken: the next frame draws
+    /// with it. Counts for what is compiled in the background from now on.
+    pub fn wake_when_compiled(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.wake = Some(Arc::new(wake));
+    }
+
+    /// Wakes the host, if it asked for that.
+    pub(super) fn woken(&self) -> impl Fn() + Send + 'static + use<> {
+        let wake = self.wake.clone();
+        move || {
+            if let Some(wake) = &wake {
+                wake();
+            }
+        }
+    }
+
     /// Starts compiling the shaders of every one of `drawables` on another
     /// thread, `registry.drawables()` for all there are: first the culling
     /// and the ones of fixed steps, then the ones which pick their own
@@ -919,6 +936,7 @@ impl DrawStage {
                     Job::Cull => Built::Cull(source.cull(&device)),
                 }
             },
+            self.woken(),
             move || {
                 if let Some(cache) = saved {
                     cache.save_or_warn();

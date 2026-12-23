@@ -443,6 +443,7 @@ impl Baker {
             vec![job],
             move |job| build(&device, &samplers, job),
             || {},
+            || {},
         ));
     }
 }

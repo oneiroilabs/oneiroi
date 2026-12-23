@@ -10,7 +10,10 @@ use oneiroi_core::{material::Shaded, node::Items};
 use oneiroi_graph::Carried;
 use oneiroi_nodes::meta::{Hue, Kind};
 
-use crate::document::{Document, PinType, PortView};
+use crate::{
+    document::{Document, PinType, PortView},
+    style::MUTED,
+};
 
 /// The colour of the label of a number: red, green and blue for `x`, `y`
 /// and `z`, as axes are told apart by convention, and grey for anything
@@ -20,7 +23,7 @@ pub fn axis_color(axis: Option<&str>) -> Color {
         Some("x") => 0xf87171,
         Some("y") => 0x4ade80,
         Some("z") => 0x60a5fa,
-        _ => 0xa1a1aa,
+        _ => return MUTED,
     };
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
@@ -135,10 +138,6 @@ pub fn input_look(document: &Document, port: &PortView) -> PinLook {
     }
     look
 }
-
-/// The colour of the label of an input which is required and has nothing
-/// linked, so the node can not run: the red of a broken node.
-pub const MISSING: Color = Color::from_rgb(0.9, 0.2, 0.2);
 
 /// How many a pin carries, in words.
 pub fn count(items: Items) -> &'static str {
