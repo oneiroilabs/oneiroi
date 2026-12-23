@@ -60,7 +60,8 @@ pub struct DrawView {
     /// Steps across every patch of a surface.
     pub sides: u32,
     /// Lets a surface choose its own steps by how large it appears. `rings`
-    /// and `sides` are then only for what can not do that, like a line.
+    /// and `sides` are then only for what can not do that, like a line. Until the
+    /// shader for that is there, every patch gets a few fixed ones.
     pub auto: Option<AutoDetail>,
 }
 

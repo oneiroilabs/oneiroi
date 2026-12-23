@@ -752,13 +752,12 @@ impl DrawStage {
                 };
                 self.hurry(Job::Draw(key));
                 self.hurry(Job::Draw(fixed));
-                // So are their materials, at the same time and not only once
-                // these are there. What is asked for last goes first.
-                if !self.has_slices(preparing.index) {
-                    self.ask_for_material(preparing, kind);
-                    if kind != Kind::Fixed {
-                        self.ask_for_material(preparing, Kind::Fixed);
-                    }
+                // So is its material, at the same time and not only once these
+                // are there.
+                if !self.has_slices(preparing.index)
+                    && let Some(pass) = self.material_pass(preparing, kind)
+                {
+                    self.material_pipeline(preparing, kind, pass);
                 }
                 // While the shader which picks its own detail compiles, the
                 // one of fixed steps draws. Until that one is there as well,
