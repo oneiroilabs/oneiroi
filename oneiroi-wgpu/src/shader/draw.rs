@@ -115,7 +115,7 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
             );
             let _ = writeln!(
                 out,
-                "fn element_has_single_step() -> bool {{\n    return false;\n}}\n"
+                "fn element_has_single_step() -> bool {{\n    return false;\n}}\n\nconst DRAWS_COPIES: bool = false;\n"
             );
         }
         let _ = writeln!(out, "{}\n", drawable.wgsl.trim());
@@ -136,7 +136,9 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
     if lod {
         let _ = writeln!(
             out,
-            "// Never more than there is room for in the sorted list.
+            "const DRAWS_COPIES: bool = true;
+
+// Never more than there is room for in the sorted list.
 fn element_count() -> u32 {{
     return min(visible_copies[0], args.patches / copy_args.slots) * copy_args.slots;
 }}

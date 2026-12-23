@@ -139,9 +139,15 @@ fn device() -> (wgpu::Device, wgpu::Queue, wgpu::AdapterInfo) {
         | wgpu::Features::PIPELINE_CACHE
         | oneiroi_wgpu::images::IMAGE_FEATURES
         | oneiroi_wgpu::FEATURES;
+    let default = wgpu::Limits::default();
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features: adapter.features() & wanted,
-        required_limits: adapter.limits(),
+        // iced asks for no larger buffers than any device has.
+        required_limits: wgpu::Limits {
+            max_storage_buffer_binding_size: default.max_storage_buffer_binding_size,
+            max_buffer_size: default.max_buffer_size,
+            ..adapter.limits()
+        },
         // SAFETY: the editor draws with mesh shaders as well.
         experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
         ..Default::default()
