@@ -8,6 +8,7 @@
 //! never waits for the profiler.
 
 use std::{
+    fs::{File, TryLockError},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::Duration,
@@ -132,7 +133,11 @@ pub fn check(options: &Options, report: &mut dyn FnMut(&Checked)) -> Result<Vec<
     let root = &options.root;
     let base = merge_base(root, &options.base)?;
     let trees = root.join("target").join("perf");
-    let worktree = trees.join("base");
+    let shared = shared(root)?;
+    // Held to the end: another check would check out another base meanwhile,
+    // and measuring two at once says nothing about either.
+    let _alone = alone(&shared)?;
+    let worktree = shared.join("base");
     check_out(root, &worktree, &base)?;
     let wanted = |case: &&Case| {
         let only = options.only.as_ref();
@@ -147,7 +152,7 @@ pub fn check(options: &Options, report: &mut dyn FnMut(&Checked)) -> Result<Vec<
     // Their own directories: cargo takes what one checkout built for up to
     // date in another.
     let after = build(root, &trees.join("build"), &cases)?;
-    let before = build(&worktree, &trees.join("build-base"), &cases)?;
+    let before = build(&worktree, &shared.join("build-base"), &cases)?;
     let held = match &options.panel {
         Some(panel) => Held::stable(panel)?,
         None => None,
@@ -349,6 +354,36 @@ fn merge_base(root: &Path, base: &str) -> Result<String, String> {
         eprintln!("comparing with {base} as it is here: {why}");
     }
     git(root, &["merge-base", "HEAD", base])
+}
+
+/// Where the base is checked out and built: in the first checkout of the
+/// repository, for all of its worktrees. A new worktree would build all
+/// dependencies of the base again otherwise.
+pub(crate) fn shared(root: &Path) -> Result<PathBuf, String> {
+    let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let common = PathBuf::from(git(root, &common)?);
+    // The repository of a submodule, or a bare one, is in no checkout.
+    let first = match common.file_name() {
+        Some(name) if name == ".git" => common.parent().unwrap_or(root),
+        _ => root,
+    };
+    Ok(first.join("target").join("perf"))
+}
+
+/// Waits until no other check runs in `shared`. The next one can start once
+/// the file is dropped, however this one ends.
+pub(crate) fn alone(shared: &Path) -> Result<File, String> {
+    let path = shared.join("lock");
+    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+    std::fs::create_dir_all(shared).map_err(failed)?;
+    let file = File::create(&path).map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => return Ok(file),
+        Err(TryLockError::WouldBlock) => eprintln!("waiting for another check to end"),
+        Err(TryLockError::Error(error)) => return Err(failed(error)),
+    }
+    file.lock().map_err(failed)?;
+    Ok(file)
 }
 
 /// Checks `commit` out in `worktree`, which is only ever used for this.

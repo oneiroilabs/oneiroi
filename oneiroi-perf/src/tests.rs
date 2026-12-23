@@ -1269,3 +1269,53 @@ cp "start-$start" "$ONEIROI_PERF_TIMES""#,
         assert_eq!(record.missing(&labels[..2]), 0);
     }
 }
+
+#[test]
+fn worktrees_share_the_build_of_the_base() {
+    use crate::check::shared;
+    let root = std::env::temp_dir().join(format!("oneiroi-perf-shared-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let git = |at: &str, args: &[&str]| {
+        let mut git = std::process::Command::new("git");
+        git.arg("-C").arg(root.join(at)).args(args);
+        assert!(git.output().unwrap().status.success(), "{args:?}");
+    };
+    std::fs::create_dir_all(root.join("first")).unwrap();
+    // Links in the path of the temporary directory are resolved by git.
+    let first = std::fs::canonicalize(root.join("first")).unwrap();
+    git("first", &["init", "--quiet"]);
+    let empty = ["commit", "--quiet", "--allow-empty", "-m", "a"];
+    let name = ["-c", "user.name=a", "-c", "user.email=a"];
+    git("first", &[&name[..], &empty].concat());
+    git(
+        "first",
+        &["worktree", "add", "--quiet", "--detach", "../second"],
+    );
+
+    for checkout in ["first", "second"] {
+        let shared = shared(&root.join(checkout)).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let shared = std::fs::canonicalize(shared).unwrap();
+        assert_eq!(shared, first.join("target").join("perf"), "{checkout}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_check_waits_for_the_one_which_runs() {
+    use crate::check::alone;
+    let shared = std::env::temp_dir().join(format!("oneiroi-perf-alone-{}", std::process::id()));
+    let running = alone(&shared).unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _next = alone(&shared).unwrap();
+            send.send(()).unwrap();
+        });
+        let early = receive.recv_timeout(std::time::Duration::from_millis(200));
+        assert!(early.is_err(), "both ran at once");
+        drop(running);
+        receive.recv().unwrap();
+    });
+    std::fs::remove_dir_all(&shared).unwrap();
+}
