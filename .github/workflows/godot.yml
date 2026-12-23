@@ -1,0 +1,63 @@
+# The Godot plugin: it takes the bindings of Godot and Godot itself, so it is only
+# checked when something it uses changes.
+name: Godot
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - oneiroi-godot/**
+      - oneiroi/**
+      - oneiroi-core/**
+      - oneiroi-nodes/**
+      - oneiroi-shaders/**
+      - oneiroi-graph/**
+      - oneiroi-meta/**
+      - Cargo.toml
+      - .github/workflows/godot.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: "1.100"
+  CARGO_TERM_COLOR: always
+  GODOT: Godot_v4.8-stable_linux.x86_64
+  GODOT_SHA256: df6cc1aa1dab73ae61bfe9607a4cbcd8e9d8312f1c2792bc7234c2c3bb3b8893
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: oneiroi-godot
+    steps:
+      - uses: actions/checkout@v6
+      - name: Lavapipe and a display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers xvfb libxcursor1 libxinerama1 libxrandr2 libxi6 libxkbcommon0 libgl1
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy, rustfmt
+      - run: cargo fmt --check
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: oneiroi-godot
+      - run: cargo clippy --locked --features check -- -D warnings
+      - run: cargo build --locked --features check
+      - name: Godot
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/godot.zip" "https://github.com/godotengine/godot/releases/download/4.8-stable/$GODOT.zip"
+          echo "$GODOT_SHA256  $RUNNER_TEMP/godot.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+      - name: Run every node on Godot's device
+        run: |
+          godot() { timeout 300 xvfb-run -a "$RUNNER_TEMP/godot/$GODOT" --path check --rendering-driver vulkan --audio-driver Dummy "$@"; }
+          godot --import
+          godot -s check.gd

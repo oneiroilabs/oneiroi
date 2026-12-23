@@ -16,8 +16,9 @@ members = [
     "oneiroi-rgp",
     "oneiroi-perf",
 ]
-# Hosts of the old engine, until they are ported.
-exclude = ["oneiroi-godot", "oneiroi-cpp"]
+# The Godot plugin has a workspace of its own, the other two are hosts of the
+# old engine until they are ported.
+exclude = ["oneiroi-godot", "oneiroi-godot-4.4", "oneiroi-cpp"]
 package.authors = ["kistz (Kilian Strunz)"]
 package.repository = "https://github.com/oneiroilabs/oneiroi"
 package.license = "GPL-3.0-only"

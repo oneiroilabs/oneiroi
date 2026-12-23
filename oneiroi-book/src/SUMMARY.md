@@ -17,6 +17,7 @@
     - [Crates](./design/crates.md)
     - [Files](./design/files.md)
     - [Bevy](./design/bevy.md)
+    - [Godot](./design/godot.md)
     - [What artists see](./design/kinds.md)
     - [One item per node](./design/one-item-per-node.md)
     - [Joins](./design/joins.md)

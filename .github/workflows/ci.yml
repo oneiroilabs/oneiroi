@@ -1,6 +1,6 @@
-# Lints and tests of the engine crates. The Godot and C++ hosts are left out:
-# they still run the old engine. Bevy and the tests on DX12 have workflows of
-# their own, which run when something they use changes. This one runs unless
+# Lints and tests of the engine crates. The old Godot and C++ hosts are left
+# out: they still run the old engine. Bevy, Godot and the tests on DX12 have
+# workflows of their own, which run when something they use changes. This one runs unless
 # only something it does not check changes, so it covers new crates too.
 # Filters are per workflow and not per job: a push to main cancels the run
 # before it, and has to repeat every job of it.
@@ -12,6 +12,7 @@ on:
     paths-ignore:
       - oneiroi-bevy/**
       - oneiroi-godot/**
+      - oneiroi-godot-4.4/**
       - oneiroi-cpp/**
       - oneiroi-book/**
       - benchmarks/**
@@ -19,11 +20,13 @@ on:
       - LICENSE-*
       - .github/workflows/bevy.yml
       - .github/workflows/dx12.yml
+      - .github/workflows/godot.yml
       - .github/workflows/dx12-tests.yml
   pull_request:
     paths-ignore:
       - oneiroi-bevy/**
       - oneiroi-godot/**
+      - oneiroi-godot-4.4/**
       - oneiroi-cpp/**
       - oneiroi-book/**
       - benchmarks/**
@@ -31,6 +34,7 @@ on:
       - LICENSE-*
       - .github/workflows/bevy.yml
       - .github/workflows/dx12.yml
+      - .github/workflows/godot.yml
       - .github/workflows/dx12-tests.yml
   workflow_dispatch:
 

@@ -1,0 +1,243 @@
+//! Checks what the nodes make on a device of Godot against the CPU.
+
+use godot::{classes::RenderingServer, prelude::*};
+use oneiroi::{
+    device::Placing,
+    engine::{Engine, Executor, Instance},
+    graph::{Library, examples},
+    node::{Cardinality, NodeDef, NodeRegistry},
+    nodes,
+    program::{ProgramBuilder, ProgramId, groups_param, prototype_param, total_param},
+    store::Store,
+    types::Scalar,
+};
+
+use crate::device::GodotExecutor;
+
+#[derive(GodotClass)]
+#[class(no_init, base=RefCounted)]
+struct OneiroiCheck {}
+
+#[godot_api]
+impl OneiroiCheck {
+    /// Whether every node and graph makes on the device what it makes on the CPU.
+    /// Says what does not.
+    #[func]
+    fn run() -> bool {
+        let Some(rd) = RenderingServer::singleton().create_local_rendering_device() else {
+            godot_error!("no device");
+            return false;
+        };
+        godot_print!("{}", rd.get_device_name());
+        let mut registry = NodeRegistry::new();
+        nodes::register(&mut registry);
+        let mut executor = GodotExecutor::local(rd);
+        // Else the small examples would be compared with the CPU on the CPU.
+        executor.set_placing(Placing::Device);
+        executor.compile_in_background(registry.iter());
+        executor.wait_for_pipelines();
+        let mut check = Check {
+            // Small pages, so that values are in many of them and the arena grows.
+            gpu: Engine::with_store(executor, Store::with_page_words(1 << 12)),
+            cpu: Engine::default(),
+            failed: 0,
+        };
+        for node in registry.iter() {
+            check.node(node);
+        }
+        for (name, library) in [
+            ("fence", {
+                let mut library = Library::new();
+                library.insert(examples::fence());
+                library
+            }),
+            ("palace", examples::palace()),
+            ("meadow", examples::meadow()),
+        ] {
+            check.graph(&registry, name, &library);
+        }
+        for error in check.gpu.executor().errors() {
+            check.failed += 1;
+            godot_error!("{error}");
+        }
+        let stats = check.gpu.executor().stats();
+        godot_print!("{stats:?}");
+        godot_print!("{} failed", check.failed);
+        check.failed == 0
+    }
+}
+
+struct Check {
+    gpu: Engine<GodotExecutor>,
+    cpu: Engine,
+    failed: usize,
+}
+
+impl Check {
+    /// Every example the kernel of `node` brings along.
+    fn node(&mut self, node: &'static NodeDef) {
+        let Some(kernel) = node.gpu.first() else {
+            return;
+        };
+        let before = self.gpu.executor().stats().gpu;
+        let (on_gpu, on_cpu) = (program(&mut self.gpu, node), program(&mut self.cpu, node));
+        for (index, example) in kernel.examples.iter().enumerate() {
+            let example = example();
+            let (mut a, mut b) = (self.gpu.instantiate(on_gpu), self.cpu.instantiate(on_cpu));
+            set(&mut self.gpu, &mut a, node, &example);
+            set(&mut self.cpu, &mut b, node, &example);
+            let outputs = node.outputs.iter().map(|port| (port.name, port.ty.scalar));
+            let outputs: Vec<_> = outputs.collect();
+            self.compare(
+                &format!("{}, example {index}", node.id),
+                &mut a,
+                &mut b,
+                &outputs,
+            );
+        }
+        // Some examples may be left to the CPU, but not all of them.
+        if self.gpu.executor().stats().gpu == before {
+            self.fail(&format!("{} never ran on the device", node.id));
+        }
+    }
+
+    /// The graph `name` of `library`: many levels, joins and nodes which read what
+    /// others made on the device.
+    fn graph(&mut self, registry: &NodeRegistry, name: &str, library: &Library) {
+        let make = |programs: &mut _| library.program(name, registry, programs).unwrap();
+        let on_gpu = make(self.gpu.programs_mut());
+        let on_cpu = make(self.cpu.programs_mut());
+        let program = self.cpu.programs().get(on_cpu);
+        let outputs: Vec<_> = program
+            .visible_outputs()
+            .map(|output| (output.name.to_string(), program.slot(output.slot).ty.scalar))
+            .collect();
+        let outputs: Vec<_> = outputs.iter().map(|(name, ty)| (&**name, *ty)).collect();
+        let (mut a, mut b) = (self.gpu.instantiate(on_gpu), self.cpu.instantiate(on_cpu));
+        self.compare(name, &mut a, &mut b, &outputs);
+    }
+
+    /// Evaluates both and compares their `outputs`, and the groups of those.
+    fn compare(
+        &mut self,
+        what: &str,
+        a: &mut Instance,
+        b: &mut Instance,
+        outputs: &[(&str, Scalar)],
+    ) {
+        self.gpu.evaluate([&mut *a]);
+        self.cpu.evaluate([&mut *b]);
+        for &(name, scalar) in outputs {
+            let made = self.gpu.fetch::<u32>(a, name).unwrap_or_default().to_vec();
+            let expected = self.cpu.fetch::<u32>(b, name).unwrap_or_default();
+            let mut wrong = differ(scalar, &made, expected);
+            if self.gpu.fetch_groups(a, name) != self.cpu.fetch_groups(b, name) {
+                wrong = Some("the groups differ".into());
+            }
+            // Copies are only right with the shape they are of.
+            let shapes = (
+                self.gpu.prototype_keys(a, name),
+                self.cpu.prototype_keys(b, name),
+            );
+            if let (Some((a, _)), Some((b, _))) = shapes {
+                let made = self.gpu.fetch_key::<u32>(a).unwrap_or_default().to_vec();
+                let expected = self.cpu.fetch_key::<u32>(b).unwrap_or_default();
+                wrong = wrong.or(differ(Scalar::F32, &made, expected));
+            }
+            if let Some(wrong) = wrong {
+                self.fail(&format!("{what}, {name}: {wrong}"));
+            }
+        }
+    }
+
+    fn fail(&mut self, what: &str) {
+        self.failed += 1;
+        godot_error!("{what}");
+    }
+}
+
+/// How `made` is not `expected`, but for how floats are rounded.
+fn differ(scalar: Scalar, made: &[u32], expected: &[u32]) -> Option<String> {
+    if made.len() != expected.len() {
+        return Some(format!("{} words, not {}", made.len(), expected.len()));
+    }
+    let off = |a: u32, b: u32| match scalar {
+        Scalar::F32 => {
+            let (a, b) = (f32::from_bits(a), f32::from_bits(b));
+            match a == b || a.is_nan() && b.is_nan() {
+                true => 0.0,
+                false => (a - b).abs() / (1.0 + b.abs()),
+            }
+        }
+        Scalar::U32 => f32::from(u8::from(a != b)),
+    };
+    let words = made.iter().zip(expected).enumerate();
+    words
+        .map(|(word, (a, b))| (word, off(*a, *b)))
+        // Not a number is wrong too.
+        .find(|(_, off)| !(*off <= 1e-4))
+        .map(|(word, off)| format!("word {word} is {off:e} off"))
+}
+
+/// The node alone, with a parameter for every input. Every output is an
+/// output of the program under the name of its port.
+fn program<E: Executor>(engine: &mut Engine<E>, node: &'static NodeDef) -> ProgramId {
+    let mut b = ProgramBuilder::new(node.id);
+    let inputs: Vec<_> = node
+        .inputs
+        .iter()
+        .map(|port| {
+            let default = port.default.words();
+            match port.cardinality {
+                Cardinality::One => b.param_one(port.name, port.ty, default),
+                Cardinality::Many => b.param_words(port.name, port.ty, default),
+                Cardinality::Grouped => b.param_grouped(port.name, port.ty, default),
+            }
+        })
+        .collect();
+    let outputs = b.node(node, &inputs).unwrap();
+    for (port, slot) in node.outputs.iter().zip(outputs) {
+        b.output(port.name, slot);
+    }
+    engine.add_program(b.finish())
+}
+
+/// Hands the words of an example to the parameters, see
+/// [`GpuKernel::examples`](oneiroi::node::GpuKernel::examples).
+fn set<E: Executor>(
+    engine: &mut Engine<E>,
+    instance: &mut Instance,
+    node: &NodeDef,
+    example: &[Vec<u32>],
+) {
+    let grouped = node
+        .inputs
+        .iter()
+        .filter(|port| port.cardinality == Cardinality::Grouped);
+    // The shapes of instances come behind all offsets, see `NodeDef::all_inputs`.
+    let shapes = node
+        .inputs
+        .iter()
+        .filter(|port| port.ty.prototype.is_some())
+        .flat_map(|port| {
+            let shape = prototype_param(port.name);
+            [shape.clone(), groups_param(&shape), total_param(port.name)]
+        });
+    let names = node
+        .inputs
+        .iter()
+        .map(|port| port.name.to_string())
+        .chain(grouped.map(|port| groups_param(port.name)))
+        .chain(shapes);
+    let mut given = 0;
+    for (name, words) in names.zip(example) {
+        engine.set_param_words(instance, &name, words).unwrap();
+        given += 1;
+    }
+    assert_eq!(
+        given,
+        example.len(),
+        "`{}` has an example with too many inputs",
+        node.id
+    );
+}
