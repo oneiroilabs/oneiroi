@@ -457,5 +457,11 @@ pub fn measure_gpu(
 ) -> Measurement {
     let mut executor = GpuExecutor::new(device.clone(), queue.clone());
     executor.set_placing(placing);
+    if let Ok(word) = std::env::var("PRICE_WORD") {
+        executor.set_prices(oneiroi_core::cost::Prices {
+            word: word.parse().unwrap(),
+            ..Default::default()
+        });
+    }
     measure(Engine::new(executor), scenario, size, settings)
 }
