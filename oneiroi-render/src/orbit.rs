@@ -1,5 +1,7 @@
 use glam::{Mat4, Vec3};
 
+/// A camera which turns around what it looks at. The world is right-handed: seen
+/// from its front, where `z` points at the camera, `x` goes to the right and `y` up.
 #[derive(Debug, Clone, Copy)]
 pub struct OrbitCamera {
     target: glam::Vec3,
@@ -51,13 +53,13 @@ impl OrbitCamera {
     }
 
     fn view_matrix(&self) -> Mat4 {
-        Mat4::look_at_lh(self.position(), self.target, Vec3::Y)
+        Mat4::look_at_rh(self.position(), self.target, Vec3::Y)
     }
 
     pub fn view_projection(&self, aspect_ratio: f32) -> Mat4 {
         let view = self.view_matrix();
         let projection =
-            Mat4::perspective_infinite_reverse_lh(45.0f32.to_radians(), aspect_ratio, 0.1);
+            Mat4::perspective_infinite_reverse_rh(45.0f32.to_radians(), aspect_ratio, 0.1);
         projection * view
     }
 
@@ -80,5 +82,25 @@ impl OrbitCamera {
 
     pub fn dragging(&self) -> bool {
         self.dragging
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oneiroi_wgpu::shader::mirrors;
+
+    use super::*;
+
+    #[test]
+    fn the_world_is_seen_right_handed() {
+        // At yaw and pitch zero it looks from `+z`.
+        let mut camera = OrbitCamera::default();
+        let seen = |point| camera.view_projection(1.5).project_point3(point);
+        assert!(seen(Vec3::X).x > 0.0 && seen(Vec3::Y).y > 0.0);
+        // Reversed depth: what is nearer is larger.
+        assert!(seen(Vec3::Z).z > seen(-Vec3::Z).z);
+
+        camera.yaw_pitch_delta(2.3, -0.7);
+        assert!(!mirrors(camera.view_projection(1.5)));
     }
 }
