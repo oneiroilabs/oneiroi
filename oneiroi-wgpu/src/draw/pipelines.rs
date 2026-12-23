@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use oneiroi_core::{
@@ -276,29 +276,48 @@ pub(super) fn compile_material(
 /// and some do that again for every new pipeline of the same shader, WARP
 /// for one, at up to a minute each for the largest shaders.
 #[derive(Clone, Default)]
-pub struct SharedPipelines(Arc<Mutex<Shared>>);
+pub struct SharedPipelines(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
     /// What the stages draw into, set by the first which compiles.
-    target: Option<Target>,
-    draw: HashMap<DrawKey, Result<Pipeline, ShaderError>>,
-    materials: HashMap<MaterialKey, Result<Pipeline, ShaderError>>,
-    cull: Option<CullPipelines>,
-    scatter: HashMap<&'static str, Result<ScatterPipelines, ShaderError>>,
+    target: OnceLock<Target>,
+    draw: Once<DrawKey, Result<Pipeline, ShaderError>>,
+    materials: Once<MaterialKey, Result<Pipeline, ShaderError>>,
+    cull: OnceLock<CullPipelines>,
+    scatter: Once<&'static str, Result<ScatterPipelines, ShaderError>>,
 }
 
 impl SharedPipelines {
-    /// Held while compiling, so that what one stage compiles another only
-    /// waits for instead of compiling it again.
-    fn lock(&self, target: Target) -> std::sync::MutexGuard<'_, Shared> {
-        let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let used = *shared.target.get_or_insert(target);
+    fn of(&self, target: Target) -> &Shared {
+        let used = *self.0.target.get_or_init(|| target);
         assert_eq!(
             used, target,
             "stages which share their pipelines draw into the same format"
         );
-        shared
+        &self.0
+    }
+}
+
+/// What is made once for each key, on whichever thread asks for it first.
+struct Once<K, T>(Mutex<HashMap<K, Arc<OnceLock<T>>>>);
+
+impl<K, T> Default for Once<K, T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<K: Eq + Hash, T: Clone> Once<K, T> {
+    /// What there is for `key`, made with `make` if nobody did yet. Only who
+    /// asks for the same key waits for that: different ones are made at the
+    /// same time, by as many threads as ask.
+    fn get(&self, key: K, make: impl FnOnce() -> T) -> T {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = all.entry(key).or_default().clone();
+        // Not held while it is made.
+        drop(all);
+        one.get_or_init(make).clone()
     }
 }
 
@@ -321,12 +340,9 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return compile(device, self.target, self.cache, drawable, kind);
         };
-        let mut shared = shared.lock(self.target);
-        shared
-            .draw
-            .entry(DrawKey::new(drawable, kind))
-            .or_insert_with(|| compile(device, self.target, self.cache, drawable, kind))
-            .clone()
+        let make = || compile(device, self.target, self.cache, drawable, kind);
+        let shared = shared.of(self.target);
+        shared.draw.get(DrawKey::new(drawable, kind), make)
     }
 
     /// [`compile_material`], or what was compiled for another stage.
@@ -338,23 +354,16 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return compile_material(device, self.target, self.cache, job);
         };
-        let mut shared = shared.lock(self.target);
-        shared
-            .materials
-            .entry(job.key)
-            .or_insert_with(|| compile_material(device, self.target, self.cache, job))
-            .clone()
+        let make = || compile_material(device, self.target, self.cache, job);
+        shared.of(self.target).materials.get(job.key, make)
     }
 
     pub(super) fn cull(self, device: &wgpu::Device) -> CullPipelines {
         let Some(shared) = self.shared else {
             return CullPipelines::new(device, self.cache);
         };
-        let mut shared = shared.lock(self.target);
-        shared
-            .cull
-            .get_or_insert_with(|| CullPipelines::new(device, self.cache))
-            .clone()
+        let make = || CullPipelines::new(device, self.cache);
+        shared.of(self.target).cull.get_or_init(make).clone()
     }
 
     pub(super) fn scatter(
@@ -365,12 +374,8 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return ScatterPipelines::new(device, self.cache, source);
         };
-        let mut shared = shared.lock(self.target);
-        shared
-            .scatter
-            .entry(source.ty.name)
-            .or_insert_with(|| ScatterPipelines::new(device, self.cache, source))
-            .clone()
+        let make = || ScatterPipelines::new(device, self.cache, source);
+        shared.of(self.target).scatter.get(source.ty.name, make)
     }
 }
 
@@ -741,12 +746,20 @@ impl DrawStage {
                 // What is on screen is compiled before everything else: the
                 // shader of fixed steps, then the one which picks its own
                 // detail.
-                self.hurry(Job::Draw(key));
                 let fixed = DrawKey {
                     kind: Kind::Fixed,
                     ..key
                 };
+                self.hurry(Job::Draw(key));
                 self.hurry(Job::Draw(fixed));
+                // So are their materials, at the same time and not only once
+                // these are there. What is asked for last goes first.
+                if !self.has_slices(preparing.index) {
+                    self.ask_for_material(preparing, kind);
+                    if kind != Kind::Fixed {
+                        self.ask_for_material(preparing, Kind::Fixed);
+                    }
+                }
                 // While the shader which picks its own detail compiles, the
                 // one of fixed steps draws. Until that one is there as well,
                 // nothing is drawn.
@@ -942,5 +955,55 @@ impl DrawStage {
                 unreachable!("the job of the culling builds the culling")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    use super::*;
+
+    /// Two pipelines are compiled at the same time, or the driver would be used
+    /// by one thread at a time and what is on screen would wait for the rest.
+    #[test]
+    fn different_keys_are_made_at_the_same_time() {
+        let once = Once::default();
+        let ((left, from_left), (right, from_right)) = (mpsc::channel(), mpsc::channel());
+        // Each is only done once the other was started.
+        let meet = |mine: mpsc::Sender<()>, other: mpsc::Receiver<()>| {
+            mine.send(()).unwrap();
+            other.recv_timeout(Duration::from_secs(10)).is_ok()
+        };
+        let once = &once;
+        let (left, right) = std::thread::scope(|scope| {
+            let left = scope.spawn(move || once.get(0, || meet(left, from_right)));
+            let right = scope.spawn(move || once.get(1, || meet(right, from_left)));
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        assert!(left && right);
+    }
+
+    /// Who asks for what another thread is making waits for it, and does not
+    /// make it again.
+    #[test]
+    fn the_same_key_is_made_once() {
+        let once = &Once::default();
+        let (started, wait_started) = mpsc::channel();
+        let (go, wait_go) = mpsc::channel::<()>();
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(move || {
+                once.get(0, || {
+                    started.send(()).unwrap();
+                    wait_go.recv().unwrap();
+                    1
+                })
+            });
+            wait_started.recv().unwrap();
+            let second = scope.spawn(move || once.get(0, || 2));
+            go.send(()).unwrap();
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_eq!((first, second), (1, 1));
     }
 }
