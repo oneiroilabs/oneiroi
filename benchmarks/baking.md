@@ -87,6 +87,26 @@ scenes), Vulkan, 5 starts of each which took turns, the clock free. "Other image
 They were 16 views and are one now. On DX12 they still are 16, and nothing changed
 (one start).
 
+**Why the main pass got slower** (captures of both, at a lower clock, where the pass went
+from 230 to 258 µs): each pixel now looks up what the 16 draws knew before.
+
+| | main | #149 |
+|---|---|---|
+| Draws | 16 | 1 |
+| Pixel waves, and how long each lives | 32,742, 2.97 µs | 32,765, 3.79 µs |
+| Clocks of a pixel wave | 6,162 | 8,040 |
+| of which finding its image | none | 365 |
+| of which the constants, and the wait for the image | 219 | 1,293 |
+| of which reading the image, with the loop around it | 80 | 92 |
+| Buffer loads of a pixel wave | 9 | 17 |
+
+- **It is the constants, not the image.** They are the same in this scene, but the shader
+  for other images reads them for each pixel as well. A wave waits for where they are,
+  and then for what they are.
+- **The loop around the image read costs nothing here**: it ran 1.06 times for each wave,
+  since nearly all of them see one image.
+- About 430 of the 1,880 clocks are not explained. They are spread over the whole shader.
+
 Equal entities, entities in other colours, trees, and one entity which fills the
 picture, with single values or with an image, are within 0.001 ms in every pass. So is
 the editor (`oneiroi-perf check`, clock held, `d529dd0` against `6b0993a`): its passes

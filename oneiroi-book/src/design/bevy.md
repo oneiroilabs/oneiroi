@@ -281,8 +281,10 @@ images share one.
 
 An image which is not the same for a whole draw costs more: AMD's hardware reads one
 image at a time, so the compiler puts a loop around each read, once for each image in a
-wave. So there are three shaders, for materials which are the same for all values, have
-other constants, or other images as well.
+wave. Where nearly every wave sees one image, that loop costs nothing. What does is
+that each pixel waits for where its images and its constants are, and then for the
+constants. So there are three shaders, for materials which are the same for all values,
+have other constants, or other images as well.
 
 By AMD's RDNA Performance Guide, *avoid just in time compilation of PSOs*: they are
 compiled on another thread, and only used once they are there.
@@ -382,7 +384,8 @@ and the CPU frame rises from 3.0 to 3.8, since each baked material is a view the
 
 500 entities with one of 16 images each went from 2.2 ms of CPU to 1.6, and from 0.83 ms
 of GPU to 0.63, as one view instead of 16. The main pass alone got slower, from 0.267 to
-0.302 ms.
+0.302 ms, since each pixel looks up its image and its constants (captures:
+`benchmarks/baking.md`).
 
 Few entities in other colours cost a little more on the GPU than on their own: two of
 them with one filling the picture take 0.07 ms more, with shadows. About half is the
@@ -431,6 +434,7 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | Sharing a view only from a dozen entities on | By our estimate the GPU breaks even there: a view of its own costs it about 5 µs for each entity with shadows, sharing one 70 µs at most. But the CPU gains 20 µs with each entity, and the picture would switch shaders whenever one appears or goes |
 | Baking in every camera | Each would bake the same again and hold it, 21 MB for one of 1024² |
 | Baking right when a material appears, as the editor does | Something has to stand in until its shader is there. In the editor that is a grey material, in a game it would be seen |
+| A fourth shader, for other images with the same constants | It would save up to half of the 0.035 ms which 500 entities with other images cost more in the main pass, for one more shader to compile for each material. Not tried |
 | Baking everything which can be | A material of one image file would take three times the memory, and could be coarser |
 | One shader which culls copies in the editor and entities in Bevy | It took 30 registers instead of 20, and 2.5 µs more in the palace, where nothing has places. They are two now |
 | Entities as instances of the graph | It would evaluate a graph again for every entity that moves |
