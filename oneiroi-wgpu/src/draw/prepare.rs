@@ -390,6 +390,7 @@ impl DrawStage {
             queue,
             ..
         } = *preparing;
+        crate::shown(format!("{} {} {:?} material={}", if self.is_shadow_view(index) {"shadow"} else {"camera"}, key.ty, key.kind, materials.any()));
         let Some(pipeline) = &self.pipelines[&key] else {
             return;
         };
