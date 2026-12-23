@@ -30,8 +30,9 @@
 //! Compares the branch which is checked out with where it left `--base`
 //! (default `origin/main`), over the cases of [`oneiroi_perf::check`]. A
 //! case is captured on both only if it got slower. The times are kept in
-//! `benchmarks/frames`, to be committed with the branch. Without the panel
-//! it only times, at whatever clocks the GPU picks, and keeps nothing.
+//! `benchmarks/frames`, to be committed with the branch, unless something
+//! is not committed yet. Without the panel it only times, at whatever clocks
+//! the GPU picks, and keeps nothing. It exits with 2 if something got slower.
 //!
 //! `cargo run --release -p oneiroi-perf -- compare <before.json>
 //! <after.json> [--json]` compares two runs kept before.
@@ -236,6 +237,9 @@ fn collect(job: &Job, timed: &Timed, clocks: Clocks) -> Result<Run, String> {
     Ok(run)
 }
 
+/// What the program exits with when a check found something slower.
+const SLOWER: i32 = 2;
+
 fn check_branch(args: &[String]) -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut options = Options {
@@ -268,6 +272,9 @@ fn check_branch(args: &[String]) -> Result<(), String> {
     println!("{}", report::check(&checked));
     if let Some(kept) = check::keep(&options.root.join("benchmarks/frames"), &checked)? {
         println!("The times are kept in {}.", kept.display());
+    }
+    if checked.iter().any(|checked| checked.slower()) {
+        std::process::exit(SLOWER);
     }
     Ok(())
 }

@@ -7,7 +7,7 @@
 //!
 //! Drives with `oneiroi-perf run`, see `oneiroi_perf::times`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use glam::{Affine3A, Vec3};
 use oneiroi_core::{
@@ -20,7 +20,7 @@ use oneiroi_nodes::{
     curve::{ControlPoint, NURBS_BATCH, SWEEP_BATCH, TubePatch, nurbs::CurveSegment, polyline},
     primitive::CIRCLE,
 };
-use oneiroi_perf::times::{HOLD, TIMES, Times};
+use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};
 use oneiroi_wgpu::{AutoDetail, DrawSource, DrawView, GpuExecutor, shader::LodColors};
 
@@ -335,13 +335,13 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    let hold = Hold::asked();
     let mut bench = Bench::new(case, tubes);
-    if let Ok(held) = std::env::var(HOLD) {
-        let seconds = held.parse().expect("seconds to hold the case for");
-        let until = Instant::now() + Duration::from_secs(seconds);
-        while Instant::now() < until {
+    if let Some(hold) = hold {
+        for _ in 0..WARM {
             bench.frame(case);
         }
+        hold.draw(|| bench.frame(case));
         return;
     }
     let times = bench.measure(case);

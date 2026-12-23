@@ -884,8 +884,8 @@ fn runs_of_different_setups_are_doubted() {
             Doubt::Device,
             Doubt::Clocks,
             Doubt::Benchmark,
-            Doubt::Speed,
-            Doubt::NoTimestamps
+            Doubt::NoTimestamps,
+            Doubt::Speed
         ]
     );
     // Captures against captures, never against timestamps: the captured
@@ -1110,6 +1110,31 @@ echo capture > "$2""#;
         assert_eq!((count("14000"), count("3000")), (2, 2), "{log}");
     }
 
+    #[test]
+    fn a_benchmark_which_had_not_settled_is_captured_again_later() {
+        let (mut job, log) = job("settles", PANEL);
+        job.warm = Some(Duration::from_millis(100));
+        // Says how far it is, and takes a second.
+        job.benchmark = job.benchmark.with_file_name("slow");
+        script(
+            &job.benchmark,
+            r#"echo settling > "$ONEIROI_PERF_STATE"; sleep 1
+printf settled > "$ONEIROI_PERF_STATE"; exec sleep "$ONEIROI_PERF_HOLD""#,
+        );
+        drive::capture(&job, Duration::ZERO, &|_| Ok(0)).unwrap();
+        // The first one was too early, those after it are not.
+        assert_eq!(dispatches(&log), [100, 100, 100]);
+        let log = std::fs::read_to_string(log).unwrap();
+        let delays: Vec<u64> = log
+            .lines()
+            .filter_map(|line| line.split_once("capture-delay "))
+            .map(|(_, rest)| rest.split(' ').next().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(delays[0], 100);
+        assert!((1500..10_000).contains(&delays[1]), "{delays:?}");
+        assert_eq!(delays[2], delays[1]);
+    }
+
     /// Checks a case whose pass `Prepass` takes 100 µs before, and each of
     /// `after` in turn after, and how many captures that took.
     fn check(name: &str, after: &[f64], clocks: Clocks) -> (Checked, usize) {
@@ -1222,6 +1247,12 @@ cp "start-$start" "$ONEIROI_PERF_TIMES""#,
             None
         );
         checked.after.clocks = Clocks::Stable;
+        checked.after.commit = "b-dirty".into();
+        assert_eq!(
+            check::keep(&root, std::slice::from_ref(&checked)).unwrap(),
+            None
+        );
+        checked.after.commit = "b".into();
         check::keep(&root, &[checked]).unwrap();
         let history = History::load(&root, "Test GPU").unwrap();
         assert_eq!(history.cases.keys().collect::<Vec<_>>(), ["case", "other"]);

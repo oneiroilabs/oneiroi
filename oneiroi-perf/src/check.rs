@@ -215,10 +215,12 @@ pub fn check_case(
     };
     let Some(before) = before else {
         let timed = drive::time(std::slice::from_ref(after.job))?;
+        let run = run(&after, &timed[0])?;
+        save(after.job, &run)?;
         return Ok(Checked {
             case: name.into(),
             before: None,
-            after: run(&after, &timed[0])?,
+            after: run,
             changes: None,
             passing: Vec::new(),
         });
@@ -275,9 +277,7 @@ pub fn check_case(
     }
     let [before_run, after_run] = runs;
     for (job, run) in jobs.iter().zip([&before_run, &after_run]) {
-        let path = job.out.join("run.json");
-        let text = serde_json::to_string(run).expect("plain data");
-        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+        save(job, run)?;
     }
     Ok(Checked {
         case: name.into(),
@@ -288,14 +288,26 @@ pub fn check_case(
     })
 }
 
+/// Writes `run` next to what `job` left behind.
+fn save(job: &Job, run: &Run) -> Result<(), String> {
+    let path = job.out.join("run.json");
+    let text = serde_json::to_string(run).expect("plain data");
+    std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// What the whole frame is called where passes are.
 pub const FRAME: &str = "whole frame";
 
+/// At the end of a commit something was changed since.
+const DIRTY: &str = "-dirty";
+
 /// Keeps the times of `checked` for later in `directory`, and says where.
-/// `None` if they were not measured at held clocks: those can not be
-/// compared with others.
+/// `None` if they were not measured at held clocks, as those can not be
+/// compared with others, or are of no commit.
 pub fn keep(directory: &Path, checked: &[Checked]) -> Result<Option<PathBuf>, String> {
-    let steady = checked.iter().filter(|c| c.after.clocks == Clocks::Stable);
+    let steady = checked
+        .iter()
+        .filter(|c| c.after.clocks == Clocks::Stable && !c.after.commit.ends_with(DIRTY));
     let mut history: Option<History> = None;
     for checked in steady {
         let device = checked.after.times.first().map(|t| t.device.clone());
@@ -351,8 +363,17 @@ fn check_out(root: &Path, worktree: &Path, commit: &str) -> Result<(), String> {
     git(root, &add).map(drop)
 }
 
+/// The commit checked out in `root`, marked if something was changed since:
+/// times which are kept don't count, they change with every check.
 fn describe(root: &Path) -> String {
-    git(root, &["describe", "--always", "--dirty"]).unwrap_or("unknown".into())
+    let Ok(commit) = git(root, &["describe", "--always"]) else {
+        return "unknown".into();
+    };
+    let changed = ["status", "--porcelain", "--", ".", ":!benchmarks"];
+    match git(root, &changed) {
+        Ok(changed) if changed.is_empty() => commit,
+        _ => commit + DIRTY,
+    }
 }
 
 /// Builds the benchmarks of `cases` in the checkout `root`, and where each

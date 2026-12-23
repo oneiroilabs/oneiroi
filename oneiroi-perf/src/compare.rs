@@ -158,16 +158,18 @@ pub fn compare(before: &Run, after: &Run) -> Comparison {
     if before.benchmark != after.benchmark {
         doubts.push(Doubt::Benchmark);
     }
-    let speed = |run: &Run| median(run.captures.iter().map(|c| c.clock_mhz).collect());
-    if let Some((a, b)) = speed(before).zip(speed(after))
-        && (a - b).abs() > a * LEAST_SHARE
-    {
-        doubts.push(Doubt::Speed);
-    }
     // Times of a capture and timestamps don't compare: both or neither.
     let timed = !before.times.is_empty() && !after.times.is_empty();
     if !timed {
         doubts.push(Doubt::NoTimestamps);
+        // The clocks of a capture are its own, whatever they are held at:
+        // they only matter to times which are of captures.
+        let speed = |run: &Run| median(run.captures.iter().map(|c| c.clock_mhz).collect());
+        if let Some((a, b)) = speed(before).zip(speed(after))
+            && (a - b).abs() > a * LEAST_SHARE
+        {
+            doubts.push(Doubt::Speed);
+        }
     }
     let values = |run: &Run, label: Option<&str>| -> Vec<f64> {
         if timed {
