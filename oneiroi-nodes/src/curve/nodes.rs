@@ -446,13 +446,13 @@ node! {
             port PortDecl::new::<CurveSegment>("segments").required().one(), "Curve";
             /// How many frames, from the start of the curve to its end. Used only
             /// without `t` and `spacing`.
-            port PortDecl::new::<u32>("count").with_default(&[32u32]).one();
+            port PortDecl::new::<u32>("count").with_default(&[32u32]).one() => Count;
             /// The distance between two frames along the curve, from its start. A
             /// longer curve gets more frames. `0` turns it off.
-            port PortDecl::new::<f32>("spacing").with_default(&[0.0f32]).one();
+            port PortDecl::new::<f32>("spacing").with_default(&[0.0f32]).one() => Size;
             /// Where the frames are, as fractions of the length of the curve: `0` is
             /// its start, `1` its end.
-            port PortDecl::new::<f32>("t"), "Positions";
+            port PortDecl::new::<f32>("t"), "Positions" => Fraction;
         }
         outputs {
             /// The frames, from the start of the curve to its end.
@@ -682,7 +682,7 @@ node! {
             /// The curves to move.
             port PortDecl::new::<CurveSegment>("segments").required().grouped(), "Curves";
             /// How far to move them, the same for every curve.
-            port PortDecl::new::<Vec3>("offset").with_default(&[Vec3::ZERO]).one();
+            port PortDecl::new::<Vec3>("offset").with_default(&[Vec3::ZERO]).one() => Length;
         }
         outputs {
             /// The moved curves, grouped like the ones which came in.

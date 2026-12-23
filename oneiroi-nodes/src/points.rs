@@ -33,12 +33,12 @@ node! {
         version: 1,
         inputs {
             /// Where the first point is.
-            port PortDecl::new::<Vec3>("from").with_default(&[Vec3::ZERO]).one();
+            port PortDecl::new::<Vec3>("from").with_default(&[Vec3::ZERO]).one() => Length;
             /// Where the last point is.
-            port PortDecl::new::<Vec3>("to").with_default(&[Vec3::new(10.0, 0.0, 0.0)]).one();
+            port PortDecl::new::<Vec3>("to").with_default(&[Vec3::new(10.0, 0.0, 0.0)]).one() => Length;
             /// How many points, with the ones at both ends. A single one is at
             /// the start.
-            port PortDecl::new::<u32>("count").with_default(&[10u32]).one();
+            port PortDecl::new::<u32>("count").with_default(&[10u32]).one() => Count;
         }
         outputs {
             /// The points, from the start of the line to its end.
@@ -87,16 +87,16 @@ node! {
         version: 1,
         inputs {
             /// How many points along `x`.
-            port PortDecl::new::<u32>("count_x").with_default(&[10u32]).one();
+            port PortDecl::new::<u32>("count_x").with_default(&[10u32]).one() => Count;
             /// How many points along `z`.
-            port PortDecl::new::<u32>("count_z").with_default(&[10u32]).one();
+            port PortDecl::new::<u32>("count_z").with_default(&[10u32]).one() => Count;
             /// How far apart the rows and the columns are.
-            port PortDecl::new::<f32>("spacing").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("spacing").with_default(&[1.0f32]).one() => Size;
             /// How far points move off their place: `0` not at all, `1` to
             /// anywhere in their cell.
-            port PortDecl::new::<f32>("jitter").with_default(&[0.0f32]).one();
+            port PortDecl::new::<f32>("jitter").with_default(&[0.0f32]).one() => Fraction;
             /// Another seed moves the points to other places.
-            port PortDecl::new::<u32>("seed").with_default(&[0u32]).one();
+            port PortDecl::new::<u32>("seed").with_default(&[0u32]).one() => Seed;
         }
         outputs {
             /// The points, row by row: along `x` first, then along `z`.
@@ -148,9 +148,9 @@ node! {
         version: 1,
         inputs {
             /// How far the points are from the middle, which is the origin.
-            port PortDecl::new::<f32>("radius").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("radius").with_default(&[1.0f32]).one() => Size;
             /// How many points.
-            port PortDecl::new::<u32>("count").with_default(&[8u32]).one();
+            port PortDecl::new::<u32>("count").with_default(&[8u32]).one() => Count;
         }
         outputs {
             /// The points, from the one along `x` on towards `z`.

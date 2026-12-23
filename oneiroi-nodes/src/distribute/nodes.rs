@@ -55,9 +55,9 @@ generic_node! {
             port GenericPort::implementing("shape", DISTRIBUTABLE).grouped().required();
             /// How many points there are per unit of area, or of length on a
             /// curve.
-            port GenericPort::exact::<f32>("density").with_default(&[DEFAULT_DENSITY]).one();
+            port GenericPort::exact::<f32>("density").with_default(&[DEFAULT_DENSITY]).one() => Factor;
             /// Another seed spreads other points.
-            port GenericPort::exact::<u32>("seed").with_default(&[0u32]).one();
+            port GenericPort::exact::<u32>("seed").with_default(&[0u32]).one() => Seed;
             /// Where a point is in its cell: anywhere (`random`), on a lattice
             /// which gets finer as density grows (`grid`), or on the lattice
             /// moved off it by up to `jitter` (`grid_random`).
@@ -68,7 +68,7 @@ generic_node! {
             port GenericPort::exact::<u32>("spacing").choices(Spacing::CHOICES);
             /// How far `grid_random` moves points off the lattice, from 0 to 1
             /// of half a step.
-            port GenericPort::exact::<f32>("jitter").with_default(&[1.0f32]).one();
+            port GenericPort::exact::<f32>("jitter").with_default(&[1.0f32]).one() => Fraction;
             /// Which part of the shape: what bounds it (`outline`). Inside
             /// solids and along edges are to come.
             port GenericPort::exact::<u32>("domain").choices(Domain::CHOICES);

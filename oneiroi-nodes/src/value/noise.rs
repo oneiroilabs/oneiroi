@@ -121,17 +121,17 @@ generic_node! {
             /// The points.
             port GenericPort::implementing("vectors", VECTOR).required();
             /// How many bumps there are per unit: larger is finer.
-            port GenericPort::implementing("scale", NUMBER).with_default(&[1.0f32]).one();
+            port GenericPort::implementing("scale", NUMBER).with_default(&[1.0f32]).one() => Factor;
             /// How many finer octaves are added on top, up to `15`. A fraction
             /// adds the last one partly.
-            port GenericPort::implementing("detail", NUMBER).with_default(&[2.0f32]).one();
+            port GenericPort::implementing("detail", NUMBER).with_default(&[2.0f32]).one() => Factor;
             /// How strong each octave is against the one before: `0` adds
             /// nothing, `1` as much.
-            port GenericPort::implementing("roughness", NUMBER).with_default(&[0.5f32]).one();
+            port GenericPort::implementing("roughness", NUMBER).with_default(&[0.5f32]).one() => Fraction;
             /// After how many bumps it repeats, along every axis: `0` never.
             /// Noise which repeats can be baked into an image of one repeat
             /// where a material reads it at its UV in meters.
-            port GenericPort::implementing("tile", NUMBER).with_default(&[0.0f32]).one();
+            port GenericPort::implementing("tile", NUMBER).with_default(&[0.0f32]).one() => Factor;
         }
         outputs {
             /// The numbers, one for every point.

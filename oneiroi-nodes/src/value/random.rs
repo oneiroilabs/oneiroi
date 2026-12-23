@@ -23,13 +23,13 @@ node! {
         version: 1,
         inputs {
             /// How many numbers.
-            port PortDecl::new::<u32>("count").with_default(&[1u32]).one();
+            port PortDecl::new::<u32>("count").with_default(&[1u32]).one() => Count;
             /// The smallest one can be.
             port PortDecl::new::<f32>("minimum").with_default(&[0.0f32]).one();
             /// The largest one can be.
             port PortDecl::new::<f32>("maximum").with_default(&[1.0f32]).one();
             /// Another seed gives other numbers.
-            port PortDecl::new::<u32>("seed").with_default(&[0u32]).one();
+            port PortDecl::new::<u32>("seed").with_default(&[0u32]).one() => Seed;
         }
         outputs {
             /// The numbers.
