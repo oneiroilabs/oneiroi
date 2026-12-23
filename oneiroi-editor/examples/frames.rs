@@ -4,6 +4,9 @@
 //! `cargo run --release -p oneiroi-editor --example frames -- <graph>
 //! <overview|across|close> [<width>x<height>]`
 //!
+//! Besides the graphs of the example there is `forest`: the meadow with 400
+//! trees of each kind, more copies than any of them has.
+//!
 //! Every frame is the same, and waited for. Drives with `oneiroi-perf run`
 //! and is one of the cases of `oneiroi-perf check`.
 
@@ -19,6 +22,7 @@ use oneiroi_editor::{
     document::Document,
     preview::{CameraState, Detail, Preview, PreviewPipeline},
 };
+use oneiroi_graph::NodeKind;
 use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::orbit::OrbitCamera;
 use oneiroi_wgpu::shader::LodColors;
@@ -31,6 +35,9 @@ const SIZE: (u32, u32) = (2560, 1440);
 /// frames late have settled by then.
 const WARM: usize = 30;
 const FRAMES: usize = 100;
+/// The meadow with [`TREES`] by as many trees of each kind.
+const FOREST: &str = "forest";
+const TREES: &str = "20";
 /// How long shaders may take to compile. One which never gets done would
 /// hold up everything after it.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -87,6 +94,30 @@ fn case() -> Option<Case> {
         view,
         size,
     })
+}
+
+/// The example with `graph` open. `None` if there is no such graph.
+fn open(graph: &str) -> Option<Document> {
+    let mut document = Document::example();
+    let name = match graph {
+        FOREST => "meadow",
+        graph => graph,
+    };
+    if document.current() != name && !document.open(name) {
+        return None;
+    }
+    if graph == FOREST {
+        let nodes = document.graph().nodes();
+        let grids = nodes.filter(|(_, node)| node.kind == NodeKind::Node("points.grid".into()));
+        let grids: Vec<_> = grids.map(|(id, _)| id).collect();
+        assert_eq!(grids.len(), 2, "a grid for each kind of tree");
+        for grid in grids {
+            for input in ["count_x", "count_z"] {
+                assert!(document.set_input(grid, input, TREES));
+            }
+        }
+    }
+    Some(document)
 }
 
 /// A device with what the one of the editor has, see the fork of iced.
@@ -218,11 +249,11 @@ fn main() {
         std::process::exit(2);
     };
     let hold = Hold::asked();
-    let mut document = Document::example();
-    if document.current() != graph && !document.open(&graph) {
-        eprintln!("there is no graph `{graph}`: {:?}", document.graphs());
+    let Some(document) = open(&graph) else {
+        let graphs = Document::example().graphs();
+        eprintln!("there is no graph `{graph}`: {FOREST:?}, {graphs:?}");
         std::process::exit(2);
-    }
+    };
     assert!(document.error().is_none(), "{:?}", document.error());
 
     let (device, queue, info) = device();
