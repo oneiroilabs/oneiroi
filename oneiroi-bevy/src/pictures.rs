@@ -1165,7 +1165,31 @@ fn trees_are_drawn_at_once() {
         (2, at(-0.8, -0.8, 0.3, [0.5, 1.0, 0.7])),
         (0, at(0.7, -0.7, -0.4, [-0.7, 0.5, 0.6])),
     ];
-    let entities = places.map(|(kind, at)| studio.spawn(trees[kind], at));
+    let first = studio.spawn(trees[places[0].0], places[0].1);
+    let alone = studio.picture();
+    assert_eq!(render::views(&studio.app), 2);
+    // Its leaves keep their colour while the shader for those of all is compiled.
+    let mut entities = vec![first];
+    entities.extend(
+        places[1..]
+            .iter()
+            .map(|&(kind, at)| studio.spawn(trees[kind], at)),
+    );
+    let red = |pixel: &[u8; 4]| pixel[0] > 80 && pixel[1] < 60 && pixel[2] < 60;
+    let leaves: Vec<usize> = (0..SIZE * SIZE).filter(|&at| red(&alone[at])).collect();
+    assert!(leaves.len() > 100, "{} pixels of leaves", leaves.len());
+    let (mut frames, mut joined) = (0, 0);
+    while joined < 3 {
+        assert!(frames < 2000, "they are never drawn at once");
+        frames += 1;
+        studio.app.update();
+        joined += usize::from(render::views(&studio.app) == 2);
+        if let Some(picture) = studio.latest.lock().unwrap().take() {
+            let lost = leaves.iter().filter(|&&at| !red(&picture[at])).count();
+            // Shadows of the others may fall onto them.
+            assert!(lost * 10 < leaves.len(), "{lost} after {frames} frames");
+        }
+    }
     let at_once = studio.picture();
     // The trunks, and the leaves.
     assert_eq!(render::views(&studio.app), 2);

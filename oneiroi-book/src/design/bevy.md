@@ -235,7 +235,9 @@ camera and shadow map:
   of two, so at most three quarters of it are empty. More than 2^18 patches make
   another view.
 - **While the shader for this compiles**, entities which are no copies are drawn on
-  their own, so none is missing or has another material.
+  their own, so none is missing or has another material. Copies are drawn in a view for
+  each value then, as long as they had their material before: another tree does not take
+  it from the ones which are there.
 
 By AMD's RDNA Performance Guide:
 - *Minimize the number of barriers*: a look has one set of buffers which its passes

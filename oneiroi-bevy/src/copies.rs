@@ -46,16 +46,21 @@ pub struct Group {
     pub together: bool,
     /// Another view for each.
     pub parts: Vec<Part>,
+    /// The instances which show the same, one after the other. Each is a value of
+    /// the parts.
+    pub runs: Vec<Range<usize>>,
 }
 
 /// One of the values all instances of a group show.
 pub struct Part {
     pub values: JoinedValues,
+    /// Which of [`DrawnLook::parts`](crate::shown::DrawnLook::parts) it is.
+    pub at: usize,
     /// In the materials of the first instance.
     pub material: Option<u32>,
     /// Where the constants of the material of each value are, if they are not the
     /// same for all.
-    looks: Vec<u32>,
+    pub looks: Vec<u32>,
     /// Where the values are, in the words.
     table: Handle,
 }
@@ -120,6 +125,7 @@ impl Copies {
                     of: first..order.len(),
                     together,
                     parts: Vec::with_capacity(parts(run[0]).len()),
+                    runs: Vec::new(),
                 });
             }
         }
@@ -128,11 +134,15 @@ impl Copies {
         let mut shown: Vec<&Drawn> = Vec::new();
         for group in &mut self.groups {
             shown.clear();
-            for &index in &order[group.of.clone()] {
+            for (at, &index) in order[group.of.clone()].iter().enumerate() {
                 let instance = &instances[index];
                 let drawn = &*instance.drawn;
                 if !shown.last().is_some_and(|last| std::ptr::eq(*last, drawn)) {
                     shown.push(drawn);
+                    group.runs.push(at..at);
+                }
+                if let Some(run) = group.runs.last_mut() {
+                    run.end = at + 1;
                 }
                 let place = place(&instance.world, shown.len() as u32 - 1);
                 let words: [u32; PLACE_WORDS] = bytemuck::cast(place);
@@ -147,6 +157,7 @@ impl Copies {
                 let values = JoinedValues::of(looks.map(|look| &look.parts[at].value));
                 group.parts.extend(values.map(|values| Part {
                     values,
+                    at,
                     material: first.material,
                     looks: looks_of(&shown, at),
                     table: Handle::default(),
@@ -170,15 +181,23 @@ impl Copies {
         &self.order[group.of.clone()]
     }
 
-    /// What `part` of `group` is drawn from, after [`Copies::upload`].
-    pub fn source<'a>(&'a self, group: &Group, part: &'a Part) -> Option<DrawSource<'a>> {
+    /// What `part` is drawn from for the instances of its group in `run`, after
+    /// [`Copies::upload`]. `looks` are those of the part, or none for a run of one
+    /// value.
+    pub fn source<'a>(
+        &'a self,
+        group: &Group,
+        part: &'a Part,
+        run: Range<usize>,
+        looks: &'a [u32],
+    ) -> Option<DrawSource<'a>> {
         let places = Handle {
             page: 0,
-            offset: (group.of.start * PLACE_WORDS) as u32,
-            len: (group.of.len() * PLACE_WORDS) as u32,
+            offset: ((group.of.start + run.start) * PLACE_WORDS) as u32,
+            len: (run.len() * PLACE_WORDS) as u32,
         };
         let buffer = self.buffer.as_ref()?;
-        Some(part.values.source(buffer, places, part.table, &part.looks))
+        Some(part.values.source(buffer, places, part.table, looks))
     }
 
     /// Hands the words to the GPU, if any changed.
