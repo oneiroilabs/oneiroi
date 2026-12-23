@@ -229,14 +229,31 @@ fn translate(wgsl: &str) -> Result<String, String> {
     )
     .and_then(|mut writer| writer.write())
     .map_err(|error| error.to_string())?;
-    Ok(godot(&glsl))
+    godot(&glsl)
 }
 
+/// Godot shifts what has a sign only by what has one, WGSL and GLSL never do.
+const SHIFTS: &str = "
+int shift_left(int a, uint b) { return a << int(b); }
+ivec2 shift_left(ivec2 a, uvec2 b) { return a << ivec2(b); }
+ivec3 shift_left(ivec3 a, uvec3 b) { return a << ivec3(b); }
+uint shift_left(uint a, uint b) { return a << b; }
+uvec2 shift_left(uvec2 a, uvec2 b) { return a << b; }
+uvec3 shift_left(uvec3 a, uvec3 b) { return a << b; }
+int shift_right(int a, uint b) { return a >> int(b); }
+ivec2 shift_right(ivec2 a, uvec2 b) { return a >> ivec2(b); }
+ivec3 shift_right(ivec3 a, uvec3 b) { return a >> ivec3(b); }
+uint shift_right(uint a, uint b) { return a >> b; }
+uvec2 shift_right(uvec2 a, uvec2 b) { return a >> b; }
+uvec3 shift_right(uvec3 a, uvec3 b) { return a >> b; }
+";
+
 /// The types and functions of `glsl` in the language of Godot, which is close to it.
-fn godot(glsl: &str) -> String {
+fn godot(glsl: &str) -> Result<String, String> {
     let end = glsl.find("void main() {").unwrap_or(glsl.len());
-    let mut out = String::new();
+    let mut out = String::from(SHIFTS);
     let mut lines = glsl[..end].lines();
+    let mut switches: Vec<Switch> = Vec::new();
     while let Some(line) = lines.next() {
         // What only says how to bind something, which Godot does itself.
         if ["#", "layout(", "uniform "]
@@ -253,10 +270,115 @@ fn godot(glsl: &str) -> String {
             lines.by_ref().find(|line| *line == "}");
             continue;
         }
-        rename(&mut out, line);
+        if let Some(replaced) = without_switches(line, &mut switches)? {
+            for line in replaced.lines() {
+                rename(&mut out, &shifts(line));
+                out.push('\n');
+            }
+            continue;
+        }
+        match line.starts_with("const ") {
+            true => rename(&mut out, line),
+            false => rename(&mut out, &shifts(line)),
+        }
         out.push('\n');
     }
-    out
+    Ok(out)
+}
+
+/// A `switch` which is open.
+struct Switch {
+    /// How far it is indented.
+    indent: usize,
+    value: String,
+    /// What the next case is taken for.
+    values: Vec<String>,
+    first: bool,
+    /// Whether the last case is over which can be.
+    done: bool,
+}
+
+/// What stands for `line` if it is part of a `switch`. Godot can parse them, but takes
+/// the first `return` anywhere in a case for its end, so they become a chain of `if`.
+fn without_switches(line: &str, open: &mut Vec<Switch>) -> Result<Option<String>, String> {
+    let code = line.trim_start();
+    let indent = line.len() - code.len();
+    if let Some(value) = code.strip_prefix("switch(") {
+        let value = value
+            .strip_suffix(") {")
+            .ok_or("a switch of another form")?;
+        open.push(Switch {
+            indent,
+            value: value.into(),
+            values: Vec::new(),
+            first: true,
+            done: false,
+        });
+        return Ok(Some(String::new()));
+    }
+    let Some(switch) = open.last_mut() else {
+        return Ok(None);
+    };
+    if indent == switch.indent && code == "}" {
+        open.pop();
+        return Ok(Some(String::new()));
+    }
+    let (label, body) = match code.strip_suffix(" {") {
+        Some(label) => (label, true),
+        None => (code, false),
+    };
+    let label = label.strip_suffix(':');
+    let case = label.and_then(|label| label.strip_prefix("case "));
+    if indent == switch.indent + 4 && (case.is_some() || label == Some("default")) {
+        if switch.done {
+            return Err("a case after the default one".into());
+        }
+        switch.done = case.is_none();
+        switch.values.extend(case.map(|value| value.to_owned()));
+        if !body {
+            return Ok(Some(String::new()));
+        }
+        let value = &switch.value;
+        let tests = std::mem::take(&mut switch.values);
+        let tests: Vec<_> = tests.iter().map(|is| format!("{value} == {is}")).collect();
+        let chain = match (switch.first, switch.done) {
+            (true, true) => "{".into(),
+            (true, false) => format!("if ({}) {{", tests.join(" || ")),
+            (false, true) => "else {".into(),
+            (false, false) => format!("else if ({}) {{", tests.join(" || ")),
+        };
+        switch.first = false;
+        return Ok(Some(chain));
+    }
+    if code == "break;" {
+        // At the end of a case it is what happens anyway.
+        return match indent == switch.indent + 8 {
+            true => Ok(Some(String::new())),
+            false => Err("a break inside of a case".into()),
+        };
+    }
+    Ok(None)
+}
+
+/// `line` with functions of [`SHIFTS`] for its shifts. naga puts each in parentheses of
+/// its own.
+fn shifts(line: &str) -> String {
+    let mut line = line.to_owned();
+    for (operator, function) in [(" << ", "shift_left"), (" >> ", "shift_right")] {
+        while let Some(at) = line.find(operator) {
+            let mut depth = 0;
+            let open = line[..at].rfind(|c| {
+                depth += (c == ')') as i32 - (c == '(') as i32;
+                depth < 0
+            });
+            let Some(open) = open else {
+                break;
+            };
+            line.replace_range(at..at + operator.len(), ", ");
+            line.insert_str(open, function);
+        }
+    }
+    line
 }
 
 /// Adds `line` with every name which is taken called something else.
@@ -281,34 +403,92 @@ fn rename(out: &mut String, line: &str) {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
-    use oneiroi::{material::default_material, node::NodeRegistry, nodes};
+    use oneiroi::{
+        material::standard_material,
+        node::{NodeRegistry, Topology},
+        nodes,
+    };
+
+    /// All of them become a shader without what only GLSL has.
     #[test]
-    fn dump() {
+    fn every_surface_has_a_shader() {
         let mut registry = NodeRegistry::new();
         nodes::register(&mut registry);
-        for d in registry.drawables() {
-            if d.topology != oneiroi::node::Topology::Surface {
+        let settings = MaterialSettings::default();
+        let standard = standard_material(&settings);
+        let material = Material {
+            wgsl: &standard.wgsl,
+            settings,
+            constants: standard.constants.len(),
+        };
+        let mut surfaces = 0;
+        for drawable in registry.drawables() {
+            if drawable.topology != Topology::Surface {
                 continue;
             }
-            let m = default_material();
-            let r = spatial(
-                d,
-                &Material {
-                    wgsl: &m.wgsl,
-                    settings: m.settings,
-                    constants: 0,
-                },
-            );
-            match r {
-                Ok(t) => std::fs::write(
-                    format!("/tmp/sh/{}.txt", d.ty.name.replace(['<', '>'], "_")),
-                    t,
-                )
-                .unwrap(),
-                Err(e) => println!("{e}"),
+            surfaces += 1;
+            let code = spatial(drawable, &material).unwrap_or_else(|error| panic!("{error}"));
+            for wrong in ["_group_", "layout", "#version", " << _", "switch", "mat4x4"] {
+                assert!(!code.contains(wrong), "{}: {wrong}", drawable.ty.name);
             }
+            assert!(code.contains("return constants[index];"));
         }
+        assert!(surfaces > 0);
+    }
+
+    #[test]
+    fn a_switch_becomes_a_chain() {
+        let glsl = "float f(uint op) {
+    switch(op) {
+        case 0u:
+        case 1u: {
+            if (op == 0u) {
+                return 1.0;
+            }
+            break;
+        }
+        default: {
+            return 2.0;
+        }
+    }
+    return 3.0;
+}
+";
+        let code = godot(glsl).unwrap();
+        let code = code.strip_prefix(SHIFTS).unwrap();
+        let lines: Vec<_> = code
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "float f(uint op) {",
+                "if (op == 0u || op == 1u) {",
+                "if (op == 0u) {",
+                "return 1.0;",
+                "}",
+                "}",
+                "else {",
+                "return 2.0;",
+                "}",
+                "return 3.0;",
+                "}",
+            ]
+        );
+        // What it can't say is not drawn wrong.
+        let nested = glsl.replace("                return 1.0;", "                break;");
+        assert!(godot(&nested).is_err());
+    }
+
+    #[test]
+    fn shifts_find_what_they_shift() {
+        assert_eq!(
+            shifts("int a = ((b + (c << d)) >> f(e, 1u));"),
+            "int a = shift_right((b + shift_left(c, d)), f(e, 1u));"
+        );
     }
 }

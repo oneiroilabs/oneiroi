@@ -386,15 +386,15 @@ impl Value {
 /// A sphere around all copies `rows` make of groups within `spheres`.
 fn around(rows: &[u32], spheres: &[[f32; 4]]) -> Option<(Vec3, f32)> {
     let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-    for row in rows.chunks_exact(CopyRow::INFO.words as usize) {
+    for row in rows.as_chunks::<{ CopyRow::INFO.words as usize }>().0 {
         let row: CopyRow = bytemuck::pod_read_unaligned(bytemuck::cast_slice(row));
         let [x, y, z, radius] = *spheres.get(row.group as usize)?;
         if radius < 0.0 {
             continue;
         }
         let transform = row.transform;
-        let turn = Quat::from_array(transform.rotation.into());
-        let offset = Vec3::from_array(transform.offset.into());
+        let turn = Quat::from_array(transform.rotation);
+        let offset = Vec3::from_array(transform.offset);
         let center = turn * Vec3::new(x, y, z) * transform.scale + offset;
         let reach = Vec3::splat(radius * transform.scale.abs());
         low = low.min(center - reach);
