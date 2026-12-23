@@ -100,6 +100,15 @@ much as before. This is the stochastic simplification of Cook et al. (2007).
 - The culling decides it, for each view on its own, so the shadow map has its own
   selection. What it decides goes next to the row in the list of visible copies.
 
+A meadow with 800 trees went from 63 to 20 ms seen from above and from 172 to
+32 ms from within (RX 7800 XT at held clocks, 1440p). A million scattered copies,
+which are thinned out by their own generator already, take 1 to 2% longer: their
+size is read as well, though it is always 1.
+
+What is left there: leaves which end in a point both ways are looked at however
+small they are, since a single step of them covers nothing. They need two, which
+could be known without looking.
+
 ## Mesh shaders and vertices
 
 Both ways draw the same picture and are about equally fast: 2.59 ms each for a
