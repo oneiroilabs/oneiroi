@@ -441,6 +441,15 @@ impl DrawStage {
         self.material_key(preparing.device, &preparing.drawable, kind, pass, shape)
     }
 
+    /// Asks for the pipeline a view needs for its material when it is drawn with
+    /// `kind`, see [`DrawStage::material_pipeline`].
+    pub(super) fn ask_for_material(&mut self, preparing: &Preparing<'_>, kind: Kind) {
+        let (device, drawable) = (preparing.device, &preparing.drawable);
+        if let Some(pass) = self.material_pass(preparing) {
+            self.material_pipeline(preparing.index, device, drawable, kind, pass);
+        }
+    }
+
     /// [`DrawStage::material_pipeline`] of a material of `shape`, or of
     /// none.
     pub(super) fn material_key(

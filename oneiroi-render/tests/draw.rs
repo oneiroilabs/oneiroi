@@ -2695,6 +2695,40 @@ fn a_material_compiled_up_front_draws_at_once() {
     }
 }
 
+/// The material of what is on screen is compiled along with the shaders of its
+/// type: asked for only once those are there, it would wait for all of them first,
+/// which are half a minute on DX12.
+#[test]
+fn a_material_does_not_wait_for_the_shaders_of_its_type() {
+    let red = [255, 0, 0, 255];
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for mesh_shaders in [true, false] {
+        // Its own pipelines, so that no other test compiled them already.
+        let mut renderer = Renderer::new(&scene.device, FORMAT);
+        if !mesh_shaders {
+            renderer = without_mesh_shaders(renderer);
+        }
+        let drawables = scene.registry.drawables();
+        renderer
+            .stage
+            .compile_in_background(&scene.device, drawables);
+        let view = scene.auto(0.25, LodColors::Shaded);
+        scene.standard_at(&mut renderer, 0, standard("red", "zero", "unmasked"));
+        scene.drawn(&mut renderer, view);
+        renderer.stage.wait_for_pipelines();
+        let second = scene.drawn(&mut renderer, view);
+        assert!(
+            !renderer.stage.compiling(),
+            "mesh shaders {mesh_shaders}: the first frame asked for everything"
+        );
+        assert!(covered(&second) > 500, "mesh shaders {mesh_shaders}");
+        let reds = second.iter().filter(|pixel| **pixel == red).count();
+        assert_eq!(reds, covered(&second), "mesh shaders {mesh_shaders}");
+    }
+}
+
 /// Copies of a standard material with a tint stray from its colour, each
 /// by its own amount, and without a tint have exactly it.
 #[test]

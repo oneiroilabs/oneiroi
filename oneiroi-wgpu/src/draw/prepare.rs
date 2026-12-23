@@ -280,6 +280,21 @@ impl DrawStage {
         self.views[index].prepared = None;
     }
 
+    /// What the material of a view is drawn for, if it is drawn with one. Only
+    /// in its own colours: the colours of LOD are of the type. A view of the
+    /// shadow map draws only depth, which a material needs a pipeline of its own
+    /// for.
+    pub(super) fn material_pass(&self, preparing: &Preparing<'_>) -> Option<Pass> {
+        let in_colors = preparing
+            .auto()
+            .is_none_or(|auto| auto.colors == LodColors::Shaded);
+        match (self.is_shadow_view(preparing.index), in_colors) {
+            (true, _) => Some(Pass::Depth),
+            (false, true) => Some(Pass::Color),
+            (false, false) => None,
+        }
+    }
+
     /// The materials a view is drawn with. Slices are
     /// sorted into the batches of their pipelines by the LOD prepass:
     /// anything else, or what is not `in_slices`, is drawn without the
@@ -297,20 +312,8 @@ impl DrawStage {
             ref drawable,
             ..
         } = *preparing;
-        let casting = self.is_shadow_view(index);
         let has_slices = self.has_slices(index);
-        // Only in its own colours: the colours of LOD are of the type. A
-        // view of the shadow map draws only depth, which a material needs a
-        // pipeline of its own for.
-        let in_colors = preparing
-            .auto()
-            .is_none_or(|auto| auto.colors == LodColors::Shaded);
-        let pass = match (casting, in_colors) {
-            (true, _) => Some(Pass::Depth),
-            (false, true) => Some(Pass::Color),
-            (false, false) => None,
-        };
-        let (key, batches) = match (pass, kind) {
+        let (key, batches) = match (self.material_pass(preparing), kind) {
             (None, _) => (None, None),
             (Some(pass), Kind::Lod(_)) if in_slices && has_slices => {
                 let batches = self.batches(index, device, drawable, kind, pass);
