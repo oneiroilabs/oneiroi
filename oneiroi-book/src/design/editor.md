@@ -26,6 +26,35 @@ An edit in a gizmo drag of the palace went from about 2.8 to 0.3 ms.
 - The camera belongs to the session and not to the widget. It survives a move
   into another window.
 
+### Why it has a renderer of its own
+
+The look of the preview is ours, in `oneiroi-render`: a sun, a sky, one shadow
+map and a tonemapper. We tried [Bevy](./bevy.md) in its place, inside a widget of
+iced, and it works: on the device of iced, without a copy over the CPU, and with
+the handles of our [gizmos](./gizmos.md) on top, since those only need the matrix
+of the camera. We keep our own because:
+
+- **It replaces little.** `oneiroi-render` has 2,900 lines. The 14,000 of
+  `oneiroi-wgpu`, for detail, culling and materials, draw in Bevy as well.
+- **Frame time:** a frame of Bevy with a single sphere takes 1.1 ms of CPU
+  (RX 7800 XT, `benchmarks/entities.md`), on top of what iced takes.
+- **Start time:** Bevy compiles all of its pipelines again at every start. The
+  editor keeps its own on disk where the backend can.
+- **What the editor has and the plugin does not:** baked materials, a shadow map
+  which is kept, colours by detail, a budget of triangles and times of passes.
+- **Dependencies:** 504 crates instead of 313, and a breaking release of Bevy
+  every three to five months, which could hold up the editor too.
+
+In return the look of the editor **stops growing**. Lamps, fog, ambient occlusion
+and the like only go into the Bevy plugin. To see a graph in that light, run its
+example `graph`: it follows the file whenever the editor saves it.
+
+Should Bevy ever go into a widget, this is what it took: `RenderCreation::manual`
+with the device of iced, a `ManualTextureView` as the target, no winit plugin and
+no pipelined rendering, and `App::update` while the widget prepares. The fork of
+iced has to allow a fourth bind group, and more storage textures than by default
+for SSAO and generated environment maps.
+
 ## Panes, tabs and windows
 
 - The viewport is on the left, the graph in the middle, the inspector on the
@@ -64,6 +93,8 @@ can be solved in this repository without losing anything is solved here.
 
 | Idea | Why not |
 |---|---|
+| Bevy as the renderer of the preview | It works, but costs more than the little it replaces, see [above](#why-it-has-a-renderer-of-its-own) |
+| The transform gizmo of Bevy | It needs a window of Bevy, and moves entities instead of the inputs of a node |
 | A file browser of our own | It would lack the drives, favourites and thumbnails of the system |
 | A cargo feature to leave out measuring | It splits builds and tests in two, for one branch per level and pass |
 | Listening to the mouse all the time, to drag windows | Every move would build the whole interface again. It listens only during a drag |
