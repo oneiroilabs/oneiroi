@@ -1,0 +1,464 @@
+# Benchmarks
+
+windows, AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD with 16 threads, AMD Radeon(TM) Graphics on vulkan, driver AMD proprietary driver 26.12.1 (AMD proprietary shader compiler). Commit 25da12e.
+
+The time from an edit until its result is computed, the median of many edits. Below each table, where it goes: setting the new value (which hashes it) and planning are the same for every backend, `flush` is the executor, then waiting for the device. The device column is the time the GPU spends on compute passes, by its timestamps. Ending the frame afterwards frees what is not used anymore, it is not in the total.
+
+## nurbs
+
+NURBS Curve, the control points move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 118 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 16 × 32 | – | – | 139 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 256 × 32 | – | – | 458 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 4096 × 32 | – | – | 5.78 ms | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1 × 128 | – | – | 157 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 16 × 128 | – | – | 259 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 256 × 128 | – | – | 2.02 ms | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1024 × 128 | – | – | 7.62 ms | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.6 µs | 0.7 µs | 34 µs | upload 3.7 µs, record 3.2 µs, submit 24 µs, download 0.1 µs, rest 3.9 µs | 81 µs | 30 µs | 0.9 µs |
+| 16 × 32 | gpu | 1.1 µs | 0.7 µs | 42 µs | upload 8.7 µs, record 3.3 µs, submit 25 µs, download 0.1 µs, rest 5.4 µs | 94 µs | 44 µs | 0.9 µs |
+| 256 × 32 | gpu | 8.6 µs | 1.0 µs | 67 µs | upload 23 µs, record 3.8 µs, submit 29 µs, download 0.1 µs, rest 12 µs | 377 µs | 306 µs | 1.2 µs |
+| 4096 × 32 | gpu | 133 µs | 1.5 µs | 266 µs | upload 130 µs, record 4.8 µs, submit 39 µs, download 0.1 µs, rest 87 µs | 5.36 ms | 4.92 ms | 1.5 µs |
+| 1 × 128 | gpu | 0.7 µs | 0.7 µs | 40 µs | upload 8.3 µs, record 3.2 µs, submit 24 µs, download 0.1 µs, rest 4.1 µs | 115 µs | 67 µs | 0.9 µs |
+| 16 × 128 | gpu | 2.5 µs | 0.9 µs | 54 µs | upload 16 µs, record 3.8 µs, submit 27 µs, download 0.1 µs, rest 6.1 µs | 201 µs | 145 µs | 1.0 µs |
+| 256 × 128 | gpu | 35 µs | 1.5 µs | 147 µs | upload 59 µs, record 4.8 µs, submit 40 µs, download 0.2 µs, rest 35 µs | 1.82 ms | 1.65 ms | 1.7 µs |
+| 1024 × 128 | gpu | 147 µs | 1.6 µs | 232 µs | upload 131 µs, record 5.1 µs, submit 41 µs, download 0.1 µs, rest 55 µs | 7.23 ms | 6.64 ms | 1.6 µs |
+
+## polyline
+
+Polyline through the points, which move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 95 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1 × 256 | – | – | 167 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1 × 1024 | – | – | 441 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1 × 4096 | – | – | 3.21 ms | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.6 µs | 0.7 µs | 33 µs | upload 2.8 µs, record 3.3 µs, submit 25 µs, download 0.1 µs, rest 2.5 µs | 60 µs | 11 µs | 0.6 µs |
+| 1 × 256 | gpu | 0.9 µs | 0.7 µs | 39 µs | upload 7.7 µs, record 3.3 µs, submit 26 µs, download 0.1 µs, rest 2.5 µs | 123 µs | 74 µs | 0.7 µs |
+| 1 × 1024 | gpu | 1.5 µs | 0.8 µs | 43 µs | upload 8.6 µs, record 3.5 µs, submit 28 µs, download 0.1 µs, rest 2.8 µs | 392 µs | 335 µs | 0.8 µs |
+| 1 × 4096 | gpu | 4.0 µs | 1.2 µs | 73 µs | upload 19 µs, record 4.7 µs, submit 39 µs, download 0.1 µs, rest 4.1 µs | 3.14 ms | 3.01 ms | 1.3 µs |
+
+## polyline as nurbs
+
+The same polyline as NURBS Curve with a sharp corner at every point, its knots known up front: what Polyline would cost lowered to NURBS, without making the control points.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 122 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1 × 256 | – | – | 229 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1 × 1024 | – | – | 602 µs | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1 × 4096 | – | – | 3.87 ms | – | 1 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.8 µs | 0.7 µs | 40 µs | upload 7.5 µs, record 3.3 µs, submit 26 µs, download 0.1 µs, rest 4.0 µs | 80 µs | 32 µs | 0.9 µs |
+| 1 × 256 | gpu | 1.4 µs | 0.7 µs | 45 µs | upload 9.0 µs, record 3.5 µs, submit 27 µs, download 0.1 µs, rest 5.4 µs | 178 µs | 126 µs | 0.9 µs |
+| 1 × 1024 | gpu | 3.6 µs | 0.9 µs | 60 µs | upload 16 µs, record 4.1 µs, submit 30 µs, download 0.1 µs, rest 9.9 µs | 531 µs | 466 µs | 1.1 µs |
+| 1 × 4096 | gpu | 16 µs | 1.3 µs | 107 µs | upload 34 µs, record 4.9 µs, submit 39 µs, download 0.1 µs, rest 27 µs | 3.74 ms | 3.60 ms | 1.7 µs |
+
+## translate
+
+Translate Curve of the curves, the offset changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 78 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 16 × 32 | – | – | 82 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 256 × 32 | – | – | 124 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 4096 × 32 | – | – | 688 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 1 × 128 | – | – | 82 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 16 × 128 | – | – | 93 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 256 × 128 | – | – | 243 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 1024 × 128 | – | – | 765 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.6 µs | 0.6 µs | 27 µs | upload 2.6 µs, record 1.9 µs, submit 20 µs, rest 2.2 µs | 49 µs | 1.1 µs | 0.6 µs |
+| 16 × 32 | gpu | 0.6 µs | 0.6 µs | 27 µs | upload 2.5 µs, record 1.8 µs, submit 20 µs, rest 2.2 µs | 54 µs | 3.8 µs | 0.6 µs |
+| 256 × 32 | gpu | 0.6 µs | 0.7 µs | 28 µs | upload 2.6 µs, record 1.9 µs, submit 21 µs, rest 2.3 µs | 95 µs | 44 µs | 0.6 µs |
+| 4096 × 32 | gpu | 0.8 µs | 0.9 µs | 34 µs | upload 3.6 µs, record 2.2 µs, submit 25 µs, rest 2.7 µs | 649 µs | 591 µs | 0.7 µs |
+| 1 × 128 | gpu | 0.6 µs | 0.6 µs | 27 µs | upload 2.5 µs, record 1.9 µs, submit 20 µs, rest 2.2 µs | 51 µs | 1.6 µs | 0.6 µs |
+| 16 × 128 | gpu | 0.6 µs | 0.6 µs | 27 µs | upload 2.6 µs, record 1.9 µs, submit 20 µs, rest 2.2 µs | 64 µs | 14 µs | 0.6 µs |
+| 256 × 128 | gpu | 0.7 µs | 0.7 µs | 29 µs | upload 2.9 µs, record 2.0 µs, submit 22 µs, rest 2.4 µs | 211 µs | 161 µs | 0.6 µs |
+| 1024 × 128 | gpu | 0.8 µs | 0.9 µs | 34 µs | upload 3.7 µs, record 2.3 µs, submit 25 µs, rest 2.7 µs | 727 µs | 675 µs | 0.8 µs |
+
+## sweep circle
+
+Sweep of a circle along the curves, the radius changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 94 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 16 × 32 | – | – | 101 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 256 × 32 | – | – | 195 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 4096 × 32 | – | – | 1.69 ms | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1 × 128 | – | – | 92 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 16 × 128 | – | – | 122 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 256 × 128 | – | – | 466 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1024 × 128 | – | – | 1.62 ms | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.6 µs | 0.9 µs | 37 µs | upload 3.8 µs, record 3.2 µs, submit 25 µs, download 0.1 µs, rest 4.1 µs | 56 µs | 5.0 µs | 0.8 µs |
+| 16 × 32 | gpu | 0.6 µs | 0.9 µs | 36 µs | upload 3.7 µs, record 3.2 µs, submit 25 µs, download 0.1 µs, rest 4.3 µs | 62 µs | 9.7 µs | 0.8 µs |
+| 256 × 32 | gpu | 0.7 µs | 1.0 µs | 39 µs | upload 4.0 µs, record 3.2 µs, submit 26 µs, download 0.1 µs, rest 5.4 µs | 153 µs | 97 µs | 0.9 µs |
+| 4096 × 32 | gpu | 1.0 µs | 1.6 µs | 79 µs | upload 13 µs, record 4.4 µs, submit 44 µs, download 0.1 µs, rest 18 µs | 1.61 ms | 1.51 ms | 1.5 µs |
+| 1 × 128 | gpu | 0.6 µs | 0.9 µs | 36 µs | upload 3.7 µs, record 3.2 µs, submit 25 µs, download 0.1 µs, rest 4.1 µs | 54 µs | 5.6 µs | 0.8 µs |
+| 16 × 128 | gpu | 0.7 µs | 1.0 µs | 38 µs | upload 3.9 µs, record 3.2 µs, submit 26 µs, download 0.1 µs, rest 4.4 µs | 81 µs | 26 µs | 0.9 µs |
+| 256 × 128 | gpu | 0.8 µs | 1.2 µs | 44 µs | upload 4.6 µs, record 3.4 µs, submit 29 µs, download 0.1 µs, rest 5.8 µs | 419 µs | 358 µs | 1.0 µs |
+| 1024 × 128 | gpu | 1.1 µs | 1.6 µs | 68 µs | upload 14 µs, record 4.4 µs, submit 40 µs, download 0.2 µs, rest 9.3 µs | 1.55 ms | 1.45 ms | 1.5 µs |
+
+## sweep square
+
+Sweep of a square curve along the curves, the square changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 137 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 16 × 32 | – | – | 157 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 256 × 32 | – | – | 595 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 4096 × 32 | – | – | 11.36 ms | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 1 × 128 | – | – | 133 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 16 × 128 | – | – | 243 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 256 × 128 | – | – | 1.98 ms | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 1024 × 128 | – | – | 13.10 ms | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.7 µs | 1.0 µs | 48 µs | upload 5.7 µs, record 4.8 µs, submit 31 µs, download 0.1 µs, rest 5.8 µs | 86 µs | 26 µs | 1.3 µs |
+| 16 × 32 | gpu | 0.7 µs | 1.0 µs | 46 µs | upload 5.3 µs, record 4.9 µs, submit 30 µs, download 0.1 µs, rest 5.8 µs | 108 µs | 51 µs | 1.2 µs |
+| 256 × 32 | gpu | 0.8 µs | 1.2 µs | 52 µs | upload 6.1 µs, record 5.3 µs, submit 33 µs, download 0.1 µs, rest 7.3 µs | 538 µs | 476 µs | 1.3 µs |
+| 4096 × 32 | gpu | 1.1 µs | 1.6 µs | 96 µs | upload 16 µs, record 6.6 µs, submit 54 µs, download 0.2 µs, rest 20 µs | 11.27 ms | 9.82 ms | 1.8 µs |
+| 1 × 128 | gpu | 0.7 µs | 1.0 µs | 45 µs | upload 5.2 µs, record 4.9 µs, submit 30 µs, download 0.1 µs, rest 5.5 µs | 86 µs | 30 µs | 1.1 µs |
+| 16 × 128 | gpu | 0.8 µs | 1.1 µs | 48 µs | upload 5.6 µs, record 5.1 µs, submit 32 µs, download 0.1 µs, rest 6.1 µs | 192 µs | 132 µs | 1.3 µs |
+| 256 × 128 | gpu | 1.1 µs | 1.5 µs | 72 µs | upload 8.2 µs, record 5.9 µs, submit 48 µs, download 0.2 µs, rest 8.6 µs | 1.90 ms | 1.77 ms | 1.7 µs |
+| 1024 × 128 | gpu | 1.2 µs | 1.6 µs | 89 µs | upload 17 µs, record 6.8 µs, submit 55 µs, download 0.2 µs, rest 12 µs | 12.98 ms | 13.11 ms | 1.8 µs |
+
+## sample
+
+Sample Curve, 64 frames per curve at places which change.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 87 µs (-20%) | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 16 × 32 | – | – | 90 µs (-19%) | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 256 × 32 | – | – | 176 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 4096 × 32 | – | – | 1.57 ms | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 1 × 128 | – | – | 108 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 16 × 128 | – | – | 92 µs (-20%) | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 256 × 128 | – | – | 194 µs (-13%) | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 1024 × 128 | – | – | 492 µs (-7%) | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.6 µs | 0.8 µs | 30 µs | upload 3.8 µs, record 1.9 µs, submit 21 µs, download 0.1 µs, rest 2.8 µs | 56 µs | 6.2 µs | 0.7 µs |
+| 16 × 32 | gpu | 0.6 µs | 0.8 µs | 29 µs | upload 3.9 µs, record 1.9 µs, submit 21 µs, download 0.1 µs, rest 3.0 µs | 58 µs | 9.0 µs | 0.7 µs |
+| 256 × 32 | gpu | 0.7 µs | 0.8 µs | 32 µs | upload 3.9 µs, record 2.0 µs, submit 22 µs, download 0.1 µs, rest 4.1 µs | 142 µs | 93 µs | 0.8 µs |
+| 4096 × 32 | gpu | 1.1 µs | 1.3 µs | 68 µs | upload 11 µs, record 2.8 µs, submit 35 µs, download 0.1 µs, rest 16 µs | 1.50 ms | 1.41 ms | 1.3 µs |
+| 1 × 128 | gpu | 0.8 µs | 0.9 µs | 34 µs | upload 4.3 µs, record 2.2 µs, submit 24 µs, download 0.1 µs, rest 3.3 µs | 65 µs | 6.4 µs | 0.9 µs |
+| 16 × 128 | gpu | 0.6 µs | 0.8 µs | 30 µs | upload 3.9 µs, record 1.9 µs, submit 21 µs, download 0.1 µs, rest 3.0 µs | 61 µs | 12 µs | 0.7 µs |
+| 256 × 128 | gpu | 0.7 µs | 0.8 µs | 31 µs | upload 3.9 µs, record 1.9 µs, submit 22 µs, download 0.1 µs, rest 4.1 µs | 160 µs | 111 µs | 0.8 µs |
+| 1024 × 128 | gpu | 0.8 µs | 0.9 µs | 41 µs | upload 7.9 µs, record 2.1 µs, submit 24 µs, download 0.1 µs, rest 6.3 µs | 447 µs | 394 µs | 0.9 µs |
+
+## chain
+
+NURBS, Translate, a Sweep of a circle and Sample Curve, the control points move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 163 µs (-17%) | – | 4 on gpu, 0 on cpu, 5 dispatches in 4 passes, 0 downloads |
+| 16 × 32 | – | – | 189 µs (-18%) | – | 4 on gpu, 0 on cpu, 5 dispatches in 4 passes, 0 downloads |
+| 256 × 32 | – | – | 777 µs | – | 4 on gpu, 0 on cpu, 5 dispatches in 4 passes, 0 downloads |
+| 4096 × 32 | – | – | 11.47 ms | – | 4 on gpu, 0 on cpu, 5 dispatches in 4 passes, 0 downloads |
+| 1 × 128 | – | – | 193 µs | – | 4 on gpu, 0 on cpu, 5 dispatches in 4 passes, 0 downloads |
+| 16 × 128 | – | – | 344 µs | – | 4 on gpu, 0 on cpu, 5 dispatches in 4 passes, 0 downloads |
+| 256 × 128 | – | – | 2.65 ms | – | 4 on gpu, 0 on cpu, 5 dispatches in 4 passes, 0 downloads |
+| 1024 × 128 | – | – | 10.60 ms | – | 4 on gpu, 0 on cpu, 5 dispatches in 4 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.8 µs | 1.4 µs | 58 µs | upload 6.3 µs, record 7.4 µs, submit 36 µs, download 0.2 µs, rest 9.0 µs | 97 µs | 41 µs | 1.4 µs |
+| 16 × 32 | gpu | 1.2 µs | 1.5 µs | 65 µs | upload 11 µs, record 7.6 µs, submit 36 µs, download 0.2 µs, rest 10 µs | 119 µs | 65 µs | 1.5 µs |
+| 256 × 32 | gpu | 9.7 µs | 1.9 µs | 102 µs | upload 27 µs, record 8.3 µs, submit 46 µs, download 0.2 µs, rest 20 µs | 657 µs | 538 µs | 2.5 µs |
+| 4096 × 32 | gpu | 145 µs | 2.6 µs | 335 µs | upload 142 µs, record 10 µs, submit 54 µs, download 0.3 µs, rest 127 µs | 10.97 ms | 9.06 ms | 2.3 µs |
+| 1 × 128 | gpu | 0.9 µs | 1.5 µs | 64 µs | upload 11 µs, record 7.5 µs, submit 36 µs, download 0.2 µs, rest 9.1 µs | 125 µs | 78 µs | 1.5 µs |
+| 16 × 128 | gpu | 3.0 µs | 1.6 µs | 78 µs | upload 19 µs, record 8.1 µs, submit 39 µs, download 0.2 µs, rest 12 µs | 260 µs | 195 µs | 1.9 µs |
+| 256 × 128 | gpu | 29 µs | 2.3 µs | 146 µs | upload 59 µs, record 9.5 µs, submit 50 µs, download 0.3 µs, rest 26 µs | 2.47 ms | 2.28 ms | 2.6 µs |
+| 1024 × 128 | gpu | 150 µs | 2.7 µs | 287 µs | upload 146 µs, record 10 µs, submit 55 µs, download 0.3 µs, rest 71 µs | 10.19 ms | 9.44 ms | 2.4 µs |
+
+## instances
+
+A ring of 10 patches put onto 64 frames along every curve by reference, the control points move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 150 µs | – | 3 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 16 × 32 | – | – | 177 µs | – | 3 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 256 × 32 | – | – | 682 µs | – | 3 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 1024 × 32 | – | – | 2.08 ms | – | 3 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.7 µs | 1.3 µs | 52 µs | upload 7.6 µs, record 5.9 µs, submit 31 µs, download 0.1 µs, rest 7.2 µs | 95 µs | 38 µs | 1.4 µs |
+| 16 × 32 | gpu | 1.2 µs | 1.4 µs | 60 µs | upload 13 µs, record 6.0 µs, submit 33 µs, download 0.2 µs, rest 8.9 µs | 113 µs | 57 µs | 1.5 µs |
+| 256 × 32 | gpu | 9.3 µs | 1.7 µs | 103 µs | upload 37 µs, record 6.6 µs, submit 39 µs, download 0.2 µs, rest 20 µs | 562 µs | 443 µs | 2.2 µs |
+| 1024 × 32 | gpu | 27 µs | 2.3 µs | 186 µs | upload 84 µs, record 7.7 µs, submit 46 µs, download 0.3 µs, rest 47 µs | 1.86 ms | 1.68 ms | 2.3 µs |
+
+## instances realized
+
+The rings of `instances`, copied to where each one is.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 170 µs | – | 4 on gpu, 0 on cpu, 6 dispatches in 5 passes, 0 downloads |
+| 16 × 32 | – | – | 286 µs | – | 4 on gpu, 0 on cpu, 6 dispatches in 5 passes, 0 downloads |
+| 256 × 32 | – | – | 2.35 ms | – | 4 on gpu, 0 on cpu, 6 dispatches in 5 passes, 0 downloads |
+| 1024 × 32 | – | – | 16.49 ms | – | 4 on gpu, 0 on cpu, 6 dispatches in 5 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.7 µs | 1.3 µs | 60 µs | upload 7.7 µs, record 8.0 µs, submit 36 µs, download 0.2 µs, rest 8.8 µs | 106 µs | 48 µs | 1.7 µs |
+| 16 × 32 | gpu | 1.2 µs | 1.5 µs | 70 µs | upload 13 µs, record 8.5 µs, submit 38 µs, download 0.2 µs, rest 11 µs | 211 µs | 159 µs | 1.7 µs |
+| 256 × 32 | gpu | 12 µs | 2.2 µs | 136 µs | upload 45 µs, record 10 µs, submit 54 µs, download 0.3 µs, rest 27 µs | 2.19 ms | 2.04 ms | 3.6 µs |
+| 1024 × 32 | gpu | 30 µs | 2.4 µs | 209 µs | upload 85 µs, record 11 µs, submit 56 µs, download 0.3 µs, rest 56 µs | 16.21 ms | 15.87 ms | 3.4 µs |
+
+## for each
+
+NURBS and Translate for every curve on its own, the control points of one curve move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 8 | – | – | 140 µs | – | 2 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 256 × 8 | – | – | 206 µs | – | 2 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 4096 × 8 | – | – | 1.14 ms | – | 2 on gpu, 0 on cpu, 5 dispatches in 4 passes, 0 downloads |
+| 16384 × 8 | – | – | 5.37 ms | – | 2 on gpu, 0 on cpu, 11 dispatches in 4 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 8 | gpu | 0.8 µs | 0.9 µs | 60 µs | upload 9.1 µs, record 6.3 µs, submit 36 µs, download 0.1 µs, rest 9.2 µs | 77 µs | 23 µs | 1.6 µs |
+| 256 × 8 | gpu | 2.6 µs | 1.0 µs | 114 µs | upload 16 µs, record 12 µs, submit 42 µs, download 0.1 µs, rest 43 µs | 86 µs | 28 µs | 3.5 µs |
+| 4096 × 8 | gpu | 29 µs | 1.3 µs | 836 µs | upload 45 µs, record 23 µs, submit 63 µs, download 0.2 µs, rest 703 µs | 263 µs | 135 µs | 39 µs |
+| 16384 × 8 | gpu | 147 µs | 1.8 µs | 3.20 ms | upload 101 µs, record 49 µs, submit 115 µs, download 0.3 µs, rest 2.93 ms | 2.00 ms | 621 µs | 181 µs |
+
+## for each, all
+
+NURBS and Translate for every curve on its own, the offset of all of them changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 8 | – | – | 102 µs | – | 16 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 256 × 8 | – | – | 290 µs | – | 256 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 4096 × 8 | – | – | 2.97 ms | – | 4096 on gpu, 0 on cpu, 6 dispatches in 2 passes, 0 downloads |
+| 16384 × 8 | – | – | 14.55 ms (**+7%**) | – | 16384 on gpu, 0 on cpu, 21 dispatches in 3 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 8 | gpu | 0.6 µs | 0.7 µs | 44 µs | upload 3.8 µs, record 3.1 µs, submit 26 µs, rest 12 µs | 54 µs | 2.4 µs | 2.7 µs |
+| 256 × 8 | gpu | 0.9 µs | 1.1 µs | 171 µs | upload 9.0 µs, record 9.4 µs, submit 38 µs, download 0.1 µs, rest 110 µs | 112 µs | 16 µs | 36 µs |
+| 4096 × 8 | gpu | 1.2 µs | 1.3 µs | 2.13 ms | upload 19 µs, record 48 µs, submit 63 µs, download 0.1 µs, rest 2.00 ms | 835 µs | 461 µs | 438 µs |
+| 16384 × 8 | gpu | 2.0 µs | 2.1 µs | 11.84 ms | upload 38 µs, record 129 µs, submit 318 µs, download 0.2 µs, rest 11.34 ms | 2.68 ms | 1.88 ms | 2.55 ms |
+
+## mesh
+
+Mesh of a swept circle, the tolerance changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | – | – | 340 µs | – | 0 on gpu, 1 on cpu, 0 dispatches in 0 passes, 0 downloads |
+| 16 × 32 | – | – | 5.41 ms | – | 0 on gpu, 1 on cpu, 0 dispatches in 0 passes, 0 downloads |
+| 64 × 32 | – | – | 21.67 ms | – | 0 on gpu, 1 on cpu, 0 dispatches in 0 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | gpu | 0.2 µs | 0.4 µs | 337 µs | cpu 336 µs, rest 0.8 µs | 2.3 µs | 0.0 µs | 0.4 µs |
+| 16 × 32 | gpu | 0.5 µs | 1.0 µs | 5.40 ms | submit 0.1 µs, download 0.1 µs, cpu 5.40 ms, rest 1.6 µs | 5.0 µs | 0.0 µs | 0.8 µs |
+| 64 × 32 | gpu | 1.0 µs | 1.6 µs | 21.66 ms | submit 0.1 µs, download 0.1 µs, cpu 21.66 ms, rest 3.0 µs | 8.9 µs | 0.0 µs | 1.1 µs |
+
+## fence
+
+The picket fence of the editor, with as many pickets, gets a little longer.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 10 × 1 | – | – | 496 µs | – | 22 on gpu, 3 on cpu, 14 dispatches in 9 passes, 3 downloads |
+| 100 × 1 | – | – | 522 µs | – | 22 on gpu, 3 on cpu, 14 dispatches in 9 passes, 3 downloads |
+| 1000 × 1 | – | – | 802 µs | – | 22 on gpu, 3 on cpu, 14 dispatches in 9 passes, 3 downloads |
+| 10000 × 1 | – | – | 3.57 ms | – | 22 on gpu, 3 on cpu, 14 dispatches in 9 passes, 3 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 10 × 1 | gpu | 0.8 µs | 6.4 µs | 430 µs | upload 20 µs, record 18 µs, submit 75 µs, download 279 µs, cpu 6.8 µs, rest 26 µs | 59 µs | 17 µs | 6.0 µs |
+| 100 × 1 | gpu | 0.8 µs | 6.5 µs | 453 µs | upload 18 µs, record 21 µs, submit 76 µs, download 276 µs, cpu 31 µs, rest 28 µs | 60 µs | 18 µs | 7.4 µs |
+| 1000 × 1 | gpu | 0.9 µs | 6.4 µs | 708 µs | upload 30 µs, record 18 µs, submit 78 µs, download 293 µs, cpu 259 µs, rest 29 µs | 84 µs | 27 µs | 7.0 µs |
+| 10000 × 1 | gpu | 0.9 µs | 7.2 µs | 3.29 ms | upload 115 µs, record 20 µs, submit 94 µs, download 398 µs, cpu 2.60 ms, rest 44 µs | 279 µs | 279 µs | 7.8 µs |
+
+## palace
+
+The palace of the editor, eight graphs which use each other, with as many bays in each wing, gets a little taller.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 5 × 1 | – | – | 556 µs | – | 62 on gpu, 3 on cpu, 27 dispatches in 12 passes, 1 downloads |
+| 20 × 1 | – | – | 585 µs | – | 62 on gpu, 3 on cpu, 27 dispatches in 12 passes, 1 downloads |
+| 80 × 1 | – | – | 616 µs | – | 62 on gpu, 3 on cpu, 27 dispatches in 12 passes, 1 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 5 × 1 | gpu | 0.8 µs | 19 µs | 456 µs | upload 39 µs, record 33 µs, submit 100 µs, download 213 µs, cpu 9.7 µs, rest 59 µs | 78 µs | 43 µs | 17 µs |
+| 20 × 1 | gpu | 0.8 µs | 19 µs | 479 µs | upload 43 µs, record 34 µs, submit 101 µs, download 218 µs, cpu 21 µs, rest 60 µs | 86 µs | 44 µs | 17 µs |
+| 80 × 1 | gpu | 0.8 µs | 19 µs | 512 µs | upload 42 µs, record 32 µs, submit 99 µs, download 214 µs, cpu 64 µs, rest 58 µs | 83 µs | 45 µs | 16 µs |
+
+## join
+
+As many shapes as the first number, of as many types as the second, joined and moved together, are moved.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 64 × 1 | – | – | 83 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 64 × 2 | – | – | 87 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 1 passes, 0 downloads |
+| 64 × 6 | – | – | 116 µs | – | 6 on gpu, 0 on cpu, 6 dispatches in 1 passes, 0 downloads |
+| 1024 × 1 | – | – | 87 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 1024 × 2 | – | – | 89 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 1 passes, 0 downloads |
+| 1024 × 6 | – | – | 120 µs | – | 6 on gpu, 0 on cpu, 6 dispatches in 1 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 64 × 1 | gpu | 0.5 µs | 0.9 µs | 26 µs | upload 2.5 µs, record 1.8 µs, submit 20 µs, rest 2.7 µs | 52 µs | 1.3 µs | 0.7 µs |
+| 64 × 2 | gpu | 0.6 µs | 1.3 µs | 31 µs | upload 3.5 µs, record 2.8 µs, submit 21 µs, download 0.1 µs, rest 4.2 µs | 53 µs | 2.6 µs | 0.9 µs |
+| 64 × 6 | gpu | 0.6 µs | 2.4 µs | 48 µs | upload 8.1 µs, record 6.6 µs, submit 24 µs, download 0.2 µs, rest 9.8 µs | 63 µs | 6.7 µs | 2.0 µs |
+| 1024 × 1 | gpu | 0.6 µs | 1.0 µs | 27 µs | upload 2.5 µs, record 1.8 µs, submit 19 µs, rest 3.5 µs | 58 µs | 2.4 µs | 0.7 µs |
+| 1024 × 2 | gpu | 0.6 µs | 1.4 µs | 32 µs | upload 3.7 µs, record 2.8 µs, submit 21 µs, download 0.1 µs, rest 4.9 µs | 54 µs | 3.4 µs | 1.0 µs |
+| 1024 × 6 | gpu | 0.6 µs | 2.5 µs | 50 µs | upload 7.6 µs, record 6.7 µs, submit 24 µs, download 0.3 µs, rest 11 µs | 65 µs | 8.0 µs | 1.7 µs |
+
+## join, one part
+
+As many shapes as the first number, of as many types as the second, joined and moved together, and the first one grows.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 64 × 1 | – | – | 105 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 64 × 2 | – | – | 103 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 64 × 6 | – | – | 104 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 1024 × 1 | – | – | 175 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 1024 × 2 | – | – | 144 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+| 1024 × 6 | – | – | 120 µs | – | 2 on gpu, 0 on cpu, 3 dispatches in 3 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 64 × 1 | gpu | 0.6 µs | 2.3 µs | 45 µs | upload 4.8 µs, record 4.5 µs, submit 28 µs, rest 8.5 µs | 55 µs | 2.8 µs | 1.0 µs |
+| 64 × 2 | gpu | 0.5 µs | 2.4 µs | 44 µs | upload 4.6 µs, record 4.5 µs, submit 28 µs, download 0.1 µs, rest 7.0 µs | 55 µs | 2.8 µs | 1.0 µs |
+| 64 × 6 | gpu | 0.6 µs | 2.3 µs | 43 µs | upload 4.6 µs, record 4.4 µs, submit 28 µs, download 0.1 µs, rest 6.2 µs | 56 µs | 2.7 µs | 1.1 µs |
+| 1024 × 1 | gpu | 0.6 µs | 13 µs | 92 µs | upload 5.3 µs, record 15 µs, submit 30 µs, download 0.1 µs, rest 42 µs | 68 µs | 13 µs | 1.2 µs |
+| 1024 × 2 | gpu | 0.6 µs | 10 µs | 69 µs | upload 4.9 µs, record 10 µs, submit 29 µs, rest 25 µs | 64 µs | 7.4 µs | 1.1 µs |
+| 1024 × 6 | gpu | 0.6 µs | 5.6 µs | 57 µs | upload 4.9 µs, record 9.7 µs, submit 29 µs, download 0.1 µs, rest 14 µs | 56 µs | 4.1 µs | 1.1 µs |
+
+## meadow
+
+Spheres on points spread over a ground plane, as many thousands as the first number, a little denser: what is evaluated is a recipe, views make the copies.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 10 × 1 | – | – | 172 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 100 × 1 | – | – | 174 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+| 1000 × 1 | – | – | 175 µs | – | 2 on gpu, 0 on cpu, 2 dispatches in 2 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 10 × 1 | gpu | 0.5 µs | 1.1 µs | 37 µs | upload 4.7 µs, record 3.2 µs, submit 25 µs, rest 4.0 µs | 132 µs | 83 µs | 0.8 µs |
+| 100 × 1 | gpu | 0.6 µs | 1.1 µs | 38 µs | upload 4.8 µs, record 3.2 µs, submit 26 µs, rest 4.1 µs | 132 µs | 83 µs | 0.9 µs |
+| 1000 × 1 | gpu | 0.5 µs | 1.1 µs | 37 µs | upload 4.7 µs, record 3.2 µs, submit 25 µs, rest 4.0 µs | 133 µs | 83 µs | 0.8 µs |
+
+## mostly constant
+
+As many curves of constant points, each moved by a constant and an output of its own, and one curve moved by the only parameter, which changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 8 | – | – | 75 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 256 × 8 | – | – | 73 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 4096 × 8 | – | – | 81 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+| 16384 × 8 | – | – | 86 µs | – | 1 on gpu, 0 on cpu, 1 dispatches in 1 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 8 | gpu | 0.5 µs | 0.6 µs | 25 µs | upload 2.4 µs, record 1.7 µs, submit 19 µs, rest 2.0 µs | 48 µs | 1.0 µs | 0.5 µs |
+| 256 × 8 | gpu | 0.5 µs | 0.6 µs | 25 µs | upload 2.3 µs, record 1.7 µs, submit 19 µs, rest 2.0 µs | 47 µs | 1.0 µs | 0.5 µs |
+| 4096 × 8 | gpu | 0.6 µs | 0.6 µs | 26 µs | upload 2.5 µs, record 1.8 µs, submit 20 µs, rest 2.2 µs | 52 µs | 0.9 µs | 0.8 µs |
+| 16384 × 8 | gpu | 0.6 µs | 0.8 µs | 29 µs | upload 2.7 µs, record 1.9 µs, submit 22 µs, rest 2.8 µs | 53 µs | 1.0 µs | 0.7 µs |
+
+## scene, a few move
+
+Instances of different graphs, all evaluated together, of which 4 move with every edit. A size is the instances × the graphs. Every graph makes a curve out of the points of its instance and moves it, then sweeps, samples or moves it again in its own way.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 4 | – | – | 152 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 256 × 16 | – | – | 160 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 4096 × 16 | – | – | 189 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 4096 × 64 | – | – | 195 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 16384 × 64 | – | – | 309 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 4 | gpu | 1.3 µs | 3.4 µs | 59 µs | upload 7.6 µs, record 5.7 µs, submit 33 µs, download 0.1 µs, rest 11 µs | 87 µs | 27 µs | 4.6 µs |
+| 256 × 16 | gpu | 1.4 µs | 4.6 µs | 66 µs | upload 11 µs, record 5.7 µs, submit 33 µs, download 0.1 µs, rest 12 µs | 88 µs | 27 µs | 6.1 µs |
+| 4096 × 16 | gpu | 2.4 µs | 22 µs | 73 µs | upload 14 µs, record 6.1 µs, submit 39 µs, download 0.2 µs, rest 14 µs | 89 µs | 33 µs | 18 µs |
+| 4096 × 64 | gpu | 2.4 µs | 22 µs | 76 µs | upload 16 µs, record 6.0 µs, submit 39 µs, download 0.2 µs, rest 14 µs | 91 µs | 26 µs | 18 µs |
+| 16384 × 64 | gpu | 2.5 µs | 72 µs | 90 µs | upload 15 µs, record 6.1 µs, submit 51 µs, download 0.2 µs, rest 15 µs | 142 µs | 31 µs | 52 µs |
+
+## scene, all move
+
+The instances of `scene, a few move`, all of which move with every edit.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 4 | – | – | 165 µs | – | 36 on gpu, 0 on cpu, 6 dispatches in 3 passes, 0 downloads |
+| 256 × 16 | – | – | 672 µs | – | 576 on gpu, 0 on cpu, 6 dispatches in 3 passes, 0 downloads |
+| 4096 × 16 | – | – | 10.12 ms | – | 9216 on gpu, 0 on cpu, 9 dispatches in 3 passes, 0 downloads |
+| 4096 × 64 | – | – | 10.62 ms | – | 9216 on gpu, 0 on cpu, 9 dispatches in 3 passes, 0 downloads |
+| 16384 × 64 | – | – | 48.97 ms | – | 36864 on gpu, 0 on cpu, 33 dispatches in 4 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 4 | gpu | 3.9 µs | 6.5 µs | 74 µs | upload 15 µs, record 7.6 µs, submit 31 µs, download 0.2 µs, rest 15 µs | 80 µs | 18 µs | 5.2 µs |
+| 256 × 16 | gpu | 47 µs | 86 µs | 339 µs | upload 166 µs, record 26 µs, submit 37 µs, download 1.1 µs, rest 117 µs | 202 µs | 97 µs | 106 µs |
+| 4096 × 16 | gpu | 919 µs | 2.07 ms | 4.76 ms | upload 2.29 ms, record 54 µs, submit 64 µs, download 14 µs, rest 2.46 ms | 1.83 ms | 1.09 ms | 1.65 ms |
+| 4096 × 64 | gpu | 1.04 ms | 2.21 ms | 4.70 ms | upload 2.31 ms, record 58 µs, submit 66 µs, download 14 µs, rest 2.57 ms | 2.25 ms | 1.32 ms | 1.63 ms |
+| 16384 × 64 | gpu | 6.01 ms | 13.46 ms | 25.60 ms | upload 9.45 ms, record 204 µs, submit 343 µs, download 58 µs, rest 16.46 ms | 5.70 ms | 9.63 ms | 9.80 ms |
+
+## scene, linked
+
+Rails of the curves of `scene, a few move`, each followed by a tube along it, of which 4 rails move with every edit. A size is the rails × the graphs of tubes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 4 | – | – | 152 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 256 × 16 | – | – | 164 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 4096 × 16 | – | – | 291 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 4096 × 64 | – | – | 283 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+| 16384 × 64 | – | – | 529 µs | – | 12 on gpu, 0 on cpu, 4 dispatches in 4 passes, 0 downloads |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 4 | gpu | 1.3 µs | 5.5 µs | 58 µs | upload 8.1 µs, record 5.7 µs, submit 33 µs, download 0.1 µs, rest 11 µs | 86 µs | 26 µs | 4.8 µs |
+| 256 × 16 | gpu | 1.6 µs | 10 µs | 66 µs | upload 13 µs, record 5.8 µs, submit 34 µs, download 0.1 µs, rest 12 µs | 86 µs | 26 µs | 7.6 µs |
+| 4096 × 16 | gpu | 2.2 µs | 76 µs | 73 µs | upload 13 µs, record 6.3 µs, submit 39 µs, download 0.2 µs, rest 14 µs | 138 µs | 32 µs | 30 µs |
+| 4096 × 64 | gpu | 2.2 µs | 75 µs | 71 µs | upload 13 µs, record 6.1 µs, submit 38 µs, download 0.2 µs, rest 14 µs | 130 µs | 28 µs | 30 µs |
+| 16384 × 64 | gpu | 3.0 µs | 287 µs | 94 µs | upload 19 µs, record 6.6 µs, submit 49 µs, download 0.2 µs, rest 18 µs | 141 µs | 34 µs | 118 µs |
+
+## Against the baseline
+
+Clearly slower:
+
+- for each, all 16384 × 8 on gpu: +7% (13.64 ms → 14.55 ms)
+

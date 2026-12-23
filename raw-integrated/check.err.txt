@@ -1,0 +1,4 @@
+machine windows-amd64-family-25-model-97-stepping-2-authenticamd-amd-radeon-tm-graphics-vulkan
+no baseline for this machine yet
+        join       64 × 1   gpu:        2.9 µs (50 runs)
+        join       64 × 6   gpu:       10.8 µs (50 runs)

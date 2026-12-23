@@ -1,0 +1,458 @@
+# Benchmarks
+
+windows, AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD with 16 threads, no GPU. Commit 25da12e.
+
+The time from an edit until its result is computed, the median of many edits. Below each table, where it goes: setting the new value (which hashes it) and planning are the same for every backend, `flush` is the executor, then waiting for the device. The device column is the time the GPU spends on compute passes, by its timestamps. Ending the frame afterwards frees what is not used anymore, it is not in the total.
+
+## nurbs
+
+NURBS Curve, the control points move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 14 µs | – | – | – | – |
+| 16 × 32 | 198 µs | – | – | – | – |
+| 256 × 32 | 3.01 ms | – | – | – | – |
+| 4096 × 32 | 48.18 ms | – | – | – | – |
+| 1 × 128 | 48 µs | – | – | – | – |
+| 16 × 128 | 841 µs | – | – | – | – |
+| 256 × 128 | 12.97 ms | – | – | – | – |
+| 1024 × 128 | 52.49 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.3 µs | 0.4 µs | 13 µs | kernels 13 µs, rest 0.6 µs | 0.0 µs | – | 0.2 µs |
+| 16 × 32 | cpu-1 | 0.6 µs | 0.4 µs | 197 µs | kernels 197 µs, store 0.1 µs, rest 0.5 µs | 0.0 µs | – | 0.2 µs |
+| 256 × 32 | cpu-1 | 6.7 µs | 0.8 µs | 3.01 ms | kernels 3.01 ms, store 0.1 µs, rest 1.1 µs | 0.0 µs | – | 0.4 µs |
+| 4096 × 32 | cpu-1 | 146 µs | 1.9 µs | 48.02 ms | kernels 48.02 ms, store 0.5 µs, rest 3.0 µs | 0.0 µs | – | 1.3 µs |
+| 1 × 128 | cpu-1 | 0.3 µs | 0.3 µs | 48 µs | kernels 48 µs, rest 0.4 µs | 0.0 µs | – | 0.2 µs |
+| 16 × 128 | cpu-1 | 2.0 µs | 0.6 µs | 838 µs | kernels 837 µs, store 0.1 µs, rest 0.9 µs | 0.0 µs | – | 0.3 µs |
+| 256 × 128 | cpu-1 | 26 µs | 1.5 µs | 12.94 ms | kernels 12.94 ms, store 0.2 µs, rest 2.1 µs | 0.0 µs | – | 0.8 µs |
+| 1024 × 128 | cpu-1 | 161 µs | 2.7 µs | 52.34 ms | kernels 52.33 ms, store 0.6 µs, rest 4.2 µs | 0.0 µs | – | 1.8 µs |
+
+## polyline
+
+Polyline through the points, which move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 2.4 µs | – | – | – | – |
+| 1 × 256 | 11 µs | – | – | – | – |
+| 1 × 1024 | 42 µs | – | – | – | – |
+| 1 × 4096 | 171 µs | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.2 µs | 0.3 µs | 1.9 µs | kernels 1.5 µs, rest 0.4 µs | 0.0 µs | – | 0.1 µs |
+| 1 × 256 | cpu-1 | 0.3 µs | 0.3 µs | 11 µs | kernels 10 µs, rest 0.4 µs | 0.0 µs | – | 0.1 µs |
+| 1 × 1024 | cpu-1 | 0.7 µs | 0.3 µs | 41 µs | kernels 40 µs, rest 0.6 µs | 0.0 µs | – | 0.1 µs |
+| 1 × 4096 | cpu-1 | 2.6 µs | 0.4 µs | 168 µs | kernels 167 µs, store 0.1 µs, rest 0.7 µs | 0.0 µs | – | 0.2 µs |
+
+## polyline as nurbs
+
+The same polyline as NURBS Curve with a sharp corner at every point, its knots known up front: what Polyline would cost lowered to NURBS, without making the control points.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 13 µs | – | – | – | – |
+| 1 × 256 | 97 µs | – | – | – | – |
+| 1 × 1024 | 432 µs | – | – | – | – |
+| 1 × 4096 | 1.78 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.3 µs | 0.3 µs | 13 µs | kernels 12 µs, rest 0.4 µs | 0.0 µs | – | 0.1 µs |
+| 1 × 256 | cpu-1 | 0.7 µs | 0.3 µs | 96 µs | kernels 96 µs, rest 0.4 µs | 0.0 µs | – | 0.1 µs |
+| 1 × 1024 | cpu-1 | 2.7 µs | 0.5 µs | 429 µs | kernels 428 µs, store 0.1 µs, rest 0.7 µs | 0.0 µs | – | 0.2 µs |
+| 1 × 4096 | cpu-1 | 10 µs | 0.7 µs | 1.77 ms | kernels 1.76 ms, store 0.1 µs, rest 1.1 µs | 0.0 µs | – | 0.4 µs |
+
+## translate
+
+Translate Curve of the curves, the offset changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 1.1 µs | – | – | – | – |
+| 16 × 32 | 2.0 µs | – | – | – | – |
+| 256 × 32 | 16 µs | – | – | – | – |
+| 4096 × 32 | 366 µs | – | – | – | – |
+| 1 × 128 | 1.3 µs | – | – | – | – |
+| 16 × 128 | 5.1 µs | – | – | – | – |
+| 256 × 128 | 66 µs | – | – | – | – |
+| 1024 × 128 | 457 µs | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.2 µs | 0.3 µs | 0.6 µs | kernels 0.2 µs, rest 0.4 µs | 0.0 µs | – | 0.1 µs |
+| 16 × 32 | cpu-1 | 0.2 µs | 0.3 µs | 1.5 µs | kernels 1.1 µs, rest 0.4 µs | 0.0 µs | – | 0.1 µs |
+| 256 × 32 | cpu-1 | 0.3 µs | 0.4 µs | 16 µs | kernels 15 µs, store 0.1 µs, rest 0.6 µs | 0.0 µs | – | 0.2 µs |
+| 4096 × 32 | cpu-1 | 0.5 µs | 0.8 µs | 364 µs | kernels 363 µs, store 0.2 µs, rest 1.6 µs | 0.0 µs | – | 0.4 µs |
+| 1 × 128 | cpu-1 | 0.2 µs | 0.3 µs | 0.8 µs | kernels 0.4 µs, rest 0.4 µs | 0.0 µs | – | 0.1 µs |
+| 16 × 128 | cpu-1 | 0.2 µs | 0.3 µs | 4.6 µs | kernels 4.2 µs, rest 0.4 µs | 0.0 µs | – | 0.2 µs |
+| 256 × 128 | cpu-1 | 0.3 µs | 0.4 µs | 65 µs | kernels 64 µs, store 0.1 µs, rest 0.6 µs | 0.0 µs | – | 0.2 µs |
+| 1024 × 128 | cpu-1 | 0.6 µs | 1.0 µs | 455 µs | kernels 454 µs, store 0.3 µs, rest 1.7 µs | 0.0 µs | – | 0.4 µs |
+
+## sweep circle
+
+Sweep of a circle along the curves, the radius changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 2.6 µs | – | – | – | – |
+| 16 × 32 | 16 µs | – | – | – | – |
+| 256 × 32 | 387 µs | – | – | – | – |
+| 4096 × 32 | 8.40 ms | – | – | – | – |
+| 1 × 128 | 5.0 µs | – | – | – | – |
+| 16 × 128 | 146 µs | – | – | – | – |
+| 256 × 128 | 2.17 ms | – | – | – | – |
+| 1024 × 128 | 8.83 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.2 µs | 0.4 µs | 2.1 µs | kernels 1.5 µs, store 0.1 µs, rest 0.5 µs | 0.0 µs | – | 0.3 µs |
+| 16 × 32 | cpu-1 | 0.2 µs | 0.4 µs | 15 µs | kernels 14 µs, store 0.1 µs, rest 0.5 µs | 0.0 µs | – | 0.3 µs |
+| 256 × 32 | cpu-1 | 0.4 µs | 0.7 µs | 386 µs | kernels 384 µs, store 0.1 µs, rest 1.0 µs | 0.0 µs | – | 0.4 µs |
+| 4096 × 32 | cpu-1 | 0.9 µs | 1.9 µs | 8.40 ms | kernels 8.40 ms, store 0.4 µs, rest 2.6 µs | 0.0 µs | – | 1.1 µs |
+| 1 × 128 | cpu-1 | 0.2 µs | 0.4 µs | 4.4 µs | kernels 3.8 µs, store 0.1 µs, rest 0.5 µs | 0.0 µs | – | 0.3 µs |
+| 16 × 128 | cpu-1 | 0.3 µs | 0.7 µs | 145 µs | kernels 144 µs, store 0.1 µs, rest 1.1 µs | 0.0 µs | – | 0.4 µs |
+| 256 × 128 | cpu-1 | 0.6 µs | 1.1 µs | 2.17 ms | kernels 2.17 ms, store 0.2 µs, rest 1.3 µs | 0.0 µs | – | 0.7 µs |
+| 1024 × 128 | cpu-1 | 1.0 µs | 2.8 µs | 8.82 ms | kernels 8.82 ms, store 0.5 µs, rest 3.2 µs | 0.0 µs | – | 1.4 µs |
+
+## sweep square
+
+Sweep of a square curve along the curves, the square changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 6.3 µs | – | – | – | – |
+| 16 × 32 | 164 µs | – | – | – | – |
+| 256 × 32 | 2.67 ms | – | – | – | – |
+| 4096 × 32 | 46.56 ms | – | – | – | – |
+| 1 × 128 | 14 µs | – | – | – | – |
+| 16 × 128 | 600 µs | – | – | – | – |
+| 256 × 128 | 11.42 ms | – | – | – | – |
+| 1024 × 128 | 47.04 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.2 µs | 0.4 µs | 5.7 µs | kernels 5.1 µs, store 0.1 µs, rest 0.6 µs | 0.0 µs | – | 0.3 µs |
+| 16 × 32 | cpu-1 | 0.4 µs | 0.6 µs | 163 µs | kernels 162 µs, store 0.1 µs, rest 0.9 µs | 0.0 µs | – | 0.4 µs |
+| 256 × 32 | cpu-1 | 0.6 µs | 1.0 µs | 2.66 ms | kernels 2.66 ms, store 0.2 µs, rest 1.4 µs | 0.0 µs | – | 0.7 µs |
+| 4096 × 32 | cpu-1 | 5.8 µs | 6.6 µs | 46.54 ms | kernels 46.53 ms, store 1.4 µs, rest 10 µs | 0.0 µs | – | 4.3 µs |
+| 1 × 128 | cpu-1 | 0.2 µs | 0.4 µs | 13 µs | kernels 12 µs, store 0.1 µs, rest 0.6 µs | 0.0 µs | – | 0.3 µs |
+| 16 × 128 | cpu-1 | 0.4 µs | 0.7 µs | 599 µs | kernels 597 µs, store 0.2 µs, rest 1.0 µs | 0.0 µs | – | 0.5 µs |
+| 256 × 128 | cpu-1 | 1.0 µs | 2.0 µs | 11.42 ms | kernels 11.41 ms, store 0.5 µs, rest 2.9 µs | 0.0 µs | – | 1.2 µs |
+| 1024 × 128 | cpu-1 | 4.3 µs | 6.7 µs | 47.03 ms | kernels 47.02 ms, store 1.8 µs, rest 9.0 µs | 0.0 µs | – | 4.2 µs |
+
+## sample
+
+Sample Curve, 64 frames per curve at places which change.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 9.6 µs | – | – | – | – |
+| 16 × 32 | 136 µs | – | – | – | – |
+| 256 × 32 | 2.20 ms | – | – | – | – |
+| 4096 × 32 | 38.37 ms | – | – | – | – |
+| 1 × 128 | 9.2 µs | – | – | – | – |
+| 16 × 128 | 136 µs | – | – | – | – |
+| 256 × 128 | 2.22 ms | – | – | – | – |
+| 1024 × 128 | 9.46 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.2 µs | 0.3 µs | 9.0 µs | kernels 8.6 µs, rest 0.4 µs | 0.0 µs | – | 0.2 µs |
+| 16 × 32 | cpu-1 | 0.2 µs | 0.3 µs | 136 µs | kernels 135 µs, rest 0.4 µs | 0.0 µs | – | 0.2 µs |
+| 256 × 32 | cpu-1 | 0.4 µs | 0.6 µs | 2.20 ms | kernels 2.20 ms, store 0.1 µs, rest 0.9 µs | 0.0 µs | – | 0.4 µs |
+| 4096 × 32 | cpu-1 | 1.8 µs | 3.9 µs | 38.36 ms | kernels 38.35 ms, store 0.6 µs, rest 5.0 µs | 0.0 µs | – | 2.4 µs |
+| 1 × 128 | cpu-1 | 0.2 µs | 0.3 µs | 8.7 µs | kernels 8.3 µs, rest 0.4 µs | 0.0 µs | – | 0.2 µs |
+| 16 × 128 | cpu-1 | 0.2 µs | 0.3 µs | 135 µs | kernels 135 µs, rest 0.4 µs | 0.0 µs | – | 0.2 µs |
+| 256 × 128 | cpu-1 | 0.4 µs | 0.6 µs | 2.22 ms | kernels 2.22 ms, store 0.1 µs, rest 0.9 µs | 0.0 µs | – | 0.4 µs |
+| 1024 × 128 | cpu-1 | 0.9 µs | 1.4 µs | 9.45 ms | kernels 9.45 ms, store 0.3 µs, rest 1.7 µs | 0.0 µs | – | 1.0 µs |
+
+## chain
+
+NURBS, Translate, a Sweep of a circle and Sample Curve, the control points move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 24 µs | – | – | – | – |
+| 16 × 32 | 339 µs | – | – | – | – |
+| 256 × 32 | 5.52 ms | – | – | – | – |
+| 4096 × 32 | 96.62 ms | – | – | – | – |
+| 1 × 128 | 62 µs | – | – | – | – |
+| 16 × 128 | 1.04 ms | – | – | – | – |
+| 256 × 128 | 17.51 ms | – | – | – | – |
+| 1024 × 128 | 71.23 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.2 µs | 0.7 µs | 23 µs | kernels 22 µs, store 0.1 µs, rest 1.0 µs | 0.0 µs | – | 0.5 µs |
+| 16 × 32 | cpu-1 | 0.6 µs | 0.8 µs | 337 µs | kernels 336 µs, store 0.2 µs, rest 1.2 µs | 0.0 µs | – | 0.6 µs |
+| 256 × 32 | cpu-1 | 7.0 µs | 1.8 µs | 5.51 ms | kernels 5.51 ms, store 0.4 µs, rest 2.5 µs | 0.0 µs | – | 1.2 µs |
+| 4096 × 32 | cpu-1 | 168 µs | 6.0 µs | 96.45 ms | kernels 96.44 ms, store 1.9 µs, rest 11 µs | 0.0 µs | – | 3.8 µs |
+| 1 × 128 | cpu-1 | 0.3 µs | 0.7 µs | 61 µs | kernels 60 µs, store 0.2 µs, rest 1.0 µs | 0.0 µs | – | 0.5 µs |
+| 16 × 128 | cpu-1 | 1.9 µs | 1.1 µs | 1.04 ms | kernels 1.04 ms, store 0.3 µs, rest 1.7 µs | 0.0 µs | – | 0.7 µs |
+| 256 × 128 | cpu-1 | 30 µs | 2.4 µs | 17.48 ms | kernels 17.47 ms, store 0.8 µs, rest 3.8 µs | 0.0 µs | – | 1.4 µs |
+| 1024 × 128 | cpu-1 | 167 µs | 6.3 µs | 71.06 ms | kernels 71.05 ms, store 2.0 µs, rest 10 µs | 0.0 µs | – | 3.2 µs |
+
+## instances
+
+A ring of 10 patches put onto 64 frames along every curve by reference, the control points move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 23 µs | – | – | – | – |
+| 16 × 32 | 329 µs | – | – | – | – |
+| 256 × 32 | 5.34 ms | – | – | – | – |
+| 1024 × 32 | 22.57 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.2 µs | 0.6 µs | 22 µs | kernels 21 µs, store 0.1 µs, rest 0.8 µs | 0.0 µs | – | 0.5 µs |
+| 16 × 32 | cpu-1 | 0.6 µs | 0.8 µs | 328 µs | kernels 327 µs, store 0.1 µs, rest 1.0 µs | 0.0 µs | – | 0.6 µs |
+| 256 × 32 | cpu-1 | 6.9 µs | 1.7 µs | 5.34 ms | kernels 5.33 ms, store 0.3 µs, rest 2.0 µs | 0.0 µs | – | 1.1 µs |
+| 1024 × 32 | cpu-1 | 31 µs | 2.7 µs | 22.54 ms | kernels 22.54 ms, store 0.7 µs, rest 3.4 µs | 0.0 µs | – | 1.3 µs |
+
+## instances realized
+
+The rings of `instances`, copied to where each one is.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 37 µs | – | – | – | – |
+| 16 × 32 | 546 µs | – | – | – | – |
+| 256 × 32 | 8.94 ms | – | – | – | – |
+| 1024 × 32 | 37.06 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.2 µs | 0.7 µs | 36 µs | kernels 35 µs, store 0.2 µs, rest 1.0 µs | 0.0 µs | – | 0.6 µs |
+| 16 × 32 | cpu-1 | 0.7 µs | 1.0 µs | 545 µs | kernels 543 µs, store 0.2 µs, rest 1.5 µs | 0.0 µs | – | 0.8 µs |
+| 256 × 32 | cpu-1 | 10 µs | 2.6 µs | 8.93 ms | kernels 8.92 ms, store 0.7 µs, rest 4.3 µs | 0.0 µs | – | 2.0 µs |
+| 1024 × 32 | cpu-1 | 50 µs | 5.7 µs | 37.00 ms | kernels 36.99 ms, store 2.0 µs, rest 9.2 µs | 0.0 µs | – | 3.1 µs |
+
+## for each
+
+NURBS and Translate for every curve on its own, the control points of one curve move.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 8 | 12 µs | – | – | – | – |
+| 256 × 8 | 79 µs | – | – | – | – |
+| 4096 × 8 | 834 µs | – | – | – | – |
+| 16384 × 8 | 4.11 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 8 | cpu-1 | 0.5 µs | 0.5 µs | 11 µs | kernels 4.0 µs, store 0.1 µs, rest 6.6 µs | 0.0 µs | – | 0.8 µs |
+| 256 × 8 | cpu-1 | 3.5 µs | 1.3 µs | 74 µs | kernels 6.0 µs, store 0.1 µs, rest 68 µs | 0.0 µs | – | 4.8 µs |
+| 4096 × 8 | cpu-1 | 28 µs | 1.0 µs | 799 µs | kernels 4.1 µs, store 0.1 µs, rest 794 µs | 0.0 µs | – | 33 µs |
+| 16384 × 8 | cpu-1 | 157 µs | 1.8 µs | 3.94 ms | kernels 6.3 µs, store 0.2 µs, rest 3.93 ms | 0.0 µs | – | 190 µs |
+
+## for each, all
+
+NURBS and Translate for every curve on its own, the offset of all of them changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 8 | 12 µs | – | – | – | – |
+| 256 × 8 | 174 µs | – | – | – | – |
+| 4096 × 8 | 3.14 ms | – | – | – | – |
+| 16384 × 8 | 17.10 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 8 | cpu-1 | 0.2 µs | 0.3 µs | 12 µs | kernels 3.0 µs, store 0.5 µs, rest 8.1 µs | 0.0 µs | – | 1.3 µs |
+| 256 × 8 | cpu-1 | 0.3 µs | 0.5 µs | 173 µs | kernels 47 µs, store 8.6 µs, rest 112 µs | 0.0 µs | – | 26 µs |
+| 4096 × 8 | cpu-1 | 0.7 µs | 1.3 µs | 3.14 ms | kernels 873 µs, store 167 µs, rest 2.09 ms | 0.0 µs | – | 618 µs |
+| 16384 × 8 | cpu-1 | 2.0 µs | 2.4 µs | 17.09 ms | kernels 4.33 ms, store 679 µs, rest 12.11 ms | 0.0 µs | – | 2.91 ms |
+
+## mesh
+
+Mesh of a swept circle, the tolerance changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 1 × 32 | 340 µs | – | – | – | – |
+| 16 × 32 | 5.39 ms | – | – | – | – |
+| 64 × 32 | 21.57 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 1 × 32 | cpu-1 | 0.2 µs | 0.4 µs | 339 µs | kernels 338 µs, store 0.1 µs, rest 0.5 µs | 0.0 µs | – | 0.4 µs |
+| 16 × 32 | cpu-1 | 0.7 µs | 1.1 µs | 5.38 ms | kernels 5.38 ms, store 0.2 µs, rest 1.2 µs | 0.0 µs | – | 0.9 µs |
+| 64 × 32 | cpu-1 | 1.0 µs | 1.4 µs | 21.56 ms | kernels 21.56 ms, store 0.4 µs, rest 2.0 µs | 0.0 µs | – | 1.1 µs |
+
+## fence
+
+The picket fence of the editor, with as many pickets, gets a little longer.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 10 × 1 | 23 µs | – | – | – | – |
+| 100 × 1 | 48 µs | – | – | – | – |
+| 1000 × 1 | 303 µs | – | – | – | – |
+| 10000 × 1 | 2.84 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 10 × 1 | cpu-1 | 0.2 µs | 4.4 µs | 18 µs | kernels 11 µs, store 0.9 µs, rest 5.9 µs | 0.0 µs | – | 3.5 µs |
+| 100 × 1 | cpu-1 | 0.2 µs | 4.1 µs | 44 µs | kernels 37 µs, store 0.9 µs, rest 5.9 µs | 0.0 µs | – | 4.5 µs |
+| 1000 × 1 | cpu-1 | 0.2 µs | 4.6 µs | 298 µs | kernels 291 µs, store 1.0 µs, rest 6.5 µs | 0.0 µs | – | 3.9 µs |
+| 10000 × 1 | cpu-1 | 0.3 µs | 5.5 µs | 2.83 ms | kernels 2.82 ms, store 1.2 µs, rest 7.7 µs | 0.0 µs | – | 5.2 µs |
+
+## palace
+
+The palace of the editor, eight graphs which use each other, with as many bays in each wing, gets a little taller.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 5 × 1 | 66 µs | – | – | – | – |
+| 20 × 1 | 79 µs | – | – | – | – |
+| 80 × 1 | 148 µs | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 5 × 1 | cpu-1 | 0.2 µs | 14 µs | 52 µs | kernels 33 µs, store 2.5 µs, rest 16 µs | 0.0 µs | – | 15 µs |
+| 20 × 1 | cpu-1 | 0.2 µs | 14 µs | 64 µs | kernels 47 µs, store 2.5 µs, rest 15 µs | 0.0 µs | – | 9.5 µs |
+| 80 × 1 | cpu-1 | 0.2 µs | 15 µs | 133 µs | kernels 114 µs, store 2.5 µs, rest 15 µs | 0.0 µs | – | 11 µs |
+
+## join
+
+As many shapes as the first number, of as many types as the second, joined and moved together, are moved.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 64 × 1 | 1.7 µs | – | – | – | – |
+| 64 × 2 | 2.6 µs | – | – | – | – |
+| 64 × 6 | 6.2 µs | – | – | – | – |
+| 1024 × 1 | 5.8 µs | – | – | – | – |
+| 1024 × 2 | 6.9 µs | – | – | – | – |
+| 1024 × 6 | 12 µs | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 64 × 1 | cpu-1 | 0.2 µs | 0.4 µs | 1.1 µs | kernels 0.7 µs, store 0.1 µs, rest 0.4 µs | 0.0 µs | – | 0.2 µs |
+| 64 × 2 | cpu-1 | 0.2 µs | 0.6 µs | 1.8 µs | kernels 1.1 µs, store 0.1 µs, rest 0.6 µs | 0.0 µs | – | 0.3 µs |
+| 64 × 6 | cpu-1 | 0.2 µs | 1.5 µs | 4.6 µs | kernels 2.6 µs, store 0.4 µs, rest 1.6 µs | 0.0 µs | – | 1.1 µs |
+| 1024 × 1 | cpu-1 | 0.2 µs | 0.5 µs | 5.1 µs | kernels 4.6 µs, store 0.1 µs, rest 0.5 µs | 0.0 µs | – | 0.2 µs |
+| 1024 × 2 | cpu-1 | 0.2 µs | 0.6 µs | 6.0 µs | kernels 5.2 µs, store 0.2 µs, rest 0.7 µs | 0.0 µs | – | 0.4 µs |
+| 1024 × 6 | cpu-1 | 0.2 µs | 1.4 µs | 10 µs | kernels 8.2 µs, store 0.4 µs, rest 1.6 µs | 0.0 µs | – | 1.0 µs |
+
+## join, one part
+
+As many shapes as the first number, of as many types as the second, joined and moved together, and the first one grows.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 64 × 1 | 6.2 µs | – | – | – | – |
+| 64 × 2 | 5.0 µs | – | – | – | – |
+| 64 × 6 | 3.7 µs | – | – | – | – |
+| 1024 × 1 | 50 µs | – | – | – | – |
+| 1024 × 2 | 29 µs | – | – | – | – |
+| 1024 × 6 | 13 µs | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 64 × 1 | cpu-1 | 0.2 µs | 1.5 µs | 4.4 µs | kernels 0.8 µs, store 0.1 µs, rest 3.6 µs | 0.0 µs | – | 0.4 µs |
+| 64 × 2 | cpu-1 | 0.2 µs | 1.6 µs | 3.2 µs | kernels 0.7 µs, store 0.1 µs, rest 2.5 µs | 0.0 µs | – | 0.4 µs |
+| 64 × 6 | cpu-1 | 0.2 µs | 1.2 µs | 2.3 µs | kernels 0.6 µs, store 0.1 µs, rest 1.7 µs | 0.0 µs | – | 0.4 µs |
+| 1024 × 1 | cpu-1 | 0.2 µs | 11 µs | 38 µs | kernels 5.0 µs, store 0.1 µs, rest 33 µs | 0.0 µs | – | 0.5 µs |
+| 1024 × 2 | cpu-1 | 0.2 µs | 8.6 µs | 20 µs | kernels 2.8 µs, store 0.1 µs, rest 17 µs | 0.0 µs | – | 0.4 µs |
+| 1024 × 6 | cpu-1 | 0.2 µs | 4.0 µs | 8.6 µs | kernels 1.4 µs, store 0.1 µs, rest 7.2 µs | 0.0 µs | – | 0.4 µs |
+
+## meadow
+
+Spheres on points spread over a ground plane, as many thousands as the first number, a little denser: what is evaluated is a recipe, views make the copies.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 10 × 1 | 4.5 µs | – | – | – | – |
+| 100 × 1 | 4.5 µs | – | – | – | – |
+| 1000 × 1 | 4.5 µs | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 10 × 1 | cpu-1 | 0.2 µs | 0.5 µs | 3.8 µs | kernels 3.2 µs, store 0.1 µs, rest 0.6 µs | 0.0 µs | – | 0.3 µs |
+| 100 × 1 | cpu-1 | 0.2 µs | 0.5 µs | 3.8 µs | kernels 3.2 µs, store 0.1 µs, rest 0.6 µs | 0.0 µs | – | 0.3 µs |
+| 1000 × 1 | cpu-1 | 0.2 µs | 0.5 µs | 3.8 µs | kernels 3.2 µs, store 0.1 µs, rest 0.6 µs | 0.0 µs | – | 0.3 µs |
+
+## mostly constant
+
+As many curves of constant points, each moved by a constant and an output of its own, and one curve moved by the only parameter, which changes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 8 | 1.0 µs | – | – | – | – |
+| 256 × 8 | 1.2 µs | – | – | – | – |
+| 4096 × 8 | 1.3 µs | – | – | – | – |
+| 16384 × 8 | 1.7 µs | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 8 | cpu-1 | 0.2 µs | 0.2 µs | 0.5 µs | kernels 0.2 µs, rest 0.4 µs | 0.0 µs | – | 0.1 µs |
+| 256 × 8 | cpu-1 | 0.2 µs | 0.3 µs | 0.6 µs | kernels 0.3 µs, rest 0.4 µs | 0.0 µs | – | 0.2 µs |
+| 4096 × 8 | cpu-1 | 0.2 µs | 0.3 µs | 0.8 µs | kernels 0.3 µs, rest 0.5 µs | 0.0 µs | – | 0.2 µs |
+| 16384 × 8 | cpu-1 | 0.2 µs | 0.3 µs | 1.1 µs | kernels 0.3 µs, rest 0.9 µs | 0.0 µs | – | 0.2 µs |
+
+## scene, a few move
+
+Instances of different graphs, all evaluated together, of which 4 move with every edit. A size is the instances × the graphs. Every graph makes a curve out of the points of its instance and moves it, then sweeps, samples or moves it again in its own way.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 4 | 21 µs | – | – | – | – |
+| 256 × 16 | 24 µs | – | – | – | – |
+| 4096 × 16 | 42 µs | – | – | – | – |
+| 4096 × 64 | 42 µs | – | – | – | – |
+| 16384 × 64 | 94 µs | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 4 | cpu-1 | 0.7 µs | 2.1 µs | 18 µs | kernels 15 µs, store 0.4 µs, rest 2.4 µs | 0.0 µs | – | 2.4 µs |
+| 256 × 16 | cpu-1 | 0.7 µs | 3.6 µs | 19 µs | kernels 16 µs, store 0.4 µs, rest 2.5 µs | 0.0 µs | – | 3.5 µs |
+| 4096 × 16 | cpu-1 | 1.2 µs | 19 µs | 21 µs | kernels 18 µs, store 0.5 µs, rest 3.0 µs | 0.0 µs | – | 14 µs |
+| 4096 × 64 | cpu-1 | 1.3 µs | 19 µs | 21 µs | kernels 17 µs, store 0.5 µs, rest 3.0 µs | 0.0 µs | – | 14 µs |
+| 16384 × 64 | cpu-1 | 1.6 µs | 69 µs | 23 µs | kernels 18 µs, store 0.6 µs, rest 3.8 µs | 0.0 µs | – | 49 µs |
+
+## scene, all move
+
+The instances of `scene, a few move`, all of which move with every edit.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 4 | 34 µs | – | – | – | – |
+| 256 × 16 | 647 µs | – | – | – | – |
+| 4096 × 16 | 13.46 ms | – | – | – | – |
+| 4096 × 64 | 17.06 ms | – | – | – | – |
+| 16384 × 64 | 85.72 ms | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 4 | cpu-1 | 2.6 µs | 5.3 µs | 26 µs | kernels 18 µs, store 1.2 µs, rest 6.5 µs | 0.0 µs | – | 3.7 µs |
+| 256 × 16 | cpu-1 | 49 µs | 88 µs | 508 µs | kernels 379 µs, store 27 µs, rest 101 µs | 0.0 µs | – | 124 µs |
+| 4096 × 16 | cpu-1 | 1.14 ms | 2.21 ms | 10.29 ms | kernels 7.62 ms, store 433 µs, rest 2.25 ms | 0.0 µs | – | 2.61 ms |
+| 4096 × 64 | cpu-1 | 1.17 ms | 2.31 ms | 13.75 ms | kernels 11.10 ms, store 428 µs, rest 2.28 ms | 0.0 µs | – | 2.64 ms |
+| 16384 × 64 | cpu-1 | 6.67 ms | 14.28 ms | 65.30 ms | kernels 48.46 ms, store 1.80 ms, rest 15.45 ms | 0.0 µs | – | 14.73 ms |
+
+## scene, linked
+
+Rails of the curves of `scene, a few move`, each followed by a tube along it, of which 4 rails move with every edit. A size is the rails × the graphs of tubes.
+
+| size | cpu, 1 thread | cpu | gpu | gpu against cpu | gpu work |
+|---|---:|---:|---:|---:|---|
+| 16 × 4 | 20 µs | – | – | – | – |
+| 256 × 16 | 24 µs | – | – | – | – |
+| 4096 × 16 | 89 µs | – | – | – | – |
+| 4096 × 64 | 89 µs | – | – | – | – |
+| 16384 × 64 | 308 µs | – | – | – | – |
+
+| size | backend | set | plan | flush | of which | wait | device | end frame |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| 16 × 4 | cpu-1 | 0.7 µs | 3.7 µs | 16 µs | kernels 13 µs, store 0.4 µs, rest 2.3 µs | 0.0 µs | – | 2.5 µs |
+| 256 × 16 | cpu-1 | 0.7 µs | 7.4 µs | 16 µs | kernels 13 µs, store 0.4 µs, rest 2.4 µs | 0.0 µs | – | 3.8 µs |
+| 4096 × 16 | cpu-1 | 1.3 µs | 69 µs | 18 µs | kernels 15 µs, store 0.4 µs, rest 3.2 µs | 0.0 µs | – | 26 µs |
+| 4096 × 64 | cpu-1 | 1.3 µs | 69 µs | 18 µs | kernels 15 µs, store 0.4 µs, rest 3.2 µs | 0.0 µs | – | 26 µs |
+| 16384 × 64 | cpu-1 | 2.0 µs | 283 µs | 22 µs | kernels 17 µs, store 0.5 µs, rest 4.5 µs | 0.0 µs | – | 117 µs |
+
