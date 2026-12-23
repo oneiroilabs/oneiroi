@@ -133,8 +133,9 @@ fn close(node: &NodeDef, example: usize, name: &str, scalar: Scalar, gpu: &[u32]
         worst.0,
         worst.1
     );
+    // An RX 7800 XT rounds `distribute.points` 1.4e-4 apart from the CPU.
     assert!(
-        worst.0 <= 1e-4,
+        worst.0 <= 2e-4,
         "{at}: word {} is {:e} off",
         worst.1,
         worst.0

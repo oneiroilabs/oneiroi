@@ -110,6 +110,10 @@ From the same camera, the fence and the palace have the same outlines as in our 
 of 19000 pixels of the palace, one lies outside. This was compared once by hand, with
 `PICTURE` of the `frames` example.
 
+Numbers may be 2e-4 apart, relative to their size. On an RX 7800 XT, `distribute.points`
+of a swept surface is 1.5e-4 off with D3D12 and 1.4e-4 with Vulkan. With wgpu on Vulkan it is
+the very same number as in Godot, so this is how the card rounds.
+
 The software driver runs one dispatch after the other, so a missing barrier does
 not show there. Where barriers go is tested with the plan, in `oneiroi_core::device`.
 
