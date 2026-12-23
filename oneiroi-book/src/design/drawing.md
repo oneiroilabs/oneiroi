@@ -79,6 +79,21 @@ counted.
   for all, since the look leaves out what faces away. With more copies than
   that the rasterizer does it.
 
+## Far copies
+
+Blossoms of two pixels each still take two triangles for each of their 13
+patches. So copies smaller than 6 pixels are **thinned out**: the smaller they
+are, the fewer stay, and those are drawn larger, so that all together cover as
+much as before. This is the stochastic simplification of Cook et al. (2007).
+- **Which ones stay** follows from a number of the copy, not from the camera:
+  coming closer only adds some, which grow in. Nothing pops.
+- **At least one in 16 stays**, four times as large. Leaves used to vanish below
+  a pixel and left bare trees. Now they do so at a quarter of the size.
+- **Only in values of 8192 copies or more.** Fewer cost little, and are more
+  often things of their own, like the posts of a fence.
+- The culling decides it, for each view on its own, so the shadow map has its own
+  selection. What it decides goes next to the row in the list of visible copies.
+
 ## Mesh shaders and vertices
 
 Both ways draw the same picture and are about equally fast: 2.59 ms each for a

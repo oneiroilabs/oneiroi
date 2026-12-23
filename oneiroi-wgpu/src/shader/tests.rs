@@ -186,9 +186,19 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             group_step
         }
     );
-    assert_same_layout!(&cull().unwrap(), CullArgs {
-        view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices; _padding
-    });
+    assert_same_layout!(
+        &cull().unwrap(),
+        CullArgs {
+            view_projection,
+            viewport,
+            min_pixels,
+            rows_offset,
+            rows,
+            slots,
+            vertices,
+            thin_pixels
+        }
+    );
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
         view_projection, viewport, fade, min_pixels, offset, elements, capacity, groups, slots,
         vertices, reach, cells_capacity, tiles_capacity; _padding

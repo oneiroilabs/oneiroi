@@ -9,7 +9,8 @@ use oneiroi_core::{
     },
     node::{Drawable, Topology},
     shader::{
-        ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate, validate_with,
+        PCG, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate,
+        validate_with,
     },
     types::{CopyRow, DataType},
 };
@@ -39,6 +40,8 @@ const SURFACE_STAGES: &str = include_str!("wgsl/surface_stages.wgsl");
 
 const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
 const SEEN: &str = include_str!("wgsl/seen.wgsl");
+/// Fewer but larger copies far away.
+const THIN: &str = include_str!("wgsl/thin.wgsl");
 const PLACED_NORMAL: &str = include_str!("wgsl/placed_normal.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
@@ -113,19 +116,27 @@ fn copy_row(index: u32) -> {row} {{
 
 // Every visible copy has `slots` places for elements, as many as the
 // longest group of the shape has. Those beyond its own group are empty.
-fn copy_of(index: u32) -> {row} {{
-    return copy_row(visible_copies[1u + index / copy_args.slots]);
+// The row of the copy of an element.
+fn copy_at(index: u32) -> u32 {{
+    return visible_copies[1u + index / copy_args.slots * 2u];
+}}
+
+// Row `at`, as large as the culling made it, see `cull`.
+fn copy_of(index: u32, at: u32) -> {row} {{
+    var row = copy_row(at);
+    row.transform.scale *= bitcast<f32>(visible_copies[2u + index / copy_args.slots * 2u]);
+    return row;
 }}
 
 fn element_present(index: u32) -> bool {{
-    let row = copy_of(index);
+    let row = copy_row(copy_at(index));
     let start = copy_group_start(row.group);
     return start + index % copy_args.slots * {words}u < copy_group_end(row.group);
 }}
 
 fn element(index: u32) -> Placed {{
-    let at = visible_copies[1u + index / copy_args.slots];
-    let row = copy_row(at);
+    let at = copy_at(index);
+    let row = copy_of(index, at);
     let base = args.offset + copy_group_start(row.group) + index % copy_args.slots * {words}u;
     let number = select(at, row.first, copy_args.numbered != 0u);
     return Placed({read}, row.transform, number, row.group);
@@ -154,7 +165,7 @@ fn element_has_single_step() -> bool {{
 // Whether the copy of an element is known to be so small that every
 // patch of it takes a single step.
 fn element_is_small(index: u32) -> bool {{
-    let t = copy_of(index).transform;
+    let t = copy_of(index, copy_at(index)).transform;
     let scale = abs(t.scale);
     return element_has_single_step()
         && lod_is_small(
@@ -260,7 +271,8 @@ fn surface_point(element: &str) -> String {
 /// Bound in group 0: binding 0 the page of the rows, 1 a uniform
 /// [`CullArgs`](super::CullArgs), 2 the spheres (`array<vec4<f32>>`, center and radius),
 /// 3 where the visible ones go (`array<atomic<u32>>`, how many and then
-/// which rows; zero the first word before), 4 the indirect buffer.
+/// for each its row and how many times its size it is drawn at, as the bits of
+/// an `f32`; zero the first word before), 4 the indirect buffer.
 ///
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
@@ -279,6 +291,7 @@ pub fn cull() -> Result<String, ShaderError> {
     rows: u32,
     slots: u32,
     vertices: u32,
+    thin_pixels: f32,
 }}
 
 @group(0) @binding(0) var<storage, read> page: array<u32>;
@@ -293,7 +306,9 @@ fn row_at(index: u32) -> {name} {{
 }}
 
 {ROTATE_WGSL}
+{PCG}
 {FRUSTUM}
+{THIN}
 @compute @workgroup_size(64)
 fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     if (id.x >= args.rows) {{
@@ -309,7 +324,7 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     let center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
     // Some room for what bulges out between the points the sphere was
     // found with.
-    let radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
+    var radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
 
     let m = args.view_projection;
     if (outside(m, center, radius)) {{
@@ -319,14 +334,17 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     let y = matrix_row(m, 1u);
     let w = matrix_row(m, 3u);
     let depth = dot(w.xyz, center) + w.w;
+    var size = 1.0;
     if (depth > radius) {{
         let pixels = radius * length(y.xyz) / depth * args.viewport.y;
-        if (pixels < args.min_pixels) {{
+        size = thinned_size(id.x, pixels);
+        if (size <= 0.0 || pixels * size < args.min_pixels) {{
             return;
         }}
     }}
     let slot = atomicAdd(&visible[0], 1u);
-    atomicStore(&visible[1u + slot], id.x);
+    atomicStore(&visible[1u + slot * 2u], id.x);
+    atomicStore(&visible[2u + slot * 2u], bitcast<u32>(size));
 }}
 
 @compute @workgroup_size(1)

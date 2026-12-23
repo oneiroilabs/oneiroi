@@ -80,7 +80,9 @@ pub struct CullArgs {
     pub slots: u32,
     /// How many vertices a draw without mesh shaders has per element.
     pub vertices: u32,
-    pub _padding: u32,
+    /// Of copies which are fewer pixels across, only some are drawn, and larger
+    /// for it. 0 draws all.
+    pub thin_pixels: f32,
 }
 
 /// The uniform of [`scatter`](fn@super::scatter).

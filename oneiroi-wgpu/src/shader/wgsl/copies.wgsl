@@ -27,8 +27,8 @@ struct CopyArgs {
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;
 @group(0) @binding(4) var<storage, read> copy_groups: array<u32>;
 @group(0) @binding(5) var<uniform> copy_args: CopyArgs;
-// How many copies are visible, and then which rows they are: see
-// `cull`, which made it before.
+// How many copies are visible, and then for each its row and how many times
+// its size it is drawn at: see `cull`, which made it before.
 @group(0) @binding(6) var<storage, read> visible_copies: array<u32>;
 
 fn copy_place(t: Similarity, p: vec3<f32>) -> vec3<f32> {
