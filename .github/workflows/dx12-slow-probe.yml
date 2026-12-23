@@ -2,58 +2,18 @@ name: DX12 slow probe
 on:
   push:
     branches: [dx12-slow-probe]
-env:
-  RUST_TOOLCHAIN: "1.100"
+permissions:
+  actions: read
+  contents: read
 jobs:
-  test-dx12:
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          save-if: false
-      - run: cargo test -p oneiroi-wgpu -p oneiroi-render --features dxc --no-run
-      - name: WARP from NuGet
-        shell: pwsh
-        env:
-          WARP_VERSION: 1.0.23
-          WARP_SHA256: 700769c2beeea43561f0a0e4337532fbd712be37db8a005ab72f17823f34f3f5
-        run: |
-          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$env:WARP_VERSION/microsoft.direct3d.warp.$env:WARP_VERSION.nupkg"
-          Invoke-WebRequest $url -OutFile warp.zip
-          if ((Get-FileHash warp.zip -Algorithm SHA256).Hash -ne $env:WARP_SHA256) { throw "warp.zip is not WARP $env:WARP_VERSION" }
-          Expand-Archive warp.zip -DestinationPath "$env:RUNNER_TEMP/warp"
-          $dll = "$env:RUNNER_TEMP/warp/build/native/bin/x64/d3d10warp.dll"
-          $tests = cargo test -p oneiroi-wgpu -p oneiroi-render --features dxc --no-run --message-format=json |
-            ConvertFrom-Json | Where-Object { $_.executable }
-          if (-not $tests) { throw "no test executables" }
-          $tests | ForEach-Object { Split-Path $_.executable } | Sort-Object -Unique |
-            ForEach-Object { Copy-Item $dll $_ }
-      - name: Collect
-        shell: pwsh
-        run: |
-          mkdir out
-          cargo test -p oneiroi-render --features dxc --test draw --no-run --message-format=json |
-            ConvertFrom-Json | Where-Object { $_.executable } | ForEach-Object { Copy-Item $_.executable out/draw.exe; Copy-Item ([IO.Path]::ChangeExtension($_.executable, "pdb")) out/ -ErrorAction SilentlyContinue }
-          Copy-Item "$env:RUNNER_TEMP/warp/build/native/bin/x64/d3d10warp.dll" out/
-          dir out
-      - uses: actions/upload-artifact@v4
-        with:
-          name: draw
-          path: out
-          retention-days: 3
   sample:
-    needs: test-dx12
     runs-on: windows-2025
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 14
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
-    timeout-minutes: 12
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    timeout-minutes: 25
     env:
       ONEIROI_REQUIRE_GPU: "1"
       ONEIROI_REQUIRE_MESH_SHADERS: "1"
@@ -64,23 +24,29 @@ jobs:
         with:
           name: draw
           path: out
+          run-id: 51292961569
+          github-token: ${{ github.token }}
       - name: Sample
         shell: pwsh
         run: |
           $c = Get-CimInstance Win32_Processor
-          "CPU: $($c.Name) | $($c.Description) | $($c.NumberOfCores)/$($c.NumberOfLogicalProcessors) @ $($c.MaxClockSpeed)"
-          Add-Type -AssemblyName System.Runtime.Intrinsics -ErrorAction SilentlyContinue
-          "AVX512F: $([System.Runtime.Intrinsics.X86.Avx512F]::IsSupported) AVX2: $([System.Runtime.Intrinsics.X86.Avx2]::IsSupported)"
-          $w = [Diagnostics.Stopwatch]::StartNew()
-          $p = Start-Process out/draw.exe -WorkingDirectory out -PassThru -NoNewWindow -RedirectStandardOutput o.txt -RedirectStandardError e.txt
-          $null = $p.Handle
-          Start-Sleep 20
-          $p.Refresh(); $p.Modules | Where-Object ModuleName -match "warp|d3d12|dxil|dxcomp" | ForEach-Object { "MODULE $($_.FileName) $($_.FileVersionInfo.FileVersion)" }
-          if (-not $p.WaitForExit(160000)) {
-            "SLOW after 180 s, cpu time $($p.TotalProcessorTime.TotalSeconds) s, threads $($p.Threads.Count)"
-            $cdb = "C:/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
-            foreach ($i in 1..3) { & $cdb -pv -p $p.Id -c "!runaway; ~*kn 14; qd" 2>&1 | Select-Object -Last 260; Start-Sleep 20 }
-            Stop-Process $p
-            "RESULT SLOW"
-          } else { "RESULT FAST $($w.Elapsed.TotalSeconds) s, cpu time $($p.TotalProcessorTime.TotalSeconds) s, exit $($p.ExitCode)" }
-          Get-Content o.txt | Select-Object -Last 40
+          $wide = [System.Runtime.Intrinsics.X86.Avx512F]::IsSupported
+          "CPU: $($c.Name) AVX512F: $wide"
+          Remove-Item out/d3d10warp.dll
+          $versions = if ($wide) { @("1.65535.23-preview") } else { @("system", "1.0.16.1", "1.0.20", "1.0.22", "1.65535.23-preview") }
+          foreach ($v in $versions) {
+            $dir = "run-$v"; mkdir $dir | Out-Null; Copy-Item out/draw.exe $dir/
+            if ($v -ne "system") {
+              Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/$v/microsoft.direct3d.warp.$v.nupkg" -OutFile "$v.zip"
+              Expand-Archive "$v.zip" -DestinationPath "pkg-$v"
+              Copy-Item "pkg-$v/build/native/bin/x64/d3d10warp.dll" $dir/
+            }
+            $w = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process "$dir/draw.exe" -WorkingDirectory $dir -PassThru -NoNewWindow -RedirectStandardOutput "$dir/o.txt" -RedirectStandardError "$dir/e.txt"
+            $null = $p.Handle
+            $done = $p.WaitForExit(200000)
+            $code = if ($done) { $p.ExitCode } else { Stop-Process $p; Start-Sleep 2; "stopped" }
+            $o = Get-Content "$dir/o.txt"
+            "RESULT $v $([int]$w.Elapsed.TotalSeconds) s, exit $code, ok $(($o | Select-String '\.\.\. ok').Count), failed $(($o | Select-String '\.\.\. FAILED').Count)"
+            $o | Select-String "FAILED" | Select-Object -First 5
+          }
