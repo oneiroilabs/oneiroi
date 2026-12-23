@@ -11,6 +11,7 @@
 //! them are compared by [`compare`]. [`check`] does all of it for a branch
 //! and what it is based on, and keeps the times in [`history`].
 
+pub mod build;
 pub mod check;
 pub mod compare;
 pub mod drive;
