@@ -693,6 +693,8 @@ impl PreviewPipeline {
         device.set_device_lost_callback(|reason, message| {
             eprintln!("oneiroi: the GPU device was lost ({reason:?}): {message}");
         });
+        // Nothing else draws the preview again while nobody touches the editor.
+        self.renderer.stage.wake_when_compiled(wake);
         let _span = crate::profile::span("prepare.start compiling");
         crate::profile::mark(format!("device attached: {:?}", device.adapter_info()));
         gpu.compile_in_background(registry.iter());

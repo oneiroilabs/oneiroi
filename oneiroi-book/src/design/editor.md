@@ -26,6 +26,11 @@ An edit in a gizmo drag of the palace went from about 2.8 to 0.3 ms.
 - The camera belongs to the session and not to the widget. It survives a move
   into another window.
 
+- It is drawn again whenever a shader is compiled, which wakes the editor.
+  Before, the first start kept showing surfaces without their material until the
+  mouse moved. Drawing on until all are compiled would keep the GPU busy for up
+  to minutes on DX12.
+
 ### Why it has a renderer of its own
 
 The look of the preview is ours, in `oneiroi-render`: a sun, a sky, one shadow

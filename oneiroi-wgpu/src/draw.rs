@@ -150,6 +150,8 @@ pub struct DrawStage {
     drawables: Arc<HashMap<&'static str, Drawable>>,
     /// The shaders still being compiled on another thread.
     background: Option<Background<Job, Built>>,
+    /// See [`DrawStage::wake_when_compiled`].
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     cache: Option<PipelineCache>,
     /// Where pipelines other stages compiled are taken from.
     shared: Option<SharedPipelines>,
@@ -202,6 +204,7 @@ impl DrawStage {
             scatter: HashMap::new(),
             drawables: Arc::default(),
             background: None,
+            wake: None,
             cache: None,
             shared: None,
             bucket_vertices: None,
