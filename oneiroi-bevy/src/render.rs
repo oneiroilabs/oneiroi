@@ -34,7 +34,7 @@ use oneiroi::{
 
 use crate::{
     Oneiroi, OneiroiInstance,
-    copies::Copies,
+    copies::{Copies, Group},
     light::BevyLight,
     shown::{Drawn, DrawnView},
     textures::{GpuTextures, StageTextures},
@@ -166,6 +166,7 @@ impl Stage {
         shared: &SharedPipelines,
     ) -> Self {
         let device = device.wgpu_device();
+        let drawables = &shaders_for(drawables);
         let mut stage = DrawStage::new(device, format)
             .with_samples(samples)
             .sharing_pipelines(shared);
@@ -205,13 +206,24 @@ impl Stage {
     }
 }
 
+/// The ways `drawables` are drawn whose shaders are worth having before anything
+/// needs them: copies in the places entities are at, see [`Copies`]. Only those a
+/// view makes on points are drawn without one, once there are any.
+pub fn shaders_for(drawables: &[Drawable]) -> Vec<Drawable> {
+    let placed = |drawable: &Drawable| match drawable.ty.prototype {
+        Some(_) if drawable.scatter.is_none() => drawable.placed(),
+        _ => *drawable,
+    };
+    drawables.iter().map(placed).collect()
+}
+
 /// Whether a stage can draw into a target of `format`: that of `Hdr`, or what
 /// the hardware encodes for the screen.
 fn can_draw_into(format: TextureFormat) -> bool {
     format == TextureFormat::Rgba16Float || format.is_srgb()
 }
 
-/// Hands over where the entities which are drawn as copies are.
+/// Hands over where the entities which are drawn together are.
 fn upload(mut extracted: ResMut<Extracted>, device: Res<RenderDevice>, queue: Res<RenderQueue>) {
     extracted.copies.upload(&device, &queue);
 }
@@ -347,7 +359,7 @@ impl<F: FnMut(&mut DrawStage, Option<AssetId<Image>>) -> ImageId> StageImage for
 
 impl Extracted {
     /// How many views it takes to draw what is `seen`, as long as no shader for
-    /// copies is missing.
+    /// drawing it together is missing.
     pub fn views(&self, seen: &impl Fn(&Placement) -> bool) -> u32 {
         let alone = self.copies.alone.iter().map(|&at| &self.instances[at]);
         let alone = alone.filter(|instance| seen(instance));
@@ -356,8 +368,23 @@ impl Extracted {
         let views = alone
             .map(|instance| instance.drawn.views.len())
             .sum::<usize>()
-            + groups.map(|group| group.parts.len()).sum::<usize>();
+            + groups.map(|group| self.views_of(group)).sum::<usize>();
         views as u32
+    }
+
+    fn views_of(&self, group: &Group) -> usize {
+        let one_by_one = match group.together {
+            true => 0,
+            false => self.plain_views(group),
+        };
+        group.parts.len() + one_by_one
+    }
+
+    /// How many views it takes to draw what is no copies one by one.
+    fn plain_views(&self, group: &Group) -> usize {
+        let drawn = self.copies.of(group).iter();
+        let views = drawn.map(|&at| self.instances[at].drawn.plain_views().count());
+        views.sum()
     }
 
     /// Prepares every view of what is `seen`, from `index` on.
@@ -373,7 +400,9 @@ impl Extracted {
     ) {
         for &at in &self.copies.alone {
             if seen(&self.instances[at]) {
-                self.instances[at].prepare(stage, index, on, from, kind, image);
+                let instance = &self.instances[at];
+                let views = instance.drawn.views.iter();
+                instance.prepare(stage, index, on, views, from, kind, image);
             }
         }
         for group in &self.copies.groups {
@@ -382,39 +411,48 @@ impl Extracted {
             if !seen(&self.instances[same[0]]) {
                 continue;
             }
-            let first = *index;
-            let parts = group.parts.iter().filter_map(|part| {
-                Some(Part {
-                    drawable: &part.copies.drawable,
-                    source: self.copies.source(group, part)?,
-                    slices: vec![(0, part.material)],
+            let parts = |copies: bool| {
+                let parts = group.parts.iter();
+                let parts = parts.filter(move |part| part.values.is_copies() == copies);
+                parts.filter_map(|part| {
+                    Some(Part {
+                        drawable: &part.values.drawable,
+                        source: self.copies.source(group, part)?,
+                        slices: vec![(0, part.material)],
+                    })
                 })
-            });
-            prepare_parts(stage, index, on, drawn, parts, from, kind, image);
-            if (first..*index).all(|index| stage.is_complete(index)) {
-                continue;
+            };
+            prepare_parts(stage, index, on, drawn, parts(true), from, kind, image);
+            let first = *index;
+            prepare_parts(stage, index, on, drawn, parts(false), from, kind, image);
+            if group.together {
+                if (first..*index).all(|index| stage.is_complete(index)) {
+                    continue;
+                }
+                // One by one until the shaders for drawing them together are there.
+                for index in first..*index {
+                    stage.clear_view(index);
+                }
+                *index = first;
+                stage.share_split_room((first + self.plain_views(group)) as u32);
             }
-            // On their own until the shaders for copies are there.
-            for index in first..*index {
-                stage.clear_view(index);
-            }
-            *index = first;
-            let views = same.iter().map(|&at| self.instances[at].drawn.views.len());
-            stage.share_split_room((first + views.sum::<usize>()) as u32);
             for &at in same {
-                self.instances[at].prepare(stage, index, on, from, kind, image);
+                let instance = &self.instances[at];
+                let views = instance.drawn.plain_views();
+                instance.prepare(stage, index, on, views, from, kind, image);
             }
         }
     }
 }
 
 impl Placement {
-    /// Prepares every view of it on its own, from `index` on.
-    fn prepare(
-        &self,
+    /// Prepares `views` of it on their own, from `index` on.
+    fn prepare<'a>(
+        &'a self,
         stage: &mut DrawStage,
         index: &mut usize,
         on: (&RenderDevice, &RenderQueue),
+        views: impl Iterator<Item = &'a DrawnView>,
         from: &DrawView,
         kind: ViewKind,
         image: &mut impl StageImage,
@@ -423,7 +461,7 @@ impl Placement {
             world: self.world,
             ..*from
         };
-        let parts = self.drawn.views.iter().map(Part::of);
+        let parts = views.map(Part::of);
         prepare_parts(stage, index, on, &self.drawn, parts, &from, kind, image);
     }
 }

@@ -119,6 +119,8 @@ pub(super) struct BindKey {
 pub(super) struct CullKey {
     /// The page of the rows.
     pub(super) rows: wgpu::Buffer,
+    /// Where the places are, if there are any.
+    pub(super) table: wgpu::Buffer,
     pub(super) args: BufferRange,
     pub(super) spheres: wgpu::Buffer,
     /// Where the copies which are seen go. The arguments of the draw are

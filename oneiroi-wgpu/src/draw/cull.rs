@@ -3,7 +3,7 @@
 use crate::shader::{self, CULL_WORDS, CullArgs};
 
 use super::{
-    DrawStage, bound::whole, copies::Copies, pipelines::Job, prepare::Preparing,
+    DrawStage, bound::whole, copies::Copied, pipelines::Job, prepare::Preparing,
     uniforms::UniformSlot, view::CullKey,
 };
 use crate::background::PipelineCache;
@@ -53,6 +53,7 @@ impl CullPipelines {
                 buffer(2, wgpu::BufferBindingType::Storage { read_only: true }),
                 buffer(3, wgpu::BufferBindingType::Storage { read_only: false }),
                 buffer(4, wgpu::BufferBindingType::Storage { read_only: false }),
+                buffer(5, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -142,32 +143,35 @@ impl DrawStage {
         true
     }
 
-    /// The bind group which finds the ones worth drawing among `count`
-    /// copies, each drawn with `vertices` if its detail is fixed.
+    /// The bind group which finds the ones worth drawing among `copied`, each
+    /// drawn with `vertices` if its detail is fixed.
     pub(super) fn cull_work(
         &mut self,
         preparing: &Preparing<'_>,
-        copies: &Copies<'_>,
-        count: u32,
+        copied: &Copied<'_>,
         vertices: u32,
     ) -> wgpu::BindGroup {
         let index = preparing.index;
         let args = CullArgs {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
             viewport: preparing.viewport(),
-            min_pixels: copies.min_pixels,
-            rows_offset: copies.rows.1.offset,
-            rows: count,
-            slots: copies.shape.slots,
+            min_pixels: copied.min_pixels,
+            rows_offset: copied.rows.1,
+            rows: copied.count,
+            slots: copied.slots,
             vertices,
-            _padding: 0,
+            places_offset: copied.places_offset,
+            values_offset: copied.values_offset,
+            rows_each: copied.rows_each,
+            _padding: [0; 2],
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.cull.as_ref().expect("the view waited for it");
         let slot = &mut self.views[index];
         let culling = slot.culling.as_ref().expect("made with the copies");
         let key = CullKey {
-            rows: copies.rows.0.clone(),
+            rows: copied.rows.0.clone(),
+            table: copied.groups.0.clone(),
             args,
             spheres: culling.spheres.clone(),
             visible: culling.visible.clone(),
@@ -184,6 +188,7 @@ impl DrawStage {
                         whole(2, &key.spheres),
                         whole(3, &key.visible),
                         whole(4, &culling.indirect),
+                        whole(5, &key.table),
                     ],
                 })
         })

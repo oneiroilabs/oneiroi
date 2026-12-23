@@ -981,6 +981,7 @@ pub fn register(registry: &mut NodeRegistry) {
         split: false,
         meters: false,
         scatter: None,
+        placed: false,
     });
     registry.register_drawable(crate::primitive::CIRCLE_LINE);
 

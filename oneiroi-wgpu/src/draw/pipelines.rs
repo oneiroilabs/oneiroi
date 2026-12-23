@@ -95,13 +95,18 @@ pub(super) fn compile(
 pub(super) struct DrawKey {
     /// The name of the type.
     pub(super) ty: &'static str,
+    /// See [`Drawable::placed`].
+    pub(super) placed: bool,
     pub(super) kind: Kind,
 }
 
 impl DrawKey {
     pub(super) fn new(drawable: &Drawable, kind: Kind) -> Self {
-        let ty = drawable.ty.name;
-        Self { ty, kind }
+        Self {
+            ty: drawable.ty.name,
+            placed: drawable.placed,
+            kind,
+        }
     }
 }
 
@@ -116,7 +121,7 @@ pub(super) struct MaterialKey {
     pub(super) pass: Pass,
     /// How images are got at, which changes the layout.
     pub(super) images: Images,
-    /// Whether each group of what is copied has constants of its own: reading
+    /// Whether each value has constants of its own, see [`Places::looks`](super::Places::looks): reading
     /// them costs every pixel more.
     pub(super) looks: bool,
     /// The [`HostLight::id`] of what lights it, 0 for nothing and for depth.
@@ -755,6 +760,18 @@ impl DrawStage {
                 }
                 return None;
             }
+            // What was not known to be drawn when the others were compiled is not
+            // waited for either.
+            if self.drawables.contains_key(key.ty) && kind != Kind::LodBothSides(method) {
+                let fixed = DrawKey {
+                    kind: Kind::Fixed,
+                    ..key
+                };
+                let missing = [fixed, key].into_iter();
+                let missing = missing.filter(|key| !self.pipelines.contains_key(key));
+                self.queue_draws(device, missing.map(Job::Draw).collect());
+                continue;
+            }
             match self.source().draw(device, drawable, kind) {
                 Ok(pipeline) => {
                     self.pipelines.insert(key, Some(pipeline));
@@ -823,38 +840,56 @@ impl DrawStage {
         self.wait_for_pipelines();
         // Copies on points are drawn as instances of their shape, which are
         // among the drawables themselves.
-        let drawables: HashMap<&'static str, Drawable> = drawables
-            .into_iter()
-            .filter(|drawable| drawable.scatter.is_none())
-            .map(|drawable| (drawable.ty.name, *drawable))
-            .collect();
+        let mut keys: Vec<(&'static str, bool, Topology)> = Vec::new();
+        for drawable in drawables {
+            if drawable.scatter.is_none() {
+                keys.push((drawable.ty.name, drawable.placed, drawable.topology));
+                Arc::make_mut(&mut self.drawables).insert(drawable.ty.name, *drawable);
+            }
+        }
+        keys.sort_unstable_by_key(|&(ty, placed, _)| (ty, placed));
+        keys.dedup();
         let lod = Kind::Lod(match self.mesh_shaders {
             true => LodMethod::MeshShader,
             false => LodMethod::VertexPulling,
         });
-        let mut names: Vec<&'static str> = drawables.keys().copied().collect();
-        names.sort_unstable();
-        let surfaces = names
-            .iter()
-            .filter(|name| drawables[*name].topology == Topology::Surface);
-        let draw = |ty: &&'static str, kind| Job::Draw(DrawKey { ty, kind });
+        let surfaces = keys.iter().filter(|key| key.2 == Topology::Surface);
+        let draw = |&(ty, placed, _): &(&'static str, bool, Topology), kind| {
+            Job::Draw(DrawKey { ty, placed, kind })
+        };
         let jobs: Vec<Job> = (self.cull.is_none().then_some(Job::Cull).into_iter())
-            .chain(names.iter().map(|ty| draw(ty, Kind::Fixed)))
-            .chain(surfaces.map(|ty| draw(ty, lod)))
+            .chain(keys.iter().map(|key| draw(key, Kind::Fixed)))
+            .chain(surfaces.map(|key| draw(key, lod)))
             .filter(|job| match job {
                 Job::Draw(key) => !self.pipelines.contains_key(key),
                 Job::Cull => true,
             })
             .collect();
-        if jobs.is_empty() {
+        self.queue_draws(device, jobs);
+    }
+
+    /// Compiles `jobs` on the thread of the shaders of types, started anew if it
+    /// has finished.
+    fn queue_draws(&mut self, device: &wgpu::Device, jobs: Vec<Job>) {
+        let mut rest = Vec::new();
+        for job in jobs {
+            match &mut self.background {
+                Some(background) if background.is_pending(&job) => {}
+                Some(background) => rest.extend(background.push(job).err()),
+                None => rest.push(job),
+            }
+        }
+        if rest.is_empty() {
             return;
         }
+        // Everything the last thread compiled is taken before it is replaced.
+        self.receive_draws();
         let (device, target, cache) = (device.clone(), self.target, self.cache.clone());
-        let shared = self.shared.clone();
+        let (shared, drawables) = (self.shared.clone(), self.drawables.clone());
         let saved = self.cache.clone();
         self.background = Some(Background::spawn(
             "oneiroi shaders",
-            jobs,
+            rest,
             move |job| {
                 let source = Source {
                     target,
@@ -862,8 +897,12 @@ impl DrawStage {
                     shared: shared.as_ref(),
                 };
                 match *job {
-                    Job::Draw(DrawKey { ty, kind }) => {
-                        Built::Draw(source.draw(&device, &drawables[ty], kind))
+                    Job::Draw(DrawKey { ty, placed, kind }) => {
+                        let drawable = Drawable {
+                            placed,
+                            ..drawables[ty]
+                        };
+                        Built::Draw(source.draw(&device, &drawable, kind))
                     }
                     Job::Cull => Built::Cull(source.cull(&device)),
                 }
@@ -910,6 +949,10 @@ impl DrawStage {
 
     pub(super) fn receive_pipelines(&mut self) {
         self.receive_materials();
+        self.receive_draws();
+    }
+
+    fn receive_draws(&mut self) {
         let Some(mut background) = self.background.take() else {
             return;
         };

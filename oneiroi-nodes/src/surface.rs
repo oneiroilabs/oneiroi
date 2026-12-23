@@ -264,6 +264,7 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
         split: S::SPLIT,
         meters: S::METERS,
         scatter: None,
+        placed: false,
     });
 }
 

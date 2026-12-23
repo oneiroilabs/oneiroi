@@ -16,7 +16,7 @@ mod uniforms;
 mod view;
 mod work;
 
-pub use copies::{CopiedShape, Copies, GroupOffsets};
+pub use copies::{CopiedShape, Copies, Places};
 pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::{HostLight, SharedPipelines};
 pub use prepare::DrawSource;
@@ -24,10 +24,13 @@ pub use scatter::Scattered;
 pub use slices::ViewSlice;
 pub use times::{PassKind, PassTime};
 
-use std::{collections::HashMap, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 
 use glam::{Affine3A, Mat4, Vec3};
-use oneiroi_core::shader::ShaderError;
+use oneiroi_core::{node::Drawable, shader::ShaderError};
 
 use crate::shader::LodColors;
 use crate::{
@@ -142,6 +145,8 @@ pub struct DrawStage {
     /// The generators of copies on points, by the name of the type of
     /// surface they are spread over. `None` where it is broken.
     scatter: HashMap<&'static str, Option<ScatterPipelines>>,
+    /// The types whose shaders are compiled on another thread, by their names.
+    drawables: Arc<HashMap<&'static str, Drawable>>,
     /// The shaders still being compiled on another thread.
     background: Option<Background<Job, Built>>,
     cache: Option<PipelineCache>,
@@ -194,6 +199,7 @@ impl DrawStage {
             table_writes: 0,
             cull: None,
             scatter: HashMap::new(),
+            drawables: Arc::default(),
             background: None,
             cache: None,
             shared: None,

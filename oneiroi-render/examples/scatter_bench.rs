@@ -32,7 +32,7 @@ use oneiroi_nodes::{
 use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};
 use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, DrawSource, DrawView, GroupOffsets, Scattered,
+    AutoDetail, CopiedShape, DrawSource, DrawView, Scattered,
     shader::{LodColors, SCATTER_WANTED},
 };
 use wgpu::util::DeviceExt;
@@ -402,7 +402,6 @@ impl Meadow {
             source,
             elements: (&self.elements, handle(self.elements_len)),
             shape: CopiedShape {
-                offsets: GroupOffsets::Elements,
                 elements: (&self.shape, handle(self.shape_len)),
                 groups: (&self.offsets, handle(2)),
                 spheres: &self.spheres,

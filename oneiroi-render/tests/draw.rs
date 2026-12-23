@@ -37,8 +37,7 @@ use oneiroi_render::{
 };
 use oneiroi_wgpu::{
     AutoDetail, CopiedShape, Copies, DeferredExecutor, DrawSource, DrawStage, DrawView,
-    GpuExecutor, GroupOffsets, HostLight, PassKind, SharedMaterial, SharedPipelines, ViewMaterial,
-    ViewSlice,
+    GpuExecutor, HostLight, PassKind, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
     shader::{Images as Access, LodColors},
@@ -1906,11 +1905,8 @@ impl Scene {
         );
         let rows_page = executor.page(rows.page).unwrap();
         let copies = Copies {
-            numbered: false,
-            looks: &[],
             rows: (rows_page, rows),
             shape: CopiedShape {
-                offsets: GroupOffsets::Elements,
                 elements: (executor.page(elements.page).unwrap(), elements),
                 groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
                 spheres: &spheres,

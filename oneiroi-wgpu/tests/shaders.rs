@@ -6,7 +6,7 @@ use oneiroi_core::{
         AlphaMode, BakeImage, ColorSpace, ConstantKind, Expr, Fineness, Generated, Lighting,
         MaterialSettings, ShadedInput, TextureDecl, generate,
     },
-    node::{NodeRegistry, Topology},
+    node::{Drawable, NodeRegistry, Topology},
     shader::validate,
 };
 use oneiroi_wgpu::shader::{
@@ -34,6 +34,14 @@ fn registry() -> NodeRegistry {
     registry
 }
 
+/// Instances of everything, each of many in places of their own.
+fn placed(registry: &NodeRegistry) -> Vec<Drawable> {
+    let instances = registry
+        .drawables()
+        .filter(|drawable| drawable.ty.prototype.is_some() && drawable.scatter.is_none());
+    instances.map(|drawable| drawable.placed()).collect()
+}
+
 /// Everything which says it can be drawn can be, a surface as fine as it
 /// appears both ways as well, and every surface can have points spread
 /// over it where it is drawn.
@@ -45,8 +53,9 @@ fn everything_drawable_has_its_shaders() {
         assert!(drawable.is_some(), "every surface can be drawn");
         scatter(drawable.unwrap()).unwrap_or_else(|e| panic!("{e}"));
     }
+    let placed = placed(&registry);
     let (mut drawn, mut detailed) = (0, 0);
-    for drawable in registry.drawables() {
+    for drawable in registry.drawables().chain(&placed) {
         draw(drawable).unwrap_or_else(|e| panic!("{e}"));
         drawn += 1;
         // A surface can also be drawn as fine as it appears, both ways.
@@ -58,11 +67,11 @@ fn everything_drawable_has_its_shaders() {
             }
         }
     }
-    // And instances of each of them: 10 drawables, 6 of them surfaces,
-    // and the 6 primitives and instances of them. And copies of each of
-    // the 11 shapes on points of each of the 9 surfaces, drawn as their
-    // instances: 9 of the shapes are surfaces.
-    assert_eq!((drawn, detailed), (10 + 12 + 9 * 11, 12 + 24 + 9 * 9 * 2));
+    // The 11 shapes, 9 of them surfaces, and instances of each. Copies of each on
+    // points of each of the 9 surfaces, drawn as their instances. And instances
+    // which are placed.
+    let expected = (11 + 11 + 9 * 11 + 11, (9 + 9 + 9 * 9 + 9) * 2);
+    assert_eq!((drawn, detailed), expected);
 }
 
 /// What a material is baked with is valid WGSL around it, with an entry
@@ -169,6 +178,19 @@ fn every_surface_can_be_drawn_with_a_material() {
         // The 9 surface types, instances of each, and each of the 9
         // scattered over the 9 kinds of points.
         assert_eq!(drawn, 9 + 9 + 9 * 9);
+        // Many values can have constants of their own each.
+        let material = DrawMaterial {
+            looks: true,
+            ..material
+        };
+        for drawable in placed(&registry) {
+            if drawable.topology == Topology::Surface {
+                draw_with(&drawable, Some(material)).unwrap_or_else(|e| panic!("{e}"));
+                for method in [LodMethod::VertexPulling, LodMethod::MeshShader] {
+                    draw_lod_with(&drawable, method, material).unwrap_or_else(|e| panic!("{e}"));
+                }
+            }
+        }
     }
 
     // Masked and unlit: a hole where alpha is below the cutoff, and no

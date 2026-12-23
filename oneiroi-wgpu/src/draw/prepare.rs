@@ -11,7 +11,7 @@ use crate::shader::{DrawArgs, LodColors};
 use super::{
     AutoDetail, DrawStage, DrawView,
     bound::whole,
-    copies::{CopiedShape, Copies, CopyBindings},
+    copies::{Copied, Copies, CopyBindings, Places},
     lod::ViewPrepass,
     material::UsedMaterial,
     pipelines::{DrawKey, Kind, MaterialKey, Pass},
@@ -34,23 +34,21 @@ pub enum DrawSource<'a> {
     /// [`Drawable::scatter`]. Every view makes its own, as many as can be
     /// seen and the budget allows, and draws them like [`Self::Copies`].
     Scattered(Scattered<'a>),
+    /// Many values in places of their own, of a drawable which is
+    /// [`Drawable::placed`].
+    Places(Places<'a>),
 }
 
 impl<'a> DrawSource<'a> {
-    fn shape(&self) -> Option<CopiedShape<'a>> {
-        match self {
-            Self::Elements(..) => None,
-            Self::Copies(copies) => Some(copies.shape),
-            Self::Scattered(scattered) => Some(scattered.shape),
-        }
-    }
-
-    /// The elements which are drawn, those of the shape if there is one.
+    /// The page of the elements which are drawn, those of the shape if there is
+    /// one, and where in it they are.
     fn elements(&self) -> (&'a wgpu::Buffer, Handle) {
         match self {
             Self::Elements(page, handle) => (page, *handle),
             Self::Copies(copies) => copies.shape.elements,
             Self::Scattered(scattered) => scattered.shape.elements,
+            // Each group says itself where it is.
+            Self::Places(places) => (places.elements, Handle::default()),
         }
     }
 }
@@ -67,7 +65,7 @@ pub(super) struct Preparing<'a> {
     /// Seen from where what is drawn is itself: its `view_projection` has
     /// `world` in it already, and its light is turned back.
     pub(super) view: &'a DrawView,
-    /// See [`Copies::looks`].
+    /// See [`Places::looks`].
     pub(super) looks: &'a [u32],
 }
 
@@ -139,6 +137,11 @@ impl DrawStage {
         source: DrawSource<'_>,
         view: &DrawView,
     ) {
+        debug_assert_eq!(
+            drawable.placed,
+            matches!(source, DrawSource::Places(_)),
+            "places are drawn by shaders of their own"
+        );
         let seen = &local(view);
         let preparing = &Preparing {
             index,
@@ -148,18 +151,21 @@ impl DrawStage {
             drawable: drawable.drawn(),
             view: seen,
             looks: match &source {
-                DrawSource::Copies(copies) => copies.looks,
-                DrawSource::Elements(..) | DrawSource::Scattered(_) => &[],
+                DrawSource::Places(places) => places.looks,
+                DrawSource::Elements(..) | DrawSource::Copies(_) | DrawSource::Scattered(_) => &[],
             },
         };
         self.fit_view(preparing);
         self.views[index].lacks_shader = self.compiling();
-        let Some(kind) = self.pick_kind(preparing) else {
+        let kind = self.pick_kind(preparing);
+        // It may have been asked for only now.
+        self.views[index].lacks_shader |= self.compiling();
+        let Some(kind) = kind else {
             return;
         };
         let ready = match &source {
             DrawSource::Elements(..) => true,
-            DrawSource::Copies(_) => self.cull_ready(device),
+            DrawSource::Copies(_) | DrawSource::Places(_) => self.cull_ready(device),
             DrawSource::Scattered(scattered) => self.scatter_ready(device, scattered.source),
         };
         let key = DrawKey::new(&preparing.drawable, kind);
@@ -173,37 +179,37 @@ impl DrawStage {
 
         // Copies on points are copies whose rows the view makes.
         let made;
-        let copies = match &source {
+        let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
+        let copied = match &source {
             DrawSource::Elements(..) => None,
-            DrawSource::Copies(copies) => Some(*copies),
+            DrawSource::Copies(copies) => Some(Copied::of(copies, words, false)),
             DrawSource::Scattered(scattered) => {
                 made = self.fit_scattering(preparing, scattered);
-                Some(Copies {
+                let copies = Copies {
                     rows: (&made.0, made.1),
                     shape: scattered.shape,
                     min_pixels: scattered.min_pixels,
-                    // In another order every frame.
-                    numbered: true,
-                    looks: &[],
-                })
+                };
+                Some(Copied::of(&copies, words, true))
             }
+            DrawSource::Places(places) => Some(Copied::placed(places)),
         };
         let (page, elements) = source.elements();
-        let count = match &copies {
-            Some(copies) if copies.shape.slots == 0 => 0,
-            Some(copies) => copies.rows.1.len / preparing.drawable.ty.words,
+        let count = match &copied {
+            Some(copied) if copied.slots == 0 => 0,
+            Some(copied) => copied.count,
             None => elements.len / preparing.drawable.ty.words,
         };
         if count == 0 {
             return;
         }
-        let copy_bindings = copies
+        let copy_bindings = copied
             .as_ref()
-            .map(|copies| self.bind_copies(preparing, copies, count));
+            .map(|copied| self.bind_copies(preparing, copied));
 
         let (args, draw) = match (kind.lod(), preparing.auto()) {
             (Some(method), Some(auto)) => {
-                let capacity = count * source.shape().map_or(1, |shape| shape.slots);
+                let capacity = count * copied.map_or(1, |copied| copied.slots);
                 let patches = (count, capacity);
                 self.lod_draw(
                     preparing,
@@ -220,16 +226,16 @@ impl DrawStage {
             Draw::Vertices { vertices, .. } => vertices,
             _ => 0,
         };
-        let (cull, scatter) = match &source {
-            DrawSource::Elements(..) => (None, None),
-            DrawSource::Copies(copies) => {
-                let cull = self.cull_work(preparing, copies, count, vertices);
-                (Some((cull, count)), None)
-            }
-            DrawSource::Scattered(scattered) => (
+        let (cull, scatter) = match (&source, &copied) {
+            (DrawSource::Scattered(scattered), _) => (
                 None,
                 Some(self.scatter_work(preparing, scattered, vertices)),
             ),
+            (_, Some(copied)) => {
+                let cull = self.cull_work(preparing, copied, vertices);
+                (Some((cull, count)), None)
+            }
+            (_, None) => (None, None),
         };
         let draw = match (draw, &self.views[index].culling) {
             (Draw::Vertices { .. }, Some(culling)) if copy_bindings.is_some() => Draw::Indirect {
