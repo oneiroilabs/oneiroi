@@ -61,7 +61,7 @@ with a set of programs of its own: programs which use each other do so by their
 place in one set, so the engine needs the same one.
 
 Taking the shaders out of `oneiroi-wgpu` changed none of them. All 389 which run
-nodes and 775 others, which draw, cull, cut and scatter with and without
+nodes and 805 others, which draw, cull, cut and scatter with and without
 materials, were the same byte for byte before and after (2026-12-23), so there was
 nothing to time.
 
