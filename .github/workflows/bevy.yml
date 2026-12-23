@@ -54,7 +54,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: clippy
+          components: clippy, rustfmt
+      - run: cargo fmt --check -p oneiroi-bevy
       # A key of its own: by default the key comes from the job's name, and
       # the clippy job of ci.yml has the same one. Its cache, without Bevy,
       # was a full match here, so the build of Bevy was never saved.
