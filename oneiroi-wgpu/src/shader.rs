@@ -18,8 +18,8 @@ pub use args::{
     LOD_BUCKETS, LOD_CLEARED, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_LOOK_ARGS, LOD_LOOKED,
     LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_PATCHES_TAKEN, LOD_RECORD_WORDS,
     LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL,
-    LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, ScatterArgs, eye_of,
-    lod_bucket_vertex_count, lod_bucket_vertices, mirrors,
+    LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, PLACE_WORDS, PLACED_VALUE_WORDS,
+    Place, PlacedValue, ScatterArgs, eye_of, lod_bucket_vertex_count, lod_bucket_vertices, mirrors,
 };
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
 pub use draw::{

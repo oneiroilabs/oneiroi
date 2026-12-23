@@ -11,7 +11,8 @@ use bevy::prelude::{Handle, Image};
 use oneiroi::{
     engine::{Engine, Instance},
     gpu::{
-        DeferredExecutor, DrawItems, GpuExecutor, ItemMaterial, Placed, PlacedCopies, ShapeSummary,
+        DeferredExecutor, DrawItems, GpuExecutor, ItemMaterial, Likeness, PlaceableValue, Placed,
+        ShapeSummary,
         items::{constants_of, slices_of},
         wgpu::Buffer,
     },
@@ -28,10 +29,10 @@ type ShapeKey = (ContentKey, ContentKey);
 type ValueKeys = Vec<(Option<ContentKey>, Option<ShapeKey>)>;
 
 /// What entities have to have in common to be drawn in one view: all but where
-/// they are, the elements of their shapes and the values of their materials. Of each value they show, in the
-/// order of [`DrawnLook::copies`].
+/// they are, the elements of their shapes and the values of their materials. Of
+/// each value they show, in the order of [`DrawnLook::parts`].
 #[derive(PartialEq, Eq, Hash)]
-struct LookKey(Vec<(&'static str, u32, u32, Option<MaterialKey>)>);
+struct LookKey(Vec<(Likeness, Option<MaterialKey>)>);
 
 #[derive(PartialEq, Eq, Hash)]
 struct MaterialKey {
@@ -61,6 +62,11 @@ impl Drawn {
     pub fn constants_of(&self, material: Option<u32>) -> &[(Buffer, store::Handle)] {
         let of = material.and_then(|at| self.materials[at as usize].as_ref());
         of.map_or(&[], |of| &self.constants[of.constants.clone()])
+    }
+
+    /// The views of what is no copies itself.
+    pub fn plain_views(&self) -> impl Iterator<Item = &DrawnView> {
+        self.views.iter().filter(|view| !view.placed.is_copies())
     }
 }
 
@@ -96,12 +102,12 @@ pub struct DrawnView {
 pub struct DrawnLook {
     pub look: Arc<Look>,
     /// Another view for each.
-    pub copies: Vec<DrawnCopies>,
+    pub parts: Vec<DrawnPart>,
 }
 
-/// A slice of a [`DrawnView`], since copies have one material each.
-pub struct DrawnCopies {
-    pub placed: PlacedCopies,
+/// A slice of a [`DrawnView`], since what is drawn at once has one material.
+pub struct DrawnPart {
+    pub value: PlaceableValue,
     pub material: Option<u32>,
 }
 
@@ -283,7 +289,15 @@ fn place(
         })
         .collect::<Option<_>>()?;
     let materials: Vec<Option<DrawnMaterial>> = materials;
-    let look = look_of(store, gpu, known, registry, items, (&materials, &constants));
+    let parts = items.drawn.iter().map(|item| {
+        let summary = found.iter().find(|summary| Some(summary.key) == item.shape);
+        Some(DrawnPart {
+            value: PlaceableValue::of(store, gpu, registry, item, summary)?,
+            material: item.material,
+        })
+    });
+    let parts = parts.collect::<Option<Vec<_>>>();
+    let look = parts.map(|parts| look_of(known, parts, (&materials, &constants)));
     Some(Drawn {
         look,
         views,
@@ -294,38 +308,22 @@ fn place(
 }
 
 fn look_of(
-    store: &Store,
-    gpu: &GpuExecutor,
     known: &mut Known,
-    registry: &NodeRegistry,
-    items: &DrawItems,
+    parts: Vec<DrawnPart>,
     (materials, constants): (&[Option<DrawnMaterial>], &[(Buffer, store::Handle)]),
-) -> Option<DrawnLook> {
-    let copies = items.drawn.iter().map(|item| {
-        let drawable = PlacedCopies::drawable(registry, &item.drawable.ty)?;
-        Some(DrawnCopies {
-            placed: PlacedCopies::of(store, gpu, item, drawable)?,
-            material: item.material,
-        })
-    });
-    let copies: Vec<DrawnCopies> = copies.collect::<Option<_>>()?;
-    let key = copies.iter().map(|DrawnCopies { placed, material }| {
+) -> DrawnLook {
+    let key = parts.iter().map(|DrawnPart { value, material }| {
         let material = material.and_then(|at| {
             let drawn = materials[at as usize].as_ref()?;
+            let constants = constants[drawn.constants.clone()].iter();
             Some(MaterialKey {
                 structure: drawn.structure,
                 settings: drawn.settings,
-                pages: constants[drawn.constants.clone()]
-                    .iter()
-                    .map(|(_, at)| at.page)
-                    .collect(),
+                pages: constants.map(|(_, at)| at.page).collect(),
                 images: drawn.images.clone(),
             })
         });
-        // Every copy of a view has room for as many patches as the largest, so
-        // large ones stay among themselves.
-        let slots = placed.slots().next_power_of_two();
-        (placed.drawable.ty.name, placed.page(), slots, material)
+        (value.likeness(), material)
     });
     let key = LookKey(key.collect());
     let look = known.looks.get(&key).and_then(Weak::upgrade);
@@ -334,5 +332,5 @@ fn look_of(
         known.looks.insert(key, Arc::downgrade(&look));
         look
     });
-    Some(DrawnLook { look, copies })
+    DrawnLook { look, parts }
 }

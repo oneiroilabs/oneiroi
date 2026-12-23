@@ -3,7 +3,7 @@
 use crate::shader::{self, CULL_WORDS, CullArgs};
 
 use super::{
-    DrawStage, bound::whole, copies::Copies, pipelines::Job, prepare::Preparing,
+    DrawStage, bound::whole, copies::Copied, pipelines::Job, prepare::Preparing,
     uniforms::UniformSlot, view::CullKey,
 };
 use crate::background::PipelineCache;
@@ -14,6 +14,8 @@ use crate::background::PipelineCache;
 pub(super) struct CullPipelines {
     pub(super) layout: wgpu::BindGroupLayout,
     pub(super) cull: wgpu::ComputePipeline,
+    /// For [placed](oneiroi_core::node::Drawable::placed) copies.
+    pub(super) cull_placed: wgpu::ComputePipeline,
     pub(super) finish: wgpu::ComputePipeline,
 }
 
@@ -30,11 +32,15 @@ pub(super) struct Culling {
 
 impl CullPipelines {
     pub(super) fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
-        let wgsl = shader::cull().expect("the cull shader is valid, a test checks it");
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Oneiroi Cull"),
-            source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),
-        });
+        let module = |placed| {
+            let wgsl = shader::cull(placed).expect("the cull shader is valid, a test checks it");
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Oneiroi Cull"),
+                source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),
+            });
+            (wgsl, module)
+        };
+        let (plain, placed) = (module(false), module(true));
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -53,6 +59,7 @@ impl CullPipelines {
                 buffer(2, wgpu::BufferBindingType::Storage { read_only: true }),
                 buffer(3, wgpu::BufferBindingType::Storage { read_only: false }),
                 buffer(4, wgpu::BufferBindingType::Storage { read_only: false }),
+                buffer(5, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -60,19 +67,20 @@ impl CullPipelines {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |entry| {
+        let pipeline = |(wgsl, module): &(String, wgpu::ShaderModule), entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
-                module: &module,
+                module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                cache: cache.map(|cache| cache.get((&*wgsl, entry))),
+                cache: cache.map(|cache| cache.get((&**wgsl, entry))),
             })
         };
         Self {
-            cull: pipeline("cs_cull"),
-            finish: pipeline("cs_finish"),
+            cull: pipeline(&plain, "cs_cull"),
+            cull_placed: pipeline(&placed, "cs_cull"),
+            finish: pipeline(&plain, "cs_finish"),
             layout,
         }
     }
@@ -142,32 +150,35 @@ impl DrawStage {
         true
     }
 
-    /// The bind group which finds the ones worth drawing among `count`
-    /// copies, each drawn with `vertices` if its detail is fixed.
+    /// The bind group which finds the ones worth drawing among `copied`, each
+    /// drawn with `vertices` if its detail is fixed.
     pub(super) fn cull_work(
         &mut self,
         preparing: &Preparing<'_>,
-        copies: &Copies<'_>,
-        count: u32,
+        copied: &Copied<'_>,
         vertices: u32,
     ) -> wgpu::BindGroup {
         let index = preparing.index;
         let args = CullArgs {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
             viewport: preparing.viewport(),
-            min_pixels: copies.min_pixels,
-            rows_offset: copies.rows.1.offset,
-            rows: count,
-            slots: copies.shape.slots,
+            min_pixels: copied.min_pixels,
+            rows_offset: copied.rows.1,
+            rows: copied.count,
+            slots: copied.slots,
             vertices,
-            _padding: 0,
+            places_offset: copied.places_offset,
+            values_offset: copied.values_offset,
+            rows_each: copied.rows_each,
+            _padding: [0; 2],
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.cull.as_ref().expect("the view waited for it");
         let slot = &mut self.views[index];
         let culling = slot.culling.as_ref().expect("made with the copies");
         let key = CullKey {
-            rows: copies.rows.0.clone(),
+            rows: copied.rows.0.clone(),
+            table: copied.groups.0.clone(),
             args,
             spheres: culling.spheres.clone(),
             visible: culling.visible.clone(),
@@ -184,6 +195,7 @@ impl DrawStage {
                         whole(2, &key.spheres),
                         whole(3, &key.visible),
                         whole(4, &culling.indirect),
+                        whole(5, &key.table),
                     ],
                 })
         })

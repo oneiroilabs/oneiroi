@@ -47,12 +47,20 @@ pub(super) struct Prepared {
     pub(super) work: Work,
 }
 
+/// The culling of copies.
+pub(super) struct CullWork {
+    pub(super) bind_group: wgpu::BindGroup,
+    /// How many copies it goes over.
+    pub(super) copies: u32,
+    /// Whether they are [placed](oneiroi_core::node::Drawable::placed).
+    pub(super) placed: bool,
+}
+
 /// What a view computes before it is drawn: the culling of copies
 /// and the LOD prepass. It is handed over for all views together, once a
 /// frame, right before the draw, see [`DrawStage::record_work`](super::DrawStage::record_work).
 pub(super) struct Work {
-    /// The bind group of the culling and how many copies it goes over.
-    pub(super) cull: Option<(wgpu::BindGroup, u32)>,
+    pub(super) cull: Option<CullWork>,
     /// What makes the copies on points of the view, instead of culling.
     pub(super) scatter: Option<ScatterWork>,
     /// What the LOD prepass of the view binds.
@@ -119,6 +127,8 @@ pub(super) struct BindKey {
 pub(super) struct CullKey {
     /// The page of the rows.
     pub(super) rows: wgpu::Buffer,
+    /// Where the places are, if there are any.
+    pub(super) table: wgpu::Buffer,
     pub(super) args: BufferRange,
     pub(super) spheres: wgpu::Buffer,
     /// Where the copies which are seen go. The arguments of the draw are

@@ -111,7 +111,7 @@ fn prepare(
         let mut stage = DrawStage::new(device, target.0)
             .with_samples(target.1)
             .sharing_pipelines(shared);
-        stage.compile_in_background(device, &extracted.drawables);
+        stage.compile_in_background(device, &render::shaders_for(&extracted.drawables));
         shadows.stage = Some(stage);
     }
     let Some(stage) = &mut shadows.stage else {

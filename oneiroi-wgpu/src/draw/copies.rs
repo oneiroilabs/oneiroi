@@ -1,8 +1,12 @@
 //! Copies: what is drawn of them, and what their shaders bind.
 
-use oneiroi_core::{node::SingleStep, store::Handle};
+use oneiroi_core::{
+    node::SingleStep,
+    store::Handle,
+    types::{CopyRow, DataType},
+};
 
-use crate::shader::CopyArgs;
+use crate::shader::{CopyArgs, PLACE_WORDS, PLACED_VALUE_WORDS};
 
 use super::{
     DrawStage,
@@ -20,12 +24,42 @@ pub struct Copies<'a> {
     pub shape: CopiedShape<'a>,
     /// Copies smaller than this many pixels across are left out.
     pub min_pixels: f32,
-    /// Whether the number materials know a copy by is the
-    /// [`first`](oneiroi_core::types::CopyRow::first) of its row, instead of
-    /// which row it is.
-    pub numbered: bool,
-    /// Where the constants of the material are for each group of the shape, one
-    /// after the other: the words they start at, in the pages the ones of its
+}
+
+/// Many values, each in places of its own a host has for it, like the entities of
+/// a game. What is drawn is [`Drawable::placed`](oneiroi_core::node::Drawable::placed).
+///
+/// Every value has the shape of the drawable, or copies of it which are in `rows`.
+/// Each place makes as many copies as its value has: which those are is worked out
+/// where they are drawn, so a place takes no more than its [`Place`](crate::shader::Place), however many
+/// copies its value has.
+#[derive(Debug, Clone, Copy)]
+pub struct Places<'a> {
+    /// The page of the elements of all of them.
+    pub elements: &'a wgpu::Buffer,
+    /// The page of the rows of those which are copies, if any are.
+    pub rows: Option<&'a wgpu::Buffer>,
+    /// How many copies the value with the most of them has.
+    pub rows_each: u32,
+    /// What the next two are in.
+    pub table: &'a wgpu::Buffer,
+    /// A [`Place`](crate::shader::Place) for each.
+    pub places: Handle,
+    /// A [`PlacedValue`](crate::shader::PlacedValue) for each value, and behind all of them the words of
+    /// `elements` each of their groups starts and ends at.
+    pub values: Handle,
+    /// How many values there are.
+    pub count: u32,
+    /// A sphere around each group, see [`CopiedShape::spheres`].
+    pub spheres: &'a [[f32; 4]],
+    /// See [`CopiedShape::single_step`]: it holds for all of them.
+    pub single_step: Option<SingleStep>,
+    /// How many elements the longest of all groups has.
+    pub slots: u32,
+    /// See [`Copies::min_pixels`].
+    pub min_pixels: f32,
+    /// Where the constants of the material are for each value, one after the
+    /// other: the words they start at, in the pages the ones of its
     /// [`ViewMaterial`](super::ViewMaterial) are in. Empty where the material is
     /// the same for all.
     pub looks: &'a [u32],
@@ -37,7 +71,6 @@ pub struct Copies<'a> {
 pub struct CopiedShape<'a> {
     pub elements: (&'a wgpu::Buffer, Handle),
     pub groups: (&'a wgpu::Buffer, Handle),
-    pub offsets: GroupOffsets,
     /// A sphere around each group: center and radius, a negative radius
     /// for a group without anything in it.
     pub spheres: &'a [[f32; 4]],
@@ -49,15 +82,72 @@ pub struct CopiedShape<'a> {
     pub slots: u32,
 }
 
-/// What the offsets of the groups of a [`CopiedShape`] are.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupOffsets {
-    /// The element each starts at, which is where the one before ends, and the
-    /// end of the last.
-    Elements,
-    /// The words each starts and ends at, so that groups can be anywhere in the
-    /// page of the elements.
-    Words,
+/// What a view draws copies of, whichever way it was asked to.
+#[derive(Clone, Copy)]
+pub(super) struct Copied<'a> {
+    /// How many copies there can be.
+    pub(super) count: u32,
+    pub(super) slots: u32,
+    pub(super) min_pixels: f32,
+    /// Whether the number materials know a copy by is the
+    /// [`first`](CopyRow::first) of its row, instead of which row it is.
+    numbered: bool,
+    pub(super) rows: (&'a wgpu::Buffer, u32),
+    /// The page of the groups, or of the places.
+    pub(super) groups: (&'a wgpu::Buffer, u32),
+    group_count: u32,
+    elements: u32,
+    spheres: &'a [[f32; 4]],
+    pub(super) single_step: Option<SingleStep>,
+    pub(super) places_offset: u32,
+    pub(super) values_offset: u32,
+    /// 0 if nothing is placed.
+    pub(super) rows_each: u32,
+}
+
+impl<'a> Copied<'a> {
+    /// `words` are those of an element. The rows are `numbered` if the view made
+    /// them: they are in another order every frame.
+    pub(super) fn of(copies: &Copies<'a>, words: u32, numbered: bool) -> Self {
+        let shape = &copies.shape;
+        Self {
+            count: copies.rows.1.len / CopyRow::INFO.words,
+            slots: shape.slots,
+            min_pixels: copies.min_pixels,
+            numbered,
+            rows: (copies.rows.0, copies.rows.1.offset),
+            groups: (shape.groups.0, shape.groups.1.offset),
+            group_count: shape.groups.1.len,
+            elements: shape.elements.1.len / words,
+            spheres: shape.spheres,
+            single_step: shape.single_step,
+            places_offset: 0,
+            values_offset: 0,
+            rows_each: 0,
+        }
+    }
+
+    pub(super) fn placed(places: &Places<'a>) -> Self {
+        let values_offset = places.values.offset;
+        Self {
+            count: places.places.len / PLACE_WORDS as u32 * places.rows_each,
+            slots: places.slots,
+            min_pixels: places.min_pixels,
+            numbered: false,
+            rows: (places.rows.unwrap_or(places.table), 0),
+            groups: (
+                places.table,
+                values_offset + places.count * PLACED_VALUE_WORDS as u32,
+            ),
+            group_count: places.spheres.len() as u32,
+            elements: 0,
+            spheres: places.spheres,
+            single_step: places.single_step,
+            places_offset: places.places.offset,
+            values_offset,
+            rows_each: places.rows_each,
+        }
+    }
 }
 
 /// What the shaders of a view read of its copies.
@@ -95,42 +185,37 @@ impl CopyBindings {
 }
 
 impl DrawStage {
-    /// Makes room to cull `count` copies, and sets their arguments.
+    /// Makes room to cull `copied`, and sets their arguments.
     pub(super) fn bind_copies(
         &mut self,
         preparing: &Preparing<'_>,
-        copies: &Copies<'_>,
-        count: u32,
+        copied: &Copied<'_>,
     ) -> CopyBindings {
-        let Copies { rows, shape, .. } = copies;
-        let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
-        let (group_words, group_step) = match shape.offsets {
-            GroupOffsets::Elements => (words, 1),
-            GroupOffsets::Words => (1, 2),
-        };
         let args = CopyArgs {
-            rows_offset: rows.1.offset,
-            rows: count,
-            groups_offset: shape.groups.1.offset,
-            groups: shape.groups.1.len,
-            words: shape.elements.1.len,
-            slots: shape.slots,
-            reach: reach(shape.spheres),
-            single_step_error: shape.single_step.map_or(-1.0, |step| step.error),
-            longest_line: shape.single_step.map_or(0.0, |step| step.longest_line),
-            numbered: copies.numbered as u32,
-            group_words,
-            group_step,
+            rows_offset: copied.rows.1,
+            rows: copied.count,
+            groups_offset: copied.groups.1,
+            groups: copied.group_count,
+            elements: copied.elements,
+            slots: copied.slots,
+            reach: reach(copied.spheres),
+            single_step_error: copied.single_step.map_or(-1.0, |step| step.error),
+            longest_line: copied.single_step.map_or(0.0, |step| step.longest_line),
+            numbered: copied.numbered as u32,
+            places_offset: copied.places_offset,
+            values_offset: copied.values_offset,
+            rows_each: copied.rows_each,
+            _padding: [0; 3],
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let culling = self.views[preparing.index]
             .culling
             .get_or_insert_with(|| Culling::new(preparing.device));
-        culling.fit(preparing.device, count, shape.spheres.len());
-        culling.upload(preparing.queue, shape.spheres);
+        culling.fit(preparing.device, copied.count, copied.spheres.len());
+        culling.upload(preparing.queue, copied.spheres);
         CopyBindings {
-            rows: rows.0.clone(),
-            groups: shape.groups.0.clone(),
+            rows: copied.rows.0.clone(),
+            groups: copied.groups.0.clone(),
             args,
             visible: culling.visible.clone(),
         }

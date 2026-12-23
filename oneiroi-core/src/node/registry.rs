@@ -224,6 +224,9 @@ pub struct Drawable {
     /// prototype is the shape, and the rest of this is how to draw the
     /// shape.
     pub scatter: Option<ScatterTypes>,
+    /// Whether copies are of many values at once, each in places of its own, see
+    /// [`Drawable::placed`].
+    pub placed: bool,
 }
 
 impl Drawable {
@@ -237,6 +240,16 @@ impl Drawable {
                 ..*self
             },
             None => *self,
+        }
+    }
+
+    /// The same copies, but of many values at once, each in places of its own a
+    /// host has for it: like the entities of a game. A value is what is copied
+    /// itself, or copies of it. Never registered: whoever draws asks for it.
+    pub fn placed(&self) -> Drawable {
+        Drawable {
+            placed: true,
+            ..*self
         }
     }
 }

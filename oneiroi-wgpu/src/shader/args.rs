@@ -33,8 +33,8 @@ pub struct CopyArgs {
     pub rows: u32,
     pub groups_offset: u32,
     pub groups: u32,
-    /// How many words the elements of the shape have.
-    pub words: u32,
+    /// How many elements the shape has.
+    pub elements: u32,
     /// How many elements its longest group has.
     pub slots: u32,
     /// How far from its origin the shape reaches at scale 1.
@@ -54,13 +54,51 @@ pub struct CopyArgs {
     /// [`scatter`]: fn@super::scatter
     /// [`CopyRow::first`]: oneiroi_core::types::CopyRow::first
     pub numbered: u32,
-    /// How many words the offsets of the groups count at a time: those of an
-    /// element, or one.
-    pub group_words: u32,
-    /// From the start of one group to that of the next, in offsets: one where a
-    /// group ends where the next starts, or two.
-    pub group_step: u32,
+    /// For [placed](oneiroi_core::node::Drawable::placed) values, the words the
+    /// [`Place`]s and the [`PlacedValue`]s start at in the page of the groups, and
+    /// how many copies there is room for at each place. The groups are then the
+    /// words each starts and ends at.
+    pub places_offset: u32,
+    pub values_offset: u32,
+    pub rows_each: u32,
+    pub _padding: [u32; 3],
 }
+
+/// Where one of the [placed](oneiroi_core::node::Drawable::placed) values is.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Place {
+    /// From where it is itself into the world, the three rows of an affine
+    /// transform, which may stretch, shear and mirror it.
+    pub world: [[f32; 4]; 3],
+    /// How much longer that makes anything, at least as much as it does.
+    pub growth: f32,
+    /// Which of the values it is.
+    pub value: u32,
+}
+
+/// The words of a [`Place`].
+pub const PLACE_WORDS: usize = size_of::<Place>() / 4;
+
+/// One of the [placed](oneiroi_core::node::Drawable::placed) values.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct PlacedValue {
+    /// The word the rows of its copies start at, or [`NO_ROWS`](Self::NO_ROWS).
+    pub rows: u32,
+    /// How many there are: one of a value which is no copies.
+    pub count: u32,
+    /// The number of its first group.
+    pub groups: u32,
+}
+
+impl PlacedValue {
+    /// The [`rows`](Self::rows) of a value which is no copies of anything.
+    pub const NO_ROWS: u32 = u32::MAX;
+}
+
+/// The words of a [`PlacedValue`].
+pub const PLACED_VALUE_WORDS: usize = size_of::<PlacedValue>() / 4;
 
 /// The uniform of [`cull`](super::cull).
 #[repr(C)]
@@ -80,7 +118,11 @@ pub struct CullArgs {
     pub slots: u32,
     /// How many vertices a draw without mesh shaders has per element.
     pub vertices: u32,
-    pub _padding: u32,
+    /// See [`CopyArgs::places_offset`]: no `rows_each` if nothing is placed.
+    pub places_offset: u32,
+    pub values_offset: u32,
+    pub rows_each: u32,
+    pub _padding: [u32; 2],
 }
 
 /// The uniform of [`scatter`](fn@super::scatter).
