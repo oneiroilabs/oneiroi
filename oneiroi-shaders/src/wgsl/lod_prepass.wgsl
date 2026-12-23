@@ -488,12 +488,27 @@ fn cs_look(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
     lod_records[base + 8u] = bucket;
 }
 
+// Where the triangles of a bucket of `levels` start among those of all buckets, see
+// `lod_indices`: behind those with fewer steps along, and as many but fewer across.
+fn lod_first_index(levels: vec2<u32>) -> u32 {
+    let steps = vec2<u32>(1u) << levels;
+    return 6u * ((steps.x - 1u) * ((2u << LOD_MAX_LEVEL) - 1u) + steps.x * (steps.y - 1u));
+}
+
+// The same for its corners, see `lod_corners`, among every pair of levels up to
+// `most`: a level has a corner more than it has steps.
+fn lod_first_corner(levels: vec2<u32>, most: u32) -> u32 {
+    let steps = vec2<u32>(1u) << levels;
+    let before = steps - 1u + levels;
+    return before.x * ((2u << most) + most) + (steps.x + 1u) * before.y;
+}
+
 // Where each bucket of a batch starts in the sorted list, a draw for each,
 // and the mesh shaders for all of them: a workgroup for every batch, along
 // x, and in it an invocation for every bucket, which adds up those before
 // it. The batches are sorted one after the other: each starts behind all
 // records of the batches before it.
-var<workgroup> bucket_sums: array<vec4<u32>, 64>;
+var<workgroup> bucket_sums: array<vec3<u32>, 64>;
 
 @compute @workgroup_size(64)
 fn cs_buckets(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) bucket: u32) {
@@ -502,20 +517,17 @@ fn cs_buckets(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_inv
     // only take part in the barriers.
     let taking_part = workgroup_id.x < max(args.batches, 1u);
     let block = workgroup_id.x * LOD_BATCH_WORDS;
-    var own = vec4<u32>(0u);
+    var own = vec3<u32>(0u);
     if (taking_part && bucket < LOD_BUCKETS) {
         let levels = lod_bucket_levels(bucket);
-        let cells = vec2<u32>(1u) << levels;
-        // How many records it gets, how many vertices it takes up in the
-        // vertex buffer which tells the draw which bucket it is of, how
-        // many mesh shaders draw it, and how many records the same bucket
-        // of the batches before has.
+        // How many records it gets, how many mesh shaders draw it, and how many
+        // records the same bucket of the batches before has.
         let count = atomicLoad(&lod_state[block + LOD_COUNTS + bucket]);
         var before = 0u;
         for (var other = 0u; other < workgroup_id.x; other++) {
             before += atomicLoad(&lod_state[other * LOD_BATCH_WORDS + LOD_COUNTS + bucket]);
         }
-        own = vec4<u32>(count, cells.x * cells.y * 6u, lod_mesh_groups(levels, count), before);
+        own = vec3<u32>(count, lod_mesh_groups(levels, count), before);
     }
     // What all buckets up to this one add up to, in steps which double.
     bucket_sums[bucket] = own;
@@ -532,36 +544,45 @@ fn cs_buckets(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_inv
     let total = bucket_sums[63u];
     if (taking_part && bucket < LOD_BUCKETS) {
         let before = bucket_sums[bucket] - own;
-        atomicStore(&lod_state[block + LOD_BASES + bucket], total.w + before.x);
-        atomicStore(&lod_state[block + LOD_MESH_FIRST + bucket], before.z);
-        let draw = block + LOD_DRAW_ARGS + bucket * 4u;
-        atomicStore(&lod_state[draw], own.y);
+        atomicStore(&lod_state[block + LOD_BASES + bucket], total.z + before.x);
+        atomicStore(&lod_state[block + LOD_MESH_FIRST + bucket], before.y);
+        let draw = block + LOD_DRAW_ARGS + bucket * LOD_DRAW_WORDS;
+        let levels = lod_bucket_levels(bucket);
+        atomicStore(&lod_state[draw], 6u << (levels.x + levels.y));
         atomicStore(&lod_state[draw + 1u], own.x);
-        atomicStore(&lod_state[draw + 2u], before.y);
-        atomicStore(&lod_state[draw + 3u], 0u);
+        atomicStore(&lod_state[draw + 2u], lod_first_index(levels));
+        atomicStore(&lod_state[draw + 3u], lod_first_corner(levels, LOD_MAX_LEVEL));
+        atomicStore(&lod_state[draw + 4u], 0u);
     }
     if (taking_part && bucket < LOD_GRIDS) {
         // The copies drawn with a grid: they are of the first batch, as copies
         // have no other.
         let steps = grid_steps(bucket);
         let cells = steps.x * steps.y;
+        // Steps are powers of two.
+        let levels = firstTrailingBit(steps);
+        // Those of every grid before have as many corners as this one.
+        let every = lod_first_corner(vec2<u32>(LOD_GRID_MAX_LEVEL + 1u, 0u), LOD_GRID_MAX_LEVEL);
+        let corners = lod_first_corner(vec2<u32>(LOD_MAX_LEVEL + 1u, 0u), LOD_MAX_LEVEL);
         var patches = grid_patches(bucket);
         if (workgroup_id.x > 0u) {
             patches.y = 0u;
         }
-        let draw = block + LOD_DRAW_ARGS + (LOD_BUCKETS + bucket) * 4u;
+        let draw = block + LOD_DRAW_ARGS + (LOD_BUCKETS + bucket) * LOD_DRAW_WORDS;
         atomicStore(&lod_state[draw], cells * 6u);
         atomicStore(&lod_state[draw + 1u], patches.y);
-        atomicStore(&lod_state[draw + 2u], total.y + bucket * LOD_GRID_CELLS * 6u);
-        atomicStore(&lod_state[draw + 3u], 0u);
+        atomicStore(&lod_state[draw + 2u], lod_first_index(levels));
+        let first = lod_first_corner(levels, LOD_GRID_MAX_LEVEL);
+        atomicStore(&lod_state[draw + 3u], corners + bucket * every + first);
+        atomicStore(&lod_state[draw + 4u], 0u);
         atomicStore(&lod_state[block + LOD_GRID_FIRST + bucket], patches.x);
         atomicAdd(&lod_state[LOD_TRIANGLES], patches.y * cells * 2u);
         atomicAdd(&lod_state[LOD_TOTAL], patches.y);
     }
     if (taking_part && bucket == 0u) {
         atomicAdd(&lod_state[LOD_TOTAL], total.x);
-        atomicStore(&lod_state[block + LOD_MESH_FIRST + LOD_BUCKETS], total.z);
-        lod_dispatch(block + LOD_MESH_ARGS, total.z, 1u);
+        atomicStore(&lod_state[block + LOD_MESH_FIRST + LOD_BUCKETS], total.y);
+        lod_dispatch(block + LOD_MESH_ARGS, total.y, 1u);
     }
 }
 

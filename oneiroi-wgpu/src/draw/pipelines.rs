@@ -14,7 +14,7 @@ use oneiroi_core::{
 };
 use oneiroi_shaders::{
     DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, Looks, MATERIAL_BINDING,
-    MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, lod_bucket_vertices,
+    MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, lod_corners, lod_indices,
 };
 
 use super::{
@@ -658,7 +658,7 @@ fn build(
                 entry_point: Some("vs_main"),
                 buffers: match kind {
                     Kind::Lod(LodMethod::VertexPulling)
-                    | Kind::LodBothSides(LodMethod::VertexPulling) => &BUCKET_VERTEX_LAYOUT,
+                    | Kind::LodBothSides(LodMethod::VertexPulling) => &CORNER_LAYOUT,
                     _ => &[],
                 },
                 compilation_options: Default::default(),
@@ -695,9 +695,9 @@ pub(super) struct Pipeline {
     pub(super) lod: Option<LodPipelines>,
 }
 
-/// Which bucket a vertex of a multi draw of buckets is of, and which of its
-/// vertices, see [`lod_bucket_vertices`].
-const BUCKET_VERTEX_LAYOUT: [Option<wgpu::VertexBufferLayout<'static>>; 1] =
+/// Which draw a vertex of a multi draw of buckets is of, and which corner of its
+/// cells, see [`lod_corners`].
+const CORNER_LAYOUT: [Option<wgpu::VertexBufferLayout<'static>>; 1] =
     [Some(wgpu::VertexBufferLayout {
         array_stride: 4,
         step_mode: wgpu::VertexStepMode::Vertex,
@@ -708,22 +708,45 @@ const BUCKET_VERTEX_LAYOUT: [Option<wgpu::VertexBufferLayout<'static>>; 1] =
         }],
     })];
 
-/// The buffer of [`lod_bucket_vertices`].
-pub(super) fn bucket_vertices(device: &wgpu::Device) -> wgpu::Buffer {
-    let vertices = lod_bucket_vertices();
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Oneiroi Lod Bucket Vertices"),
-        size: (vertices.len() * 4) as u64,
-        usage: wgpu::BufferUsages::VERTEX,
-        mapped_at_creation: true,
-    });
-    buffer
-        .slice(..)
-        .get_mapped_range_mut()
-        .expect("it is mapped at creation")
-        .copy_from_slice(bytemuck::cast_slice(&vertices));
-    buffer.unmap();
-    buffer
+/// The corners and triangles of every multi draw of buckets, see [`lod_corners`]
+/// and [`lod_indices`].
+#[derive(Clone)]
+pub(super) struct GridBuffers {
+    pub(super) corners: wgpu::Buffer,
+    pub(super) indices: wgpu::Buffer,
+}
+
+impl GridBuffers {
+    pub(super) fn new(device: &wgpu::Device) -> Self {
+        let buffer = |label, contents: &[u8], usage| {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: contents.len() as u64,
+                usage,
+                mapped_at_creation: true,
+            });
+            buffer
+                .slice(..)
+                .get_mapped_range_mut()
+                .expect("it is mapped at creation")
+                .copy_from_slice(contents);
+            buffer.unmap();
+            buffer
+        };
+        let (corners, indices) = (lod_corners(), lod_indices());
+        Self {
+            corners: buffer(
+                "Oneiroi Lod Corners",
+                bytemuck::cast_slice(&corners),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            indices: buffer(
+                "Oneiroi Lod Indices",
+                bytemuck::cast_slice(&indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+        }
+    }
 }
 
 impl DrawStage {

@@ -27,7 +27,7 @@ const LEAST_GAIN: f32 = 2.0;
 /// A grid of steps, and how large a copy it is fine enough for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Grid {
-    /// Steps along and across every patch.
+    /// Steps along and across every patch, powers of two.
     pub(super) steps: [u32; 2],
     /// How many pixels a unit of the shape may have on screen.
     pub(super) scale: f32,
@@ -66,6 +66,7 @@ impl Grids {
         let fits = |steps: [u32; 2]| {
             steps[0] * steps[1] <= LOD_GRID_CELLS && steps[0].max(steps[1]) <= most_steps
         };
+        debug_assert!(steps.iter().all(|steps| steps.is_power_of_two()));
         let mut grids = [None; GRIDS];
         let mut found = 0;
         while found < GRIDS && fits(steps) {

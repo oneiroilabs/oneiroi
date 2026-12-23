@@ -1,14 +1,16 @@
 // Every bucket is a draw of its own, all of a view in one multi draw: as
 // many instances as it has patches, each a grid of the levels of the
-// bucket. Which bucket, and which of its vertices, comes from the vertex
-// buffer, which the draw of a bucket starts at where its vertices are.
+// bucket. Which bucket, and which corner of its cells, comes from the vertex
+// buffer, which the draw of a bucket starts at where its corners are. What is one
+// corner for several triangles is worked out once for all of them.
 //
 // Behind those are the draws of the grids small copies are drawn with: all patches
 // of one with the same steps, and which patch it is follows from the instance.
 @vertex
-fn vs_main(@location(0) bucket_and_vertex: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
-    let bucket = bucket_and_vertex >> LOD_BUCKET_SHIFT;
-    let vertex = bucket_and_vertex & ((1u << LOD_BUCKET_SHIFT) - 1u);
+fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
+    let bucket = corner >> (2u * LOD_CORNER_BITS);
+    const MASK = (1u << LOD_CORNER_BITS) - 1u;
+    var index = vec2<u32>(corner >> LOD_CORNER_BITS, corner) & vec2<u32>(MASK);
     let whole = DRAWS_COPIES && bucket >= LOD_BUCKETS;
     var levels = vec2<u32>(0u);
     var steps = vec2<u32>(1u);
@@ -30,26 +32,17 @@ fn vs_main(@location(0) bucket_and_vertex: u32, @builtin(instance_index) instanc
         record = lod_order[lod_state[LOD_BASES + bucket] + instance];
     }
     let sub = lod_record_sub(record);
-    // Six vertices per cell, the cells across the patch one after the
-    // other.
-    let cell = vertex / 6u;
-    var corners = array<vec2<u32>, 6>(
-        vec2<u32>(0u, 0u), vec2<u32>(0u, 1u), vec2<u32>(1u, 0u),
-        vec2<u32>(0u, 1u), vec2<u32>(1u, 1u), vec2<u32>(1u, 0u),
-    );
     // What faces the camera goes around the same way for all: a mirrored
-    // piece takes the corners of each triangle the other way round.
+    // piece counts its corners across from the other side.
     var mirrored = false;
     if (whole) {
         mirrored = (grid_is_mirrored() != element_mirrored(sub.shape)) != (args.mirrored != 0u);
     } else {
         mirrored = lod_record_mirrored(record);
     }
-    var corner = vertex % 6u;
     if (mirrored) {
-        corner = corner - corner % 3u + (3u - corner % 3u) % 3u;
+        index.y = steps.y - index.y;
     }
-    let index = vec2<u32>(cell / steps.y, cell % steps.y) + corners[corner];
 
     var lod: Lod;
     var uv: vec2<f32>;
