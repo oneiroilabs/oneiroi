@@ -7,7 +7,7 @@ use oneiroi_core::{
 use oneiroi_graph::{
     EnvironmentImage, Input, Library, LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
-use oneiroi_nodes::meta::{Kind, Quantity};
+use oneiroi_nodes::meta::{Kind, Quantity, gizmo::Move};
 
 use crate::{
     Host, NEW_PORT, PortView, Side, Target, components, format_value, parse_value, view::new_port,
@@ -619,7 +619,7 @@ fn what_is_kept_between_edits_is_what_a_new_document_makes() {
     assert_like_new(&document, "nothing");
 
     let handle = document.gizmo(curve).unwrap().handles[2].clone();
-    assert!(document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+    assert!(document.drag_gizmo(curve, &handle, Move::To([1.0, 2.0, 3.0])));
     assert!(document.views.get().is_some(), "a drag keeps the views");
     assert_like_new(&document, "a gizmo");
     document.move_nodes(&[curve], [5.0, 5.0]);
@@ -669,7 +669,7 @@ fn every_edit_is_taken_back_and_made_again() {
         ("move", &|d| d.move_nodes(&[circle, sweep], [5.0, 5.0])),
         ("value", &|d| assert!(d.set_input(circle, "radius", "0.4"))),
         ("gizmo", &|d| {
-            assert!(d.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+            assert!(d.drag_gizmo(curve, &handle, Move::To([1.0, 2.0, 3.0])));
         }),
         ("expose", &|d| assert!(d.toggle_exposed(circle, "radius"))),
         ("parameter", &|d| assert!(d.set_param("radius", "0.6"))),
@@ -1014,4 +1014,33 @@ fn the_limits_allow_every_value_of_the_examples() {
         }
     }
     assert!(checked > 100, "{checked}");
+}
+
+#[test]
+fn a_handle_says_what_it_changes() {
+    let mut document = Document::new(Library::new(), "", Shown::default());
+    let transform = document.add_node("instance.transform", [0.0, 0.0]);
+    assert!(document.set_input(transform, "rotate", "0, 30.12345, 0"));
+    let texts = |document: &Document| -> Vec<Vec<String>> {
+        let handles = document.gizmo(transform).unwrap().handles;
+        let text = |handle| document.handle_text(transform, handle);
+        handles.iter().map(text).collect()
+    };
+    let shown = texts(&document);
+    assert_eq!(shown[0], ["Translate x 0 y 0 z 0 m"]);
+    // A ring says only the angle it turns.
+    assert!(
+        shown.contains(&vec!["Rotate y 30.123°".into()]),
+        "{shown:?}"
+    );
+    assert_eq!(shown.last().unwrap(), &["Scale 1"]);
+
+    let handles = document.gizmo(transform).unwrap().handles;
+    let scale = handles.last().unwrap().clone();
+    assert!(document.drag_gizmo(transform, &scale, Move::Value(2.5)));
+    assert_eq!(texts(&document).last().unwrap(), &["Scale 2.5"]);
+    // A corner changes both sides at once.
+    let rectangle = document.add_node("curve.rectangle", [0.0, 0.0]);
+    let corner = document.gizmo(rectangle).unwrap().handles[0].clone();
+    assert_eq!(document.handle_text(rectangle, &corner).len(), 2);
 }

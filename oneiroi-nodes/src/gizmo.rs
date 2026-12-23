@@ -10,11 +10,14 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::types::DataType;
 use oneiroi_meta::{
     MetaRegistry,
-    gizmo::{Constraint, Edit, Gizmo, GizmoInputs, GizmoMeta, Guide, Handle, Point},
+    gizmo::{Constraint, Edit, Gizmo, GizmoInputs, GizmoMeta, Guide, Handle, Point, Shape},
 };
 
 use crate::{
     curve::{CURVE_2D, ControlPoint, NURBS, POLYLINE, TRANSLATE},
+    instance::{TRANSFORM, quat_from_degrees},
+    nurbs_surface::ARC,
+    points,
     primitive::{
         CIRCLE, RECTANGLE,
         dim3::{CONE, CYLINDER, DISK, PLANE, SPHERE, TORUS},
@@ -100,6 +103,7 @@ fn points<T: Handled>(inputs: &GizmoInputs, port: &'static str, polygon: bool) -
             port,
             element,
             constraint: T::CONSTRAINT,
+            shape: Shape::Dot,
         })
         .collect();
     let guides = match polygon && at.len() > 1 {
@@ -144,7 +148,6 @@ fn vectors(inputs: &GizmoInputs) -> Gizmo {
     points::<Vec3>(inputs, "values", false)
 }
 
-/// The start and the end of a line, and the line between them.
 /// The radius, as a handle on `x` which only moves along it, and the circle.
 fn circle(inputs: &GizmoInputs) -> Gizmo {
     let Some(radius) = numbers(inputs, "radius").and_then(|radius| radius.first().copied()) else {
@@ -156,6 +159,7 @@ fn circle(inputs: &GizmoInputs) -> Gizmo {
             port: "radius",
             element: 0,
             constraint: Constraint::Axis([1.0, 0.0, 0.0]),
+            shape: Shape::Dot,
         }],
         guides: vec![Guide::Circle {
             center: [0.0; 3],
@@ -185,6 +189,7 @@ fn rectangle(inputs: &GizmoInputs) -> Gizmo {
             port: "width",
             element: 0,
             constraint: Constraint::Plane([0.0, 0.0, 1.0]),
+            shape: Shape::Dot,
         }],
         guides: vec![Guide::Polyline(vec![
             [x, y, 0.0],
@@ -209,6 +214,170 @@ fn rectangle_dragged(_: &GizmoInputs, _: &Handle, to: Point) -> Vec<Edit> {
     ]
 }
 
+/// The handles which move what is at `at`, the value of input `port`: anywhere,
+/// along each axis and in each plane.
+fn movers(port: &'static str, at: Vec3) -> impl Iterator<Item = Handle> {
+    let handle = move |constraint, shape| Handle {
+        at: point(at),
+        port,
+        element: 0,
+        constraint,
+        shape,
+    };
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(point);
+    [handle(Constraint::Free, Shape::Dot)]
+        .into_iter()
+        .chain(axes.map(|axis| handle(Constraint::Axis(axis), Shape::Arrow)))
+        .chain(axes.map(|normal| handle(Constraint::Plane(normal), Shape::Patch)))
+}
+
+/// Moves, turns and scales a shape where it is put. Each ring turns around
+/// the axis its own angle is around, which the angles before it have turned,
+/// so that dragging it changes that angle and nothing else.
+fn transform(inputs: &GizmoInputs) -> Gizmo {
+    let vector = |port| {
+        let words = inputs.get(port)?;
+        read::<Vec3>(words).first().copied()
+    };
+    let Some(at) = vector("translate") else {
+        return Gizmo::default();
+    };
+    let mut handles: Vec<Handle> = movers("translate", at).collect();
+    if let Some(degrees) = vector("rotate") {
+        let around = [
+            Vec3::X,
+            quat_from_degrees(degrees.with_y(0.0).with_z(0.0)) * Vec3::Y,
+            quat_from_degrees(degrees.with_z(0.0)) * Vec3::Z,
+        ];
+        handles.extend((0..3).map(|word| Handle {
+            at: point(at),
+            port: "rotate",
+            element: 0,
+            constraint: Constraint::Turn {
+                center: point(at),
+                axis: point(around[word]),
+                word,
+                value: degrees[word],
+            },
+            shape: Shape::Ring,
+        }));
+    }
+    if let Some(value) = number(inputs, "scale") {
+        handles.push(Handle {
+            at: point(at),
+            port: "scale",
+            element: 0,
+            constraint: Constraint::Grow { word: 0, value },
+            shape: Shape::Rim,
+        });
+    }
+    Gizmo {
+        handles,
+        guides: Vec::new(),
+    }
+}
+
+/// Both ends of an arc, which go around its middle, and its radius halfway
+/// between them.
+fn arc(inputs: &GizmoInputs) -> Gizmo {
+    let sizes = (
+        number(inputs, "radius"),
+        number(inputs, "start"),
+        number(inputs, "end"),
+    );
+    let (Some(radius), Some(start), Some(end)) = sizes else {
+        return Gizmo::default();
+    };
+    let towards = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        Vec3::new(cos, sin, 0.0)
+    };
+    let turn = |port, value| Handle {
+        at: point(towards(value) * radius),
+        port,
+        element: 0,
+        constraint: Constraint::Turn {
+            center: [0.0; 3],
+            axis: [0.0, 0.0, 1.0],
+            word: 0,
+            value,
+        },
+        shape: Shape::Dot,
+    };
+    let middle = towards((start + end) * 0.5);
+    let steps = 0..=48;
+    Gizmo {
+        handles: vec![
+            along("radius", middle * radius, middle),
+            turn("start", start),
+            turn("end", end),
+        ],
+        guides: vec![Guide::Polyline(
+            steps
+                .map(|step| start + (end - start) * step as f32 / 48.0)
+                .map(|degrees| point(towards(degrees) * radius))
+                .collect(),
+        )],
+    }
+}
+
+/// The radius of what is around the origin, as far as it is dragged away.
+fn radius_dragged(_: &GizmoInputs, _: &Handle, to: Point) -> Vec<Edit> {
+    vec![set("radius", Vec3::from_array(to).length())]
+}
+
+/// Both ends of a line of points, and the line.
+fn line(inputs: &GizmoInputs) -> Gizmo {
+    let mut gizmo = Gizmo::default();
+    for port in ["from", "to"] {
+        let end = points::<Vec3>(inputs, port, false);
+        gizmo.handles.extend(end.handles);
+    }
+    if let [from, to] = &gizmo.handles[..] {
+        gizmo.guides = vec![Guide::Polyline(vec![from.at, to.at])];
+    }
+    gizmo
+}
+
+/// The corner of a grid of points `1` apart, unless there is a single one.
+fn grid_corner(inputs: &GizmoInputs) -> Option<Vec3> {
+    let count = |port| {
+        let count = inputs.get(port)?.first()?;
+        Some(count.saturating_sub(1) as f32 * 0.5)
+    };
+    let corner = Vec3::new(count("count_x")?, 0.0, count("count_z")?);
+    (corner != Vec3::ZERO).then_some(corner)
+}
+
+/// The corner of a grid of points, which sets how far apart they are, and the
+/// rectangle they are in.
+fn grid(inputs: &GizmoInputs) -> Gizmo {
+    let Some((corner, spacing)) = grid_corner(inputs).zip(number(inputs, "spacing")) else {
+        return Gizmo::default();
+    };
+    let Vec3 { x, z, .. } = corner * spacing.abs();
+    Gizmo {
+        handles: vec![along("spacing", Vec3::new(x, 0.0, z), corner.normalize())],
+        guides: vec![Guide::Polyline(vec![
+            [x, 0.0, z],
+            [-x, 0.0, z],
+            [-x, 0.0, -z],
+            [x, 0.0, -z],
+            [x, 0.0, z],
+        ])],
+    }
+}
+
+fn grid_dragged(inputs: &GizmoInputs, _: &Handle, to: Point) -> Vec<Edit> {
+    let Some(corner) = grid_corner(inputs) else {
+        return Vec::new();
+    };
+    vec![set(
+        "spacing",
+        Vec3::from_array(to).length() / corner.length(),
+    )]
+}
+
 /// How far a curve is moved: an arrow from where it was.
 fn translate(inputs: &GizmoInputs) -> Gizmo {
     let Some(offset) = inputs
@@ -218,12 +387,7 @@ fn translate(inputs: &GizmoInputs) -> Gizmo {
         return Gizmo::default();
     };
     Gizmo {
-        handles: vec![Handle {
-            at: point(offset),
-            port: "offset",
-            element: 0,
-            constraint: Constraint::Free,
-        }],
+        handles: movers("offset", offset).collect(),
         guides: vec![Guide::Polyline(vec![[0.0; 3], point(offset)])],
     }
 }
@@ -244,6 +408,7 @@ fn combine_xyz(inputs: &GizmoInputs) -> Gizmo {
             port: "x",
             element,
             constraint: Constraint::Free,
+            shape: Shape::Dot,
         })
         .collect();
     Gizmo {
@@ -297,6 +462,7 @@ fn along(port: &'static str, at: Vec3, axis: Vec3) -> Handle {
         port,
         element: 0,
         constraint: Constraint::Axis(point(axis)),
+        shape: Shape::Dot,
     }
 }
 
@@ -506,6 +672,7 @@ fn plane(inputs: &GizmoInputs) -> Gizmo {
             port: "width",
             element: 0,
             constraint: Constraint::Plane([0.0, 1.0, 0.0]),
+            shape: Shape::Dot,
         }],
         guides: vec![Guide::Polyline(vec![
             [x, 0.0, z],
@@ -597,6 +764,31 @@ pub fn describe(meta: &mut MetaRegistry) {
             show: plane,
             drag: plane_dragged,
         },
+        GizmoMeta {
+            node: TRANSFORM.id,
+            show: transform,
+            drag: moved::<Vec3>,
+        },
+        GizmoMeta {
+            node: ARC.id,
+            show: arc,
+            drag: radius_dragged,
+        },
+        GizmoMeta {
+            node: points::LINE.id,
+            show: line,
+            drag: moved::<Vec3>,
+        },
+        GizmoMeta {
+            node: points::CIRCLE.id,
+            show: disk,
+            drag: radius_dragged,
+        },
+        GizmoMeta {
+            node: points::GRID.id,
+            show: grid,
+            drag: grid_dragged,
+        },
     ] {
         meta.add_gizmo(gizmo);
     }
@@ -604,6 +796,8 @@ pub fn describe(meta: &mut MetaRegistry) {
 
 #[cfg(test)]
 mod tests {
+    use oneiroi_meta::gizmo::Move;
+
     use super::*;
 
     fn gizmo_of(id: &str) -> GizmoMeta {
@@ -740,6 +934,88 @@ mod tests {
             (cone.show)(&GizmoInputs::new().with("bottom", words(&[1.0f32]))),
             Gizmo::default()
         );
+    }
+
+    /// Where the transform of `inputs` puts the point `at`.
+    fn placed(inputs: &GizmoInputs, at: Vec3) -> Vec3 {
+        let vector = |port| read::<Vec3>(inputs.get(port).unwrap())[0];
+        let scale = number(inputs, "scale").unwrap();
+        vector("translate") + quat_from_degrees(vector("rotate")) * at * scale
+    }
+
+    #[test]
+    fn a_ring_turns_a_shape_around_the_axis_it_shows() {
+        let transform = gizmo_of("instance.transform");
+        let degrees = Vec3::new(30.0, -50.0, 70.0);
+        let center = Vec3::new(1.0, 2.0, 3.0);
+        let with = |degrees: Vec3| {
+            GizmoInputs::new()
+                .with("translate", words(&[center]))
+                .with("rotate", words(&[degrees]))
+                .with("scale", words(&[2.0f32]))
+        };
+        let inputs = with(degrees);
+        let rings: Vec<Handle> = (transform.show)(&inputs)
+            .handles
+            .into_iter()
+            .filter(|handle| handle.shape == Shape::Ring)
+            .collect();
+        assert_eq!(rings.len(), 3);
+        for (index, ring) in rings.iter().enumerate() {
+            let Constraint::Turn { axis, value, .. } = ring.constraint else {
+                panic!("a ring turns");
+            };
+            let edits = transform.moved(&inputs, ring, Move::Value(value + 25.0));
+            let turned: Vec3 = read(&edits[0].words)[0];
+            let mut expected = degrees;
+            expected[index] += 25.0;
+            assert_eq!((edits[0].port, turned), ("rotate", expected));
+            // What the shape does then is a turn of as much around the axis
+            // which is drawn.
+            let turn = glam::Quat::from_axis_angle(Vec3::from_array(axis), 25f32.to_radians());
+            for at in [Vec3::X, Vec3::Y, Vec3::Z] {
+                let around = center + turn * (placed(&inputs, at) - center);
+                let now = placed(&with(turned), at);
+                assert!(around.distance(now) < 1e-4, "{around} is not {now}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_ends_of_an_arc_go_around_its_middle() {
+        let arc = gizmo_of("curve.arc");
+        let inputs = GizmoInputs::new()
+            .with("radius", words(&[2.0f32]))
+            .with("start", words(&[0.0f32]))
+            .with("end", words(&[180.0f32]));
+        let gizmo = (arc.show)(&inputs);
+        let at = |index: usize| Vec3::from_array(gizmo.handles[index].at);
+        assert!(at(0).distance(Vec3::Y * 2.0) < 1e-5);
+        assert!(at(1).distance(Vec3::X * 2.0) < 1e-5);
+        assert!(at(2).distance(Vec3::X * -2.0) < 1e-5);
+        let edits = arc.moved(&inputs, &gizmo.handles[2], Move::Value(400.0));
+        assert_eq!(edits[0].port, "end");
+        assert_eq!(read::<f32>(&edits[0].words), [400.0]);
+        let edits = arc.moved(&inputs, &gizmo.handles[0], Move::To([0.0, 3.0, 0.0]));
+        assert_eq!(edits, [set("radius", 3.0)]);
+    }
+
+    #[test]
+    fn the_corner_of_a_grid_spaces_its_points() {
+        let grid = gizmo_of("points.grid");
+        let with = |x: u32, z: u32| {
+            GizmoInputs::new()
+                .with("count_x", vec![x])
+                .with("count_z", vec![z])
+                .with("spacing", words(&[2.0f32]))
+        };
+        let inputs = with(7, 9);
+        let gizmo = (grid.show)(&inputs);
+        assert_eq!(gizmo.handles[0].at, [6.0, 0.0, 8.0]);
+        let edits = (grid.drag)(&inputs, &gizmo.handles[0], [3.0, 0.0, 4.0]);
+        assert_eq!(edits, [set("spacing", 1.0)]);
+        // A single point is as far apart from the others as it wants.
+        assert_eq!((grid.show)(&with(1, 1)), Gizmo::default());
     }
 
     #[test]
