@@ -394,7 +394,7 @@ fn around(rows: &[u32], spheres: &[[f32; 4]]) -> Option<(Vec3, f32)> {
         }
         let transform = row.transform;
         let turn = Quat::from_array(transform.rotation);
-        let offset = Vec3::from_array(transform.offset);
+        let offset = transform.offset;
         let center = turn * Vec3::new(x, y, z) * transform.scale + offset;
         let reach = Vec3::splat(radius * transform.scale.abs());
         low = low.min(center - reach);
