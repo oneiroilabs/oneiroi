@@ -4,7 +4,6 @@ pub mod draw;
 pub mod executor;
 pub mod images;
 pub mod items;
-pub mod shader;
 mod timestamps;
 
 pub use background::PipelineCache;

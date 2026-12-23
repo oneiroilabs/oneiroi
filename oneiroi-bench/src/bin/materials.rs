@@ -24,9 +24,10 @@ use oneiroi_core::{
 use oneiroi_graph::{Context, Graph, JOINED, NodeId, NodeKind, Value};
 use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 use oneiroi_render::{HDR_FORMAT, Renderer, orbit::OrbitCamera};
+use oneiroi_shaders::LodColors;
 use oneiroi_wgpu::{
     AutoDetail, DrawSource, DrawView, GpuExecutor, PipelineCache, SharedMaterial, ViewMaterial,
-    ViewSlice, shader::LodColors,
+    ViewSlice,
 };
 
 const USAGE: &str = "\

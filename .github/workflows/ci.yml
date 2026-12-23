@@ -50,6 +50,7 @@ env:
     -p oneiroi-nodes
     -p oneiroi-graph
     -p oneiroi-document
+    -p oneiroi-shaders
     -p oneiroi-wgpu
     -p oneiroi-render
     -p oneiroi-editor

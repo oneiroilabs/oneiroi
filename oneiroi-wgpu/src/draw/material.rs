@@ -9,8 +9,7 @@ use oneiroi_core::{
     node::{Drawable, Topology},
     store::Handle,
 };
-
-use crate::shader::{
+use oneiroi_shaders::{
     IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
     MATERIAL_PAGE_SLOTS_BINDING,
 };
@@ -518,8 +517,8 @@ impl DrawStage {
         materials: &[SharedMaterial],
     ) {
         let lod = Kind::Lod(match self.mesh_shaders {
-            true => crate::shader::LodMethod::MeshShader,
-            false => crate::shader::LodMethod::VertexPulling,
+            true => oneiroi_shaders::LodMethod::MeshShader,
+            false => oneiroi_shaders::LodMethod::VertexPulling,
         });
         let access = self.image_access(device);
         let mut jobs = Vec::new();

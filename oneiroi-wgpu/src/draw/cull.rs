@@ -1,6 +1,6 @@
 //! Finding the copies worth drawing.
 
-use crate::shader::{self, CULL_WORDS, CullArgs};
+use oneiroi_shaders::{CULL_WORDS, CullArgs};
 
 use super::{
     DrawStage, bound::whole, copies::Copied, pipelines::Job, prepare::Preparing,
@@ -17,7 +17,7 @@ const THIN_PIXELS: f32 = 6.0;
 const THIN_COPIES: u32 = 1 << 13;
 
 /// The pipelines which find the copies worth drawing, see
-/// [`shader::cull`]. The same for every type.
+/// [`cull`](oneiroi_shaders::cull). The same for every type.
 #[derive(Clone)]
 pub(super) struct CullPipelines {
     pub(super) layout: wgpu::BindGroupLayout,
@@ -41,7 +41,8 @@ pub(super) struct Culling {
 impl CullPipelines {
     pub(super) fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
         let module = |placed| {
-            let wgsl = shader::cull(placed).expect("the cull shader is valid, a test checks it");
+            let wgsl =
+                oneiroi_shaders::cull(placed).expect("the cull shader is valid, a test checks it");
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Oneiroi Cull"),
                 source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),

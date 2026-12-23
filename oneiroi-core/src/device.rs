@@ -105,7 +105,7 @@ pub struct Limits {
 pub struct Ready {
     pub kernel: &'static GpuKernel,
     /// How many words one call has, see
-    /// [`shader::compute`](crate::shader::compute()).
+    /// [`compute`](crate::compute::compute()).
     pub call_words: usize,
 }
 
@@ -115,7 +115,7 @@ pub enum Runs {
     /// A pass of the kernel the device said is [`Ready`] for `node`: every
     /// stage is one, then every output, offsets included.
     Kernel { node: &'static NodeDef, pass: usize },
-    /// [`GATHER`](crate::shader::GATHER).
+    /// [`GATHER`](crate::compute::GATHER).
     Gather,
 }
 

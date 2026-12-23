@@ -10,8 +10,8 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
-    shader::PCG,
     wgsl,
+    wgsl::PCG,
 };
 
 use crate::{

@@ -95,7 +95,7 @@ pub fn read_element(ty: &TypeInfo, page: &str, base: &str) -> String {
     }
 }
 
-pub(super) fn write_element(out: &mut String, ty: &TypeInfo, value: &str, page: &str, base: &str) {
+pub(crate) fn write_element(out: &mut String, ty: &TypeInfo, value: &str, page: &str, base: &str) {
     match ty.layout {
         Layout::Value(field) => write(out, field, value, page, base, 0),
         Layout::Struct(fields) => write_struct(out, fields, value, page, base, 0),

@@ -15,6 +15,7 @@ dxc = ["oneiroi-wgpu/dxc"]
 
 [dependencies]
 oneiroi-core.workspace = true
+oneiroi-shaders.workspace = true
 oneiroi-wgpu.workspace = true
 bytemuck.workspace = true
 glam.workspace = true

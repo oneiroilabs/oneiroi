@@ -1,9 +1,9 @@
 //! Putting ranges of values together on the device.
 
 use crate::{
+    compute::{CALL_WINDOW, GATHER_CALL_WORDS},
     cost::{Batch, Place},
     engine::GatherRange,
-    shader::{CALL_WINDOW, GATHER_CALL_WORDS},
     store::{ContentKey, Store},
 };
 

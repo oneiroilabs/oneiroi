@@ -9,12 +9,12 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use oneiroi_core::{
+    compute::distribute_surface,
     cost::{self, ElementCost, Work},
     node::{
         DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl, ScatterTypes,
     },
-    shader::distribute_surface,
     types::{CopyTotal, DataType, Field, FieldType, Layout, TypeInfo},
 };
 

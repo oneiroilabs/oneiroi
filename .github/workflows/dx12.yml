@@ -9,6 +9,7 @@ on:
     paths:
       - oneiroi-core/**
       - oneiroi-nodes/**
+      - oneiroi-shaders/**
       - oneiroi-wgpu/**
       - oneiroi-render/**
       - Cargo.toml
@@ -19,6 +20,7 @@ on:
     paths:
       - oneiroi-core/**
       - oneiroi-nodes/**
+      - oneiroi-shaders/**
       - oneiroi-wgpu/**
       - oneiroi-render/**
       - Cargo.toml

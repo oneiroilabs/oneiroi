@@ -39,8 +39,8 @@ pub const DIGITS: [&str; 16] = [
 macro_rules! wgsl {
     ($($part:expr),+ $(,)?) => {{
         const PARTS: &[&str] = &[$($part),+];
-        const BYTES: [u8; $crate::shader::text::text_len(PARTS)] =
-            $crate::shader::text::text_bytes(PARTS);
+        const BYTES: [u8; $crate::wgsl::text::text_len(PARTS)] =
+            $crate::wgsl::text::text_bytes(PARTS);
         match ::core::str::from_utf8(&BYTES) {
             Ok(text) => text,
             Err(_) => unreachable!(),
@@ -59,7 +59,7 @@ macro_rules! wgsl_words {
         };
         $crate::wgsl!($(
             concat!("const ", stringify!($ty), "_", stringify!($variant), ": u32 = "),
-            $crate::shader::text::DIGITS[$ty::$variant as usize],
+            $crate::wgsl::text::DIGITS[$ty::$variant as usize],
             "u;\n",
         )+)
     }};

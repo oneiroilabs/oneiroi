@@ -10,11 +10,11 @@ use oneiroi_core::{
     store::{ContentKey, Handle, Store},
     types::{CopyRow, DataType},
 };
+use oneiroi_shaders::PlacedValue;
 
 use crate::{
     draw::{CopiedShape, Copies, DrawSource, Places, Scattered},
     executor::GpuExecutor,
-    shader::PlacedValue,
 };
 
 /// How many copies on points a view draws at most, a row for each group of
@@ -528,8 +528,8 @@ impl JoinedValues {
     }
 
     /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view) takes to
-    /// draw one at each [`Place`](crate::shader::Place) at `places`, both in
-    /// `table`. The [`value`](crate::shader::Place::value) of a place is which of
+    /// draw one at each [`Place`](oneiroi_shaders::Place) at `places`, both in
+    /// `table`. The [`value`](oneiroi_shaders::Place::value) of a place is which of
     /// them it is. `looks` says where the constants of each are, see
     /// [`Places::looks`].
     pub fn source<'a>(

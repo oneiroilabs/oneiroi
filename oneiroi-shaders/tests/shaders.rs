@@ -7,9 +7,9 @@ use oneiroi_core::{
         MaterialSettings, ShadedInput, TextureDecl, generate,
     },
     node::{Drawable, NodeRegistry, Topology},
-    shader::validate,
+    wgsl::validate,
 };
-use oneiroi_wgpu::shader::{
+use oneiroi_shaders::{
     DrawMaterial, Images, LodMethod, bake, draw, draw_lod, draw_lod_with, draw_with, scatter,
 };
 

@@ -31,10 +31,8 @@ use oneiroi_nodes::{
 };
 use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};
-use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, DrawSource, DrawView, Scattered,
-    shader::{LodColors, SCATTER_WANTED},
-};
+use oneiroi_shaders::{LodColors, SCATTER_WANTED};
+use oneiroi_wgpu::{AutoDetail, CopiedShape, DrawSource, DrawView, Scattered};
 use wgpu::util::DeviceExt;
 
 const WIDTH: u32 = 1920;

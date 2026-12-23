@@ -1,15 +1,14 @@
 //! Making the copies of a shape on points spread over another, per view,
-//! where they are drawn: see [`shader::scatter`].
+//! where they are drawn: see [`scatter`](fn@oneiroi_shaders::scatter).
 
 use oneiroi_core::{
     node::Drawable,
-    shader::ShaderError,
     store::Handle,
     types::{CopyRow, DataType},
+    wgsl::ShaderError,
 };
-
-use crate::shader::{
-    self, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
+use oneiroi_shaders::{
+    SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
     SCATTER_TILES_ARGS, ScatterArgs, scatter_words,
 };
 
@@ -85,7 +84,7 @@ impl ScatterPipelines {
         cache: Option<&PipelineCache>,
         source: &Drawable,
     ) -> Result<Self, ShaderError> {
-        let wgsl = shader::scatter(source)?;
+        let wgsl = oneiroi_shaders::scatter(source)?;
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(source.ty.name),
             source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),

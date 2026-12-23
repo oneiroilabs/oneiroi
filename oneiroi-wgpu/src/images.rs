@@ -14,7 +14,7 @@ use std::{
 
 use oneiroi_core::material::{ColorSpace, SAMPLERS, TextureFilter, TextureWrap, sampler_of};
 
-use crate::shader::{IMAGES_BINDING, Images as Access, MATERIAL_PAGES_BINDING, SAMPLERS_BINDING};
+use oneiroi_shaders::{IMAGES_BINDING, Images as Access, MATERIAL_PAGES_BINDING, SAMPLERS_BINDING};
 
 /// Pixels of an image, four bytes each (red, green, blue, alpha), row by
 /// row from the top, and how their colours are to be read.
@@ -126,7 +126,7 @@ pub(crate) fn page_count(device: &wgpu::Device) -> u32 {
     MAX_MATERIAL_PAGES.min(limit / 4)
 }
 
-/// The layout of [`MATERIALS_GROUP`](crate::shader::MATERIALS_GROUP) on
+/// The layout of [`MATERIALS_GROUP`](oneiroi_shaders::MATERIALS_GROUP) on
 /// `device`: a sampler for every way an image is read, and the array of
 /// images and the array of pages of constants for [`Access::Bindless`]. The
 /// same for every device of the same features, so that pipelines made with one

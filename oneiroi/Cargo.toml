@@ -22,6 +22,7 @@ rayon = ["oneiroi-core/rayon"]
 [dependencies]
 glam.workspace = true
 oneiroi-core.workspace = true
+oneiroi-shaders.workspace = true
 oneiroi-nodes.workspace = true
 oneiroi-graph.workspace = true
 oneiroi-wgpu = { workspace = true, optional = true }
