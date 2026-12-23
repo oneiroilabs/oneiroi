@@ -20,8 +20,8 @@ mod tests;
 
 pub use bake::{
     BAKE_ENTRIES, BAKE_MAX_SIZE, BAKE_MIN_SIZE, BAKE_SIZE, BAKED_ORDER, BakeDomain, BakeImage,
-    BakePlan, CostOf, Fineness, FinenessOf, Known, LEAST_SAVED, Prices, Work, bake_plan,
-    baked_material, baked_textures, cheap, default_baked_material,
+    BakePlan, CostOf, Fineness, FinenessOf, Known, bake_plan, baked_material, baked_textures,
+    cheap, default_baked_material,
 };
 
 use std::{

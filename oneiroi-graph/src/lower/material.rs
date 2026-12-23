@@ -8,9 +8,10 @@ use std::sync::Arc;
 use glam::Vec3;
 
 use oneiroi_core::{
+    cost::Prices,
     material::{
         AlphaMode, BakePlan, Baking, ColorSpace, ConstantKind, Expr, Faces, Fineness, Lighting,
-        MATERIAL, MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput, Prices,
+        MATERIAL, MAX_MATERIAL_TEXTURES, MaterialDecl, MaterialSettings, OutputInput,
         STANDARD_INPUTS, STANDARD_WGSL, SURFACE_FIELDS, Shaded, ShadedInput, ShaderOp,
         TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureInput, TextureWrap, TriplanarInput,
         bake_plan, cheap, generate, sampler,
@@ -584,7 +585,7 @@ impl Lowerer<'_> {
             textures: generated.textures.into(),
             bake: match baking {
                 Baking::Auto => bake_plan(&self.exprs, fields, |expr| self.known(expr))
-                    .filter(|plan| plan.is_worth_it(&Prices::REFERENCE)),
+                    .filter(|plan| plan.is_worth_it(&Prices::DESKTOP)),
                 Baking::Live => None,
                 Baking::Bake => {
                     bake_plan(&self.exprs, fields, |expr| self.known(expr)).map(|plan| BakePlan {
