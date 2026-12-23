@@ -299,6 +299,8 @@ pub fn capture(
                 }
                 // How long it takes varies.
                 span.warm = after * 3 / 2;
+                let after = after.as_secs_f64();
+                eprintln!("it only settled after {after:.0} s, capturing it again later");
                 continue;
             }
             let lacks = missing(&target)?;
@@ -311,6 +313,7 @@ pub fn capture(
                 break;
             }
             before = Some(lacks);
+            eprintln!("it lacks {lacks} passes of a frame, capturing more");
             // Those after it start with what was enough.
             span.dispatches *= 2;
         }
