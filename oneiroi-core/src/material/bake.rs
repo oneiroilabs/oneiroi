@@ -15,6 +15,8 @@
 
 use std::sync::LazyLock;
 
+use crate::cost::{PixelWork, Prices};
+
 use super::{
     ColorSpace, Expr, ExprId, Generated, MaterialSettings, SURFACE_FIELDS, ShadedInput,
     TextureDecl, TextureFilter, TextureWrap, generate, sampler, sampler_of,
@@ -82,75 +84,21 @@ pub const BAKE_MIN_SIZE: u32 = 64;
 /// what it holds.
 pub const BAKE_MAX_SIZE: u32 = 4096;
 
-/// What a shader does for each pixel, about, whatever the graphics card.
-/// Image reads are on their own, as what they take next to instructions
-/// differs most from card to card.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct Work {
-    /// Arithmetic instructions. One which runs on a slower unit counts as
-    /// many as it takes the time of.
-    pub instructions: u32,
-    /// Images read, filtered between their mips.
-    pub image_reads: u32,
-}
-
-impl Work {
-    pub const NONE: Self = Self::instructions(0);
-    /// What a baked material does: it reads its images.
-    pub const BAKED: Self = Self {
-        instructions: 0,
-        image_reads: BakeImage::ALL.len() as u32,
-    };
-
-    pub const fn instructions(instructions: u32) -> Self {
-        Self {
-            instructions,
-            image_reads: 0,
-        }
-    }
-
-    pub fn and(self, other: Self) -> Self {
-        Self {
-            instructions: self.instructions.saturating_add(other.instructions),
-            image_reads: self.image_reads.saturating_add(other.image_reads),
-        }
-    }
-}
-
-/// What [`Work`] takes on a graphics card, in picoseconds for each pixel.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Prices {
-    pub instruction: f32,
-    pub image_read: f32,
-}
-
-impl Prices {
-    /// Measured on an RX 7800 XT with its clock held at 1295 MHz, see
-    /// `benchmarks/baking.md`. Games run at almost twice that.
-    pub const REFERENCE: Self = Self {
-        instruction: 0.2,
-        image_read: 5.0,
-    };
-
-    pub fn of(&self, work: Work) -> f32 {
-        work.instructions as f32 * self.instruction + work.image_reads as f32 * self.image_read
-    }
-}
-
-/// How many picoseconds a bake has to save for each pixel before a material
-/// is baked by itself: 0.9 ms for a picture of 2560 by 1440 full of it, or
-/// about 0.5 ms with the clock of a game. That is five octaves of noise.
-pub const LEAST_SAVED: f32 = 250.0;
+/// What a baked material does for each pixel: it reads its images.
+const BAKED: PixelWork = PixelWork {
+    instructions: 0,
+    image_reads: BakeImage::ALL.len() as u32,
+};
 
 /// What a function does for each pixel, given how fine its arguments are and
 /// what lowering knows of them: see
 /// [`ShaderOp::Function`](super::ShaderOp::Function). Only what is far more
 /// than a dozen instructions decides anything.
-pub type CostOf = fn(&[Fineness]) -> Work;
+pub type CostOf = fn(&[Fineness]) -> PixelWork;
 
 /// The [`CostOf`] of a function which only does a few sums.
-pub fn cheap(_: &[Fineness]) -> Work {
-    Work::instructions(4)
+pub fn cheap(_: &[Fineness]) -> PixelWork {
+    PixelWork::instructions(4)
 }
 
 /// How finely what an expression gives changes over the surface, in units
@@ -294,7 +242,7 @@ pub struct BakePlan {
     /// The width and height of each image, by [`BakeImage`].
     pub sizes: [u32; 3],
     /// What the material does for each pixel while it is drawn live.
-    pub cost: Work,
+    pub cost: PixelWork,
     pub domain: BakeDomain,
     /// How many meters a tile of a bake of [`BakeDomain::Meters`] is wide
     /// and high; `1` for one of the surface UV.
@@ -333,17 +281,16 @@ impl std::hash::Hash for BakePlan {
 }
 
 impl BakePlan {
-    /// How many picoseconds baking saves for each pixel, less than none if
-    /// reading the images takes longer. It decides who gets the room when
-    /// there is not enough for all.
+    /// How long baking saves for each pixel, see [`Prices::saved_per_pixel`]. It
+    /// decides who gets the room when there is not enough for all.
     pub fn saved(&self, prices: &Prices) -> f32 {
-        prices.of(self.cost) - prices.of(Work::BAKED)
+        prices.saved_per_pixel(self.cost, BAKED)
     }
 
-    /// Whether baking it gains enough that it is done without being asked
-    /// for.
+    /// Whether baking it gains enough that it is done without being asked for,
+    /// see [`Prices::is_worth_images`].
     pub fn is_worth_it(&self, prices: &Prices) -> bool {
-        self.saved(prices) >= LEAST_SAVED
+        prices.is_worth_images(self.cost, BAKED)
     }
 
     /// The bytes its images take on the GPU, with their mips.
@@ -480,12 +427,12 @@ pub fn bake_plan(
 /// What `fields` take for each pixel. What no field reads is not in the
 /// shader, and what is the same for all pixels is worked out once for many
 /// of them.
-fn cost(exprs: &[Expr], fields: &[ExprId], reads: &[Reads], fine: &[Fineness]) -> Work {
+fn cost(exprs: &[Expr], fields: &[ExprId], reads: &[Reads], fine: &[Fineness]) -> PixelWork {
     let mut read = vec![false; exprs.len()];
     for field in fields {
         read[*field as usize] = true;
     }
-    let mut cost = Work::NONE;
+    let mut cost = PixelWork::NONE;
     let mut args = Vec::new();
     // An expression only reads ones before it.
     for (at, expr) in exprs.iter().enumerate().rev() {
@@ -493,7 +440,7 @@ fn cost(exprs: &[Expr], fields: &[ExprId], reads: &[Reads], fine: &[Fineness]) -
             continue;
         }
         let here = match expr {
-            Expr::Input(_) | Expr::Constant(_) | Expr::Literal(_) => Work::NONE,
+            Expr::Input(_) | Expr::Constant(_) | Expr::Literal(_) => PixelWork::NONE,
             Expr::Call { args: of, cost, .. } => {
                 args.clear();
                 for arg in of {
@@ -504,11 +451,11 @@ fn cost(exprs: &[Expr], fields: &[ExprId], reads: &[Reads], fine: &[Fineness]) -
             }
             Expr::Field { of, .. } => {
                 read[*of as usize] = true;
-                Work::NONE
+                PixelWork::NONE
             }
             Expr::Texture { uv, .. } => {
                 read[*uv as usize] = true;
-                Work {
+                PixelWork {
                     instructions: 0,
                     image_reads: 1,
                 }
