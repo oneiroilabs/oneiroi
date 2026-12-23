@@ -15,8 +15,9 @@ use oneiroi_graph::{
 };
 use oneiroi_nodes::meta::MetaRegistry;
 
-use crate::{Host, NodeView, examples::place};
+use crate::{Host, NodeView};
 
+mod graphs;
 mod handles;
 mod inputs;
 mod interface;
@@ -29,6 +30,7 @@ mod steps;
 #[cfg(test)]
 mod tests;
 
+pub use graphs::GraphEntry;
 pub use palette::PaletteEntry;
 pub use steps::Edit;
 use steps::Step;
@@ -66,6 +68,8 @@ pub struct Document<H> {
     carried: OnceCell<HashMap<NodeId, Vec<(String, Vec<Carried>)>>>,
     /// What can be added to the current graph, kept like `views`.
     palette: OnceCell<Vec<PaletteEntry>>,
+    /// Every graph and who uses it, kept like `views`.
+    graphs: OnceCell<Vec<GraphEntry>>,
 }
 
 /// The name of the first graph no other one uses, or of the first of all if they
@@ -112,6 +116,7 @@ impl<H: Host> Document<H> {
             views: OnceCell::new(),
             carried: OnceCell::new(),
             palette: OnceCell::new(),
+            graphs: OnceCell::new(),
         };
         document.refresh();
         document
@@ -169,6 +174,7 @@ impl<H: Host> Document<H> {
         self.views.take();
         self.carried.take();
         self.palette.take();
+        self.graphs.take();
     }
 
     /// Makes the views of the input nodes of the open graph again and keeps all
@@ -204,14 +210,6 @@ impl<H: Host> Document<H> {
         }
     }
 
-    /// The names of all graphs of the document.
-    pub fn graphs(&self) -> Vec<String> {
-        self.library
-            .iter()
-            .map(|graph| graph.name.clone())
-            .collect()
-    }
-
     pub fn current(&self) -> &str {
         &self.current
     }
@@ -226,26 +224,6 @@ impl<H: Host> Document<H> {
             self.refresh();
         }
         known
-    }
-
-    /// Adds an empty graph, opens it and returns its name.
-    pub fn new_graph(&mut self) -> String {
-        let name = (1..)
-            .map(|number| match number {
-                1 => "graph".to_string(),
-                _ => format!("graph {number}"),
-            })
-            .find(|name| self.library.get(name).is_none())
-            .unwrap();
-        // What it takes and what it gives, to link to.
-        let mut graph = Graph::new(name.clone());
-        let input = graph.add_node(NodeKind::Input);
-        let output = graph.add_node(NodeKind::Output);
-        place(&mut graph, &[(input, [40., 120.]), (output, [600., 120.])]);
-        self.keep(|library, _| Part::graph(library, &name));
-        self.library.insert(graph);
-        self.open(&name);
-        name
     }
 
     /// The image of the light around the preview is lit with, the sky if

@@ -62,8 +62,8 @@ for SSAO and generated environment maps.
 
 ## Panes, tabs and windows
 
-- The viewport is on the left, the graph in the middle, the inspector on the
-  right. Panes can be moved, and popped out into windows of their own by a
+- The viewport is on the left with the list of graphs below it, the graph in the
+  middle, the inspector on the right. Panes can be moved, and popped out into windows of their own by a
   button or by dragging.
 - A pane docks **where it was before**, not where it is dropped.
 - Each open graph is a tab with its own camera and selection.
@@ -110,6 +110,26 @@ other hosts can have them too.
 
 Which nodes are selected and where one looks at a graph are not steps. Opening a file
 starts with none.
+
+## Graphs
+
+Every graph of the file is in one list, which is always there: a real scene has
+dozens, and a menu in the toolbar shows neither how they belong together nor what
+nobody uses. The buttons of a graph appear under the cursor, so a row stays one
+line.
+
+- **A new name goes everywhere.** A node which is a graph finds it by its name, so
+  renaming changes every graph which uses it, in one step to take back. The programs
+  do not depend on the name, so nothing runs again.
+- **A graph which is used can not be deleted.** The row says who uses it, and leads
+  there. Taking it out would leave broken nodes in graphs nobody looks at.
+  Deleting asks nothing, because it can be taken back.
+- **A copy is used by nobody.** It is opened, to change it at once. The copy of
+  `tree 2` is `tree 3`.
+- The document keeps who uses what until an edit changes how nodes are shown, so
+  dragging a value does not search through all graphs.
+- **Only the rows on the screen are made.** With 530 graphs, making all of them took
+  3.4 ms of every frame in a debug build, and 0.2 ms like this.
 
 ## Files
 
@@ -186,4 +206,6 @@ stable. As both use the same types of widgets, it can still be added later.
 | Undo inside each method of the document | Each new method could forget it, and one gesture can call several |
 | Saving into the file by itself | An artist who only tries something out would lose what was there. The copy is for crashes |
 | The number of a process to tell whether its editor still runs | Numbers are given out again, so a copy could stay hidden or be offered while its editor runs |
+| Names for people beside a fixed number for each graph | Renaming would touch one graph only, but a file could not be read or merged by hand, and hosts ask for graphs by name |
+| Undoing a new name by the reverse one | A broken node which already asked for a graph of that name would be renamed back along with the others |
 | A pause in time as the end of a step | A slow drag would be cut in two, and two quick clicks would be one |

@@ -61,12 +61,17 @@ impl<H: Host> Document<H> {
 
     /// Keeps what is about to be edited as it is, once for each step.
     pub(super) fn keep(&mut self, part: impl FnOnce(&Library, &str) -> Part) {
+        self.keep_all(|library, open| vec![part(library, open)]);
+    }
+
+    /// Like [`Document::keep`], for an edit of several graphs.
+    pub(super) fn keep_all(&mut self, parts: impl FnOnce(&Library, &str) -> Vec<Part>) {
         self.edits += 1;
         if let Some(step) = &mut self.step
             && !step.grows
             && step.before.is_empty()
         {
-            step.before.push(part(&self.library, &self.current));
+            step.before = parts(&self.library, &self.current);
         }
     }
 

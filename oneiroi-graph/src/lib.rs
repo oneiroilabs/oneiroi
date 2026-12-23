@@ -881,6 +881,17 @@ impl Graph {
         })
     }
 
+    /// Every node which is the graph `from` is the graph `to` from now on.
+    pub(crate) fn rename_dependency(&mut self, from: &str, to: &str) {
+        for node in self.nodes.values_mut() {
+            if let NodeKind::Graph(name) = &mut node.kind
+                && name == from
+            {
+                *name = to.into();
+            }
+        }
+    }
+
     /// The input linked to parameter `name` which comes first, as its node
     /// and its port. A parameter without a type or a note of its own is
     /// like it.

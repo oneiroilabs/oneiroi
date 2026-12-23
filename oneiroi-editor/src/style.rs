@@ -265,7 +265,12 @@ fn quiet(theme: &Theme, status: button::Status) -> button::Style {
 /// The look of what is picked or on.
 fn accent(theme: &Theme, status: button::Status) -> button::Style {
     let primary = &theme.palette().primary;
-    filled([primary.base, primary.strong, primary.weak], status)
+    // The brighter one under the cursor would get black text.
+    let text_color = primary.base.text;
+    button::Style {
+        text_color,
+        ..filled([primary.base, primary.strong, primary.weak], status)
+    }
 }
 
 fn bare(theme: &Theme, status: button::Status) -> button::Style {

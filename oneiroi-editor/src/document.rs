@@ -9,8 +9,8 @@ use std::{
 
 use oneiroi_document::examples;
 pub use oneiroi_document::{
-    Component, CurveDrawing, Edit, Fields, NEW_PORT, NodeView, PaletteEntry, PinType, PortView,
-    Side, Target, components, format_value, parse_value, parse_word,
+    Component, CurveDrawing, Edit, Fields, GraphEntry, NEW_PORT, NodeView, PaletteEntry, PinType,
+    PortView, Side, Target, components, format_value, parse_value, parse_word,
 };
 use oneiroi_graph::{FileError, Graph, Input, Library, NodeId, Value};
 

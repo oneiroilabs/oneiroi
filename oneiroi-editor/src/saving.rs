@@ -328,6 +328,7 @@ impl Editor {
         self.document.read_from(self.saving.folder());
         self.note = None;
         self.typing.clear();
+        self.panel = Default::default();
         self.reset_tabs();
         self.switched();
         self.clear_copy();

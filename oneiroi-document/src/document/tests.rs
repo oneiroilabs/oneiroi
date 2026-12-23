@@ -664,7 +664,7 @@ fn every_edit_is_taken_back_and_made_again() {
     let [curve, circle, sweep] = nodes(&document);
     let handle = document.gizmo(curve).unwrap().handles[2].clone();
     type Change<'a> = &'a dyn Fn(&mut Document);
-    let edits: [(&str, Change); 12] = [
+    let edits: [(&str, Change); 16] = [
         ("add", &|d| _ = d.add_node("curve.circle", [1.0, 2.0])),
         ("move", &|d| d.move_nodes(&[circle, sweep], [5.0, 5.0])),
         ("value", &|d| assert!(d.set_input(circle, "radius", "0.4"))),
@@ -685,6 +685,15 @@ fn every_edit_is_taken_back_and_made_again() {
         }),
         ("delete", &|d| d.remove_nodes(&[curve, circle])),
         ("new graph", &|d| _ = d.new_graph()),
+        ("use it", &|d| {
+            assert!(d.open("tube"));
+            d.add(NodeKind::Graph("graph".into()), [0.0, 0.0]);
+        }),
+        ("rename", &|d| assert!(d.rename_graph("graph", "ring"))),
+        ("duplicate", &|d| {
+            assert_eq!(d.duplicate_graph("tube").unwrap(), "tube 2");
+        }),
+        ("delete graph", &|d| assert!(d.delete_graph("tube 2"))),
     ];
     let state = |d: &Document| (d.to_json(), d.current().to_string());
     let mut states = vec![state(&document)];
@@ -707,6 +716,78 @@ fn every_edit_is_taken_back_and_made_again() {
         assert_like_new(&document, name);
     }
     assert!(!document.redo());
+}
+
+#[test]
+fn a_renamed_graph_stays_the_node_it_was() {
+    let mut document = Document::example();
+    let user = document.new_graph();
+    let used = document.add(NodeKind::Graph("tube".into()), [0.0, 0.0]);
+    document.set_display(Some(used));
+    let shown = document.shown();
+    assert!(shown.is_some());
+
+    // Not to a name which is taken, or to none.
+    for to in ["", "tube", user.as_str()] {
+        assert!(!document.rename_graph("tube", to), "{to}");
+    }
+    assert!(document.rename_graph("tube", "pipe"));
+    let kind = &document.graph().node(used).unwrap().kind;
+    assert_eq!(*kind, NodeKind::Graph("pipe".into()));
+    assert_eq!(document.view(used).unwrap().title, "pipe");
+    assert_eq!(document.shown(), shown, "nothing has to run again");
+    assert_like_new(&document, "user open");
+
+    // The open graph itself.
+    assert!(document.rename_graph(&user, "home"));
+    assert_eq!(document.current(), "home");
+    assert_like_new(&document, "renamed open");
+}
+
+#[test]
+fn only_what_no_other_graph_uses_can_be_deleted() {
+    let mut document = Document::example();
+    let user = document.new_graph();
+    // Twice, but it is one user.
+    let used = [(); 2].map(|_| document.add(NodeKind::Graph("tube".into()), [0.0, 0.0]));
+    let users = |d: &Document, name: &str| {
+        let mut entries = d.graph_entries().iter();
+        entries
+            .find(|graph| graph.name == name)
+            .unwrap()
+            .used_by
+            .clone()
+    };
+    assert_eq!(users(&document, "tube"), [&*user]);
+    assert!(!document.delete_graph("tube"));
+
+    document.remove_nodes(&used);
+    assert!(users(&document, "tube").is_empty());
+    assert!(document.delete_graph("tube"));
+    assert_eq!(document.current(), user, "the open one stays open");
+
+    // The last one stays: there is always a graph to edit.
+    while let Some(next) = {
+        let mut names = document.graphs().into_iter();
+        names.find(|name| document.can_delete_graph(name))
+    } {
+        assert!(document.delete_graph(&next));
+        assert!(document.graphs().contains(&document.current().to_string()));
+    }
+    assert_eq!(document.graphs().len(), 1);
+}
+
+#[test]
+fn copies_are_numbered_on() {
+    let mut document = Document::example();
+    let tube = document.graph().clone();
+    assert_eq!(document.duplicate_graph("tube").unwrap(), "tube 2");
+    assert_eq!(document.duplicate_graph("tube 2").unwrap(), "tube 3");
+    assert_eq!(document.current(), "tube 3");
+    let mut copy = document.graph().clone();
+    copy.name = "tube".into();
+    assert_eq!(copy, tube);
+    assert_eq!(document.duplicate_graph("no such graph"), None);
 }
 
 /// The graph view unlinks when a link is picked up, and links when it is
