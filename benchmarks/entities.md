@@ -4,9 +4,37 @@ What drawing many entities costs in the Bevy plugin, before and after a change.
 Newest first. The scenes are in the example `light_bench` on the branches
 `entities-bench-main` and `entities-bench-copies`, with colours on
 `colours-bench-main` and `colours-bench-colours`, with trees on `trees-bench-main`
-and `trees-bench-places`: spheres in a grid, all of one radius, each with its own,
+and `trees-bench-places`, and with one detail per copy on `copies-bench-main` and
+`copies-bench-copies`: spheres in a grid, all of one radius, each with its own,
 each in its own colour, or each stretched another way. A tree is a trunk with 64
 leaves, which are copies on points.
+
+## 2026-12-23: one detail per copy (#179)
+
+RX 7800 XT, driver 26.12.1, Vulkan, 2560×1440, release, the clock held. `18edb01` (main)
+against `64fbe1e` (one detail per copy) and `6256b5f` (and an index buffer), 3 starts each
+taking turns, medians in ms on the GPU. All scenes are of trees.
+
+| Scene | Value | main | One detail | And indices |
+|---|---|---:|---:|---:|
+| 500, sun | compute | 0.257 | 0.079 | 0.058 |
+| | main pass | 0.525 | 0.323 | 0.151 |
+| | all | 0.895 | 0.514 | 0.322 |
+| 500, sun with shadows | compute | 0.258 | 0.075 | 0.055 |
+| | main pass | 0.591 | 0.417 | 0.229 |
+| | compute for shadows | 0.638 | 0.152 | 0.102 |
+| | shadow maps | 0.911 | 0.647 | 0.554 |
+| | all | 2.514 | 1.404 | 1.053 |
+| 2000, sun with shadows | compute | 0.963 | 0.143 | 0.060 |
+| | main pass | 1.910 | 1.084 | 0.435 |
+| | compute for shadows | 2.122 | 0.260 | 0.113 |
+| | shadow maps | 2.166 | 1.406 | 1.210 |
+| | all | 7.279 | 3.008 | 1.931 |
+| One fills the picture, sun with shadows | all | 0.969 | 0.972 | 0.907 |
+
+- **With the clock free the shadow maps of 500 trees looked 19 to 29% slower.** They are
+  39% faster: the card clocks lower when it has less to do. Compare builds with the
+  clock held.
 
 ## 2026-12-23: trees and stretched entities in one view (#148)
 
