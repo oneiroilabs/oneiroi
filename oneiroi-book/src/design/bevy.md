@@ -321,8 +321,8 @@ drawn whole, and coarser up close.
   anisotropy stay at nothing.
 - A material which depends on the world, the instance or the view is never baked, so
   one with many layers costs the same from afar.
-- Devices without arrays of images draw each baked material and each other image in a
-  view of its own.
+- Devices without arrays of images and buffers draw each baked material and each other
+  image in a view of its own. DX12 is one, since wgpu has no arrays of buffers there.
 - A file is read as colours or as numbers. Bevy keeps one image for each path, so
   a file which is used as both is what it was asked for first.
 - Not in the prepass, so no SSAO, TAA or contact shadows, see above.
@@ -373,7 +373,16 @@ and six for a lamp (2026-12-23, all passes in `benchmarks/entities.md`):
 | 2000 trees with 64 leaves each, a sun with shadows | 180.5 | 3.7 | | 51.2 | 2.2 |
 
 The left numbers are still what entities cost whose materials are all built
-differently.
+differently, unless they are baked.
+
+Baking 500 entities with 8 layers of noise takes the main pass from 2.0 ms to 0.29, and
+the CPU frame from 2.5 to 2.3. On DX12 all passes together only go from 2.6 to 2.1 ms,
+and the CPU frame rises from 3.0 to 3.8, since each baked material is a view there
+(2026-12-23, `benchmarks/baking.md`).
+
+500 entities with one of 16 images each went from 2.2 ms of CPU to 1.6, and from 0.83 ms
+of GPU to 0.63, as one view instead of 16. The main pass alone got slower, from 0.267 to
+0.302 ms.
 
 Few entities in other colours cost a little more on the GPU than on their own: two of
 them with one filling the picture take 0.07 ms more, with shadows. About half is the

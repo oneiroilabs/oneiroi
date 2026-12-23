@@ -35,3 +35,59 @@ one start with the clock free.
   what comes with the first.
 - **Prices are from the held clock.** With a free one it only rises under load: heavy
   scenes were 1.9 times as fast and light ones 1.3 times, so the two can't be compared.
+
+## 2026-12-23: 500 entities baked (#149)
+
+The same card, 500 spheres in a grid, with a sun which throws shadows, the clock of the
+GPU free. Milliseconds, the median of the medians of 3 starts. The layers are noise of 3
+octaves, in 8 colours.
+
+| Value | 1 layer, live | 1 layer, baked | 8 layers, live | 8 layers, baked |
+|---|---|---|---|---|
+| GPU main pass | 0.589 | 0.273 | 1.997 | 0.290 |
+| GPU compute | 0.041 | 0.041 | 0.031 | 0.041 |
+| GPU compute for shadows | 0.053 | 0.053 | 0.040 | 0.053 |
+| GPU shadow maps | 0.224 | 0.225 | 0.169 | 0.225 |
+| CPU frame | 1.871 | 2.091 | 2.485 | 2.322 |
+
+- One layer takes 0.2 ms more of the CPU when it is baked. It is below what is baked by
+  itself, so it stays live.
+- The passes for shadows do the same work live and baked. That they were faster with 8
+  live layers is the clock, which rises under load.
+
+DX12 with FXC, one start each, so only large differences mean something:
+
+| Value | 8 layers, live | 8 layers, baked |
+|---|---|---|
+| GPU main pass | 2.212 | 0.772 |
+| GPU compute | 0.058 | 0.203 |
+| GPU compute for shadows | 0.119 | 0.633 |
+| GPU shadow maps | 0.189 | 0.476 |
+| CPU frame | 3.033 | 3.764 |
+
+**DX12 gains less**: 2.58 to 2.08 ms for the four passes, and 0.7 ms more of the CPU.
+wgpu has no arrays of buffers there, so the images of a material are bound with each
+draw, and each of the 8 colours is a view of its own once it is baked.
+
+## 2026-12-23: against main (#149)
+
+`bake-bench-baked` (`aa2e762`) against `bake-bench-places` (`4b95ae9`, main with the same
+scenes), Vulkan, 5 starts of each which took turns, the clock free. "Other images" is
+500 spheres with one of 16 images each.
+
+| Value, 500 with other images | main | #149 |
+|---|---|---|
+| **GPU main pass** | **0.267** | **0.302** |
+| GPU compute | 0.089 | 0.042 |
+| GPU compute for shadows | 0.236 | 0.055 |
+| GPU shadow maps | 0.238 | 0.232 |
+| All four | 0.830 | 0.631 |
+| CPU frame | 2.216 | 1.628 |
+
+They were 16 views and are one now. On DX12 they still are 16, and nothing changed
+(one start).
+
+Equal entities, entities in other colours, trees, and one entity which fills the
+picture, with single values or with an image, are within 0.001 ms in every pass. So is
+the editor (`oneiroi-perf check`, clock held, `d529dd0` against `6b0993a`): its passes
+are within 0.5 µs, also culling the palace at 52.1 µs, which #148 had made slower.

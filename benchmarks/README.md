@@ -126,6 +126,11 @@ compiled, as a capture before that shows another frame.
 [entities.md](entities.md) is the history of what many entities cost in the Bevy
 plugin.
 
+## Baking
+
+[baking.md](baking.md) is what materials cost live and baked, and where the prices
+of the cost model come from.
+
 ## The editor
 
 [editor.md](editor.md) is the history of what the interface of the editor costs.
