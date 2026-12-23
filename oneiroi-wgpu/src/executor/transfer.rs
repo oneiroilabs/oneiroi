@@ -20,15 +20,15 @@ impl GpuExecutor {
     /// store, and hands over all work which was recorded. Kernels do this
     /// themselves, anything else which reads the buffers has to ask for it.
     pub fn sync(&mut self, store: &mut Store) {
-        self.upload(store);
+        self.timed_upload(store);
         self.hand_over();
     }
 
     /// Brings the buffers up to date with the pages of the store.
-    pub(super) fn upload(&mut self, store: &mut Store) {
-        let start = self.phases.start();
+    pub(super) fn timed_upload(&mut self, store: &mut Store) {
+        let start = self.plan.phases.start();
         self.upload_untimed(store);
-        self.phases.since("upload", start);
+        self.plan.phases.since("upload", start);
     }
 
     fn upload_untimed(&mut self, store: &mut Store) {
@@ -44,7 +44,7 @@ impl GpuExecutor {
                             | wgpu::BufferUsages::COPY_SRC,
                         mapped_at_creation: false,
                     }));
-                self.stats.buffers += 1;
+                self.plan.stats.buffers += 1;
                 if let Some(bindless) = &mut self.bindless {
                     bindless.bind_group = None;
                 }
@@ -108,13 +108,14 @@ impl GpuExecutor {
     }
 
     pub(super) fn timed_download(&mut self, store: &mut Store, keys: &[ContentKey]) {
-        let start = self.phases.start();
-        let submitted = self.phases.get("submit");
+        let start = self.plan.phases.start();
+        let submitted = self.plan.phases.get("submit");
         self.download_untimed(store, keys);
         // What was recorded is handed over first, which counts as submitting.
-        let submitting = self.phases.get("submit") - submitted;
+        let submitting = self.plan.phases.get("submit") - submitted;
         if let Some(start) = start {
-            self.phases
+            self.plan
+                .phases
                 .add("download", start.elapsed().saturating_sub(submitting));
         }
     }
@@ -143,7 +144,7 @@ impl GpuExecutor {
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }));
-            self.stats.buffers += 1;
+            self.plan.stats.buffers += 1;
         }
         let readback = self.readback.as_ref().unwrap();
 
@@ -156,7 +157,7 @@ impl GpuExecutor {
             offset += bytes;
         }
         self.queue.submit([encoder.finish()]);
-        self.stats.submits += 1;
+        self.plan.stats.submits += 1;
 
         readback.map_async(wgpu::MapMode::Read, ..size, |result| {
             result.expect("the readback buffer is only used here")
@@ -183,7 +184,7 @@ impl GpuExecutor {
             for (key, handle) in &remote {
                 store.fill(*key, &words[offset..offset + handle.len as usize]);
                 offset += handle.len as usize;
-                self.stats.downloads += 1;
+                self.plan.stats.downloads += 1;
             }
         }
         readback.unmap();

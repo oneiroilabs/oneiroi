@@ -94,7 +94,7 @@ impl GpuExecutor {
     }
 
     /// Whether a value is somewhere every kernel can reach it.
-    pub(super) fn reachable(&self, handle: &Handle) -> bool {
+    pub(super) fn page_reachable(&self, handle: &Handle) -> bool {
         let Some(bindless) = &self.bindless else {
             return false;
         };

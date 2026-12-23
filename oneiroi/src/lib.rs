@@ -8,7 +8,8 @@
 pub use glam;
 #[doc(inline)]
 pub use oneiroi_core::{
-    cost, engine, key, material, node, program, shader, store, tasks, types, wgsl, wgsl_words,
+    cost, device, engine, key, material, node, program, shader, store, tasks, types, wgsl,
+    wgsl_words,
 };
 #[doc(inline)]
 pub use oneiroi_graph as graph;

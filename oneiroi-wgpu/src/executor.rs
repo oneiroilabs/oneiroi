@@ -1,9 +1,7 @@
 //! Runs nodes on the GPU.
 
-mod batch;
 mod bindless;
 mod deferred;
-mod gather;
 mod metrics;
 mod pipelines;
 mod record;
@@ -11,15 +9,17 @@ mod requests;
 mod transfer;
 
 pub use deferred::DeferredExecutor;
+pub use oneiroi_core::device::{GpuStats, LevelStats, Placing};
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
     cost::Prices,
-    engine::{CpuExecutor, Executor, GatherRange, Metrics, Phases, Work},
+    device::{self, Device, Limits, Plan, Ready},
+    engine::{Executor, GatherRange, Work},
     node::{DeviceCaps, NodeDef},
     shader::ShaderError,
-    store::{ContentKey, KeyMap, Store},
+    store::{ContentKey, Handle, Store},
     tasks::TaskPool,
 };
 
@@ -30,62 +30,11 @@ use crate::{
 
 use self::{
     bindless::Bindless,
-    metrics::{LevelTiming, PassOf},
+    metrics::{LevelTimes, PassOf},
     pipelines::Pipeline,
-    record::{Level, RING_WORDS},
+    record::RING_WORDS,
     requests::Request,
 };
-
-/// How many nodes ran where since the executor was made.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct GpuStats {
-    /// How many nodes ran on the GPU.
-    pub gpu: usize,
-    /// How many nodes ran on the CPU.
-    pub cpu: usize,
-    /// How many dispatches the nodes on the GPU took together, one for
-    /// every stage and output of all calls of one node.
-    pub dispatches: usize,
-    /// How many compute passes the dispatches were recorded in: one for
-    /// each level of the work, and one more for every stage a kernel of
-    /// the level runs before its outputs.
-    pub passes: usize,
-    /// How many values were brought back from the GPU.
-    pub downloads: usize,
-    /// How many buffers the executor made. Stops growing once every page of the
-    /// store has one.
-    pub buffers: usize,
-    /// How many times work was handed to the device.
-    pub submits: usize,
-}
-
-/// What one level of the last run did, for monitors. A level is work
-/// which reads nothing else of its batch that has not run before it, and
-/// a batch is what runs between two joins. Kept while the executor
-/// measures at least [`Metrics::Cpu`], see [`GpuExecutor::set_metrics`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LevelStats {
-    /// Which batch of the run the level is in, from 0.
-    pub batch: u32,
-    /// How many nodes ran in the level.
-    pub nodes: u32,
-    /// How many of those ran on the GPU, the rest on the CPU.
-    pub on_gpu: u32,
-    /// How many dispatches the nodes on the GPU took.
-    pub dispatches: u32,
-    /// How many values nodes on the CPU had to bring back from the GPU
-    /// first, each a wait for the device.
-    pub downloads: u32,
-    /// How long the CPU took for the level: running the nodes which run
-    /// there and recording the dispatches of the others.
-    pub cpu: Duration,
-    /// How long the device worked on the level, from where its first pass
-    /// began to where its last ended, waiting between them included. Only
-    /// with [`Metrics::Gpu`], for levels with dispatches, and only once
-    /// their timestamps arrived, a frame or two after they ran: `None`
-    /// until then, and for good if some of its passes had to go without.
-    pub gpu: Option<Duration>,
-}
 
 /// The features a device needs for an executor to run anything on it.
 /// Without them everything runs on the CPU.
@@ -97,18 +46,6 @@ pub const FEATURES: wgpu::Features = wgpu::Features::BUFFER_BINDING_ARRAY
 /// How many pages of the store a device has to be able to bind at once.
 /// A store with more pages runs what touches the others on the CPU.
 pub const MAX_PAGES: u32 = 1024;
-
-/// Where a [`GpuExecutor`] runs work both sides can do.
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Placing {
-    /// Wherever it is done sooner, see [`Prices::place`]. Nothing is brought
-    /// back for it, so work which reads what only the device has stays there.
-    #[default]
-    Cheapest,
-    /// On the device, to test and to measure kernels.
-    Device,
-}
 
 /// An [`Executor`] which runs every node that has a kernel for this device as a
 /// compute shader, and all the others on the CPU.
@@ -130,7 +67,8 @@ pub struct GpuExecutor {
     device: wgpu::Device,
     queue: wgpu::Queue,
     caps: DeviceCaps,
-    cpu: CpuExecutor,
+    /// What runs where and together, and what was measured of it.
+    plan: Plan,
     /// `None` when the device lacks [`FEATURES`].
     bindless: Option<Bindless>,
     /// The buffer of every page of the store, by its index.
@@ -153,18 +91,12 @@ pub struct GpuExecutor {
     pass_pages: Option<wgpu::BindGroup>,
     /// Work which was recorded and not handed over yet.
     encoder: Option<wgpu::CommandEncoder>,
-    /// What the level being planned dispatches, kept between runs for
-    /// its memory.
-    level: Level,
     /// By the id of the node. `None` for nodes which run on the CPU.
     pipelines: HashMap<&'static str, Option<Pipeline>>,
     /// The pipelines still being compiled on another thread.
     background: Option<Background<&'static str, Result<Option<Pipeline>, ShaderError>>>,
     cache: Option<PipelineCache>,
-    stats: GpuStats,
     errors: Vec<ShaderError>,
-    /// What is measured, see [`GpuExecutor::set_metrics`].
-    metrics: Metrics,
     /// Timestamps around every compute pass, with [`Metrics::Gpu`].
     times: Option<Timestamps<PassOf>>,
     /// Whether every submit waits for its timestamps, for benchmarks.
@@ -172,24 +104,8 @@ pub struct GpuExecutor {
     /// The time of all passes measured since it was last taken, see
     /// [`GpuExecutor::take_gpu_time`].
     gpu_nanoseconds: f64,
-    phases: Phases,
-    /// See [`GpuExecutor::set_placing`].
-    placing: Placing,
-    prices: Prices,
-    /// The levels of the last run, see [`GpuExecutor::levels`].
-    levels: Vec<LevelStats>,
-    /// What the device was measured for of each of `levels`.
-    level_times: Vec<LevelTiming>,
-    /// Counts the runs, so that timestamps which arrive late find their
-    /// levels, or find that those are gone.
-    run: u32,
-    /// The level whose passes are being recorded, `None` between levels.
-    timing_level: Option<u32>,
-    /// The batch the next work is in.
-    batch: u32,
-    /// Whether everything so far was handed over, so that the next work
-    /// starts a new run.
-    handed_over: bool,
+    /// What the device was measured for of each level of the run.
+    level_times: LevelTimes,
 }
 
 /// Whether `ONEIROI_COMPUTE=cpu` asks for every node to run on the CPU.
@@ -221,13 +137,16 @@ impl GpuExecutor {
             .then(|| Self::bindless(&device, &ring))
             .flatten();
         let limits = device.limits();
+        let mut plan = Plan::default();
+        // The ring.
+        plan.stats.buffers = 1;
         Self {
             ring_alignment: (limits.min_storage_buffer_offset_alignment / 4).max(1),
             limits,
             device,
             queue,
             caps,
-            cpu: CpuExecutor::default(),
+            plan,
             bindless,
             pages: Vec::new(),
             ring,
@@ -237,59 +156,31 @@ impl GpuExecutor {
             pass: None,
             pass_pages: None,
             encoder: None,
-            level: Level::default(),
             pipelines: HashMap::new(),
             background: None,
             cache: None,
-            stats: GpuStats {
-                buffers: 1,
-                ..GpuStats::default()
-            },
             errors: Vec::new(),
-            metrics: Metrics::default(),
             times: None,
             wait_for_times: false,
             gpu_nanoseconds: 0.0,
-            phases: Phases::default(),
-            placing: Placing::default(),
-            prices: Prices::default(),
-            levels: Vec::new(),
-            level_times: Vec::new(),
-            run: 0,
-            timing_level: None,
-            batch: 0,
-            handed_over: true,
+            level_times: LevelTimes::default(),
         }
     }
 
     /// Where work runs which both sides can do.
     pub fn set_placing(&mut self, placing: Placing) {
-        self.placing = placing;
+        self.plan.set_placing(placing);
     }
 
     /// How long work takes on this machine, to find where it is done sooner.
     pub fn set_prices(&mut self, prices: Prices) {
-        self.prices = prices;
+        self.plan.set_prices(prices);
     }
 
     /// Where the kernels which run on the CPU split their work up, see
-    /// [`CpuExecutor::set_tasks`].
+    /// [`CpuExecutor::set_tasks`](oneiroi_core::engine::CpuExecutor::set_tasks).
     pub fn set_tasks(&mut self, tasks: Arc<dyn TaskPool>) {
-        self.cpu.set_tasks(tasks);
-    }
-
-    /// Whether the CPU may take work which reads `inputs`: it has them
-    /// all, so nothing is brought back for it.
-    fn cpu_may(&self, store: &Store, mut inputs: impl Iterator<Item = ContentKey>) -> bool {
-        match self.placing {
-            Placing::Cheapest => inputs.all(|key| store.is_resident(key)),
-            Placing::Device => false,
-        }
-    }
-
-    /// Whether something was recorded which will be handed over.
-    fn submits_anyway(&self) -> bool {
-        self.encoder.is_some() || !self.level.dispatches.is_empty()
+        self.plan.set_tasks(tasks);
     }
 
     /// How long the executor spent since the last call on uploading,
@@ -297,7 +188,7 @@ impl GpuExecutor {
     /// CPU. The rest of its time goes to finding out sizes, making what
     /// the CPU makes, and making room in the store.
     pub fn take_phases(&mut self) -> Vec<(&'static str, std::time::Duration)> {
-        self.phases.take()
+        self.plan.phases.take()
     }
 
     /// Hands over what was recorded and waits until the device is done
@@ -320,14 +211,14 @@ impl GpuExecutor {
     }
 
     pub fn stats(&self) -> GpuStats {
-        self.stats
+        self.plan.stats
     }
 
     /// The levels of the work of the last run, in the order they ran: from
     /// the first work after things were handed over to the device until
     /// they were handed over again.
     pub fn levels(&self) -> &[LevelStats] {
-        &self.levels
+        self.plan.levels()
     }
 
     /// The kernels which did not compile. Their nodes run on the CPU.
@@ -336,89 +227,65 @@ impl GpuExecutor {
     }
 }
 
+impl Device for GpuExecutor {
+    fn plan(&self) -> &Plan {
+        &self.plan
+    }
+
+    fn plan_mut(&mut self) -> &mut Plan {
+        &mut self.plan
+    }
+
+    fn limits(&self) -> Limits {
+        let limits = &self.limits;
+        Limits {
+            value_bytes: limits
+                .max_storage_buffer_binding_size
+                .min(limits.max_buffer_size),
+            groups: limits.max_compute_workgroups_per_dimension,
+        }
+    }
+
+    fn ready(&mut self, node: &'static NodeDef) -> Option<Ready> {
+        self.pipeline(node).map(|pipeline| Ready {
+            kernel: pipeline.kernel,
+            call_words: pipeline.call_words,
+        })
+    }
+
+    fn reachable(&self, handle: &Handle) -> bool {
+        self.page_reachable(handle)
+    }
+
+    fn records(&self) -> bool {
+        self.encoder.is_some()
+    }
+
+    fn upload(&mut self, store: &mut Store) {
+        self.timed_upload(store);
+    }
+
+    fn bring_back(&mut self, store: &mut Store, keys: &[ContentKey]) {
+        self.timed_download(store, keys);
+    }
+
+    fn record(&mut self) {
+        self.record_level();
+    }
+}
+
 impl Executor for GpuExecutor {
     fn execute(&mut self, store: &mut Store, work: &[Work]) {
-        if work.is_empty() {
-            return;
-        }
-        if std::mem::take(&mut self.handed_over) {
-            self.levels.clear();
-            self.level_times.clear();
-            self.run = self.run.wrapping_add(1);
-            self.batch = 0;
-        }
-        // The joins before this batch, which it may read, in a pass of
-        // their own.
-        self.record_level();
-        // Work which reads nothing of this batch is level 0, work which reads from
-        // level 0 is level 1 and so on. Work of one level can run together.
-        let mut produced: KeyMap<usize> = KeyMap::default();
-        let mut levels: Vec<Vec<&Work>> = Vec::new();
-        for item in work {
-            let level = item
-                .inputs
-                .iter()
-                .filter_map(|key| produced.get(key))
-                .max()
-                .map_or(0, |level| level + 1);
-            for output in &item.outputs {
-                produced.insert(*output, level);
-            }
-            if levels.len() <= level {
-                levels.resize_with(level + 1, Vec::new);
-            }
-            levels[level].push(item);
-        }
-
-        let measured = self.metrics.cpu();
-        for level in levels {
-            let start = measured.then(std::time::Instant::now);
-            let before = self.stats;
-            if measured {
-                self.timing_level = Some(self.levels.len() as u32);
-                self.level_times.push(LevelTiming::default());
-            }
-            let mut nodes: Vec<(&'static NodeDef, Vec<&Work>)> = Vec::new();
-            for item in level {
-                match nodes
-                    .iter_mut()
-                    .find(|(node, _)| std::ptr::eq(*node, item.node))
-                {
-                    Some((_, items)) => items.push(item),
-                    None => nodes.push((item.node, vec![item])),
-                }
-            }
-            for (node, items) in nodes {
-                self.run_node(store, node, &items);
-            }
-            self.record_level();
-            self.timing_level = None;
-            let Some(start) = start else {
-                continue;
-            };
-            let ran = |after: usize, before: usize| (after - before) as u32;
-            self.levels.push(LevelStats {
-                batch: self.batch,
-                nodes: ran(self.stats.gpu + self.stats.cpu, before.gpu + before.cpu),
-                on_gpu: ran(self.stats.gpu, before.gpu),
-                dispatches: ran(self.stats.dispatches, before.dispatches),
-                downloads: ran(self.stats.downloads, before.downloads),
-                cpu: start.elapsed(),
-                gpu: None,
-            });
-        }
-        self.batch += 1;
-        // Handed over once the engine is done, see `Executor::submit`: work
-        // after a join goes to the device together with what came before.
+        device::execute(self, store, work);
     }
 
     fn submit(&mut self) {
         self.hand_over();
-        self.handed_over = true;
+        self.plan.submitted();
     }
 
     fn gather_ranges(&mut self, store: &mut Store, ranges: &[GatherRange], output: ContentKey) {
-        self.gather_on_device(store, ranges, output);
+        device::gather(self, store, ranges, output);
     }
 
     fn download(&mut self, store: &mut Store, keys: &[ContentKey]) {
