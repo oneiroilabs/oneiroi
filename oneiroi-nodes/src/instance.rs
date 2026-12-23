@@ -493,15 +493,15 @@ generic_node! {
             port GenericPort::exact::<u32>("align").choices(Align::CHOICES);
             /// How different the copies are in size: with `0.3` each is up to
             /// 30% smaller than `scale`, with `0` they are all the same.
-            port GenericPort::exact::<f32>("random_scale").with_default(&[0.0f32]).one() => Fraction;
+            port GenericPort::exact::<f32>("random_scale").with_default(&[0.0f32]).one() => Fraction in "Random";
             /// How far each copy is turned at random, in degrees either way:
             /// `180` turns them every way. Upright and unturned copies turn
             /// about their `y`, which is up, others about their `x`, which goes
             /// along the normal of the frame.
-            port GenericPort::exact::<f32>("random_turn").with_default(&[0.0f32]).one() => Angle;
+            port GenericPort::exact::<f32>("random_turn").with_default(&[0.0f32]).one() => Angle in "Random";
             /// Another seed gives other random sizes and turns. The copy on a
             /// point keeps its own when more points come after it.
-            port GenericPort::exact::<u32>("seed").with_default(&[0u32]).one() => Seed;
+            port GenericPort::exact::<u32>("seed").with_default(&[0u32]).one() => Seed in "Random";
         }
         outputs {
             /// The copies, a group of them per point.

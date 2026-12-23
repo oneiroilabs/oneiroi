@@ -272,6 +272,9 @@ pub struct PortMeta {
     pub doc: &'static str,
     /// What the numbers of an input are.
     pub quantity: Quantity,
+    /// The heading it is under where the inputs of a node are listed, empty for the
+    /// ones above all headings. A node can have its inputs in another order.
+    pub section: &'static str,
 }
 
 /// What the numbers typed into an input are: how they are shown and dragged, and
@@ -492,6 +495,7 @@ mod tests {
             label: "Control points",
             doc: "",
             quantity: Quantity::Number,
+            section: "",
         };
         assert_eq!(port.label(), "Control points");
     }

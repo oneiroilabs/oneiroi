@@ -254,9 +254,9 @@ generic_node! {
                 .with_default(&[Vec3::new(0.8, 0.8, 0.8)])
                 .one(), "Base Color" => Color;
             /// How much of the surface is there, from `0` to `1`. Only a mask uses it.
-            port GenericPort::implementing("alpha", NUMBER).with_default(&[1.0f32]).one() => Fraction;
+            port GenericPort::implementing("alpha", NUMBER).with_default(&[1.0f32]).one() => Fraction in "Cut out";
             /// Below which alpha a mask cuts a hole.
-            port GenericPort::exact::<f32>("alpha_cutoff").with_default(&[0.5f32]).one(), "Alpha Cutoff" => Fraction;
+            port GenericPort::exact::<f32>("alpha_cutoff").with_default(&[0.5f32]).one(), "Alpha Cutoff" => Fraction in "Cut out";
             /// `1` for metal, `0` for everything else.
             port GenericPort::implementing("metallic", NUMBER).with_default(&[0.0f32]).one() => Fraction;
             /// How rough the surface is, from `0` for a mirror to `1` for chalk.
@@ -267,24 +267,24 @@ generic_node! {
             /// for most things which are no metal.
             port GenericPort::implementing("reflectance", NUMBER).with_default(&[0.5f32]).one() => Fraction;
             /// Light the surface gives off itself, in the same units as its color.
-            port GenericPort::implementing("emissive", VECTOR).with_default(&[Vec3::ZERO]).one() => Light;
+            port GenericPort::implementing("emissive", VECTOR).with_default(&[Vec3::ZERO]).one() => Light in "Light";
             /// How much of the light from around reaches the surface, from `0` in a
             /// deep crack to `1` out in the open.
-            port GenericPort::implementing("occlusion", NUMBER).with_default(&[1.0f32]).one() => Fraction;
+            port GenericPort::implementing("occlusion", NUMBER).with_default(&[1.0f32]).one() => Fraction in "Light";
             /// Whether alpha cuts holes: not at all (`opaque`), or where it is below
             /// the cutoff (`mask`).
-            port GenericPort::exact::<u32>("alpha_mode").choices(AlphaMode::CHOICES), "Alpha Mode";
+            port GenericPort::exact::<u32>("alpha_mode").choices(AlphaMode::CHOICES), "Alpha Mode" => Number in "Cut out";
             /// Which sides are drawn: the `front` only, or `both`, like a leaf.
-            port GenericPort::exact::<u32>("faces").choices(Faces::CHOICES);
+            port GenericPort::exact::<u32>("faces").choices(Faces::CHOICES) => Number in "Cut out";
             /// Whether light changes how it looks: `lit`, or `unlit`, its color
             /// everywhere.
-            port GenericPort::exact::<u32>("lighting").choices(Lighting::CHOICES);
+            port GenericPort::exact::<u32>("lighting").choices(Lighting::CHOICES) => Number in "Light";
             /// Whether it is drawn from images it is baked into, where it
             /// reads nothing of the pixel but where on the surface it is:
             /// `auto` where it is so expensive that this is much faster,
             /// `live` never, exact at any distance, `bake` always, outside
             /// the budget of automatic bakes.
-            port GenericPort::exact::<u32>("baking").choices(Baking::CHOICES);
+            port GenericPort::exact::<u32>("baking").choices(Baking::CHOICES) => Number in "Drawing";
         }
         outputs {
             /// The material.
@@ -330,46 +330,46 @@ node! {
             /// The color of the surface, red, green and blue from `0` to `1`.
             port PortDecl::new::<Vec3>("base_color").with_default(&[Vec3::new(0.8, 0.8, 0.8)]).one() => Color;
             /// How much of the surface is there, from `0` to `1`. Only a mask uses it.
-            port PortDecl::new::<f32>("alpha").with_default(&[1.0f32]).one() => Fraction;
+            port PortDecl::new::<f32>("alpha").with_default(&[1.0f32]).one() => Fraction in "Cut out";
             /// Below which alpha a mask cuts a hole.
-            port PortDecl::new::<f32>("alpha_cutoff").with_default(&[0.5f32]).one() => Fraction;
+            port PortDecl::new::<f32>("alpha_cutoff").with_default(&[0.5f32]).one() => Fraction in "Cut out";
             /// `1` for metal, `0` for everything else.
             port PortDecl::new::<f32>("metallic").with_default(&[0.0f32]).one() => Fraction;
             /// How rough the surface is, from `0` for a mirror to `1` for chalk.
-            port PortDecl::new::<f32>("perceptual_roughness").with_default(&[0.5f32]).one() => Fraction;
+            port PortDecl::new::<f32>("perceptual_roughness").with_default(&[0.5f32]).one(), "Roughness" => Fraction;
             /// How much light the surface reflects head on, about `0.5` for most
             /// things which are no metal.
             port PortDecl::new::<f32>("reflectance").with_default(&[0.5f32]).one() => Fraction;
             /// Light the surface gives off itself.
-            port PortDecl::new::<Vec3>("emissive").with_default(&[Vec3::ZERO]).one() => Light;
+            port PortDecl::new::<Vec3>("emissive").with_default(&[Vec3::ZERO]).one() => Light in "Light";
             /// How much of the light from around reaches the surface.
-            port PortDecl::new::<f32>("occlusion").with_default(&[1.0f32]).one() => Fraction;
+            port PortDecl::new::<f32>("occlusion").with_default(&[1.0f32]).one() => Fraction in "Light";
             /// How far every copy strays from the color, at most: its hue in turns,
             /// its saturation and its value as parts of what they are. Each copy
             /// strays by a random amount of its own.
             port PortDecl::new::<Vec3>("tint").with_default(&[Vec3::ZERO]).one() => Fraction;
             /// The color of the second layer.
-            port PortDecl::new::<Vec3>("layer_color").with_default(&[Vec3::new(0.25, 0.4, 0.15)]).one() => Color;
+            port PortDecl::new::<Vec3>("layer_color").with_default(&[Vec3::new(0.25, 0.4, 0.15)]).one() => Color in "Second layer";
             /// How metallic the second layer is.
-            port PortDecl::new::<f32>("layer_metallic").with_default(&[0.0f32]).one() => Fraction;
+            port PortDecl::new::<f32>("layer_metallic").with_default(&[0.0f32]).one() => Fraction in "Second layer";
             /// How rough the second layer is.
-            port PortDecl::new::<f32>("layer_roughness").with_default(&[0.9f32]).one() => Fraction;
+            port PortDecl::new::<f32>("layer_roughness").with_default(&[0.9f32]).one() => Fraction in "Second layer";
             /// Where the second layer is: `none`, where the surface faces up
             /// (`facing`, by how much, from `-1` to `1`), where it is high
             /// (`height`, in meters), or on one `part`.
-            port PortDecl::new::<u32>("mask").choices(LayerMask::CHOICES);
+            port PortDecl::new::<u32>("mask").choices(LayerMask::CHOICES) => Number in "Second layer";
             /// Where the layer starts: how much the surface faces up, how high it
             /// is, or the number of the part.
-            port PortDecl::new::<f32>("threshold").with_default(&[0.7f32]).one();
+            port PortDecl::new::<f32>("threshold").with_default(&[0.7f32]).one() => Number in "Second layer";
             /// How gradually the layer starts, around the threshold.
-            port PortDecl::new::<f32>("softness").with_default(&[0.1f32]).one() => Factor;
+            port PortDecl::new::<f32>("softness").with_default(&[0.1f32]).one() => Factor in "Second layer";
             /// Whether alpha cuts holes: not at all (`opaque`), or where it is below
             /// the cutoff (`mask`).
-            port PortDecl::new::<u32>("alpha_mode").choices(AlphaMode::CHOICES);
+            port PortDecl::new::<u32>("alpha_mode").choices(AlphaMode::CHOICES) => Number in "Cut out";
             /// Which sides are drawn: the `front` only, or `both`, like a leaf.
-            port PortDecl::new::<u32>("faces").choices(Faces::CHOICES);
+            port PortDecl::new::<u32>("faces").choices(Faces::CHOICES) => Number in "Cut out";
             /// Whether light changes how it looks: `lit`, or `unlit`.
-            port PortDecl::new::<u32>("lighting").choices(Lighting::CHOICES);
+            port PortDecl::new::<u32>("lighting").choices(Lighting::CHOICES) => Number in "Light";
         }
         outputs {
             /// The material.

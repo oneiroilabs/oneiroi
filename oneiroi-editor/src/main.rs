@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use colors::{Picker, Picking};
 use graphs::{Graphs, Panel};
 use iced::advanced::Widget as _;
 use iced::widget::{
@@ -18,7 +19,7 @@ use oneiroi_core::material::IMAGE;
 use oneiroi_core::node::Cardinality;
 use oneiroi_editor::curve_edit::CurveEdit;
 use oneiroi_editor::document::{
-    CurveDrawing, Document, Edit, Fields, NEW_PORT, NodeView, PaletteEntry, Side, Target,
+    CurveDrawing, Document, Edit, Fields, NEW_PORT, NodeView, PaletteEntry, PortView, Side, Target,
     parse_word,
 };
 use oneiroi_editor::environment::{self, ENVIRONMENT_EXTENSIONS, Light, STOPS};
@@ -38,6 +39,7 @@ use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
 use oneiroi_wgpu::images::IMAGE_EXTENSIONS;
 use oneiroi_wgpu::shader::LodColors;
 
+mod colors;
 mod graphs;
 mod saving;
 use saving::{Entry, File, Saving};
@@ -81,6 +83,17 @@ impl PaneKind {
             PaneKind::Inspector => "Inspector",
         }
     }
+}
+
+/// The headings of `inputs`, each once, in the order they come first.
+fn sections(inputs: &[PortView]) -> Vec<&'static str> {
+    let mut sections = Vec::new();
+    for input in inputs {
+        if !sections.contains(&input.section) {
+            sections.push(input.section);
+        }
+    }
+    sections
 }
 
 /// A pane popped out into a window of its own, and where it goes back.
@@ -319,6 +332,10 @@ enum Message {
     Dragged(Target, usize, usize, String),
     /// A field of a number is not typed into anymore.
     Left(Target, usize, usize),
+    /// Folds a section of inputs, or shows them again.
+    Fold(&'static str),
+    /// Something in the picker of a color.
+    Color(Picking),
     /// How far a long list is scrolled down.
     ListScrolled(Target, f32),
     /// Another element at the end of a list.
@@ -388,6 +405,7 @@ impl Message {
             | Self::Dragged(target, element, component, _) => {
                 Edit::Component(target.clone(), *element, *component)
             }
+            Self::Color(message) => return message.edit(),
             Self::CurveEdited(node, input, _) => Edit::Curve((*node).into(), input.clone()),
             Self::GizmoDragged(node, handle, _) => Edit::Gizmo((*node).into(), *handle),
             Self::NoteLabel(node, side, port, _) | Self::NoteDoc(node, side, port, _) => {
@@ -486,6 +504,10 @@ struct Editor {
     /// and component. It is kept while it is typed, even when it is
     /// already set, so a number can be typed as `1.` on the way to `1.5`.
     typing: HashMap<(Target, usize, usize), String>,
+    /// The sections of inputs which are folded, in every node which has them.
+    folded: HashSet<&'static str>,
+    /// The picker of a color which is open.
+    picker: Option<Picker>,
     /// How far the lists of numbers are scrolled down, the long ones.
     scrolled: HashMap<Target, f32>,
     /// Counts up to aim the preview at the mesh again.
@@ -629,6 +651,8 @@ impl Editor {
             picked: None,
             edits: HashMap::new(),
             typing: HashMap::new(),
+            folded: HashSet::new(),
+            picker: None,
             scrolled: HashMap::new(),
             frame: 0,
             note: None,
@@ -1016,6 +1040,12 @@ impl Editor {
                     });
             }
             Message::Graphs(Graphs::Rename(name)) => return self.rename(name),
+            Message::Fold(section) => {
+                if !self.folded.remove(section) {
+                    self.folded.insert(section);
+                }
+                return Task::none();
+            }
             Message::ListScrolled(target, offset) => {
                 self.scrolled.insert(target, offset);
                 return Task::none();
@@ -1073,6 +1103,7 @@ impl Editor {
                 | Message::Selected(..)
                 | Message::Edited(..)
                 | Message::Left(..)
+                | Message::Color(..)
                 | Message::Graphs(Graphs::Search(..) | Graphs::Typed(..) | Graphs::Keep)
                 | Message::Frame
                 | Message::Detail(..)
@@ -1495,6 +1526,7 @@ impl Editor {
                     .set_component(&target, element, component, &text);
                 self.typing.remove(&(target, element, component));
             }
+            Message::Color(message) => self.pick_color(message),
             Message::Left(target, element, component) => {
                 self.typing.remove(&(target, element, component));
             }
@@ -1583,6 +1615,7 @@ impl Editor {
                 pane_grid::DragEvent::Picked { .. } | pane_grid::DragEvent::Canceled { .. },
             )
             | Message::ListScrolled(..)
+            | Message::Fold(..)
             | Message::Placed(..)
             | Message::Pointer(..)
             | Message::Released(..)
@@ -2168,99 +2201,25 @@ impl Editor {
             .height(Fill)
             ._boxed();
         }
-        for port in &view.inputs {
-            let key = (node, port.name.clone());
-            let (stored, editable) = self
-                .document
-                .input_text(node, &port.name)
-                .unwrap_or_default();
-            let label = tooltip(
-                style::body(port.label.clone()).width(style::NAME),
-                self.tip(move || look::input_tip(&self.document, port)),
-            )
-            .position(tooltip::Position::Right);
-
-            let choice = self.document.input_choice(node, &port.name);
-            let fields = self
-                .document
-                .fields(&Target::Input(node, port.name.clone()));
-            let drawing = self.document.curve_drawing(node, &port.name);
-            // A list, a vector, a curve or an image gets a line of its own,
-            // under its label.
-            let image = editable && port.typed() == Some(IMAGE);
-            let stacked = drawing.is_some()
-                || image
-                || fields.as_ref().is_some_and(|fields| {
-                    fields.cardinality != Cardinality::One || fields.components.len() > 1
-                });
-            let field: Element<'_, Message> = if let Some(drawing) = drawing {
-                self.curve_field(node, &port.name, drawing)
-            } else if self.document.can_draw_curve(node, &port.name) {
-                style::action(
-                    "draw a curve",
-                    Message::DrawCurve(node.raw(), port.name.clone()),
-                )
-                ._boxed()
-            } else if let Some((choices, picked)) = choice {
-                let name = port.name.clone();
-                let picked = choices[picked].clone();
-                style::picker(Some(picked), choices, |choice: &String| choice.clone())
-                    .width(Fill)
-                    .on_select(move |choice| Message::Chosen(node.raw(), name.clone(), choice))
-                    ._boxed()
-            } else if let Some(fields) = fields {
-                self.value_fields(Target::Input(node, port.name.clone()), fields)
-            } else if editable {
-                let name = port.name.clone();
-                let shown = self.edits.get(&key).cloned().unwrap_or(stored);
-                let hint = if image { "no image" } else { "" };
-                let typed = style::field(hint, shown)
-                    .on_input(move |text| Message::Edited(node.raw(), name.clone(), text))
-                    .on_submit(Message::Committed(node.raw(), port.name.clone()));
-                match image {
-                    true => self.image_field(node, &port.name, typed),
-                    false => typed._boxed(),
+        for section in sections(&view.inputs) {
+            // The first ones need no heading.
+            if !section.is_empty() {
+                let folded = self.folded.contains(section);
+                let sign = if folded { "▸" } else { "▾" };
+                let heading = row![
+                    style::hint(sign).width(style::GAP * 2.0),
+                    style::hint(section)
+                ];
+                rows = rows.push(style::heading(heading, Message::Fold(section))._boxed());
+                if folded {
+                    continue;
                 }
-            } else {
-                style::body(stored).width(Fill)._boxed()
-            };
-            // An exposed input is a parameter of the graph, which is what
-            // another graph sees of it as an input.
-            let exposed = self.document.is_exposed(node, &port.name);
-            let expose = style::choice(
-                if exposed { "exposed" } else { "expose" },
-                exposed,
-                Message::Expose(node.raw(), port.name.clone()),
-            );
-            // Only where there is something to take back, but its room stays.
-            const RESET: u32 = 20;
-            let reset: Element<'_, Message> = match self.document.is_set(node, &port.name) {
-                true => tooltip(
-                    style::sign("↺", Message::Reset(node.raw(), port.name.clone())).width(RESET),
-                    self.tip(|| "Take back what is set here".into()),
-                )
-                .position(tooltip::Position::Bottom)
-                ._boxed(),
-                false => space().width(RESET)._boxed(),
-            };
-            // A graph can run once for each element of what is linked.
-            let middle: Element<'_, Message> = if self.document.can_be_each(node, &port.name) {
-                let each = self.document.is_each(node, &port.name);
-                style::action(
-                    if each { "each element" } else { "all at once" },
-                    Message::Each(node.raw(), port.name.clone()),
-                )
-                ._boxed()
-            } else {
-                expose._boxed()
-            };
-            let row = match stacked {
-                true => style::field_below,
-                false => style::field_row,
-            };
-            rows = rows.push(row(label._boxed(), field, [middle, reset]));
-            if self.edit_notes {
-                rows = rows.push(self.note_fields(node, Side::Input, port));
+            }
+            for port in view.inputs.iter().filter(|port| port.section == section) {
+                rows = rows.push(self.input_row(node, port));
+                if self.edit_notes {
+                    rows = rows.push(self.note_fields(node, Side::Input, port));
+                }
             }
         }
         for port in &view.outputs {
@@ -2405,6 +2364,101 @@ impl Editor {
         rows
     }
 
+    /// An input of `node`: what it is called, what it holds, and what else can be
+    /// done with it.
+    fn input_row<'a>(&'a self, node: NodeId, port: &'a PortView) -> Element<'a, Message> {
+        let key = (node, port.name.clone());
+        let (stored, editable) = self
+            .document
+            .input_text(node, &port.name)
+            .unwrap_or_default();
+        let label = tooltip(
+            style::body(port.label.clone()).width(style::NAME),
+            self.tip(move || look::input_tip(&self.document, port)),
+        )
+        .position(tooltip::Position::Right);
+
+        let choice = self.document.input_choice(node, &port.name);
+        let fields = self
+            .document
+            .fields(&Target::Input(node, port.name.clone()));
+        let drawing = self.document.curve_drawing(node, &port.name);
+        // A list, a vector, a curve or an image gets a line of its own,
+        // under its label.
+        let image = editable && port.typed() == Some(IMAGE);
+        let stacked = drawing.is_some()
+            || image
+            || fields.as_ref().is_some_and(|fields| {
+                fields.cardinality != Cardinality::One || fields.components.len() > 1
+            });
+        let field: Element<'_, Message> = if let Some(drawing) = drawing {
+            self.curve_field(node, &port.name, drawing)
+        } else if self.document.can_draw_curve(node, &port.name) {
+            style::action(
+                "draw a curve",
+                Message::DrawCurve(node.raw(), port.name.clone()),
+            )
+            ._boxed()
+        } else if let Some((choices, picked)) = choice {
+            let name = port.name.clone();
+            let picked = choices[picked].clone();
+            style::picker(Some(picked), choices, |choice: &String| choice.clone())
+                .width(Fill)
+                .on_select(move |choice| Message::Chosen(node.raw(), name.clone(), choice))
+                ._boxed()
+        } else if let Some(fields) = fields {
+            self.value_fields(Target::Input(node, port.name.clone()), fields)
+        } else if editable {
+            let name = port.name.clone();
+            let shown = self.edits.get(&key).cloned().unwrap_or(stored);
+            let hint = if image { "no image" } else { "" };
+            let typed = style::field(hint, shown)
+                .on_input(move |text| Message::Edited(node.raw(), name.clone(), text))
+                .on_submit(Message::Committed(node.raw(), port.name.clone()));
+            match image {
+                true => self.image_field(node, &port.name, typed),
+                false => typed._boxed(),
+            }
+        } else {
+            style::body(stored).width(Fill)._boxed()
+        };
+        // An exposed input is a parameter of the graph, which is what
+        // another graph sees of it as an input.
+        let exposed = self.document.is_exposed(node, &port.name);
+        let expose = style::choice(
+            if exposed { "exposed" } else { "expose" },
+            exposed,
+            Message::Expose(node.raw(), port.name.clone()),
+        );
+        // Only where there is something to take back, but its room stays.
+        const RESET: u32 = 20;
+        let reset: Element<'_, Message> = match self.document.is_set(node, &port.name) {
+            true => tooltip(
+                style::sign("↺", Message::Reset(node.raw(), port.name.clone())).width(RESET),
+                self.tip(|| "Take back what is set here".into()),
+            )
+            .position(tooltip::Position::Bottom)
+            ._boxed(),
+            false => space().width(RESET)._boxed(),
+        };
+        // A graph can run once for each element of what is linked.
+        let middle: Element<'_, Message> = if self.document.can_be_each(node, &port.name) {
+            let each = self.document.is_each(node, &port.name);
+            style::action(
+                if each { "each element" } else { "all at once" },
+                Message::Each(node.raw(), port.name.clone()),
+            )
+            ._boxed()
+        } else {
+            expose._boxed()
+        };
+        let row = match stacked {
+            true => style::field_below,
+            false => style::field_row,
+        };
+        row(label._boxed(), field, [middle, reset])
+    }
+
     /// The path of an image at `input` of `node`, typed in or picked with
     /// the dialog of the system, and why it could not be loaded.
     fn image_field<'a>(
@@ -2495,7 +2549,13 @@ impl Editor {
             if !quantity.unit().is_empty() {
                 line = line.push(style::hint(quantity.unit())._boxed());
             }
-            return line._boxed();
+            let Some((swatch, picker)) = self.color_field(&target, &fields) else {
+                return line._boxed();
+            };
+            let line = row![swatch, line].spacing(style::GAP).align_y(Center);
+            return column(std::iter::once(line._boxed()).chain(picker))
+                .spacing(style::NEAR)
+                ._boxed();
         }
 
         let mut table = column![].spacing(style::TIGHT);

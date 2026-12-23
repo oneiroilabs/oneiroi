@@ -1,5 +1,6 @@
 use iced::window;
 
+pub mod color;
 pub mod curve_edit;
 pub mod document;
 pub mod environment;
