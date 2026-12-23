@@ -68,6 +68,9 @@
 - **WARP needs DXC.** With shaders compiled by FXC it crashed on large ones. It
   comes from NuGet, as that version compiles about ten times faster than the one
   in Windows.
+- **The tests on WARP stop after 10 minutes.** They take 2, but on about every
+  sixth runner an hour or more. A stopped run is started again by hand, and its
+  log names the processor it ran on.
 
 ## Tried or rejected
 
