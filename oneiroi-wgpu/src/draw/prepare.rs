@@ -67,6 +67,8 @@ pub(super) struct Preparing<'a> {
     /// Seen from where what is drawn is itself: its `view_projection` has
     /// `world` in it already, and its light is turned back.
     pub(super) view: &'a DrawView,
+    /// See [`Copies::looks`].
+    pub(super) looks: &'a [u32],
 }
 
 /// `view` as it is seen from where what is drawn is itself.
@@ -145,6 +147,10 @@ impl DrawStage {
             target_size,
             drawable: drawable.drawn(),
             view: seen,
+            looks: match &source {
+                DrawSource::Copies(copies) => copies.looks,
+                DrawSource::Elements(..) | DrawSource::Scattered(_) => &[],
+            },
         };
         self.fit_view(preparing);
         self.views[index].lacks_shader = self.compiling();
@@ -178,6 +184,7 @@ impl DrawStage {
                     min_pixels: scattered.min_pixels,
                     // In another order every frame.
                     numbered: true,
+                    looks: &[],
                 })
             }
         };
@@ -309,10 +316,7 @@ impl DrawStage {
                 let batches = self.batches(index, device, drawable, kind, pass);
                 (None, Some(batches))
             }
-            (Some(pass), _) => (
-                self.material_pipeline(index, device, drawable, kind, pass),
-                None,
-            ),
+            (Some(pass), _) => (self.material_pipeline(preparing, kind, pass), None),
         };
         let materials = ViewMaterials {
             key,
@@ -419,9 +423,9 @@ impl DrawStage {
                 entries: &entries,
             })
         });
-        let material = materials.key.and_then(|material| {
-            self.material_draw(index, device, queue, material, &entries, &bind_key)
-        });
+        let material = materials
+            .key
+            .and_then(|material| self.material_draw(preparing, material, &entries, &bind_key));
         let batches = match (&materials.batches, &lod_buffers) {
             (Some(batches), Some(buffers)) => Some(self.batch_draws(
                 index,

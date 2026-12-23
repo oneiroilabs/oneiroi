@@ -1907,6 +1907,7 @@ impl Scene {
         let rows_page = executor.page(rows.page).unwrap();
         let copies = Copies {
             numbered: false,
+            looks: &[],
             rows: (rows_page, rows),
             shape: CopiedShape {
                 offsets: GroupOffsets::Elements,

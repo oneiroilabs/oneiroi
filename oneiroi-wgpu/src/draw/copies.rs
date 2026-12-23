@@ -24,6 +24,11 @@ pub struct Copies<'a> {
     /// [`first`](oneiroi_core::types::CopyRow::first) of its row, instead of
     /// which row it is.
     pub numbered: bool,
+    /// Where the constants of the material are for each group of the shape, one
+    /// after the other: the words they start at, in the pages the ones of its
+    /// [`ViewMaterial`](super::ViewMaterial) are in. Empty where the material is
+    /// the same for all.
+    pub looks: &'a [u32],
 }
 
 /// A shape which is drawn many times: its elements and the offsets of its
@@ -44,11 +49,14 @@ pub struct CopiedShape<'a> {
     pub slots: u32,
 }
 
-/// What the offsets of the groups of a [`CopiedShape`] count.
+/// What the offsets of the groups of a [`CopiedShape`] are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupOffsets {
+    /// The element each starts at, which is where the one before ends, and the
+    /// end of the last.
     Elements,
-    /// Words, so that groups can start anywhere in the page of the elements.
+    /// The words each starts and ends at, so that groups can be anywhere in the
+    /// page of the elements.
     Words,
 }
 
@@ -96,6 +104,10 @@ impl DrawStage {
     ) -> CopyBindings {
         let Copies { rows, shape, .. } = copies;
         let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
+        let (group_words, group_step) = match shape.offsets {
+            GroupOffsets::Elements => (words, 1),
+            GroupOffsets::Words => (1, 2),
+        };
         let args = CopyArgs {
             rows_offset: rows.1.offset,
             rows: count,
@@ -107,11 +119,8 @@ impl DrawStage {
             single_step_error: shape.single_step.map_or(-1.0, |step| step.error),
             longest_line: shape.single_step.map_or(0.0, |step| step.longest_line),
             numbered: copies.numbered as u32,
-            group_words: match shape.offsets {
-                GroupOffsets::Elements => words,
-                GroupOffsets::Words => 1,
-            },
-            _padding: 0,
+            group_words,
+            group_step,
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let culling = self.views[preparing.index]

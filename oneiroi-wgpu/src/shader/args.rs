@@ -57,7 +57,9 @@ pub struct CopyArgs {
     /// How many words the offsets of the groups count at a time: those of an
     /// element, or one.
     pub group_words: u32,
-    pub _padding: u32,
+    /// From the start of one group to that of the next, in offsets: one where a
+    /// group ends where the next starts, or two.
+    pub group_step: u32,
 }
 
 /// The uniform of [`cull`](super::cull).

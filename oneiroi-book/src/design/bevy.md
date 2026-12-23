@@ -196,12 +196,16 @@ So entities which **look alike** are drawn as copies, in a single view for each
 camera and shadow map. It is what draws [instances of a graph](./drawing.md), with
 rows that come from the entities:
 
-- **Who looks alike:** entities which show the same types of values, with the same
-  materials down to their constants and images. The shapes themselves may differ:
-  a row names the shape it is of, and shapes are read from wherever they are in
-  their page. Each look is found once when an entity changes, so that comparing
-  two of them in a frame is comparing pointers. Entities also have to throw
-  shadows alike and be on the same layers.
+- **Who looks alike:** entities which show the same types of values, with materials
+  which only differ in values, like a colour. The shapes may differ as well: a row
+  names the shape it is of, and shapes are read from wherever they are in their
+  page. Each look is found once when an entity changes, so that comparing two of
+  them in a frame is comparing pointers. Entities also have to throw shadows alike
+  and be on the same layers.
+- **Their values** are read where the graph left them, as ever. The table of the view
+  has where those of each shape start, and each pixel reads the ones of the shape it
+  is on. That is a shader of its own: where all entities have the same values, they
+  are read once for the whole draw, as before.
 - **The rows** of all looks are in one buffer, 40 bytes for each entity, with two
   words for each shape behind them. Every camera and every shadow map reads it, and
   it is only written again if something in it changed. Which copies a view sees is
@@ -264,14 +268,13 @@ drawn whole, and coarser up close.
   a file which is used as both is what it was asked for first.
 - Not in the prepass, so no SSAO, TAA or contact shadows, see above.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
-- An entity with a material of its own, even if only a colour differs, is a view of
-  its own, for each camera and shadow map, also where it is not in the picture. So
-  is one which is stretched or mirrored, or shows copies, like a tree with instanced
-  leaves.
+- An entity whose material is built differently or has other images is a view of its
+  own, for each camera and shadow map, also where it is not in the picture. So is one
+  which is stretched or mirrored, or shows copies, like a tree with instanced leaves.
 - Entities which look alike share the room for cut patches, so many of them close to
   the camera may be coarser than its entities on their own.
 - On DX12 many views are far slower than on Vulkan, see below. That is left where many
-  entities have a material of their own.
+  entities have other images.
 - On DX12 a first start takes long to look right, though nothing waits for it. In
   the example `tube` (RX 7800 XT) the surfaces were there after 18 s, their materials
   after 22 to 74 s and their shadows after 138 s; on Vulkan after 2, 4 and 12 s.
@@ -343,4 +346,6 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | Stretched entities as copies | A row would need three scales, and a sphere is no sphere then: normals and the size on the screen are worked out for shapes which keep theirs |
 | Only entities which show the very same as copies | Built first. Every tree with another seed was a view of its own again |
 | Buffers which many views share, each bound at its own offset | Fewer buffers for wgpu to keep track of, but as many bind groups, clears and draws. One view for all of them has none of that |
+| One shader which always reads values for each shape | Every pixel of all copies would pay for it, also in a meadow where all have the same |
+| Other images in one view | A pixel then picks its image out of an array by a number which is not the same for the whole draw, which not every device can |
 | Entities as instances of the graph | It would evaluate a graph again for every entity that moves |

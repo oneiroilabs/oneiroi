@@ -140,6 +140,7 @@ fn drawn(generated: &Generated, settings: MaterialSettings, images: Images) -> D
         constants: generated.constants.len() as u32,
         textures: generated.textures.len() as u32,
         images,
+        looks: false,
         host: None,
     }
 }

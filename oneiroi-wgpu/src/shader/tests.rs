@@ -158,6 +158,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
         textures: material.textures.len() as u32,
         settings: MaterialSettings::default(),
         images: Images::Slots,
+        looks: false,
         host: None,
     };
     let instances = Drawable {
@@ -181,7 +182,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             single_step_error,
             longest_line,
             numbered,
-            group_words; _padding
+            group_words,
+            group_step
         }
     );
     assert_same_layout!(&cull().unwrap(), CullArgs {
@@ -249,6 +251,7 @@ fn host_light(base_color: vec3<f32>, metallic: f32, perceptual_roughness: f32,
             textures: material.textures.len() as u32,
             settings,
             images,
+            looks: false,
             host: Some(host),
         };
         // Validated as it is made.

@@ -180,6 +180,7 @@ impl<'a> Scene<'a> {
                 self.drawable,
                 DrawSource::Copies(Copies {
                     numbered: false,
+                    looks: &[],
                     rows: (&self.rows, handle(self.rows_len)),
                     shape: CopiedShape {
                         offsets: GroupOffsets::Elements,
