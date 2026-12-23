@@ -333,13 +333,14 @@ pub(super) fn noise_fineness(args: &[Fineness]) -> Fineness {
     }
 }
 
-/// What an octave takes for each pixel: eight corners hashed and blended.
+/// What an octave takes for each pixel, measured (`benchmarks/baking.md`):
+/// eight corners hashed and blended.
 /// Multiplying whole numbers, which the hash does, takes four times as long
 /// as other arithmetic.
-const OCTAVE_COST: u32 = 300;
+const OCTAVE_COST: u32 = 325;
 /// What an octave of noise which tiles takes more: every corner is divided
 /// by the tile, and there is no instruction to divide whole numbers.
-const TILE_COST: u32 = 600;
+const TILE_COST: u32 = 650;
 
 /// What the variant per pixel takes, by its octaves. Those finer than a pixel
 /// are left out where it is drawn, which nothing knows before.

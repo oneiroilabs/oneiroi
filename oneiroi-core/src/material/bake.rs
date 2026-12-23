@@ -125,10 +125,11 @@ pub struct Prices {
 }
 
 impl Prices {
-    /// Measured on an RX 7800 XT.
+    /// Measured on an RX 7800 XT with its clock held at 1295 MHz, see
+    /// `benchmarks/baking.md`. Games run at almost twice that.
     pub const REFERENCE: Self = Self {
-        instruction: 0.1,
-        image_read: 6.0,
+        instruction: 0.2,
+        image_read: 5.0,
     };
 
     pub fn of(&self, work: Work) -> f32 {
@@ -137,8 +138,9 @@ impl Prices {
 }
 
 /// How many picoseconds a bake has to save for each pixel before a material
-/// is baked by itself: 0.37 ms for a picture of 2560 by 1440 full of it.
-pub const LEAST_SAVED: f32 = 100.0;
+/// is baked by itself: 0.9 ms for a picture of 2560 by 1440 full of it, or
+/// about 0.5 ms with the clock of a game. That is five octaves of noise.
+pub const LEAST_SAVED: f32 = 250.0;
 
 /// What a function does for each pixel, given how fine its arguments are and
 /// what lowering knows of them: see

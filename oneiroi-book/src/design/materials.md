@@ -87,7 +87,10 @@ shader all baked materials share.
   - `Prices` says what both take on a graphics card. They are apart, as what a
     read takes next to an instruction differs most from card to card.
   - A bake takes three reads. `BakePlan::is_worth_it` compares, and is the one
-    place which decides.
+    place which decides. It wants at least 250 ps for each pixel, about 0.5 ms of a
+    picture at 1440p, which is five octaves of noise.
+  - On an RX 7800 XT an octave of noise takes 65 ps for each pixel, 195 if it
+    tiles, and the reads of a bake 15 together (`benchmarks/baking.md`).
   - It is a guess before anything ran: how many pixels are covered would be a
     readback, and octaves finer than a pixel are left out where it is drawn.
 - **How many:** 256 MB of them by default. Those which save the most time per
