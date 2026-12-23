@@ -1,9 +1,10 @@
 //! Picks the cheapest of several ways to do the same work.
 //!
-//! Nodes say how much [`Work`] they do, [`Prices`] say how long work takes
-//! on a machine, and what is left is to compare two times. Nothing here
-//! keeps a state or knows a backend, so a choice only depends on what is
-//! handed in: the same graph runs the same way every time.
+//! Nodes say how much [`Work`] they do, or [`PixelWork`] where a material does
+//! it for every pixel. [`Prices`] say how long work takes on a machine, and
+//! what is left is to compare two times. Nothing here keeps a state or knows a
+//! backend, so a choice only depends on what is handed in: the same graph runs
+//! the same way every time.
 //!
 //! The numbers are estimates. One which is a few times off makes something
 //! slower and never wrong, so a node picks the closest of a few classes,
@@ -106,6 +107,36 @@ impl Batch {
     }
 }
 
+/// What a shader does for each pixel, about, whatever the graphics card.
+/// Image reads are on their own, as what they take next to instructions
+/// differs most from card to card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct PixelWork {
+    /// Arithmetic instructions. One which runs on a slower unit counts as
+    /// many as it takes the time of.
+    pub instructions: u32,
+    /// Images read, filtered between their mips.
+    pub image_reads: u32,
+}
+
+impl PixelWork {
+    pub const NONE: Self = Self::instructions(0);
+
+    pub const fn instructions(instructions: u32) -> Self {
+        Self {
+            instructions,
+            image_reads: 0,
+        }
+    }
+
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            instructions: self.instructions.saturating_add(other.instructions),
+            image_reads: self.image_reads.saturating_add(other.image_reads),
+        }
+    }
+}
+
 /// Where a node runs.
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,11 +168,22 @@ pub struct Prices {
     pub step: f32,
     /// Bringing a word the CPU made to the device.
     pub upload: f32,
+    /// An instruction of a shader for one of many pixels.
+    pub instruction: f32,
+    /// Reading an image for one of many pixels.
+    pub image_read: f32,
+    /// How much images have to save for each pixel to be worth the memory they
+    /// take, see [`Prices::is_worth_images`].
+    pub least_saved: f32,
 }
 
 impl Prices {
     /// Measured on an RX 7800 XT with Vulkan and a Ryzen 7 7700, from
-    /// `benchmarks/results`.
+    /// `benchmarks/results`. What pixels take is from `benchmarks/baking.md`,
+    /// with the clock held at 1295 MHz. Games run at almost twice that.
+    ///
+    /// The least to save is 0.9 ms for a picture of 2560 by 1440 full of it, or
+    /// about 0.5 ms with the clock of a game: five octaves of noise.
     pub const DESKTOP: Self = Self {
         submit: 30_000.0,
         call_on_cpu: 500.0,
@@ -152,6 +194,9 @@ impl Prices {
         word: 0.02,
         step: 580.0,
         upload: 0.26,
+        instruction: 0.0002,
+        image_read: 0.005,
+        least_saved: 0.25,
     };
 
     /// Where `batch` is done sooner, the time of the CPU and of the device
@@ -180,6 +225,22 @@ impl Prices {
             + batch.dispatches as f32 * (self.record + self.barrier)
             + (batch.words_in + batch.words_out) as f32 * self.word
             + batch.steps as f32 * self.step
+    }
+
+    fn per_pixel(&self, work: PixelWork) -> f32 {
+        work.instructions as f32 * self.instruction + work.image_reads as f32 * self.image_read
+    }
+
+    /// How long is saved for each pixel by doing the work of `stored`, which reads
+    /// what was made before, instead of `live`. Less than none if it takes longer.
+    pub fn saved_per_pixel(&self, live: PixelWork, stored: PixelWork) -> f32 {
+        self.per_pixel(live) - self.per_pixel(stored)
+    }
+
+    /// Whether what takes `live` for each pixel is worth being made once into
+    /// images which take `stored` to read.
+    pub fn is_worth_images(&self, live: PixelWork, stored: PixelWork) -> bool {
+        self.saved_per_pixel(live, stored) >= self.least_saved
     }
 
     /// How many workgroups with nothing to do take as long as the barrier
@@ -286,6 +347,24 @@ mod tests {
             };
             assert_eq!(Prices::DESKTOP.place(&batch), faster, "{name}: {batch:?}");
         }
+    }
+
+    /// As measured: noise as the node starts with, of 3 octaves, stays live, and
+    /// twice as many are baked. What reads images already gains nothing.
+    #[test]
+    fn only_much_work_for_each_pixel_is_worth_images() {
+        let bake = PixelWork {
+            image_reads: 3,
+            ..PixelWork::NONE
+        };
+        let octaves = |count: u32| PixelWork::instructions(325 * count);
+        let prices = Prices::DESKTOP;
+        assert!(!prices.is_worth_images(octaves(3), bake));
+        assert!(prices.is_worth_images(octaves(6), bake));
+        // A gain, but not a large one.
+        assert!(prices.saved_per_pixel(octaves(3), bake) > 0.0);
+        assert!(prices.saved_per_pixel(PixelWork::NONE, bake) < 0.0);
+        assert_eq!(prices.saved_per_pixel(bake, bake), 0.0);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Baking materials
 
 What materials cost live and baked, and what their prices in the cost model
-(`Prices::REFERENCE` in `oneiroi-core/src/material/bake.rs`, `noise_cost` in
+(`Prices::DESKTOP` in `oneiroi-core/src/cost.rs`, `noise_cost` in
 `oneiroi-nodes/src/value/noise.rs`) come from. The scenes are in the example
 `light_bench` on the branch `bake-bench-baked`: BAKING=1 draws live and 2 baked, with
 LAYERS layers of noise, of DETAIL octaves beyond the first, tiled after TILE bumps.
