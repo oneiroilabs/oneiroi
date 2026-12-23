@@ -96,7 +96,8 @@ only large copies have their patches looked at.
 - **Each grid is one draw for all copies which use it,** as large as the shape. The
   vertex shader works the points out as before, and nothing is stored. The copies
   are in four lists in two buffers, which fill from both ends: a list needs no size
-  before, and nothing is read back.
+  before, and nothing is read back. A workgroup takes its places in all lists at
+  once.
 - **There is room to look at 2^20 patches** where a shape has grids. Copies beyond
   that are drawn with the finest grid.
 - **Not used** for shapes of more than 16384 patches, where groups of different
@@ -109,7 +110,17 @@ only large copies have their patches looked at.
   the buckets. It also asks to leave out empty draws with a count. We do not: there
   are always 67 draws, of which most are empty, as there were 64 before.
 
-NUMBERS
+On an RX 7800 XT with the clock held, 1440p, the frame in ms:
+
+| Scene | Before | With one detail per copy | And an index buffer |
+|---|---:|---:|---:|
+| Forest of 800 trees, from within | 31.2 | 10.3 | 5.2 |
+| The same from above | 19.6 | 7.0 | 3.6 |
+| Meadow | 4.5 | 1.5 | 1.1 |
+| A million scattered spheres, close by | 2.6 | 2.8 | 1.4 |
+
+What is left of the forest is the draw itself, 75 to 82%, and the culling, 12 to 18%.
+A million leaves are in `benchmarks/leaf.md`.
 
 ## Far copies
 
@@ -140,7 +151,10 @@ close view of a million copies. Mesh shaders are used where the device has them,
 but not for copies.
 - There is **no task shader**. The compute passes already know how many mesh
   shaders to start.
-- The way with vertices reads its bucket from a **vertex buffer**. On DX12,
+- The way with vertices has an **index buffer**, so that a corner of a patch is
+  worked out once and not for each of its up to six triangles. The RDNA guide asks
+  for vertices which are used again soon.
+- It reads its bucket from a **vertex buffer**. On DX12,
   `vertex_index` misses the first vertex of an indirect draw, unless the host
   turned on wgpu's validation. iced does not.
 
@@ -169,6 +183,7 @@ saves about 1 ms per frame in the meadow.
 | Longer steps for small copies only | 4% faster. Measuring the error replaced it |
 | Asking for larger bindings in the fork of iced | It moves the crash to more trees, and 400 cherry trees would hold 2 GB of records |
 | Counting the visible copies first and making room for those | The CPU only learns the number by a readback |
+| Each thread of the culling takes its own place in one of the lists | It took up to 0.27 instead of 0.06 ms for a million leaves, as they waited for memory most of the time. An atomic for each list by its own name helped on DX12 only |
 | A single step for small copies, and a look for all which need more | A leaf needs two steps at least, so every leaf was looked at however small it was |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
@@ -179,6 +194,8 @@ with `select` now.
 
 ## Next
 
+- **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
+  share corners. The two were only compared before that.
 - **A box around each 64 copies** could settle most of the culling with one test,
   as copies which follow each other are often close together.
 - With a million copies close up, the draw itself is most of the frame.
