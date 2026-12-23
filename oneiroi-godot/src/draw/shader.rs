@@ -4,9 +4,11 @@ use std::fmt::Write;
 
 use naga::back::glsl;
 use oneiroi::{
-    material::{AlphaMode, Faces, Lighting, MATERIAL_INTERFACE, MaterialSettings},
+    material::{
+        AlphaMode, Faces, Lighting, MATERIAL_INTERFACE, MaterialSettings, default_material,
+    },
     node::Drawable,
-    shaders::{PIECE_SIZES, draw_pieces},
+    shaders::{PIECE_SIZES, draw_pieces, items::ItemMaterial},
     wgsl::ShaderError,
 };
 
@@ -40,6 +42,33 @@ pub struct Material<'a> {
     pub wgsl: &'a str,
     pub settings: MaterialSettings,
     pub constants: usize,
+}
+
+/// The shader of `drawable` with `material`, or with the plain one. For what casts
+/// `shadows` nothing of a material counts but its holes, and which way a piece goes
+/// around is not known.
+pub fn of(
+    drawable: &Drawable,
+    material: Option<&ItemMaterial>,
+    shadows: bool,
+) -> Result<String, ShaderError> {
+    let plain = default_material();
+    let mut look = match material {
+        Some(material) if !shadows || material.settings.alpha_mode == AlphaMode::Mask => Material {
+            wgsl: &material.wgsl,
+            settings: material.settings,
+            constants: material.constants.len(),
+        },
+        _ => Material {
+            wgsl: &plain.wgsl,
+            settings: plain.settings,
+            constants: 0,
+        },
+    };
+    if shadows {
+        look.settings.faces = Faces::Both;
+    }
+    spatial(drawable, &look)
 }
 
 /// The spatial shader which draws `drawable` with `material`.

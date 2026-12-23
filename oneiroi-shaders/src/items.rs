@@ -1,0 +1,215 @@
+//! What the outputs of a program show: values which are drawn as they are,
+//! without a mesh in between, and the materials they are drawn with.
+
+use std::{ops::Range, sync::Arc};
+
+use oneiroi_core::{
+    engine::{Engine, Executor, Instance},
+    material::{BakePlan, MaterialSettings, TextureDecl},
+    node::{Drawable, NodeRegistry, SingleStep, Topology},
+    store::{ContentKey, Handle},
+};
+
+/// A value the GPU draws as it is. For copies, `key` is their rows and
+/// `shape` the elements and offsets of the shape they refer to.
+#[derive(Debug, Clone, Copy)]
+pub struct DrawItem {
+    pub key: ContentKey,
+    pub drawable: Drawable,
+    pub shape: Option<(ContentKey, ContentKey)>,
+    /// For copies on points, how the shape the points are spread over is
+    /// drawn, which says how to evaluate it: see [`Drawable::scatter`].
+    pub source: Option<Drawable>,
+    /// The material it is drawn with.
+    pub material: Option<u32>,
+}
+
+impl PartialEq for DrawItem {
+    fn eq(&self, other: &Self) -> bool {
+        (self.key, self.drawable.ty, self.shape, self.material)
+            == (other.key, other.drawable.ty, other.shape, other.material)
+    }
+}
+
+/// A material of what is shown: its shader, and where its constants are.
+#[derive(Debug, Clone)]
+pub struct ItemMaterial {
+    pub wgsl: Arc<str>,
+    pub structure: u64,
+    pub settings: MaterialSettings,
+    /// The outputs which are its constants, in the order it reads them.
+    pub constants: Vec<ContentKey>,
+    /// The images it reads, in the order it reads them.
+    pub textures: Box<[TextureDecl]>,
+    /// Whether it is drawn baked, see
+    /// [`bake_plan`](oneiroi_core::material::bake_plan).
+    pub bake: Option<BakePlan>,
+}
+
+/// What an instance shows.
+#[derive(Debug, Clone, Default)]
+pub struct DrawItems {
+    pub drawn: Vec<DrawItem>,
+    /// See [`DrawItem::material`]. `None` where not all of the constants of
+    /// one are there.
+    pub materials: Vec<Option<ItemMaterial>>,
+}
+
+impl DrawItems {
+    /// Every output of `instance` which can be drawn as it is, once it is
+    /// planned.
+    pub fn of<E: Executor>(
+        engine: &Engine<E>,
+        registry: &NodeRegistry,
+        instance: &Instance,
+    ) -> Self {
+        let program = engine.programs().get(instance.program());
+        // Each material once, however many outputs are drawn with it.
+        let materials: Vec<Option<ItemMaterial>> = program
+            .materials
+            .iter()
+            .map(|material| {
+                let constants = material
+                    .constants
+                    .iter()
+                    .map(|&output| engine.output_key_at(instance, output as usize))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ItemMaterial {
+                    wgsl: material.wgsl.clone(),
+                    structure: material.structure,
+                    settings: material.settings,
+                    constants,
+                    textures: material.textures.clone(),
+                    bake: material.bake,
+                })
+            })
+            .collect();
+        // By index: outputs of one name are one value, like the slices of
+        // one drawn with several materials.
+        let drawn = program
+            .outputs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, output)| {
+                let drawable = *registry.drawable(&program.slot(output.slot).ty)?;
+                let source = drawable
+                    .scatter
+                    .and_then(|types| registry.drawable(&types.source).copied());
+                let material = output
+                    .material
+                    .filter(|&material| materials[material as usize].is_some());
+                Some(DrawItem {
+                    key: engine.output_key_at(instance, index)?,
+                    drawable,
+                    shape: engine.prototype_keys_at(instance, index),
+                    source,
+                    material,
+                })
+            })
+            .collect();
+        Self { drawn, materials }
+    }
+
+    /// Every value it is drawn from.
+    pub fn keys(&self) -> impl Iterator<Item = ContentKey> {
+        let shapes = self.drawn.iter().filter_map(|drawn| drawn.shape);
+        let constants = self.materials.iter().flatten();
+        self.drawn
+            .iter()
+            .map(|drawn| drawn.key)
+            .chain(shapes.flat_map(|(elements, groups)| [elements, groups]))
+            .chain(constants.flat_map(|material| material.constants.iter().copied()))
+    }
+}
+
+/// What drawing copies needs to know of the shape they refer to, which is
+/// summed up on the CPU.
+#[derive(Debug, Clone)]
+pub struct ShapeSummary {
+    /// The keys of the shape and of its offsets, see [`DrawItem::shape`].
+    pub key: (ContentKey, ContentKey),
+    /// The element each group starts at and the one it ends before.
+    pub groups: Vec<[u32; 2]>,
+    /// Center and radius around each group, a negative radius for an
+    /// empty one.
+    pub spheres: Vec<[f32; 4]>,
+    /// See [`Drawable::single_step`].
+    pub single_step: Option<SingleStep>,
+    /// How many elements the longest group has.
+    pub slots: u32,
+}
+
+impl ShapeSummary {
+    /// Of a shape copied by `drawable`, whose elements are `words` in groups
+    /// between `offsets`. `None` if `drawable` copies nothing.
+    pub fn new(
+        drawable: &Drawable,
+        key: (ContentKey, ContentKey),
+        words: &[u32],
+        offsets: &[u32],
+    ) -> Option<Self> {
+        let stride = drawable.ty.prototype?.words as usize;
+        let len = words.len() / stride;
+        let ranges: Vec<Range<usize>> = match offsets.is_empty() {
+            true => std::iter::once(0..len).collect(),
+            false => offsets
+                .windows(2)
+                .map(|pair| (pair[0] as usize).min(len)..(pair[1] as usize).min(len))
+                .collect(),
+        };
+        let spheres = ranges
+            .iter()
+            .map(|range| {
+                let group = &words[range.start * stride..range.end * stride];
+                match (drawable.bounds)(group) {
+                    Some((center, radius)) => center.extend(radius).to_array(),
+                    None => [0.0, 0.0, 0.0, -1.0],
+                }
+            })
+            .collect();
+        let slots = ranges.iter().map(|range| range.len() as u32).max();
+        Some(Self {
+            key,
+            groups: ranges
+                .iter()
+                .map(|range| [range.start as u32, range.end as u32])
+                .collect(),
+            spheres,
+            single_step: (drawable.single_step)(words),
+            slots: slots.unwrap_or(0),
+        })
+    }
+}
+
+/// The views `drawn` is drawn in: slices of a surface next to each other in
+/// the same page, of one value which was joined, share a view; anything
+/// else has a view of its own. `handle` says where a value is.
+pub fn slices_of(
+    drawn: &[DrawItem],
+    handle: impl Fn(ContentKey) -> Option<Handle>,
+) -> Vec<Range<usize>> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for at in 1..=drawn.len() {
+        let joins = at < drawn.len() && {
+            let (before, next) = (&drawn[at - 1], &drawn[at]);
+            let alone = |drawn: &DrawItem| {
+                drawn.shape.is_some()
+                    || drawn.source.is_some()
+                    || drawn.drawable.topology != Topology::Surface
+            };
+            !alone(before)
+                && !alone(next)
+                && before.drawable.ty.name == next.drawable.ty.name
+                && match (handle(before.key), handle(next.key)) {
+                    (Some(a), Some(b)) => a.page == b.page && a.offset + a.len == b.offset,
+                    _ => false,
+                }
+        };
+        if !joins {
+            spans.push(start..at);
+            start = at;
+        }
+    }
+    spans
+}

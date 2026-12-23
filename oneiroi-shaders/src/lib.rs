@@ -9,6 +9,7 @@
 mod args;
 mod distribute;
 mod draw;
+pub mod items;
 mod lod;
 mod pieces;
 mod scatter;

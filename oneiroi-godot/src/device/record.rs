@@ -7,7 +7,7 @@ use godot::{
 };
 use oneiroi::{compute::ArenaDispatch, device::Runs};
 
-use super::{GodotExecutor, pipelines::Pass};
+use super::{GodotExecutor, pipelines::Pass, uniform};
 
 struct Dispatch {
     pass: Pass,
@@ -175,12 +175,9 @@ impl GodotExecutor {
         self.rd.buffer_update(calls, 0, bytes.len() as u32, &bytes);
         *recorded.bindings.get_or_insert_with(|| {
             let uniforms = [self.arena.buffer(), calls];
-            let uniforms = uniforms.into_iter().enumerate().map(|(binding, buffer)| {
-                let mut uniform = RdUniform::new_gd();
-                uniform.set_uniform_type(UniformType::STORAGE_BUFFER);
-                uniform.set_binding(binding as i32);
-                uniform.add_id(buffer);
-                uniform
+            let uniforms = uniforms.into_iter().enumerate();
+            let uniforms = uniforms.map(|(binding, buffer)| {
+                uniform(UniformType::STORAGE_BUFFER, binding as u32, buffer)
             });
             let uniforms: Array<Gd<RdUniform>> = uniforms.collect();
             let gather = self.gather.as_ref().and_then(|gather| gather.passes[0]);
