@@ -23,7 +23,8 @@ use oneiroi_nodes::{
 };
 use oneiroi_render::Renderer;
 use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial, shader::LodColors,
+    AutoDetail, CopiedShape, Copies, DrawSource, DrawView, Places, ViewMaterial,
+    shader::{LodColors, PLACE_WORDS, Place, PlacedValue},
 };
 use wgpu::util::DeviceExt;
 
@@ -72,6 +73,8 @@ struct Scene<'a> {
     /// Where each group of the shape starts, and where the last one ends.
     offsets: Vec<u32>,
     faces: Faces,
+    /// Where each row is a value of its own instead, see [`Scene::place`].
+    places: Option<wgpu::Buffer>,
     /// See [`AutoDetail::error`].
     error: f32,
 }
@@ -102,8 +105,41 @@ impl<'a> Scene<'a> {
             offsets: vec![0, shape.len() as u32 / drawable.ty.prototype.unwrap().words],
             shape,
             faces: Faces::Both,
+            places: None,
             error: 1.0,
         }
+    }
+
+    /// Draws the shape once at each of `worlds` instead of its copies.
+    fn place(&mut self, worlds: &[Affine3A]) {
+        let places: Vec<Place> = worlds
+            .iter()
+            .map(|world| Place {
+                world: Mat4::from(*world).transpose().to_cols_array_2d()[..3]
+                    .try_into()
+                    .unwrap(),
+                growth: growth(world),
+                value: 0,
+            })
+            .collect();
+        let value = PlacedValue {
+            rows: PlacedValue::NO_ROWS,
+            count: 1,
+            groups: 0,
+        };
+        let mut table: Vec<u32> = bytemuck::pod_collect_to_vec(&places);
+        table.extend_from_slice(bytemuck::cast_slice(&[value]));
+        // All of the shape, in words.
+        table.extend([0, self.shape.len() as u32]);
+        self.places = Some(
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents: bytemuck::cast_slice(&table),
+                    usage: wgpu::BufferUsages::STORAGE,
+                }),
+        );
+        self.rows_len = (places.len() * PLACE_WORDS) as u32;
     }
 
     fn draw(&self, view_projection: Mat4, detail: Option<PatchDetail>) -> Drawn {
@@ -189,6 +225,46 @@ impl<'a> Scene<'a> {
             view.view_projection,
             None,
         );
+        let shape = CopiedShape {
+            elements: (&self.shape_page, handle(self.shape.len() as u32)),
+            groups: (&groups_page, handle(self.offsets.len() as u32)),
+            spheres: &spheres,
+            detail,
+            slots: groups().map(|group| group.end - group.start).max().unwrap(),
+        };
+        let (drawable, source) = match &self.places {
+            None => {
+                let rows = (&self.rows, handle(self.rows_len));
+                let copies = Copies {
+                    rows,
+                    shape,
+                    min_pixels: 0.0,
+                };
+                (*self.drawable, DrawSource::Copies(copies))
+            }
+            Some(table) => {
+                let places = Places {
+                    elements: &self.shape_page,
+                    rows: None,
+                    rows_each: 1,
+                    table,
+                    places: handle(self.rows_len),
+                    values: Handle {
+                        offset: self.rows_len,
+                        ..handle(0)
+                    },
+                    count: 1,
+                    spheres: &spheres,
+                    elements_in_groups: shape.slots,
+                    detail,
+                    slots: shape.slots,
+                    min_pixels: 0.0,
+                    looks: &[],
+                    images: &[],
+                };
+                (self.drawable.placed(), DrawSource::Places(places))
+            }
+        };
         for _ in 0..2 {
             renderer.stage.clear();
             renderer.stage.prepare_view(
@@ -196,18 +272,8 @@ impl<'a> Scene<'a> {
                 self.device,
                 self.queue,
                 (WIDTH, HEIGHT),
-                self.drawable,
-                DrawSource::Copies(Copies {
-                    rows: (&self.rows, handle(self.rows_len)),
-                    shape: CopiedShape {
-                        elements: (&self.shape_page, handle(self.shape.len() as u32)),
-                        groups: (&groups_page, handle(self.offsets.len() as u32)),
-                        spheres: &spheres,
-                        detail,
-                        slots: groups().map(|group| group.end - group.start).max().unwrap(),
-                    },
-                    min_pixels: 0.0,
-                }),
+                &drawable,
+                source,
                 &view,
             );
             renderer.stage.wait_for_pipelines();
@@ -254,6 +320,15 @@ impl<'a> Scene<'a> {
             looked_at: renderer.stage.looked_at(0).unwrap(),
         }
     }
+}
+
+/// See [`Place::growth`].
+fn growth(world: &Affine3A) -> f32 {
+    let axes = world.matrix3;
+    axes.x_axis
+        .length()
+        .max(axes.y_axis.length())
+        .max(axes.z_axis.length())
 }
 
 /// Sheets of all sizes all over a box, turned every way, the same each time.
@@ -461,6 +536,42 @@ fn groups_of_different_lengths_show_only_their_own_patches() {
     }
     let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
     scene.offsets = vec![0, 2, 3, 5];
+    let view = Mat4::perspective_infinite_reverse_rh(0.9, WIDTH as f32 / HEIGHT as f32, 0.01)
+        * Mat4::look_at_rh(Vec3::new(9.0, 2.0, 7.0), Vec3::ZERO, Vec3::Y);
+    let all = scene.draw(view, None);
+    let some = scene.draw(view, detail);
+    assert!(all.looked_at > 1000 && some.looked_at < 50);
+    let covered = all.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+    assert!(covered > 300, "little was drawn, {covered}");
+    assert!(some.pixels == all.pixels, "another picture");
+}
+
+/// Something mirrored shows the same side as it does where its patches are looked at,
+/// and those which are not mirrored as well.
+#[test]
+fn small_mirrored_values_show_their_front() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(2.0, 1.5)]);
+    let detail = (drawable.detail)(&shape);
+    let rows = sheets();
+    let worlds: Vec<Affine3A> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let size = row.transform.scale * Vec3::new(1.0, 1.5, 0.6);
+            let mirror = Vec3::new(if index % 2 == 0 { -1.0 } else { 1.0 }, 1.0, 1.0);
+            let rotation = Quat::from_array(row.transform.rotation);
+            Affine3A::from_scale_rotation_translation(size * mirror, rotation, row.transform.offset)
+        })
+        .collect();
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+    scene.faces = Faces::Front;
+    scene.place(&worlds);
     let view = Mat4::perspective_infinite_reverse_rh(0.9, WIDTH as f32 / HEIGHT as f32, 0.01)
         * Mat4::look_at_rh(Vec3::new(9.0, 2.0, 7.0), Vec3::ZERO, Vec3::Y);
     let all = scene.draw(view, None);
