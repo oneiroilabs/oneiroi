@@ -2710,10 +2710,11 @@ fn a_material_does_not_wait_for_the_shaders_of_its_type() {
         if !mesh_shaders {
             renderer = without_mesh_shaders(renderer);
         }
-        let drawables = scene.registry.drawables();
-        renderer
-            .stage
-            .compile_in_background(&scene.device, drawables);
+        let tube = scene
+            .registry
+            .drawable(&<TubePatch as oneiroi_core::types::DataType>::INFO)
+            .unwrap();
+        renderer.stage.compile_in_background(&scene.device, [tube]);
         let view = scene.auto(0.25, LodColors::Shaded);
         scene.standard_at(&mut renderer, 0, standard("red", "zero", "unmasked"));
         scene.drawn(&mut renderer, view);
@@ -2738,10 +2739,11 @@ fn fixed_steps_stand_in_for_the_detail() {
         return;
     };
     let mut renderer = Renderer::new(&scene.device, FORMAT);
-    let drawables = scene.registry.drawables();
-    renderer
-        .stage
-        .compile_in_background(&scene.device, drawables);
+    let tube = scene
+        .registry
+        .drawable(&<TubePatch as oneiroi_core::types::DataType>::INFO)
+        .unwrap();
+    renderer.stage.compile_in_background(&scene.device, [tube]);
     let view = scene.auto(0.25, LodColors::Shaded);
     let stand_in = loop {
         let picture = scene.drawn(&mut renderer, view);
