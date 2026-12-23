@@ -67,6 +67,19 @@ for SSAO and generated environment maps.
 - Wayland does not let a program place its windows. There, only the buttons dock
   a pane.
 
+## How it looks
+
+- **Colours, sizes, spacing and the parts panels are made of** come from `style.rs`
+  of the editor. A panel says what something is, like a button which is on, and not
+  how it looks. Before, every panel had its own sizes, in six steps for text alone.
+- **Dense by default:** three sizes of text and small controls, so that the
+  inspector shows many inputs at once.
+- **One accent.** Only what is on, picked or open is filled with it, like the detail
+  the preview is drawn with. Before, every button had it, and what was on looked
+  disabled.
+- **Grey around the preview,** so that the interface does not change how its colours
+  are seen. The colours of pins say what they carry, and are in `look.rs`.
+
 ## Files
 
 - An image under the folder of `graph.json` is stored with a relative path, so

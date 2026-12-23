@@ -10,6 +10,7 @@ pub mod look;
 pub mod monitor;
 pub mod preview;
 pub mod profile;
+pub mod style;
 pub mod textures;
 
 pub mod node_test;
