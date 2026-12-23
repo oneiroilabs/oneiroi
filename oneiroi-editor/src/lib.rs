@@ -8,6 +8,7 @@ pub mod gizmo_view;
 pub mod key_focus;
 pub mod look;
 pub mod monitor;
+pub mod presses;
 pub mod preview;
 pub mod profile;
 pub mod style;
