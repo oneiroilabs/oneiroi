@@ -101,7 +101,7 @@ pub fn spatial(drawable: &Drawable, material: &Material<'_>) -> Result<String, S
     };
     Ok(format!(
         "shader_type spatial;
-render_mode {faces}{light};
+render_mode {faces}, diffuse_burley{light};
 
 uniform usampler2D {WORDS} : filter_nearest, repeat_disable;
 uniform usampler2D {PIECES} : filter_nearest, repeat_disable;

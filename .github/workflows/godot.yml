@@ -61,3 +61,10 @@ jobs:
           godot() { timeout 300 xvfb-run -a "$RUNNER_TEMP/godot/$GODOT" --path check --rendering-driver vulkan --audio-driver Dummy "$@"; }
           godot --import
           godot -s check.gd
+      - name: Draw surfaces
+        # Bash as named here fails when any part of a pipe does.
+        shell: bash
+        run: |
+          timeout 600 xvfb-run -a "$RUNNER_TEMP/godot/$GODOT" --path check --rendering-driver vulkan --audio-driver Dummy -s draw.gd 2>&1 | tee "$RUNNER_TEMP/draw.log"
+          # A shader Godot can't compile, or what is not freed, does not fail the script.
+          ! grep -E "ERROR|leaked" "$RUNNER_TEMP/draw.log"

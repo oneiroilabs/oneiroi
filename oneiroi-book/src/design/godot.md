@@ -1,8 +1,8 @@
 # Godot
 
 `oneiroi-godot` is being ported to the new engine, for Godot 4.8. So far it runs
-nodes on Godot's `RenderingDevice`. Drawing them and the node editor follow. The
-plugin for the old engine and Godot 4.4 is in `oneiroi-godot-4.4` until the new one
+nodes on Godot's `RenderingDevice` and draws their surfaces with Godot's light and
+shadows. A node for scenes and the node editor follow. The plugin for the old engine and Godot 4.4 is in `oneiroi-godot-4.4` until the new one
 can do what its editor does.
 
 The crate is outside of the workspace, with a lock file of its own: only it needs
@@ -33,6 +33,53 @@ together is the same as with wgpu. There is no wgpu in the plugin.
 Left: timestamps, so levels only show their time on the CPU, and bringing values
 back without waiting.
 
+## Drawing surfaces
+
+`SurfaceStage` draws what a graph makes. No mesh is stored: as in our own renderer,
+compute passes find in each frame which pieces of a surface are seen and how fine each
+has to be, and the vertex shader computes every point from the surface. The passes are
+the ones of our renderer, unchanged. What differs is how their result gets to a draw.
+
+- **Godot draws an indirect MultiMesh.** A piece is one instance. All surfaces share one
+  mesh with 15 grids of cells, from small to large, and a last compute pass
+  (`cs_pieces`) sorts the pieces by the grid they need and writes the 15 draws. A
+  vertex only says which cell of the piece it is a corner of.
+- **Surfaces and pieces are read from images.** A spatial shader can't bind a storage
+  buffer. Words are in `rgba16uint` images, two to a texel, since Godot refuses to share
+  images of 32 bit integers with its materials. The arena has such an image next to it,
+  and only the values which are drawn and changed are copied over, on the device.
+- **Constants of materials are uniforms**, so dragging one does not compile anything.
+  Shaders are shared by all surfaces of a type whose materials are built the same.
+- **Two instances for each surface.** Godot draws an instance with the same vertices in
+  the camera and in shadow maps, but what the camera does not see still throws
+  shadows. So one is drawn by the camera only, with what it sees, and one only in shadow
+  maps, with everything, as fine as the part closest to the camera has to be.
+- **A step for all surfaces.** The passes of all surfaces run in four compute lists,
+  so there are four barriers in a frame however many surfaces there are (RDNA Performance
+  Guide: batch barriers). While neither the camera nor the surface changes, nothing is
+  computed at all.
+- **The light is the one of Godot's own materials**, which use Burley's diffuse light. A
+  shader which does not ask for it gets Lambert's.
+
+The shaders are WGSL, turned to GLSL by naga and then to Godot's language in
+`draw/shader.rs`. That language lacks some of GLSL, so the text is changed where it
+does: names it has taken are renamed, a shift of a signed by an unsigned number calls a
+function, and a `switch` becomes a chain of `if`, as Godot ends a `case` at the first
+`return` in it, also in a nested block. What the chain can't say is an error and
+not drawn, never drawn wrong.
+
+Limits:
+
+- Scattered copies, lines and the images of materials are not drawn yet. An image is white.
+- One camera. Another viewport shows what the first one sees.
+- At most 2^18 pieces of a surface with all its copies. A MultiMesh keeps 48 bytes for
+  the transform of each, which are never read.
+- The bounds of a surface which only the device has are 1000 m to each side, so Godot
+  does not cull it.
+- What is drawn is in memory twice, in the arena and in its image.
+- How long it takes on a graphics card was only measured with the prototype
+  (`benchmarks/godot.md`).
+
 ## Checking it
 
 `oneiroi-godot/check` is a project which runs the examples of every kernel, the
@@ -45,7 +92,17 @@ cd oneiroi-godot
 cargo build --features check
 godot --path check --import
 godot --path check -s check.gd
+godot --path check -s draw.gd
 ```
+
+`draw.gd` draws a turned sphere with its shadow and compares the picture with the same
+sphere as a mesh of Godot. This is how the wrong diffuse light was found. It also draws
+the fence, the palace and the meadow. CI fails when Godot prints an error, since a shader it can't
+compile does not stop it. `shot.gd` saves a picture of a graph from anywhere.
+
+From the same camera, the fence and the palace have the same outlines as in our editor:
+of 19000 pixels of the palace, one lies outside. This was compared once by hand, with
+`PICTURE` of the `frames` example.
 
 The software driver runs one dispatch after the other, so a missing barrier does
 not show there. Where barriers go is tested with the plan, in `oneiroi_core::device`.
@@ -59,3 +116,6 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | Rewriting `pages[p].words[i]` in the finished text | The prototype did it. It breaks once the generator writes it another way |
 | The calls in a uniform set for each dispatch | A binding of Godot is always a whole buffer, without an offset. Each dispatch would need a small buffer and a set of its own |
 | A compute list for each level | Each one ends with a barrier over everything Godot tracks, and needs an upload of its calls first |
+| A draw for every number of steps, 64 for each side | Every draw of an indirect MultiMesh is a surface of the mesh, which costs Godot time on the CPU also when it is empty. 15 sizes waste few triangles |
+| Writing the points of all pieces into a mesh | Fills memory with what the vertex shader computes from a few words |
+| Hiding what the camera does not see in the shadow maps too | Shadows of what is behind the camera would vanish |
