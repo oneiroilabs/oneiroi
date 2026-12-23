@@ -9,8 +9,8 @@ use std::{
 
 use oneiroi_document::examples;
 pub use oneiroi_document::{
-    Component, CurveDrawing, Edit, Fields, NEW_PORT, NodeView, PaletteEntry, PinType, PortView,
-    Side, Target, components, format_value, parse_value, parse_word,
+    Component, CurveDrawing, Edit, Fields, GraphEntry, NEW_PORT, NodeView, PaletteEntry, PinType,
+    PortView, Side, Target, components, format_value, parse_value, parse_word,
 };
 use oneiroi_graph::{FileError, Graph, Input, Library, NodeId, Value};
 
@@ -73,6 +73,11 @@ impl Document {
         self.host().0.clone()
     }
 
+    /// Reads the images it names by relative paths from `folder`.
+    pub fn read_from(&mut self, folder: &Path) {
+        self.host().lock().folder = folder.into();
+    }
+
     /// The mesh of the displayed node, if it has one. This runs whatever
     /// is still planned.
     pub fn mesh(&self) -> Option<PreviewMesh> {
@@ -92,7 +97,7 @@ impl Document {
         };
         let session = self.host().lock();
         let mut errors = session.image_errors.iter();
-        let (_, error) = errors.find(|(broken, _)| **broken == **path)?;
+        let (_, error) = errors.find(|(broken, _)| session.is_file(broken, path))?;
         Some(error.clone())
     }
 

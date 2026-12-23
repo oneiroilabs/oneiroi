@@ -1,42 +1,15 @@
 //! Recording the dispatches of a level into compute passes, and handing
 //! them over.
 
-use oneiroi_core::shader::CALL_WINDOW;
+use oneiroi_core::{
+    device::{Dispatch, Runs},
+    shader::CALL_WINDOW,
+};
 
 use super::GpuExecutor;
 
 /// How many words of calls the ring holds before work is handed over.
 pub(super) const RING_WORDS: u32 = 1 << 18;
-
-/// The dispatches of one level of the work, recorded once all of it is
-/// known, so that everything which can run together shares a compute pass.
-#[derive(Default)]
-pub(super) struct Level {
-    /// In the order they were asked for.
-    pub(super) dispatches: Vec<Dispatch>,
-    /// The calls of every dispatch, one after the other.
-    pub(super) calls: Vec<u32>,
-}
-
-pub(super) struct Dispatch {
-    /// Which pass of the level it runs in. A stage of a kernel has to be
-    /// done before its next stage or its outputs read it, so stage `n`
-    /// runs in pass `n`, and the outputs after the last stage. Kernels
-    /// without stages run all in the first.
-    pub(super) step: u32,
-    pub(super) label: &'static str,
-    pub(super) pipeline: wgpu::ComputePipeline,
-    /// Where its calls are in [`Level::calls`].
-    pub(super) calls: std::ops::Range<u32>,
-    pub(super) groups: (u32, u32),
-}
-
-impl Level {
-    fn clear(&mut self) {
-        self.dispatches.clear();
-        self.calls.clear();
-    }
-}
 
 impl GpuExecutor {
     pub(super) fn new_encoder(&self) -> wgpu::CommandEncoder {
@@ -48,9 +21,9 @@ impl GpuExecutor {
 
     /// Hands over all work which was recorded.
     pub(super) fn hand_over(&mut self) {
-        let start = self.phases.start();
+        let start = self.plan.phases.start();
         self.submit_untimed();
-        self.phases.since("submit", start);
+        self.plan.phases.since("submit", start);
     }
 
     fn submit_untimed(&mut self) {
@@ -60,7 +33,7 @@ impl GpuExecutor {
         if let Some(mut encoder) = self.encoder.take() {
             self.resolve_times(&mut encoder);
             self.queue.submit([encoder.finish()]);
-            self.stats.submits += 1;
+            self.plan.stats.submits += 1;
             self.submitted_times();
             self.map_requests();
         }
@@ -93,44 +66,50 @@ impl GpuExecutor {
 
     /// Records everything the level dispatches, pass by pass.
     pub(super) fn record_level(&mut self) {
-        if self.level.dispatches.is_empty() {
+        if self.plan.level.is_empty() {
             return;
         }
-        let start = self.phases.start();
-        let submitted = self.phases.get("submit");
-        let mut level = std::mem::take(&mut self.level);
-        // Stable, so that each pass keeps the order the dispatches were
-        // asked for in.
-        level.dispatches.sort_by_key(|dispatch| dispatch.step);
-        let mut step = level.dispatches[0].step;
-        for dispatch in &level.dispatches {
-            if dispatch.step != step {
-                self.end_pass();
-                step = dispatch.step;
+        let start = self.plan.phases.start();
+        let submitted = self.plan.phases.get("submit");
+        let mut level = std::mem::take(&mut self.plan.level);
+        for step in level.steps() {
+            for dispatch in step {
+                let (start, end) = (dispatch.calls.start, dispatch.calls.end);
+                let calls = &level.calls()[start as usize..end as usize];
+                let pipeline = self.pipeline_of(dispatch.runs);
+                self.record_dispatch(dispatch, &pipeline, calls);
             }
-            let calls = &level.calls[dispatch.calls.start as usize..dispatch.calls.end as usize];
-            self.record_untimed(dispatch.label, &dispatch.pipeline, calls, dispatch.groups);
+            // The next step, or the next level, reads what this one made.
+            self.end_pass();
         }
-        // The next level reads what this one made.
-        self.end_pass();
         level.clear();
-        self.level = level;
+        self.plan.level = level;
         // A full ring is handed over on the way, which counts as submitting.
-        let submitting = self.phases.get("submit") - submitted;
+        let submitting = self.plan.phases.get("submit") - submitted;
         if let Some(start) = start {
-            self.phases
+            self.plan
+                .phases
                 .add("record", start.elapsed().saturating_sub(submitting));
         }
     }
 
-    /// Records a dispatch which runs `pipeline` for every call into the
-    /// compute pass being recorded, which it begins if there is none.
-    fn record_untimed(
+    fn pipeline_of(&self, runs: Runs) -> wgpu::ComputePipeline {
+        let pipeline = match runs {
+            Runs::Kernel { node, pass } => self.pipelines[node.id]
+                .as_ref()
+                .and_then(|pipeline| pipeline.pipelines[pass].as_ref()),
+            Runs::Gather => self.bindless.as_ref().map(|bindless| &bindless.gather),
+        };
+        pipeline.expect("only what is ready is planned").clone()
+    }
+
+    /// Records a dispatch which runs `pipeline` for every one of `calls` into
+    /// the compute pass being recorded, which it begins if there is none.
+    fn record_dispatch(
         &mut self,
-        label: &str,
+        dispatch: &Dispatch,
         pipeline: &wgpu::ComputePipeline,
         calls: &[u32],
-        groups: (u32, u32),
     ) {
         // Hands over what was recorded when the ring is full, which ends
         // the pass.
@@ -138,7 +117,7 @@ impl GpuExecutor {
         let pages = self.bind_group();
         let calls = self.bindless.as_ref().unwrap().calls.clone();
         if self.pass.is_none() {
-            self.begin_pass(label);
+            self.begin_pass(dispatch.runs.label());
         }
         let pass = self.pass.as_mut().expect("begun right above");
         if self.pass_pages.as_ref() != Some(&pages) {
@@ -147,8 +126,9 @@ impl GpuExecutor {
         }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(1, &calls, &[offset]);
-        pass.dispatch_workgroups(groups.0, groups.1, 1);
-        self.stats.dispatches += 1;
+        let (x, y) = dispatch.groups;
+        pass.dispatch_workgroups(x, y, 1);
+        self.plan.stats.dispatches += 1;
     }
 
     fn begin_pass(&mut self, label: &str) {
@@ -164,6 +144,6 @@ impl GpuExecutor {
             .forget_lifetime();
         self.encoder = Some(encoder);
         self.pass = Some(pass);
-        self.stats.passes += 1;
+        self.plan.stats.passes += 1;
     }
 }

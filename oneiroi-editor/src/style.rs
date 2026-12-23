@@ -31,6 +31,8 @@ pub const GAP: f32 = 6.0;
 /// Of panels, and around them.
 pub const WIDE: f32 = 8.0;
 
+/// How wide the menu of files is, for the names of files.
+pub const FILE: f32 = 190.0;
 /// How wide the name of an input is, so that all fields start at one line.
 pub const NAME: u32 = 120;
 
@@ -263,7 +265,12 @@ fn quiet(theme: &Theme, status: button::Status) -> button::Style {
 /// The look of what is picked or on.
 fn accent(theme: &Theme, status: button::Status) -> button::Style {
     let primary = &theme.palette().primary;
-    filled([primary.base, primary.strong, primary.weak], status)
+    // The brighter one under the cursor would get black text.
+    let text_color = primary.base.text;
+    button::Style {
+        text_color,
+        ..filled([primary.base, primary.strong, primary.weak], status)
+    }
 }
 
 fn bare(theme: &Theme, status: button::Status) -> button::Style {

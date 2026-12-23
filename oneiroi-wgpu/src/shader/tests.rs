@@ -190,7 +190,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
         }
     );
     assert_same_layout!(&cull(true).unwrap(), CullArgs {
-        view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices,
+        view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices, thin_pixels,
         places_offset, values_offset, rows_each; _padding
     });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {

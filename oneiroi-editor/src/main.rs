@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use graphs::{Graphs, Panel};
 use iced::advanced::Widget as _;
 use iced::widget::{
-    canvas, checkbox, column, container, markdown, mouse_area, pane_grid, responsive, row,
-    scrollable, shader, slider, space, stack, text_input, tooltip,
+    canvas, checkbox, column, container, markdown, mouse_area, pane_grid, pick_list, responsive,
+    row, scrollable, shader, slider, space, stack, text_input, tooltip,
 };
 use iced::{Center, Element, Fill, Length, Point, Shrink, Theme, Vector};
 use iced::{Subscription, Task, window};
@@ -35,6 +36,10 @@ use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
 use oneiroi_wgpu::images::IMAGE_EXTENSIONS;
 use oneiroi_wgpu::shader::LodColors;
 
+mod graphs;
+mod saving;
+use saving::{Entry, File, Saving};
+
 /// How finely the preview draws surfaces, from fine to coarse, and last
 /// as fine as a budget of triangles allows.
 const DETAIL: [(&str, Detail); 5] = [
@@ -59,6 +64,8 @@ enum PaneKind {
     /// The preview of what the graph makes.
     Viewport,
     Graph,
+    /// Every graph of the document.
+    Graphs,
     /// The inputs of the selected node.
     Inspector,
 }
@@ -68,6 +75,7 @@ impl PaneKind {
         match self {
             PaneKind::Viewport => "Viewport",
             PaneKind::Graph => "Graph",
+            PaneKind::Graphs => "Graphs",
             PaneKind::Inspector => "Inspector",
         }
     }
@@ -210,7 +218,12 @@ fn default_panes() -> pane_grid::State<PaneKind> {
     pane_grid::State::with_configuration(Configuration::Split {
         axis: Axis::Vertical,
         ratio: 0.32,
-        a: pane(PaneKind::Viewport),
+        a: Box::new(Configuration::Split {
+            axis: Axis::Horizontal,
+            ratio: 0.68,
+            a: pane(PaneKind::Viewport),
+            b: pane(PaneKind::Graphs),
+        }),
         b: Box::new(Configuration::Split {
             axis: Axis::Vertical,
             ratio: 0.64,
@@ -219,9 +232,6 @@ fn default_panes() -> pane_grid::State<PaneKind> {
         }),
     })
 }
-
-/// Where a graph is saved to and loaded from, next to where the editor runs.
-const FILE: &str = "graph.json";
 
 fn main() -> iced::Result {
     env_logger::init();
@@ -259,7 +269,8 @@ enum Message {
     EdgesCut(Vec<String>),
     Add(PaletteEntry),
     Open(String),
-    NewGraph,
+    /// Something in the panel of graphs.
+    Graphs(Graphs),
     Expose(u32, String),
     Export(u32, String),
     Each(u32, String),
@@ -273,8 +284,8 @@ enum Message {
     Detail(usize),
     /// How surfaces are coloured, by the name of one of [`COLORS`].
     Colors(String),
-    Save,
-    Load,
+    /// Something about the file of the document.
+    File(File),
     /// Takes the last step back.
     Undo,
     Redo,
@@ -381,27 +392,48 @@ impl Message {
 }
 
 /// Ctrl+Z takes the last step back, Ctrl+Shift+Z and Ctrl+Y make it again. A
-/// field which is typed into has keys of its own for its text.
-fn undo_event(
+/// field which is typed into has keys of its own for its text. Ctrl+N, O and S
+/// are about the file, wherever the keys go.
+fn key_event(
     event: iced::Event,
     status: iced::event::Status,
     _window: window::Id,
 ) -> Option<Message> {
-    use iced::keyboard::{Event, Key};
-    let iced::Event::Keyboard(Event::KeyPressed { key, modifiers, .. }) = event else {
+    use iced::keyboard::{Event, Key, key::Named};
+    let iced::Event::Keyboard(Event::KeyPressed {
+        key,
+        modifiers,
+        repeat,
+        ..
+    }) = event
+    else {
         return None;
     };
-    let Key::Character(key) = key.as_ref() else {
-        return None;
+    let key = match key.as_ref() {
+        Key::Named(Named::Escape) => return Some(Message::Graphs(Graphs::Keep)),
+        Key::Character(key) => key,
+        _ => return None,
     };
-    if status == iced::event::Status::Captured || !modifiers.command() {
+    if !modifiers.command() || modifiers.alt() {
         return None;
     }
+    let free = status == iced::event::Status::Ignored;
     match (key.to_lowercase().as_str(), modifiers.shift()) {
-        ("z", false) => Some(Message::Undo),
-        ("z", true) | ("y", false) => Some(Message::Redo),
+        ("z", false) if free => Some(Message::Undo),
+        ("z", true) | ("y", false) if free => Some(Message::Redo),
+        // Held down, they would ask again and again.
+        ("n", false) if !repeat => Some(Message::File(File::New)),
+        ("o", false) if !repeat => Some(Message::File(File::Browse)),
+        ("s", false) if !repeat => Some(Message::File(File::Save)),
+        ("s", true) if !repeat => Some(Message::File(File::SaveAs)),
         _ => None,
     }
+}
+
+/// The file the editor was started with, if it was.
+fn asked_file() -> Option<PathBuf> {
+    let file = std::env::args_os().nth(1).filter(|_| !cfg!(test))?;
+    std::path::absolute(file).ok()
 }
 
 /// A graph open in a tab, and where its tab left off.
@@ -458,9 +490,10 @@ struct Editor {
     /// The documentation shown in tooltips, parsed, by its markdown. Made
     /// anew after every update, since a view can only borrow it.
     docs: HashMap<String, markdown::Content>,
-    /// The folder the editor runs in, which graphs are saved in and paths
-    /// are kept from.
-    project: PathBuf,
+    /// What is typed into the panel of graphs.
+    panel: Panel,
+    /// The file it is saved in, and what is kept beside it.
+    saving: Saving,
     /// The folder the last file was picked in.
     folder: Option<PathBuf>,
     /// How far the run of `ONEIROI_PROFILE=script` got.
@@ -565,11 +598,13 @@ impl Editor {
     fn new() -> (Self, Task<Message>) {
         let (main, open) = window::open(window::Settings {
             size: iced::Size::new(1280.0, 720.0),
+            // Asks about unsaved work first.
+            exit_on_close_request: false,
             ..window::Settings::default()
         });
         let mut document = Document::example();
         document.set_environment(environment::asked());
-        let editor = Self {
+        let mut editor = Self {
             tabs: Vec::new(),
             tab: 0,
             document,
@@ -590,12 +625,17 @@ impl Editor {
             edit_notes: false,
             monitor: true,
             docs: HashMap::new(),
-            project: std::env::current_dir().unwrap_or_default(),
+            panel: Panel::default(),
+            saving: Saving::of_the_user(profile::scripted()),
             folder: None,
             script: Script::default(),
         }
-        .with_docs()
         .with_tabs();
+        editor.document.read_from(editor.saving.folder());
+        if let Some(file) = asked_file() {
+            editor.open_file(&file);
+        }
+        editor.parse_docs();
         (editor, open.discard())
     }
 
@@ -616,11 +656,6 @@ impl Editor {
 
     fn active_mut(&mut self) -> &mut Tab {
         &mut self.tabs[self.tab]
-    }
-
-    fn with_docs(mut self) -> Self {
-        self.parse_docs();
-        self
     }
 
     /// Parses the documentation of what came onto the screen, and forgets that of
@@ -694,7 +729,7 @@ impl Editor {
     fn title(&self, window: window::Id) -> String {
         match self.popped.iter().find(|popped| popped.window == window) {
             Some(popped) => format!("Oneiroi · {}", popped.kind.title()),
-            None => "Oneiroi".to_string(),
+            None => format!("{} · Oneiroi", self.file_name()),
         }
     }
 
@@ -713,6 +748,7 @@ impl Editor {
                 PaneKind::Viewport => iced::Size::new(640.0, 560.0),
                 PaneKind::Graph => iced::Size::new(960.0, 640.0),
                 PaneKind::Inspector => iced::Size::new(420.0, 640.0),
+                PaneKind::Graphs => iced::Size::new(320.0, 480.0),
             },
             position: match at {
                 Some(at) => window::Position::Specific(at),
@@ -748,18 +784,34 @@ impl Editor {
         extensions: &'static [&'static str],
         current: Option<&str>,
     ) -> Task<Option<PathBuf>> {
+        self.pick(kind, name, extensions, current, |dialog| dialog.pick_file())
+    }
+
+    /// Like [`Editor::pick_file`], with the kind of dialog `open` makes of it.
+    fn pick<F>(
+        &self,
+        kind: PaneKind,
+        name: &'static str,
+        extensions: &'static [&'static str],
+        current: Option<&str>,
+        open: impl FnOnce(rfd::AsyncFileDialog) -> F + Send + 'static,
+    ) -> Task<Option<PathBuf>>
+    where
+        F: Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+    {
         let popped = self.popped.iter().find(|popped| popped.kind == kind);
         let window = popped.map_or(self.main, |popped| popped.window);
         let folder = current
-            .and_then(|current| files::folder_of(current, &self.project))
+            .and_then(|current| files::folder_of(current, self.saving.folder()))
             .or_else(|| self.folder.clone())
-            .unwrap_or_else(|| self.project.clone());
+            .unwrap_or_else(|| self.saving.folder().to_path_buf());
         window::run(window, move |window| {
-            rfd::AsyncFileDialog::new()
-                .add_filter(name, extensions)
-                .set_directory(folder)
-                .set_parent(&window)
-                .pick_file()
+            open(
+                rfd::AsyncFileDialog::new()
+                    .add_filter(name, extensions)
+                    .set_directory(folder)
+                    .set_parent(&window),
+            )
         })
         .then(Task::future)
         .map(|file| file.map(|file| file.path().to_path_buf()))
@@ -768,7 +820,7 @@ impl Editor {
     /// How a file which was picked is kept.
     fn picked_file(&mut self, file: &Path) -> String {
         self.folder = file.parent().map(Path::to_path_buf);
-        files::stored_path(file, &self.project)
+        files::stored_path(file, self.saving.folder())
     }
 
     fn placed(&mut self, window: window::Id, at: Option<Point>, size: Option<iced::Size>) {
@@ -911,7 +963,24 @@ impl Editor {
             _ => "update other",
         };
         let _span = profile::span(name);
+        // What is asked about unsaved work covers the mouse, not the keys.
+        if self.saving.is_asking()
+            && matches!(
+                message,
+                Message::Undo
+                    | Message::Redo
+                    | Message::Deleted(..)
+                    | Message::File(File::Save | File::New | File::Browse | File::SaveAs)
+            )
+        {
+            return Task::none();
+        }
         match message {
+            Message::File(message) => {
+                let task = self.file(message);
+                self.parse_docs();
+                return task;
+            }
             Message::Script => return self.script(),
             Message::ImagesChanged => return Task::none(),
             Message::Pressed => {
@@ -933,6 +1002,11 @@ impl Editor {
                     .map(move |file| {
                         Message::ImagePicked(graph.clone(), node, input.clone(), file)
                     });
+            }
+            Message::Graphs(Graphs::Rename(name)) => return self.rename(name),
+            Message::Graphs(Graphs::Scrolled(offset)) => {
+                self.scrolled(offset);
+                return Task::none();
             }
             Message::BrowseLight => {
                 let current = self.document.environment().map(|image| image.path.as_str());
@@ -982,6 +1056,7 @@ impl Editor {
                 | Message::Moved(..)
                 | Message::Selected(..)
                 | Message::Edited(..)
+                | Message::Graphs(Graphs::Search(..) | Graphs::Typed(..) | Graphs::Keep)
                 | Message::Frame
                 | Message::Detail(..)
                 | Message::Colors(..)
@@ -1023,7 +1098,8 @@ impl Editor {
             base,
             Subscription::run(oneiroi_editor::textures::changed).map(|()| Message::ImagesChanged),
             iced::event::listen_with(placement_event),
-            iced::event::listen_with(undo_event),
+            iced::event::listen_with(key_event),
+            self.saving_events(),
             match dragging {
                 true => iced::event::listen_with(pointer_event),
                 false => Subscription::none(),
@@ -1236,11 +1312,7 @@ impl Editor {
                     None => {}
                 }
             }
-            Message::NewGraph => {
-                let name = self.document.new_graph();
-                self.tabs.push(Tab::new(name));
-                self.select_tab(self.tabs.len() - 1);
-            }
+            Message::Graphs(message) => self.graphs(message),
             Message::TabSelected(tab) => self.select_tab(tab),
             Message::TabClosed(tab) => {
                 // The last tab stays: there is always a graph to edit.
@@ -1311,31 +1383,16 @@ impl Editor {
                     self.colors = *colors;
                 }
             }
-            Message::Save => {
-                self.note = Some(match self.document.save(FILE) {
-                    Ok(()) => format!("saved to {FILE}"),
-                    Err(error) => format!("could not save {error}"),
-                });
-            }
-            Message::Load => {
-                self.note = Some(match Document::load(FILE) {
-                    Ok(document) => {
-                        self.document = document;
-                        self.reset_tabs();
-                        self.switched();
-                        format!("loaded {FILE}")
-                    }
-                    Err(error) => format!("could not load {error}"),
-                });
-            }
             Message::Undo => {
+                let graphs = self.document.graphs();
                 if self.document.undo() {
-                    self.went_to_step();
+                    self.went_to_step(&graphs);
                 }
             }
             Message::Redo => {
+                let graphs = self.document.graphs();
                 if self.document.redo() {
-                    self.went_to_step();
+                    self.went_to_step(&graphs);
                 }
             }
             Message::EditNotes(edit) => self.edit_notes = edit,
@@ -1488,6 +1545,7 @@ impl Editor {
             }
             // Handled before, since they make tasks.
             Message::Link
+            | Message::File(..)
             | Message::Script
             | Message::ImagesChanged
             | Message::Pressed
@@ -1539,9 +1597,16 @@ impl Editor {
 
     /// Shows the graph a step was taken back or made again in. Tabs of graphs
     /// which are gone close, and so does what was typed and selected.
-    fn went_to_step(&mut self) {
-        let before = self.active().graph.clone();
+    /// There were the graphs `known` before it.
+    fn went_to_step(&mut self, known: &[String]) {
         let graphs = self.document.graphs();
+        // Only the step of a new name has one graph gone and another there.
+        let gone = known.iter().find(|name| !graphs.contains(name));
+        let new = graphs.iter().find(|name| !known.contains(name));
+        if let (Some(from), Some(to)) = (gone, new) {
+            self.renamed(from, to);
+        }
+        let before = self.active().graph.clone();
         self.tabs.retain(|tab| graphs.contains(&tab.graph));
         let current = self.document.current();
         self.tab = match self.tabs.iter().position(|tab| tab.graph == current) {
@@ -1566,6 +1631,7 @@ impl Editor {
     /// and the preview aims at the new one.
     fn switched(&mut self) {
         self.edits.clear();
+        self.panel.keep_name();
         self.frame += 1;
     }
 
@@ -1596,21 +1662,31 @@ impl Editor {
             let _span = profile::span("view.palette");
             self.document.palette()
         };
+        // The file is shown where others are opened.
+        let file = style::picker(None::<Entry>, self.saving.entries(), |entry| {
+            entry.to_string()
+        })
+        .placeholder(self.file_name())
+        .width(style::FILE)
+        .style(|theme: &Theme, status| {
+            let style = pick_list::default(theme, status);
+            pick_list::Style {
+                placeholder_color: style.text_color,
+                ..style
+            }
+        })
+        .on_select(Entry::message);
         let toolbar = row![
-            style::picker(
-                Some(self.document.current().to_string()),
-                self.document.graphs(),
-                |name| name.clone()
-            )
-            .on_select(Message::Open),
-            style::action("New graph", Message::NewGraph),
+            file,
+            style::action_if(
+                "Save",
+                (self.document.is_changed()).then_some(Message::File(File::Save))
+            ),
             style::picker(None::<PaletteEntry>, palette, |entry| entry.to_string())
                 .placeholder("Add node")
                 .on_select(Message::Add),
             style::action_if("Undo", self.document.can_undo().then_some(Message::Undo)),
             style::action_if("Redo", self.document.can_redo().then_some(Message::Redo)),
-            style::action("Save", Message::Save),
-            style::action("Load", Message::Load),
             style::action("Frame", Message::Frame),
             self.message(message),
         ]
@@ -1643,7 +1719,7 @@ impl Editor {
         .on_resize(8, Message::PaneResized);
 
         let content = container(column![toolbar, grid].spacing(style::GAP)).padding(style::WIDE);
-        match self.dock_hint() {
+        let shown = match self.dock_hint() {
             Some(kind) => stack![
                 presses(content, Message::Pressed),
                 container(style::floating(style::title(format!(
@@ -1660,6 +1736,10 @@ impl Editor {
             ]
             ._boxed(),
             None => presses(content, Message::Pressed)._boxed(),
+        };
+        match self.question() {
+            Some(question) => stack![shown, question]._boxed(),
+            None => shown,
         }
     }
 
@@ -1672,6 +1752,10 @@ impl Editor {
                 column![self.tab_bar(), legend(), key_focus(self.graph())]
                     .spacing(style::GAP)
                     ._boxed()
+            }
+            PaneKind::Graphs => {
+                let _span = profile::span("view.graphs");
+                self.graphs_panel()
             }
             PaneKind::Inspector => {
                 let _span = profile::span("view.inspector");
@@ -2520,7 +2604,7 @@ mod tests {
         assert_eq!(edited(&editor), "meadow");
     }
 
-    /// The panes of the main window from left to right, with their
+    /// The panes of the main window from left to right and then down, with their
     /// widths, in a grid 1000 wide.
     fn panes(editor: &Editor) -> Vec<(PaneKind, f32)> {
         let regions = editor
@@ -2529,12 +2613,12 @@ mod tests {
             .pane_regions(0.0, 0.0, iced::Size::new(1000.0, 600.0));
         let mut panes: Vec<_> = regions
             .iter()
-            .map(|(pane, region)| (*editor.panes.get(*pane).unwrap(), region.x, region.width))
+            .map(|(pane, region)| (*editor.panes.get(*pane).unwrap(), *region))
             .collect();
-        panes.sort_by(|a, b| a.1.total_cmp(&b.1));
+        panes.sort_by(|(_, a), (_, b)| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
         panes
             .into_iter()
-            .map(|(kind, _, width)| (kind, width.round()))
+            .map(|(kind, region)| (kind, region.width.round()))
             .collect()
     }
 
@@ -2545,41 +2629,49 @@ mod tests {
 
     #[test]
     fn a_pane_popped_out_docks_back_where_it_was() {
-        use PaneKind::{Graph, Inspector, Viewport};
+        use PaneKind::{Graph, Graphs, Inspector, Viewport};
         let (mut editor, _) = Editor::new();
-        let start = panes(&editor);
-        assert_eq!(
-            start,
-            [(Viewport, 320.0), (Graph, 435.0), (Inspector, 245.0)]
-        );
+        let sides = [(Graph, 435.0), (Inspector, 245.0)];
+        let mut start = vec![(Viewport, 320.0), (Graphs, 320.0)];
+        start.extend(sides);
+        assert_eq!(panes(&editor), start);
+        dock_back(&mut editor, &[Viewport, Graphs, Graph, Inspector]);
 
-        // From an edge, from the middle, and the other edge.
-        for kind in [Viewport, Graph, Inspector] {
-            let _ = editor.update(Message::PopOut(pane_of(&editor, kind)));
-            let shown: Vec<_> = panes(&editor).into_iter().map(|(kind, _)| kind).collect();
-            assert_eq!(shown.len(), 2);
+        // Without the one below it, the viewport is beside both others.
+        let _ = editor.update(Message::PopOut(pane_of(&editor, Graphs)));
+        assert_eq!(panes(&editor)[1..], sides);
+        dock_back(&mut editor, &[Viewport, Graph, Inspector]);
+    }
+
+    /// Pops each of `kinds` out and docks it back, which has to leave the panes as
+    /// they were.
+    fn dock_back(editor: &mut Editor, kinds: &[PaneKind]) {
+        let start = panes(editor);
+        for &kind in kinds {
+            let _ = editor.update(Message::PopOut(pane_of(editor, kind)));
+            let shown: Vec<_> = panes(editor).into_iter().map(|(kind, _)| kind).collect();
+            assert_eq!(shown.len(), start.len() - 1);
             assert!(!shown.contains(&kind));
-            let window = editor.popped[0].window;
+            let window = editor.popped.last().unwrap().window;
             let _ = editor.update(Message::WindowClosed(window));
-            assert!(editor.popped.is_empty());
-            assert_eq!(panes(&editor), start, "{kind:?} docked back elsewhere");
+            assert_eq!(panes(editor), start, "{kind:?} docked back elsewhere");
         }
     }
 
     #[test]
     fn the_last_pane_stays_in_the_main_window() {
         let (mut editor, _) = Editor::new();
-        for kind in [PaneKind::Viewport, PaneKind::Graph] {
+        for kind in [PaneKind::Graphs, PaneKind::Viewport, PaneKind::Graph] {
             let _ = editor.update(Message::PopOut(pane_of(&editor, kind)));
         }
         let _ = editor.update(Message::PopOut(pane_of(&editor, PaneKind::Inspector)));
         assert_eq!(panes(&editor).len(), 1);
-        assert_eq!(editor.popped.len(), 2);
-        // Both come back, whichever closes first.
-        for _ in 0..2 {
+        assert_eq!(editor.popped.len(), 3);
+        // All come back, whichever closes first.
+        for _ in 0..3 {
             let _ = editor.update(Message::WindowClosed(editor.popped[0].window));
         }
-        assert_eq!(panes(&editor).len(), 3);
+        assert_eq!(panes(&editor).len(), 4);
     }
 
     /// The main window at (100, 50), 1280 by 720.
@@ -2611,11 +2703,11 @@ mod tests {
         // Let go on nothing inside the window: it stays.
         drag_pane(&mut editor, PaneKind::Viewport, Point::new(640.0, 30.0));
         assert!(editor.popped.is_empty() && editor.picked.is_none());
-        assert_eq!(panes(&editor).len(), 3);
+        assert_eq!(panes(&editor).len(), 4);
 
         // Right of the window: a window of its own, its bar under the cursor.
         drag_pane(&mut editor, PaneKind::Viewport, Point::new(1400.0, 300.0));
-        assert_eq!(panes(&editor).len(), 2);
+        assert_eq!(panes(&editor).len(), 3);
         let popped = &editor.popped[0];
         assert_eq!(popped.kind, PaneKind::Viewport);
         let at = Point::new(100.0 + 1400.0, 50.0 + 300.0) - HELD_AT;
@@ -2628,7 +2720,8 @@ mod tests {
         let _ = editor.update(Message::PaneDragged(pane_grid::DragEvent::Picked { pane }));
         let _ = editor.update(Message::Pointer(editor.main, Point::new(300.0, 900.0)));
         let _ = editor.update(Message::Released(editor.main));
-        assert_eq!(panes(&editor), [(PaneKind::Graph, 1000.0)]);
+        let left = [(PaneKind::Graphs, 320.0), (PaneKind::Graph, 680.0)];
+        assert_eq!(panes(&editor), left);
         assert_eq!(editor.popped[1].kind, PaneKind::Inspector);
         // The grid saying so after changes nothing.
         let _ = editor.update(Message::PaneDragged(pane_grid::DragEvent::Canceled {
@@ -2665,7 +2758,7 @@ mod tests {
         let _ = editor.update(Message::Released(window));
         let _ = editor.update(Message::WindowClosed(window));
         assert!(editor.popped.is_empty());
-        assert_eq!(panes(&editor).len(), 3);
+        assert_eq!(panes(&editor).len(), 4);
     }
 
     #[test]
@@ -2673,7 +2766,7 @@ mod tests {
         let (mut editor, _) = Editor::new();
         let texture = editor.document.add_node("material.texture", [0.0, 0.0]);
         let image = |editor: &Editor| editor.document.input_text(texture, "image").unwrap().0;
-        let bricks = editor.project.join("textures").join("bricks.png");
+        let bricks = editor.saving.folder().join("textures").join("bricks.png");
         let pick = |graph: &str, file: Option<&PathBuf>| {
             Message::ImagePicked(graph.into(), texture.raw(), "image".into(), file.cloned())
         };
@@ -2682,7 +2775,7 @@ mod tests {
         let _ = editor.update(pick("tube", Some(&bricks)));
         assert_eq!(image(&editor), "textures/bricks.png");
         assert!(editor.edits.is_empty());
-        assert_eq!(editor.folder, Some(editor.project.join("textures")));
+        assert_eq!(editor.folder, Some(editor.saving.folder().join("textures")));
         // Closing the dialog changes nothing.
         let _ = editor.update(pick("tube", None));
         assert_eq!(image(&editor), "textures/bricks.png");
@@ -2690,7 +2783,10 @@ mod tests {
         // Picked while another graph came to be edited: neither changes.
         let _ = editor.update(Message::Open("fence".into()));
         let before = editor.document.to_json();
-        let _ = editor.update(pick("tube", Some(&editor.project.join("other.png"))));
+        let _ = editor.update(pick(
+            "tube",
+            Some(&editor.saving.folder().join("other.png")),
+        ));
         assert_eq!(editor.document.to_json(), before);
         assert!(editor.note.is_some());
     }
@@ -2703,7 +2799,7 @@ mod tests {
         let _ = editor.update(Message::Brightness(1.0));
         assert_eq!(editor.document.environment(), None);
 
-        let file = |editor: &Editor, name: &str| Some(editor.project.join(name));
+        let file = |editor: &Editor, name: &str| Some(editor.saving.folder().join(name));
         let _ = editor.update(Message::LightPicked(file(&editor, "a.hdr")));
         assert_eq!(
             editor.document.environment(),
@@ -2722,7 +2818,7 @@ mod tests {
     #[test]
     fn closing_the_last_active_tab_edits_the_one_before() {
         let (mut editor, _) = Editor::new();
-        let _ = editor.update(Message::NewGraph);
+        let _ = editor.update(Message::Graphs(Graphs::New));
         let new = editor.document.current().to_string();
         assert_eq!(graphs(&editor), ["tube", new.as_str()]);
         let _ = editor.update(Message::TabClosed(1));
@@ -2747,7 +2843,7 @@ mod tests {
     fn keys_take_steps_back_unless_a_field_took_them() {
         use iced::{event::Status, keyboard::Modifiers};
         let window = window::Id::unique();
-        let undo = |key, modifiers, status| undo_event(press(key, modifiers), status, window);
+        let undo = |key, modifiers, status| key_event(press(key, modifiers), status, window);
         let (command, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
         assert!(matches!(
             undo("z", command, Status::Ignored),
@@ -2759,6 +2855,9 @@ mod tests {
         }
         assert!(undo("z", Modifiers::empty(), Status::Ignored).is_none());
         assert!(undo("z", command, Status::Captured).is_none());
+        // Saving works from a field as well.
+        let save = undo("s", command, Status::Captured);
+        assert!(matches!(save, Some(Message::File(File::Save))));
     }
 
     #[test]
@@ -2789,7 +2888,7 @@ mod tests {
         let node = editor.document.graph().nodes().next().unwrap().0;
         let _ = editor.update(Message::Deleted(vec![node.raw()]));
         let _ = editor.update(Message::Open("fence".into()));
-        let _ = editor.update(Message::NewGraph);
+        let _ = editor.update(Message::Graphs(Graphs::New));
         assert_eq!(graphs(&editor), ["tube", "fence", "graph"]);
 
         // The new graph is gone, and its tab with it.

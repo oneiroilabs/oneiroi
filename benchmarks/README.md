@@ -48,7 +48,8 @@ cargo run --release -p oneiroi-bench --bin costs
 runs every node on the CPU and compares how long that takes with what the node
 says. It marks what is more than four times off.
 
-[placing.md](placing.md) is the history of what the choice costs.
+[placing.md](placing.md) is the history of what the choice costs. [executor.md](executor.md)
+is the one of the GPU executor itself.
 
 ## Baselines
 

@@ -62,8 +62,8 @@ for SSAO and generated environment maps.
 
 ## Panes, tabs and windows
 
-- The viewport is on the left, the graph in the middle, the inspector on the
-  right. Panes can be moved, and popped out into windows of their own by a
+- The viewport is on the left with the list of graphs below it, the graph in the
+  middle, the inspector on the right. Panes can be moved, and popped out into windows of their own by a
   button or by dragging.
 - A pane docks **where it was before**, not where it is dropped.
 - Each open graph is a tab with its own camera and selection.
@@ -108,15 +108,48 @@ other hosts can have them too.
 - **Fields have their own undo** while they are typed into. Once a field is left, all
   that was typed in it is one step.
 
-Which nodes are selected and where one looks at a graph are not steps. Loading a file
+Which nodes are selected and where one looks at a graph are not steps. Opening a file
 starts with none.
+
+## Graphs
+
+Every graph of the file is in one list, which is always there: a real scene has
+dozens, and a menu in the toolbar shows neither how they belong together nor what
+nobody uses. The buttons of a graph appear under the cursor, so a row stays one
+line.
+
+- **A new name goes everywhere.** A node which is a graph finds it by its name, so
+  renaming changes every graph which uses it, in one step to take back. The programs
+  do not depend on the name, so nothing runs again.
+- **A graph which is used can not be deleted.** The row says who uses it, and leads
+  there. Taking it out would leave broken nodes in graphs nobody looks at.
+  Deleting asks nothing, because it can be taken back.
+- **A copy is used by nobody.** It is opened, to change it at once. The copy of
+  `tree 2` is `tree 3`.
+- The document keeps who uses what until an edit changes how nodes are shown, so
+  dragging a value does not search through all graphs.
+- **Only the rows on the screen are made.** With 530 graphs, making all of them took
+  3.4 ms of every frame in a debug build, and 0.2 ms like this.
 
 ## Files
 
-- An image under the folder of `graph.json` is stored with a relative path, so
-  that a project can be moved.
-- The light around the scene is saved in `graph.json`, beside the graphs. It is
-  never part of a graph, so changing it runs no node.
+- A file holds a whole library: every graph and the light around the scene. The
+  light is never part of a graph, so changing it runs no node.
+- An image under the folder of the file is stored with a relative path, so that a
+  project can be moved. **Save as** in another folder names all images from
+  there, in the steps of undo as well. The images themselves are not copied.
+- **Unsaved work is marked, and nothing replaces it unasked.** The mark goes away
+  when the steps since saving are taken back: every step has a number, and what is
+  saved is one of them. Comparing the graphs would find a value typed back to what
+  it was as well, but would cost time on every frame.
+- The question is in our own window. The dialogs for messages of the system
+  need a program on Linux which is often missing.
+- **A copy of unsaved work** is written ten seconds after an edit, on another
+  thread, into a folder of the user and never next to the file. The editor holds a
+  lock beside it while it runs. The next start offers every copy whose lock nobody
+  holds, so several editors at once do not take each other for crashed.
+- The scripted run which measures the editor asks nothing and leaves nothing
+  behind.
 - Reading files never holds up the interface. If several are picked in a row,
   the last one wins.
 - Files are picked in the dialog of the system.
@@ -171,4 +204,8 @@ stable. As both use the same types of widgets, it can still be added later.
 | More storage buffers in the fork, for materials on copies | The buffers of the shape were not needed in fragment shaders, so it fits the limit |
 | Undo by the reverse of every edit | Every new edit needs its reverse, and a wrong one damages the graph. Whole graphs are small enough |
 | Undo inside each method of the document | Each new method could forget it, and one gesture can call several |
+| Saving into the file by itself | An artist who only tries something out would lose what was there. The copy is for crashes |
+| The number of a process to tell whether its editor still runs | Numbers are given out again, so a copy could stay hidden or be offered while its editor runs |
+| Names for people beside a fixed number for each graph | Renaming would touch one graph only, but a file could not be read or merged by hand, and hosts ask for graphs by name |
+| Undoing a new name by the reverse one | A broken node which already asked for a graph of that name would be renamed back along with the others |
 | A pause in time as the end of a step | A slow drag would be cut in two, and two quick clicks would be one |

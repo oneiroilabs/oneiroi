@@ -8,7 +8,7 @@
 #[path = "../../oneiroi-wgpu/tests/common/mod.rs"]
 mod common;
 
-use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
+use glam::{Affine3A, Mat3, Mat4, Quat, Vec2, Vec3};
 use oneiroi_core::{
     material::{Faces, Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry, SingleStep},
@@ -18,7 +18,7 @@ use oneiroi_core::{
 use oneiroi_nodes::{
     instance::{Placement, Shape},
     nurbs_surface::NurbsPatch,
-    primitive::dim3::{Plane, Sphere, Torus},
+    primitive::dim3::{Frame, Plane, Sphere, Torus},
     surface::Surface,
 };
 use oneiroi_render::Renderer;
@@ -335,6 +335,127 @@ fn compare<S: Shape>(
         assert_eq!(front.looked_at, all.looked_at, "{name}");
         assert_eq!(front.triangles < all.triangles, flat, "{name}");
     }
+}
+
+/// More patches than a view could look at, whose records alone would not fit into
+/// what a device binds: everything is drawn all the same. Every patch is there
+/// many times in the same place, so the picture is the one of a single time.
+#[test]
+fn more_patches_than_can_be_looked_at_are_all_drawn() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    // Next to each other, and one of a negative size, which mirrors it.
+    let planes = [
+        Plane::at(Frame::IDENTITY, Vec2::new(2.0, 1.5)),
+        Plane::at(Frame::IDENTITY, Vec2::new(-1.0, 0.5)),
+    ];
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&planes[..]);
+    let single_step = (drawable.single_step)(&shape);
+    let rows = sheets();
+    let limit = device.limits().max_storage_buffer_binding_size;
+    let record = 4 * oneiroi_wgpu::shader::LOD_RECORD_WORDS;
+    let patches = limit / record + 1;
+    let times = patches.div_ceil((rows.len() * planes.len()) as u64) as usize;
+    let many: Vec<u32> = shape.repeat(times);
+    let view = Mat4::perspective_infinite_reverse_rh(0.9, WIDTH as f32 / HEIGHT as f32, 0.01)
+        * Mat4::look_at_rh(Vec3::new(9.0, 2.0, 7.0), Vec3::ZERO, Vec3::Y);
+    for faces in [Faces::Both, Faces::Front] {
+        let mut scene = Scene::new(&device, &queue, drawable, &rows, shape.clone());
+        scene.faces = faces;
+        let once = scene.draw(view, single_step);
+        let mut scene = Scene::new(&device, &queue, drawable, &rows, many.clone());
+        scene.faces = faces;
+        let many = scene.draw(view, single_step);
+        eprintln!(
+            "{faces:?}: {} and {} triangles, looked at {} and {}",
+            once.triangles, many.triangles, once.looked_at, many.looked_at
+        );
+        let covered = once.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+        assert!(covered > 300, "{faces:?}: little was drawn, {covered}");
+        assert!(many.pixels == once.pixels, "{faces:?}: another picture");
+        match faces {
+            Faces::Both => assert_eq!(many.triangles, once.triangles * times as u32),
+            // The small ones which face away are left to the rasterizer.
+            Faces::Front => assert!(many.triangles > once.triangles * times as u32),
+        }
+    }
+}
+
+/// Far away only some of many copies are drawn, larger: together they cover as
+/// much of the picture as all of them would, from any distance.
+#[test]
+fn far_copies_are_fewer_and_cover_as_much() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    // Squares which face the camera, spread out so that few are in front of
+    // others, over much more than is seen.
+    let side = 0.1f32;
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(side, side)]);
+    let single_step = (drawable.single_step)(&shape);
+    const ACROSS: usize = 160;
+    let apart = 0.4f32;
+    let rows: Vec<CopyRow> = (0..ACROSS * ACROSS)
+        .map(|index| {
+            let at = Vec2::new((index % ACROSS) as f32, (index / ACROSS) as f32);
+            let at = (at - ACROSS as f32 / 2.0) * apart;
+            let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+            row.transform = Similarity {
+                rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
+                offset: at.extend(0.0),
+                scale: 1.0,
+            };
+            row
+        })
+        .collect();
+    let scene = Scene::new(&device, &queue, drawable, &rows, shape.clone());
+    // One in four, too few to leave any out.
+    let few: Vec<CopyRow> = rows.iter().step_by(4).copied().collect();
+    let few_scene = Scene::new(&device, &queue, drawable, &few, shape);
+    let mut drawn = Vec::new();
+    // How many pixels across the sphere around each is, and what it draws.
+    for pixels in [8.0f32, 4.0, 3.0, 1.5] {
+        // As wide as `pixels` for the diagonal of a square.
+        let height = side * 2.0f32.sqrt() * HEIGHT as f32 / pixels;
+        let width = height * WIDTH as f32 / HEIGHT as f32;
+        let view = Mat4::orthographic_rh(
+            -width / 2.0,
+            width / 2.0,
+            -height / 2.0,
+            height / 2.0,
+            40.0,
+            0.1,
+        ) * Mat4::look_at_rh(Vec3::Z * 9.0, Vec3::ZERO, Vec3::Y);
+        let picture = scene.draw(view, single_step);
+        let covered = picture.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+        let part = covered as f32 / picture.pixels.len() as f32;
+        let seen = (width / apart) * (height / apart);
+        let copies = picture.triangles as f32 / 2.0 / seen;
+        eprintln!("{pixels} pixels: {part} covered, {copies} of the copies");
+        let expected = (side / apart).powi(2);
+        assert!(
+            (part / expected - 1.0).abs() < 0.12,
+            "{pixels} pixels: {part} covered instead of {expected}"
+        );
+        drawn.push(copies);
+        let all = few_scene.draw(view, single_step).triangles as f32 / 2.0;
+        assert!(
+            (all / (seen / 4.0) - 1.0).abs() < 0.15,
+            "{all} of {} drawn, though there are few",
+            seen / 4.0
+        );
+    }
+    // All of them close up, then fewer and fewer.
+    assert!((drawn[0] - 1.0).abs() < 0.1, "{drawn:?}");
+    assert!(drawn.is_sorted_by(|a, b| a > b), "{drawn:?}");
+    assert!(drawn[3] < 0.15, "{drawn:?}");
 }
 
 /// Small patches of an instance which is itself large: some can be far

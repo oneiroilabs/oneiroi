@@ -8,6 +8,14 @@ use super::{
 };
 use crate::background::PipelineCache;
 
+/// Copies fewer pixels across are thinned out, see
+/// [`CullArgs::thin_pixels`]: about where copies on points fade out as well.
+const THIN_PIXELS: f32 = 6.0;
+
+/// Fewer copies than that are all drawn. They take little time, and are more
+/// often things of their own, like the posts of a fence, than leaves.
+const THIN_COPIES: u32 = 1 << 13;
+
 /// The pipelines which find the copies worth drawing, see
 /// [`shader::cull`]. The same for every type.
 #[derive(Clone)]
@@ -91,7 +99,7 @@ impl Culling {
         Self {
             spheres: Self::storage(device, "Oneiroi Spheres", 16),
             uploaded: Vec::new(),
-            visible: Self::storage(device, "Oneiroi Visible", 4),
+            visible: Self::storage(device, "Oneiroi Visible", 12),
             indirect: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Oneiroi Indirect"),
                 size: CULL_WORDS * 4,
@@ -114,7 +122,7 @@ impl Culling {
 
     /// Makes the buffers large enough for `rows` copies and `spheres`.
     pub(super) fn fit(&mut self, device: &wgpu::Device, rows: u32, spheres: usize) {
-        let visible = 4 * (1 + rows as u64);
+        let visible = 4 * (1 + 2 * rows as u64);
         if self.visible.size() < visible {
             self.visible = Self::storage(device, "Oneiroi Visible", visible.next_power_of_two());
         }
@@ -167,10 +175,14 @@ impl DrawStage {
             rows: copied.count,
             slots: copied.slots,
             vertices,
+            thin_pixels: match preparing.auto() {
+                Some(_) if copied.together() >= THIN_COPIES => THIN_PIXELS,
+                _ => 0.0,
+            },
             places_offset: copied.places_offset,
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
-            _padding: [0; 2],
+            _padding: 0,
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.cull.as_ref().expect("the view waited for it");
