@@ -74,6 +74,7 @@ impl Plugin for OneiroiPlugin {
             );
         light::build(app);
         textures::build(app);
+        app.add_systems(First, oneiroi::gpu::frame);
         render::build(app);
         shadows::build(app);
     }

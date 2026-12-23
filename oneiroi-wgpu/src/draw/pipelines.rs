@@ -340,7 +340,7 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return compile(device, self.target, self.cache, drawable, kind);
         };
-        let make = || compile(device, self.target, self.cache, drawable, kind);
+        let make = || crate::probe(&format!("draw {} {kind:?}", drawable.ty.name), || compile(device, self.target, self.cache, drawable, kind));
         let shared = shared.of(self.target);
         shared.draw.get(DrawKey::new(drawable, kind), make)
     }
@@ -354,7 +354,7 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return compile_material(device, self.target, self.cache, job);
         };
-        let make = || compile_material(device, self.target, self.cache, job);
+        let make = || crate::probe(&format!("material {} {:?} {:?} {:x}", job.drawable.ty.name, job.key.draw.kind, job.key.pass, job.key.structure), || compile_material(device, self.target, self.cache, job));
         shared.of(self.target).materials.get(job.key, make)
     }
 
@@ -624,7 +624,7 @@ fn build(
         ..Default::default()
     };
     let pipeline = if mesh {
-        device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
+        crate::probe("  create_mesh_pipeline", || device.create_mesh_pipeline(&wgpu::MeshPipelineDescriptor {
             label: Some(drawable.ty.name),
             layout: Some(&pipeline_layout),
             // The prepass already lays out what every mesh shader draws.
@@ -640,9 +640,9 @@ fn build(
             multisample,
             multiview: None,
             cache: cache.map(|cache| cache.get((wgsl, target, "ms_main", tag, faces))),
-        })
+        }))
     } else {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        crate::probe("  create_render_pipeline", || device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(drawable.ty.name),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -661,7 +661,7 @@ fn build(
             multisample,
             multiview_mask: None,
             cache: cache.map(|cache| cache.get((wgsl, target, "vs_main", tag, faces))),
-        })
+        }))
     };
     let lod = match variant {
         Variant::Default(Some(prepass)) => Some(LodPipelines {

@@ -45,3 +45,26 @@ pub fn instance_flags() -> wgpu::InstanceFlags {
 pub fn instance_backends() -> wgpu::Backends {
     wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY)
 }
+
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+fn now() -> f64 { START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() }
+/// Throwaway: what takes how long, and on which thread.
+pub fn probe<T>(what: &str, run: impl FnOnce() -> T) -> T {
+    let from = now();
+    let done = run();
+    let t = std::thread::current();
+    eprintln!("PROBE,{from:.3},{:.3},{} {:?},{what}", now() - from, t.name().unwrap_or("?"), t.id());
+    done
+}
+/// Throwaway: the first time something is drawn in some way, and long frames.
+pub fn shown(what: String) {
+    static SEEN: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if SEEN.lock().unwrap().insert(what.clone()) { eprintln!("SHOWN,{:.3},{what}", now()); }
+}
+/// Throwaway: once per frame.
+pub fn frame() {
+    static LAST: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
+    let (at, mut last) = (now(), LAST.lock().unwrap());
+    if at - *last > 0.05 { eprintln!("FRAME,{at:.3},{:.3}", at - *last); }
+    *last = at;
+}

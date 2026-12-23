@@ -149,14 +149,14 @@ impl Prepass {
             source: wgpu::ShaderSource::Wgsl(wgsl.into()),
         });
         let pipeline = |entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            crate::probe(&format!("  {entry}"), || device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pipeline_layout),
                 module: &module,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
                 cache: cache.map(|cache| cache.get((wgsl, entry))),
-            })
+            }))
         };
         Self {
             views,
