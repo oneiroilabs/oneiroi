@@ -2739,15 +2739,28 @@ fn fixed_steps_stand_in_for_the_detail() {
         .registry
         .drawable(&<TubePatch as oneiroi_core::types::DataType>::INFO)
         .unwrap();
+    // The thread which compiles stops after each shader until a frame is drawn
+    // with it. Else the last one can be there before the frame which is to go
+    // without it.
+    let (compiled, wait_compiled) = std::sync::mpsc::channel();
+    let (go, wait_go) = std::sync::mpsc::channel::<()>();
+    let wait_go = std::sync::Mutex::new(wait_go);
+    renderer.stage.wake_when_compiled(move || {
+        let _ = compiled.send(());
+        let _ = wait_go.lock().unwrap().recv();
+    });
     renderer.stage.compile_in_background(&scene.device, [tube]);
     let view = scene.auto(0.25, LodColors::Shaded);
     let stand_in = loop {
+        wait_compiled.recv().expect("it never showed up");
         let picture = scene.drawn(&mut renderer, view);
         if renderer.stage.has_prepared() {
             break picture;
         }
-        assert!(renderer.stage.compiling(), "it never showed up");
+        go.send(()).unwrap();
     };
+    assert!(renderer.stage.compiling());
+    drop(go);
     renderer.stage.wait_for_pipelines();
     let picked = scene.drawn(&mut renderer, view);
     assert_ne!(stand_in, picked, "nothing stood in");
