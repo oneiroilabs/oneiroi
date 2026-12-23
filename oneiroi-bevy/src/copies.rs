@@ -1,5 +1,5 @@
 //! Finds the instances which look alike: which show shapes of the same types with
-//! the same materials. They are drawn as copies, in a single view for each camera
+//! materials which only differ in their values. They are drawn as copies, in a single view for each camera
 //! and shadow map: a view takes compute passes, bind groups and draws of its own,
 //! whatever it shows.
 
@@ -51,6 +51,9 @@ pub struct Part {
     pub copies: JoinedCopies,
     /// In the materials of the first instance.
     pub material: Option<u32>,
+    /// Where the constants of the material of each shape are, if they are not the
+    /// same for all.
+    looks: Vec<u32>,
     /// Where the shapes are, in the words.
     shapes: Handle,
 }
@@ -128,7 +131,7 @@ impl Copies {
                 self.words
                     .extend(bytemuck::cast::<_, [u32; ROW_WORDS]>(CopyRow {
                         transform,
-                        group: JoinedCopies::group(shapes.len() - 1),
+                        group: shapes.len() as u32 - 1,
                         // To a material all of them are the first of one, as on
                         // their own.
                         first: 0,
@@ -143,6 +146,7 @@ impl Copies {
                     .extend(JoinedCopies::of(placed).map(|copies| Part {
                         copies,
                         material: first.material,
+                        looks: looks_of(&shapes, at),
                         shapes: Handle::default(),
                     }));
             }
@@ -172,7 +176,7 @@ impl Copies {
             len: (group.of.len() * ROW_WORDS) as u32,
         };
         let buffer = self.buffer.as_ref()?;
-        Some(part.copies.source(buffer, rows, part.shapes))
+        Some(part.copies.source(buffer, rows, part.shapes, &part.looks))
     }
 
     /// Hands the words to the GPU, if any changed.
@@ -195,6 +199,22 @@ impl Copies {
             queue.write_buffer(buffer, 0, bytemuck::cast_slice(&self.words));
         }
         self.uploaded.clone_from(&self.words);
+    }
+}
+
+/// Where the constants of the material of the value at `at` are in each of
+/// `shapes`, or nothing if all have the same.
+fn looks_of(shapes: &[&Drawn], at: usize) -> Vec<u32> {
+    let constants = |drawn: &&Drawn| -> Vec<u32> {
+        let look = drawn.look.as_ref();
+        let material = look.and_then(|look| look.copies[at].material);
+        let constants = drawn.constants_of(material).iter();
+        constants.map(|(_, at)| at.offset).collect()
+    };
+    let all: Vec<Vec<u32>> = shapes.iter().map(constants).collect();
+    match all.windows(2).all(|pair| pair[0] == pair[1]) {
+        true => Vec::new(),
+        false => all.concat(),
     }
 }
 

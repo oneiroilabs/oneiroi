@@ -100,7 +100,7 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
     let _ = writeln!(out, "{COPIES_WGSL}");
     let _ = writeln!(
         out,
-        "struct Placed {{\n    shape: {shape},\n    transform: Similarity,\n    // Of the copy, the same from frame to frame.\n    number: u32,\n}}\n
+        "struct Placed {{\n    shape: {shape},\n    transform: Similarity,\n    // Of the copy, the same from frame to frame.\n    number: u32,\n    group: u32,\n}}\n
 
 fn copy_row(index: u32) -> {row} {{
     let base = copy_args.rows_offset + index * {row_words}u;
@@ -128,7 +128,7 @@ fn element(index: u32) -> Placed {{
     let row = copy_row(at);
     let base = args.offset + copy_group_start(row.group) + index % copy_args.slots * {words}u;
     let number = select(at, row.first, copy_args.numbered != 0u);
-    return Placed({read}, row.transform, number);
+    return Placed({read}, row.transform, number, row.group);
 }}
 ",
         shape = shape.wgsl,
@@ -204,7 +204,7 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
         let _ = writeln!(
             out,
             "fn surface_split_from(placed: Placed) -> Placed {{
-    return Placed(shape_surface_split_from(placed.shape), placed.transform, placed.number);
+    return Placed(shape_surface_split_from(placed.shape), placed.transform, placed.number, placed.group);
 }}
 "
         );
@@ -397,6 +397,9 @@ pub struct DrawMaterial<'a> {
     /// [`Generated::textures`](oneiroi_core::material::Generated::textures).
     pub textures: u32,
     pub images: Images,
+    /// Whether every group of what is copied has constants of its own, see
+    /// [`MATERIAL_BINDING`]. Only for copies.
+    pub looks: bool,
     /// What lights it: WGSL of whoever draws, see [`HOST_LIGHT_GROUPS`].
     /// Without, it is drawn in its own colour, lit or not.
     pub host: Option<&'a str>,
@@ -459,6 +462,9 @@ pub enum Images {
 /// there; the shader reads the four from there on. The shader
 /// reads constants right where the graph left them, so a constant which
 /// changes is never copied.
+///
+/// With [`DrawMaterial::looks`] the words the constants start at follow behind all
+/// of that, those of each group of what is copied after those of the one before.
 pub const MATERIAL_BINDING: u32 = 11;
 
 /// Where all pages constants of materials are in are bound for
@@ -523,7 +529,7 @@ pub(super) fn vertex_output(
     @location(2) @interpolate(flat) meshlet: u32,"
         );
     }
-    if material.is_none() {
+    let Some(material) = material else {
         let _ = writeln!(
             out,
             "}}
@@ -532,8 +538,15 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
 "
         );
         return;
-    }
+    };
     let copies = element == "Placed";
+    let (look, set_look) = match material.looks {
+        true => (
+            "    @location(10) @interpolate(flat) look: u32,\n",
+            "    (*out).look = shape.group;\n",
+        ),
+        false => ("", ""),
+    };
     let _ = writeln!(
         out,
         "    @location(3) world: vec3<f32>,
@@ -543,10 +556,10 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
     @location(7) @interpolate(flat) origin: vec3<f32>,
     @location(8) rest_normal: vec3<f32>,
     @location(9) meters: vec2<f32>,
-}}
+{look}}}
 
 fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<f32>, point: SurfacePoint) {{
-    (*out).world = point.position;
+{set_look}    (*out).world = point.position;
     (*out).uv = uv;
     (*out).meters = surface_meters(shape, uv);"
     );
@@ -581,6 +594,10 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
 /// interface, the material itself and `fs_main`, which lights what the
 /// material says the surface is.
 pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
+    let look = match material.looks {
+        true => "    material_look = input.look;\n",
+        false => "",
+    };
     let discard = match material.settings.alpha_mode {
         AlphaMode::Opaque => "",
         AlphaMode::Mask => {
@@ -627,7 +644,7 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
 {wgsl}
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
-    let world = vec4<f32>(input.world, 1.0) * args.world;
+{look}    let world = vec4<f32>(input.world, 1.0) * args.world;
     let normal = placed_normal(input.normal);
     var pixel: MaterialInput;
     pixel.world_position = world;
@@ -643,7 +660,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
 {discard}{shade}
 }}",
         wgsl = material.wgsl,
-        constants = material_constants(material.images),
+        constants = material_constants(material),
         images = material_images(material),
     );
     // What casts shadows only needs depth, and only a mask has to compute
@@ -654,7 +671,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
             "
 @fragment
 fn fs_depth(input: VertexOutput) {{
-    let world = vec4<f32>(input.world, 1.0) * args.world;
+{look}    let world = vec4<f32>(input.world, 1.0) * args.world;
     let normal = placed_normal(input.normal);
     var pixel: MaterialInput;
     pixel.world_position = world;
@@ -675,9 +692,10 @@ fn fs_depth(input: VertexOutput) {{
 /// How a draw shader reads the constants of its material where they are,
 /// see [`MATERIAL_BINDING`]: `fn material_constant(index)` of the
 /// material: the same for every pixel of a draw, so read once for all of
-/// them, and all the loads at once.
-fn material_constants(images: Images) -> String {
-    let pages = match images {
+/// them, and all the loads at once. Only with [`DrawMaterial::looks`] each pixel
+/// reads the ones of its group.
+fn material_constants(material: DrawMaterial<'_>) -> String {
+    let pages = match material.images {
         Images::Bindless => format!(
             "struct MaterialPage {{
     words: array<u32>,
@@ -715,20 +733,45 @@ fn material_word(page: u32, at: u32) -> u32 {{
             out
         }
     };
+    let at = match material.looks {
+        false => "fn material_at(index: u32) -> u32 {
+    return material_table[index].y;
+}"
+        .to_owned(),
+        true => format!(
+            "// The group the pixel is of.
+var<private> material_look: u32;
+
+fn material_at(index: u32) -> u32 {{
+    let at = material_look * {constants}u + index;
+    return material_table[{first}u + at / 4u][at % 4u];
+}}",
+            constants = material.constants,
+            // Behind the entries of the constants and the images.
+            first = material.constants
+                + match material.images {
+                    Images::Bindless => material.textures,
+                    Images::Slots => 0,
+                },
+        ),
+    };
     format!(
         "@group(0) @binding({MATERIAL_BINDING}) var<storage, read> material_table: array<vec4<u32>>;
 {pages}
+
+{at}
 
 // All four words, whatever the constant has: a material reads only the
 // ones its constant has, and the rest of the loads goes once this is
 // inlined, so that a single value costs a single load.
 fn material_constant(index: u32) -> vec4<f32> {{
-    let entry = material_table[index];
+    let page = material_table[index].x;
+    let at = material_at(index);
     return bitcast<vec4<f32>>(vec4<u32>(
-        material_word(entry.x, entry.y),
-        material_word(entry.x, entry.y + 1u),
-        material_word(entry.x, entry.y + 2u),
-        material_word(entry.x, entry.y + 3u),
+        material_word(page, at),
+        material_word(page, at + 1u),
+        material_word(page, at + 2u),
+        material_word(page, at + 3u),
     ));
 }}"
     )
@@ -749,6 +792,7 @@ pub fn bake(wgsl: &str, constants: u32, textures: u32) -> String {
         constants,
         textures,
         images: Images::Slots,
+        looks: false,
         host: None,
     });
     format!(

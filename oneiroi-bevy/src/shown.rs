@@ -28,7 +28,7 @@ type ShapeKey = (ContentKey, ContentKey);
 type ValueKeys = Vec<(Option<ContentKey>, Option<ShapeKey>)>;
 
 /// What entities have to have in common to be drawn in one view: all but where
-/// they are and the elements of their shapes. Of each value they show, in the
+/// they are, the elements of their shapes and the values of their materials. Of each value they show, in the
 /// order of [`DrawnLook::copies`].
 #[derive(PartialEq, Eq, Hash)]
 struct LookKey(Vec<(&'static str, u32, u32, Option<MaterialKey>)>);
@@ -37,7 +37,8 @@ struct LookKey(Vec<(&'static str, u32, u32, Option<MaterialKey>)>);
 struct MaterialKey {
     structure: u64,
     settings: MaterialSettings,
-    constants: Vec<ContentKey>,
+    /// Only the pages the constants are in: where in them is up to each shape.
+    pages: Vec<u32>,
     images: Box<[Option<Handle<Image>>]>,
 }
 
@@ -53,6 +54,14 @@ pub struct Known {
     /// same values can still have other materials.
     drawn: HashMap<(ProgramId, ValueKeys), Weak<Drawn>>,
     looks: HashMap<LookKey, Weak<Look>>,
+}
+
+impl Drawn {
+    /// Where the constants of `material` are.
+    pub fn constants_of(&self, material: Option<u32>) -> &[(Buffer, store::Handle)] {
+        let of = material.and_then(|at| self.materials[at as usize].as_ref());
+        of.map_or(&[], |of| &self.constants[of.constants.clone()])
+    }
 }
 
 impl Known {
@@ -274,7 +283,7 @@ fn place(
         })
         .collect::<Option<_>>()?;
     let materials: Vec<Option<DrawnMaterial>> = materials;
-    let look = look_of(store, gpu, known, registry, items, &materials);
+    let look = look_of(store, gpu, known, registry, items, (&materials, &constants));
     Some(Drawn {
         look,
         views,
@@ -290,7 +299,7 @@ fn look_of(
     known: &mut Known,
     registry: &NodeRegistry,
     items: &DrawItems,
-    materials: &[Option<DrawnMaterial>],
+    (materials, constants): (&[Option<DrawnMaterial>], &[(Buffer, store::Handle)]),
 ) -> Option<DrawnLook> {
     let copies = items.drawn.iter().map(|item| {
         let drawable = PlacedCopies::drawable(registry, &item.drawable.ty)?;
@@ -302,12 +311,15 @@ fn look_of(
     let copies: Vec<DrawnCopies> = copies.collect::<Option<_>>()?;
     let key = copies.iter().map(|DrawnCopies { placed, material }| {
         let material = material.and_then(|at| {
-            let of = items.materials[at as usize].as_ref()?;
+            let drawn = materials[at as usize].as_ref()?;
             Some(MaterialKey {
-                structure: of.structure,
-                settings: of.settings,
-                constants: of.constants.clone(),
-                images: materials[at as usize].as_ref()?.images.clone(),
+                structure: drawn.structure,
+                settings: drawn.settings,
+                pages: constants[drawn.constants.clone()]
+                    .iter()
+                    .map(|(_, at)| at.page)
+                    .collect(),
+                images: drawn.images.clone(),
             })
         });
         // Every copy of a view has room for as many patches as the largest, so

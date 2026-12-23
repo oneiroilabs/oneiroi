@@ -933,7 +933,8 @@ fn an_image_seen_from_afar_is_smooth() {
     assert_eq!(off, 0);
 }
 
-/// Entities which look alike are drawn at once, whatever their shapes, and look exactly like each
+/// Entities which look alike are drawn at once, whatever their shapes and the
+/// values of their materials, and look exactly like each
 /// drawn on its own: where they are, how they are turned, where the holes of
 /// their material are and what it reads of the place, and in their shadows.
 #[test]
@@ -976,9 +977,13 @@ fn entities_which_look_alike_are_drawn_at_once() {
     graph.connect(sphere, "surface", set, "shape").unwrap();
     graph.connect(look, "material", set, "material").unwrap();
     graph.add_output("surface", set, "shape").unwrap();
-    // Shapes of different sizes have the same look.
-    let programs = [1.0f32, 0.8, 1.2].map(|radius| {
+    // Shapes of different sizes and with other values in their material still look
+    // alike: how much of a metal it is, and how large its holes are.
+    let programs = [(1.0f32, 0.0f32, 0.5f32), (0.8, 1.0, 0.2), (1.2, 0.5, 0.8)];
+    let programs = programs.map(|(radius, metallic, cutoff)| {
         graph.set(sphere, "radius", radius).unwrap();
+        graph.set(look, "metallic", metallic).unwrap();
+        graph.set(look, "alpha_cutoff", cutoff).unwrap();
         add_graph(&mut studio.oneiroi(), &graph)
     });
 
@@ -1056,10 +1061,10 @@ fn entities_which_look_alike_are_drawn_at_once() {
     assert!(changed > 200, "only {changed} pixels changed");
 }
 
-/// Entities whose materials differ in no more than a value are not drawn as if
-/// they looked alike.
+/// Entities whose materials differ in no more than a value are drawn at once as
+/// well, each in its own colour.
 #[test]
-fn another_colour_is_another_look() {
+fn entities_of_other_colours_are_drawn_at_once() {
     let _one = one_at_a_time();
     let mut studio = Studio::new(Msaa::Off);
     let mut graph = Graph::new("sphere in a colour");
@@ -1087,5 +1092,5 @@ fn another_colour_is_another_look() {
     assert_eq!(at(SIZE / 2 - 38), [255, 0, 0, 255]);
     assert_eq!(at(SIZE / 2), [0, 255, 0, 255]);
     assert_eq!(at(SIZE / 2 + 38), [255, 0, 0, 255]);
-    assert_eq!(render::views(&studio.app), 2);
+    assert_eq!(render::views(&studio.app), 1);
 }

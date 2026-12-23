@@ -116,6 +116,9 @@ pub(super) struct MaterialKey {
     pub(super) pass: Pass,
     /// How images are got at, which changes the layout.
     pub(super) images: Images,
+    /// Whether each group of what is copied has constants of its own: reading
+    /// them costs every pixel more.
+    pub(super) looks: bool,
     /// The [`HostLight::id`] of what lights it, 0 for nothing and for depth.
     pub(super) host: u64,
 }
@@ -221,6 +224,7 @@ pub(super) fn compile_material(
         constants: job.constants,
         textures: job.textures,
         images: job.images,
+        looks: job.key.looks,
         host: job.host.as_ref().map(|host| &*host.wgsl),
     };
     // Images bound with every draw are bindings of their own.

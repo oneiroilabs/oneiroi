@@ -19,6 +19,7 @@ use super::{
     DrawStage,
     bound::whole,
     pipelines::{DrawKey, Kind, MaterialJob, MaterialKey, OPAQUE_DEPTH, Pass, Source},
+    prepare::Preparing,
 };
 use crate::{
     background::Background,
@@ -90,12 +91,15 @@ pub(super) struct MaterialShape {
     settings: MaterialSettings,
     constants: u32,
     textures: u32,
+    /// Whether each group of what is copied has constants of its own.
+    looks: bool,
 }
 
 /// The entry of a constant of a material in the table of a view, see
 /// [`MATERIAL_BINDING`]: which page it is in, and the word it starts at. The
 /// entry of an image has where it is in the array of all images in its first
-/// word.
+/// word. Behind them are the [`Copies::looks`](super::Copies::looks), four to an
+/// entry.
 pub(super) type ConstantRef = [u32; 4];
 
 /// Every page constants of materials were read from, in the order they
@@ -167,6 +171,7 @@ impl UsedMaterial {
             settings: self.settings,
             constants: self.constants.len() as u32,
             textures: self.images.len() as u32,
+            looks: false,
         }
     }
 
@@ -425,14 +430,15 @@ impl DrawStage {
     /// is no mask, is drawn without one.
     pub(super) fn material_pipeline(
         &mut self,
-        index: usize,
-        device: &wgpu::Device,
-        drawable: &Drawable,
+        preparing: &Preparing<'_>,
         kind: Kind,
         pass: Pass,
     ) -> Option<MaterialKey> {
-        let shape = self.used(index).map(UsedMaterial::shape);
-        self.material_key(device, drawable, kind, pass, shape)
+        let shape = self.used(preparing.index).map(|used| MaterialShape {
+            looks: !preparing.looks.is_empty(),
+            ..used.shape()
+        });
+        self.material_key(preparing.device, &preparing.drawable, kind, pass, shape)
     }
 
     /// [`DrawStage::material_pipeline`] of a material of `shape`, or of
@@ -463,6 +469,7 @@ impl DrawStage {
             structure,
             pass,
             images: access,
+            looks: structure != OPAQUE_DEPTH && shape.as_ref().is_some_and(|shape| shape.looks),
             host: self.host_id(pass),
         };
         if let Some(pipeline) = self.materials.get(&key) {
@@ -534,6 +541,7 @@ impl DrawStage {
                             structure,
                             pass,
                             images: access,
+                            looks: false,
                             host: self.host_id(pass),
                         };
                         if self.materials.contains_key(&key)
@@ -628,13 +636,18 @@ impl DrawStage {
     /// ones it has without, and the copies of its constants.
     pub(super) fn material_draw(
         &mut self,
-        index: usize,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        preparing: &Preparing<'_>,
         key: MaterialKey,
         entries: &[wgpu::BindGroupEntry<'_>],
         base: &super::view::BindKey,
     ) -> Option<MaterialDraw> {
+        let Preparing {
+            index,
+            device,
+            queue,
+            looks,
+            ..
+        } = *preparing;
         let pipeline = self.materials.get(&key)?.as_ref()?;
         let slot = &mut self.views[index];
         // The shared depth of what is no mask reads no constants.
@@ -667,6 +680,11 @@ impl DrawStage {
         if !used.constant_refs(access, &mut self.pages, &mut pages, &mut table) {
             return None;
         }
+        table.extend(looks.chunks(4).map(|offsets| {
+            let mut entry = [0; 4];
+            entry[..offsets.len()].copy_from_slice(offsets);
+            entry
+        }));
         let images = self.images.as_ref().expect("made above");
         let slots: Vec<ImageId> = match access {
             Access::Bindless => Vec::new(),

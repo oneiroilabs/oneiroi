@@ -29,9 +29,6 @@ const MIN_PIXELS: f32 = 1.0;
 /// The radius around something nobody knows the size of.
 const EVERYWHERE: f32 = 1e18;
 
-/// The sphere around nothing.
-const NOTHING: [f32; 4] = [0.0, 0.0, 0.0, -1.0];
-
 /// A value the GPU draws as it is. For copies, `key` is their rows and
 /// `shape` the elements and offsets of the shape they refer to.
 #[derive(Debug, Clone, Copy)]
@@ -183,7 +180,7 @@ impl ShapeSummary {
                 let group = &words[range.start * stride..range.end * stride];
                 match (drawable.bounds)(group) {
                     Some((center, radius)) => center.extend(radius).to_array(),
-                    None => NOTHING,
+                    None => [0.0, 0.0, 0.0, -1.0],
                 }
             })
             .collect();
@@ -332,6 +329,7 @@ impl Placed {
                 shape,
                 min_pixels: MIN_PIXELS,
                 numbered: false,
+                looks: &[],
             }),
         }
     }
@@ -440,8 +438,7 @@ impl JoinedCopies {
             let all = &mut joined.elements.1.len;
             *all = (*all).max(offset + len);
             joined.groups.extend([offset, offset + len]);
-            // What is between one and the next is a group nobody copies.
-            joined.spheres.extend([value.sphere, NOTHING]);
+            joined.spheres.push(value.sphere);
             joined.slots = joined.slots.max(value.slots);
             // The worst of all of them holds for each.
             let both = joined.single_step.zip(value.single_step);
@@ -453,12 +450,6 @@ impl JoinedCopies {
         Some(joined)
     }
 
-    /// The [`group`](oneiroi_core::types::CopyRow::group) of the rows of the
-    /// value which was `index`th.
-    pub fn group(index: usize) -> u32 {
-        2 * index as u32
-    }
-
     /// What has to be at the `groups` of [`JoinedCopies::source`].
     pub fn groups(&self) -> &[u32] {
         &self.groups
@@ -466,12 +457,16 @@ impl JoinedCopies {
 
     /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view) takes to
     /// draw one for each [`CopyRow`](oneiroi_core::types::CopyRow) at `rows`,
-    /// both in `buffer`. Materials know each by the `first` of its row.
+    /// both in `buffer`. The [`group`](oneiroi_core::types::CopyRow::group) of a
+    /// row is which of the values it shows, and materials know each by its
+    /// `first`. `looks` says where the constants of each value are, see
+    /// [`Copies::looks`].
     pub fn source<'a>(
         &'a self,
         buffer: &'a wgpu::Buffer,
         rows: Handle,
         groups: Handle,
+        looks: &'a [u32],
     ) -> DrawSource<'a> {
         DrawSource::Copies(Copies {
             rows: (buffer, rows),
@@ -486,6 +481,7 @@ impl JoinedCopies {
             // None is left out for its size on its own either.
             min_pixels: 0.0,
             numbered: true,
+            looks,
         })
     }
 }
