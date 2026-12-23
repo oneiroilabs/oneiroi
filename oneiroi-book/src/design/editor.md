@@ -40,7 +40,7 @@ of the camera. We keep our own because:
   (RX 7800 XT, `benchmarks/entities.md`), on top of what iced takes.
 - **Start time:** Bevy compiles all of its pipelines again at every start. The
   editor keeps its own on disk where the backend can.
-- **What the editor has and the plugin does not:** baked materials, a shadow map
+- **What the editor has and the plugin does not:** a shadow map
   which is kept, colours by detail, a budget of triangles and times of passes.
 - **Dependencies:** 504 crates instead of 313, and a breaking release of Bevy
   every three to five months, which could hold up the editor too.

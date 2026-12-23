@@ -26,6 +26,8 @@ use oneiroi::{
     material::{ColorSpace, TextureDecl},
 };
 
+use crate::bakes::Bakes;
+
 /// The images of everything which is shown, by what materials call them.
 #[derive(Default)]
 pub struct Textures(HashMap<(Arc<str>, ColorSpace), Handle<Image>>);
@@ -101,6 +103,20 @@ fn extract_changes(
 }
 
 impl GpuTextures {
+    /// The number of the change `image` is from, `0` for none. `None` while it is
+    /// loaded.
+    pub fn change(
+        &mut self,
+        image: ImageOf,
+        loaded: &RenderAssets<GpuImage>,
+        (device, queue): (&RenderDevice, &RenderQueue),
+    ) -> Option<u64> {
+        match image {
+            ImageOf::Asset(image) => Some(self.get(image, loaded, device, queue)?.0),
+            ImageOf::Nothing | ImageOf::Baked(..) => Some(0),
+        }
+    }
+
     /// The image `id`, and the number of the change it is from. `None` while
     /// it is loaded.
     fn get(
@@ -168,9 +184,36 @@ fn view_of(
     Some(copy.create_view(&first))
 }
 
-/// Which of the images of a stage is which of Bevy.
+/// An image a material reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImageOf {
+    /// It names none.
+    Nothing,
+    Asset(AssetId<Image>),
+    /// One of those a material is baked into: the
+    /// [key](crate::shown::DrawnBake::key) of the bake, and which it is.
+    Baked(u64, u8),
+}
+
+impl From<&Option<Handle<Image>>> for ImageOf {
+    fn from(image: &Option<Handle<Image>>) -> Self {
+        match image {
+            Some(image) => Self::Asset(image.id()),
+            None => Self::Nothing,
+        }
+    }
+}
+
+/// Where the images are which materials read.
+pub type Sources<'a> = (
+    &'a mut GpuTextures,
+    &'a RenderAssets<GpuImage>,
+    Option<&'a Bakes>,
+);
+
+/// Which of the images of a stage is which.
 #[derive(Default)]
-pub struct StageTextures(HashMap<AssetId<Image>, StageTexture>);
+pub struct StageTextures(HashMap<ImageOf, StageTexture>);
 
 struct StageTexture {
     at: ImageId,
@@ -184,17 +227,18 @@ impl StageTextures {
     /// there is none or it can not be read.
     pub fn id(
         &mut self,
-        image: Option<AssetId<Image>>,
+        image: ImageOf,
         images: &mut Images,
-        textures: &mut GpuTextures,
-        loaded: &RenderAssets<GpuImage>,
+        (textures, loaded, bakes): Sources<'_>,
         (device, queue): (&RenderDevice, &RenderQueue),
     ) -> ImageId {
-        let Some(image) = image else {
-            return ImageId::CHECKER;
+        let found = match image {
+            ImageOf::Nothing => return ImageId::CHECKER,
+            ImageOf::Asset(image) => textures.get(image, loaded, device, queue),
+            ImageOf::Baked(key, at) => bakes.and_then(|bakes| bakes.view(key, at)),
         };
         let known = self.0.get_mut(&image);
-        let Some((change, view)) = textures.get(image, loaded, device, queue) else {
+        let Some((change, view)) = found else {
             // Loaded again: the one before is still there.
             return known.map_or(ImageId::CHECKER, |known| {
                 known.used = true;

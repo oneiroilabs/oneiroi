@@ -37,6 +37,7 @@ use oneiroi::{
     types::DataType,
 };
 
+mod bakes;
 mod copies;
 mod global;
 mod graph;
@@ -75,6 +76,7 @@ impl Plugin for OneiroiPlugin {
         light::build(app);
         textures::build(app);
         render::build(app);
+        bakes::build(app);
         shadows::build(app);
     }
 }
@@ -111,6 +113,10 @@ pub struct Oneiroi {
     /// How many 32-bit words of results are kept around before the ones
     /// nobody uses anymore are dropped.
     pub budget_words: u64,
+    /// How many bytes of images materials are baked into at most. A material which
+    /// only depends on where on a surface it is costs three reads then, however many
+    /// nodes it has. 0 bakes only where a graph asks for it.
+    pub bake_bytes: u64,
 }
 
 impl Default for Oneiroi {
@@ -129,6 +135,7 @@ impl Default for Oneiroi {
             error: 0.5,
             // 256 MiB
             budget_words: 1 << 26,
+            bake_bytes: oneiroi::gpu::bake::BAKE_BUDGET,
         }
     }
 }
@@ -206,6 +213,7 @@ impl Oneiroi {
     fn attach(&mut self, device: &RenderDevice, queue: &RenderQueue) {
         let executor = self.engine.executor_mut();
         executor.attach(device.wgpu_device().clone(), (**queue).clone());
+        self.known.images = oneiroi::gpu::images::image_access(device.wgpu_device());
         if let Some(gpu) = executor.gpu_mut() {
             gpu.compile_in_background(self.registry.iter());
         }
