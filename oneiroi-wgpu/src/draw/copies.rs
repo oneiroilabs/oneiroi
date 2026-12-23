@@ -32,6 +32,7 @@ pub struct Copies<'a> {
 pub struct CopiedShape<'a> {
     pub elements: (&'a wgpu::Buffer, Handle),
     pub groups: (&'a wgpu::Buffer, Handle),
+    pub offsets: GroupOffsets,
     /// A sphere around each group: center and radius, a negative radius
     /// for a group without anything in it.
     pub spheres: &'a [[f32; 4]],
@@ -41,6 +42,14 @@ pub struct CopiedShape<'a> {
     pub single_step: Option<SingleStep>,
     /// How many elements its longest group has.
     pub slots: u32,
+}
+
+/// What the offsets of the groups of a [`CopiedShape`] count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupOffsets {
+    Elements,
+    /// Words, so that groups can start anywhere in the page of the elements.
+    Words,
 }
 
 /// What the shaders of a view read of its copies.
@@ -92,13 +101,17 @@ impl DrawStage {
             rows: count,
             groups_offset: shape.groups.1.offset,
             groups: shape.groups.1.len,
-            elements: shape.elements.1.len / words,
+            words: shape.elements.1.len,
             slots: shape.slots,
             reach: reach(shape.spheres),
             single_step_error: shape.single_step.map_or(-1.0, |step| step.error),
             longest_line: shape.single_step.map_or(0.0, |step| step.longest_line),
             numbered: copies.numbered as u32,
-            _padding: [0; 2],
+            group_words: match shape.offsets {
+                GroupOffsets::Elements => words,
+                GroupOffsets::Words => 1,
+            },
+            _padding: 0,
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let culling = self.views[preparing.index]

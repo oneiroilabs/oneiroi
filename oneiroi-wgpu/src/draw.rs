@@ -16,7 +16,7 @@ mod uniforms;
 mod view;
 mod work;
 
-pub use copies::{CopiedShape, Copies};
+pub use copies::{CopiedShape, Copies, GroupOffsets};
 pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::{HostLight, SharedPipelines};
 pub use prepare::DrawSource;

@@ -27,18 +27,16 @@ use oneiroi::{
         ViewMaterial, ViewSlice,
         images::ImageId,
         shader::{HOST_LIGHT_GROUPS, LodColors},
-        wgpu::Buffer,
     },
     material::{MaterialSettings, default_material, standard_material},
     node::{Drawable, Topology},
-    store,
 };
 
 use crate::{
     Oneiroi, OneiroiInstance,
     copies::Copies,
     light::BevyLight,
-    shown::{Drawn, DrawnCopies, DrawnView},
+    shown::{Drawn, DrawnView},
     textures::{GpuTextures, StageTextures},
 };
 
@@ -354,14 +352,11 @@ impl Extracted {
         let alone = self.copies.alone.iter().map(|&at| &self.instances[at]);
         let alone = alone.filter(|instance| seen(instance));
         let groups = self.copies.groups.iter();
-        let groups = groups.map(|group| &self.instances[self.copies.of(group)[0]]);
-        let groups = groups.filter(|instance| seen(instance));
+        let groups = groups.filter(|group| seen(&self.instances[self.copies.of(group)[0]]));
         let views = alone
             .map(|instance| instance.drawn.views.len())
             .sum::<usize>()
-            + groups
-                .map(|instance| instance.drawn.copies.as_ref().map_or(0, Vec::len))
-                .sum::<usize>();
+            + groups.map(|group| group.parts.len()).sum::<usize>();
         views as u32
     }
 
@@ -388,19 +383,24 @@ impl Extracted {
                 continue;
             }
             let first = *index;
-            if let (Some(copies), Some(rows)) = (&drawn.copies, self.copies.rows(group)) {
-                let parts = copies.iter().map(|copies| Part::copied(copies, rows));
-                prepare_parts(stage, index, on, drawn, parts, from, kind, image);
-                if (first..*index).all(|index| stage.is_complete(index)) {
-                    continue;
-                }
+            let parts = group.parts.iter().filter_map(|part| {
+                Some(Part {
+                    drawable: &part.copies.drawable,
+                    source: self.copies.source(group, part)?,
+                    slices: vec![(0, part.material)],
+                })
+            });
+            prepare_parts(stage, index, on, drawn, parts, from, kind, image);
+            if (first..*index).all(|index| stage.is_complete(index)) {
+                continue;
             }
             // On their own until the shaders for copies are there.
             for index in first..*index {
                 stage.clear_view(index);
             }
             *index = first;
-            stage.share_split_room((first + same.len() * drawn.views.len()) as u32);
+            let views = same.iter().map(|&at| self.instances[at].drawn.views.len());
+            stage.share_split_room((first + views.sum::<usize>()) as u32);
             for &at in same {
                 self.instances[at].prepare(stage, index, on, from, kind, image);
             }
@@ -443,14 +443,6 @@ impl<'a> Part<'a> {
             drawable: &view.placed.drawable,
             source: view.placed.source(),
             slices: slices.map(|(&first, &of)| (first, of)).collect(),
-        }
-    }
-
-    fn copied(copies: &'a DrawnCopies, rows: (&'a Buffer, store::Handle)) -> Self {
-        Self {
-            drawable: &copies.placed.drawable,
-            source: copies.placed.source(rows),
-            slices: vec![(0, copies.material)],
         }
     }
 }

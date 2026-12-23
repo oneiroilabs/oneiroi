@@ -16,8 +16,7 @@ while a game runs: see [Files](./files.md).
    where it is. That `Arc` holds the values in the store, so the render world can
    be a frame behind on a thread of its own.
 3. **Prepare:** each camera has a `DrawStage` of its own, with a view for every
-   value which is shown, however many entities show it, see
-   [below](#many-entities).
+   look, however many entities have it, see [below](#many-entities).
 4. **Main pass:** the compute work of the stage is recorded, then a render pass
    into Bevy's colour and depth, right **before** the pass of Bevy's meshes.
    What surfaces hide of the skybox is not shaded then, and Bevy's pass resolves
@@ -146,9 +145,9 @@ By AMD's RDNA Performance Guide:
 - *Avoid just in time compilation of PSOs*: cameras and shadow maps share their
   pipelines, so each is compiled once.
 
-**What it costs:** a view in each map for whatever is shown, as many entities as
-show it. A sun with four cascades makes four of them, a point light six, see
-[many entities](#many-entities). With hundreds of entities which all differ that is
+**What it costs:** a view in each map for every look, as many entities as have
+it. A sun with four cascades makes four of them, a point light six, see
+[many entities](#many-entities). With hundreds of materials that is
 what gets expensive first. Keeping a map while neither its light nor anything in it
 moves, as the editor does, would help those.
 
@@ -193,30 +192,35 @@ and submitting that work, 18 % into preparing the views and 1 % into evaluating 
 graphs (samples of a release build on Linux, on a device in software). Each entity
 was a view for the camera and for each shadow map.
 
-So entities which show the same are **copies of one**, in a single view for each
+So entities which **look alike** are drawn as copies, in a single view for each
 camera and shadow map. It is what draws [instances of a graph](./drawing.md), with
 rows that come from the entities:
 
-- **Who is alike:** entities whose values and materials have the same keys. They
-  share the `Arc` of what they show, so finding them is comparing pointers. They
-  also have to throw shadows alike and be on the same layers.
-- **The rows** of all groups are in one buffer, 40 bytes for each entity. Every
-  camera and every shadow map reads it, and it is only written again if one moved.
-  Which copies a view sees is worked out on the GPU, for each view.
+- **Who looks alike:** entities which show the same types of values, with the same
+  materials down to their constants and images. The shapes themselves may differ:
+  a row names the shape it is of, and shapes are read from wherever they are in
+  their page. Each look is found once when an entity changes, so that comparing
+  two of them in a frame is comparing pointers. Entities also have to throw
+  shadows alike and be on the same layers.
+- **The rows** of all looks are in one buffer, 40 bytes for each entity, with two
+  words for each shape behind them. Every camera and every shadow map reads it, and
+  it is only written again if something in it changed. Which copies a view sees is
+  worked out on the GPU, for each view.
 - **They look the same** as on their own, to the pixel. A material reads the place
   of each copy, the rest position on its shape, and `0` as its number: a random
   value never tells entities apart, or one would change its look when another like
   it appears.
-- **Drawn on their own** are entities nobody is alike to, stretched, sheared and
+- **Drawn on their own** are entities nobody looks like, stretched, sheared and
   mirrored ones, since a row has only one scale, and those which show copies
   already.
+- **Room:** a view keeps as much for each copy as its largest shape needs. Only
+  shapes with about as many patches are together, up to the next power of two, so at
+  most half of it is empty. More than 2^18 patches make another view.
 - **While the shader for copies compiles**, entities are drawn on their own, so
   none is missing or has another material.
-- More than 2^18 patches make another view, or the room for them would be without
-  bounds.
 
 By AMD's RDNA Performance Guide:
-- *Minimize the number of barriers*: a group has one set of buffers which its passes
+- *Minimize the number of barriers*: a look has one set of buffers which its passes
   write and read in turn, instead of one for each entity.
 - *Avoid just in time compilation of PSOs*: the shader for copies of a material is
   compiled on another thread, and nothing waits for it.
@@ -249,7 +253,7 @@ drawn whole, and coarser up close.
 - Copies on points throw no shadow. Their generator makes them for one camera, and
   leaves out what is small to it.
 - Shadow maps are drawn again in every frame, and cost most of it with hundreds of
-  entities which all differ, see below.
+  materials, see below.
 - Lines are not lit, and not tonemapped without `Hdr`.
 - `StandardMaterial` has more than our materials: clearcoat, transmission and
   anisotropy stay at nothing.
@@ -258,11 +262,12 @@ drawn whole, and coarser up close.
   a file which is used as both is what it was asked for first.
 - Not in the prepass, so no SSAO, TAA or contact shadows, see above.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
-- An entity which shows something of its own is a view of its own, for each camera
-  and shadow map, even where it is not in the picture. So is one which is
-  stretched or mirrored, or shows copies, like a tree with instanced leaves.
-- Copies of a group share the room for cut patches, so a large group close to the
-  camera may be coarser than its entities on their own.
+- An entity with a material of its own, even if only a colour differs, is a view of
+  its own, for each camera and shadow map, also where it is not in the picture. So
+  is one which is stretched or mirrored, or shows copies, like a tree with instanced
+  leaves.
+- Entities which look alike share the room for cut patches, so many of them close to
+  the camera may be coarser than its entities on their own.
 - On DX12 many entities are far slower than on Vulkan, and we don't know why yet.
 - On DX12 a first start takes long to look right, though nothing waits for it. In
   the example `tube` (RX 7800 XT) the surfaces were there after 18 s, their materials
@@ -331,4 +336,6 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | A `StandardMaterial` for each of our materials | Its values are uniforms and images. Ours are worked out for each pixel by the graph |
 | Numbering the copies of a group for materials | Each entity would get a random value of its own, but another one whenever one before it appears or goes, and a single entity has none |
 | Stretched entities as copies | A row would need three scales, and a sphere is no sphere then: normals and the size on the screen are worked out for shapes which keep theirs |
+| Only entities which show the very same as copies | Built first. Every tree with another seed was a view of its own again |
+| Buffers which many views share, each bound at its own offset | Fewer buffers for wgpu to keep track of, but as many bind groups, clears and draws. One view for all of them has none of that |
 | Entities as instances of the graph | It would evaluate a graph again for every entity that moves |

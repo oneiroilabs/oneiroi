@@ -175,12 +175,13 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             rows,
             groups_offset,
             groups,
-            elements,
+            words,
             slots,
             reach,
             single_step_error,
             longest_line,
-            numbered; _padding
+            numbered,
+            group_words; _padding
         }
     );
     assert_same_layout!(&cull().unwrap(), CullArgs {
