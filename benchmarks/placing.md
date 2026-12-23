@@ -7,6 +7,29 @@ change. Newest first. `oneiroi-bench` of two commits, starts taking turns:
 cargo run --release -p oneiroi-perf -- build --bin oneiroi-bench <before> <after>
 ```
 
+## 2026-12-23: the prices of the card on an integrated GPU
+
+The Radeon Graphics in a Ryzen 7 7700 with Vulkan, driver 26.12.1, `25da12e`,
+2 starts. How long it takes for the smallest and the largest size, in µs, with
+the time in compute passes on the integrated GPU and, from 2026-12-10, on the
+RX 7800 XT.
+
+| Case | CPU | Device | Integrated, passes | RX 7800 XT, passes |
+|---|---:|---:|---:|---:|
+| nurbs 1 × 32 | 14.0 | 117.7 | 30.4 | 71.7 |
+| nurbs 4096 × 32 | 48178 | 5784 | 4919 | 344.9 |
+| sample 1 × 32 | 9.6 | 87.0 | 6.2 | 10.5 |
+| sample 4096 × 32 | 38370 | 1574 | 1413 | 73.1 |
+| sweep circle 1 × 32 | 2.6 | 94.4 | 5.0 | 10.2 |
+| sweep circle 4096 × 32 | 8404 | 1677 | 1506 | 160.4 |
+| translate 1 × 32 | 1.1 | 76.5 | 1.1 | 1.8 |
+| translate 4096 × 32 | 365.5 | 687.8 | 590.6 | 72.2 |
+
+- Over the 40 edits of these nodes and sizes, and of sweep square, picking by
+  the prices of the card loses 9 µs of 48 ms against always the faster side.
+- **fence 10000 × 1** takes 5.0 ms, where the device alone takes 3.6 and one
+  thread of the CPU 2.8.
+
 ## 2026-12-23: by what the work costs, instead of up to 4096 words on the CPU (#152)
 
 RX 7800 XT with Vulkan, Ryzen 7 7700, builds of `oneiroi-perf`. `5aa2879` (main)
