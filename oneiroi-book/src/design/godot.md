@@ -30,6 +30,12 @@ together is the same as with wgpu. There is no wgpu in the plugin.
 - **The render thread.** Everything else on the `RenderingDevice` which draws has to be
   called there.
 
+One shader crashed AMD's Vulkan driver (32.0.32031.5009) while it was compiled, on an
+RX 7800 XT: `curve.to_curve` of copies of circles, in the search for the row an element
+belongs to. SPIR-V of another version, without names or with other bounds checks,
+crashed as well. The search is written a little differently now and says why. The software
+driver compiled both, so new kernels have to run on a real card too.
+
 Left: timestamps, so levels only show their time on the CPU, and bringing values
 back without waiting.
 
