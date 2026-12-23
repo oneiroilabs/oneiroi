@@ -33,9 +33,9 @@ concurrency:
 
 jobs:
   # On a processor without AVX-512, WARP takes an hour or more instead of a
-  # minute to compile the shaders of the tests which draw. About every fifth
-  # runner has such a processor, and GitHub gives no choice: a job which gets
-  # one leaves the tests to the next. The last one tests on what it gets.
+  # minute to compile the shaders of the tests which draw. GitHub gives no
+  # choice, and on some days most runners have such a processor: a job which
+  # gets one stops after some seconds and leaves the tests to the next.
   first:
     uses: ./.github/workflows/dx12-tests.yml
   second:
@@ -46,5 +46,40 @@ jobs:
     needs: second
     if: needs.second.outputs.tested == 'false'
     uses: ./.github/workflows/dx12-tests.yml
-    with:
-      any-processor: true
+  fourth:
+    needs: third
+    if: needs.third.outputs.tested == 'false'
+    uses: ./.github/workflows/dx12-tests.yml
+  fifth:
+    needs: fourth
+    if: needs.fourth.outputs.tested == 'false'
+    uses: ./.github/workflows/dx12-tests.yml
+  sixth:
+    needs: fifth
+    if: needs.fifth.outputs.tested == 'false'
+    uses: ./.github/workflows/dx12-tests.yml
+  seventh:
+    needs: sixth
+    if: needs.sixth.outputs.tested == 'false'
+    uses: ./.github/workflows/dx12-tests.yml
+  eighth:
+    needs: seventh
+    if: needs.seventh.outputs.tested == 'false'
+    uses: ./.github/workflows/dx12-tests.yml
+  ninth:
+    needs: eighth
+    if: needs.eighth.outputs.tested == 'false'
+    uses: ./.github/workflows/dx12-tests.yml
+  tenth:
+    needs: ninth
+    if: needs.ninth.outputs.tested == 'false'
+    uses: ./.github/workflows/dx12-tests.yml
+  # Nothing was tested, which must not look like a success.
+  no-runner:
+    needs: tenth
+    if: needs.tenth.outputs.tested == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::Not tested: none of ten runners had AVX-512. Re-run all jobs, not only the failed one."
+          exit 1
