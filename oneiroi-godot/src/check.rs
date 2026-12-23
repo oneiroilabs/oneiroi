@@ -200,8 +200,9 @@ fn differ(scalar: Scalar, made: &[u32], expected: &[u32]) -> Option<String> {
     let words = made.iter().zip(expected).enumerate();
     words
         .map(|(word, (a, b))| (word, off(*a, *b)))
-        // Not a number is wrong too.
-        .find(|(_, off)| !(*off <= 1e-4))
+        // Not a number is wrong too. As much as the same test without Godot allows, in
+        // `oneiroi-wgpu/tests/parity.rs`.
+        .find(|(_, off)| !(*off <= 2e-4))
         .map(|(word, off)| format!("word {word} is {off:e} off"))
 }
 
