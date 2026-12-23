@@ -1,11 +1,37 @@
 # Lints and tests of the engine crates. The Godot and C++ hosts are left out:
-# they still run the old engine. Bevy has a workflow of its own.
+# they still run the old engine. Bevy and the tests on DX12 have workflows of
+# their own, which run when something they use changes. This one runs unless
+# only something it does not check changes, so it covers new crates too.
+# Filters are per workflow and not per job: a push to main cancels the run
+# before it, and has to repeat every job of it.
 name: CI
 
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - oneiroi-bevy/**
+      - oneiroi-godot/**
+      - oneiroi-cpp/**
+      - oneiroi-book/**
+      - benchmarks/**
+      - "**.md"
+      - LICENSE-*
+      - .github/workflows/bevy.yml
+      - .github/workflows/dx12.yml
+      - .github/workflows/dx12-tests.yml
   pull_request:
+    paths-ignore:
+      - oneiroi-bevy/**
+      - oneiroi-godot/**
+      - oneiroi-cpp/**
+      - oneiroi-book/**
+      - benchmarks/**
+      - "**.md"
+      - LICENSE-*
+      - .github/workflows/bevy.yml
+      - .github/workflows/dx12.yml
+      - .github/workflows/dx12-tests.yml
   workflow_dispatch:
 
 concurrency:
@@ -39,7 +65,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt
-      - run: cargo fmt --check $PACKAGES -p oneiroi-bevy
+      - run: cargo fmt --check $PACKAGES
 
   clippy:
     runs-on: ubuntu-24.04
@@ -81,20 +107,3 @@ jobs:
         run: cargo test $PACKAGES --no-run
       - name: Run tests
         run: cargo test $PACKAGES --no-fail-fast
-
-  # On a processor without AVX-512, WARP takes an hour or more instead of a
-  # minute to compile the shaders of the tests which draw. About every fifth
-  # runner has such a processor, and GitHub gives no choice: a job which gets
-  # one leaves the tests to the next. The last one tests on what it gets.
-  test-dx12:
-    uses: ./.github/workflows/dx12.yml
-  test-dx12-second:
-    needs: test-dx12
-    if: needs.test-dx12.outputs.tested == 'false'
-    uses: ./.github/workflows/dx12.yml
-  test-dx12-third:
-    needs: test-dx12-second
-    if: needs.test-dx12-second.outputs.tested == 'false'
-    uses: ./.github/workflows/dx12.yml
-    with:
-      any-processor: true
