@@ -81,3 +81,8 @@ Any benchmark can be measured which draws one case and heeds two
 variables: with `ONEIROI_PERF_TIMES` it writes the `Times` of its passes to
 that file and exits, with `ONEIROI_PERF_HOLD` it draws for that many
 seconds and exits.
+
+## Entities in Bevy
+
+[entities.md](entities.md) is the history of what many entities cost in the Bevy
+plugin.

@@ -206,7 +206,9 @@ rows that come from the entities:
   words for each shape behind them. Every camera and every shadow map reads it, and
   it is only written again if something in it changed. Which copies a view sees is
   worked out on the GPU, for each view.
-- **They look the same** as on their own, to the pixel. A material reads the place
+- **They look the same** as on their own, to the pixel. Only where two entities pass
+  through each other a pixel can be off by 1 of 255, since the one drawn first
+  wins a tie of their depths, and copies are drawn in no fixed order. A material reads the place
   of each copy, the rest position on its shape, and `0` as its number: a random
   value never tells entities apart, or one would change its look when another like
   it appears.
@@ -268,7 +270,8 @@ drawn whole, and coarser up close.
   leaves.
 - Entities which look alike share the room for cut patches, so many of them close to
   the camera may be coarser than its entities on their own.
-- On DX12 many entities are far slower than on Vulkan, and we don't know why yet.
+- On DX12 many views are far slower than on Vulkan, see below. That is left where many
+  entities have a material of their own.
 - On DX12 a first start takes long to look right, though nothing waits for it. In
   the example `tube` (RX 7800 XT) the surfaces were there after 18 s, their materials
   after 22 to 74 s and their shadows after 138 s; on Vulkan after 2, 4 and 12 s.
@@ -292,22 +295,24 @@ RX 7800 XT, Vulkan, 2560×1440, medians in ms of five runs of 500 frames
 Our own light knows neither lamps nor Bevy's shadow maps, so only the first row
 compares the two. Bevy's light costs 0.04 ms more there.
 
-This was measured while every entity was a view of its own, for the camera and for
-each shadow map it is in, four for a sun, six for a lamp:
+Entities which look alike share a view, see [many entities](#many-entities). Before,
+each was a view of its own, for the camera and for each shadow map, four for a sun
+and six for a lamp (2026-12-23, all passes in `benchmarks/entities.md`):
 
-| Scene | CPU frame, ours | CPU frame, Bevy | GPU, casting shadows, ours |
-|---|---|---|---|
-| 500 entities, a sun | 3.5 | 1.4 | |
-| 500 entities, a sun with shadows | 12.5 | 1.5 | 2.1 |
-| 500 entities, a sun and a lamp with shadows | 26 | 2.1 | 7.1 |
-| 2000 entities, a sun with shadows | 56 | 1.9 | 8.8 |
+| Scene | CPU frame, before | CPU frame, now | CPU frame, Bevy | GPU casting shadows, before | now |
+|---|---|---|---|---|---|
+| 500 entities, a sun with shadows | 11.1 | 1.4 | 1.3 | 2.1 | 0.37 |
+| The same, all of different sizes | 11.2 | 1.5 | | 2.1 | 0.38 |
+| 500 entities, a sun and a lamp with shadows | 25.0 | 2.8 | | 7.0 | 0.67 |
+| 2000 entities, a sun with shadows | 50.1 | 2.6 | 1.6 | 8.7 | 0.53 |
 
-So the light is no reason to keep our own, and hundreds of entities with shadows
-are too slow for a game that way. Fewer views is what helps, see
-[many entities](#many-entities).
+The left numbers are still what entities cost whose materials all differ.
 
-One run on DX12: a sphere under a sun takes 0.338 ms against 0.321 of a mesh, but
-500 entities with shadows take 56 ms of GPU time, against 2.7 on Vulkan.
+On DX12 the 500 entities with shadows went from 57 ms of GPU time to 1.0. Half of the
+57 came from the checks of indirect draws Bevy leaves on there, which its own draws
+need: without them it was 31. The rest was compute work, and why that takes so much
+longer than on Vulkan with many views is not known. The main pass still takes twice
+as long as on Vulkan, 0.68 ms.
 
 What these numbers can't tell: the clock of the GPU was not fixed, and it ran faster
 in some scenes. Bevy's meshes have no level of detail, so scenes with many entities
