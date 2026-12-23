@@ -6,8 +6,8 @@ struct CopyArgs {
     // many there are. None at all are a single group of everything.
     groups_offset: u32,
     groups: u32,
-    // How many words the shape has, and elements its longest group.
-    words: u32,
+    // How many elements the shape has, and its longest group.
+    elements: u32,
     slots: u32,
     // How far from its origin the shape reaches, and how far it is off
     // when each of its patches is drawn with a single step, both at scale
@@ -18,10 +18,11 @@ struct CopyArgs {
     longest_line: f32,
     // Whether `first` of a row is the number of its copy.
     numbered: u32,
-    // How many words the offsets of the groups count at a time.
-    group_words: u32,
-    // From the start of one group to that of the next, in offsets.
-    group_step: u32,
+    // Of values in many places, see `places.wgsl`: the words the places and
+    // the values start at, and how many copies each place has room for.
+    places_offset: u32,
+    values_offset: u32,
+    rows_each: u32,
 }
 
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;
@@ -33,21 +34,4 @@ struct CopyArgs {
 
 fn copy_place(t: Similarity, p: vec3<f32>) -> vec3<f32> {
     return quat_rotate(t.rotation, p) * t.scale + t.offset;
-}
-
-// The words of the shape between which the elements of a group are.
-fn copy_group_start(group: u32) -> u32 {
-    if (copy_args.groups == 0u) {
-        return 0u;
-    }
-    let start = copy_groups[copy_args.groups_offset + group * copy_args.group_step];
-    return min(start * copy_args.group_words, copy_args.words);
-}
-
-fn copy_group_end(group: u32) -> u32 {
-    if (copy_args.groups == 0u) {
-        return copy_args.words;
-    }
-    let end = copy_groups[copy_args.groups_offset + group * copy_args.group_step + 1u];
-    return min(end * copy_args.group_words, copy_args.words);
 }

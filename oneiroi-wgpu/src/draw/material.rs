@@ -536,6 +536,11 @@ impl DrawStage {
                     for (structure, pass) in
                         [(material.structure, Pass::Color), (depth, Pass::Depth)]
                     {
+                        // Fixed steps only stand in, without colours, see
+                        // `DrawStage::material_pass`.
+                        if (kind, pass) == (Kind::Fixed, Pass::Color) {
+                            continue;
+                        }
                         let key = MaterialKey {
                             draw: DrawKey::new(drawable, kind),
                             structure,
@@ -602,6 +607,7 @@ impl DrawStage {
                 };
                 source.material(&device, job)
             },
+            self.woken(),
             move || {
                 if let Some(cache) = saved {
                     cache.save_or_warn();

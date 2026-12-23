@@ -11,10 +11,10 @@ use oneiroi_core::{
     shader::{
         ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate, validate_with,
     },
-    types::{CopyRow, DataType},
+    types::{CopyRow, DataType, TypeInfo},
 };
 
-use super::FRUSTUM;
+use super::{FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS};
 
 /// A shader which draws the elements of a [`Drawable`] type straight out
 /// of a page of the store. No vertices are stored anywhere: every one is
@@ -39,13 +39,34 @@ const SURFACE_STAGES: &str = include_str!("wgsl/surface_stages.wgsl");
 
 const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
 const SEEN: &str = include_str!("wgsl/seen.wgsl");
-const PLACED_NORMAL: &str = include_str!("wgsl/placed_normal.wgsl");
+const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
 
 /// What a draw shader of copies has besides the rest: where the rows
 /// and the offsets of the groups of the shape are, and turning.
 const COPIES_WGSL: &str = include_str!("wgsl/copies.wgsl");
+
+const COPY_GROUPS_WGSL: &str = include_str!("wgsl/copy_groups.wgsl");
+
+/// What a shader has besides which goes over values in many places: a
+/// [`Place`] for each, and a [`PlacedValue`] for each of the values.
+const PLACES_WGSL: &str = include_str!("wgsl/places.wgsl");
+
+/// Writes [`PLACES_WGSL`], which reads the words of its table with `word`.
+fn declare_places(out: &mut String, word: &str) {
+    let _ = writeln!(
+        out,
+        "const PLACE_WORDS: u32 = {PLACE_WORDS}u;
+const PLACED_VALUE_WORDS: u32 = {PLACED_VALUE_WORDS}u;
+
+fn place_word(at: u32) -> u32 {{
+    return {word}[at];
+}}
+
+{PLACES_WGSL}"
+    );
+}
 
 /// Writes how a draw shader gets to the elements it draws: the structs, `fn
 /// element(index: u32)` and the functions of the drawable. Returns the
@@ -61,6 +82,9 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
     let _ = writeln!(out, "{ROTATE_WGSL}");
     if drawable.topology == Topology::Surface {
         let _ = writeln!(out, "{SURFACE_POINT}");
+    }
+    if drawable.topology == Topology::Surface || drawable.placed {
+        let _ = writeln!(out, "{WORLD_NORMAL}");
     }
     let ty = &drawable.ty;
     let mut declared = Vec::new();
@@ -98,57 +122,21 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
     declare(out, &mut declared, shape);
     declare(out, &mut declared, ty);
     let _ = writeln!(out, "{COPIES_WGSL}");
-    let _ = writeln!(
-        out,
-        "struct Placed {{\n    shape: {shape},\n    transform: Similarity,\n    // Of the copy, the same from frame to frame.\n    number: u32,\n    group: u32,\n}}\n
-
-fn copy_row(index: u32) -> {row} {{
-    let base = copy_args.rows_offset + index * {row_words}u;
-    return {read_row};
-}}
-
-// Every visible copy has `slots` places for elements, as many as the
-// longest group of the shape has. Those beyond its own group are empty.
-fn element_count() -> u32 {{
-    return visible_copies[0] * copy_args.slots;
-}}
-
-fn copy_of(index: u32) -> {row} {{
-    return copy_row(visible_copies[1u + index / copy_args.slots]);
-}}
-
-fn element_present(index: u32) -> bool {{
-    let row = copy_of(index);
-    let start = copy_group_start(row.group);
-    return start + index % copy_args.slots * {words}u < copy_group_end(row.group);
-}}
-
-fn element(index: u32) -> Placed {{
-    let at = visible_copies[1u + index / copy_args.slots];
-    let row = copy_row(at);
-    let base = args.offset + copy_group_start(row.group) + index % copy_args.slots * {words}u;
-    let number = select(at, row.first, copy_args.numbered != 0u);
-    return Placed({read}, row.transform, number, row.group);
-}}
-",
-        shape = shape.wgsl,
-        row = ty.wgsl,
-        row_words = ty.words,
-        read_row = read_element(ty, "copy_rows", "base"),
-        words = shape.words,
-        read = read_element(shape, "page", "base"),
-    );
+    match drawable.placed {
+        false => declare_copies(out, drawable, shape),
+        true => declare_placed(out, drawable, shape),
+    }
     if lod {
         let _ = writeln!(
             out,
             "// Whether the copy of an element is known to be so small that every
 // patch of it takes a single step.
 fn element_is_small(index: u32) -> bool {{
-    let t = copy_of(index).transform;
-    let scale = abs(t.scale);
+    let sphere = copy_sphere(index);
+    let scale = sphere.w;
     return copy_args.single_step_error >= 0.0
         && lod_is_small(
-            t.offset,
+            sphere.xyz,
             copy_args.reach * scale,
             copy_args.single_step_error * scale,
             copy_args.longest_line * scale,
@@ -188,14 +176,14 @@ fn surface_meters(placed: Placed, uv: vec2<f32>) -> vec2<f32> {
 fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
     let point = shape_surface_at(placed.shape, row, uv);
     return SurfacePoint(
-        copy_place(placed.transform, point.position),
-        quat_rotate(placed.transform.rotation, point.normal),
+        placed_position(placed, point.position),
+        placed_normal(placed, point.normal),
     );
 }
 ",
             Topology::Line =>
                 "fn line_point(placed: Placed, u: f32) -> vec3<f32> {
-    return copy_place(placed.transform, shape_line_point(placed.shape, u));
+    return placed_position(placed, shape_line_point(placed.shape, u));
 }
 ",
         }
@@ -204,7 +192,9 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
         let _ = writeln!(
             out,
             "fn surface_split_from(placed: Placed) -> Placed {{
-    return Placed(shape_surface_split_from(placed.shape), placed.transform, placed.number, placed.group);
+    var split = placed;
+    split.shape = shape_surface_split_from(placed.shape);
+    return split;
 }}
 "
         );
@@ -213,6 +203,158 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
         let _ = writeln!(out, "{}", surface_point("Placed"));
     }
     "Placed"
+}
+
+/// The elements of copies, see [`declare_elements`].
+fn declare_copies(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
+    let ty = &drawable.ty;
+    let _ = writeln!(
+        out,
+        "{COPY_GROUPS_WGSL}
+struct Placed {{
+    shape: {shape},
+    transform: Similarity,
+    // Of the copy, the same from frame to frame.
+    number: u32,
+}}
+
+fn copy_row(index: u32) -> {row} {{
+    let base = copy_args.rows_offset + index * {row_words}u;
+    return {read_row};
+}}
+
+// Every visible copy has `slots` places for elements, as many as the
+// longest group of the shape has. Those beyond its own group are empty.
+fn element_count() -> u32 {{
+    return visible_copies[0] * copy_args.slots;
+}}
+
+fn copy_of(index: u32) -> {row} {{
+    return copy_row(visible_copies[1u + index / copy_args.slots]);
+}}
+
+fn element_present(index: u32) -> bool {{
+    let row = copy_of(index);
+    return copy_group_start(row.group) + index % copy_args.slots < copy_group_end(row.group);
+}}
+
+fn element(index: u32) -> Placed {{
+    let at = visible_copies[1u + index / copy_args.slots];
+    let row = copy_row(at);
+    let base = args.offset + (copy_group_start(row.group) + index % copy_args.slots) * {words}u;
+    let number = select(at, row.first, copy_args.numbered != 0u);
+    return Placed({read}, row.transform, number);
+}}
+
+// Where the copy of an element is, and how much larger than its shape.
+fn copy_sphere(index: u32) -> vec4<f32> {{
+    let t = copy_of(index).transform;
+    return vec4<f32>(t.offset, abs(t.scale));
+}}
+
+fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
+    return copy_place(placed.transform, position);
+}}
+
+fn placed_normal(placed: Placed, normal: vec3<f32>) -> vec3<f32> {{
+    return quat_rotate(placed.transform.rotation, normal);
+}}
+",
+        shape = shape.wgsl,
+        row = ty.wgsl,
+        row_words = ty.words,
+        read_row = read_element(ty, "copy_rows", "base"),
+        words = shape.words,
+        read = read_element(shape, "page", "base"),
+    );
+}
+
+/// The elements of [placed](Drawable::placed) values: a [`Place`] for each, and
+/// at each place the copies the value there is made of, or it itself. Which
+/// copy is `index` of all of them is `place * rows_each + row`, so that nothing
+/// has to be added up or searched, and nothing stores where a copy ends up.
+fn declare_placed(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
+    let ty = &drawable.ty;
+    declare_places(out, "copy_groups");
+    let _ = writeln!(
+        out,
+        "struct Placed {{
+    shape: {shape},
+    // Of its copy on the value which is placed.
+    transform: Similarity,
+    world: mat3x4<f32>,
+    growth: f32,
+    // Which copy of the value it is.
+    number: u32,
+    // Which value it is.
+    look: u32,
+}}
+
+struct PlacedCopy {{
+    place: Place,
+    transform: Similarity,
+    // Between which words its elements are.
+    start: u32,
+    end: u32,
+}}
+
+fn placed_copy(at: u32) -> PlacedCopy {{
+    let place = place_at(copy_args.places_offset, at / copy_args.rows_each);
+    let value = placed_value(copy_args.values_offset, place.value);
+    var transform = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
+    var group = value.groups;
+    if (value.rows != NO_ROWS) {{
+        let base = value.rows + at % copy_args.rows_each * {row_words}u;
+        let row = {read_row};
+        transform = row.transform;
+        group += row.group;
+    }}
+    let words = copy_args.groups_offset + group * 2u;
+    return PlacedCopy(place, transform, copy_groups[words], copy_groups[words + 1u]);
+}}
+
+// Every visible copy has `slots` places for elements, as many as the
+// longest group of all values has. Those beyond its own group are empty.
+fn element_count() -> u32 {{
+    return visible_copies[0] * copy_args.slots;
+}}
+
+fn element_present(index: u32) -> bool {{
+    let copy = placed_copy(visible_copies[1u + index / copy_args.slots]);
+    return copy.start + index % copy_args.slots * {words}u < copy.end;
+}}
+
+fn element(index: u32) -> Placed {{
+    let at = visible_copies[1u + index / copy_args.slots];
+    let copy = placed_copy(at);
+    let base = copy.start + index % copy_args.slots * {words}u;
+    return Placed({read}, copy.transform, copy.place.world, copy.place.growth, at % copy_args.rows_each, copy.place.value);
+}}
+
+// Where the copy of an element is, and how much larger than its shape.
+fn copy_sphere(index: u32) -> vec4<f32> {{
+    let copy = placed_copy(visible_copies[1u + index / copy_args.slots]);
+    let center = vec4<f32>(copy.transform.offset, 1.0) * copy.place.world;
+    return vec4<f32>(center, abs(copy.transform.scale) * copy.place.growth);
+}}
+
+fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
+    return vec4<f32>(copy_place(placed.transform, position), 1.0) * placed.world;
+}}
+
+// About as long as `normal`, or it would be taken for none at all on what is
+// small. The same factor everywhere, so that it is lit as if it were on its own.
+fn placed_normal(placed: Placed, normal: vec3<f32>) -> vec3<f32> {{
+    let turned = world_normal(placed.world, quat_rotate(placed.transform.rotation, normal));
+    return turned / max(placed.growth * placed.growth, 1e-30);
+}}
+",
+        shape = shape.wgsl,
+        row_words = ty.words,
+        read_row = read_element(ty, "copy_rows", "base"),
+        words = shape.words,
+        read = read_element(shape, "page", "base"),
+    );
 }
 
 /// `fn {prefix}surface_meters` of a shape of type `element` where `drawable`
@@ -250,15 +392,54 @@ fn surface_point(element: &str) -> String {
 /// Bound in group 0: binding 0 the page of the rows, 1 a uniform
 /// [`CullArgs`](super::CullArgs), 2 the spheres (`array<vec4<f32>>`, center and radius),
 /// 3 where the visible ones go (`array<atomic<u32>>`, how many and then
-/// which rows; zero the first word before), 4 the indirect buffer.
+/// which rows; zero the first word before), 4 the indirect buffer, 5 the
+/// table of values in many places, see [`Place`], which only the shader of
+/// `placed` copies reads. That is one of its own, so that other copies are
+/// culled with fewer registers.
 ///
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
-pub fn cull() -> Result<String, ShaderError> {
+pub fn cull(placed: bool) -> Result<String, ShaderError> {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     let out = &mut wgsl;
     declare(out, &mut Vec::new(), row);
+    if placed {
+        out.push_str("@group(0) @binding(5) var<storage, read> table: array<u32>;\n");
+        declare_places(out, "table");
+    }
+    let (find, center) = if placed {
+        (
+            format!(
+                "    let place = place_at(args.places_offset, id.x / args.rows_each);
+    let value = placed_value(args.values_offset, place.value);
+    let at = id.x % args.rows_each;
+    if (at >= value.count) {{
+        return;
+    }}
+    var group = value.groups;
+    var t = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
+    if (value.rows != NO_ROWS) {{
+        let row = row_at(value.rows + at * {}u);
+        t = row.transform;
+        group += row.group;
+    }}",
+                row.words
+            ),
+            "    center = vec4<f32>(center, 1.0) * place.world;
+    radius *= place.growth;",
+        )
+    } else {
+        (
+            format!(
+                "    let row = row_at(args.rows_offset + id.x * {}u);
+    let t = row.transform;
+    let group = row.group;",
+                row.words
+            ),
+            "",
+        )
+    };
     let _ = writeln!(
         out,
         "struct CullArgs {{
@@ -269,6 +450,10 @@ pub fn cull() -> Result<String, ShaderError> {
     rows: u32,
     slots: u32,
     vertices: u32,
+    // Of values in many places.
+    places_offset: u32,
+    values_offset: u32,
+    rows_each: u32,
 }}
 
 @group(0) @binding(0) var<storage, read> page: array<u32>;
@@ -277,8 +462,7 @@ pub fn cull() -> Result<String, ShaderError> {
 @group(0) @binding(3) var<storage, read_write> visible: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> indirect: array<u32>;
 
-fn row_at(index: u32) -> {name} {{
-    let base = args.rows_offset + index * {words}u;
+fn row_at(base: u32) -> {name} {{
     return {read};
 }}
 
@@ -289,17 +473,17 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     if (id.x >= args.rows) {{
         return;
     }}
-    let row = row_at(id.x);
-    let sphere = spheres[row.group];
+{find}
+    let sphere = spheres[group];
     if (sphere.w < 0.0) {{
         // An empty group: there is nothing to draw.
         return;
     }}
-    let t = row.transform;
-    let center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
+    var center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
     // Some room for what bulges out between the points the sphere was
     // found with.
-    let radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
+    var radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
+{center}
 
     let m = args.view_projection;
     if (outside(m, center, radius)) {{
@@ -329,7 +513,6 @@ fn cs_finish() {{
 }}
 ",
         name = row.wgsl,
-        words = row.words,
         read = read_element(row, "page", "base"),
     );
     validate("cull", &wgsl)?;
@@ -366,7 +549,7 @@ pub fn draw_with(
     let element = declare_elements(out, drawable, false);
     match drawable.topology {
         Topology::Surface => {
-            vertex_output(out, element, false, material);
+            vertex_output(out, drawable, element, false, material);
             let _ = writeln!(out, "{SURFACE_STAGES}");
             match material {
                 Some(material) => material_fragment(out, material),
@@ -397,8 +580,8 @@ pub struct DrawMaterial<'a> {
     /// [`Generated::textures`](oneiroi_core::material::Generated::textures).
     pub textures: u32,
     pub images: Images,
-    /// Whether every group of what is copied has constants of its own, see
-    /// [`MATERIAL_BINDING`]. Only for copies.
+    /// Whether each value has constants of its own, see [`MATERIAL_BINDING`]. Only
+    /// for [placed](Drawable::placed) ones.
     pub looks: bool,
     /// What lights it: WGSL of whoever draws, see [`HOST_LIGHT_GROUPS`].
     /// Without, it is drawn in its own colour, lit or not.
@@ -464,7 +647,7 @@ pub enum Images {
 /// changes is never copied.
 ///
 /// With [`DrawMaterial::looks`] the words the constants start at follow behind all
-/// of that, those of each group of what is copied after those of the one before.
+/// of that, those of each value after those of the one before.
 pub const MATERIAL_BINDING: u32 = 11;
 
 /// Where all pages constants of materials are in are bound for
@@ -507,6 +690,7 @@ pub const MATERIALS_GROUP: u32 = 1;
 /// a material needs to know of a pixel, or nothing without one.
 pub(super) fn vertex_output(
     out: &mut String,
+    drawable: &Drawable,
     element: &str,
     lod: bool,
     material: Option<DrawMaterial<'_>>,
@@ -539,11 +723,10 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
         );
         return;
     };
-    let copies = element == "Placed";
     let (look, set_look) = match material.looks {
         true => (
             "    @location(10) @interpolate(flat) look: u32,\n",
-            "    (*out).look = shape.group;\n",
+            "    (*out).look = shape.look;\n",
         ),
         false => ("", ""),
     };
@@ -566,26 +749,44 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
     let _ = writeln!(
         out,
         "{}",
-        match copies {
+        match drawable.ty.prototype.map(|_| drawable.placed) {
             // The point on the shape before its copy put it somewhere:
             // the same however the copy is placed.
-            true =>
-                "    let t = shape.transform;
+            Some(placed) => format!(
+                "{}
+    let t = shape.transform;
     let turned_back = vec4<f32>(-t.rotation.xyz, t.rotation.w);
-    (*out).rest = quat_rotate(turned_back, point.position - t.offset) / t.scale;
+    (*out).rest = quat_rotate(turned_back, position - t.offset) / t.scale;
     // Scaling by a negative number turns the normal around as well.
-    (*out).rest_normal = quat_rotate(turned_back, point.normal) * t.scale;
+    (*out).rest_normal = quat_rotate(turned_back, normal) * t.scale;
     (*out).instance = shape.number;
-    (*out).origin = t.offset;
-}
+}}
 ",
-            false =>
-                "    (*out).rest = point.position;
+                match placed {
+                    false =>
+                        "    let position = point.position;
+    let normal = point.normal;
+    (*out).origin = shape.transform.offset;",
+                    // First back to where the value is itself.
+                    true =>
+                        "    let x = shape.world[0];
+    let y = shape.world[1];
+    let z = shape.world[2];
+    let across = mat3x3<f32>(cross(y.xyz, z.xyz), cross(z.xyz, x.xyz), cross(x.xyz, y.xyz));
+    let position = across * (point.position - vec3<f32>(x.w, y.w, z.w)) / dot(x.xyz, across[0]);
+    let normal = point.normal * mat3x3<f32>(
+        vec3<f32>(x.x, y.x, z.x), vec3<f32>(x.y, y.y, z.y), vec3<f32>(x.z, y.z, z.z),
+    );
+    (*out).origin = vec4<f32>(shape.transform.offset, 1.0) * shape.world;",
+                }
+            ),
+            None => "    (*out).rest = point.position;
     (*out).rest_normal = point.normal;
     (*out).instance = 0u;
     (*out).origin = vec3<f32>(0.0);
 }
-",
+"
+            .to_owned(),
         }
     );
 }
@@ -639,13 +840,12 @@ pub(super) fn material_fragment(out: &mut String, material: DrawMaterial<'_>) {
         "{constants}
 {images}
 {MATERIAL_INTERFACE}
-{PLACED_NORMAL}
 {light}
 {wgsl}
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
 {look}    let world = vec4<f32>(input.world, 1.0) * args.world;
-    let normal = placed_normal(input.normal);
+    let normal = world_normal(args.world, input.normal);
     var pixel: MaterialInput;
     pixel.world_position = world;
     pixel.rest_position = input.rest;
@@ -672,7 +872,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {{
 @fragment
 fn fs_depth(input: VertexOutput) {{
 {look}    let world = vec4<f32>(input.world, 1.0) * args.world;
-    let normal = placed_normal(input.normal);
+    let normal = world_normal(args.world, input.normal);
     var pixel: MaterialInput;
     pixel.world_position = world;
     pixel.rest_position = input.rest;
@@ -693,7 +893,7 @@ fn fs_depth(input: VertexOutput) {{
 /// see [`MATERIAL_BINDING`]: `fn material_constant(index)` of the
 /// material: the same for every pixel of a draw, so read once for all of
 /// them, and all the loads at once. Only with [`DrawMaterial::looks`] each pixel
-/// reads the ones of its group.
+/// reads the ones of its value.
 fn material_constants(material: DrawMaterial<'_>) -> String {
     let pages = match material.images {
         Images::Bindless => format!(
@@ -739,7 +939,7 @@ fn material_word(page: u32, at: u32) -> u32 {{
 }"
         .to_owned(),
         true => format!(
-            "// The group the pixel is of.
+            "// The value the pixel is of.
 var<private> material_look: u32;
 
 fn material_at(index: u32) -> u32 {{

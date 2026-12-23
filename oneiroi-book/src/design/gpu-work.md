@@ -58,6 +58,19 @@ passes save work on the CPU but no barriers on the GPU.
 - **What is on screen goes first:** whatever is asked for moves to the front of
   the queue. Before, a tube showed up 21 s late on a laptop, behind types
   nobody had used.
+- **Different pipelines compile at the same time**, also where stages share them,
+  like a camera and its shadow maps. The shared ones were behind one lock which was
+  held while compiling, so four threads took turns, in an order nobody chose: a tube
+  on screen waited behind the materials of shapes which were not in the scene. FXC
+  takes 2 to 4 s for a large shader, so on DX12 the tubes showed up after 59 to
+  126 s and their shadows after 126 to 145 s. Now both take 5 to 6 s (RX 7800 XT,
+  four starts each). Only who asks for the same pipeline waits for it.
+- **A material is asked for along with the shaders of its type**, not once those are
+  there.
+- **Fixed steps stand in** for a surface until the shader which picks its detail is
+  there: 8 by 8 on every patch, without the material. It was 64 by 1 before,
+  the steps of lines, which left a tube without any width. That is as many
+  triangles.
 - **The cache on disk** is written only when a pipeline was compiled which is
   not in it. The keys of its pipelines are kept in a file next to it, because
   AMD's driver returns different bytes on every run.
@@ -79,6 +92,7 @@ passes save work on the CPU but no barriers on the GPU.
 | Reading back in the middle of a flush to find a length | Line and Polyline did this once per node: 13 readbacks in one edit of the palace |
 | Polyline as a NURBS curve, instead of a kernel of its own | Never faster on the GPU: 1.4 against 1.8 ms at 4096 points. 25 to 50 times slower on the CPU |
 | Making the directions of a Polyline on the CPU, as a stage | Where its points come from the GPU it needs a readback. Running small nodes on the CPU as a whole covers the other case |
+| The material on the fixed steps which stand in | On DX12 it takes as long as the one which stays, and holds it up. Compiled up front for every type it was half of the time all materials take |
 | Comparing the pipeline cache with what is on disk | AMD's driver shuffles it on every run |
 | Types aligned to 16 bytes | See [Work on the CPU](./cpu-work.md#alignment-of-the-store) |
 | GL as a backend | AMD's OpenGL driver crashed while a process exited, and GL lacks what Oneiroi needs. `WGPU_BACKEND=gl` still asks for it |

@@ -138,3 +138,7 @@ compiled, as a capture before that shows another frame.
 
 [entities.md](entities.md) is the history of what many entities cost in the Bevy
 plugin.
+
+## The editor
+
+[editor.md](editor.md) is the history of what the interface of the editor costs.

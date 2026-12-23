@@ -159,6 +159,7 @@ pub const CIRCLE_LINE: Drawable = Drawable {
     split: false,
     meters: false,
     scatter: None,
+    placed: false,
 };
 
 node! {

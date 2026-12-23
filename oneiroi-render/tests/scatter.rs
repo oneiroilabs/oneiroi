@@ -25,8 +25,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_render::{Renderer, light::our_light, orbit::OrbitCamera};
 use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, DrawSource, DrawStage, DrawView, GroupOffsets, Scattered,
-    ViewMaterial,
+    AutoDetail, CopiedShape, DrawSource, DrawStage, DrawView, Scattered, ViewMaterial,
     shader::{LodColors, SCATTER_TILES, SCATTER_WANTED},
 };
 use wgpu::util::DeviceExt;
@@ -270,7 +269,6 @@ impl Scene {
                 },
             ),
             shape: CopiedShape {
-                offsets: GroupOffsets::Elements,
                 elements: (
                     &self.shape,
                     Handle {

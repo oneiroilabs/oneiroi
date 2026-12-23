@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use iced::advanced::Widget as _;
 use iced::widget::{
-    button, canvas, checkbox, column, container, markdown, mouse_area, pane_grid, pick_list,
-    responsive, row, scrollable, shader, slider, space, stack, text, text_input, tooltip,
+    canvas, checkbox, column, container, markdown, mouse_area, pane_grid, responsive, row,
+    scrollable, shader, slider, space, stack, text_input, tooltip,
 };
-use iced::{Center, Color, Element, Fill, Length, Point, Shrink, Theme, Vector};
+use iced::{Center, Element, Fill, Length, Point, Shrink, Theme, Vector};
 use iced::{Subscription, Task, window};
 use iced_nodegraph::{
     ColorQuad, EdgeStyle, Keymap, NodeGraph, NodeStyle, Pattern, PinDirection, PinRef,
@@ -16,7 +17,8 @@ use oneiroi_core::material::IMAGE;
 use oneiroi_core::node::Cardinality;
 use oneiroi_editor::curve_edit::CurveEdit;
 use oneiroi_editor::document::{
-    CurveDrawing, Document, Fields, NEW_PORT, NodeView, PaletteEntry, Side, Target, parse_word,
+    CurveDrawing, Document, Edit, Fields, NEW_PORT, NodeView, PaletteEntry, Side, Target,
+    parse_word,
 };
 use oneiroi_editor::environment::{self, ENVIRONMENT_EXTENSIONS, Light, STOPS};
 use oneiroi_editor::files;
@@ -24,8 +26,10 @@ use oneiroi_editor::gizmo_view::GizmoOverlay;
 use oneiroi_editor::key_focus::key_focus;
 use oneiroi_editor::look::{self, PinLook};
 use oneiroi_editor::monitor::Monitor;
+use oneiroi_editor::presses::presses;
 use oneiroi_editor::preview::{Detail, Preview};
 use oneiroi_editor::profile;
+use oneiroi_editor::style;
 use oneiroi_graph::{EnvironmentImage, Input, NodeId, NodeKind, Note};
 use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
 use oneiroi_wgpu::images::IMAGE_EXTENSIONS;
@@ -231,6 +235,11 @@ fn main() -> iced::Result {
 
     // A daemon, for panes popped out into windows of their own.
     iced::daemon(Editor::new, Editor::update, Editor::view)
+        .settings(iced::Settings {
+            // Denser than iced's own 1.375, for more rows on the screen.
+            line_height: iced::widget::text::LineHeight::Relative(1.3),
+            ..iced::Settings::default()
+        })
         .title(Editor::title)
         .theme(Editor::theme)
         .subscription(Editor::subscription)
@@ -266,6 +275,11 @@ enum Message {
     Colors(String),
     Save,
     Load,
+    /// Takes the last step back.
+    Undo,
+    Redo,
+    /// A mouse button was pressed, so the next edit is a step of its own.
+    Pressed,
     /// Whether the inspector shows the notes of the ports to edit.
     EditNotes(bool),
     /// Shows or hides the performance monitor.
@@ -342,6 +356,52 @@ enum Message {
     Released(window::Id),
     /// The bar of a popped out pane was pressed, to drag its window.
     Grab(window::Id),
+}
+
+impl Message {
+    /// What it edits, if more messages like it are the same step to take
+    /// back.
+    fn edit(&self) -> Option<Edit> {
+        Some(match self {
+            Self::Moved(_, nodes) => Edit::Moved(nodes.iter().copied().map(NodeId::from).collect()),
+            Self::Connected(..) | Self::Disconnected(..) | Self::EdgesCut(..) => Edit::Links,
+            Self::Component(target, element, component, _) => {
+                Edit::Component(target.clone(), *element, *component)
+            }
+            Self::CurveEdited(node, input, _) => Edit::Curve((*node).into(), input.clone()),
+            Self::GizmoDragged(node, handle, _) => Edit::Gizmo((*node).into(), *handle),
+            Self::NoteLabel(node, side, port, _) | Self::NoteDoc(node, side, port, _) => {
+                Edit::Note((*node).into(), *side, port.clone())
+            }
+            Self::GraphDoc(_) => Edit::About,
+            Self::Brightness(_) => Edit::Light,
+            _ => return None,
+        })
+    }
+}
+
+/// Ctrl+Z takes the last step back, Ctrl+Shift+Z and Ctrl+Y make it again. A
+/// field which is typed into has keys of its own for its text.
+fn undo_event(
+    event: iced::Event,
+    status: iced::event::Status,
+    _window: window::Id,
+) -> Option<Message> {
+    use iced::keyboard::{Event, Key};
+    let iced::Event::Keyboard(Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
+    };
+    let Key::Character(key) = key.as_ref() else {
+        return None;
+    };
+    if status == iced::event::Status::Captured || !modifiers.command() {
+        return None;
+    }
+    match (key.to_lowercase().as_str(), modifiers.shift()) {
+        ("z", false) => Some(Message::Undo),
+        ("z", true) | ("y", false) => Some(Message::Redo),
+        _ => None,
+    }
 }
 
 /// A graph open in a tab, and where its tab left off.
@@ -449,14 +509,21 @@ fn save_screenshot(window: window::Id, name: &'static str) -> Task<Message> {
 
 /// What the looks of pins and links say.
 fn legend<'a>() -> Element<'a, Message> {
-    text(
+    style::cut(style::hint(
         "●  one     [●]  a list     {●}  a list of lists     filled: exactly this type     ring: any type of a trait     dotted link: instances copied",
-    )
-    .size(11)
-    .wrapping(text::Wrapping::None)
-    .ellipsis(text::Ellipsis::End)
-    .color(Color::from_rgb(0.6, 0.6, 0.65))
-    .into()
+    ))
+    ._boxed()
+}
+
+/// To move `port` of `node` up and down, and take it away.
+fn order<'a>(node: u32, port: &str) -> Element<'a, Message> {
+    row![
+        style::action("up", Message::PortMoved(node, port.to_string(), -1)),
+        style::action("down", Message::PortMoved(node, port.to_string(), 1)),
+        style::action("remove", Message::PortRemoved(node, port.to_string())),
+    ]
+    .spacing(style::GAP)
+    ._boxed()
 }
 
 /// The pins of a node are named after its ports. An input and an output
@@ -586,19 +653,15 @@ impl Editor {
     /// says. A message too long for it is cut, and shown whole on hover.
     fn message(&self, message: Option<String>) -> Element<'_, Message> {
         let Some(message) = message else {
-            return space::horizontal().into();
+            return space::horizontal()._boxed();
         };
-        let line = container(
-            text(message.clone())
-                .size(13)
-                .wrapping(text::Wrapping::None)
-                .ellipsis(text::Ellipsis::End)
-                .color(Color::from_rgb(1.0, 0.75, 0.4)),
-        )
-        .width(Fill)
-        .clip(true);
+        let line = container(style::cut(style::body(message.clone())).color(style::WARNING))
+            .width(Fill)
+            .clip(true);
         let tip = self.tip(move || message.clone());
-        tooltip(line, tip, tooltip::Position::Bottom).into()
+        tooltip(line, tip)
+            .position(tooltip::Position::Bottom)
+            .into()
     }
 
     /// `doc` rendered, in a box to float over the graph. Both are only made once it is shown:
@@ -607,27 +670,25 @@ impl Editor {
         responsive(move |_| self.tip_box(&doc()))
             .width(Shrink)
             .height(Shrink)
-            .into()
+            ._boxed()
     }
 
     fn tip_box(&self, doc: &str) -> Element<'_, Message> {
         let content: Element<'_, Message> = match self.docs.get(doc) {
             Some(content) => markdown::view(
                 content.items(),
-                markdown::Settings::with_text_size(12, Theme::Dark),
+                markdown::Settings::with_text_size(style::BODY),
+                style::theme(),
             )
-            .map(|_| Message::Link),
-            None => text(doc.to_string()).size(12).into(),
+            ._map(|_| Message::Link)
+            ._boxed(),
+            None => style::body(doc.to_string())._boxed(),
         };
-        container(content)
-            .width(320)
-            .padding([6, 8])
-            .style(container::rounded_box)
-            .into()
+        style::floating(content).width(320)._boxed()
     }
 
     fn theme(&self, _window: window::Id) -> Theme {
-        Theme::Dark
+        style::theme()
     }
 
     fn title(&self, window: window::Id) -> String {
@@ -853,6 +914,10 @@ impl Editor {
         match message {
             Message::Script => return self.script(),
             Message::ImagesChanged => return Task::none(),
+            Message::Pressed => {
+                self.document.settle();
+                return Task::none();
+            }
             Message::PopOut(pane) => return self.pop_out(pane, None),
             Message::BrowseImage(node, input) => {
                 let current = self.document.input_text(node.into(), &input);
@@ -934,7 +999,9 @@ impl Editor {
         );
         {
             let _span = profile::span("update.on");
+            self.document.begin(message.edit());
             self.on(message);
+            self.document.end();
         }
         if docs_change {
             let _span = profile::span("update.parse_docs");
@@ -956,6 +1023,7 @@ impl Editor {
             base,
             Subscription::run(oneiroi_editor::textures::changed).map(|()| Message::ImagesChanged),
             iced::event::listen_with(placement_event),
+            iced::event::listen_with(undo_event),
             match dragging {
                 true => iced::event::listen_with(pointer_event),
                 false => Subscription::none(),
@@ -1260,6 +1328,16 @@ impl Editor {
                     Err(error) => format!("could not load {error}"),
                 });
             }
+            Message::Undo => {
+                if self.document.undo() {
+                    self.went_to_step();
+                }
+            }
+            Message::Redo => {
+                if self.document.redo() {
+                    self.went_to_step();
+                }
+            }
             Message::EditNotes(edit) => self.edit_notes = edit,
             Message::Monitor(shown) => self.monitor = shown,
             Message::PaneDragged(pane_grid::DragEvent::Dropped { pane, target }) => {
@@ -1391,10 +1469,10 @@ impl Editor {
             }
             Message::Sky => self.document.set_environment(None),
             Message::Brightness(stops) => {
-                if let Some(image) = self.document.environment() {
+                if let Some(image) = self.document.environment().cloned() {
                     self.document.set_environment(Some(EnvironmentImage {
                         intensity: environment::intensity(stops),
-                        ..image.clone()
+                        ..image
                     }));
                 }
             }
@@ -1412,6 +1490,7 @@ impl Editor {
             Message::Link
             | Message::Script
             | Message::ImagesChanged
+            | Message::Pressed
             | Message::BrowseImage(..)
             | Message::BrowseLight
             | Message::PopOut(..)
@@ -1458,6 +1537,31 @@ impl Editor {
         }
     }
 
+    /// Shows the graph a step was taken back or made again in. Tabs of graphs
+    /// which are gone close, and so does what was typed and selected.
+    fn went_to_step(&mut self) {
+        let before = self.active().graph.clone();
+        let graphs = self.document.graphs();
+        self.tabs.retain(|tab| graphs.contains(&tab.graph));
+        let current = self.document.current();
+        self.tab = match self.tabs.iter().position(|tab| tab.graph == current) {
+            Some(tab) => tab,
+            None => {
+                self.tabs.push(Tab::new(current.to_string()));
+                self.tabs.len() - 1
+            }
+        };
+        let graph = self.document.graph();
+        self.tabs[self.tab]
+            .selected
+            .retain(|node| graph.node(*node).is_some());
+        self.typing.clear();
+        self.edits.clear();
+        if before != current {
+            self.switched();
+        }
+    }
+
     /// Another graph is edited: what was typed for the last one is gone,
     /// and the preview aims at the new one.
     fn switched(&mut self) {
@@ -1468,24 +1572,21 @@ impl Editor {
     fn view(&self, window: window::Id) -> Element<'_, Message> {
         let _span = profile::span("view");
         if let Some(popped) = self.popped.iter().find(|popped| popped.window == window) {
-            let dock = button(text("dock back").size(11))
-                .padding([1, 6])
-                .on_press(Message::DockBack(window));
+            let dock = style::action("dock back", Message::DockBack(window));
             // Dragged by its bar, the window goes along, and docks when let
             // go over the main window.
             let title = mouse_area(
-                container(text(popped.kind.title()).size(12))
+                container(style::body(popped.kind.title()))
                     .width(Fill)
-                    .padding([2, 6]),
+                    .padding([style::TIGHT, style::GAP]),
             )
             .on_press(Message::Grab(window))
             .interaction(iced::mouse::Interaction::Grab);
             let bar = container(row![title, dock].align_y(Center))
-                .padding(iced::Padding::ZERO.right(6))
-                .style(container::dark);
-            return container(column![bar, self.pane(popped.kind)].spacing(6))
-                .padding(8)
-                .into();
+                .padding(iced::Padding::ZERO.right(style::GAP))
+                .style(style::bar);
+            let content = column![bar, self.pane(popped.kind)].spacing(style::GAP);
+            return presses(container(content).padding(style::WIDE), Message::Pressed)._boxed();
         }
         let message = self.note.clone().or_else(|| {
             let _span = profile::span("view.status");
@@ -1496,22 +1597,24 @@ impl Editor {
             self.document.palette()
         };
         let toolbar = row![
-            pick_list(
+            style::picker(
                 Some(self.document.current().to_string()),
                 self.document.graphs(),
                 |name| name.clone()
             )
             .on_select(Message::Open),
-            button("New graph").on_press(Message::NewGraph),
-            pick_list(None::<PaletteEntry>, palette, |entry| entry.to_string())
+            style::action("New graph", Message::NewGraph),
+            style::picker(None::<PaletteEntry>, palette, |entry| entry.to_string())
                 .placeholder("Add node")
                 .on_select(Message::Add),
-            button("Save").on_press(Message::Save),
-            button("Load").on_press(Message::Load),
-            button("Frame").on_press(Message::Frame),
+            style::action_if("Undo", self.document.can_undo().then_some(Message::Undo)),
+            style::action_if("Redo", self.document.can_redo().then_some(Message::Redo)),
+            style::action("Save", Message::Save),
+            style::action("Load", Message::Load),
+            style::action("Frame", Message::Frame),
             self.message(message),
         ]
-        .spacing(8)
+        .spacing(style::GAP)
         .align_y(Center);
 
         // A key typed into a field of the inspector must not delete nodes,
@@ -1519,54 +1622,44 @@ impl Editor {
         // a click into it, see `key_focus`.
         let grid = pane_grid(&self.panes, |pane, kind, maximized| {
             let body = self.pane(*kind);
-            let control = |label, message| {
-                button(text(label).size(11))
-                    .padding([1, 6])
-                    .on_press(message)
-            };
             let controls = row![
-                control("pop out", Message::PopOut(pane)),
-                control(
+                style::action("pop out", Message::PopOut(pane)),
+                style::action(
                     if maximized { "restore" } else { "maximize" },
                     Message::Maximize(pane)
                 ),
             ]
-            .spacing(4);
-            let title = pane_grid::TitleBar::new(text(kind.title()).size(12))
+            .spacing(style::NEAR);
+            let title = pane_grid::TitleBar::new(style::body(kind.title()))
                 .controls(pane_grid::Controls::new(controls))
-                .padding([2, 6])
-                .style(container::dark);
-            pane_grid::Content::new(container(body).padding(6))
+                .padding([style::TIGHT, style::GAP])
+                .style(style::bar);
+            pane_grid::Content::new(container(body).padding(style::GAP))
                 .title_bar(title)
-                .style(container::bordered_box)
+                .style(style::panel)
         })
-        .spacing(6)
+        .spacing(style::GAP)
         .on_drag(Message::PaneDragged)
         .on_resize(8, Message::PaneResized);
 
-        let content = container(column![toolbar, grid].spacing(8)).padding(8);
+        let content = container(column![toolbar, grid].spacing(style::GAP)).padding(style::WIDE);
         match self.dock_hint() {
             Some(kind) => stack![
-                content,
-                container(
-                    container(
-                        text(format!(
-                            "Let go to dock the {}",
-                            kind.title().to_lowercase()
-                        ))
-                        .size(16)
-                    )
-                    .padding([10, 16])
-                    .style(container::rounded_box)
-                )
+                presses(content, Message::Pressed),
+                container(style::floating(style::title(format!(
+                    "Let go to dock the {}",
+                    kind.title().to_lowercase()
+                ))))
                 // At the top, the window dragged is likely in the middle.
                 .center_x(Fill)
                 .height(Fill)
                 .padding(iced::Padding::ZERO.top(80))
-                .style(|_| container::background(Color::from_rgba(0.3, 0.5, 1.0, 0.15)))
+                .style(|theme: &Theme| container::background(
+                    theme.palette().primary.base.color.scale_alpha(0.15)
+                ))
             ]
-            .into(),
-            None => content.into(),
+            ._boxed(),
+            None => presses(content, Message::Pressed)._boxed(),
         }
     }
 
@@ -1577,8 +1670,8 @@ impl Editor {
             PaneKind::Graph => {
                 let _span = profile::span("view.graph");
                 column![self.tab_bar(), legend(), key_focus(self.graph())]
-                    .spacing(8)
-                    .into()
+                    .spacing(style::GAP)
+                    ._boxed()
             }
             PaneKind::Inspector => {
                 let _span = profile::span("view.inspector");
@@ -1590,35 +1683,23 @@ impl Editor {
     /// A tab for each graph open, to switch between them and close them.
     fn tab_bar(&self) -> Element<'_, Message> {
         let closable = self.tabs.len() > 1;
-        let mut bar = row![].spacing(2);
+        let mut bar = row![].spacing(style::TIGHT);
         for (index, tab) in self.tabs.iter().enumerate() {
             let active = index == self.tab;
-            let mut label = row![text(tab.graph.clone()).size(12)]
-                .spacing(6)
+            let mut label = row![style::body(tab.graph.clone())]
+                .spacing(style::GAP)
                 .align_y(Center);
             if closable {
-                label = label.push(
-                    button(text("×").size(12))
-                        .padding([0, 4])
-                        .style(button::text)
-                        .on_press(Message::TabClosed(index)),
-                );
+                label = label.push(style::sign("×", Message::TabClosed(index))._boxed());
             }
-            let tab = button(label)
-                .padding([2, 8])
-                .style(match active {
-                    true => button::primary,
-                    false => button::secondary,
-                })
-                .on_press(Message::TabSelected(index));
-            bar = bar.push(tab);
+            bar = bar.push(style::tab(label, active, Message::TabSelected(index)));
         }
         scrollable(bar)
             .direction(scrollable::Direction::Horizontal(
                 scrollable::Scrollbar::new().width(4).scroller_width(4),
             ))
             .width(Fill)
-            .into()
+            ._boxed()
     }
 
     /// The preview, with the gizmo and the performance monitor over it and
@@ -1656,8 +1737,8 @@ impl Editor {
                 .width(Fill)
                 .height(Fill)
             ]
-            .into(),
-            false => preview.into(),
+            ._boxed(),
+            false => preview._boxed(),
         };
         let preview: Element<'_, Message> = match gizmo {
             Some((node, gizmo)) => {
@@ -1667,21 +1748,20 @@ impl Editor {
                 })
                 .width(Fill)
                 .height(Fill)
-                .into();
+                ._boxed();
                 let overlay =
-                    overlay.map(move |(handle, to)| Message::GizmoDragged(node.raw(), handle, to));
-                stack![preview, overlay].into()
+                    overlay._map(move |(handle, to)| Message::GizmoDragged(node.raw(), handle, to));
+                stack![preview, overlay]._boxed()
             }
             None => preview,
         };
 
-        let mut detail = row![text("Detail").size(12)].spacing(4).align_y(Center);
+        let mut detail = row![style::body("Detail")]
+            .spacing(style::NEAR)
+            .align_y(Center);
         for (index, (label, _)) in DETAIL.into_iter().enumerate() {
-            let button = button(text(label).size(11)).padding([1, 6]);
-            detail = detail.push(match index == self.detail {
-                true => button,
-                false => button.on_press(Message::Detail(index)),
-            });
+            let picked = index == self.detail;
+            detail = detail.push(style::choice(label, picked, Message::Detail(index))._boxed());
         }
         // Coloured by how fine a patch is drawn, or by what it is drawn in.
         let names: Vec<String> = COLORS.iter().map(|(name, _)| name.to_string()).collect();
@@ -1690,34 +1770,40 @@ impl Editor {
             .find(|(_, colors)| *colors == self.colors)
             .map(|(name, _)| name.to_string());
         let detail = detail.push(
-            pick_list(picked, names, |name: &String| name.clone())
-                .text_size(11)
-                .padding([1, 6])
-                .on_select(Message::Colors),
+            style::picker(picked, names, |name: &String| name.clone())
+                .on_select(Message::Colors)
+                ._boxed(),
         );
         // The row is full, so the toggle of the monitor says what it is
         // on hover.
-        let detail = detail.push(tooltip(
-            checkbox(self.monitor).on_toggle(Message::Monitor),
-            container(text("performance monitor").size(12))
-                .padding([4, 8])
-                .style(container::rounded_box),
-            tooltip::Position::Top,
-        ));
+        let detail = detail.push(
+            tooltip(
+                checkbox(self.monitor).on_toggle(Message::Monitor),
+                style::floating(style::body("performance monitor")),
+            )
+            .position(tooltip::Position::Top)
+            ._boxed(),
+        );
 
-        column![preview, detail, self.light()].spacing(4).into()
+        column![preview, detail, self.light()]
+            .spacing(style::NEAR)
+            ._boxed()
     }
 
     /// What lights the preview: the sky, or an image of light and how
     /// bright it is.
     fn light(&self) -> Element<'_, Message> {
-        let small = |label: String| button(text(label).size(11)).padding([1, 6]);
-        let light = row![text("Light").size(12)].spacing(4).align_y(Center);
-        let Some(image) = self.document.environment() else {
+        let image = self.document.environment();
+        let light = row![
+            style::body("Light"),
+            style::choice("sky", image.is_none(), Message::Sky)
+        ]
+        .spacing(style::NEAR)
+        .align_y(Center);
+        let Some(image) = image else {
             return light
-                .push(small("sky".into()))
-                .push(small("image…".into()).on_press(Message::BrowseLight))
-                .into();
+                .push(style::action("image…", Message::BrowseLight)._boxed())
+                ._boxed();
         };
         let state = self.document.session().lock().unwrap().light.clone();
         let name = files::file_name(&image.path);
@@ -1727,28 +1813,28 @@ impl Editor {
             Light::Failed(error) => (format!("{name} (not read)"), error),
         };
         // A long name is cut, so that the brightness stays in view.
-        let label = text(label)
-            .size(11)
-            .wrapping(text::Wrapping::None)
-            .ellipsis(text::Ellipsis::End);
-        let picked = button(container(label).width(Length::Fit.max(150)).clip(true))
-            .padding([1, 6])
-            .on_press(Message::BrowseLight);
+        let label = container(style::cut(style::small(label)))
+            .width(Length::Fit.max(style::NAME))
+            .clip(true);
+        let picked = style::pressable(label, Message::BrowseLight);
         let stops = environment::stops(image);
         light
-            .push(small("sky".into()).on_press(Message::Sky))
-            .push(tooltip(
-                picked,
-                container(text(tip).size(12))
-                    .padding([4, 8])
-                    .width(Length::Fit.max(320))
-                    .style(container::rounded_box),
-                tooltip::Position::Top,
-            ))
-            .push(text("brightness").size(11))
-            .push(slider(-STOPS..=STOPS, stops, Message::Brightness).step(0.25))
-            .push(text(format!("{stops:+.2}")).size(11).width(34))
-            .into()
+            .push(
+                tooltip(
+                    picked,
+                    style::floating(style::body(tip)).width(Length::Fit.max(320)),
+                )
+                .position(tooltip::Position::Top)
+                ._boxed(),
+            )
+            .push(style::small("brightness")._boxed())
+            .push(
+                slider(-STOPS..=STOPS, stops, Message::Brightness)
+                    .step(0.25)
+                    ._boxed(),
+            )
+            .push(style::small(format!("{stops:+.2}")).width(34)._boxed())
+            ._boxed()
     }
 
     fn graph(&self) -> Element<'_, Message> {
@@ -1796,37 +1882,39 @@ impl Editor {
                 container(
                     row![
                         tooltip(
-                            text(view.title.clone()).size(13).color(Color::WHITE),
+                            style::title(view.title.clone()),
                             self.tip(|| node_tip(&view.title, &view.doc)),
-                            tooltip::Position::Top,
-                        ),
+                        )
+                        .position(tooltip::Position::Top),
                         space::horizontal(),
-                        button(text(if displayed { "shown" } else { "show" }).size(11))
-                            .padding([1, 6])
-                            .on_press(Message::Display(id.raw())),
+                        style::choice(
+                            if displayed { "shown" } else { "show" },
+                            displayed,
+                            Message::Display(id.raw())
+                        ),
                     ]
                     .align_y(Center),
                 )
-                .padding([4, 8]),
+                .padding([style::NEAR, style::WIDE]),
                 if displayed {
-                    Color::from_rgb(0.15, 0.35, 0.6)
+                    style::HEADER_SHOWN
                 } else {
-                    Color::BLACK
+                    style::HEADER
                 },
                 1.0,
             );
 
-            let mut pins = column![].spacing(4);
+            let mut pins = column![].spacing(style::NEAR);
             for port in &view.inputs {
                 let tip = self.tip(move || look::input_tip(document, port));
                 let missing = port.required && !data.inputs.contains_key(&port.name);
-                let label = text(port.label.clone()).size(12);
+                let label = style::body(port.label.clone());
                 let label = match missing {
-                    true => label.color(look::MISSING),
+                    true => label.color(style::ERROR),
                     false => label,
                 };
                 let label = container(label).padding(iced::Padding::ZERO.left(6));
-                let label = tooltip(label, tip, tooltip::Position::Left);
+                let label = tooltip(label, tip).position(tooltip::Position::Left);
                 let look = look::input_look(document, port);
                 pins = pins.push(
                     container(pin!(Left, input_pin(&port.name), label, Input, look))
@@ -1836,9 +1924,9 @@ impl Editor {
             }
             for port in &view.outputs {
                 let tip = self.tip(move || look::port_tip(document, port));
-                let label = container(text(port.label.clone()).size(12))
+                let label = container(style::body(port.label.clone()))
                     .padding(iced::Padding::ZERO.right(6));
-                let label = tooltip(label, tip, tooltip::Position::Right);
+                let label = tooltip(label, tip).position(tooltip::Position::Right);
                 let look = look::pin_look(document, port);
                 pins = pins.push(
                     container(pin!(Right, output_pin(&port.name), label, Output, look))
@@ -1856,7 +1944,7 @@ impl Editor {
                         let base = default_node_style(theme, status);
                         if broken {
                             NodeStyle {
-                                border_color: ColorQuad::solid(Color::from_rgb(0.9, 0.2, 0.2)),
+                                border_color: ColorQuad::solid(style::ERROR),
                                 ..base
                             }
                         } else {
@@ -1912,7 +2000,7 @@ impl Editor {
             }
         }
 
-        container(graph).width(Fill).height(Fill).into()
+        container(graph).width(Fill).height(Fill)._boxed()
     }
 
     /// The inputs of the selected node, to type values into.
@@ -1920,53 +2008,54 @@ impl Editor {
         let selected = self.active().selected.first().copied();
         let notes = checkbox(self.edit_notes)
             .label("notes")
-            .text_size(11)
+            .text_size(style::SMALL)
             .on_toggle(Message::EditNotes);
         let Some((node, view)) = selected.and_then(|node| Some((node, self.document.view(node)?)))
         else {
             // Without a node, what the graph says about itself where it is
             // used in another.
             let mut rows = column![row![
-                text("Select a node to edit its inputs.").size(13),
+                style::body("Select a node to edit its inputs."),
                 space::horizontal(),
                 notes
             ]]
-            .spacing(6);
+            .spacing(style::GAP);
             if self.edit_notes {
                 let doc = self.document.about().doc.clone().unwrap_or_default();
                 rows = rows.push(
-                    text_input(
+                    style::field(
                         "What this graph does, where it is used as a node (markdown)",
                         doc,
                     )
-                    .size(12)
-                    .on_input(Message::GraphDoc),
+                    .on_input(Message::GraphDoc)
+                    ._boxed(),
                 );
             }
-            return container(rows).height(Fill).into();
+            return container(rows).height(Fill)._boxed();
         };
 
         let title = tooltip(
-            text(view.title.clone()).size(15),
+            style::title(view.title.clone()),
             self.tip(|| node_tip(&view.title, &view.doc)),
-            tooltip::Position::Bottom,
-        );
-        let mut rows = column![row![title, space::horizontal(), notes].align_y(Center)].spacing(6);
+        )
+        .position(tooltip::Position::Bottom);
+        let mut rows =
+            column![row![title, space::horizontal(), notes].align_y(Center)].spacing(style::GAP);
         if let Some(NodeKind::Join) = self.kind(node) {
             return container(scrollable(
                 self.inputs_of_join(node, view, rows)
-                    .padding(iced::Padding::ZERO.right(14)),
+                    .padding(iced::Padding::ZERO.right(style::SCROLLBAR)),
             ))
             .height(Fill)
-            .into();
+            ._boxed();
         }
         if let Some(kind @ (NodeKind::Input | NodeKind::Output)) = self.kind(node) {
             return container(scrollable(
                 self.ports_of_graph(node, &kind, rows)
-                    .padding(iced::Padding::ZERO.right(14)),
+                    .padding(iced::Padding::ZERO.right(style::SCROLLBAR)),
             ))
             .height(Fill)
-            .into();
+            ._boxed();
         }
         for port in &view.inputs {
             let key = (node, port.name.clone());
@@ -1975,10 +2064,10 @@ impl Editor {
                 .input_text(node, &port.name)
                 .unwrap_or_default();
             let label = tooltip(
-                text(port.label.clone()).size(12).width(150),
+                style::body(port.label.clone()).width(style::NAME),
                 self.tip(move || look::input_tip(&self.document, port)),
-                tooltip::Position::Right,
-            );
+            )
+            .position(tooltip::Position::Right);
 
             let choice = self.document.input_choice(node, &port.name);
             let fields = self
@@ -1996,101 +2085,92 @@ impl Editor {
             let field: Element<'_, Message> = if let Some(drawing) = drawing {
                 self.curve_field(node, &port.name, drawing)
             } else if self.document.can_draw_curve(node, &port.name) {
-                button(text("draw a curve").size(11))
-                    .padding([1, 6])
-                    .on_press(Message::DrawCurve(node.raw(), port.name.clone()))
-                    .into()
+                style::action(
+                    "draw a curve",
+                    Message::DrawCurve(node.raw(), port.name.clone()),
+                )
+                ._boxed()
             } else if let Some((choices, picked)) = choice {
                 let name = port.name.clone();
                 let picked = choices[picked].clone();
-                pick_list(Some(picked), choices, |choice: &String| choice.clone())
-                    .text_size(12)
+                style::picker(Some(picked), choices, |choice: &String| choice.clone())
+                    .width(Fill)
                     .on_select(move |choice| Message::Chosen(node.raw(), name.clone(), choice))
-                    .into()
+                    ._boxed()
             } else if let Some(fields) = fields {
                 self.value_fields(Target::Input(node, port.name.clone()), fields)
             } else if editable {
                 let name = port.name.clone();
                 let shown = self.edits.get(&key).cloned().unwrap_or(stored);
                 let hint = if image { "no image" } else { "" };
-                let typed = text_input(hint, shown)
-                    .size(12)
+                let typed = style::field(hint, shown)
                     .on_input(move |text| Message::Edited(node.raw(), name.clone(), text))
                     .on_submit(Message::Committed(node.raw(), port.name.clone()));
                 match image {
                     true => self.image_field(node, &port.name, typed),
-                    false => typed.into(),
+                    false => typed._boxed(),
                 }
             } else {
-                text(stored).size(12).width(Fill).into()
-            };
-            let small = |label: &'static str, message| {
-                button(text(label).size(11))
-                    .padding([1, 6])
-                    .on_press(message)
+                style::body(stored).width(Fill)._boxed()
             };
             // An exposed input is a parameter of the graph, which is what
             // another graph sees of it as an input.
             let exposed = self.document.is_exposed(node, &port.name);
-            let expose = small(
+            let expose = style::choice(
                 if exposed { "exposed" } else { "expose" },
+                exposed,
                 Message::Expose(node.raw(), port.name.clone()),
             );
-            let reset = small("reset", Message::Reset(node.raw(), port.name.clone()));
+            let reset = style::action("reset", Message::Reset(node.raw(), port.name.clone()));
             // A graph can run once for each element of what is linked.
             let middle: Element<'_, Message> = if self.document.can_be_each(node, &port.name) {
                 let each = self.document.is_each(node, &port.name);
-                small(
+                style::action(
                     if each { "each element" } else { "all at once" },
                     Message::Each(node.raw(), port.name.clone()),
                 )
-                .into()
+                ._boxed()
             } else {
-                expose.into()
+                expose._boxed()
             };
-            rows = match stacked {
-                true => rows.push(
-                    column![
-                        row![label, space::horizontal(), middle, reset]
-                            .spacing(6)
-                            .align_y(Center),
-                        container(field).padding(iced::Padding::ZERO.left(8)),
-                    ]
-                    .spacing(3),
-                ),
-                false => rows.push(row![label, field, middle, reset].spacing(6).align_y(Center)),
+            let row = match stacked {
+                true => style::field_below,
+                false => style::field_row,
             };
+            rows = rows.push(row(label._boxed(), field, [middle, reset._boxed()]));
             if self.edit_notes {
                 rows = rows.push(self.note_fields(node, Side::Input, port));
             }
         }
         for port in &view.outputs {
             // How it is made, small and only here.
-            let exact = text(look::exact(&self.document, port))
-                .size(10)
-                .color(look::axis_color(None));
-            let label = row![text(port.label.clone()).size(12), exact]
-                .spacing(8)
+            let exact = style::hint(look::exact(&self.document, port));
+            let label = row![style::body(port.label.clone()), exact]
+                .spacing(style::WIDE)
                 .align_y(Center)
                 .width(Fill);
             let label = tooltip(
                 label,
                 self.tip(move || look::port_tip(&self.document, port)),
-                tooltip::Position::Right,
-            );
+            )
+            .position(tooltip::Position::Right);
             // An exported output is one of the whole graph.
             let exported = self.document.is_output(node, &port.name);
-            let export = button(text(if exported { "exported" } else { "export" }).size(11))
-                .padding([1, 6])
-                .on_press(Message::Export(node.raw(), port.name.clone()));
-            rows = rows.push(row![label, export].spacing(6).align_y(Center));
+            let export = style::choice(
+                if exported { "exported" } else { "export" },
+                exported,
+                Message::Export(node.raw(), port.name.clone()),
+            );
+            rows = rows.push(style::line([label._boxed(), export._boxed()])._boxed());
             if self.edit_notes {
                 rows = rows.push(self.note_fields(node, Side::Output, port));
             }
         }
-        container(scrollable(rows.padding(iced::Padding::ZERO.right(14))))
-            .height(Fill)
-            .into()
+        container(scrollable(
+            rows.padding(iced::Padding::ZERO.right(style::SCROLLBAR)),
+        ))
+        .height(Fill)
+        ._boxed()
     }
 
     /// The parts of a join in their order: to move and to take away.
@@ -2098,34 +2178,26 @@ impl Editor {
         &'a self,
         node: NodeId,
         view: &NodeView,
-        mut rows: iced::widget::Column<'a, Message>,
-    ) -> iced::widget::Column<'a, Message> {
-        let small = |label: &'static str, message| {
-            button(text(label).size(11))
-                .padding([1, 6])
-                .on_press(message)
-        };
+        mut rows: iced::widget::Column<Element<'a, Message>>,
+    ) -> iced::widget::Column<Element<'a, Message>> {
         let parts: Vec<_> = view
             .inputs
             .iter()
             .filter(|port| port.name != NEW_PORT)
             .collect();
         if parts.is_empty() {
-            rows =
-                rows.push(text("Link outputs to the + pin to join them, in that order.").size(12));
+            rows = rows.push(
+                style::hint("Link outputs to the + pin to join them, in that order.")._boxed(),
+            );
         }
         let raw = node.raw();
         for part in parts {
             rows = rows.push(
-                row![
-                    text(part.label.clone()).size(12),
-                    space::horizontal(),
-                    small("up", Message::PortMoved(raw, part.name.clone(), -1)),
-                    small("down", Message::PortMoved(raw, part.name.clone(), 1)),
-                    small("remove", Message::PortRemoved(raw, part.name.clone())),
-                ]
-                .spacing(6)
-                .align_y(Center),
+                style::line([
+                    style::body(part.label.clone()).width(Fill)._boxed(),
+                    order(raw, &part.name),
+                ])
+                ._boxed(),
             );
         }
         rows
@@ -2138,13 +2210,8 @@ impl Editor {
         &'a self,
         node: NodeId,
         kind: &NodeKind,
-        mut rows: iced::widget::Column<'a, Message>,
-    ) -> iced::widget::Column<'a, Message> {
-        let small = |label: &'static str, message| {
-            button(text(label).size(11))
-                .padding([1, 6])
-                .on_press(message)
-        };
+        mut rows: iced::widget::Column<Element<'a, Message>>,
+    ) -> iced::widget::Column<Element<'a, Message>> {
         let names: Vec<String> = match kind {
             NodeKind::Input => self
                 .document
@@ -2166,17 +2233,16 @@ impl Editor {
             _ => "Link an output to the + pin to make an output of the graph.",
         };
         if names.is_empty() {
-            rows = rows.push(text(hint).size(12));
+            rows = rows.push(style::hint(hint)._boxed());
         }
         for name in names {
             let edited = self.edits.get(&(node, format!("name:{name}"))).cloned();
             let (raw, port) = (node.raw(), name.clone());
-            let field = text_input("name", edited.unwrap_or_else(|| name.clone()))
-                .size(12)
-                .width(150)
+            let field = style::field("name", edited.unwrap_or_else(|| name.clone()))
+                .width(style::NAME)
                 .on_input(move |text| Message::PortName(raw, port.clone(), text))
                 .on_submit(Message::PortRenamed(raw, name.clone()));
-            let mut row = row![field].spacing(6).align_y(Center);
+            let mut row = style::line([field._boxed()]);
             // What a parameter starts at, under its name if it is a list or
             // a vector.
             let mut below = None;
@@ -2187,8 +2253,9 @@ impl Editor {
                 let fields = self.value_fields(Target::Param(name.clone()), fields);
                 match stacked {
                     true => {
-                        row = row.push(space::horizontal());
-                        below = Some(container(fields).padding(iced::Padding::ZERO.left(8)));
+                        row = row.push(space::horizontal()._boxed());
+                        below =
+                            Some(container(fields).padding(iced::Padding::ZERO.left(style::WIDE)));
                     }
                     false => row = row.push(fields),
                 }
@@ -2201,21 +2268,17 @@ impl Editor {
                     .unwrap_or_default();
                 let param = name.clone();
                 row = row.push(
-                    text_input("default", default)
-                        .size(12)
+                    style::field("default", default)
                         .on_input(move |text| Message::ParamDefault(raw, param.clone(), text))
-                        .on_submit(Message::ParamDefaultCommitted(raw, name.clone())),
+                        .on_submit(Message::ParamDefaultCommitted(raw, name.clone()))
+                        ._boxed(),
                 );
             } else {
-                row = row.push(space::horizontal());
+                row = row.push(space::horizontal()._boxed());
             }
-            row = row
-                .push(small("up", Message::PortMoved(raw, name.clone(), -1)))
-                .push(small("down", Message::PortMoved(raw, name.clone(), 1)))
-                .push(small("remove", Message::PortRemoved(raw, name.clone())));
-            rows = rows.push(row);
+            rows = rows.push(row.push(order(raw, &name))._boxed());
             if let Some(below) = below {
-                rows = rows.push(below);
+                rows = rows.push(below._boxed());
             }
         }
         rows
@@ -2229,14 +2292,16 @@ impl Editor {
         input: &str,
         typed: text_input::TextInput<'a, Message>,
     ) -> Element<'a, Message> {
-        let browse = button(text("browse…").size(11))
-            .padding([1, 6])
-            .on_press(Message::BrowseImage(node.raw(), input.to_string()));
-        let mut field = column![row![typed, browse].spacing(6).align_y(Center)].spacing(3);
+        let browse = style::action(
+            "browse…",
+            Message::BrowseImage(node.raw(), input.to_string()),
+        );
+        let mut field =
+            column![style::line([typed._boxed(), browse._boxed()])].spacing(style::NEAR);
         if let Some(error) = self.document.image_error(node, input) {
-            field = field.push(text(error).size(11).color(look::MISSING));
+            field = field.push(style::small(error).color(style::ERROR)._boxed());
         }
-        field.into()
+        field._boxed()
     }
 
     /// The editor of a curve drawn at `input` of `node`, and how it gets from
@@ -2250,11 +2315,13 @@ impl Editor {
         let inline = drawing.inline;
         let picked = INTERPOLATIONS[drawing.interpolation].to_string();
         let name = input.to_string();
-        let editor: Element<'_, Vec<glam::Vec2>> =
-            canvas(CurveEdit { drawing }).width(Fill).height(110).into();
+        let editor: Element<'_, Vec<glam::Vec2>> = canvas(CurveEdit { drawing })
+            .width(Fill)
+            .height(110)
+            ._boxed();
         let editor =
-            editor.map(move |points| Message::CurveEdited(node.raw(), name.clone(), points));
-        let mut column = column![editor].spacing(4);
+            editor._map(move |points| Message::CurveEdited(node.raw(), name.clone(), points));
+        let mut column = column![editor].spacing(style::NEAR);
         if inline {
             let name = input.to_string();
             let choices: Vec<String> = INTERPOLATIONS
@@ -2263,22 +2330,23 @@ impl Editor {
                 .collect();
             column = column.push(
                 row![
-                    text("interpolation").size(11),
-                    pick_list(Some(picked), choices, |choice: &String| choice.clone())
-                        .text_size(11)
+                    style::small("interpolation"),
+                    style::picker(Some(picked), choices, |choice: &String| choice.clone())
                         .on_select(move |choice| Message::CurveInterpolation(
                             node.raw(),
                             name.clone(),
                             choice
                         )),
                 ]
-                .spacing(6)
-                .align_y(Center),
+                .spacing(style::GAP)
+                .align_y(Center)
+                ._boxed(),
             );
         }
-        column = column
-            .push(text("drag a point, click to add one, right click to take one out").size(10));
-        column.into()
+        column = column.push(
+            style::hint("drag a point, click to add one, right click to take one out")._boxed(),
+        );
+        column._boxed()
     }
 
     /// A field for every number of every element of `target`: in a row for
@@ -2299,62 +2367,54 @@ impl Editor {
             let scalar = components[component].scalar;
             let invalid = typed.is_some_and(|typed| parse_word(typed, scalar).is_none());
             let target = target.clone();
-            text_input("", typed.map_or(stored, String::as_str).to_string())
-                .size(12)
-                .width(Fill)
-                .padding([2, 4])
+            style::field("", typed.map_or(stored, String::as_str).to_string())
                 .on_input(move |text| Message::Component(target.clone(), element, component, text))
-                .style(move |theme: &Theme, status| {
-                    let mut style = text_input::default(theme, status);
-                    if invalid {
-                        style.border.color = theme.palette().danger.base.color;
-                    }
-                    style
-                })
-                .into()
+                .style(style::typed(!invalid))
+                ._boxed()
         };
         let label = |component: &oneiroi_editor::document::Component| {
-            text(component.label.clone())
-                .size(11)
-                .color(look::axis_color(component.axis))
+            style::small(component.label.clone()).color(look::axis_color(component.axis))
         };
 
         if cardinality == Cardinality::One {
-            let mut line = row![].spacing(4).align_y(Center);
+            let mut line = row![].spacing(style::NEAR).align_y(Center);
             for (index, (component, stored)) in components.iter().zip(&elements[0]).enumerate() {
                 if !component.label.is_empty() {
-                    line = line.push(label(component));
+                    line = line.push(label(component)._boxed());
                 }
                 line = line.push(input(0, index, stored));
             }
-            return line.into();
+            return line._boxed();
         }
 
-        let mut table = column![].spacing(2);
+        let mut table = column![].spacing(style::TIGHT);
         if components
             .iter()
             .any(|component| !component.label.is_empty())
             && !elements.is_empty()
         {
-            let mut header = row![space().width(INDEX)].spacing(4);
+            let mut header = row![space().width(INDEX)].spacing(style::NEAR);
             for component in &components {
-                header = header.push(container(label(component)).width(Fill).padding([0, 4]));
+                header = header.push(
+                    container(label(component))
+                        .width(Fill)
+                        .padding([0.0, style::NEAR])
+                        ._boxed(),
+                );
             }
-            table = table.push(header.push(space().width(REMOVE)));
+            table = table.push(header.push(space().width(REMOVE)._boxed()));
         }
         for (element, numbers) in elements.iter().enumerate() {
-            let mut line = row![text((element + 1).to_string()).size(11).width(INDEX)]
-                .spacing(4)
+            let mut line = row![style::hint((element + 1).to_string()).width(INDEX)]
+                .spacing(style::NEAR)
                 .align_y(Center);
             for (component, stored) in numbers.iter().enumerate() {
                 line = line.push(input(element, component, stored));
             }
             line = line.push(
-                button(text("×").size(11).center())
+                style::sign("×", Message::RemoveElement(target.clone(), element))
                     .width(REMOVE)
-                    .padding([1, 0])
-                    .style(button::text)
-                    .on_press(Message::RemoveElement(target.clone(), element)),
+                    ._boxed(),
             );
             table = table.push(line);
         }
@@ -2366,15 +2426,13 @@ impl Editor {
         table = table.push(
             row![
                 space().width(INDEX),
-                button(text("+ add").size(11))
-                    .padding([1, 6])
-                    .on_press(Message::AddElement(target.clone())),
-                text(count).size(11),
+                style::action("+ add", Message::AddElement(target.clone())),
+                style::hint(count),
             ]
-            .spacing(6)
+            .spacing(style::GAP)
             .align_y(Center),
         );
-        table.width(Fill).into()
+        table.width(Fill)._boxed()
     }
 
     /// Fields for another name of `port` and how this node uses it. Left
@@ -2387,18 +2445,16 @@ impl Editor {
     ) -> Element<'_, Message> {
         let note = self.document.note(node, side, &port.name);
         let name = port.name.clone();
-        let label = text_input(port.label.clone(), note.label.unwrap_or_default())
-            .size(11)
-            .width(150)
+        let label = style::field(port.label.clone(), note.label.unwrap_or_default())
+            .width(style::NAME)
             .on_input(move |label| Message::NoteLabel(node.raw(), side, name.clone(), label));
         let name = port.name.clone();
-        let doc = text_input(
+        let doc = style::field(
             "How it is used here (markdown)",
             note.doc.unwrap_or_default(),
         )
-        .size(11)
         .on_input(move |doc| Message::NoteDoc(node.raw(), side, name.clone(), doc));
-        row![label, doc].spacing(6).padding([0, 0]).into()
+        style::line([label._boxed(), doc._boxed()])._boxed()
     }
 }
 
@@ -2671,5 +2727,89 @@ mod tests {
         assert_eq!(graphs(&editor), ["tube", new.as_str()]);
         let _ = editor.update(Message::TabClosed(1));
         assert_eq!((graphs(&editor), edited(&editor)), (vec!["tube"], "tube"));
+    }
+
+    fn press(character: &str, modifiers: iced::keyboard::Modifiers) -> iced::Event {
+        use iced::keyboard::{self, Key, Location, key};
+        let key = Key::Character(character.into());
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: key::Physical::Code(key::Code::KeyZ),
+            location: Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    #[test]
+    fn keys_take_steps_back_unless_a_field_took_them() {
+        use iced::{event::Status, keyboard::Modifiers};
+        let window = window::Id::unique();
+        let undo = |key, modifiers, status| undo_event(press(key, modifiers), status, window);
+        let (command, shift) = (Modifiers::COMMAND, Modifiers::SHIFT);
+        assert!(matches!(
+            undo("z", command, Status::Ignored),
+            Some(Message::Undo)
+        ));
+        for (key, modifiers) in [("Z", command | shift), ("y", command)] {
+            let message = undo(key, modifiers, Status::Ignored);
+            assert!(matches!(message, Some(Message::Redo)), "{key}");
+        }
+        assert!(undo("z", Modifiers::empty(), Status::Ignored).is_none());
+        assert!(undo("z", command, Status::Captured).is_none());
+    }
+
+    #[test]
+    fn a_drag_is_one_step_and_the_next_press_starts_another() {
+        let (mut editor, _) = Editor::new();
+        let node = editor.document.graph().nodes().next().unwrap().0;
+        let x = |editor: &Editor| editor.document.graph().node(node).unwrap().meta.position[0];
+        let start = x(&editor);
+        for _ in 0..2 {
+            let _ = editor.update(Message::Pressed);
+            for _ in 0..10 {
+                let _ = editor.update(Message::Moved(Vector::new(1.0, 0.0), vec![node.raw()]));
+            }
+        }
+        assert_eq!(x(&editor), start + 20.0);
+        let _ = editor.update(Message::Undo);
+        assert_eq!(x(&editor), start + 10.0);
+        let _ = editor.update(Message::Undo);
+        assert_eq!(x(&editor), start);
+        assert!(!editor.document.can_undo());
+        let _ = editor.update(Message::Redo);
+        assert_eq!(x(&editor), start + 10.0);
+    }
+
+    #[test]
+    fn a_step_is_shown_where_it_was_made() {
+        let (mut editor, _) = Editor::new();
+        let node = editor.document.graph().nodes().next().unwrap().0;
+        let _ = editor.update(Message::Deleted(vec![node.raw()]));
+        let _ = editor.update(Message::Open("fence".into()));
+        let _ = editor.update(Message::NewGraph);
+        assert_eq!(graphs(&editor), ["tube", "fence", "graph"]);
+
+        // The new graph is gone, and its tab with it.
+        let _ = editor.update(Message::Undo);
+        assert_eq!(graphs(&editor), ["tube", "fence"]);
+        assert_eq!(edited(&editor), "fence");
+        // The node was deleted in another tab.
+        let _ = editor.update(Message::Undo);
+        assert_eq!(edited(&editor), "tube");
+        assert!(editor.document.graph().node(node).is_some());
+        // Also if that tab was closed since.
+        let _ = editor.update(Message::Open("fence".into()));
+        let _ = editor.update(Message::TabClosed(0));
+        let _ = editor.update(Message::Redo);
+        assert_eq!(edited(&editor), "tube");
+        assert!(editor.document.graph().node(node).is_none());
+        // Selecting it now must not keep it selected once it is gone.
+        let _ = editor.update(Message::Undo);
+        let _ = editor.update(Message::Selected(vec![node.raw()]));
+        let _ = editor.update(Message::Redo);
+        assert!(editor.active().selected.is_empty());
     }
 }

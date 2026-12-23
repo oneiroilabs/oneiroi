@@ -3,8 +3,95 @@
 What drawing many entities costs in the Bevy plugin, before and after a change.
 Newest first. The scenes are in the example `light_bench` on the branches
 `entities-bench-main` and `entities-bench-copies`, with colours on
-`colours-bench-main` and `colours-bench-colours`: spheres in a grid, all of one
-radius, each with its own, or each in its own colour.
+`colours-bench-main` and `colours-bench-colours`, with trees on `trees-bench-main`
+and `trees-bench-places`: spheres in a grid, all of one radius, each with its own,
+each in its own colour, or each stretched another way. A tree is a trunk with 64
+leaves, which are copies on points.
+
+## 2026-12-23: trees and stretched entities in one view (#148)
+
+RX 7800 XT, driver 26.12.1, 2560×1440, release, a sun with shadows. `8716b56` (main)
+against `b724dc9`, starts taking turns. Medians of the medians of each start, in ms.
+
+Vulkan, 5 starts, what shares a view now:
+
+| Scene | Value | main | #148 |
+|---|---|---|---|
+| 500 trees | CPU frame | 35.609 | 1.722 |
+| | CPU preparing the camera | 1.772 | 0.013 |
+| | CPU preparing the shadows | 6.141 | 0.040 |
+| | GPU compute | 2.465 | 0.134 |
+| | GPU main pass | 0.894 | 0.304 |
+| | GPU compute for shadows | 9.176 | 0.328 |
+| | GPU shadow maps | 3.358 | 0.504 |
+| 2000 trees | CPU frame | 180.498 | 3.736 |
+| | CPU preparing the camera | 7.331 | 0.033 |
+| | CPU preparing the shadows | 26.939 | 0.111 |
+| | GPU compute | 9.926 | 0.501 |
+| | GPU main pass | 3.139 | 0.964 |
+| | GPU compute for shadows | 37.393 | 1.072 |
+| | GPU shadow maps | 13.822 | 1.171 |
+| 500 stretched | CPU frame | 12.535 | 1.590 |
+| | CPU preparing the camera | 0.689 | 0.009 |
+| | CPU preparing the shadows | 2.340 | 0.031 |
+| | GPU compute | 0.276 | 0.056 |
+| | GPU main pass | 0.368 | 0.304 |
+| | GPU compute for shadows | 0.949 | 0.072 |
+| | GPU shadow maps | 1.215 | 0.311 |
+
+What shared one before, or is on its own. **Bold** where every start was slower than
+every start of main:
+
+| Scene | Value | main | #148 |
+|---|---|---|---|
+| 500 which look alike | CPU frame | 1.643 | 1.662 |
+| | GPU compute | 0.055 | **0.056** |
+| | GPU main pass | 0.319 | **0.325** |
+| | GPU compute for shadows | 0.070 | **0.073** |
+| | GPU shadow maps | 0.304 | **0.305** |
+| 2000 which look alike | CPU frame | 2.922 | 2.981 |
+| | CPU preparing the shadows | 0.076 | **0.089** |
+| | GPU compute | 0.062 | **0.063** |
+| | GPU main pass | 0.338 | **0.346** |
+| | GPU compute for shadows | 0.085 | **0.088** |
+| | GPU shadow maps | 0.447 | **0.450** |
+| 500 in other colours | CPU frame | 1.837 | 1.784 |
+| | CPU preparing the shadows | 0.035 | **0.040** |
+| | GPU compute | 0.055 | 0.056 |
+| | GPU main pass | 0.346 | 0.352 |
+| | GPU compute for shadows | 0.070 | **0.074** |
+| | GPU shadow maps | 0.301 | 0.304 |
+| One tree which fills the picture | CPU frame | 1.369 | 1.393 |
+| | GPU compute | 0.061 | 0.060 |
+| | GPU main pass | 0.547 | 0.541 |
+| One sphere which fills the picture | CPU frame | 1.270 | 1.278 |
+| | GPU compute | 0.049 | 0.049 |
+| | GPU main pass | 0.293 | 0.294 |
+
+DX12 with FXC, 2 starts:
+
+| Scene | Value | main | #148 |
+|---|---|---|---|
+| 500 trees | CPU frame | 163.734 | 2.256 |
+| | GPU compute | 14.406 | 0.267 |
+| | GPU main pass | 12.366 | 0.754 |
+| | GPU compute for shadows | 63.315 | 0.644 |
+| | GPU shadow maps | 48.819 | 0.440 |
+| 500 which look alike | CPU frame | 2.098 | 1.902 |
+| | GPU compute | 0.071 | 0.064 |
+| | GPU main pass | 0.766 | 0.707 |
+| | GPU compute for shadows | 0.131 | 0.126 |
+| | GPU shadow maps | 0.214 | 0.202 |
+
+- **All that shared a view before takes 0.01 ms longer on the GPU**, 1.5%. Each copy
+  has a whole transform of 14 words and which value it shows, where it had a row of 10.
+- **The clock of the GPU was not fixed.** With trees, passes this does not touch took
+  half as long as on main, so part of what the GPU gains there is its clock.
+- **With trees, 4 to 14% more pixels are shaded.** Why was not looked into. The leaves of
+  all trees are drawn in another order now, and nothing sorts them by distance.
+- **The editor's scenes** (`oneiroi-perf check`) were as fast as on main but for culling
+  the copies of the palace, 52.6 to 55.1 µs. The shader could also cull copies in Bevy,
+  and took 30 registers instead of 20 for it (captures). It is two shaders since.
 
 ## 2026-12-23: entities whose materials differ in values in one view (#143)
 

@@ -1,0 +1,20 @@
+[package]
+name = "oneiroi-document"
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+readme.workspace = true
+description.workspace = true
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+glam.workspace = true
+
+oneiroi-core.workspace = true
+oneiroi-graph.workspace = true
+oneiroi-nodes = { workspace = true, features = ["meta"] }
+
+[lints]
+workspace = true

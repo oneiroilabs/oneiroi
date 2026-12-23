@@ -1,3 +1,4 @@
+use iced::advanced::Widget as _;
 use iced::{
     Color, Length, Padding,
     alignment::Horizontal,
@@ -64,7 +65,7 @@ where
         container(pin_list).padding([10, 12])
     ]
     .width(200.0)
-    .into()
+    ._boxed()
 }
 
 use iced::Theme;
@@ -72,7 +73,7 @@ use iced::Theme;
 pub fn node_title_bar<'a, Message>(
     title: impl Into<String>,
     //style: NodeContentStyle,
-) -> Container<'a, Message, Theme, iced::Renderer>
+) -> Container<'a, iced::Element<'a, Message>, Theme>
 where
     Message: Clone + 'a,
 {
