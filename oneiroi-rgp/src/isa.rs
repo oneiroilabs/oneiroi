@@ -117,8 +117,9 @@ pub fn length(code: &[u8]) -> Option<usize> {
             let literal = w0 & 0x1ff == LITERAL || w1 & 0x1ff == LITERAL;
             8 + 4 * (constant || literal) as usize
         }
-        // Extra address dwords of a non-sequential address.
-        Format::Mimg => 8 + 4 * (w0 >> 1 & 3) as usize,
+        // Bit 0: a dword of more registers for a non-sequential address. RDNA 2
+        // counted up to three of them in bits 1 and 2.
+        Format::Mimg => 8 + 4 * (w0 & 1) as usize,
         Format::Vinterp
         | Format::Smem
         | Format::Ds
