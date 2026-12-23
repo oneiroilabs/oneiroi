@@ -9,7 +9,7 @@ use oneiroi_bench::{
     report::{self, Entry, Results},
     scenario::SCENARIOS,
 };
-use oneiroi_wgpu::SMALL_ON_CPU;
+use oneiroi_wgpu::Placing;
 
 const USAGE: &str = "\
 Measures how long edits take on the CPU and on the GPU.
@@ -19,9 +19,8 @@ Usage: oneiroi-bench [options]
   --quick              fewer sizes and runs, for a quick look
   --only <scenario>    only this scenario, can be given several times
   --backends <list>    which of cpu-1, cpu and gpu, separated by commas
-  --small-on-cpu <n>   on gpu, run work of up to n words whose inputs the
-                       CPU has on the CPU; 0 sends all a kernel takes to the
-                       device (default 4096)
+  --all-on-device      on gpu, run all a kernel takes on the device, also
+                       what the CPU would do sooner
   --accept             make the results the baseline of this machine
 
 The baseline lives in benchmarks/results, a file per machine. Every run is
@@ -32,7 +31,7 @@ struct Options {
     accept: bool,
     only: Vec<String>,
     backends: Vec<Backend>,
-    small_on_cpu: usize,
+    placing: Placing,
 }
 
 fn options() -> Options {
@@ -41,7 +40,7 @@ fn options() -> Options {
         accept: false,
         only: Vec::new(),
         backends: Backend::ALL.to_vec(),
-        small_on_cpu: SMALL_ON_CPU,
+        placing: Placing::Cheapest,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -63,12 +62,7 @@ fn options() -> Options {
                     })
                     .collect();
             }
-            "--small-on-cpu" => {
-                options.small_on_cpu = args
-                    .next()
-                    .and_then(|words| words.parse().ok())
-                    .expect("--small-on-cpu needs a number of words");
-            }
+            "--all-on-device" => options.placing = Placing::Device,
             "--help" | "-h" => {
                 println!("{USAGE}");
                 std::process::exit(0);
@@ -142,14 +136,9 @@ fn main() {
                     Backend::Cpu1 => measure_cpu(scenario, size, settings, Some(1)),
                     Backend::Cpu => measure_cpu(scenario, size, settings, None),
                     Backend::Gpu => match &device {
-                        Some((device, queue, _)) => measure_gpu(
-                            device,
-                            queue,
-                            scenario,
-                            size,
-                            settings,
-                            options.small_on_cpu,
-                        ),
+                        Some((device, queue, _)) => {
+                            measure_gpu(device, queue, scenario, size, settings, options.placing)
+                        }
                         None => continue,
                     },
                 };

@@ -1,6 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
+    cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
@@ -196,6 +197,7 @@ fn torus(index: u32) -> Torus {
                 || vec![words(&[-1.0f32]), words(&[-2.0f32])],
                 || vec![words(&[1.0f32]), Vec::new()],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }

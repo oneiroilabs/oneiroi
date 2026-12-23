@@ -9,7 +9,7 @@ use oneiroi_core::{
     engine::{CpuExecutor, Engine, Executor, Instance},
     tasks::{Inline, RayonPool, TaskPool},
 };
-use oneiroi_wgpu::{GpuExecutor, GpuStats};
+use oneiroi_wgpu::{GpuExecutor, GpuStats, Placing};
 use serde::{Deserialize, Serialize};
 
 use crate::scenario::{Params, Scenario, Size};
@@ -445,17 +445,17 @@ pub fn measure_cpu(
     )
 }
 
-/// [`measure`] on `device`, with `small_on_cpu` as in
-/// [`GpuExecutor::set_small_on_cpu`].
+/// [`measure`] on `device`, with its work where
+/// `placing` says.
 pub fn measure_gpu(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     scenario: &Scenario,
     size: Size,
     settings: Settings,
-    small_on_cpu: usize,
+    placing: Placing,
 ) -> Measurement {
     let mut executor = GpuExecutor::new(device.clone(), queue.clone());
-    executor.set_small_on_cpu(small_on_cpu);
+    executor.set_placing(placing);
     measure(Engine::new(executor), scenario, size, settings)
 }

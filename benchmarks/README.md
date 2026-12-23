@@ -34,6 +34,19 @@ every backend:
 The executors only time parts which do not contain each other, so they
 add up to `flush`.
 
+## Where nodes run
+
+By default the GPU executor leaves work to the CPU where the cost model says it
+is done sooner. `--all-on-device` sends everything to the device which it can
+take, to measure the kernels themselves.
+
+```bash
+cargo run --release -p oneiroi-bench --bin costs
+```
+
+runs every node on the CPU and compares how long that takes with what the node
+says. It marks what is more than four times off.
+
 ## Baselines
 
 `results/` holds a baseline per machine, named after its operating system,

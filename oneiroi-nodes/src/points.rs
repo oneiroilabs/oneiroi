@@ -8,6 +8,7 @@
 
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
+    cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     shader::PCG,
     wgsl,
@@ -68,6 +69,7 @@ fn line_points(index: u32) -> EvaluatedFrame {
                 || vec![words(&[Vec3::ONE]), words(&[Vec3::ONE]), vec![1]],
                 || vec![words(&[Vec3::ZERO]), words(&[Vec3::X]), vec![0]],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }
@@ -128,6 +130,7 @@ fn grid_points(index: u32) -> EvaluatedFrame {
                 || vec![vec![3], vec![8], words(&[2.0f32]), words(&[0.7f32]), vec![11]],
                 || vec![vec![0], vec![8], words(&[2.0f32]), words(&[1.0f32]), vec![0]],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }
@@ -175,6 +178,7 @@ fn circle_points(index: u32) -> EvaluatedFrame {
                 || vec![words(&[2.5f32]), vec![9]],
                 || vec![words(&[1.0f32]), vec![0]],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }

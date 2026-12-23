@@ -6,6 +6,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 
 use glam::{Vec2, Vec3, Vec4};
 use oneiroi_core::{
+    cost::{self, Work},
     node::{
         DeviceCaps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
@@ -264,6 +265,7 @@ static PLACED_CIRCLES: NodeDef = NodeDef {
                 vec![Vec::new(), shape, offsets, CopyTotal::default().words()]
             },
         ],
+        work: cost::evaluate,
         stages: &[],
     }],
 };
@@ -398,6 +400,7 @@ node! {
                 || polyline_example(&[Vec3::ONE], Closure::Open),
                 || polyline_example(&[], Closure::Open),
             ],
+            work: polyline_work,
             stages: &[GpuStage {
                 name: "directions",
                 ty: <[f32; 4]>::INFO,
@@ -406,6 +409,14 @@ node! {
                 words: None,
             }],
         }],
+    }
+}
+
+/// A segment on the device goes over all of the polyline before it.
+fn polyline_work(inputs: &Inputs<'_>, segments: usize) -> Work {
+    Work {
+        steps: segments as u64,
+        ..cost::place(inputs, segments)
     }
 }
 

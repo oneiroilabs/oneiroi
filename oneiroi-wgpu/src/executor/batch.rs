@@ -4,18 +4,18 @@
 use std::{cmp::Reverse, ops::Range};
 
 use oneiroi_core::{
+    cost::{self, Place},
     engine::{Executor, Work},
-    node::{Inputs, NodeDef},
+    node::{GpuKernel, Inputs, NodeDef},
     shader::{CALL_WINDOW, WORKGROUP_SIZE},
     store::{ContentKey, Handle, Store},
 };
 
-use super::{GpuExecutor, pipelines::passes, record::Dispatch};
-
-/// How many workgroups without anything to do cost about as much as
-/// another dispatch. wgpu puts a barrier between any two, which waits until
-/// the first is done, so this is what the device starts in that time.
-const DISPATCH_IN_WORKGROUPS: u64 = 16384;
+use super::{
+    GpuExecutor,
+    pipelines::{Pass, passes},
+    record::Dispatch,
+};
 
 /// Calls of one node to run on the GPU together, with what is known before
 /// they do. Kept flat, so that a call costs no allocation of its own.
@@ -78,11 +78,12 @@ type Sized = (u32, usize);
 /// as its largest takes. One dispatch, unless large calls next to small
 /// ones would start too many workgroups for nothing: then they are sorted,
 /// largest first, and a dispatch ends where a call takes at most half of
-/// what its largest does, if that saves more than the dispatch costs.
-fn split(calls: &mut [Sized]) -> Vec<Range<usize>> {
+/// what its largest does, if that saves more than `dispatch` workgroups with
+/// nothing to do, which take as long as the dispatch costs.
+fn split(calls: &mut [Sized], dispatch: u64) -> Vec<Range<usize>> {
     let largest = calls.iter().map(|call| call.0).max().unwrap_or(0);
     let padding: u64 = calls.iter().map(|call| u64::from(largest - call.0)).sum();
-    if padding <= DISPATCH_IN_WORKGROUPS {
+    if padding <= dispatch {
         return vec![0..calls.len()];
     }
     calls.sort_by_key(|call| Reverse(call.0));
@@ -91,7 +92,7 @@ fn split(calls: &mut [Sized]) -> Vec<Range<usize>> {
     for at in 1..calls.len() {
         let (first, next) = (calls[start].0, calls[at].0);
         let saved = u64::from(first - next) * (calls.len() - at) as u64;
-        if next <= first / 2 && saved > DISPATCH_IN_WORKGROUPS {
+        if next <= first / 2 && saved > dispatch {
             dispatches.push(start..at);
             start = at;
         }
@@ -128,27 +129,17 @@ impl GpuExecutor {
             self.download(store, &reads);
         }
 
-        // All calls together, which on the device would be one dispatch
-        // a pass.
         let inputs = items.iter().flat_map(|item| item.inputs.iter().copied());
-        if self.cpu_has(store, inputs) {
-            let mut words = 0;
-            let mut handles = Vec::new();
-            for item in items {
-                handles.clear();
-                handles.extend(item.inputs.iter().filter_map(|key| store.get(*key)));
-                let view = Inputs::new(store, node, &handles);
-                words += passes
-                    .iter()
-                    .filter(|pass| !pass.stage)
-                    .map(|pass| (pass.len)(&view) * pass.words)
-                    .sum::<usize>();
-            }
-            if words <= self.small_on_cpu {
-                for item in items {
-                    self.run_on_cpu(store, item);
+        if self.cpu_may(store, inputs) {
+            let work = self.work(store, node, kernel, &passes, items);
+            match self.prices.place(&work) {
+                Place::Cpu => {
+                    for item in items {
+                        self.run_on_cpu(store, item);
+                    }
+                    return;
                 }
-                return;
+                Place::Gpu => {}
             }
         }
 
@@ -198,6 +189,41 @@ impl GpuExecutor {
             batch.starts.push(batch.inputs.len());
         }
         self.dispatch(store, node, &batch);
+    }
+
+    /// What all calls of `items` have to do together. On the device they are
+    /// one dispatch for each pass.
+    fn work(
+        &self,
+        store: &Store,
+        node: &'static NodeDef,
+        kernel: &GpuKernel,
+        passes: &[Pass],
+        items: &[&Work],
+    ) -> cost::Batch {
+        let mut all = cost::Batch {
+            dispatches: passes.iter().filter(|pass| pass.words_of.is_none()).count() as u32,
+            submitted: self.submits_anyway(),
+            ..cost::Batch::default()
+        };
+        let mut handles = Vec::new();
+        for item in items {
+            handles.clear();
+            handles.extend(item.inputs.iter().filter_map(|key| store.get(*key)));
+            let view = Inputs::new(store, node, &handles);
+            let mut longest = 0;
+            for pass in passes.iter().filter(|pass| !pass.stage) {
+                let elements = (pass.len)(&view);
+                longest = longest.max(elements);
+                all.words_out += (elements * pass.words) as u64;
+            }
+            all.words_in += handles
+                .iter()
+                .map(|handle| u64::from(handle.len))
+                .sum::<u64>();
+            all.add((kernel.work)(&view, longest));
+        }
+        all
     }
 
     /// Plans a dispatch per stage and per output for all of `batch`, more
@@ -278,7 +304,7 @@ impl GpuExecutor {
             if sized.is_empty() {
                 continue;
             }
-            for dispatch in split(&mut sized) {
+            for dispatch in split(&mut sized, self.prices.workgroups_per_dispatch()) {
                 let start = level.calls.len();
                 let calls = &sized[dispatch];
                 for &(_, call) in calls {
@@ -323,13 +349,16 @@ impl GpuExecutor {
 
 #[cfg(test)]
 mod tests {
-    use super::{DISPATCH_IN_WORKGROUPS, Sized, split};
+    use super::{Sized, split};
+
+    /// About what a dispatch costs on a desktop.
+    const DISPATCH: u64 = 16384;
 
     /// The workgroups all dispatches start together, after checking that
     /// each call is in one of them, and gets all it takes.
     fn started(calls: &[u32]) -> (usize, u64) {
         let mut sized: Vec<Sized> = calls.iter().copied().zip(0..).collect();
-        let dispatches = split(&mut sized);
+        let dispatches = split(&mut sized, DISPATCH);
         let mut seen = vec![false; calls.len()];
         let mut started = 0;
         for dispatch in &dispatches {
@@ -363,7 +392,7 @@ mod tests {
         let work: u64 = calls.iter().map(|groups| u64::from(*groups)).sum();
         let (dispatches, started) = started(&calls);
         assert!(dispatches <= 15, "{dispatches}");
-        let max_started = 2 * work + dispatches as u64 * DISPATCH_IN_WORKGROUPS;
+        let max_started = 2 * work + dispatches as u64 * DISPATCH;
         assert!(started <= max_started, "{started} for {work}");
         // All in one would be twice as many as any size takes on average.
         assert!(started < 16_000_000 * 3 / 4, "{started}");

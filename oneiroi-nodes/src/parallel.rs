@@ -16,34 +16,11 @@ use std::{
     },
 };
 
-use oneiroi_core::tasks::TaskPool;
+use oneiroi_core::{cost::ElementCost, tasks::TaskPool};
 
 /// How long a chunk has to take at least, in nanoseconds, to be worth
 /// handing to another thread.
 const CHUNK_NANOS: usize = 200_000;
-
-/// About how long an element takes, in nanoseconds on a desktop core, to
-/// tell how many chunks the work is worth.
-#[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cost {
-    /// Writing out an element after a few multiplications, like the row
-    /// of a copy.
-    Write = 8,
-    /// Moving an element somewhere else, like placing a point or a segment.
-    Place = 25,
-    /// Finding a frame along a curve or a point on a patch.
-    Evaluate = 150,
-    /// Turning a control point into a segment, measuring its length on the
-    /// way.
-    Measure = 1500,
-}
-
-impl Cost {
-    const fn nanos(self) -> usize {
-        self as u32 as usize
-    }
-}
 
 /// How many chunks every thread gets at most. More chunks than threads even
 /// out chunks which take longer than others, and threads which start late
@@ -52,8 +29,13 @@ const CHUNKS_PER_THREAD: usize = 4;
 
 /// How many chunks `items`, which are `elements` of `cost` all together,
 /// are cut into on `tasks`: one unless every chunk is worth a thread.
-pub(crate) fn chunks(tasks: &dyn TaskPool, items: usize, elements: usize, cost: Cost) -> usize {
-    let nanos = elements.saturating_mul(cost.nanos());
+pub(crate) fn chunks(
+    tasks: &dyn TaskPool,
+    items: usize,
+    elements: usize,
+    cost: ElementCost,
+) -> usize {
+    let nanos = elements.saturating_mul(cost.nanos() as usize);
     match tasks.threads() {
         0 | 1 => 1,
         threads => (nanos / CHUNK_NANOS)
@@ -153,7 +135,7 @@ pub(crate) fn run<P: Send, R: Send>(
 pub(crate) fn per_group<T: Send>(
     tasks: &dyn TaskPool,
     groups: Vec<Range<usize>>,
-    cost: Cost,
+    cost: ElementCost,
     elements: impl Fn(&Range<usize>) -> usize,
     make: impl Fn(usize, Range<usize>) -> Vec<T> + Sync,
 ) -> (Vec<T>, Vec<u32>) {
@@ -214,17 +196,20 @@ mod tests {
 
     #[test]
     fn inline_never_splits() {
-        assert_eq!(chunks(&Inline, 1 << 20, 1 << 30, Cost::Evaluate), 1);
+        assert_eq!(chunks(&Inline, 1 << 20, 1 << 30, ElementCost::Evaluate), 1);
     }
 
     #[test]
     fn small_work_is_not_split() {
         // 10000 copy rows took 77 µs on one core: not worth a thread.
-        assert_eq!(chunks(&Backwards, 10_000, 10_000, Cost::Write), 1);
-        // 20 chunks' worth, but no more than 4 a thread.
-        assert_eq!(chunks(&Backwards, 1 << 20, 500_000, Cost::Write), 16);
-        assert_eq!(chunks(&Backwards, 1 << 20, 50_000, Cost::Write), 2);
-        assert_eq!(chunks(&Backwards, 2, 1 << 20, Cost::Evaluate), 2);
+        assert_eq!(chunks(&Backwards, 10_000, 10_000, ElementCost::Write), 1);
+        // 25 chunks' worth, but no more than 4 a thread.
+        assert_eq!(
+            chunks(&Backwards, 1 << 20, 1_000_000, ElementCost::Write),
+            16
+        );
+        assert_eq!(chunks(&Backwards, 1 << 20, 100_000, ElementCost::Write), 2);
+        assert_eq!(chunks(&Backwards, 2, 1 << 20, ElementCost::Evaluate), 2);
     }
 
     #[test]
@@ -257,7 +242,7 @@ mod tests {
             .collect();
         let elements = groups.iter().map(ExactSizeIterator::len).sum();
         assert_eq!(
-            chunks(&Backwards, groups.len(), elements, Cost::Evaluate),
+            chunks(&Backwards, groups.len(), elements, ElementCost::Evaluate),
             7
         );
         let make = |group: usize, range: Range<usize>| {
@@ -265,8 +250,14 @@ mod tests {
                 .map(|index| (group * 100_000 + index) as u32)
                 .collect()
         };
-        let inline = per_group(&Inline, groups.clone(), Cost::Evaluate, Range::len, make);
-        let split = per_group(&Backwards, groups, Cost::Evaluate, Range::len, make);
+        let inline = per_group(
+            &Inline,
+            groups.clone(),
+            ElementCost::Evaluate,
+            Range::len,
+            make,
+        );
+        let split = per_group(&Backwards, groups, ElementCost::Evaluate, Range::len, make);
         assert_eq!(inline.1.len(), 51);
         assert_eq!(inline, split);
     }

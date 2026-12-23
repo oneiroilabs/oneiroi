@@ -10,6 +10,8 @@ hosts without a GPU executor.
   up then competes with it and waits for the slowest part.
 - **Work is split by what it costs**, not by how many items it has: a chunk is
   worth at least about 200 µs. Handing work over takes tens of microseconds.
+  What an item costs is the same number which
+  [picks between the CPU and the GPU](./cost.md).
 - **The calling thread takes chunks too.** If the helpers are held up, it does
   all of the work itself.
 - Results are the same with any number of threads.

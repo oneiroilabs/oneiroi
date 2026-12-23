@@ -5,6 +5,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use oneiroi_core::{
+    cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
     types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
     wgsl, wgsl_words,
@@ -614,6 +615,7 @@ fn revolve_offset(group: u32) -> u32 {
                 || revolve_example(&[4, 7], Vec3::X, -200.0),
                 || revolve_example(&[], Vec3::Y, 360.0),
             ],
+            work: cost::evaluate,
             stages: &[],
         }],
     }
@@ -807,6 +809,7 @@ fn loft_patch(index: u32) -> NurbsPatch {
                 || loft_example(&[6, 6], LoftMode::Smooth),
                 || loft_example(&[6], LoftMode::Ruled),
             ],
+            work: cost::evaluate,
             stages: &[],
         }],
     }

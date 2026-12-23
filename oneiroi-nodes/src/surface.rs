@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 
 use glam::{Vec2, Vec3};
 use oneiroi_core::{
+    cost::ElementCost,
     node::{
         Drawable, GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl, SingleStep,
         Topology,
@@ -13,10 +14,7 @@ use oneiroi_core::{
     types::DataType,
 };
 
-use crate::{
-    generic::variant,
-    parallel::{self, Cost},
-};
+use crate::{generic::variant, parallel};
 
 describe_trait! {
     /// A surface kept exact instead of as triangles. It gets as fine as it
@@ -295,7 +293,12 @@ pub fn detail_on<S: Surface>(
     let probes = (PROBES + 1) * HALVES * 2;
     let runs = parallel::even(
         patches.len(),
-        parallel::chunks(tasks, patches.len(), patches.len() * probes, Cost::Evaluate),
+        parallel::chunks(
+            tasks,
+            patches.len(),
+            patches.len() * probes,
+            ElementCost::Evaluate,
+        ),
     );
     let largest = parallel::run(tasks, runs, |run| {
         patches[run]
@@ -424,7 +427,7 @@ fn tessellate<S: Surface>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         indices = rest;
         let runs = parallel::even(
             count,
-            parallel::chunks(tasks, count, count * per_patch, Cost::Evaluate),
+            parallel::chunks(tasks, count, count * per_patch, ElementCost::Evaluate),
         );
         let lens = |per: usize| runs.iter().map(move |run| run.len() * per);
         let parts: Vec<_> = parallel::cut(p, lens(per_patch))

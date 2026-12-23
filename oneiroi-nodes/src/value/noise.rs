@@ -9,6 +9,7 @@
 
 use glam::{IVec3, Vec3};
 use oneiroi_core::{
+    cost,
     material::{Fineness, Known, Shaded},
     node::{DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
     types::DataType,
@@ -192,6 +193,7 @@ fn noise(index: u32) -> f32 {
                 ]
             },
         ],
+        work: cost::evaluate,
         stages: &[],
     }],
 };

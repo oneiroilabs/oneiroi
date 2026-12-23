@@ -297,7 +297,7 @@ mod tests {
             let mut session = document.host().lock();
             let executor = session.engine_mut().executor_mut();
             executor.attach(device, queue);
-            executor.gpu_mut().unwrap().set_small_on_cpu(0);
+            executor.gpu_mut().unwrap().set_placing(oneiroi_wgpu::Placing::Device);
         }
         Some(document)
     }

@@ -68,7 +68,7 @@ fn gpu_engine() -> Option<Engine<GpuExecutor>> {
         return None;
     }
     let mut executor = GpuExecutor::new(device, queue);
-    executor.set_small_on_cpu(0);
+    executor.set_placing(oneiroi_wgpu::Placing::Device);
     Some(Engine::new(executor))
 }
 

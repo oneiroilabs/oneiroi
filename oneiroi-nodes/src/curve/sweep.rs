@@ -5,6 +5,7 @@ use std::{f32::consts::TAU, marker::PhantomData};
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 use oneiroi_core::{
+    cost::{self, ElementCost, Work},
     node::{
         DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
@@ -832,6 +833,15 @@ pub fn swept_batch(
 
 struct Ports<P>(PhantomData<P>);
 
+/// A patch only takes its numbers over, unless it follows a scale: that is
+/// a curve of its own, which is evaluated for each.
+fn sweep_work(inputs: &Inputs<'_>, patches: usize) -> Work {
+    match inputs.len(3) {
+        0 => cost::place(inputs, patches),
+        _ => cost::evaluate(inputs, patches),
+    }
+}
+
 impl<P: Profile> Ports<P> {
     const SINGLE: &'static [PortDecl] = &SWEEP.inputs_of::<4>(&[P::INFO]);
     const SINGLE_OUTPUTS: &'static [PortDecl] = &[PortDecl::new::<P::Patch>("surface").one()];
@@ -853,6 +863,7 @@ impl<P: Profile> Ports<P> {
         reads: &[2],
         accepts: None,
         examples: P::SWEEP_SINGLE_EXAMPLES,
+        work: sweep_work,
         stages: &[],
     }];
     const INPUTS: &'static [PortDecl] = &SWEEP_BATCH.inputs_of::<4>(&[P::INFO]);
@@ -896,6 +907,7 @@ impl<P: Profile> Ports<P> {
         // CPU leaves out.
         accepts: Some(|inputs| inputs.groups(0).iter().all(|curve| !curve.is_empty())),
         examples: P::SWEEP_EXAMPLES,
+        work: sweep_work,
         stages: &[],
     }];
 }
@@ -961,7 +973,7 @@ fn sweep<P: Profile>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (patches, offsets) = crate::parallel::per_group(
         inputs.tasks(),
         inputs.groups(0),
-        crate::parallel::Cost::Evaluate,
+        ElementCost::Evaluate,
         std::ops::Range::len,
         |group, curve| {
             // No curve, no surface, and no caps of it either.
