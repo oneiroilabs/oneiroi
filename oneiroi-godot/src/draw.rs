@@ -203,6 +203,8 @@ impl SurfaceStage {
         if seen.is_empty() && self.words.is_empty() {
             return;
         }
+        // As the visual profiler of Godot shows it.
+        rd.capture_timestamp("Oneiroi Detail");
         for (at, steps) in STEPS.into_iter().enumerate() {
             if at > 0 {
                 for (surface, _) in &seen {
@@ -224,6 +226,7 @@ impl SurfaceStage {
             }
             rd.compute_list_end();
         }
+        rd.capture_timestamp("Oneiroi End");
     }
 
     /// How many pieces the camera sees of everything `id` shows, and how many
