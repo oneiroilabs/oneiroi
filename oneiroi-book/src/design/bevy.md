@@ -324,6 +324,9 @@ and six for a lamp (2026-12-23, all passes in `benchmarks/entities.md`):
 | 2000 entities, a sun with shadows | 50.1 | 2.6 | 1.6 | 8.7 | 0.53 |
 | 500 entities in other colours, a sun with shadows | 12.6 | 1.6 | | 2.1 | 0.37 |
 | 2000 entities in other colours, a sun with shadows | 56.1 | 3.9 | | 8.8 | 0.54 |
+| 500 stretched entities, a sun with shadows | 12.5 | 1.6 | | 2.2 | 0.38 |
+| 500 trees with 64 leaves each, a sun with shadows | 35.6 | 1.7 | | 12.5 | 0.83 |
+| 2000 trees with 64 leaves each, a sun with shadows | 180.5 | 3.7 | | 51.2 | 2.2 |
 
 The left numbers are still what entities cost whose materials are all built
 differently or have other images.
@@ -374,4 +377,5 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | One shader which always reads values for each shape | Every pixel of all copies would pay for it, also in a meadow where all have the same |
 | Sharing a view only from a dozen entities on | By our estimate the GPU breaks even there: a view of its own costs it about 5 µs for each entity with shadows, sharing one 70 µs at most. But the CPU gains 20 µs with each entity, and the picture would switch shaders whenever one appears or goes |
 | Other images in one view | A pixel then picks its image out of an array by a number which is not the same for the whole draw, which not every device can |
+| One shader which culls copies in the editor and entities in Bevy | It took 30 registers instead of 20, and 2.5 µs more in the palace, where nothing has places. They are two now |
 | Entities as instances of the graph | It would evaluate a graph again for every entity that moves |

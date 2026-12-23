@@ -50,25 +50,27 @@ impl DrawStage {
             Some((index, view, prepared, pipeline))
         });
         let culled = work.clone().filter_map(|(_, view, prepared, _)| {
-            let (bind_group, copies) = prepared.work.cull.as_ref()?;
-            Some((view.culling.as_ref()?, bind_group, *copies))
+            Some((view.culling.as_ref()?, prepared.work.cull.as_ref()?))
         });
         let mut recorded = false;
         if let Some(pipelines) = &self.cull
             && culled.clone().next().is_some()
         {
             recorded = true;
-            for (culling, _, _) in culled.clone() {
+            for (culling, _) in culled.clone() {
                 encoder.clear_buffer(&culling.visible, 0, Some(4));
             }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Cull"),
                 timestamp_writes: self.compute_times(PassKind::Cull, "Oneiroi Cull"),
             });
-            for (_, bind_group, copies) in culled {
-                pass.set_bind_group(0, bind_group, &[]);
-                pass.set_pipeline(&pipelines.cull);
-                let (x, y) = wrapped(copies, 64);
+            for (_, cull) in culled {
+                pass.set_bind_group(0, &cull.bind_group, &[]);
+                pass.set_pipeline(match cull.placed {
+                    true => &pipelines.cull_placed,
+                    false => &pipelines.cull,
+                });
+                let (x, y) = wrapped(cull.copies, 64);
                 pass.dispatch_workgroups(x, y, 1);
                 pass.set_pipeline(&pipelines.finish);
                 pass.dispatch_workgroups(1, 1, 1);
