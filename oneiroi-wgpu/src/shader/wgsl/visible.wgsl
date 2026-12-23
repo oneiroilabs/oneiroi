@@ -25,15 +25,27 @@ fn visible_list(center: vec3<f32>, radius: f32, size: f32) -> u32 {
     return select(short + 1u, 0u, short == 3u);
 }
 
+// Takes the next place in `list`. Each counter has an atomic of its own: where all
+// threads of a wave add to the same one, the driver adds once for all of them, which
+// it can't where each thread picks one.
+fn visible_take(list: u32) -> u32 {
+    switch list {
+        case 0u: { return atomicAdd(&visible[0], 1u); }
+        case 1u: { return atomicAdd(&visible[1], 1u); }
+        case 2u: { return atomicAdd(&visible[2], 1u); }
+        default: { return atomicAdd(&visible[3], 1u); }
+    }
+}
+
 // Puts the copy of `row` into `wanted`, drawn at `size` times its size. Where there
 // is no room to look at more, it is drawn with the finest grid instead: that is only
 // done where there is one.
 fn visible_add(row: u32, size: f32, wanted: u32, rows: u32) {
     var list = wanted;
-    var count = atomicAdd(&visible[list], 1u);
+    var count = visible_take(list);
     if (list == 0u && count >= args.most_looked_at) {
         list = 3u;
-        count = atomicAdd(&visible[list], 1u);
+        count = visible_take(list);
     }
     // Lists 0 and 1 share the first buffer, 2 and 3 the second.
     let half = (list >> 1u) * rows;
