@@ -12,12 +12,13 @@ use std::sync::OnceLock;
 
 use glam::{Affine3A, Vec2, Vec3};
 use oneiroi_core::{
+    cost::PixelWork,
     engine::{Engine, Instance, Metrics},
     material::{
         AlphaMode, BAKED_ORDER, BakeDomain, BakePlan, ColorSpace, ConstantKind, Expr, Faces,
         Fineness, LayerMask, Lighting, MaterialSettings, STANDARD_INPUTS, ShadedInput,
-        TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureWrap, Work, bake_plan, baked_material,
-        cheap, generate, sampler, standard_material,
+        TRIPLANAR_WGSL, TextureDecl, TextureFilter, TextureWrap, bake_plan, baked_material, cheap,
+        generate, sampler, standard_material,
     },
     node::NodeRegistry,
     program::{ProgramBuilder, SlotId},
@@ -4044,7 +4045,7 @@ fn a_bake_the_graph_asks_for_has_room_outside_the_budget() {
     let images = renderer.stage.images(&device, &queue);
     let plan = |size: u32, forced: bool| BakePlan {
         sizes: [size, 1, 1],
-        cost: Work::instructions(10_000),
+        cost: PixelWork::instructions(10_000),
         domain: BakeDomain::SurfaceUv,
         period: 1.0,
         forced,

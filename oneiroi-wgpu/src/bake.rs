@@ -15,7 +15,8 @@ use crate::{
     images::{ImageId, Images},
 };
 use oneiroi_core::{
-    material::{BakeImage, BakePlan, Prices},
+    cost::Prices,
+    material::{BakeImage, BakePlan},
     store::Handle,
 };
 use oneiroi_shaders::{
@@ -226,7 +227,7 @@ impl Baker {
         // What saves the most per byte first; ties by key, the same every frame.
         order.sort_by(|&a, &b| {
             let worth = |(_, plan): &(u64, BakePlan)| {
-                f64::from(plan.saved(&Prices::REFERENCE)) / plan.bytes() as f64
+                f64::from(plan.saved(&Prices::DESKTOP)) / plan.bytes() as f64
             };
             worth(&wanted[b])
                 .total_cmp(&worth(&wanted[a]))
