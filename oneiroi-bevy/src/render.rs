@@ -1,7 +1,7 @@
 //! Draws what instances show in the main pass of Bevy: into the same colour
 //! and depth as its meshes, lit by the same lights.
 
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use bevy::{
     camera::{MainPassResolutionOverride, Viewport, visibility::RenderLayers},
@@ -34,7 +34,7 @@ use oneiroi::{
 
 use crate::{
     Oneiroi, OneiroiInstance,
-    copies::{Copies, Group},
+    copies::{self, Copies, Group},
     light::BevyLight,
     shown::{Drawn, DrawnView},
     textures::{GpuTextures, StageTextures},
@@ -411,20 +411,19 @@ impl Extracted {
             if !seen(&self.instances[same[0]]) {
                 continue;
             }
-            let parts = |copies: bool| {
-                let parts = group.parts.iter();
-                let parts = parts.filter(move |part| part.values.is_copies() == copies);
-                parts.filter_map(|part| {
-                    Some(Part {
-                        drawable: &part.values.drawable,
-                        source: self.copies.source(group, part)?,
-                        slices: vec![(0, part.material)],
-                    })
-                })
-            };
-            prepare_parts(stage, index, on, drawn, parts(true), from, kind, image);
+            let (copies, plain): (Vec<_>, Vec<_>) =
+                group.parts.iter().partition(|part| part.values.is_copies());
+            for part in copies {
+                self.prepare_copies(stage, index, on, (group, part), from, kind, image);
+            }
             let first = *index;
-            prepare_parts(stage, index, on, drawn, parts(false), from, kind, image);
+            let plain = plain.into_iter().filter_map(|part| {
+                let source = self
+                    .copies
+                    .source(group, part, 0..same.len(), &part.looks)?;
+                Some(Part::whole(&part.values.drawable, source, part.material))
+            });
+            prepare_parts(stage, index, on, drawn, plain, from, kind, image);
             if group.together {
                 if (first..*index).all(|index| stage.is_complete(index)) {
                     continue;
@@ -440,6 +439,51 @@ impl Extracted {
                 let instance = &self.instances[at];
                 let views = instance.drawn.plain_views();
                 instance.prepare(stage, index, on, views, from, kind, image);
+            }
+        }
+    }
+
+    /// Prepares the view of `part` of `group`, which is copies, at `index`. As long
+    /// as the shader for the materials of all its values is missing, each value has
+    /// a view if the shader for a single material is there: another tree does not
+    /// take the material of those which were there before.
+    fn prepare_copies(
+        &self,
+        stage: &mut DrawStage,
+        index: &mut usize,
+        on: (&RenderDevice, &RenderQueue),
+        (group, part): (&Group, &copies::Part),
+        from: &DrawView,
+        kind: ViewKind,
+        image: &mut impl StageImage,
+    ) {
+        let same = self.copies.of(group);
+        let mut prepare = |stage: &mut DrawStage, index: &mut usize, run: Range<usize>, looks| {
+            let drawn = &self.instances[same[run.start]].drawn;
+            let look = drawn.look.as_ref();
+            let material = look.and_then(|look| look.parts[part.at].material);
+            let source = self.copies.source(group, part, run, looks);
+            let drawable = &part.values.drawable;
+            let parts = source.map(|source| Part::whole(drawable, source, material));
+            let parts = parts.into_iter();
+            prepare_parts(stage, index, on, drawn, parts, from, kind, image);
+        };
+        let first = *index;
+        prepare(stage, index, 0..same.len(), &part.looks);
+        if part.looks.is_empty() || *index == first || stage.is_complete(first) {
+            return;
+        }
+        *index = first;
+        for run in &group.runs {
+            prepare(stage, index, run.clone(), &[]);
+            if !stage.is_complete(*index - 1) {
+                // Neither shader is there.
+                for index in first..*index {
+                    stage.clear_view(index);
+                }
+                *index = first;
+                prepare(stage, index, 0..same.len(), &part.looks);
+                return;
             }
         }
     }
@@ -475,6 +519,15 @@ struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
+    /// All of `source` with one material.
+    fn whole(drawable: &'a Drawable, source: DrawSource<'a>, material: Option<u32>) -> Self {
+        Self {
+            drawable,
+            source,
+            slices: vec![(0, material)],
+        }
+    }
+
     fn of(view: &'a DrawnView) -> Self {
         let slices = view.placed.slices.iter().zip(&view.materials);
         Self {
