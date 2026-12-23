@@ -42,6 +42,8 @@ pub const SCROLLBAR: f32 = 14.0;
 /// Around the text of what is pressed, above and beside it.
 const CONTROL: [f32; 2] = [TIGHT, GAP];
 const CORNER: f32 = 3.0;
+/// How wide and high a color is shown.
+const SWATCH: [f32; 2] = [28.0, 18.0];
 
 /// What is not needed to work with the editor, only to understand it.
 pub const MUTED: Color = color!(0xa1a1aa);
@@ -146,6 +148,39 @@ pub fn tab<'a, Message, W>(content: W, open: bool, message: Message) -> Button<'
             true => accent,
             false => quiet,
         })
+}
+
+/// A button which shows `color` and opens its picker, with a border while that is `open`.
+pub fn swatch<'a, Message: 'a>(
+    color: Color,
+    open: bool,
+    message: Message,
+) -> Button<'a, Message, iced::widget::Space> {
+    button(iced::widget::space().width(SWATCH[0]).height(SWATCH[1]))
+        .padding(0)
+        .style(move |theme: &Theme, status| {
+            let palette = theme.palette();
+            let edge = match (open, status) {
+                (true, _) => palette.primary.base.color,
+                (false, button::Status::Hovered) => palette.background.base.text,
+                (false, _) => palette.background.strong.color,
+            };
+            button::Style {
+                background: Some(color.into()),
+                border: border::rounded(CORNER).width(1).color(edge),
+                ..button::Style::default()
+            }
+        })
+        .on_press(message)
+}
+
+/// The heading of a section, which folds it.
+pub fn heading<'a, Message: 'a, W>(content: W, message: Message) -> Button<'a, Message, W> {
+    button(content)
+        .padding([TIGHT, 0.0])
+        .width(iced::Fill)
+        .style(bare)
+        .on_press(message)
 }
 
 /// A button which is only a sign, like the one which closes a tab.

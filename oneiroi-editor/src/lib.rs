@@ -1,5 +1,6 @@
 use iced::window;
 
+pub mod color;
 pub mod curve_edit;
 pub mod document;
 pub mod environment;
@@ -8,6 +9,7 @@ pub mod gizmo_view;
 pub mod key_focus;
 pub mod look;
 pub mod monitor;
+pub mod number_field;
 pub mod presses;
 pub mod preview;
 pub mod profile;

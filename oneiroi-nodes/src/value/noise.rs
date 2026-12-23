@@ -9,8 +9,8 @@
 
 use glam::{IVec3, Vec3};
 use oneiroi_core::{
-    cost,
-    material::{Fineness, Known, Shaded, Work},
+    cost::{self, PixelWork},
+    material::{Fineness, Known, Shaded},
     node::{DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
     types::DataType,
 };
@@ -121,17 +121,17 @@ generic_node! {
             /// The points.
             port GenericPort::implementing("vectors", VECTOR).required();
             /// How many bumps there are per unit: larger is finer.
-            port GenericPort::implementing("scale", NUMBER).with_default(&[1.0f32]).one();
+            port GenericPort::implementing("scale", NUMBER).with_default(&[1.0f32]).one() => Factor;
             /// How many finer octaves are added on top, up to `15`. A fraction
             /// adds the last one partly.
-            port GenericPort::implementing("detail", NUMBER).with_default(&[2.0f32]).one();
+            port GenericPort::implementing("detail", NUMBER).with_default(&[2.0f32]).one() => Factor;
             /// How strong each octave is against the one before: `0` adds
             /// nothing, `1` as much.
-            port GenericPort::implementing("roughness", NUMBER).with_default(&[0.5f32]).one();
+            port GenericPort::implementing("roughness", NUMBER).with_default(&[0.5f32]).one() => Fraction;
             /// After how many bumps it repeats, along every axis: `0` never.
             /// Noise which repeats can be baked into an image of one repeat
             /// where a material reads it at its UV in meters.
-            port GenericPort::implementing("tile", NUMBER).with_default(&[0.0f32]).one();
+            port GenericPort::implementing("tile", NUMBER).with_default(&[0.0f32]).one() => Factor;
         }
         outputs {
             /// The numbers, one for every point.
@@ -346,13 +346,13 @@ const TILE_COST: u32 = 650;
 
 /// What the variant per pixel takes, by its octaves. Those finer than a pixel
 /// are left out where it is drawn, which nothing knows before.
-pub(super) fn noise_cost(args: &[Fineness]) -> Work {
+pub(super) fn noise_cost(args: &[Fineness]) -> PixelWork {
     let number = |at: usize| args.get(at).and_then(Fineness::value).map(|v| v.x);
     // What the node starts with where the graph works it out.
     let detail = number(2).unwrap_or(2.0).clamp(0.0, 15.0);
     let tiles = number(4).is_none_or(|tile| tile >= 1.0);
     let octave = OCTAVE_COST + if tiles { TILE_COST } else { 0 };
-    Work::instructions((detail.ceil() as u32 + 1) * octave)
+    PixelWork::instructions((detail.ceil() as u32 + 1) * octave)
 }
 
 fn noise_kernel(inputs: &Inputs<'_>, outputs: &mut Outputs) {

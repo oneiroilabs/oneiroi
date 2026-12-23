@@ -10,8 +10,11 @@ one place which picks, `cost.rs`.
   CPU thread, and how many steps follow from each other. Most nodes name one of
   four classes, from 5 ns an element (writing the row of a copy) to 350 ns
   (making a segment of a NURBS curve).
+- **A function of a material says what it does for each pixel**, in instructions
+  and image reads.
 - **`Prices` say how long work takes on a machine**: a submit, a dispatch and
-  its barrier, a word read, written or uploaded.
+  its barrier, a word read, written or uploaded, an instruction and an image read
+  for one of many pixels.
 - **The smaller sum wins.** The time of the CPU and of the GPU count the same.
 
 The choice is a pure function of what is handed in. It measures nothing while
@@ -31,6 +34,7 @@ work is left.
 | A batch of calls on the CPU or on the GPU | Both times are compared. A submit is free when one happens anyway |
 | A join on the CPU or on the GPU | The same way |
 | How many threads | A chunk is worth at least 200 µs of the same work |
+| Baking a material into images or working it out for every pixel | Both times for a pixel are compared, and the images have to save 0.25 ns: they take memory. See [Materials](./materials.md#baking) |
 | One dispatch or several, for uneven calls | Another one has to save more empty workgroups than its barrier costs |
 
 ## How good it is

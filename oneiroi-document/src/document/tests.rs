@@ -7,10 +7,10 @@ use oneiroi_core::{
 use oneiroi_graph::{
     EnvironmentImage, Input, Library, LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
-use oneiroi_nodes::meta::Kind;
+use oneiroi_nodes::meta::{Kind, Quantity};
 
 use crate::{
-    Host, NEW_PORT, PortView, Side, components, format_value, parse_value, view::new_port,
+    Host, NEW_PORT, PortView, Side, Target, components, format_value, parse_value, view::new_port,
 };
 use glam::Vec3;
 use oneiroi_core::{program::ProgramSet, types::Scalar};
@@ -957,4 +957,61 @@ fn a_file_opens_with_what_is_made_of_the_others() {
     library.insert(user);
     library.insert(used);
     assert_eq!(open(&library), "a");
+}
+
+#[test]
+fn a_number_typed_in_stays_within_what_it_can_be() {
+    let mut document = Document::example();
+    let [_, circle, _] = nodes(&document);
+    let radius = Target::Input(circle, "radius".into());
+    let text = |d: &Document, target: &Target| d.fields(target).unwrap().text(0, 0);
+    assert_eq!(document.fields(&radius).unwrap().quantity, Quantity::Size);
+    assert!(document.set_component(&radius, 0, 0, "-2"));
+    assert_eq!(text(&document, &radius), "0");
+
+    // A parameter is what it is linked to, here and where the graph is a node,
+    // through as many graphs as there are.
+    assert!(document.toggle_exposed(circle, "radius"));
+    let param = Target::Param("radius".into());
+    assert_eq!(document.fields(&param).unwrap().quantity, Quantity::Size);
+    let mut used = "tube".to_string();
+    for _ in 0..2 {
+        let user = document.new_graph();
+        let node = document.add(NodeKind::Graph(used), [0.0, 0.0]);
+        document.set_display(Some(node));
+        let input = Target::Input(node, "radius".into());
+        assert_eq!(document.fields(&input).unwrap().quantity, Quantity::Size);
+        assert!(document.set_component(&input, 0, 0, "-2"));
+        assert_eq!(text(&document, &input), "0");
+        assert!(document.toggle_exposed(node, "radius"));
+        used = user;
+    }
+}
+
+/// The examples were made before there were limits, by people who knew what works.
+#[test]
+fn the_limits_allow_every_value_of_the_examples() {
+    let mut document = Document::example();
+    let mut checked = 0;
+    for name in document.graphs() {
+        assert!(document.open(&name));
+        let nodes: Vec<_> = document.graph().nodes().map(|(id, _)| id).collect();
+        for node in nodes {
+            for port in document.view(node).unwrap().inputs.clone() {
+                let Some(fields) = document.fields(&Target::Input(node, port.name.clone())) else {
+                    continue;
+                };
+                let [min, max] = fields.quantity.limits().map(f64::from);
+                for element in 0..fields.len() {
+                    for component in 0..fields.components.len() {
+                        let value = fields.number(element, component);
+                        let place = format!("{name}, {node:?} {}: {value}", port.name);
+                        assert!((min..=max).contains(&value), "{place}");
+                        checked += usize::from(fields.quantity != Quantity::Number);
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 100, "{checked}");
 }

@@ -353,7 +353,7 @@ node! {
         version: 4,
         inputs {
             /// The points, one after the other.
-            port PortDecl::new::<Vec3>("points").required();
+            port PortDecl::new::<Vec3>("points").required() => Length;
             /// Whether an edge leads from the last point back to the first.
             port PortDecl::new::<u32>("closed").choices(Closure::CHOICES);
         }

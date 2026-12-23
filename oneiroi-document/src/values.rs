@@ -6,7 +6,10 @@ use oneiroi_core::{
     types::{Scalar, TypeInfo},
 };
 use oneiroi_graph::{NodeId, Value};
-use oneiroi_nodes::curve::{Interpolation, curve_through};
+use oneiroi_nodes::{
+    curve::{Interpolation, curve_through},
+    meta::Quantity,
+};
 
 pub fn format_value(value: &Value) -> String {
     let join = |values: Vec<String>| values.join(", ");
@@ -144,6 +147,15 @@ pub fn parse_word(text: &str, scalar: Scalar) -> Option<u32> {
     }
 }
 
+/// `word` within the limits of `quantity`.
+pub(crate) fn limited(word: u32, scalar: Scalar, quantity: Quantity) -> u32 {
+    let [min, max] = quantity.limits();
+    match scalar {
+        Scalar::F32 => f32::from_bits(word).clamp(min, max).to_bits(),
+        Scalar::U32 => word,
+    }
+}
+
 /// What can be typed in, number by number: an input of a node, or what a
 /// parameter of the open graph starts at.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -182,8 +194,40 @@ impl CurveDrawing {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fields {
     pub components: Vec<Component>,
-    /// The text of every component of every element.
-    pub elements: Vec<Vec<String>>,
+    /// The number of every component of every element, one after the other.
+    pub words: Vec<u32>,
     /// Whether it takes a single element, or as many as there are.
     pub cardinality: Cardinality,
+    /// What the numbers are, all of them the same.
+    pub quantity: Quantity,
+}
+
+impl Fields {
+    /// How many elements there are.
+    pub fn len(&self) -> usize {
+        self.words.len() / self.components.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    fn word(&self, element: usize, component: usize) -> u32 {
+        self.words[element * self.components.len() + component]
+    }
+
+    /// The number `component` of an element, as it is shown.
+    pub fn text(&self, element: usize, component: usize) -> String {
+        let word = self.word(element, component);
+        format_word(word, self.components[component].scalar)
+    }
+
+    /// The same number to calculate with.
+    pub fn number(&self, element: usize, component: usize) -> f64 {
+        let word = self.word(element, component);
+        match self.components[component].scalar {
+            Scalar::F32 => f32::from_bits(word).into(),
+            Scalar::U32 => word.into(),
+        }
+    }
 }
