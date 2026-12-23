@@ -5608,6 +5608,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneiroi-document"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "glam 0.32.1",
+ "oneiroi-core",
+ "oneiroi-graph",
+ "oneiroi-nodes",
+]
+
+[[package]]
 name = "oneiroi-editor"
 version = "0.0.0"
 dependencies = [
@@ -5618,6 +5629,7 @@ dependencies = [
  "iced_core",
  "iced_nodegraph",
  "oneiroi-core",
+ "oneiroi-document",
  "oneiroi-graph",
  "oneiroi-nodes",
  "oneiroi-perf",
@@ -5626,6 +5638,7 @@ dependencies = [
  "png",
  "pollster 0.4.0",
  "rfd",
+ "serde_json",
 ]
 
 [[package]]

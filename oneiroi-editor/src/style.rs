@@ -31,6 +31,8 @@ pub const GAP: f32 = 6.0;
 /// Of panels, and around them.
 pub const WIDE: f32 = 8.0;
 
+/// How wide the menu of files is, for the names of files.
+pub const FILE: f32 = 190.0;
 /// How wide the name of an input is, so that all fields start at one line.
 pub const NAME: u32 = 120;
 
@@ -102,6 +104,17 @@ pub fn action<'a, Message>(
     message: Message,
 ) -> Button<'a, Message, Text<'a>> {
     pressable(small(label), message)
+}
+
+/// An [`action`] which there is nothing to do for without a `message`.
+pub fn action_if<'a, Message>(
+    label: impl IntoFragment<'a>,
+    message: Option<Message>,
+) -> Button<'a, Message, Text<'a>> {
+    button(small(label))
+        .padding(CONTROL)
+        .style(quiet)
+        .on_press_maybe(message)
 }
 
 /// Whatever is in it, a button which looks like [`action`].
@@ -252,7 +265,12 @@ fn quiet(theme: &Theme, status: button::Status) -> button::Style {
 /// The look of what is picked or on.
 fn accent(theme: &Theme, status: button::Status) -> button::Style {
     let primary = &theme.palette().primary;
-    filled([primary.base, primary.strong, primary.weak], status)
+    // The brighter one under the cursor would get black text.
+    let text_color = primary.base.text;
+    button::Style {
+        text_color,
+        ..filled([primary.base, primary.strong, primary.weak], status)
+    }
 }
 
 fn bare(theme: &Theme, status: button::Status) -> button::Style {
