@@ -393,16 +393,53 @@ fn surface_point(element: &str) -> String {
 /// [`CullArgs`](super::CullArgs), 2 the spheres (`array<vec4<f32>>`, center and radius),
 /// 3 where the visible ones go (`array<atomic<u32>>`, how many and then
 /// which rows; zero the first word before), 4 the indirect buffer, 5 the
-/// table of values in many places, see [`Place`]: anything if there are none.
+/// table of values in many places, see [`Place`], which only the shader of
+/// `placed` copies reads. That is one of its own, so that other copies are
+/// culled with fewer registers.
 ///
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
-pub fn cull() -> Result<String, ShaderError> {
+pub fn cull(placed: bool) -> Result<String, ShaderError> {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     let out = &mut wgsl;
     declare(out, &mut Vec::new(), row);
-    declare_places(out, "table");
+    if placed {
+        out.push_str("@group(0) @binding(5) var<storage, read> table: array<u32>;\n");
+        declare_places(out, "table");
+    }
+    let (find, center) = if placed {
+        (
+            format!(
+                "    let place = place_at(args.places_offset, id.x / args.rows_each);
+    let value = placed_value(args.values_offset, place.value);
+    let at = id.x % args.rows_each;
+    if (at >= value.count) {{
+        return;
+    }}
+    var group = value.groups;
+    var t = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
+    if (value.rows != NO_ROWS) {{
+        let row = row_at(value.rows + at * {}u);
+        t = row.transform;
+        group += row.group;
+    }}",
+                row.words
+            ),
+            "    center = vec4<f32>(center, 1.0) * place.world;
+    radius *= place.growth;",
+        )
+    } else {
+        (
+            format!(
+                "    let row = row_at(args.rows_offset + id.x * {}u);
+    let t = row.transform;
+    let group = row.group;",
+                row.words
+            ),
+            "",
+        )
+    };
     let _ = writeln!(
         out,
         "struct CullArgs {{
@@ -413,7 +450,7 @@ pub fn cull() -> Result<String, ShaderError> {
     rows: u32,
     slots: u32,
     vertices: u32,
-    // Of values in many places, 0 `rows_each` if there are none.
+    // Of values in many places.
     places_offset: u32,
     values_offset: u32,
     rows_each: u32,
@@ -424,7 +461,6 @@ pub fn cull() -> Result<String, ShaderError> {
 @group(0) @binding(2) var<storage, read> spheres: array<vec4<f32>>;
 @group(0) @binding(3) var<storage, read_write> visible: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> indirect: array<u32>;
-@group(0) @binding(5) var<storage, read> table: array<u32>;
 
 fn row_at(base: u32) -> {name} {{
     return {read};
@@ -437,27 +473,7 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     if (id.x >= args.rows) {{
         return;
     }}
-    var group = 0u;
-    var t = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
-    var place: Place;
-    if (args.rows_each == 0u) {{
-        let row = row_at(args.rows_offset + id.x * {words}u);
-        t = row.transform;
-        group = row.group;
-    }} else {{
-        place = place_at(args.places_offset, id.x / args.rows_each);
-        let value = placed_value(args.values_offset, place.value);
-        let at = id.x % args.rows_each;
-        if (at >= value.count) {{
-            return;
-        }}
-        group = value.groups;
-        if (value.rows != NO_ROWS) {{
-            let row = row_at(value.rows + at * {words}u);
-            t = row.transform;
-            group += row.group;
-        }}
-    }}
+{find}
     let sphere = spheres[group];
     if (sphere.w < 0.0) {{
         // An empty group: there is nothing to draw.
@@ -467,10 +483,7 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     // Some room for what bulges out between the points the sphere was
     // found with.
     var radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
-    if (args.rows_each != 0u) {{
-        center = vec4<f32>(center, 1.0) * place.world;
-        radius *= place.growth;
-    }}
+{center}
 
     let m = args.view_projection;
     if (outside(m, center, radius)) {{
@@ -500,7 +513,6 @@ fn cs_finish() {{
 }}
 ",
         name = row.wgsl,
-        words = row.words,
         read = read_element(row, "page", "base"),
     );
     validate("cull", &wgsl)?;

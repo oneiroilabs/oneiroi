@@ -47,6 +47,12 @@
     either.
   - The times go to `benchmarks/frames` and into git. Small losses, each below
     what a check reports, add up there where they can be seen.
+- **Benchmarks are built without fat LTO,** with `oneiroi-perf build`. In the
+  profile for releases it took 8 to 12 min of each build of a Bevy example,
+  whatever had changed. Both sides of a comparison are built the same way.
+- **Whoever measures has the PC alone,** with `oneiroi-perf alone`. Two series
+  which only looked for each other's program overlapped, and the times of both
+  were lost.
 - **A sum of passes is not a frame.** 24 ms of copies between the passes stayed
   hidden that way for a while.
 
@@ -90,6 +96,8 @@
 | Comparing with saved times only | They also change with the driver and what else the PC does |
 | Another version of WARP for processors without AVX-512 | Four versions from NuGet and the one of Windows were all as slow: 2 of 57 tests in 200 s |
 | Building the benchmarks of main in CI, to download them | It saves no more than the shared build of main, and needs a build and a download for each merge. A pull request has to test its own code, so its tests get no faster either. It would be of use to time an old main with the driver of today |
+| One target directory for all worktrees | Cargo names the crates of two worktrees the same and only looks at the times of files. It ran the code of one from the other |
+| A compiler cache (`sccache`) for new worktrees | Only a third of the crates of a Bevy example were found again: 9:13 min instead of 10:36. The next commit in the same directory took 35 s |
 | A target directory for each commit of main | Every merge would build all dependencies again, 2 min, so that two commits can be built at once |
 | Choosing in one workflow which jobs run | A push to main cancels the run before it. The next run would skip the jobs its own change does not need, and those of the cancelled one would never finish |
 | Marking frames for the profiler | Its command line starts a capture at a frame which is presented, a draw or a dispatch. Benchmarks present nothing |

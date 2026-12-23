@@ -34,6 +34,16 @@
 //! is not committed yet. Without the panel it only times, at whatever clocks
 //! the GPU picks, and keeps nothing. It exits with 2 if something got slower.
 //!
+//! `cargo run --release -p oneiroi-perf -- build (--bin | --example) <name>
+//! <commit>...` builds a benchmark as each commit has it, and prints where
+//! the executables are. They are kept, for all worktrees, and built without
+//! the optimization over all crates of a release, which takes minutes: only
+//! compare the times of the CPU with those of another build made like this.
+//!
+//! `cargo run --release -p oneiroi-perf -- alone -- <command> [<arguments>]`
+//! runs a command once nobody else builds or measures with this program, and
+//! lets nobody else begin until it ends. It exits with what the command did.
+//!
 //! `cargo run --release -p oneiroi-perf -- compare <before.json>
 //! <after.json> [--json]` compares two runs kept before.
 
@@ -44,6 +54,7 @@ use std::{
 };
 
 use oneiroi_perf::{
+    build::{Kind, Place, Program, Turn},
     check::{self, Options},
     compare::compare,
     drive::{self, Held, Job, Timed},
@@ -63,6 +74,8 @@ const USAGE: &str = "\
 usage: oneiroi-perf <capture.rgp | saved.json>... [--min <µs>] [--save <directory>] [--json]
        oneiroi-perf run --panel <directory> [--out <directory>] [--against <other build>] [--accept] [--starts <n>] [--captures <n>] [--dispatches <n>] [--warm <s>] [--min <µs>] [--json] -- <benchmark> [<arguments>]
        oneiroi-perf check [--panel <directory>] [--base <branch>] [--only <text>] [--starts <n>] [--out <directory>]
+       oneiroi-perf build (--bin | --example) <name> <commit>...
+       oneiroi-perf alone -- <command> [<arguments>]
        oneiroi-perf compare <before.json> <after.json> [--json]";
 
 #[derive(Serialize)]
@@ -82,6 +95,8 @@ fn main() {
     let done = match args.split_first() {
         Some((first, rest)) if first == "run" => measure(rest),
         Some((first, rest)) if first == "check" => check_branch(rest),
+        Some((first, rest)) if first == "build" => build(rest),
+        Some((first, rest)) if first == "alone" => alone(rest),
         Some((first, rest)) if first == "compare" => compare_saved(rest),
         _ => read(&args),
     };
@@ -167,6 +182,7 @@ fn measure(args: &[String]) -> Result<(), String> {
     if let Some(against) = against {
         jobs.push(job(against, out.join("against")));
     }
+    let _alone = Place::of(&root())?.turn(Turn::Alone)?;
     let held = Held::stable(&jobs[0].panel)?;
     let mut runs = jobs
         .iter()
@@ -240,8 +256,52 @@ fn collect(job: &Job, timed: &Timed, clocks: Clocks) -> Result<Run, String> {
 /// What the program exits with when a check found something slower.
 const SLOWER: i32 = 2;
 
+/// The checkout this was built in.
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
+}
+
+fn build(args: &[String]) -> Result<(), String> {
+    let [kind, name, commits @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    let kind = match kind.as_str() {
+        "--bin" => Kind::Bin,
+        "--example" => Kind::Example,
+        _ => return Err(USAGE.into()),
+    };
+    if commits.is_empty() {
+        return Err(USAGE.into());
+    }
+    let place = Place::of(&root())?;
+    // All of them, so that a wrong one is known before the first is built.
+    let commits: Vec<String> = commits
+        .iter()
+        .map(|commit| place.commit(commit))
+        .collect::<Result<_, _>>()?;
+    let _building = place.turn(Turn::Together)?;
+    for commit in &commits {
+        match &place.build(commit, &[Program { kind, name }])?[..] {
+            [Some(built)] => println!("{}", built.display()),
+            _ => return Err(format!("{commit} has no {name}")),
+        }
+    }
+    Ok(())
+}
+
+fn alone(args: &[String]) -> Result<(), String> {
+    let [separator, command, args @ ..] = args else {
+        return Err(USAGE.into());
+    };
+    if separator != "--" {
+        return Err(USAGE.into());
+    }
+    let ended = Place::of(&root())?.alone(Command::new(command).args(args))?;
+    std::process::exit(ended)
+}
+
 fn check_branch(args: &[String]) -> Result<(), String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let root = root();
     let mut options = Options {
         panel: std::env::var_os(PANEL).map(PathBuf::from),
         base: "origin/main".into(),

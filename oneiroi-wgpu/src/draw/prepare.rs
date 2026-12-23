@@ -18,7 +18,7 @@ use super::{
     scatter::Scattered,
     slices::DrawBatches,
     uniforms::{BufferRange, UniformSlot},
-    view::{BindKey, Draw, Prepared, View, Work},
+    view::{BindKey, CullWork, Draw, Prepared, View, Work},
 };
 
 /// What a view draws, and where that is.
@@ -237,8 +237,12 @@ impl DrawStage {
                 Some(self.scatter_work(preparing, scattered, vertices)),
             ),
             (_, Some(copied)) => {
-                let cull = self.cull_work(preparing, copied, vertices);
-                (Some((cull, count)), None)
+                let cull = CullWork {
+                    bind_group: self.cull_work(preparing, copied, vertices),
+                    copies: count,
+                    placed: matches!(source, DrawSource::Places(_)),
+                };
+                (Some(cull), None)
             }
             (_, None) => (None, None),
         };

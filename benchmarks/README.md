@@ -74,6 +74,26 @@ their name, `--base <branch>` compares with another branch. Without `--panel`
 is captured or kept. Nor are times kept while there are changes which are not
 committed. It exits with 2 if something got slower.
 
+## Two builds of any other benchmark
+
+```bash
+cargo run --release -p oneiroi-perf -- build --example <name> origin/main HEAD
+cargo run --release -p oneiroi-perf -- alone -- <command>
+```
+
+The first builds an example or a `--bin` as each commit has it, and prints
+where the executables are. They are kept for all worktrees in `target/perf` of
+the first checkout, so the same commit is only built once. The next commit
+takes less than a minute, as the dependencies are there already. `git fetch`
+first, and commit what is to be measured.
+
+The second runs a command, or a script with a whole series, once nobody else
+builds or measures with `oneiroi-perf`. The others wait until it is done.
+
+These builds go without the optimization over all crates which `--release`
+has. Do not compare their times on the CPU with those of a normal release
+build.
+
 ## Why a frame takes as long as it does
 
 `oneiroi-perf` captures a benchmark with the Radeon GPU Profiler and lists
