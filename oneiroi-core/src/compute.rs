@@ -378,11 +378,14 @@ fn in_{name}_row_of(index: u32) -> u32 {{
     var elements = in_{name}_total_word(2u);
     var block = 0u;
     var within = index;
-    if (rows == 0u || elements == 0u) {{
-        rows = in_{name}_len();
-    }} else {{
+    // Written the other way around, or with `%`, AMD's Vulkan driver crashes while it
+    // compiles some of the shaders with this, see Design > Godot in the book.
+    let repeats = rows != 0u && elements != 0u;
+    if (repeats) {{
         block = index / elements;
-        within = index % elements;
+        within = index - block * elements;
+    }} else {{
+        rows = in_{name}_len();
     }}
     var low = 0u;
     var high = rows;
