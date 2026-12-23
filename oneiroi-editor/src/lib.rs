@@ -11,6 +11,7 @@ pub mod monitor;
 pub mod presses;
 pub mod preview;
 pub mod profile;
+pub mod recovery;
 pub mod session;
 pub mod style;
 pub mod textures;

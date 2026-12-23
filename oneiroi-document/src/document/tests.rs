@@ -815,3 +815,65 @@ fn values_are_read_and_written_as_text() {
     assert_eq!(parse_value("", Scalar::F32), Some(Value::F32(vec![])));
     assert_eq!(format_value(&Value::F32(vec![0.5, 2.0])), "0.5, 2");
 }
+
+/// Saving in another folder names the images from there, in every step to take
+/// back too, or undo would bring back paths which lead nowhere.
+#[test]
+fn files_are_renamed_in_the_past_as_well() {
+    let mut document = Document::example();
+    let node = document.add_node("material.texture", [0.0, 0.0]);
+    let pick = |document: &mut Document, path: &str| {
+        document.begin(None);
+        assert!(document.set_input(node, "image", path));
+        document.end();
+    };
+    pick(&mut document, "a.png");
+    pick(&mut document, "b.png");
+    document.mark_saved();
+    document.rename_files(|path| format!("../old/{path}"));
+    let path = |document: &Document| document.input_text(node, "image").unwrap().0;
+    assert_eq!(path(&document), "../old/b.png");
+    assert!(!document.is_changed());
+    assert!(document.undo());
+    assert_eq!(path(&document), "../old/a.png");
+    assert!(document.is_changed());
+    assert!(document.redo());
+    assert_eq!(path(&document), "../old/b.png");
+    assert!(!document.is_changed());
+}
+
+#[test]
+fn a_drag_after_saving_is_not_saved() {
+    let mut document = Document::example();
+    let [curve, ..] = nodes(&document);
+    let drag = |document: &mut Document| {
+        document.begin(Some(Edit::Moved(vec![curve])));
+        document.move_nodes(&[curve], [1.0, 0.0]);
+        document.end();
+    };
+    drag(&mut document);
+    let edits = document.edits();
+    document.mark_saved();
+    // Still the same drag: the button was not let go.
+    drag(&mut document);
+    assert!(document.is_changed() && document.edits() != edits);
+}
+
+#[test]
+fn a_file_opens_with_what_is_made_of_the_others() {
+    let mut library = oneiroi_graph::examples::palace();
+    let open = |library: &Library| {
+        let document = Document::new(library.clone(), "", Shown::default());
+        document.current().to_string()
+    };
+    assert_eq!(open(&library), "palace");
+    // Broken, but still one is opened: they use each other.
+    let mut user = Graph::new("b");
+    user.add_node(NodeKind::Graph("a".into()));
+    let mut used = Graph::new("a");
+    used.add_node(NodeKind::Graph("b".into()));
+    library = Library::new();
+    library.insert(user);
+    library.insert(used);
+    assert_eq!(open(&library), "a");
+}

@@ -31,6 +31,8 @@ pub const GAP: f32 = 6.0;
 /// Of panels, and around them.
 pub const WIDE: f32 = 8.0;
 
+/// How wide the menu of files is, for the names of files.
+pub const FILE: f32 = 190.0;
 /// How wide the name of an input is, so that all fields start at one line.
 pub const NAME: u32 = 120;
 

@@ -161,6 +161,16 @@ impl Inline {
     }
 }
 
+impl Value {
+    /// Lets `rename` change the path if it is one of a file.
+    fn rename_files(&mut self, rename: &mut dyn FnMut(&str) -> String) {
+        match self {
+            Self::Text(path) if !path.is_empty() => *path = rename(path),
+            Self::Text(_) | Self::F32(_) | Self::U32(_) => {}
+        }
+    }
+}
+
 /// How many elements a graph runs for at most, when it runs for each one.
 /// The rest is left out, and that is reported.
 pub const MAX_ELEMENTS: u32 = 4096;
@@ -365,6 +375,25 @@ impl fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 impl Graph {
+    /// Lets `rename` change the path of every file the graph names, see
+    /// [`Library::rename_files`].
+    fn rename_files(&mut self, rename: &mut dyn FnMut(&str) -> String) {
+        for input in self.nodes.values_mut().flat_map(|n| n.inputs.values_mut()) {
+            match input {
+                Input::Value(value) => value.rename_files(rename),
+                Input::Inline(inline) => {
+                    for value in inline.inputs.values_mut() {
+                        value.rename_files(rename);
+                    }
+                }
+                Input::Link { .. } => {}
+            }
+        }
+        for value in self.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+            value.rename_files(rename);
+        }
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             version: FORMAT_VERSION,

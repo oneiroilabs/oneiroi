@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::{Arc, LazyLock, Mutex, MutexGuard},
     time::Duration,
 };
@@ -24,6 +25,7 @@ use oneiroi_wgpu::{
 };
 
 use crate::environment::Light;
+use crate::files::whole_path;
 use crate::monitor::FrameTimes;
 
 /// How many 32-bit words of results the preview keeps around.
@@ -183,6 +185,8 @@ pub struct Session {
     /// Why images of materials could not be loaded, by their path. Stays when no
     /// material shown reads the image.
     pub image_errors: Vec<(Arc<str>, String)>,
+    /// Where the relative paths of images start: where the graph is saved.
+    pub folder: PathBuf,
     /// Why materials could not be baked, one line each.
     pub bake_errors: Vec<String>,
     /// What the preview is lit with, the sky if there is none.
@@ -279,6 +283,7 @@ impl Session {
             camera: None,
             times: FrameTimes::default(),
             image_errors: Vec::new(),
+            folder: PathBuf::new(),
             bake_errors: Vec::new(),
             environment: None,
             light: Light::Ready,
@@ -326,11 +331,19 @@ impl Session {
         placed.then(|| (material, material.constants.iter().filter_map(place)))
     }
 
+    /// Whether the graph names the file at `path` by `stored`.
+    pub(crate) fn is_file(&self, path: &str, stored: &str) -> bool {
+        *path == *whole_path(&self.folder, stored)
+    }
+
     /// What the materials shown and their light are missing, if anything.
     pub(crate) fn complaint(&self) -> Option<String> {
         let read = |path: &Arc<str>| {
             let mut materials = self.scene.materials.iter().flatten();
-            materials.any(|material| material.textures.iter().any(|image| image.path == *path))
+            materials.any(|material| {
+                let mut images = material.textures.iter();
+                images.any(|image| self.is_file(path, &image.path))
+            })
         };
         let image = self.image_errors.iter().find(|(path, _)| read(path));
         image
