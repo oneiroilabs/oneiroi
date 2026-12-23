@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use oneiroi_shaders::{LOD_BUCKETS, LOD_DRAW_ARGS, LOD_MESH_ARGS};
+use oneiroi_shaders::{LOD_DRAW_ARGS, LOD_DRAWS, LOD_MESH_ARGS};
 
 use super::{
     DrawStage,
@@ -110,9 +110,10 @@ fn record(pass: &mut wgpu::RenderPass<'_>, draw: &Draw, block: u64) {
         Draw::Tasks { state } => pass.draw_mesh_tasks_indirect(state, block + LOD_MESH_ARGS * 4),
         // Every bucket a draw of its own, most of them without anything in
         // it, handed over at once.
-        Draw::Buckets { state, vertices } => {
-            pass.set_vertex_buffer(0, vertices.slice(..));
-            pass.multi_draw_indirect(state, block + LOD_DRAW_ARGS * 4, LOD_BUCKETS as u32);
+        Draw::Buckets { state, grid } => {
+            pass.set_vertex_buffer(0, grid.corners.slice(..));
+            pass.set_index_buffer(grid.indices.slice(..), wgpu::IndexFormat::Uint16);
+            pass.multi_draw_indexed_indirect(state, block + LOD_DRAW_ARGS * 4, LOD_DRAWS as u32);
         }
     }
 }

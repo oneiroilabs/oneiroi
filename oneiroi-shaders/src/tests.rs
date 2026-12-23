@@ -77,24 +77,56 @@ fn a_camera_mirrors_where_triangles_turn_the_other_way() {
     }
 }
 
-/// The draw of every bucket starts where `cs_buckets` says, after all
-/// buckets before it, and finds its own bucket and each of its vertices
-/// there in turn.
+/// The first corner and index of a draw, as `cs_buckets` finds them.
+fn first_of([along, across]: [u32; 2], most: u32) -> (usize, usize) {
+    let (x, y) = (1 << along, 1 << across);
+    let before = [x - 1 + along, y - 1 + across];
+    let corner = before[0] * ((2 << most) + most) + (x + 1) * before[1];
+    let index = 6 * ((x - 1) * ((2 << MAX_LOD_LEVEL) - 1) + x * (y - 1));
+    (corner as usize, index as usize)
+}
+
+/// The triangles of every draw are of its own corners, cover each of its cells once
+/// and all go around the same way.
 #[test]
-fn every_bucket_finds_itself_in_the_bucket_vertices() {
-    let vertices = lod_bucket_vertices();
-    let mut first = 0usize;
-    for bucket in 0..LOD_BUCKETS as u32 {
-        let count = lod_bucket_vertex_count(bucket) as usize;
-        let (x, y) = (bucket / (MAX_LOD_LEVEL + 1), bucket % (MAX_LOD_LEVEL + 1));
-        assert_eq!(count, 6 << (x + y), "{bucket}");
-        for (vertex, &word) in vertices[first..first + count].iter().enumerate() {
-            assert_eq!(word >> LOD_BUCKET_SHIFT, bucket);
-            assert_eq!(word & ((1 << LOD_BUCKET_SHIFT) - 1), vertex as u32);
+fn every_draw_finds_its_own_corners() {
+    let (corners, indices) = (lod_corners(), lod_indices());
+    let mask = (1 << LOD_CORNER_BITS) - 1;
+    let covers = |draw: u32, levels: [u32; 2], corner: usize, index: usize| {
+        let steps = levels.map(|level| 1i32 << level);
+        let count = 6 * (steps[0] * steps[1]) as usize;
+        let mut area = vec![0; (steps[0] * steps[1]) as usize];
+        for triangle in indices[index..index + count].chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|at| {
+                let word = corners[corner + usize::from(triangle[at])];
+                assert_eq!(word >> (2 * LOD_CORNER_BITS), draw, "{levels:?}");
+                [word >> LOD_CORNER_BITS & mask, word & mask].map(|at| at as i32)
+            });
+            let least = [0, 1].map(|way| a[way].min(b[way]).min(c[way]));
+            let (ab, ac) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+            assert_eq!(ab[0] * ac[1] - ab[1] * ac[0], -1, "{levels:?}");
+            assert!(least[0] < steps[0] && least[1] < steps[1], "{levels:?}");
+            area[(least[0] * steps[1] + least[1]) as usize] += 1;
         }
-        first += count;
+        assert!(area.iter().all(|&halves| halves == 2), "{levels:?}");
+    };
+    for bucket in 0..LOD_BUCKETS as u32 {
+        let levels = [bucket / (MAX_LOD_LEVEL + 1), bucket % (MAX_LOD_LEVEL + 1)];
+        let (corner, index) = first_of(levels, MAX_LOD_LEVEL);
+        covers(bucket, levels, corner, index);
     }
-    assert_eq!(first, vertices.len());
+    let (behind, _) = first_of([MAX_LOD_LEVEL + 1, 0], MAX_LOD_LEVEL);
+    let (every, _) = first_of([LOD_GRID_MAX_LEVEL + 1, 0], LOD_GRID_MAX_LEVEL);
+    for grid in 0..LOD_GRIDS as u32 {
+        for along in 0..=LOD_GRID_MAX_LEVEL {
+            for across in 0..=LOD_GRID_MAX_LEVEL - along {
+                let (corner, _) = first_of([along, across], LOD_GRID_MAX_LEVEL);
+                let (_, index) = first_of([along, across], MAX_LOD_LEVEL);
+                let corner = behind + grid as usize * every + corner;
+                covers(LOD_BUCKETS as u32 + grid, [along, across], corner, index);
+            }
+        }
+    }
 }
 
 const PATCH: Drawable = Drawable {
@@ -112,7 +144,7 @@ fn surface_at(shape: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
 }
 ",
     bounds: |_| None,
-    single_step: |_| None,
+    detail: |_| None,
     split: false,
     meters: false,
     scatter: None,
@@ -173,6 +205,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
     assert_same_layout!(
         &super::draw(&instances).unwrap().wgsl,
         CopyArgs {
+            grids,
+            grids_mirrored,
             rows_offset,
             rows,
             groups_offset,
@@ -185,16 +219,17 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             numbered,
             places_offset,
             values_offset,
-            rows_each;
+            rows_each,
+            full;
             _padding
         }
     );
     assert_same_layout!(&cull(true).unwrap(), CullArgs {
-        view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices, thin_pixels,
+        view_projection, grid_scales, most_looked_at, viewport, min_pixels, rows_offset, rows, slots, vertices, thin_pixels,
         places_offset, values_offset, rows_each; _padding
     });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
-        view_projection, viewport, fade, min_pixels, offset, elements, capacity, groups, slots,
+        view_projection, grid_scales, most_looked_at, viewport, fade, min_pixels, offset, elements, capacity, groups, slots,
         vertices, reach, cells_capacity, tiles_capacity; _padding
     });
     let lod = draw_lod(&PATCH, LodMethod::VertexPulling).unwrap();

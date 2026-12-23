@@ -1,4 +1,9 @@
 struct CopyArgs {
+    // The grids of steps small copies are drawn with, steps along in the lower
+    // half of each and across in the upper one. Then whether triangles go around
+    // the other way than those.
+    grids: vec3<u32>,
+    grids_mirrored: u32,
     // The word the first row starts at, in `copy_rows`.
     rows_offset: u32,
     rows: u32,
@@ -23,13 +28,15 @@ struct CopyArgs {
     places_offset: u32,
     values_offset: u32,
     rows_each: u32,
+    // Whether every group has as many elements as the longest.
+    full: u32,
 }
 
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;
 @group(0) @binding(4) var<storage, read> copy_groups: array<u32>;
 @group(0) @binding(5) var<uniform> copy_args: CopyArgs;
-// How many copies are visible, and then for each its row and how many times
-// its size it is drawn at: see `cull`, which made it before.
+// How many copies are in each list, and then for each its row and how many times
+// its size it is drawn at: see `visible.wgsl`, which made it before.
 @group(0) @binding(6) var<storage, read> visible_copies: array<u32>;
 
 fn copy_place(t: Similarity, p: vec3<f32>) -> vec3<f32> {
@@ -38,10 +45,10 @@ fn copy_place(t: Similarity, p: vec3<f32>) -> vec3<f32> {
 
 // The row of the copy of element `index`.
 fn copy_at(index: u32) -> u32 {
-    return visible_copies[1u + index / copy_args.slots * 2u];
+    return visible_copies[VISIBLE_HEADER + index / copy_args.slots * 2u];
 }
 
 // How many times its size that copy is drawn at.
 fn copy_size(index: u32) -> f32 {
-    return bitcast<f32>(visible_copies[2u + index / copy_args.slots * 2u]);
+    return bitcast<f32>(visible_copies[VISIBLE_HEADER + 1u + index / copy_args.slots * 2u]);
 }

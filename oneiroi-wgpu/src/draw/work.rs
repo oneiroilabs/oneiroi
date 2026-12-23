@@ -4,7 +4,8 @@ use std::sync::atomic::Ordering;
 
 use oneiroi_shaders::{
     LOD_BATCH_WORDS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_TRIANGLES,
-    LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS, WORKGROUPS_PER_ROW,
+    LOD_VIEWS_WORDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_TILES_ARGS, VISIBLE_HEADER,
+    WORKGROUPS_PER_ROW,
 };
 
 use super::{
@@ -58,7 +59,7 @@ impl DrawStage {
         {
             recorded = true;
             for (culling, _) in culled.clone() {
-                encoder.clear_buffer(&culling.visible, 0, Some(4));
+                encoder.clear_buffer(&culling.visible, 0, Some(4 * VISIBLE_HEADER));
             }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Cull"),
@@ -93,7 +94,7 @@ impl DrawStage {
                     SCATTER_CLEARED.start * 4,
                     Some((SCATTER_CLEARED.end - SCATTER_CLEARED.start) * 4),
                 );
-                encoder.clear_buffer(&scatter.visible, 0, Some(4));
+                encoder.clear_buffer(&scatter.visible, 0, Some(4 * VISIBLE_HEADER));
             }
             let copy_args = |encoder: &mut wgpu::CommandEncoder| {
                 for (scatter, _) in scattered.clone() {

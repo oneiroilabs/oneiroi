@@ -287,9 +287,15 @@ fn write_row(row: u32, rotation: vec4<f32>, offset: vec3<f32>, scale: f32, group
     rows[at + 9u] = number;
 }
 
-// The point of every cell of a tile, if it has one and it can be seen.
-@compute @workgroup_size(64)
-fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+// The rows a cell made, from `first` on, and the list they go to.
+struct Made {
+    first: u32,
+    list: u32,
+}
+
+// Makes the point of cell `local` of a tile, if it has one and it can be seen.
+fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
+    let none = Made(0u, NOT_VISIBLE);
     let tile = tile_item(workgroup_index(workgroup_id));
     let item = cell_item(atomicLoad(&work[tile]));
     let level = atomicLoad(&work[tile + 1u]);
@@ -300,7 +306,7 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     let subcell = region & 0xffffffu;
     let side = 1u << (level - split);
     if (c >= side * side) {
-        return;
+        return none;
     }
     let subcells_across = 1u << split;
     let corner = vec2<u32>(subcell % subcells_across, subcell / subcells_across) * side;
@@ -315,30 +321,30 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     );
     let candidate = distribute_candidate(index, measure_of(recipe), id, recipe.seed, recipe.strategy, recipe.jitter);
     if (!candidate.kept) {
-        return;
+        return none;
     }
     let frame = distribute_frame(index, candidate.p);
     // Kept where its level is coarse enough, growing in over the last
     // level.
     let grown = clamp(levels_at(recipe, depth_of(frame.position)) - f32(level), 0.0, 1.0);
     if (!(grown > 0.0)) {
-        return;
+        return none;
     }
     let random = random_of(index);
     let hash = pcg(candidate.hash ^ random.seed);
     let scale = varied_scale(scale_of(index), random.scale, hash) * smoothstep(0.0, 1.0, grown);
     let radius = args.reach * abs(scale) * 1.1 + 1e-4;
     if (outside(args.view_projection, frame.position, radius)) {
-        return;
+        return none;
     }
     let depth = depth_of(frame.position);
     if (depth > radius && pixels(radius * 2.0, depth) < args.min_pixels) {
-        return;
+        return none;
     }
     atomicAdd(&work[WANTED], 1u);
-    let first = atomicAdd(&visible[0], args.groups);
+    let first = atomicAdd(&work[ROWS], args.groups);
     if (first + args.groups > args.capacity) {
-        return;
+        return none;
     }
     let align = align_of(index);
     let rotation = varied_rotation(
@@ -348,20 +354,29 @@ fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
         hash,
     );
     let number = candidate.hash;
+    let list = visible_list(frame.position, radius, abs(scale));
     for (var g = 0u; g < args.groups; g++) {
         write_row(first + g, rotation, frame.position, scale, g, number + g);
+    }
+    return Made(first, list);
+}
+
+@compute @workgroup_size(64)
+fn cs_points(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let made = make_point(workgroup_id, local);
+    let taken = visible_take(local, made.list, args.groups);
+    if (made.list == NOT_VISIBLE) {
+        return;
+    }
+    for (var g = 0u; g < args.groups; g++) {
         // Drawn as large as its row says.
-        atomicStore(&visible[1u + (first + g) * 2u], first + g);
-        atomicStore(&visible[2u + (first + g) * 2u], bitcast<u32>(1.0));
+        visible_put(made.first + g, Visible(made.list, 1.0), taken + g, args.capacity);
     }
 }
 
 // Keeps to the budget, and writes the arguments of what is drawn.
 @compute @workgroup_size(1)
 fn cs_finish() {
-    let count = min(atomicLoad(&visible[0]), args.capacity);
-    atomicStore(&visible[0], count);
-
     // Points go with the square of their spacing on a surface, so the fade
     // grows with the root of how many too many were wanted.
     let wanted = f32(atomicLoad(&work[WANTED]) * args.groups);
@@ -381,7 +396,7 @@ fn cs_finish() {
     }
     atomicStore(&work[FADE], bitcast<u32>(min(scale, 1e6)));
 
-    let elements = count * args.slots;
+    let elements = visible_looked_at() * args.slots;
     indirect[0] = args.vertices;
     indirect[1] = elements;
     indirect[2] = 0u;

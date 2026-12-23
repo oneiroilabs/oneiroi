@@ -1,7 +1,7 @@
 //! Copies: what is drawn of them, and what their shaders bind.
 
 use oneiroi_core::{
-    node::SingleStep,
+    node::PatchDetail,
     store::Handle,
     types::{CopyRow, DataType},
 };
@@ -13,6 +13,7 @@ use super::{
     DrawStage,
     bound::whole,
     cull::Culling,
+    grids::{GRIDS, Grids},
     material::ConstantRef,
     prepare::Preparing,
     scatter::reach,
@@ -54,8 +55,10 @@ pub struct Places<'a> {
     pub count: u32,
     /// A sphere around each group, see [`CopiedShape::spheres`].
     pub spheres: &'a [[f32; 4]],
-    /// See [`CopiedShape::single_step`]: it holds for all of them.
-    pub single_step: Option<SingleStep>,
+    /// How many elements all groups have together.
+    pub elements_in_groups: u32,
+    /// See [`CopiedShape::detail`]: it holds for all of them.
+    pub detail: Option<PatchDetail>,
     /// How many elements the longest of all groups has.
     pub slots: u32,
     /// See [`Copies::min_pixels`].
@@ -120,10 +123,10 @@ pub struct CopiedShape<'a> {
     /// A sphere around each group: center and radius, a negative radius
     /// for a group without anything in it.
     pub spheres: &'a [[f32; 4]],
-    /// [`Drawable::single_step`](oneiroi_core::node::Drawable::single_step),
+    /// [`Drawable::detail`](oneiroi_core::node::Drawable::detail),
     /// which lets small copies be drawn without looking at their patches
     /// first. `None` looks at all of them.
-    pub single_step: Option<SingleStep>,
+    pub detail: Option<PatchDetail>,
     /// How many elements its longest group has.
     pub slots: u32,
 }
@@ -141,10 +144,12 @@ pub(super) struct Copied<'a> {
     pub(super) rows: (&'a wgpu::Buffer, u32),
     /// The page of the groups, or of the places.
     pub(super) groups: (&'a wgpu::Buffer, u32),
-    group_count: u32,
+    pub(super) group_count: u32,
     elements: u32,
+    /// How many elements all groups have together.
+    pub(super) in_groups: u32,
     spheres: &'a [[f32; 4]],
-    pub(super) single_step: Option<SingleStep>,
+    pub(super) detail: Option<PatchDetail>,
     pub(super) places_offset: u32,
     pub(super) values_offset: u32,
     /// 0 if nothing is placed.
@@ -173,8 +178,9 @@ impl<'a> Copied<'a> {
             groups: (shape.groups.0, shape.groups.1.offset),
             group_count: shape.groups.1.len,
             elements: shape.elements.1.len / words,
+            in_groups: shape.elements.1.len / words,
             spheres: shape.spheres,
-            single_step: shape.single_step,
+            detail: shape.detail,
             places_offset: 0,
             values_offset: 0,
             rows_each: 0,
@@ -195,8 +201,9 @@ impl<'a> Copied<'a> {
             ),
             group_count: places.spheres.len() as u32,
             elements: 0,
+            in_groups: places.elements_in_groups,
             spheres: places.spheres,
-            single_step: places.single_step,
+            detail: places.detail,
             places_offset: places.places.offset,
             values_offset,
             rows_each: places.rows_each,
@@ -244,8 +251,12 @@ impl DrawStage {
         &mut self,
         preparing: &Preparing<'_>,
         copied: &Copied<'_>,
+        grids: Option<&Grids>,
     ) -> CopyBindings {
+        let single_step = copied.detail.and_then(|detail| detail.single_step());
         let args = CopyArgs {
+            grids: grids.map_or([0; GRIDS], Grids::steps),
+            grids_mirrored: grids.is_some_and(|grids| grids.mirrored) as u32,
             rows_offset: copied.rows.1,
             rows: copied.count,
             groups_offset: copied.groups.1,
@@ -253,19 +264,25 @@ impl DrawStage {
             elements: copied.elements,
             slots: copied.slots,
             reach: reach(copied.spheres),
-            single_step_error: copied.single_step.map_or(-1.0, |step| step.error),
-            longest_line: copied.single_step.map_or(0.0, |step| step.longest_line),
+            single_step_error: single_step.map_or(-1.0, |step| step.error),
+            longest_line: single_step.map_or(0.0, |step| step.longest_line),
             numbered: copied.numbered as u32,
             places_offset: copied.places_offset,
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
-            _padding: [0; 3],
+            full: (copied.in_groups == copied.slots * copied.group_count.max(1)) as u32,
+            _padding: [0; 2],
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let culling = self.views[preparing.index]
             .culling
             .get_or_insert_with(|| Culling::new(preparing.device));
-        culling.fit(preparing.device, copied.count, copied.spheres.len());
+        culling.fit(
+            preparing.device,
+            copied.count,
+            grids.is_some(),
+            copied.spheres.len(),
+        );
         culling.upload(preparing.queue, copied.spheres);
         CopyBindings {
             rows: copied.rows.0.clone(),

@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     cost::ElementCost,
     node::{
-        Drawable, GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PortDecl, SingleStep,
+        Drawable, GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PatchDetail, PortDecl,
         Topology,
     },
     program::{BuildError, ProgramBuilder, SlotId},
@@ -111,62 +111,125 @@ fn bounds<S: Surface>(words: &[u32]) -> Option<(Vec3, f32)> {
     (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
 }
 
-/// See [`Drawable::single_step`]: from the same lines and points as
+/// More patches than that are not searched for edges they share, see
+/// [`PatchDetail::crossed`], which goes over every pair of them.
+const MOST_SEARCHED: usize = 64;
+
+/// See [`Drawable::detail`]: from the same lines and points as
 /// `lod_look` of the shaders, the edges of each patch and through its
 /// middle both ways, and with the same measures, `lod_edge_of` and
 /// `lod_twist`.
-fn single_step<S: Surface>(words: &[u32]) -> Option<SingleStep> {
+fn details<S: Surface>(words: &[u32]) -> Option<PatchDetail> {
+    let patches: &[S] = bytemuck::try_cast_slice(words).ok()?;
+    let mut details = patches.iter().map(patch_detail);
+    let first = details.next()?;
+    let mut detail = details.fold(first, |all, detail| all.and(&detail));
+    detail.crossed = patches.len() > MOST_SEARCHED || crossed(patches);
+    let sizes = [detail.bend, detail.longest_line, [detail.twist, 0.0]];
+    let finite = sizes.iter().flatten().all(|size| size.is_finite());
+    finite.then_some(detail)
+}
+
+fn patch_detail<S: Surface>(patch: &S) -> PatchDetail {
     const STEPS: usize = 4;
-    const LINES: [usize; 3] = [0, STEPS / 2, STEPS];
+    const MIDDLE: usize = STEPS / 2;
+    const LINES: [usize; 3] = [0, MIDDLE, STEPS];
     /// `LOD_OFF` of the shaders.
     const OFF: f32 = 2.467_401;
-    let patches: &[S] = bytemuck::try_cast_slice(words).ok()?;
-    let (mut error, mut longest_line) = (0.0f32, 0.0f32);
-    for patch in patches {
-        let mut points = [[Vec3::ZERO; STEPS + 1]; STEPS + 1];
-        for (ring, points) in points.iter_mut().enumerate() {
-            let u = ring as f32 / STEPS as f32;
-            let row = patch.row(u);
-            for (side, point) in points.iter_mut().enumerate() {
-                // The others are on none of the lines.
-                if LINES.contains(&ring) || LINES.contains(&side) {
-                    *point = patch.at(&row, u, side as f32 / STEPS as f32).0;
+    let mut points = [[Vec3::ZERO; STEPS + 1]; STEPS + 1];
+    let mut normal = Vec3::ZERO;
+    for (ring, points) in points.iter_mut().enumerate() {
+        let u = ring as f32 / STEPS as f32;
+        let row = patch.row(u);
+        for (side, point) in points.iter_mut().enumerate() {
+            // The others are on none of the lines.
+            if LINES.contains(&ring) || LINES.contains(&side) {
+                let (position, faces) = patch.at(&row, u, side as f32 / STEPS as f32);
+                *point = position;
+                if (ring, side) == (MIDDLE, MIDDLE) {
+                    normal = faces;
                 }
             }
-        }
-        let along = LINES.map(|side| points.map(|ring| ring[side]));
-        let across = LINES.map(|ring| points[ring]);
-        for lines in [along, across] {
-            let lengths = lines
-                .map(|line| -> f32 { line.windows(2).map(|step| step[0].distance(step[1])).sum() });
-            // Close to what the shaders take for closed or for a point
-            // counts as well: they may round the other way.
-            let closed = (lines.iter().zip(lengths))
-                .any(|(line, length)| line[0].distance(line[STEPS]) < 1e-2 * length);
-            let pointed = lengths[0].max(lengths[2]) <= 1e-2 * lengths[1];
-            if closed || pointed || !lengths.iter().all(|length| length.is_finite()) {
-                return None;
-            }
-            longest_line = lengths.into_iter().fold(longest_line, f32::max);
-            for line in lines {
-                let bend = |at: usize| (line[at - 1] - 2.0 * line[at] + line[at + 1]).length();
-                let bends = [bend(1), bend(2), bend(3)];
-                // As `lod_most_bend`.
-                for pair in bends.windows(2) {
-                    let ends = [2.0 * pair[0] - pair[1], 2.0 * pair[1] - pair[0]];
-                    error = error.max(OFF * ends[0].max(ends[1]));
-                }
-            }
-        }
-        for (ring, side) in [(0, 0), (0, 2), (2, 0), (2, 2)] {
-            let (a, b) = (points[ring][side], points[ring][side + 2]);
-            let (c, d) = (points[ring + 2][side], points[ring + 2][side + 2]);
-            error = error.max((a - b - c + d).length());
         }
     }
-    (!patches.is_empty() && error.is_finite()).then_some(SingleStep {
-        error,
-        longest_line,
+    let lines = [
+        LINES.map(|side| points.map(|ring| ring[side])),
+        LINES.map(|ring| points[ring]),
+    ];
+    let lengths = lines.map(|lines| {
+        lines.map(|line| -> f32 { line.windows(2).map(|step| step[0].distance(step[1])).sum() })
+    });
+    let ways = [0, 1].map(|way| {
+        // Close to what the shaders take for closed or for a point
+        // counts as well: they may round the other way. A line which is a point
+        // is closed too, but needs no steps for it.
+        let longest = lengths[way].into_iter().fold(0.0, f32::max);
+        let closed = (lines[way].iter().zip(lengths[way])).any(|(line, length)| {
+            length > 1e-3 * longest && line[0].distance(line[STEPS]) < 1e-2 * length
+        });
+        // Where the edges the other way are points, one step goes from
+        // point to point and covers nothing.
+        let across = lengths[1 - way];
+        let pointed = across[0].max(across[2]) <= 1e-2 * across[1];
+        let least = match (closed, pointed) {
+            (true, _) => 4,
+            (false, true) => 2,
+            (false, false) => 1,
+        };
+        let mut bend = 0.0f32;
+        for line in lines[way] {
+            let at = |at: usize| (line[at - 1] - 2.0 * line[at] + line[at + 1]).length();
+            // As `lod_most_bend`.
+            for pair in [at(1), at(2), at(3)].windows(2) {
+                let ends = [2.0 * pair[0] - pair[1], 2.0 * pair[1] - pair[0]];
+                bend = bend.max(OFF * ends[0].max(ends[1]));
+            }
+        }
+        // `max` would drop what is not a number.
+        let lengths: f32 = lengths[way].iter().sum();
+        let bend = if lengths.is_finite() { bend } else { lengths };
+        (least, bend)
+    });
+    let twist = [(0, 0), (0, 2), (2, 0), (2, 2)].map(|(ring, side)| {
+        let (a, b) = (points[ring][side], points[ring][side + 2]);
+        let (c, d) = (points[ring + 2][side], points[ring + 2][side + 2]);
+        (a - b - c + d).length()
+    });
+    let along = points[3][MIDDLE] - points[1][MIDDLE];
+    let across = points[MIDDLE][3] - points[MIDDLE][1];
+    PatchDetail {
+        bend: ways.map(|(_, bend)| bend),
+        twist: twist.into_iter().fold(0.0, f32::max),
+        longest_line: lengths.map(|lengths| lengths.into_iter().fold(0.0, f32::max)),
+        least: ways.map(|(least, _)| least),
+        crossed: false,
+        // As `lod_mirrored`.
+        mirrored: Some(across.cross(along).dot(normal) < 0.0),
+    }
+}
+
+/// See [`PatchDetail::crossed`].
+fn crossed<S: Surface>(patches: &[S]) -> bool {
+    // Both ends and the middle of each edge.
+    let edges = |ends: [[(f32, f32); 3]; 2]| -> Vec<[Vec3; 3]> {
+        let edge =
+            |patch: &S, at: [(f32, f32); 3]| at.map(|(u, v)| patch.at(&patch.row(u), u, v).0);
+        let edges = patches
+            .iter()
+            .flat_map(|patch| ends.map(|at| edge(patch, at)));
+        // One which is a point meets the others with any steps.
+        edges
+            .filter(|[a, middle, b]| a.distance(*middle) + middle.distance(*b) > 0.0)
+            .collect()
+    };
+    let along = edges([0.0, 1.0].map(|v| [0.0, 0.5, 1.0].map(|u| (u, v))));
+    let across = edges([0.0, 1.0].map(|u| [0.0, 0.5, 1.0].map(|v| (u, v))));
+    along.iter().any(|[a, middle, b]| {
+        let near = 1e-3 * (a.distance(*middle) + middle.distance(*b));
+        across.iter().any(|[c, other, d]| {
+            let meets = |x: &Vec3, y: &Vec3| x.distance(*y) <= near;
+            meets(middle, other) && (meets(a, c) && meets(b, d) || meets(a, d) && meets(b, c))
+        })
     })
 }
 
@@ -258,7 +321,7 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
         topology: Topology::Surface,
         wgsl: <S as Surface>::WGSL,
         bounds: bounds::<S>,
-        single_step: single_step::<S>,
+        detail: details::<S>,
         split: S::SPLIT,
         meters: S::METERS,
         scatter: None,

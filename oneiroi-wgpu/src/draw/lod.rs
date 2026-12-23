@@ -10,7 +10,7 @@ use oneiroi_shaders::{
 
 use super::{
     AutoDetail, DrawStage,
-    pipelines::{DrawKey, bucket_vertices},
+    pipelines::{DrawKey, GridBuffers},
     prepare::{Preparing, ViewMaterials, rows},
     slices::DrawBatches,
     uniforms::{BufferRange, UniformSlot},
@@ -394,9 +394,9 @@ impl DrawStage {
             LodMethod::MeshShader => Draw::Tasks { state },
             LodMethod::VertexPulling => Draw::Buckets {
                 state,
-                vertices: self
-                    .bucket_vertices
-                    .get_or_insert_with(|| bucket_vertices(preparing.device))
+                grid: self
+                    .grid_buffers
+                    .get_or_insert_with(|| GridBuffers::new(preparing.device))
                     .clone(),
             },
         };
