@@ -108,6 +108,23 @@ impl Library {
         self.graphs.is_empty()
     }
 
+    /// Names the graph `from` `to`, and every node which is that graph along with
+    /// it. Returns whether it did: not if there is no `from`, or a `to` already.
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        if self.graphs.contains_key(to) {
+            return false;
+        }
+        let Some(mut graph) = self.graphs.remove(from) else {
+            return false;
+        };
+        graph.name = to.into();
+        self.insert(graph);
+        for graph in self.graphs.values_mut() {
+            graph.rename_dependency(from, to);
+        }
+        true
+    }
+
     /// Lets `rename` change the path of every file which is named: images, and
     /// the light around. They are kept from the folder the library is saved in,
     /// so they change when it is saved in another one.
