@@ -344,6 +344,10 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
     let look = world.resource_mut::<Assets<StandardMaterial>>().add(look);
     let mut every = NodeRegistry::new();
     oneiroi::nodes::register(&mut every);
+    if let Ok(bytes) = std::env::var("BAKE_BYTES") {
+        let bytes = bytes.parse().expect("a number");
+        world.resource_mut::<Oneiroi>().bake_bytes = bytes;
+    }
     if of == Of::Images {
         save_images(world);
     }
@@ -407,8 +411,16 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
     let warm = std::env::var("WARM")
         .ok()
         .and_then(|warm| warm.parse().ok());
+    let mut warmed = 0;
+    let mut longest = 0.0f64;
     while start.elapsed().as_secs_f32() < warm.unwrap_or(6.0) {
+        let frame = Instant::now();
         app.update();
+        warmed += 1;
+        // The first ones make everything there is.
+        if warmed > 5 {
+            longest = longest.max(frame.elapsed().as_secs_f64() * 1e3);
+        }
     }
     let mut found: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     for _ in 0..frames {
@@ -443,6 +455,7 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
         }
     }
     println!("\n{name}");
+    println!("  longest frame while warming ms: {longest:.3}");
     println!("  {:?}", app.world().resource::<Oneiroi>().stats());
     for (what, mut values) in found {
         values.sort_by(f64::total_cmp);
