@@ -1,6 +1,7 @@
 //! Putting ranges of values together on the device.
 
 use oneiroi_core::{
+    cost::{Batch, Place},
     engine::{Executor, GatherRange},
     shader::{CALL_WINDOW, GATHER_CALL_WORDS},
     store::{ContentKey, Store},
@@ -25,9 +26,18 @@ impl GpuExecutor {
             store.insert(output, &[]);
             return;
         }
-        let small = len as usize <= self.small_on_cpu
-            && self.cpu_has(store, ranges.iter().map(|range| range.key));
-        let target = (!small).then(|| store.reserve(output, len));
+        let work = Batch {
+            words_in: len.into(),
+            words_out: len.into(),
+            // A word is copied in far less than a nanosecond.
+            nanos: u64::from(len) / 4,
+            dispatches: 1,
+            submitted: self.submits_anyway(),
+            ..Batch::default()
+        };
+        let on_cpu = self.cpu_may(store, ranges.iter().map(|range| range.key))
+            && self.prices.place(&work) == Place::Cpu;
+        let target = (!on_cpu).then(|| store.reserve(output, len));
         // Values the CPU made are only in the store so far.
         self.upload(store);
 

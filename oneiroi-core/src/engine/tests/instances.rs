@@ -271,6 +271,7 @@ return in_instances_prototype(start + index % max(end - start, 1u)) + row.transf
             reads: &[],
             accepts: None,
             examples: &[],
+            work: crate::cost::write,
             stages: &[],
         }],
         id: "test.gpu_realize",

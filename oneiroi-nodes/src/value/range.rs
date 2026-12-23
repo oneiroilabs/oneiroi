@@ -2,6 +2,7 @@
 
 use glam::Vec3;
 use oneiroi_core::{
+    cost,
     material::{Fineness, Known},
     node::{DeviceCaps, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, Outputs, PortDecl},
     types::DataType,
@@ -128,6 +129,7 @@ fn map_range(index: u32) -> f32 {
             || example([1.0, 3.0], [5.0, -5.0], Outside::Extend),
             || example([2.0, 2.0], [4.0, 8.0], Outside::Extend),
         ],
+        work: cost::write,
         stages: &[],
     }],
 };

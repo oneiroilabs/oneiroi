@@ -18,7 +18,7 @@ use oneiroi_bench::{
     measure::{Counters, Settings, measure_gpu},
     scenario::{SCENARIOS, Size},
 };
-use oneiroi_wgpu::SMALL_ON_CPU;
+use oneiroi_wgpu::Placing;
 use serde::Serialize;
 
 /// A single edit after one to warm up.
@@ -37,7 +37,7 @@ struct Edit {
     counters: Counters,
 }
 
-fn edits(small_on_cpu: usize) -> Option<Vec<Edit>> {
+fn edits(placing: Placing) -> Option<Vec<Edit>> {
     let Some((device, queue, _)) = gpu_device() else {
         let what = "no GPU which can run kernels, nothing was checked";
         if std::env::var_os("ONEIROI_REQUIRE_GPU").is_some_and(|value| value != "0") {
@@ -51,7 +51,7 @@ fn edits(small_on_cpu: usize) -> Option<Vec<Edit>> {
         .iter()
         .map(|scenario| Edit {
             scenario: scenario.name,
-            counters: measure_gpu(&device, &queue, scenario, size, ONCE, small_on_cpu)
+            counters: measure_gpu(&device, &queue, scenario, size, ONCE, placing)
                 .counters
                 .expect("the GPU executor counts"),
         })
@@ -61,14 +61,14 @@ fn edits(small_on_cpu: usize) -> Option<Vec<Edit>> {
 
 #[test]
 fn every_edit_does_what_it_did() {
-    if let Some(edits) = edits(SMALL_ON_CPU) {
+    if let Some(edits) = edits(Placing::Cheapest) {
         insta::assert_yaml_snapshot!(edits);
     }
 }
 
 #[test]
 fn every_edit_on_the_device_does_what_it_did() {
-    if let Some(edits) = edits(0) {
+    if let Some(edits) = edits(Placing::Device) {
         insta::assert_yaml_snapshot!(edits);
     }
 }

@@ -22,6 +22,7 @@
     - [Joins](./design/joins.md)
     - [Constants](./design/constants.md)
     - [Scenes](./design/scenes.md)
+    - [Choosing the cheaper way](./design/cost.md)
     - [Work on the GPU](./design/gpu-work.md)
     - [Work on the CPU](./design/cpu-work.md)
     - [Surfaces](./design/surfaces.md)

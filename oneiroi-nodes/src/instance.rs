@@ -12,6 +12,7 @@ use std::marker::PhantomData;
 
 use glam::{Mat3, Quat, Vec3};
 use oneiroi_core::{
+    cost::{self, ElementCost},
     node::{
         DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
@@ -31,7 +32,7 @@ use crate::{
     },
     distribute::{pcg, unit},
     generic::variant,
-    parallel::{self, Cost},
+    parallel,
     primitive::Circle,
 };
 
@@ -714,7 +715,7 @@ fn for_points(
     }
     let runs = parallel::even(
         points,
-        parallel::chunks(tasks, points, points * each, Cost::Write),
+        parallel::chunks(tasks, points, points * each, ElementCost::Write),
     );
     let parts = parallel::cut(rows, runs.iter().map(|run| run.len() * each));
     parallel::run(
@@ -821,7 +822,7 @@ fn realize<P: Placeable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let tasks = inputs.tasks();
     let runs = parallel::balanced(
         &offsets,
-        parallel::chunks(tasks, rows.len(), total, Cost::Place),
+        parallel::chunks(tasks, rows.len(), total, ElementCost::Place),
     );
     let parts = parallel::cut(
         placed,
@@ -926,6 +927,7 @@ fn copy_offsets(point: u32) -> u32 {
                 vec![words(&example_frames(4)), words(&shape), words(&[0.5f32]), vec![Align::Upright as u32], Vec::new(), Vec::new(), Vec::new(), offsets]
             },
         ],
+        work: cost::write,
         stages: &[],
     }];
 
@@ -985,6 +987,7 @@ fn copy_offsets(point: u32) -> u32 {
                 vec![words(&example_frames(2)), rows, Vec::new(), vec![Align::Position as u32], Vec::new(), Vec::new(), Vec::new(), groups, shape, offsets, total]
             },
         ],
+        work: cost::write,
         stages: &[],
     }];
 
@@ -1048,6 +1051,7 @@ fn transform_offsets(group: u32) -> u32 {
                 ]
             },
         ],
+        work: cost::write,
         stages: &[],
     }];
 
@@ -1096,6 +1100,7 @@ fn transform_rows(index: u32) -> CopyRow {
                 total,
             ]
         }],
+        work: cost::write,
         stages: &[],
     }];
 }
@@ -1163,6 +1168,7 @@ impl<P: Placeable> Ports<P> {
                 vec![words(&rows), words(shape), offsets.clone(), total.words()]
             },
         ],
+        work: cost::place,
         stages: &[],
     }];
 }

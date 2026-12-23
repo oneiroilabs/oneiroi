@@ -13,7 +13,7 @@ pub use draw::{
     PassKind, PassTime, Scattered, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
 };
 pub use executor::{
-    DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, SMALL_ON_CPU,
+    DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, Placing,
     compute_disabled,
 };
 pub use items::{

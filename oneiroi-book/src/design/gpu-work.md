@@ -35,14 +35,14 @@ count depends on the length of the curve.
 - **Submits:** a flush is handed over once, after all of its batches. Joins
   of the same depth run after the same batch, so many joins side by side do not
   split the work up.
-- **Small work stays on the CPU:** calls of a node whose inputs the CPU has, and
-  which make at most 4096 words together, run there. An edit of a fence of
-  10 pickets takes 44 µs this way and 565 µs all on the device, one of the
-  palace 365 and 577 µs.
+- **Small work stays on the CPU:** calls of a node whose inputs the CPU has run
+  there if it is [done sooner](./cost.md). An edit of a fence of 10 pickets
+  took 44 µs with small work on the CPU and 565 µs all on the device, one of
+  the palace 365 and 577 µs.
 - **Uneven calls:** a dispatch gives every call as many workgroups as its
-  largest one. It is split only where that saves more than 16384 empty
-  workgroups, which is about what another dispatch costs (5 to 8 µs). The
-  first guess, 4096, made some batches slower.
+  largest one. It is split only where that saves more empty
+  workgroups than start in the time another dispatch costs (5 to 8 µs), about
+  16000. The first guess, 4096, made some batches slower.
 
 wgpu puts a barrier between any two dispatches whose bindings can be written,
 also inside a pass. The pages of the store are always bound like that, so fewer

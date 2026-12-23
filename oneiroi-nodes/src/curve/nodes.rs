@@ -2,9 +2,10 @@
 
 use bytemuck::{Pod, Zeroable};
 
-use crate::parallel::{self, Cost, per_group};
+use crate::parallel::{self, per_group};
 use glam::{Vec3, Vec4};
 use oneiroi_core::{
+    cost::{self, ElementCost, Work},
     node::{
         DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef,
         NodeRegistry, Outputs, PortDecl, Topology,
@@ -173,6 +174,7 @@ node! {
                     vec![bytemuck::cast_slice(&line).to_vec(), Vec::new()]
                 },
             ],
+            work: nurbs_work,
             stages: NURBS_STAGES,
         }],
     }
@@ -231,11 +233,20 @@ pub static NURBS_BATCH: NodeDef = NodeDef {
             },
             || nurbs_batch_example(&[200, 3, 120], &[]),
         ],
+        work: nurbs_work,
         stages: NURBS_STAGES,
     }],
 };
 
 const NURBS_WGSL: &str = concat!(include_str!("curve.wgsl"), include_str!("nurbs.wgsl"));
+
+/// A segment on the device goes over all of its curve before it.
+fn nurbs_work(inputs: &Inputs<'_>, segments: usize) -> Work {
+    Work {
+        steps: segment_counts(inputs).max().unwrap_or(0) as u64,
+        ..cost::measure(inputs, segments)
+    }
+}
 
 /// Each segment joins the pieces of its curve before it, which is cheap but
 /// still grows with the length of the curve.
@@ -400,7 +411,7 @@ fn nurbs(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (segments, offsets) = per_group(
         inputs.tasks(),
         inputs.groups(0),
-        Cost::Measure,
+        ElementCost::Measure,
         std::ops::Range::len,
         |group, curve| {
             let points: Vec<_> = points[curve]
@@ -467,6 +478,7 @@ node! {
                 || sample_example(&[7], 4, 0.5, &[]),
                 || sample_example(&[0], 4, 0.0, &[]),
             ],
+            work: cost::evaluate,
             stages: &[],
         }],
     }
@@ -515,6 +527,7 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
             || sample_batch_example(&[6, 4], 3, 0.0, &[0.0, 0.25, 1.0, 1.5, -1.0]),
             || sample_batch_example(&[7, 0], 4, 0.0, &[]),
         ],
+        work: cost::evaluate,
         stages: &[],
     }],
 };
@@ -618,7 +631,7 @@ fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let (frames, offsets) = per_group(
         inputs.tasks(),
         inputs.groups(0),
-        Cost::Evaluate,
+        ElementCost::Evaluate,
         frames_of,
         |_, curve| {
             let curve = &segments[curve];
@@ -707,6 +720,7 @@ fn translate(index: u32) -> CurveSegment {
                 || translate_example(&[6], Vec3::ZERO),
                 || translate_example(&[], Vec3::X * 3.0),
             ],
+            work: cost::write,
             stages: &[],
         }],
     }
@@ -728,7 +742,7 @@ fn translate(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let tasks = inputs.tasks();
     let runs = parallel::even(
         segments.len(),
-        parallel::chunks(tasks, segments.len(), segments.len(), Cost::Place),
+        parallel::chunks(tasks, segments.len(), segments.len(), ElementCost::Write),
     );
     let parts = parallel::cut(moved, runs.iter().map(ExactSizeIterator::len));
     parallel::run(
@@ -801,6 +815,7 @@ fn to_frame(index: u32) -> EvaluatedFrame {
             || vec![bytemuck::cast_slice(&[Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO]).to_vec()],
             || vec![Vec::new()],
         ],
+        work: cost::write,
         stages: &[],
     }],
 };
@@ -846,6 +861,7 @@ static TO_POINTS_FRAME: NodeDef = NodeDef {
         reads: &[],
         accepts: None,
         examples: &[|| vec![example_frames()], || vec![Vec::new()]],
+        work: cost::write,
         stages: &[],
     }],
 };
@@ -906,6 +922,7 @@ fn to_control_point(index: u32) -> ControlPoint {
             || vec![bytemuck::cast_slice(&[Vec3::new(1.0, 2.0, 3.0), Vec3::ZERO]).to_vec()],
             || vec![Vec::new()],
         ],
+        work: cost::write,
         stages: &[],
     }],
 };
@@ -938,6 +955,7 @@ fn to_control_point(index: u32) -> ControlPoint {
         reads: &[],
         accepts: None,
         examples: &[|| vec![example_frames()], || vec![Vec::new()]],
+        work: cost::write,
         stages: &[],
     }],
 };

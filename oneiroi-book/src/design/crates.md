@@ -6,7 +6,7 @@ hosts:
 
 | Path | Crate | Feature |
 |---|---|---|
-| `oneiroi::{engine, key, material, node, program, shader, store, tasks, types}` | `oneiroi-core` | always |
+| `oneiroi::{cost, engine, key, material, node, program, shader, store, tasks, types}` | `oneiroi-core` | always |
 | `oneiroi::nodes` | `oneiroi-nodes` | always |
 | `oneiroi::graph` | `oneiroi-graph` | always, see [Files](./files.md) |
 | `oneiroi::gpu` | `oneiroi-wgpu` | `gpu`; `dxc` adds DXC for DX12 |

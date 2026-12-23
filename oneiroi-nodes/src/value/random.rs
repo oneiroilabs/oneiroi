@@ -2,6 +2,7 @@
 //! are worked out.
 
 use oneiroi_core::{
+    cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, Outputs, PortDecl},
     shader::PCG,
     wgsl,
@@ -55,6 +56,7 @@ fn random_values(index: u32) -> f32 {
                 || vec![vec![100], words(&[-2.0f32]), words(&[3.0f32]), vec![7]],
                 || vec![vec![0], words(&[0.0f32]), words(&[1.0f32]), vec![0]],
             ],
+            work: cost::write,
             stages: &[],
         }],
     }

@@ -15,6 +15,7 @@ pub use deferred::DeferredExecutor;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use oneiroi_core::{
+    cost::Prices,
     engine::{CpuExecutor, Executor, GatherRange, Metrics, Phases, Work},
     node::{DeviceCaps, NodeDef},
     shader::ShaderError,
@@ -97,9 +98,17 @@ pub const FEATURES: wgpu::Features = wgpu::Features::BUFFER_BINDING_ARRAY
 /// A store with more pages runs what touches the others on the CPU.
 pub const MAX_PAGES: u32 = 1024;
 
-/// Up to how many words a call whose inputs the CPU has makes on the CPU
-/// by default, see [`GpuExecutor::set_small_on_cpu`].
-pub const SMALL_ON_CPU: usize = 4096;
+/// Where a [`GpuExecutor`] runs work both sides can do.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Placing {
+    /// Wherever it is done sooner, see [`Prices::place`]. Nothing is brought
+    /// back for it, so work which reads what only the device has stays there.
+    #[default]
+    Cheapest,
+    /// On the device, to test and to measure kernels.
+    Device,
+}
 
 /// An [`Executor`] which runs every node that has a kernel for this device as a
 /// compute shader, and all the others on the CPU.
@@ -164,8 +173,9 @@ pub struct GpuExecutor {
     /// [`GpuExecutor::take_gpu_time`].
     gpu_nanoseconds: f64,
     phases: Phases,
-    /// See [`GpuExecutor::set_small_on_cpu`].
-    small_on_cpu: usize,
+    /// See [`GpuExecutor::set_placing`].
+    placing: Placing,
+    prices: Prices,
     /// The levels of the last run, see [`GpuExecutor::levels`].
     levels: Vec<LevelStats>,
     /// What the device was measured for of each of `levels`.
@@ -241,7 +251,8 @@ impl GpuExecutor {
             wait_for_times: false,
             gpu_nanoseconds: 0.0,
             phases: Phases::default(),
-            small_on_cpu: SMALL_ON_CPU,
+            placing: Placing::default(),
+            prices: Prices::default(),
             levels: Vec::new(),
             level_times: Vec::new(),
             run: 0,
@@ -251,13 +262,14 @@ impl GpuExecutor {
         }
     }
 
-    /// Runs a call on the CPU when the CPU has all of its inputs and it
-    /// makes at most `words` words, and joins parts the CPU has there too.
-    /// The CPU is done with such small work before the device would have
-    /// started it, and what it makes goes up with the next upload: nothing
-    /// is brought back for it. 0 sends all the device can take to it.
-    pub fn set_small_on_cpu(&mut self, words: usize) {
-        self.small_on_cpu = words;
+    /// Where work runs which both sides can do.
+    pub fn set_placing(&mut self, placing: Placing) {
+        self.placing = placing;
+    }
+
+    /// How long work takes on this machine, to find where it is done sooner.
+    pub fn set_prices(&mut self, prices: Prices) {
+        self.prices = prices;
     }
 
     /// Where the kernels which run on the CPU split their work up, see
@@ -268,8 +280,16 @@ impl GpuExecutor {
 
     /// Whether the CPU may take work which reads `inputs`: it has them
     /// all, so nothing is brought back for it.
-    fn cpu_has(&self, store: &Store, mut inputs: impl Iterator<Item = ContentKey>) -> bool {
-        self.small_on_cpu > 0 && inputs.all(|key| store.is_resident(key))
+    fn cpu_may(&self, store: &Store, mut inputs: impl Iterator<Item = ContentKey>) -> bool {
+        match self.placing {
+            Placing::Cheapest => inputs.all(|key| store.is_resident(key)),
+            Placing::Device => false,
+        }
+    }
+
+    /// Whether something was recorded which will be handed over.
+    fn submits_anyway(&self) -> bool {
+        self.encoder.is_some() || !self.level.dispatches.is_empty()
     }
 
     /// How long the executor spent since the last call on uploading,

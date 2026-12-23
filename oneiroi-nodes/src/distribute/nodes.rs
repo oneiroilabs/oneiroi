@@ -9,6 +9,7 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use oneiroi_core::{
+    cost::{self, ElementCost, Work},
     node::{
         DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl, ScatterTypes,
@@ -23,7 +24,7 @@ use crate::{
     generic::variant,
     instance::{Align, INSTANCE, POINTS, Placing, Shape, Variation},
     nurbs_surface::NurbsPatch,
-    parallel::{self, Cost},
+    parallel,
     primitive::{
         Circle,
         dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
@@ -110,7 +111,7 @@ fn distribute_points<D: Distributable>(inputs: &Inputs<'_>, outputs: &mut Output
             tasks,
             shape.len(),
             shape.len().saturating_mul(MEASURE_WORK),
-            Cost::Evaluate,
+            ElementCost::Evaluate,
         ),
     );
     let parts = parallel::cut(out, runs.iter().map(ExactSizeIterator::len));
@@ -137,6 +138,15 @@ fn distribute_points<D: Distributable>(inputs: &Inputs<'_>, outputs: &mut Output
 
 /// About how many evaluations of an element measuring it takes.
 const MEASURE_WORK: usize = 150;
+
+/// One thread of the device measures an element, one evaluation after the
+/// other.
+fn distribute_work(inputs: &Inputs<'_>, elements: usize) -> Work {
+    Work {
+        steps: MEASURE_WORK as u64,
+        ..cost::evaluate(inputs, elements.saturating_mul(MEASURE_WORK))
+    }
+}
 
 /// The kernel of [`DISTRIBUTE`] for a surface: its own WGSL, so it is
 /// made once, when the variant is.
@@ -203,6 +213,7 @@ fn distribute_points(index: u32) -> {distributed} {{
         reads: &[],
         accepts: None,
         examples: Examples::<S>::DISTRIBUTE,
+        work: distribute_work,
         stages: &[],
     };
     Box::leak(Box::new([kernel]))
@@ -386,6 +397,7 @@ fn scatter_kernel<D: Distributable + Shape, S: Shape>() -> &'static [GpuKernel] 
         reads: &[],
         accepts: None,
         examples: Pair::<D, S>::SCATTER,
+        work: cost::write,
         stages: &[],
     };
     Box::leak(Box::new([kernel]))
