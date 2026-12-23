@@ -98,7 +98,7 @@ pub(super) struct Copied<'a> {
     group_count: u32,
     elements: u32,
     spheres: &'a [[f32; 4]],
-    single_step: Option<SingleStep>,
+    pub(super) single_step: Option<SingleStep>,
     pub(super) places_offset: u32,
     pub(super) values_offset: u32,
     /// 0 if nothing is placed.

@@ -110,6 +110,10 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
                 out,
                 "fn element_is_small(index: u32) -> bool {{\n    return false;\n}}\n"
             );
+            let _ = writeln!(
+                out,
+                "fn element_has_single_step() -> bool {{\n    return false;\n}}\n\nconst DRAWS_COPIES: bool = false;\n"
+            );
         }
         let _ = writeln!(out, "{}\n", drawable.wgsl.trim());
         if drawable.topology == Topology::Surface {
@@ -129,12 +133,24 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
     if lod {
         let _ = writeln!(
             out,
-            "// Whether the copy of an element is known to be so small that every
+            "const DRAWS_COPIES: bool = true;
+
+// Never more than there is room for in the sorted list.
+fn element_count() -> u32 {{
+    return min(visible_copies[0], args.patches / copy_args.slots) * copy_args.slots;
+}}
+
+// Whether a patch can be drawn with a single step and still cover something.
+fn element_has_single_step() -> bool {{
+    return copy_args.single_step_error >= 0.0;
+}}
+
+// Whether the copy of an element is known to be so small that every
 // patch of it takes a single step.
 fn element_is_small(index: u32) -> bool {{
     let sphere = copy_sphere(index);
     let scale = sphere.w;
-    return copy_args.single_step_error >= 0.0
+    return element_has_single_step()
         && lod_is_small(
             sphere.xyz,
             copy_args.reach * scale,
@@ -225,10 +241,6 @@ fn copy_row(index: u32) -> {row} {{
 
 // Every visible copy has `slots` places for elements, as many as the
 // longest group of the shape has. Those beyond its own group are empty.
-fn element_count() -> u32 {{
-    return visible_copies[0] * copy_args.slots;
-}}
-
 fn copy_of(index: u32) -> {row} {{
     return copy_row(visible_copies[1u + index / copy_args.slots]);
 }}
@@ -315,10 +327,6 @@ fn placed_copy(at: u32) -> PlacedCopy {{
 
 // Every visible copy has `slots` places for elements, as many as the
 // longest group of all values has. Those beyond its own group are empty.
-fn element_count() -> u32 {{
-    return visible_copies[0] * copy_args.slots;
-}}
-
 fn element_present(index: u32) -> bool {{
     let copy = placed_copy(visible_copies[1u + index / copy_args.slots]);
     return copy.start + index % copy_args.slots * {words}u < copy.end;

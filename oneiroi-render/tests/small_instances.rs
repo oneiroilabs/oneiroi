@@ -8,7 +8,7 @@
 #[path = "../../oneiroi-wgpu/tests/common/mod.rs"]
 mod common;
 
-use glam::{Affine3A, Mat3, Mat4, Quat, Vec3};
+use glam::{Affine3A, Mat3, Mat4, Quat, Vec2, Vec3};
 use oneiroi_core::{
     material::{Faces, Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry, SingleStep},
@@ -18,7 +18,7 @@ use oneiroi_core::{
 use oneiroi_nodes::{
     instance::{Placement, Shape},
     nurbs_surface::NurbsPatch,
-    primitive::dim3::{Plane, Sphere, Torus},
+    primitive::dim3::{Frame, Plane, Sphere, Torus},
     surface::Surface,
 };
 use oneiroi_render::Renderer;
@@ -334,6 +334,54 @@ fn compare<S: Shape>(
         let front = scene.draw(view, single_step);
         assert_eq!(front.looked_at, all.looked_at, "{name}");
         assert_eq!(front.triangles < all.triangles, flat, "{name}");
+    }
+}
+
+/// More copies than a view could look at, whose records alone would not fit into
+/// what a device binds: everything is drawn all the same. Every sheet is there
+/// many times in the same place, so the picture is the one of a single time.
+#[test]
+fn more_copies_than_can_be_looked_at_are_all_drawn() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    // Next to each other, and one of a negative size, which mirrors it.
+    let planes = [
+        Plane::at(Frame::IDENTITY, Vec2::new(2.0, 1.5)),
+        Plane::at(Frame::IDENTITY, Vec2::new(-1.0, 0.5)),
+    ];
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&planes[..]);
+    let single_step = (drawable.single_step)(&shape);
+    let once = sheets();
+    let limit = device.limits().max_storage_buffer_binding_size;
+    let record = 4 * oneiroi_wgpu::shader::LOD_RECORD_WORDS;
+    let patches = limit / record + 1;
+    let times = patches.div_ceil((once.len() * planes.len()) as u64) as usize;
+    let many = once.repeat(times);
+    let view = Mat4::perspective_infinite_reverse_rh(0.9, WIDTH as f32 / HEIGHT as f32, 0.01)
+        * Mat4::look_at_rh(Vec3::new(9.0, 2.0, 7.0), Vec3::ZERO, Vec3::Y);
+    for faces in [Faces::Both, Faces::Front] {
+        let mut scene = Scene::new(&device, &queue, drawable, &once, shape.clone());
+        scene.faces = faces;
+        let once = scene.draw(view, single_step);
+        let mut scene = Scene::new(&device, &queue, drawable, &many, shape.clone());
+        scene.faces = faces;
+        let many = scene.draw(view, single_step);
+        eprintln!(
+            "{faces:?}: {} and {} triangles, looked at {} and {}",
+            once.triangles, many.triangles, once.looked_at, many.looked_at
+        );
+        let covered = once.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+        assert!(covered > 300, "{faces:?}: little was drawn, {covered}");
+        assert!(many.pixels == once.pixels, "{faces:?}: another picture");
+        match faces {
+            Faces::Both => assert_eq!(many.triangles, once.triangles * times as u32),
+            // The small ones which face away are left to the rasterizer.
+            Faces::Front => assert!(many.triangles > once.triangles * times as u32),
+        }
     }
 }
 

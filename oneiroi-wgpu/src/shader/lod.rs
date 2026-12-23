@@ -49,12 +49,11 @@ pub enum LodMethod {
 ///    patch, at [`LOD_SPLIT_ARGS`](super::LOD_SPLIT_ARGS).
 /// 2. `cs_split`, indirect from there, one invocation per patch in
 ///    workgroups of 64: into how many pieces it is cut, a record for each.
-///    The records to look at are listed where the sorted list goes later.
-///    Those of copies known to be too small for more than one step are
-///    done here.
+///    Those of copies known to be too small for more than one step get no
+///    record, and go right into the sorted list.
 /// 3. `cs_split_done`, a single invocation per view: workgroups for the
-///    listed records, at [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) for
-///    `cs_look`, and for all of them at [`LOD_SORT_ARGS`](super::LOD_SORT_ARGS) for
+///    records, at [`LOD_LOOK_ARGS`](super::LOD_LOOK_ARGS) for
+///    `cs_look`, and at [`LOD_SORT_ARGS`](super::LOD_SORT_ARGS) for
 ///    `cs_sort`.
 /// 4. `cs_look`, indirect from there, three records in a workgroup of
 ///    64 whose invocations each evaluate one of the points it looks at: how
@@ -87,7 +86,8 @@ pub enum LodMethod {
 /// (super::LodArgs), bindings 3 to 6 those of copies (see
 /// [`draw`](fn@super::draw)), binding 7 the records
 /// ([`LOD_RECORD_WORDS`](super::LOD_RECORD_WORDS) each), binding 8 the
-/// sorted list (a `u32` per record) and binding 9 the state
+/// sorted list (a `u32` per piece, its record, or the patch itself with the
+/// highest bit set where it has none) and binding 9 the state
 /// ([`LOD_STATE_WORDS`](super::LOD_STATE_WORDS)), which is the indirect
 /// buffer as well. The prepass writes them, the draw only reads them.
 ///
@@ -248,6 +248,7 @@ const LOD_SORT_ARGS: u32 = {LOD_SORT_ARGS}u;
 const LOD_MESH_ARGS: u32 = {LOD_MESH_ARGS}u;
 const LOD_DRAW_ARGS: u32 = {LOD_DRAW_ARGS}u;
 const LOD_SPLIT_TAKEN: u32 = {LOD_SPLIT_TAKEN}u;
+const LOD_PATCHES_TAKEN: u32 = {LOD_PATCHES_TAKEN}u;
 const LOD_TRIANGLES: u32 = {LOD_TRIANGLES}u;
 const LOD_TOTAL: u32 = {LOD_TOTAL}u;
 const LOD_TURNED_AWAY: u32 = {LOD_TURNED_AWAY}u;

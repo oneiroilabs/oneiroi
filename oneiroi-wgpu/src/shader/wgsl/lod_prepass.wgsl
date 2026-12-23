@@ -31,19 +31,21 @@ fn lod_enter(view: u32) {
     LOD_ENTER
 }
 
-// The record of invocation `index` of `cs_sort`: every
-// patch has one of its own, and the extra pieces of those which are cut
-// come behind all of those.
+// How many patches got a record.
+fn lod_patches_used() -> u32 {
+    return min(atomicLoad(&lod_state[LOD_PATCHES_TAKEN]), args.capacity);
+}
+
+// The record of invocation `index` of `cs_sort`: first those of the patches
+// which are looked at, and the extra pieces of those which are cut come
+// behind the room there is for all of those.
 fn lod_record_of(index: u32) -> u32 {
-    let elements = element_count();
-    if (index < elements) {
-        return index;
-    }
-    return args.capacity + index - elements;
+    let patches = lod_patches_used();
+    return select(args.capacity + index - patches, index, index < patches);
 }
 
 fn lod_records_used() -> u32 {
-    return element_count() + min(atomicLoad(&lod_state[LOD_SPLIT_TAKEN]), args.split_capacity);
+    return lod_patches_used() + min(atomicLoad(&lod_state[LOD_SPLIT_TAKEN]), args.split_capacity);
 }
 
 // The batch patch `element` is drawn in, of its slice in the slice table, see
@@ -112,73 +114,103 @@ fn cs_split_args(@builtin(workgroup_id) workgroup_id: vec3<u32>) {
 
 // What the invocations of a workgroup of `cs_split` take together, so that
 // each workgroup adds to the counters of the view only once: how many of
-// their records are left to look at, how many are small, and where the
-// ones to look at start in the list.
+// their patches are looked at, how many are small, and where the records
+// of the first and the places in the sorted list of the others start.
 var<workgroup> split_looks: atomic<u32>;
 var<workgroup> split_small: atomic<u32>;
 var<workgroup> split_first: u32;
+var<workgroup> split_place: u32;
+
+// Whether a patch is drawn with a single step without looking at it. What
+// is seen from one side only is looked at anyway while there is room for
+// all of it: that leaves out what faces away.
+fn lod_skips_look(index: u32) -> bool {
+    let both_sides = all(args.eye == vec4<f32>(0.0));
+    return args.slices == 0u
+        && (both_sides || element_count() > args.capacity)
+        && element_is_small(index);
+}
 
 // One invocation per patch: how many pieces it is cut into, a record for
-// each of them. The records to look at are listed in `lod_order`, which
-// `cs_sort` fills only after all of them were looked at. A patch of a
-// copy known to be too small for more than one step has nothing to
-// look for: its record is done here, as `cs_look` would have.
+// each of them. A patch of a copy known to be too small for more than one
+// step has nothing to look for and gets no record: it goes right into the
+// sorted list, whose first bucket is the one of a single step both ways.
+// There are far more of those than of any other in a scene of many small
+// copies. Where the records run out, a patch goes there as well if it can
+// be drawn with a single step at all.
 @compute @workgroup_size(64)
 fn cs_split(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     lod_enter(workgroup_id.z);
     let index = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * 64u + local.x;
-    // How many records to look at, and where the ones after the first are.
-    var count = 0u;
-    var first = 0u;
-    if (index < element_count()) {
-        if (!element_present(index)) {
-            lod_write_sub(index, LOD_EMPTY, 0u);
-        } else if (args.slices == 0u && element_is_small(index)) {
-            lod_write_sub(index, index, 0u);
-            let base = index * LOD_RECORD_WORDS;
-            for (var word = 2u; word < 8u; word++) {
-                lod_records[base + word] = bitcast<u32>(1.0);
-            }
-            // The first bucket is the one of a single step both ways.
-            lod_records[base + 8u] = 0u;
-            atomicAdd(&split_small, 1u);
-        } else {
-            let split = lod_split(index);
-            count = split.x;
-            first = split.y;
-        }
-    }
+    let present = index < element_count() && element_present(index);
+    let small = present && lod_skips_look(index);
+    let looked_at = present && !small;
     var slot = 0u;
-    if (count > 0u) {
-        slot = atomicAdd(&split_looks, count);
+    if (small) {
+        slot = atomicAdd(&split_small, 1u);
+    } else if (looked_at) {
+        slot = atomicAdd(&split_looks, 1u);
     }
     workgroupBarrier();
     if (local.x == 0u) {
         let looks = atomicLoad(&split_looks);
         if (looks > 0u) {
-            split_first = atomicAdd(&lod_state[LOD_LOOKED], looks);
+            split_first = atomicAdd(&lod_state[LOD_PATCHES_TAKEN], looks);
         }
         let small = atomicLoad(&split_small);
         if (small > 0u) {
-            atomicAdd(&lod_state[LOD_COUNTS], small);
-            atomicAdd(&lod_state[LOD_TRIANGLES], small * 2u);
+            split_place = lod_take_single(small);
         }
     }
     workgroupBarrier();
-    slot += split_first;
-    for (var k = 0u; k < count; k++) {
-        lod_order[slot + k] = lod_split_record(index, first, k);
+    var single = small;
+    var place = split_place + slot;
+    if (looked_at) {
+        let record = split_first + slot;
+        if (record < args.capacity) {
+            lod_split(index, record);
+        } else if (args.slices == 0u && element_has_single_step()) {
+            single = true;
+            place = lod_take_single(1u);
+        }
+    }
+    if (single) {
+        lod_order[place] = lod_single_entry(index);
     }
 }
 
-// The record of piece `k` of patch `index`: the first has the one of the
-// patch, the others the extra ones from `first` on.
-fn lod_split_record(index: u32, first: u32, k: u32) -> u32 {
-    return select(args.capacity + first + k - 1u, index, k == 0u);
+// What stands in the sorted list for a patch without a record. Which way it
+// goes around is found here, once, and not by what draws it.
+fn lod_single_entry(index: u32) -> u32 {
+    let entry = index | LOD_SINGLE;
+    // Both sides are drawn alike, whichever way they go around.
+    if (all(args.eye == vec4<f32>(0.0))) {
+        return entry;
+    }
+    let sub = lod_record_sub(entry);
+    let along = sub_point(sub, vec2<f32>(0.75, 0.5)).position - sub_point(sub, vec2<f32>(0.25, 0.5)).position;
+    let across = sub_point(sub, vec2<f32>(0.5, 0.75)).position - sub_point(sub, vec2<f32>(0.5, 0.25)).position;
+    let mirrored = lod_mirrored(along, across, sub_point(sub, vec2<f32>(0.5)).normal);
+    return select(entry, entry | LOD_SINGLE_MIRRORED, mirrored != (args.mirrored != 0u));
 }
 
-// Cuts patch `index`: into how many pieces, and the first extra record.
-fn lod_split(index: u32) -> vec2<u32> {
+// Places in the sorted list for `count` patches with a single step and no
+// record. Its first bucket starts at 0, so they are known before anything
+// is sorted, and `cs_sort` goes on behind them.
+fn lod_take_single(count: u32) -> u32 {
+    atomicAdd(&lod_state[LOD_COUNTS], count);
+    atomicAdd(&lod_state[LOD_TRIANGLES], count * 2u);
+    return atomicAdd(&lod_state[LOD_CURSORS], count);
+}
+
+// The record of piece `k` of a patch: the first has the one of the
+// patch, `own`, the others the extra ones from `first` on.
+fn lod_split_record(own: u32, first: u32, k: u32) -> u32 {
+    return select(args.capacity + first + k - 1u, own, k == 0u);
+}
+
+// Cuts patch `index`, whose first piece has record `own`.
+fn lod_split(index: u32, own: u32) {
     var cuts = vec2<u32>(1u);
     LOD_SPLIT
     var count = cuts.x * cuts.y;
@@ -197,18 +229,19 @@ fn lod_split(index: u32) -> vec2<u32> {
     }
     let levels = (lod_log2(cuts.x) << 16u) | (lod_log2(cuts.y) << 20u);
     for (var k = 0u; k < count; k++) {
-        lod_write_sub(lod_split_record(index, first, k), index, (k / cuts.y) | ((k % cuts.y) << 8u) | levels);
+        lod_write_sub(lod_split_record(own, first, k), index, (k / cuts.y) | ((k % cuts.y) << 8u) | levels);
     }
-    return vec2<u32>(count, first);
 }
 
-// Once all patches are cut: workgroups for the listed records, to look at
-// them, and for every record there is, to sort them.
+// Once all patches are cut: workgroups for every record there is, to look at
+// them, and to sort them.
 @compute @workgroup_size(1)
 fn cs_split_done(@builtin(workgroup_id) workgroup_id: vec3<u32>) {
     lod_enter(workgroup_id.z);
-    lod_dispatch_views(LOD_LOOK_ARGS, atomicLoad(&lod_state[LOD_LOOKED]), LOOK_RECORDS);
-    lod_dispatch_views(LOD_SORT_ARGS, lod_records_used(), 64u);
+    let records = lod_records_used();
+    atomicStore(&lod_state[LOD_LOOKED], records);
+    lod_dispatch_views(LOD_LOOK_ARGS, records, LOOK_RECORDS);
+    lod_dispatch_views(LOD_SORT_ARGS, records, 64u);
 }
 
 // `cs_look` takes `LOOK_RECORDS` records in a workgroup of 64, each with
@@ -228,6 +261,8 @@ const LOOK_STEPS: u32 = LOD_LINES * LOOK_LINE_STEPS;
 // record for all of them, and whether there is one.
 var<workgroup> look_subs: array<Sub, LOOK_RECORDS>;
 var<workgroup> look_present: array<u32, LOOK_RECORDS>;
+// Where each of them is in `lod_records`.
+var<workgroup> look_records: array<u32, LOOK_RECORDS>;
 // Per point: where it is with its `lod_scale`, its normal, and the way the
 // camera looks at it, both of length 1 or 0 where there is none. With the
 // way is whether both are there, 1 or 0.
@@ -294,10 +329,12 @@ fn cs_look(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
     let taking_part = slot < LOOK_RECORDS;
     let index = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * LOOK_RECORDS + slot;
     if (taking_part && lane == 0u) {
-        let present = index < atomicLoad(&lod_state[LOD_LOOKED]);
+        let record = lod_record_of(index);
+        let present = index < atomicLoad(&lod_state[LOD_LOOKED]) && lod_records[record * LOD_RECORD_WORDS] != LOD_EMPTY;
         look_present[slot] = u32(present);
         if (present) {
-            look_subs[slot] = lod_record_sub(lod_order[index]);
+            look_subs[slot] = lod_record_sub(record);
+            look_records[slot] = record;
             atomicStore(&looked[slot].beyond, 31u | LOOK_SURE);
             atomicStore(&looked[slot].away, look_order(1.0));
             atomicStore(&looked[slot].bend, look_order(1.0));
@@ -418,7 +455,7 @@ fn cs_look(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
     let twist = bitcast<f32>(atomicLoad(&looked[slot].twist));
     let mirrored = look_mirrored[slot] != 0u;
     let look = lod_look_of(lines, twist, beyond & 31u, facing);
-    let base = lod_order[index] * LOD_RECORD_WORDS;
+    let base = look_records[slot] * LOD_RECORD_WORDS;
     let drawn_in = lod_batch_of(lod_records[base]);
     let block = drawn_in * LOD_BATCH_WORDS;
     var bucket = LOD_NO_BUCKET;
