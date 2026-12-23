@@ -81,7 +81,9 @@ impl GodotExecutor {
                     Runs::Kernel { .. } => calls.iter_mut().step_by(3).for_each(place),
                     // Page, offset and length, page and offset, and how a word is moved.
                     Runs::Gather => calls
-                        .chunks_exact_mut(7)
+                        .as_chunks_mut::<7>()
+                        .0
+                        .iter_mut()
                         .flat_map(|call| call.iter_mut().step_by(3).take(2))
                         .for_each(place),
                 }
