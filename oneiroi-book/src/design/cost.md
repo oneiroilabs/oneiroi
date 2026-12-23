@@ -49,6 +49,11 @@ times of the CPU three times too high or too low, the model loses 42 or 129 µs
 instead of 43. What the old rule got wrong were mostly single swept curves,
 which make many words with little work.
 
+Timed as a whole on 2026-12-23, against the old rule, 19 of 116 edits got faster,
+most of them by more than half: an edit of the palace takes 128 instead of
+387 µs, one of a polyline with 1024 points 46 instead of 428. One was slower,
+within what it varies on its own. All of them are in `benchmarks/placing.md`.
+
 `cargo run --release -p oneiroi-bench --bin costs` runs every node on the CPU
 and marks those whose work is more than four times off. Run it after adding a
 node or making one faster. One is marked and stays so: Distribute Points on a

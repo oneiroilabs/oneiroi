@@ -47,6 +47,8 @@ cargo run --release -p oneiroi-bench --bin costs
 runs every node on the CPU and compares how long that takes with what the node
 says. It marks what is more than four times off.
 
+[placing.md](placing.md) is the history of what the choice costs.
+
 ## Baselines
 
 `results/` holds a baseline per machine, named after its operating system,
