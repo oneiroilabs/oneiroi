@@ -80,6 +80,7 @@ plane. It says the same work for every shape, and a plane is the cheapest.
 |---|---|
 | Up to 4096 words on the CPU | A word says little about work: 9 elements which Distribute Points measures are few words and up to 370 µs, a swept circle is many words and 7 µs |
 | A model for each choice, like one for materials only | The same prices would be kept twice, and drift apart. The threads already had a time for NURBS curves which was four times too high, as nobody corrected it when they got faster |
+| Baking a mesh of a shape with many copies | A million leaves take 1.2 ms as a mesh, and just as long with every point worked out in the shader. What takes 11.5 ms now is finding the detail patch by patch, see [Drawing](./drawing.md#next) |
 | A second set of prices for integrated GPUs | They pick the same as the ones of the card, see above |
 | A crate of its own | It is one small file, and everyone who needs it depends on the core anyway |
 | In `oneiroi-wgpu`, next to the executor | Nodes and the lowering of materials do not depend on it |

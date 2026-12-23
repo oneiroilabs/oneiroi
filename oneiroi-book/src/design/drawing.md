@@ -144,6 +144,7 @@ saves about 1 ms per frame in the meadow.
 | Longer steps for small copies only | 4% faster. Measuring the error replaced it |
 | Asking for larger bindings in the fork of iced | It moves the crash to more trees, and 400 cherry trees would hold 2 GB of records |
 | Counting the visible copies first and making room for those | The CPU only learns the number by a readback |
+| Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. See below for what does make them faster |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
 **A trap:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
@@ -152,6 +153,14 @@ with `select` now.
 
 ## Next
 
+- **Copies of small shapes should get their detail as a whole.** A million leaves
+  take 11.5 ms now, 18.2 with mesh shaders. With one level picked for each leaf
+  while it is culled, they take 1.2 ms in an experiment, with the same points worked out
+  in the shader and nothing stored. Looking at every patch is 6.2 of the 11.5 ms,
+  and drawing patches one by one costs more than drawing leaves. Large shapes
+  close by still need the look. Numbers: `benchmarks/leaf.md`.
+- **Mesh shaders lose on tiny patches:** they draw those leaves in 10.8 ms, vertex
+  shaders in 4.0.
 - With a million copies close up, the draw itself is most of the frame.
 - Meshes made on the CPU do not cut large patches into pieces, so a patch gets
   a limited number of steps, however large it is.
