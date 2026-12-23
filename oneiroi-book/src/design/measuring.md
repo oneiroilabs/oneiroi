@@ -21,6 +21,13 @@
   swept.
   - Main is built again each time, as a new driver or a busy PC would look like
     a slower branch next to old numbers. That costs a second build.
+  - That build is in the first checkout, for all worktrees. In each worktree it
+    took 2 min, as all dependencies were built again.
+  - The benchmarks of each commit of main are kept in a directory of their own,
+    so the next check of the same commit builds nothing. The commits are built in
+    one place: with the dependencies there, the next one takes seconds.
+  - Checks build next to each other, but only one measures at a time, while
+    nothing is built.
   - What got slower is timed a second time. With about 40 passes and five
     starts, chance alone could call one slower in up to every seventh check.
   - Only what is slower twice is captured, on both builds, to say what else
@@ -73,4 +80,6 @@
 | Capturing the edits of `oneiroi-bench` too | 90 cases on the GPU: more than an hour |
 | Calling the capture library of the Radeon panel | It comes without a header or documentation. The command line does the same |
 | Comparing with saved times only | They also change with the driver and what else the PC does |
+| Building the benchmarks of main in CI, to download them | It saves no more than the shared build of main, and needs a build and a download for each merge. A pull request has to test its own code, so its tests get no faster either. It would be of use to time an old main with the driver of today |
+| A target directory for each commit of main | Every merge would build all dependencies again, 2 min, so that two commits can be built at once |
 | Marking frames for the profiler | Its command line starts a capture at a frame which is presented, a draw or a dispatch. Benchmarks present nothing |
