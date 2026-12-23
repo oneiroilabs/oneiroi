@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod examples;
 mod file;
+pub mod history;
 mod library;
 mod lower;
 mod numbers;
@@ -157,6 +158,16 @@ impl Inline {
     pub fn with(mut self, port: impl Into<String>, value: impl Into<Value>) -> Self {
         self.inputs.insert(port.into(), value.into());
         self
+    }
+}
+
+impl Value {
+    /// Lets `rename` change the path if it is one of a file.
+    fn rename_files(&mut self, rename: &mut dyn FnMut(&str) -> String) {
+        match self {
+            Self::Text(path) if !path.is_empty() => *path = rename(path),
+            Self::Text(_) | Self::F32(_) | Self::U32(_) => {}
+        }
     }
 }
 
@@ -364,6 +375,25 @@ impl fmt::Display for FormatError {
 impl std::error::Error for FormatError {}
 
 impl Graph {
+    /// Lets `rename` change the path of every file the graph names, see
+    /// [`Library::rename_files`].
+    fn rename_files(&mut self, rename: &mut dyn FnMut(&str) -> String) {
+        for input in self.nodes.values_mut().flat_map(|n| n.inputs.values_mut()) {
+            match input {
+                Input::Value(value) => value.rename_files(rename),
+                Input::Inline(inline) => {
+                    for value in inline.inputs.values_mut() {
+                        value.rename_files(rename);
+                    }
+                }
+                Input::Link { .. } => {}
+            }
+        }
+        for value in self.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+            value.rename_files(rename);
+        }
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             version: FORMAT_VERSION,
@@ -849,6 +879,17 @@ impl Graph {
             NodeKind::Graph(name) => Some(name.as_str()),
             _ => None,
         })
+    }
+
+    /// Every node which is the graph `from` is the graph `to` from now on.
+    pub(crate) fn rename_dependency(&mut self, from: &str, to: &str) {
+        for node in self.nodes.values_mut() {
+            if let NodeKind::Graph(name) = &mut node.kind
+                && name == from
+            {
+                *name = to.into();
+            }
+        }
     }
 
     /// The input linked to parameter `name` which comes first, as its node

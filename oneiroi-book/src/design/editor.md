@@ -26,6 +26,11 @@ An edit in a gizmo drag of the palace went from about 2.8 to 0.3 ms.
 - The camera belongs to the session and not to the widget. It survives a move
   into another window.
 
+- It is drawn again whenever a shader is compiled, which wakes the editor.
+  Before, the first start kept showing surfaces without their material until the
+  mouse moved. Drawing on until all are compiled would keep the GPU busy for up
+  to minutes on DX12.
+
 ### Why it has a renderer of its own
 
 The look of the preview is ours, in `oneiroi-render`: a sun, a sky, one shadow
@@ -57,8 +62,8 @@ for SSAO and generated environment maps.
 
 ## Panes, tabs and windows
 
-- The viewport is on the left, the graph in the middle, the inspector on the
-  right. Panes can be moved, and popped out into windows of their own by a
+- The viewport is on the left with the list of graphs below it, the graph in the
+  middle, the inspector on the right. Panes can be moved, and popped out into windows of their own by a
   button or by dragging.
 - A pane docks **where it was before**, not where it is dropped.
 - Each open graph is a tab with its own camera and selection.
@@ -67,12 +72,84 @@ for SSAO and generated environment maps.
 - Wayland does not let a program place its windows. There, only the buttons dock
   a pane.
 
+## How it looks
+
+- **Colours, sizes, spacing and the parts panels are made of** come from `style.rs`
+  of the editor. A panel says what something is, like a button which is on, and not
+  how it looks. Before, every panel had its own sizes, in six steps for text alone.
+- **Dense by default:** three sizes of text and small controls, so that the
+  inspector shows many inputs at once.
+- **One accent.** Only what is on, picked or open is filled with it, like the detail
+  the preview is drawn with. Before, every button had it, and what was on looked
+  disabled.
+- **Grey around the preview,** so that the interface does not change how its colours
+  are seen. The colours of pins say what they carry, and are in `look.rs`.
+
+## Undo
+
+A step keeps the graph as it was before the edit, whole, and undo swaps it with
+the one of now. A graph is small: the largest one of the meadow has 55 nodes, takes
+about 25 µs to copy and 4 µs to compare, and is 12 KB as a file. The last 256 steps
+are kept. The steps are in `oneiroi-graph`, without anything of the interface, so
+other hosts can have them too.
+
+- **No edit can be forgotten.** The editor starts a step around every message, and
+  the document copies the graph at the one place where a graph can be changed.
+  An edit which changed nothing is no step, and does not drop what can be made
+  again.
+- **A drag is one step.** Edits of the same thing, a handle or a component of an
+  input, add to the last step and copy nothing, so only the first frame of a drag
+  pays for it. Moving a link from one pin to another is one step as well.
+- **A step ends where the next press begins,** not where the button is let go,
+  because the last change of a drag can arrive after that. The whole window says so
+  before what is pressed gets the press.
+- **A step opens the graph it was made in,** so what changes can be seen. A step of
+  the light, which is the same for all graphs, stays where one is.
+- **Fields have their own undo** while they are typed into. Once a field is left, all
+  that was typed in it is one step.
+
+Which nodes are selected and where one looks at a graph are not steps. Opening a file
+starts with none.
+
+## Graphs
+
+Every graph of the file is in one list, which is always there: a real scene has
+dozens, and a menu in the toolbar shows neither how they belong together nor what
+nobody uses. The buttons of a graph appear under the cursor, so a row stays one
+line.
+
+- **A new name goes everywhere.** A node which is a graph finds it by its name, so
+  renaming changes every graph which uses it, in one step to take back. The programs
+  do not depend on the name, so nothing runs again.
+- **A graph which is used can not be deleted.** The row says who uses it, and leads
+  there. Taking it out would leave broken nodes in graphs nobody looks at.
+  Deleting asks nothing, because it can be taken back.
+- **A copy is used by nobody.** It is opened, to change it at once. The copy of
+  `tree 2` is `tree 3`.
+- The document keeps who uses what until an edit changes how nodes are shown, so
+  dragging a value does not search through all graphs.
+- **Only the rows on the screen are made.** With 530 graphs, making all of them took
+  3.4 ms of every frame in a debug build, and 0.2 ms like this.
+
 ## Files
 
-- An image under the folder of `graph.json` is stored with a relative path, so
-  that a project can be moved.
-- The light around the scene is saved in `graph.json`, beside the graphs. It is
-  never part of a graph, so changing it runs no node.
+- A file holds a whole library: every graph and the light around the scene. The
+  light is never part of a graph, so changing it runs no node.
+- An image under the folder of the file is stored with a relative path, so that a
+  project can be moved. **Save as** in another folder names all images from
+  there, in the steps of undo as well. The images themselves are not copied.
+- **Unsaved work is marked, and nothing replaces it unasked.** The mark goes away
+  when the steps since saving are taken back: every step has a number, and what is
+  saved is one of them. Comparing the graphs would find a value typed back to what
+  it was as well, but would cost time on every frame.
+- The question is in our own window. The dialogs for messages of the system
+  need a program on Linux which is often missing.
+- **A copy of unsaved work** is written ten seconds after an edit, on another
+  thread, into a folder of the user and never next to the file. The editor holds a
+  lock beside it while it runs. The next start offers every copy whose lock nobody
+  holds, so several editors at once do not take each other for crashed.
+- The scripted run which measures the editor asks nothing and leaves nothing
+  behind.
 - Reading files never holds up the interface. If several are picked in a row,
   the last one wins.
 - Files are picked in the dialog of the system.
@@ -89,13 +166,46 @@ for SSAO and generated environment maps.
 It stays as small as possible. What
 can be solved in this repository without losing anything is solved here.
 
+It follows the master of iced, as the last release still has an old version of
+wgpu. On top there are only changes to the device iced makes: it asks for mesh
+shaders, binding arrays, subgroups, timestamps and a cache of pipelines where the
+adapter has them, and lets the environment choose (`ICED_WGPU_EXTRAS`,
+`WGPU_VALIDATION`). The node graph is a fork as well, so an update of iced needs
+one of it. Update both often: after four months of waiting, 466 commits had to be
+followed at once, among them a new layout and new types of most widgets.
+
+### Why not icedcn
+
+[icedcn](https://github.com/airstrike/icedcn) has widgets for iced in one
+consistent look. We tried its fields in the inspector, and they work. We write a
+small module of styles ourselves instead, because:
+
+- **It decides on the fork.** It needs the iced of its author, which is on another
+  version of wgpu than Bevy and has other changes to text and gradients. Our
+  changes would have to be moved with every update of it.
+- **It is made for apps with room.** The inspector shows as many inputs as it
+  can, so we would override most of its sizes.
+- **What we miss is not in it:** fields of numbers to drag, handles in the
+  preview, undo and handling of files.
+
+The nightly toolchain is not a reason: without its default features it builds on
+stable. As both use the same types of widgets, it can still be added later.
+
 ## Tried or rejected
 
 | Idea | Why not |
 |---|---|
 | Bevy as the renderer of the preview | It works, but costs more than the little it replaces, see [above](#why-it-has-a-renderer-of-its-own) |
+| icedcn for the look of the interface | It needs another fork of iced, and lacks what we need most, see [above](#why-not-icedcn) |
 | The transform gizmo of Bevy | It needs a window of Bevy, and moves entities instead of the inputs of a node |
 | A file browser of our own | It would lack the drives, favourites and thumbnails of the system |
 | A cargo feature to leave out measuring | It splits builds and tests in two, for one branch per level and pass |
 | Listening to the mouse all the time, to drag windows | Every move would build the whole interface again. It listens only during a drag |
 | More storage buffers in the fork, for materials on copies | The buffers of the shape were not needed in fragment shaders, so it fits the limit |
+| Undo by the reverse of every edit | Every new edit needs its reverse, and a wrong one damages the graph. Whole graphs are small enough |
+| Undo inside each method of the document | Each new method could forget it, and one gesture can call several |
+| Saving into the file by itself | An artist who only tries something out would lose what was there. The copy is for crashes |
+| The number of a process to tell whether its editor still runs | Numbers are given out again, so a copy could stay hidden or be offered while its editor runs |
+| Names for people beside a fixed number for each graph | Renaming would touch one graph only, but a file could not be read or merged by hand, and hosts ask for graphs by name |
+| Undoing a new name by the reverse one | A broken node which already asked for a graph of that name would be renamed back along with the others |
+| A pause in time as the end of a step | A slow drag would be cut in two, and two quick clicks would be one |

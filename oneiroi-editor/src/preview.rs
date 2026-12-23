@@ -40,6 +40,7 @@ use oneiroi_wgpu::{
 
 use crate::document::{PreviewContent, Scene, Session};
 use crate::environment::EnvironmentLoader;
+use crate::files::whole_path;
 use crate::textures::{Textures, wake};
 
 /// How finely surfaces are drawn.
@@ -693,6 +694,8 @@ impl PreviewPipeline {
         device.set_device_lost_callback(|reason, message| {
             eprintln!("oneiroi: the GPU device was lost ({reason:?}): {message}");
         });
+        // Nothing else draws the preview again while nobody touches the editor.
+        self.renderer.stage.wake_when_compiled(wake);
         let _span = crate::profile::span("prepare.start compiling");
         crate::profile::mark(format!("device attached: {:?}", device.adapter_info()));
         gpu.compile_in_background(registry.iter());
@@ -739,8 +742,14 @@ impl PreviewPipeline {
         device: &iced::wgpu::Device,
         queue: &iced::wgpu::Queue,
     ) {
-        let picked = session.environment.as_ref();
-        if let Some(environment) = self.lights.update(picked, &self.environment, device, queue) {
+        let picked = session.environment.clone().map(|mut image| {
+            image.path = whole_path(&session.folder, &image.path);
+            image
+        });
+        if let Some(environment) =
+            self.lights
+                .update(picked.as_ref(), &self.environment, device, queue)
+        {
             self.renderer.use_environment(environment.clone());
             self.environment = environment;
         }
@@ -782,6 +791,7 @@ impl PreviewPipeline {
         queue: &iced::wgpu::Queue,
     ) -> bool {
         let images = self.renderer.stage.images(device, queue);
+        self.textures.read_from(&session.folder);
         let changed = self.textures.update(images, device, queue);
         if changed {
             session.bake_errors.clear();

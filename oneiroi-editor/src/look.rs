@@ -6,11 +6,14 @@ use std::collections::HashSet;
 
 use iced::Color;
 use iced_nodegraph::{PinBrackets, PinFill};
-use oneiroi_core::{material::Shaded, node::Items};
+use oneiroi_core::node::Items;
 use oneiroi_graph::Carried;
 use oneiroi_nodes::meta::{Hue, Kind};
 
-use crate::document::{Document, PinType, PortView};
+use crate::{
+    document::{Document, PinType, PortView},
+    style::MUTED,
+};
 
 /// The colour of the label of a number: red, green and blue for `x`, `y`
 /// and `z`, as axes are told apart by convention, and grey for anything
@@ -20,7 +23,7 @@ pub fn axis_color(axis: Option<&str>) -> Color {
         Some("x") => 0xf87171,
         Some("y") => 0x4ade80,
         Some("z") => 0x60a5fa,
-        _ => 0xa1a1aa,
+        _ => return MUTED,
     };
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
@@ -114,31 +117,14 @@ pub fn pin_look(document: &Document, port: &PortView) -> PinLook {
     }
 }
 
-/// Whether an input takes nothing while nothing is linked to it: it is
-/// neither required nor has a default. Its pin is drawn faint, as the node
-/// works without it.
-pub fn optional(port: &PortView) -> bool {
-    !port.required && port.default.is_empty()
-}
-
-/// What an [`optional`] input reads while nothing is linked to it, if not
-/// nothing: where on an image to read is the Surface UV then.
-pub fn unlinked(port: &PortView) -> Option<&'static str> {
-    (optional(port) && port.typed() == Some(Shaded::VEC3_INFO)).then_some("Surface UV")
-}
-
-/// The look of the pin of an input: faint where it is [`optional`].
+/// The look of the pin of an input: faint where it is [optional](PortView::optional).
 pub fn input_look(document: &Document, port: &PortView) -> PinLook {
     let mut look = pin_look(document, port);
-    if optional(port) {
+    if port.optional() {
         look.color.a = 0.45;
     }
     look
 }
-
-/// The colour of the label of an input which is required and has nothing
-/// linked, so the node can not run: the red of a broken node.
-pub const MISSING: Color = Color::from_rgb(0.9, 0.2, 0.2);
 
 /// How many a pin carries, in words.
 pub fn count(items: Items) -> &'static str {
@@ -154,9 +140,9 @@ pub fn input_tip(document: &Document, port: &PortView) -> String {
     let mut tip = port_tip(document, port);
     if port.required {
         tip += "\n\n*Required:* something has to be linked.";
-    } else if let Some(input) = unlinked(port) {
+    } else if let Some(input) = port.unlinked() {
         tip += &format!("\n\n*Optional:* without a link it is the {input}.");
-    } else if optional(port) {
+    } else if port.optional() {
         tip += "\n\n*Optional:* without a link the node does without it.";
     }
     tip

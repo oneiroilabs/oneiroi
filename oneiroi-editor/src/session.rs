@@ -1,0 +1,791 @@
+//! The engine which runs the graph of a document, and what the preview shows of it.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
+    time::Duration,
+};
+
+use glam::Vec3;
+use oneiroi_core::{
+    engine::{Engine, Instance, Metrics, Overflow},
+    node::{Drawable, NodeRegistry},
+    program::{Program, ProgramId, ProgramSet},
+    store::ContentKey,
+    tasks::RayonPool,
+    types::{CopyRow, DataType, TypeInfo},
+};
+use oneiroi_document::Host;
+use oneiroi_graph::EnvironmentImage;
+use oneiroi_render::orbit::OrbitCamera;
+use oneiroi_wgpu::{
+    DeferredExecutor, DrawItem, DrawItems, ItemMaterial, LevelStats, PassTime, ShapeSummary,
+    shader::SCATTER_COPY_WORDS,
+};
+
+use crate::environment::Light;
+use crate::files::whole_path;
+use crate::monitor::FrameTimes;
+
+/// How many 32-bit words of results the preview keeps around.
+const BUDGET_WORDS: u64 = 1 << 26;
+
+/// What the preview shows of the displayed node.
+#[derive(Debug, Clone)]
+pub enum PreviewContent {
+    Nothing,
+    /// Values drawn as they are, all together: every output of the node
+    /// which can be.
+    Items(Vec<DrawItem>),
+    /// A triangle mesh, from a node which makes one.
+    Mesh {
+        positions: ContentKey,
+        indices: ContentKey,
+        normals: Option<ContentKey>,
+    },
+}
+
+impl PartialEq for PreviewContent {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Nothing, Self::Nothing) => true,
+            (Self::Items(a), Self::Items(b)) => a == b,
+            (
+                Self::Mesh {
+                    positions: a,
+                    indices: b,
+                    normals: c,
+                },
+                Self::Mesh {
+                    positions: x,
+                    indices: y,
+                    normals: z,
+                },
+            ) => (a, b, c) == (x, y, z),
+            _ => false,
+        }
+    }
+}
+
+/// What is shown after an edit, and the materials it is drawn with.
+pub struct Scene {
+    /// Different whenever something else is shown.
+    pub generation: u64,
+    pub shown: PreviewContent,
+    /// The materials of `shown`, see [`DrawItem::material`]. `None` where not
+    /// all of the constants of one are there.
+    pub materials: Vec<Option<ItemMaterial>>,
+    /// Keeps the values from being evicted for as long as the scene may be
+    /// drawn, which can be some frames after the next edit.
+    holder: Arc<()>,
+}
+
+impl Scene {
+    fn new(
+        generation: u64,
+        shown: PreviewContent,
+        materials: Vec<Option<ItemMaterial>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            generation,
+            shown,
+            materials,
+            holder: Arc::new(()),
+        })
+    }
+
+    /// Every value it is drawn from.
+    pub(crate) fn keys(&self) -> impl Iterator<Item = ContentKey> {
+        let (drawn, mesh) = match &self.shown {
+            PreviewContent::Nothing => (&[][..], None),
+            PreviewContent::Items(drawn) => (&drawn[..], None),
+            PreviewContent::Mesh {
+                positions,
+                indices,
+                normals,
+            } => (&[][..], Some([Some(*positions), Some(*indices), *normals])),
+        };
+        let shapes = drawn.iter().filter_map(|drawn| drawn.shape);
+        let constants = self.materials.iter().flatten();
+        drawn
+            .iter()
+            .map(|drawn| drawn.key)
+            .chain(shapes.flat_map(|(elements, groups)| [elements, groups]))
+            .chain(mesh.into_iter().flatten().flatten())
+            .chain(constants.flat_map(|material| material.constants.iter().copied()))
+    }
+}
+
+/// A triangle mesh of the displayed node.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewMesh {
+    pub positions: Vec<Vec3>,
+    pub normals: Option<Vec<Vec3>>,
+    pub indices: Vec<u32>,
+}
+
+/// The part of a document which computes: the engine and what it is asked
+/// to show.
+///
+/// It is shared between the application, which plans, and the preview,
+/// which has the graphics device and therefore is where things run.
+pub struct Session {
+    engine: Engine<DeferredExecutor>,
+    instance: Option<Instance>,
+    /// What the last edit made.
+    scene: Arc<Scene>,
+    /// What is drawn: `scene`, or one before it while the CPU waits for
+    /// what it has to know to draw that.
+    drawn: Arc<Scene>,
+    /// The scene to draw next, whose values are on their way from the GPU.
+    /// One at a time: while a drag makes another every frame, what is drawn
+    /// follows it a few frames behind.
+    awaited: Option<Arc<Scene>>,
+    /// Whether the store holds the values of `scene`.
+    held: bool,
+    /// The request the camera was aimed for last, and where it rests since:
+    /// without what [`Preview::orbit`](crate::preview::Preview::orbit) adds.
+    pub framed: Option<(u64, OrbitCamera)>,
+    /// How many nodes ran for what is shown since it was last planned.
+    ran: usize,
+    /// How many of those ran on the GPU.
+    ran_on_gpu: usize,
+    /// The levels of the last run which ran something, in order, with
+    /// the device's time once it arrived, see [`Session::receive_times`].
+    pub levels: Vec<LevelStats>,
+    /// The passes of the draw of the latest frame whose timestamps
+    /// arrived, while the device is measured.
+    pub draw_times: Vec<PassTime>,
+    /// Whether the draw measures the device's time, see [`Metrics::Gpu`].
+    pub measures_gpu: bool,
+    /// What the preview draws surfaces with, once it drew one.
+    pub drawn_with: Option<&'static str>,
+    /// How many triangles the preview drew the last time they were counted.
+    pub triangles: Option<u32>,
+    /// How many triangles the pieces in view which face away would have
+    /// had, counted with `triangles`. They are not drawn.
+    pub turned_away: Option<u32>,
+    /// How many more frames the preview wants, to find the detail of its
+    /// budget of triangles.
+    pub settling: u32,
+    /// Whether a material waits for its bake, which is drawn the first
+    /// frame after its shader is made: drawn again until then.
+    pub baking: bool,
+    /// The graphs which ran for fewer elements than they were given.
+    overflows: Vec<Overflow>,
+    /// The shapes of the instances which are shown.
+    summaries: Vec<Arc<ShapeSummary>>,
+    /// The spheres around the values which are shown.
+    bounds: Bounds,
+    /// The camera the preview drew with last, which gizmos are drawn with.
+    pub camera: Option<OrbitCamera>,
+    /// How long the last frames took, for the performance monitor.
+    pub times: FrameTimes,
+    /// Why images of materials could not be loaded, by their path. Stays when no
+    /// material shown reads the image.
+    pub image_errors: Vec<(Arc<str>, String)>,
+    /// Where the relative paths of images start: where the graph is saved.
+    pub folder: PathBuf,
+    /// Why materials could not be baked, one line each.
+    pub bake_errors: Vec<String>,
+    /// What the preview is lit with, the sky if there is none.
+    pub environment: Option<EnvironmentImage>,
+    /// What became of [`Session::environment`].
+    pub light: Light,
+}
+
+/// Where the nodes of the graph run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compute {
+    /// On the GPU where a node has a kernel, on the CPU otherwise.
+    Gpu,
+    /// All on the CPU, as `ONEIROI_COMPUTE` asks.
+    CpuAsked,
+    /// All on the CPU: the device can not run kernels.
+    CpuOnly,
+}
+
+/// What the preview counted, for the performance monitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    /// How many nodes ran for what is shown since it was last planned.
+    pub ran: usize,
+    /// How many of those ran on the GPU.
+    pub ran_on_gpu: usize,
+    pub compute: Compute,
+    /// What surfaces are drawn with, once one was drawn.
+    pub drawn_with: Option<&'static str>,
+    /// The triangles drawn, and those facing away which were not.
+    pub triangles: Option<(u32, u32)>,
+}
+
+/// Center and radius.
+pub(crate) type Sphere = (Vec3, f32);
+
+/// The spheres around what is shown, which take reading every row of its
+/// instances to find.
+#[derive(Default)]
+struct Bounds {
+    /// Around all of it, for the generation of the session it was found for.
+    scene: Option<(u64, Option<Sphere>)>,
+    /// The scene whose values are on their way from the GPU, one at a time
+    /// like [`Session::awaited`].
+    awaited: Option<Arc<Scene>>,
+    /// Around each value, `None` around an empty one.
+    values: HashMap<BoundsKey, Option<Sphere>>,
+}
+
+/// The keys of a value and of the shape its instances refer to.
+type BoundsKey = (ContentKey, Option<(ContentKey, ContentKey)>);
+
+/// A sphere around the box around `spheres`.
+fn around(spheres: impl Iterator<Item = Sphere>) -> Option<Sphere> {
+    let (min, max) = spheres.fold((Vec3::MAX, Vec3::MIN), |(min, max), (center, radius)| {
+        (min.min(center - radius), max.max(center + radius))
+    });
+    (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+}
+
+/// The editor has the machine to itself: kernels split their work up over
+/// a pool of a thread per core, shared by every document.
+fn executor() -> DeferredExecutor {
+    static TASKS: LazyLock<Arc<RayonPool>> = LazyLock::new(|| Arc::new(RayonPool::new(None)));
+    let mut executor = DeferredExecutor::default();
+    executor.set_tasks(TASKS.clone());
+    executor
+}
+
+impl Session {
+    pub(crate) fn new() -> Self {
+        let scene = Scene::new(0, PreviewContent::Nothing, Vec::new());
+        Self {
+            engine: Engine::new(executor()),
+            instance: None,
+            drawn: scene.clone(),
+            scene,
+            awaited: None,
+            held: false,
+            framed: None,
+            ran: 0,
+            ran_on_gpu: 0,
+            levels: Vec::new(),
+            draw_times: Vec::new(),
+            measures_gpu: false,
+            drawn_with: None,
+            triangles: None,
+            turned_away: None,
+            settling: 0,
+            baking: false,
+            overflows: Vec::new(),
+            summaries: Vec::new(),
+            bounds: Bounds::default(),
+            camera: None,
+            times: FrameTimes::default(),
+            image_errors: Vec::new(),
+            folder: PathBuf::new(),
+            bake_errors: Vec::new(),
+            environment: None,
+            light: Light::Ready,
+        }
+    }
+
+    /// What the preview counted. Reads only what is known, nothing runs.
+    pub fn counts(&self) -> Counts {
+        let cpu_only = self
+            .engine
+            .executor()
+            .gpu()
+            .is_some_and(|gpu| !gpu.is_supported());
+        let compute = match (cpu_only, oneiroi_wgpu::compute_disabled()) {
+            (false, _) => Compute::Gpu,
+            (true, true) => Compute::CpuAsked,
+            (true, false) => Compute::CpuOnly,
+        };
+        Counts {
+            ran: self.ran,
+            ran_on_gpu: self.ran_on_gpu,
+            compute,
+            drawn_with: self.drawn_with,
+            triangles: self.triangles.zip(self.turned_away),
+        }
+    }
+
+    /// Material `index` of `scene`, see [`DrawItem::material`], and where each
+    /// of its constants is on the GPU: `None` until all are.
+    pub fn material<'a>(
+        &'a self,
+        scene: &'a Scene,
+        index: u32,
+    ) -> Option<(
+        &'a ItemMaterial,
+        impl Iterator<Item = (&'a iced::wgpu::Buffer, oneiroi_core::store::Handle)>,
+    )> {
+        let material = scene.materials.get(index as usize)?.as_ref()?;
+        let gpu = self.engine.executor().gpu()?;
+        let place = move |&key: &ContentKey| {
+            let handle = self.engine.store().get(key)?;
+            Some((gpu.page(handle.page)?, handle))
+        };
+        let placed = material.constants.iter().all(|key| place(key).is_some());
+        placed.then(|| (material, material.constants.iter().filter_map(place)))
+    }
+
+    /// Whether the graph names the file at `path` by `stored`.
+    pub(crate) fn is_file(&self, path: &str, stored: &str) -> bool {
+        *path == *whole_path(&self.folder, stored)
+    }
+
+    /// What the materials shown and their light are missing, if anything.
+    pub(crate) fn complaint(&self) -> Option<String> {
+        let read = |path: &Arc<str>| {
+            let mut materials = self.scene.materials.iter().flatten();
+            materials.any(|material| {
+                let mut images = material.textures.iter();
+                images.any(|image| self.is_file(path, &image.path))
+            })
+        };
+        let image = self.image_errors.iter().find(|(path, _)| read(path));
+        image
+            .map(|(_, error)| error)
+            .or(self.bake_errors.first())
+            .or(match &self.light {
+                Light::Failed(error) => Some(error),
+                Light::Ready | Light::Loading => None,
+            })
+            .cloned()
+    }
+
+    pub fn engine(&self) -> &Engine<DeferredExecutor> {
+        &self.engine
+    }
+
+    pub fn engine_mut(&mut self) -> &mut Engine<DeferredExecutor> {
+        &mut self.engine
+    }
+
+    /// What the last edit made. The preview draws
+    /// [`Session::scene_to_draw`].
+    pub fn scene(&self) -> &Arc<Scene> {
+        &self.scene
+    }
+
+    pub(crate) fn show(&mut self, shown: PreviewContent, materials: Vec<Option<ItemMaterial>>) {
+        let same = self.scene.shown == shown;
+        let generation = self.scene.generation + u64::from(!same);
+        self.scene = Scene::new(generation, shown, materials);
+        self.held = false;
+        if same {
+            return;
+        }
+        // Drops what is known of values which are not drawn.
+        let scenes = [Some(&self.scene), Some(&self.drawn), self.awaited.as_ref()];
+        let used: HashSet<BoundsKey> = scenes
+            .into_iter()
+            .flatten()
+            .filter_map(|scene| match &scene.shown {
+                PreviewContent::Items(drawn) => Some(drawn),
+                _ => None,
+            })
+            .flatten()
+            .map(|drawn| (drawn.key, drawn.shape))
+            .collect();
+        let shapes: HashSet<_> = used.iter().filter_map(|(_, shape)| *shape).collect();
+        self.summaries
+            .retain(|summary| shapes.contains(&summary.key));
+        self.bounds.values.retain(|key, _| used.contains(key));
+    }
+
+    /// The scene to draw now: what the last edit made once the CPU knows
+    /// what it takes to draw it, until then the one before. Never waits for
+    /// the GPU, see [`Session::awaiting`].
+    pub fn scene_to_draw(&mut self) -> Arc<Scene> {
+        self.run();
+        while !Arc::ptr_eq(&self.drawn, &self.scene) {
+            let next = self.awaited.take().unwrap_or_else(|| self.scene.clone());
+            // Shapes copies refer to are summed up on the CPU, and meshes
+            // are uploaded from there.
+            let keys: Vec<ContentKey> = match &next.shown {
+                PreviewContent::Nothing => Vec::new(),
+                PreviewContent::Items(drawn) => drawn
+                    .iter()
+                    .filter_map(|drawn| drawn.shape)
+                    .filter(|key| !self.summaries.iter().any(|summary| summary.key == *key))
+                    .flat_map(|(elements, groups)| [elements, groups])
+                    .collect(),
+                PreviewContent::Mesh { .. } => next.keys().collect(),
+            };
+            if !self.arrived(&keys) {
+                self.awaited = Some(next);
+                break;
+            }
+            self.drawn = next;
+        }
+        self.drawn.clone()
+    }
+
+    /// Whether anything is on its way from the GPU which what is drawn
+    /// waits for: drawn again until it arrived.
+    pub fn awaiting(&self) -> bool {
+        self.awaited.is_some() || self.bounds.awaited.is_some()
+    }
+
+    /// Whether the CPU has all of `keys` which are in the store. Asks for
+    /// what only the GPU has if not.
+    fn arrived(&mut self, keys: &[ContentKey]) -> bool {
+        let (store, executor) = self.engine.parts_mut();
+        let Some(gpu) = executor.gpu_mut() else {
+            return true;
+        };
+        gpu.receive(store);
+        let away = |key: &ContentKey| store.contains(*key) && !store.is_resident(*key);
+        let arrived = !keys.iter().any(away);
+        if !arrived {
+            gpu.request(store, keys);
+        }
+        arrived
+    }
+
+    /// Runs what was planned. On the GPU once a device is attached to the
+    /// executor, on the CPU before that.
+    pub fn run(&mut self) -> usize {
+        let ran = match self.engine.pending() {
+            0 => 0,
+            _ => self.run_pending(),
+        };
+        if !self.held {
+            self.held = true;
+            let store = self.engine.parts_mut().0;
+            store.hold_all(self.scene.keys(), &self.scene.holder);
+        }
+        if ran > 0 {
+            self.engine.end_frame(BUDGET_WORDS);
+        }
+        ran
+    }
+
+    fn run_pending(&mut self) -> usize {
+        let start = std::time::Instant::now();
+        let pending = self.engine.pending();
+        let on_gpu = |engine: &Engine<DeferredExecutor>| {
+            engine.executor().gpu().map_or(0, |gpu| gpu.stats().gpu)
+        };
+        let before = on_gpu(&self.engine);
+        let ran = self.engine.flush();
+        self.ran += ran;
+        self.ran_on_gpu += on_gpu(&self.engine) - before;
+        self.overflows = self.engine.overflows().to_vec();
+        let took = start.elapsed();
+        self.times.ran_graph(took);
+        crate::profile::record("session.run", took);
+        crate::profile::mark(format!(
+            "session.run: {pending} pending, {ran} ran, {} on the GPU, {:.1} ms",
+            on_gpu(&self.engine) - before,
+            took.as_secs_f64() * 1e3
+        ));
+        ran
+    }
+
+    /// What the graph measures of itself from now on, see
+    /// [`DeferredExecutor::set_metrics`].
+    pub fn set_metrics(&mut self, metrics: Metrics) {
+        let executor = self.engine.executor_mut();
+        if executor.metrics() != metrics {
+            executor.set_metrics(metrics);
+        }
+    }
+
+    /// Takes over the levels of the last run, and the device's time of
+    /// those whose timestamps arrived since. Never waits for the device.
+    pub fn receive_times(&mut self) {
+        if let Some(gpu) = self.engine.executor_mut().gpu_mut() {
+            gpu.receive_times();
+            // Only a run which ran something has levels, so they are those
+            // of the last run which did.
+            self.levels.clear();
+            self.levels.extend_from_slice(gpu.levels());
+        }
+    }
+
+    /// The mesh `scene` shows. The CPU has it already if the scene is
+    /// [to be drawn](Session::scene_to_draw), else it is waited for.
+    pub fn mesh(&mut self, scene: &Scene) -> Option<PreviewMesh> {
+        let PreviewContent::Mesh {
+            positions,
+            indices,
+            normals,
+        } = scene.shown
+        else {
+            return None;
+        };
+        self.run();
+        let positions = self.engine.fetch_key::<Vec3>(positions)?.to_vec();
+        let indices = self.engine.fetch_key::<u32>(indices)?.to_vec();
+        let normals = normals
+            .and_then(|key| self.engine.fetch_key::<Vec3>(key))
+            .map(<[Vec3]>::to_vec);
+        (!positions.is_empty() && !indices.is_empty()).then_some(PreviewMesh {
+            positions,
+            normals,
+            indices,
+        })
+    }
+
+    /// What drawing instances needs to know of their shape: a sphere
+    /// around each of its groups, how many elements it has and how many
+    /// its longest group has. The shape is brought over once, and its
+    /// summary kept while it stays the same.
+    pub fn shape_summary(
+        &mut self,
+        drawable: &Drawable,
+        elements: ContentKey,
+        groups: ContentKey,
+    ) -> Option<&Arc<ShapeSummary>> {
+        let key = (elements, groups);
+        if !self.summaries.iter().any(|summary| summary.key == key) {
+            let words = self.engine.fetch_key::<u32>(elements)?.to_vec();
+            let offsets = self.engine.fetch_key::<u32>(groups)?;
+            let summary = ShapeSummary::new(drawable, key, &words, offsets)?;
+            self.summaries.push(Arc::new(summary));
+        }
+        self.known_summary(key)
+    }
+
+    /// The [`Session::shape_summary`] of a shape which was asked for before.
+    pub fn known_summary(&self, shape: (ContentKey, ContentKey)) -> Option<&Arc<ShapeSummary>> {
+        self.summaries.iter().find(|summary| summary.key == shape)
+    }
+
+    /// A sphere around all instances: the one around each group of the
+    /// shape, put where every instance is, and a sphere around those.
+    fn copies_bounds(
+        &mut self,
+        rows: ContentKey,
+        drawable: &Drawable,
+        elements: ContentKey,
+        groups: ContentKey,
+    ) -> Option<Sphere> {
+        let spheres = self
+            .shape_summary(drawable, elements, groups)?
+            .spheres
+            .clone();
+        let rows = self.engine.fetch_key::<CopyRow>(rows)?;
+        around(rows.iter().filter_map(|row| {
+            let [x, y, z, radius] = *spheres.get(row.group as usize)?;
+            (radius >= 0.0).then(|| {
+                let center = row.transform.point(Vec3::new(x, y, z));
+                (center, radius * row.transform.scale.abs())
+            })
+        }))
+    }
+
+    /// A sphere around copies on points: around the shape the points are
+    /// spread over, as far out as the largest copy reaches.
+    fn scattered_bounds(
+        &mut self,
+        key: ContentKey,
+        drawable: &Drawable,
+        source: &Drawable,
+        elements: ContentKey,
+        groups: ContentKey,
+    ) -> Option<Sphere> {
+        let reach = self
+            .shape_summary(drawable, elements, groups)?
+            .spheres
+            .iter()
+            .filter(|sphere| sphere[3] >= 0.0)
+            .map(|[x, y, z, radius]| Vec3::new(*x, *y, *z).length() + radius)
+            .fold(0.0, f32::max);
+        let words = self.engine.fetch_key::<u32>(key)?;
+        // Each element is its source, its recipe, and then what is said of its
+        // copies: the largest scale they have, first of all.
+        let stride = drawable.ty.words as usize;
+        let source_words = source.ty.words as usize;
+        let at = stride - SCATTER_COPY_WORDS as usize;
+        let mut sources = Vec::with_capacity(words.len() / stride * source_words);
+        let mut scale = 0.0f32;
+        for element in words.chunks_exact(stride) {
+            sources.extend_from_slice(&element[..source_words]);
+            scale = scale.max(f32::from_bits(element[at]).abs());
+        }
+        let (center, radius) = (source.bounds)(&sources)?;
+        Some((center, radius + reach * scale))
+    }
+
+    /// A sphere around a value which is drawn, found once for as long as
+    /// it is shown.
+    fn drawn_bounds(&mut self, drawn: &DrawItem) -> Option<Sphere> {
+        let key = (drawn.key, drawn.shape);
+        if let Some(known) = self.bounds.values.get(&key) {
+            return *known;
+        }
+        let drawable = &drawn.drawable;
+        let sphere = match (drawn.shape, drawn.source) {
+            (None, _) => (drawable.bounds)(self.engine.fetch_key::<u32>(drawn.key)?),
+            (Some((elements, groups)), Some(source)) => {
+                self.scattered_bounds(drawn.key, drawable, &source, elements, groups)
+            }
+            (Some((elements, groups)), None) => {
+                self.copies_bounds(drawn.key, drawable, elements, groups)
+            }
+        };
+        self.bounds.values.insert(key, sphere);
+        sphere
+    }
+
+    /// Center and radius of a sphere around what is shown, `None` around
+    /// nothing. Never waits for the GPU: also `None` while values are
+    /// on their way, see [`Session::last_bounds`] for then.
+    pub fn bounds(&mut self) -> Option<Sphere> {
+        self.run();
+        loop {
+            if let Some((generation, sphere)) = self.bounds.scene
+                && generation == self.scene.generation
+            {
+                return sphere;
+            }
+            let scene = (self.bounds.awaited.take()).unwrap_or_else(|| self.scene.clone());
+            let keys: Vec<ContentKey> = match &scene.shown {
+                PreviewContent::Nothing => Vec::new(),
+                PreviewContent::Items(drawn) => drawn
+                    .iter()
+                    .filter(|drawn| !self.bounds.values.contains_key(&(drawn.key, drawn.shape)))
+                    .flat_map(|drawn| {
+                        let shape = drawn.shape.map(|(elements, groups)| [elements, groups]);
+                        [drawn.key].into_iter().chain(shape.into_iter().flatten())
+                    })
+                    .collect(),
+                PreviewContent::Mesh { positions, .. } => vec![*positions],
+            };
+            if !self.arrived(&keys) {
+                self.bounds.awaited = Some(scene);
+                return None;
+            }
+            let sphere = match &scene.shown {
+                PreviewContent::Nothing => None,
+                PreviewContent::Items(drawn) => {
+                    around(drawn.iter().filter_map(|drawn| self.drawn_bounds(drawn)))
+                }
+                PreviewContent::Mesh { positions, .. } => {
+                    (self.engine.fetch_key::<Vec3>(*positions))
+                        .and_then(|positions| around(positions.iter().map(|&p| (p, 0.0))))
+                }
+            };
+            self.bounds.scene = Some((scene.generation, sphere));
+        }
+    }
+
+    /// Stops waiting for the bounds of a scene, for frames which have no
+    /// use for them.
+    pub fn forget_awaited_bounds(&mut self) {
+        self.bounds.awaited = None;
+    }
+
+    /// The sphere [`Session::bounds`] found last, which may be around what
+    /// was shown a few frames ago.
+    pub fn last_bounds(&self) -> Option<Sphere> {
+        self.bounds.scene.and_then(|(_, scene)| scene)
+    }
+
+    /// The first graph which ran for fewer elements than it was given, once
+    /// all that is planned ran.
+    pub(crate) fn overflow(&mut self) -> Option<Overflow> {
+        self.run();
+        self.overflows.first().cloned()
+    }
+
+    /// How many nodes ran for what is shown, once all that is planned did.
+    pub(crate) fn ran_all(&mut self) -> usize {
+        self.run();
+        self.ran
+    }
+
+    /// Plans what has to run for `program`, and shows it. Everything which did
+    /// not change is found in the store and is not computed twice.
+    fn plan(
+        &mut self,
+        program: Option<Program>,
+        keep: impl Iterator<Item = ProgramId>,
+        registry: &NodeRegistry,
+    ) {
+        self.instance = None;
+        let Some(program) = program else {
+            self.engine.programs_mut().retain(keep);
+            return self.show(PreviewContent::Nothing, Vec::new());
+        };
+        let id = match self.engine.programs().find(program.hash) {
+            Some(id) => id,
+            None => self.engine.add_program(program),
+        };
+        self.engine.programs_mut().retain(keep.chain([id]));
+
+        let planning = crate::profile::span("refresh.plan");
+        let mut instance = self.engine.instantiate(id);
+        // Drop what was planned before the edit.
+        self.engine.discard();
+        self.engine.plan([&mut instance]);
+        drop(planning);
+        self.ran = 0;
+        self.ran_on_gpu = 0;
+        self.overflows.clear();
+
+        // What can be shown of the outputs: a value which can be drawn as
+        // it is if there is one, a mesh otherwise.
+        let program = self.engine.programs().get(id);
+        let output = |name: &str, ty: TypeInfo| {
+            let output = &program.outputs[program.output_index(name)?];
+            (program.slot(output.slot).ty == ty)
+                .then(|| self.engine.output_key(&instance, name))
+                .flatten()
+        };
+        let DrawItems { drawn, materials } = DrawItems::of(&self.engine, registry, &instance);
+        let drawn = (!drawn.is_empty()).then_some(PreviewContent::Items(drawn));
+        let mesh = || {
+            Some(PreviewContent::Mesh {
+                positions: output("positions", Vec3::INFO)?,
+                indices: output("indices", u32::INFO)?,
+                normals: output("normals", Vec3::INFO),
+            })
+        };
+        let shown = drawn.or_else(mesh).unwrap_or(PreviewContent::Nothing);
+
+        self.instance = Some(instance);
+        self.show(shown, materials);
+    }
+}
+
+/// The session of a document, shared with the preview.
+pub struct Shared(pub(crate) Arc<Mutex<Session>>);
+
+impl Shared {
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Session> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl Host for Shared {
+    fn programs<R>(&self, read: impl FnOnce(&ProgramSet) -> R) -> R {
+        read(self.lock().engine.programs())
+    }
+
+    fn programs_mut<R>(&mut self, write: impl FnOnce(&mut ProgramSet) -> R) -> R {
+        write(self.lock().engine.programs_mut())
+    }
+
+    fn show(
+        &mut self,
+        program: Option<Program>,
+        keep: impl Iterator<Item = ProgramId>,
+        registry: &NodeRegistry,
+    ) {
+        self.lock().plan(program, keep, registry);
+    }
+
+    fn light(&mut self, image: Option<&EnvironmentImage>) {
+        self.lock().environment = image.cloned();
+    }
+
+    fn took(&self, what: &'static str, time: Duration) {
+        crate::profile::record(what, time);
+    }
+}
