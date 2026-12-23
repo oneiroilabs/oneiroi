@@ -333,12 +333,12 @@ drawn whole, and coarser up close.
   the camera may be coarser than its entities on their own.
 - On DX12 many views are far slower than on Vulkan, see below. That is left where many
   entities have materials which are built differently.
-- On DX12 a first start takes long to look right, though nothing waits for it. In
-  the example `tube` (RX 7800 XT) the surfaces were there after 18 s, their materials
-  after 22 to 74 s and their shadows after 138 s; on Vulkan after 2, 4 and 12 s.
-  About 50 s of that are the shaders which pick the level of detail. Whether DXC is
-  faster is not measured, and neither is the start since the shader of the sky is
-  gone, see the end of this page.
+- On DX12 a first start takes seconds to look right, though nothing waits for it. In
+  the example `tube` (RX 7800 XT, FXC) the tubes, their materials and their shadows
+  were there after 5 to 6 s, on Vulkan after 1 s. See
+  [Work on the GPU](./gpu-work.md#pipelines) for why it was 59 to 145 s before.
+  Every shader is compiled anew on each start: wgpu has a cache on disk only for
+  Vulkan, and Bevy does not use ours.
 - The editor and any other host with a sky of ours still compile that shader, which
   can freeze their start on DX12 without DXC.
 
