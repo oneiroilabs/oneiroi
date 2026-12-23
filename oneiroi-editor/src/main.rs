@@ -232,6 +232,11 @@ fn main() -> iced::Result {
 
     // A daemon, for panes popped out into windows of their own.
     iced::daemon(Editor::new, Editor::update, Editor::view)
+        .settings(iced::Settings {
+            // Denser than iced's own 1.375, for more rows on the screen.
+            line_height: iced::widget::text::LineHeight::Relative(1.3),
+            ..iced::Settings::default()
+        })
         .title(Editor::title)
         .theme(Editor::theme)
         .subscription(Editor::subscription)
