@@ -47,6 +47,8 @@ cargo run --release -p oneiroi-bench --bin costs
 runs every node on the CPU and compares how long that takes with what the node
 says. It marks what is more than four times off.
 
+[placing.md](placing.md) is the history of what the choice costs.
+
 ## Baselines
 
 `results/` holds a baseline per machine, named after its operating system,
@@ -138,3 +140,7 @@ compiled, as a capture before that shows another frame.
 
 [entities.md](entities.md) is the history of what many entities cost in the Bevy
 plugin.
+
+## The editor
+
+[editor.md](editor.md) is the history of what the interface of the editor costs.

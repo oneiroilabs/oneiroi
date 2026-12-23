@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod examples;
 mod file;
+pub mod history;
 mod library;
 mod lower;
 mod numbers;

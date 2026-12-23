@@ -116,6 +116,7 @@ fn surface_at(shape: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
     split: false,
     meters: false,
     scatter: None,
+    placed: false,
 };
 
 /// Checks that `$ty` has every member of the WGSL struct of the same name in
@@ -176,18 +177,21 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             rows,
             groups_offset,
             groups,
-            words,
+            elements,
             slots,
             reach,
             single_step_error,
             longest_line,
             numbered,
-            group_words,
-            group_step
+            places_offset,
+            values_offset,
+            rows_each;
+            _padding
         }
     );
-    assert_same_layout!(&cull().unwrap(), CullArgs {
-        view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices; _padding
+    assert_same_layout!(&cull(true).unwrap(), CullArgs {
+        view_projection, viewport, min_pixels, rows_offset, rows, slots, vertices,
+        places_offset, values_offset, rows_each; _padding
     });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
         view_projection, viewport, fade, min_pixels, offset, elements, capacity, groups, slots,

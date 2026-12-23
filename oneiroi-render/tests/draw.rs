@@ -37,8 +37,7 @@ use oneiroi_render::{
 };
 use oneiroi_wgpu::{
     AutoDetail, CopiedShape, Copies, DeferredExecutor, DrawSource, DrawStage, DrawView,
-    GpuExecutor, GroupOffsets, HostLight, PassKind, SharedMaterial, SharedPipelines, ViewMaterial,
-    ViewSlice,
+    GpuExecutor, HostLight, PassKind, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
     shader::{Images as Access, LodColors},
@@ -1906,11 +1905,8 @@ impl Scene {
         );
         let rows_page = executor.page(rows.page).unwrap();
         let copies = Copies {
-            numbered: false,
-            looks: &[],
             rows: (rows_page, rows),
             shape: CopiedShape {
-                offsets: GroupOffsets::Elements,
                 elements: (executor.page(elements.page).unwrap(), elements),
                 groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
                 spheres: &spheres,
@@ -2244,6 +2240,38 @@ fn a_material_reads_its_constants_where_they_are() {
             renderer.stage.table_writes() > writes,
             "{name}: where it is changed"
         );
+    }
+}
+
+/// A host which draws only when it is woken ends up with the material: it is
+/// woken once the shader can be drawn with, and not before.
+#[test]
+fn a_compiled_material_wakes_the_host() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for (name, mut renderer) in renderers(&scene) {
+        let view = scene.view(8, 8);
+        let plain = scene.drawn(&mut renderer, view);
+        let (send, woken) = std::sync::mpsc::channel();
+        renderer.stage.wake_when_compiled(move || {
+            let _ = send.send(());
+        });
+        scene.material(&mut renderer, "red", Faces::Front);
+        assert_eq!(scene.drawn(&mut renderer, view), plain, "{name}");
+        woken
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("woken");
+        while renderer.stage.compiling() {
+            let colored = scene.drawn(&mut renderer, view);
+            if renderer.stage.compiling() {
+                woken
+                    .recv_timeout(std::time::Duration::from_secs(120))
+                    .expect("woken again");
+            } else {
+                assert_ne!(colored, plain, "{name}");
+            }
+        }
     }
 }
 
@@ -2693,6 +2721,87 @@ fn a_material_compiled_up_front_draws_at_once() {
             "{name}"
         );
     }
+}
+
+/// The material of what is on screen is compiled along with the shaders of its
+/// type: asked for only once those are there, it would wait for all of them first,
+/// which are half a minute on DX12.
+#[test]
+fn a_material_does_not_wait_for_the_shaders_of_its_type() {
+    let red = [255, 0, 0, 255];
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    for mesh_shaders in [true, false] {
+        // Its own pipelines, so that no other test compiled them already.
+        let mut renderer = Renderer::new(&scene.device, FORMAT);
+        if !mesh_shaders {
+            renderer = without_mesh_shaders(renderer);
+        }
+        let tube = scene
+            .registry
+            .drawable(&<TubePatch as oneiroi_core::types::DataType>::INFO)
+            .unwrap();
+        renderer.stage.compile_in_background(&scene.device, [tube]);
+        let view = scene.auto(0.25, LodColors::Shaded);
+        scene.standard_at(&mut renderer, 0, standard("red", "zero", "unmasked"));
+        scene.drawn(&mut renderer, view);
+        renderer.stage.wait_for_pipelines();
+        let second = scene.drawn(&mut renderer, view);
+        assert!(
+            !renderer.stage.compiling(),
+            "mesh shaders {mesh_shaders}: the first frame asked for everything"
+        );
+        assert!(covered(&second) > 500, "mesh shaders {mesh_shaders}");
+        let reds = second.iter().filter(|pixel| **pixel == red).count();
+        assert_eq!(reds, covered(&second), "mesh shaders {mesh_shaders}");
+    }
+}
+
+/// While the shader which picks the detail compiles, the surface is there with
+/// fixed steps, as large as it will be: with one step around a tube it had no
+/// width, and nothing was seen.
+#[test]
+fn fixed_steps_stand_in_for_the_detail() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    let mut renderer = Renderer::new(&scene.device, FORMAT);
+    let tube = scene
+        .registry
+        .drawable(&<TubePatch as oneiroi_core::types::DataType>::INFO)
+        .unwrap();
+    // The thread which compiles stops after each shader until a frame is drawn
+    // with it. Else the last one can be there before the frame which is to go
+    // without it.
+    let (compiled, wait_compiled) = std::sync::mpsc::channel();
+    let (go, wait_go) = std::sync::mpsc::channel::<()>();
+    let wait_go = std::sync::Mutex::new(wait_go);
+    renderer.stage.wake_when_compiled(move || {
+        let _ = compiled.send(());
+        let _ = wait_go.lock().unwrap().recv();
+    });
+    renderer.stage.compile_in_background(&scene.device, [tube]);
+    let view = scene.auto(0.25, LodColors::Shaded);
+    let stand_in = loop {
+        wait_compiled.recv().expect("it never showed up");
+        let picture = scene.drawn(&mut renderer, view);
+        if renderer.stage.has_prepared() {
+            break picture;
+        }
+        go.send(()).unwrap();
+    };
+    assert!(renderer.stage.compiling());
+    drop(go);
+    renderer.stage.wait_for_pipelines();
+    let picked = scene.drawn(&mut renderer, view);
+    assert_ne!(stand_in, picked, "nothing stood in");
+    let (few, all) = (covered(&stand_in), covered(&picked));
+    assert!(all > 500);
+    assert!(
+        few * 100 > all * 95 && few * 95 < all * 100,
+        "{few} of {all}"
+    );
 }
 
 /// Copies of a standard material with a tint stray from its colour, each

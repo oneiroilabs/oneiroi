@@ -191,6 +191,8 @@ impl GpuExecutor {
             "oneiroi kernels",
             nodes.iter().map(|node| node.id).collect(),
             move |id| build_pipeline(&device, &layout, caps, cache.as_ref(), by_id[id]),
+            // Until a kernel is ready the CPU runs its node: the same result.
+            || {},
             move || {
                 if let Some(cache) = saved {
                     cache.save_or_warn();

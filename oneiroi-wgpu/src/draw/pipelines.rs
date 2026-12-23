@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use oneiroi_core::{
@@ -95,13 +95,18 @@ pub(super) fn compile(
 pub(super) struct DrawKey {
     /// The name of the type.
     pub(super) ty: &'static str,
+    /// See [`Drawable::placed`].
+    pub(super) placed: bool,
     pub(super) kind: Kind,
 }
 
 impl DrawKey {
     pub(super) fn new(drawable: &Drawable, kind: Kind) -> Self {
-        let ty = drawable.ty.name;
-        Self { ty, kind }
+        Self {
+            ty: drawable.ty.name,
+            placed: drawable.placed,
+            kind,
+        }
     }
 }
 
@@ -116,7 +121,7 @@ pub(super) struct MaterialKey {
     pub(super) pass: Pass,
     /// How images are got at, which changes the layout.
     pub(super) images: Images,
-    /// Whether each group of what is copied has constants of its own: reading
+    /// Whether each value has constants of its own, see [`Places::looks`](super::Places::looks): reading
     /// them costs every pixel more.
     pub(super) looks: bool,
     /// The [`HostLight::id`] of what lights it, 0 for nothing and for depth.
@@ -276,29 +281,48 @@ pub(super) fn compile_material(
 /// and some do that again for every new pipeline of the same shader, WARP
 /// for one, at up to a minute each for the largest shaders.
 #[derive(Clone, Default)]
-pub struct SharedPipelines(Arc<Mutex<Shared>>);
+pub struct SharedPipelines(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
     /// What the stages draw into, set by the first which compiles.
-    target: Option<Target>,
-    draw: HashMap<DrawKey, Result<Pipeline, ShaderError>>,
-    materials: HashMap<MaterialKey, Result<Pipeline, ShaderError>>,
-    cull: Option<CullPipelines>,
-    scatter: HashMap<&'static str, Result<ScatterPipelines, ShaderError>>,
+    target: OnceLock<Target>,
+    draw: Once<DrawKey, Result<Pipeline, ShaderError>>,
+    materials: Once<MaterialKey, Result<Pipeline, ShaderError>>,
+    cull: OnceLock<CullPipelines>,
+    scatter: Once<&'static str, Result<ScatterPipelines, ShaderError>>,
 }
 
 impl SharedPipelines {
-    /// Held while compiling, so that what one stage compiles another only
-    /// waits for instead of compiling it again.
-    fn lock(&self, target: Target) -> std::sync::MutexGuard<'_, Shared> {
-        let mut shared = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let used = *shared.target.get_or_insert(target);
+    fn of(&self, target: Target) -> &Shared {
+        let used = *self.0.target.get_or_init(|| target);
         assert_eq!(
             used, target,
             "stages which share their pipelines draw into the same format"
         );
-        shared
+        &self.0
+    }
+}
+
+/// What is made once for each key, on whichever thread asks for it first.
+struct Once<K, T>(Mutex<HashMap<K, Arc<OnceLock<T>>>>);
+
+impl<K, T> Default for Once<K, T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<K: Eq + Hash, T: Clone> Once<K, T> {
+    /// What there is for `key`, made with `make` if nobody did yet. Only who
+    /// asks for the same key waits for that: different ones are made at the
+    /// same time, by as many threads as ask.
+    fn get(&self, key: K, make: impl FnOnce() -> T) -> T {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = all.entry(key).or_default().clone();
+        // Not held while it is made.
+        drop(all);
+        one.get_or_init(make).clone()
     }
 }
 
@@ -321,12 +345,9 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return compile(device, self.target, self.cache, drawable, kind);
         };
-        let mut shared = shared.lock(self.target);
-        shared
-            .draw
-            .entry(DrawKey::new(drawable, kind))
-            .or_insert_with(|| compile(device, self.target, self.cache, drawable, kind))
-            .clone()
+        let make = || compile(device, self.target, self.cache, drawable, kind);
+        let shared = shared.of(self.target);
+        shared.draw.get(DrawKey::new(drawable, kind), make)
     }
 
     /// [`compile_material`], or what was compiled for another stage.
@@ -338,23 +359,16 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return compile_material(device, self.target, self.cache, job);
         };
-        let mut shared = shared.lock(self.target);
-        shared
-            .materials
-            .entry(job.key)
-            .or_insert_with(|| compile_material(device, self.target, self.cache, job))
-            .clone()
+        let make = || compile_material(device, self.target, self.cache, job);
+        shared.of(self.target).materials.get(job.key, make)
     }
 
     pub(super) fn cull(self, device: &wgpu::Device) -> CullPipelines {
         let Some(shared) = self.shared else {
             return CullPipelines::new(device, self.cache);
         };
-        let mut shared = shared.lock(self.target);
-        shared
-            .cull
-            .get_or_insert_with(|| CullPipelines::new(device, self.cache))
-            .clone()
+        let make = || CullPipelines::new(device, self.cache);
+        shared.of(self.target).cull.get_or_init(make).clone()
     }
 
     pub(super) fn scatter(
@@ -365,12 +379,8 @@ impl Source<'_> {
         let Some(shared) = self.shared else {
             return ScatterPipelines::new(device, self.cache, source);
         };
-        let mut shared = shared.lock(self.target);
-        shared
-            .scatter
-            .entry(source.ty.name)
-            .or_insert_with(|| ScatterPipelines::new(device, self.cache, source))
-            .clone()
+        let make = || ScatterPipelines::new(device, self.cache, source);
+        shared.of(self.target).scatter.get(source.ty.name, make)
     }
 }
 
@@ -741,12 +751,19 @@ impl DrawStage {
                 // What is on screen is compiled before everything else: the
                 // shader of fixed steps, then the one which picks its own
                 // detail.
-                self.hurry(Job::Draw(key));
                 let fixed = DrawKey {
                     kind: Kind::Fixed,
                     ..key
                 };
+                self.hurry(Job::Draw(key));
                 self.hurry(Job::Draw(fixed));
+                // So is its material, at the same time and not only once these
+                // are there.
+                if !self.has_slices(preparing.index)
+                    && let Some(pass) = self.material_pass(preparing, kind)
+                {
+                    self.material_pipeline(preparing, kind, pass);
+                }
                 // While the shader which picks its own detail compiles, the
                 // one of fixed steps draws. Until that one is there as well,
                 // nothing is drawn.
@@ -754,6 +771,18 @@ impl DrawStage {
                     return Some(Kind::Fixed);
                 }
                 return None;
+            }
+            // What was not known to be drawn when the others were compiled is not
+            // waited for either.
+            if self.drawables.contains_key(key.ty) && kind != Kind::LodBothSides(method) {
+                let fixed = DrawKey {
+                    kind: Kind::Fixed,
+                    ..key
+                };
+                let missing = [fixed, key].into_iter();
+                let missing = missing.filter(|key| !self.pipelines.contains_key(key));
+                self.queue_draws(device, missing.map(Job::Draw).collect());
+                continue;
             }
             match self.source().draw(device, drawable, kind) {
                 Ok(pipeline) => {
@@ -808,6 +837,23 @@ impl DrawStage {
         self.cache = Some(cache);
     }
 
+    /// Calls `wake` whenever a shader is compiled, on the thread which did,
+    /// for a host which draws only when it is woken: the next frame draws
+    /// with it. Counts for what is compiled in the background from now on.
+    pub fn wake_when_compiled(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.wake = Some(Arc::new(wake));
+    }
+
+    /// Wakes the host, if it asked for that.
+    pub(super) fn woken(&self) -> impl Fn() + Send + 'static + use<> {
+        let wake = self.wake.clone();
+        move || {
+            if let Some(wake) = &wake {
+                wake();
+            }
+        }
+    }
+
     /// Starts compiling the shaders of every one of `drawables` on another
     /// thread, `registry.drawables()` for all there are: first the culling
     /// and the ones of fixed steps, then the ones which pick their own
@@ -823,38 +869,56 @@ impl DrawStage {
         self.wait_for_pipelines();
         // Copies on points are drawn as instances of their shape, which are
         // among the drawables themselves.
-        let drawables: HashMap<&'static str, Drawable> = drawables
-            .into_iter()
-            .filter(|drawable| drawable.scatter.is_none())
-            .map(|drawable| (drawable.ty.name, *drawable))
-            .collect();
+        let mut keys: Vec<(&'static str, bool, Topology)> = Vec::new();
+        for drawable in drawables {
+            if drawable.scatter.is_none() {
+                keys.push((drawable.ty.name, drawable.placed, drawable.topology));
+                Arc::make_mut(&mut self.drawables).insert(drawable.ty.name, *drawable);
+            }
+        }
+        keys.sort_unstable_by_key(|&(ty, placed, _)| (ty, placed));
+        keys.dedup();
         let lod = Kind::Lod(match self.mesh_shaders {
             true => LodMethod::MeshShader,
             false => LodMethod::VertexPulling,
         });
-        let mut names: Vec<&'static str> = drawables.keys().copied().collect();
-        names.sort_unstable();
-        let surfaces = names
-            .iter()
-            .filter(|name| drawables[*name].topology == Topology::Surface);
-        let draw = |ty: &&'static str, kind| Job::Draw(DrawKey { ty, kind });
+        let surfaces = keys.iter().filter(|key| key.2 == Topology::Surface);
+        let draw = |&(ty, placed, _): &(&'static str, bool, Topology), kind| {
+            Job::Draw(DrawKey { ty, placed, kind })
+        };
         let jobs: Vec<Job> = (self.cull.is_none().then_some(Job::Cull).into_iter())
-            .chain(names.iter().map(|ty| draw(ty, Kind::Fixed)))
-            .chain(surfaces.map(|ty| draw(ty, lod)))
+            .chain(keys.iter().map(|key| draw(key, Kind::Fixed)))
+            .chain(surfaces.map(|key| draw(key, lod)))
             .filter(|job| match job {
                 Job::Draw(key) => !self.pipelines.contains_key(key),
                 Job::Cull => true,
             })
             .collect();
-        if jobs.is_empty() {
+        self.queue_draws(device, jobs);
+    }
+
+    /// Compiles `jobs` on the thread of the shaders of types, started anew if it
+    /// has finished.
+    fn queue_draws(&mut self, device: &wgpu::Device, jobs: Vec<Job>) {
+        let mut rest = Vec::new();
+        for job in jobs {
+            match &mut self.background {
+                Some(background) if background.is_pending(&job) => {}
+                Some(background) => rest.extend(background.push(job).err()),
+                None => rest.push(job),
+            }
+        }
+        if rest.is_empty() {
             return;
         }
+        // Everything the last thread compiled is taken before it is replaced.
+        self.receive_draws();
         let (device, target, cache) = (device.clone(), self.target, self.cache.clone());
-        let shared = self.shared.clone();
+        let (shared, drawables) = (self.shared.clone(), self.drawables.clone());
         let saved = self.cache.clone();
         self.background = Some(Background::spawn(
             "oneiroi shaders",
-            jobs,
+            rest,
             move |job| {
                 let source = Source {
                     target,
@@ -862,12 +926,17 @@ impl DrawStage {
                     shared: shared.as_ref(),
                 };
                 match *job {
-                    Job::Draw(DrawKey { ty, kind }) => {
-                        Built::Draw(source.draw(&device, &drawables[ty], kind))
+                    Job::Draw(DrawKey { ty, placed, kind }) => {
+                        let drawable = Drawable {
+                            placed,
+                            ..drawables[ty]
+                        };
+                        Built::Draw(source.draw(&device, &drawable, kind))
                     }
                     Job::Cull => Built::Cull(source.cull(&device)),
                 }
             },
+            self.woken(),
             move || {
                 if let Some(cache) = saved {
                     cache.save_or_warn();
@@ -910,6 +979,10 @@ impl DrawStage {
 
     pub(super) fn receive_pipelines(&mut self) {
         self.receive_materials();
+        self.receive_draws();
+    }
+
+    fn receive_draws(&mut self) {
         let Some(mut background) = self.background.take() else {
             return;
         };
@@ -942,5 +1015,55 @@ impl DrawStage {
                 unreachable!("the job of the culling builds the culling")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{sync::mpsc, time::Duration};
+
+    use super::*;
+
+    /// Two pipelines are compiled at the same time, or the driver would be used
+    /// by one thread at a time and what is on screen would wait for the rest.
+    #[test]
+    fn different_keys_are_made_at_the_same_time() {
+        let once = Once::default();
+        let ((left, from_left), (right, from_right)) = (mpsc::channel(), mpsc::channel());
+        // Each is only done once the other was started.
+        let meet = |mine: mpsc::Sender<()>, other: mpsc::Receiver<()>| {
+            mine.send(()).unwrap();
+            other.recv_timeout(Duration::from_secs(10)).is_ok()
+        };
+        let once = &once;
+        let (left, right) = std::thread::scope(|scope| {
+            let left = scope.spawn(move || once.get(0, || meet(left, from_right)));
+            let right = scope.spawn(move || once.get(1, || meet(right, from_left)));
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        assert!(left && right);
+    }
+
+    /// Who asks for what another thread is making waits for it, and does not
+    /// make it again.
+    #[test]
+    fn the_same_key_is_made_once() {
+        let once = &Once::default();
+        let (started, wait_started) = mpsc::channel();
+        let (go, wait_go) = mpsc::channel::<()>();
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(move || {
+                once.get(0, || {
+                    started.send(()).unwrap();
+                    wait_go.recv().unwrap();
+                    1
+                })
+            });
+            wait_started.recv().unwrap();
+            let second = scope.spawn(move || once.get(0, || 2));
+            go.send(()).unwrap();
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_eq!((first, second), (1, 1));
     }
 }

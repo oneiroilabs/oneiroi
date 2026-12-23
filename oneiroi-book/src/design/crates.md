@@ -35,6 +35,12 @@ hosts:
 - `oneiroi-render` is **the look**, for where no engine brings one: our light and
   sky, the shadow map of the sun, the tonemapper, the orbit camera. Only the
   editor and the benchmarks use it.
+- `oneiroi-document` is **what every editor has in common**: the open graph and all
+  that can be done to it, how nodes and pins are shown, what fits together, the
+  texts of errors, gizmos as plain data, and undo. It knows no interface, no engine
+  and no device, so our editor and one inside of Godot have the same rules. What
+  runs and shows the graph is a trait, `Host`: it lends the programs of its engine
+  and gets the program to show after each edit.
 - A host with a renderer of its own takes `oneiroi-wgpu` and brings its own look,
   as [Bevy](./bevy.md) does. How a light is plugged in is on the page about
   [materials](./materials.md).
@@ -42,6 +48,12 @@ hosts:
   that would be a cycle.
 - The editor and the benchmarks use the crates directly as well. They need
   parts which are not meant for hosts.
+
+The document takes its host as a type and calls it directly. An edit with the views of
+all nodes takes as long as before it was a crate of its own: 3.4 ms in the meadow,
+3.0 ms in the palace (debug build, 2026-12-23). We decided against a document
+with a set of programs of its own: programs which use each other do so by their
+place in one set, so the engine needs the same one.
 
 Taking the drawing apart like this costs no frame time. Meadow and palace of the
 editor, RX 7800 XT, Vulkan, 2560×1440, five runs each before and after

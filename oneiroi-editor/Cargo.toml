@@ -32,6 +32,7 @@ iced_nodegraph = { version = "0.5.0-dev" }
 oneiroi-core = { workspace = true, features = ["rayon"] }
 oneiroi-nodes = { workspace = true, features = ["meta"] }
 oneiroi-graph.workspace = true
+oneiroi-document.workspace = true
 bytemuck.workspace = true
 oneiroi-render.workspace = true
 oneiroi-wgpu.workspace = true
