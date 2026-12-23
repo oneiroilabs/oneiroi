@@ -63,7 +63,15 @@ plane. It says the same work for every shape, and a plane is the cheapest.
 
 - It picks one batch after the other. It does not see that a node on the CPU
   would keep the next one there too.
-- The prices are those of one desktop. An integrated GPU has none of its own yet.
+- **Integrated GPUs use the prices of a desktop card.** On the one in a Ryzen 7
+  7700 a word takes 0.1 to 0.2 ns instead of 0.02, but so much more work is worth
+  a submit that it changes nothing: over 40 edits the model loses 9 µs of
+  48 ms. With up to seven times the price of a word, every edit of the
+  benchmark still runs where it did.
+- An edit of the fence with 10000 pickets takes 5.0 ms on that GPU, where one
+  thread takes 2.8 and the device alone 3.6. Most of what is added is spent
+  waiting for the device, outside of its compute passes. The card is not
+  affected (3.0 ms). Why is not known.
 - The CPU counts with one thread, also where a host lends more.
 
 ## Tried or rejected
@@ -73,6 +81,7 @@ plane. It says the same work for every shape, and a plane is the cheapest.
 | Up to 4096 words on the CPU | A word says little about work: 9 elements which Distribute Points measures are few words and up to 370 µs, a swept circle is many words and 7 µs |
 | A model for each choice, like one for materials only | The same prices would be kept twice, and drift apart. The threads already had a time for NURBS curves which was four times too high, as nobody corrected it when they got faster |
 | Baking a mesh of a shape with many copies | A million leaves take 1.2 ms as a mesh, and just as long with every point worked out in the shader. What takes 11.5 ms now is finding the detail patch by patch, see [Drawing](./drawing.md#next) |
+| A second set of prices for integrated GPUs | They pick the same as the ones of the card, see above |
 | A crate of its own | It is one small file, and everyone who needs it depends on the core anyway |
 | In `oneiroi-wgpu`, next to the executor | Nodes and the lowering of materials do not depend on it |
 | Measuring the machine at the start | It delays the first picture, and a busy machine gives wrong prices for the whole session |
