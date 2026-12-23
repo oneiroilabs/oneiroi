@@ -11,15 +11,20 @@ use crate::shader::{DrawArgs, LodColors};
 use super::{
     AutoDetail, DrawStage, DrawView,
     bound::whole,
-    copies::{CopiedShape, Copies, CopyBindings},
+    copies::{Copied, Copies, CopyBindings, Places},
     lod::ViewPrepass,
     material::UsedMaterial,
     pipelines::{DrawKey, Kind, MaterialKey, Pass},
     scatter::Scattered,
     slices::DrawBatches,
     uniforms::{BufferRange, UniformSlot},
-    view::{BindKey, Draw, Prepared, View, Work},
+    view::{BindKey, CullWork, Draw, Prepared, View, Work},
 };
+
+/// The steps along and across every patch of a surface which would pick them
+/// itself, while the shader for that compiles: few, since there may be a lot of
+/// patches, but enough to look round.
+const STAND_IN_STEPS: (u32, u32) = (8, 8);
 
 /// What a view draws, and where that is.
 #[derive(Debug, Clone, Copy)]
@@ -34,23 +39,21 @@ pub enum DrawSource<'a> {
     /// [`Drawable::scatter`]. Every view makes its own, as many as can be
     /// seen and the budget allows, and draws them like [`Self::Copies`].
     Scattered(Scattered<'a>),
+    /// Many values in places of their own, of a drawable which is
+    /// [`Drawable::placed`].
+    Places(Places<'a>),
 }
 
 impl<'a> DrawSource<'a> {
-    fn shape(&self) -> Option<CopiedShape<'a>> {
-        match self {
-            Self::Elements(..) => None,
-            Self::Copies(copies) => Some(copies.shape),
-            Self::Scattered(scattered) => Some(scattered.shape),
-        }
-    }
-
-    /// The elements which are drawn, those of the shape if there is one.
+    /// The page of the elements which are drawn, those of the shape if there is
+    /// one, and where in it they are.
     fn elements(&self) -> (&'a wgpu::Buffer, Handle) {
         match self {
             Self::Elements(page, handle) => (page, *handle),
             Self::Copies(copies) => copies.shape.elements,
             Self::Scattered(scattered) => scattered.shape.elements,
+            // Each group says itself where it is.
+            Self::Places(places) => (places.elements, Handle::default()),
         }
     }
 }
@@ -67,7 +70,7 @@ pub(super) struct Preparing<'a> {
     /// Seen from where what is drawn is itself: its `view_projection` has
     /// `world` in it already, and its light is turned back.
     pub(super) view: &'a DrawView,
-    /// See [`Copies::looks`].
+    /// See [`Places::looks`].
     pub(super) looks: &'a [u32],
 }
 
@@ -139,6 +142,11 @@ impl DrawStage {
         source: DrawSource<'_>,
         view: &DrawView,
     ) {
+        debug_assert_eq!(
+            drawable.placed,
+            matches!(source, DrawSource::Places(_)),
+            "places are drawn by shaders of their own"
+        );
         let seen = &local(view);
         let preparing = &Preparing {
             index,
@@ -148,18 +156,21 @@ impl DrawStage {
             drawable: drawable.drawn(),
             view: seen,
             looks: match &source {
-                DrawSource::Copies(copies) => copies.looks,
-                DrawSource::Elements(..) | DrawSource::Scattered(_) => &[],
+                DrawSource::Places(places) => places.looks,
+                DrawSource::Elements(..) | DrawSource::Copies(_) | DrawSource::Scattered(_) => &[],
             },
         };
         self.fit_view(preparing);
         self.views[index].lacks_shader = self.compiling();
-        let Some(kind) = self.pick_kind(preparing) else {
+        let kind = self.pick_kind(preparing);
+        // It may have been asked for only now.
+        self.views[index].lacks_shader |= self.compiling();
+        let Some(kind) = kind else {
             return;
         };
         let ready = match &source {
             DrawSource::Elements(..) => true,
-            DrawSource::Copies(_) => self.cull_ready(device),
+            DrawSource::Copies(_) | DrawSource::Places(_) => self.cull_ready(device),
             DrawSource::Scattered(scattered) => self.scatter_ready(device, scattered.source),
         };
         let key = DrawKey::new(&preparing.drawable, kind);
@@ -173,38 +184,38 @@ impl DrawStage {
 
         // Copies on points are copies whose rows the view makes.
         let made;
-        let copies = match &source {
+        let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
+        let copied = match &source {
             DrawSource::Elements(..) => None,
-            DrawSource::Copies(copies) => Some(*copies),
+            DrawSource::Copies(copies) => Some(Copied::of(copies, words, false)),
             DrawSource::Scattered(scattered) => {
                 made = self.fit_scattering(preparing, scattered);
-                Some(Copies {
+                let copies = Copies {
                     rows: (&made.0, made.1),
                     shape: scattered.shape,
                     min_pixels: scattered.min_pixels,
-                    // In another order every frame.
-                    numbered: true,
-                    looks: &[],
-                })
+                };
+                Some(Copied::of(&copies, words, true))
             }
+            DrawSource::Places(places) => Some(Copied::placed(places)),
         };
         let (page, elements) = source.elements();
-        let count = match &copies {
-            Some(copies) if copies.shape.slots == 0 => 0,
-            Some(copies) => copies.rows.1.len / preparing.drawable.ty.words,
+        let count = match &copied {
+            Some(copied) if copied.slots == 0 => 0,
+            Some(copied) => copied.count,
             None => elements.len / preparing.drawable.ty.words,
         };
         if count == 0 {
             return;
         }
-        let copy_bindings = copies
+        let copy_bindings = copied
             .as_ref()
-            .map(|copies| self.bind_copies(preparing, copies, count));
+            .map(|copied| self.bind_copies(preparing, copied));
 
         let (args, draw) = match (kind.lod(), preparing.auto()) {
             (Some(method), Some(auto)) => {
-                let (slots, single_step) = match source.shape() {
-                    Some(shape) => (shape.slots, shape.single_step.is_some()),
+                let (slots, single_step) = match &copied {
+                    Some(copied) => (copied.slots, copied.single_step.is_some()),
                     None => (1, false),
                 };
                 let patches = (u64::from(count) * u64::from(slots), single_step);
@@ -223,16 +234,20 @@ impl DrawStage {
             Draw::Vertices { vertices, .. } => vertices,
             _ => 0,
         };
-        let (cull, scatter) = match &source {
-            DrawSource::Elements(..) => (None, None),
-            DrawSource::Copies(copies) => {
-                let cull = self.cull_work(preparing, copies, count, vertices);
-                (Some((cull, count)), None)
-            }
-            DrawSource::Scattered(scattered) => (
+        let (cull, scatter) = match (&source, &copied) {
+            (DrawSource::Scattered(scattered), _) => (
                 None,
                 Some(self.scatter_work(preparing, scattered, vertices)),
             ),
+            (_, Some(copied)) => {
+                let cull = CullWork {
+                    bind_group: self.cull_work(preparing, copied, vertices),
+                    copies: count,
+                    placed: matches!(source, DrawSource::Places(_)),
+                };
+                (Some(cull), None)
+            }
+            (_, None) => (None, None),
         };
         let draw = match (draw, &self.views[index].culling) {
             (Draw::Vertices { .. }, Some(culling)) if copy_bindings.is_some() => Draw::Indirect {
@@ -283,6 +298,28 @@ impl DrawStage {
         self.views[index].prepared = None;
     }
 
+    /// What the material of a view is drawn for, if it is drawn with one. Only
+    /// in its own colours: the colours of LOD are of the type. A view of the
+    /// shadow map draws only depth, which a material needs a pipeline of its own
+    /// for.
+    ///
+    /// Fixed steps which stand in for a shader which picks its own detail have no
+    /// material: compiling it would hold up the one which stays.
+    pub(super) fn material_pass(&self, preparing: &Preparing<'_>, kind: Kind) -> Option<Pass> {
+        let in_colors = preparing
+            .auto()
+            .is_none_or(|auto| auto.colors == LodColors::Shaded);
+        let stands_in = kind == Kind::Fixed && preparing.auto().is_some();
+        match (
+            self.is_shadow_view(preparing.index),
+            in_colors && !stands_in,
+        ) {
+            (true, _) => Some(Pass::Depth),
+            (false, true) => Some(Pass::Color),
+            (false, false) => None,
+        }
+    }
+
     /// The materials a view is drawn with. Slices are
     /// sorted into the batches of their pipelines by the LOD prepass:
     /// anything else, or what is not `in_slices`, is drawn without the
@@ -300,20 +337,8 @@ impl DrawStage {
             ref drawable,
             ..
         } = *preparing;
-        let casting = self.is_shadow_view(index);
         let has_slices = self.has_slices(index);
-        // Only in its own colours: the colours of LOD are of the type. A
-        // view of the shadow map draws only depth, which a material needs a
-        // pipeline of its own for.
-        let in_colors = preparing
-            .auto()
-            .is_none_or(|auto| auto.colors == LodColors::Shaded);
-        let pass = match (casting, in_colors) {
-            (true, _) => Some(Pass::Depth),
-            (false, true) => Some(Pass::Color),
-            (false, false) => None,
-        };
-        let (key, batches) = match (pass, kind) {
+        let (key, batches) = match (self.material_pass(preparing, kind), kind) {
             (None, _) => (None, None),
             (Some(pass), Kind::Lod(_)) if in_slices && has_slices => {
                 let batches = self.batches(index, device, drawable, kind, pass);
@@ -343,7 +368,11 @@ impl DrawStage {
         count: u32,
     ) -> (BufferRange, Draw) {
         let view = preparing.view;
-        let (rings, sides) = (view.rings.max(1), view.sides.max(1));
+        let (rings, sides) = match preparing.auto() {
+            // Until the shader which picks them is there.
+            Some(_) => STAND_IN_STEPS,
+            None => (view.rings.max(1), view.sides.max(1)),
+        };
         let args = DrawArgs {
             view_projection: view.view_projection.to_cols_array_2d(),
             light: view.light.extend(0.0).to_array(),

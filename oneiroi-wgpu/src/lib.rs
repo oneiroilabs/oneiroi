@@ -9,15 +9,15 @@ mod timestamps;
 
 pub use background::PipelineCache;
 pub use draw::{
-    AutoDetail, CopiedShape, Copies, DrawSource, DrawStage, DrawView, GroupOffsets, HostLight,
-    PassKind, PassTime, Scattered, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
+    AutoDetail, CopiedShape, Copies, DrawSource, DrawStage, DrawView, HostLight, PassKind,
+    PassTime, Places, Scattered, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
 };
 pub use executor::{
     DeferredExecutor, FEATURES, GpuExecutor, GpuStats, LevelStats, MAX_PAGES, SMALL_ON_CPU,
     compute_disabled,
 };
 pub use items::{
-    DrawItem, DrawItems, ItemMaterial, JoinedCopies, Placed, PlacedCopies, ShapeSummary,
+    DrawItem, DrawItems, ItemMaterial, JoinedValues, Likeness, PlaceableValue, Placed, ShapeSummary,
 };
 /// What devices and buffers are of. A host has to hand over a device of the
 /// same version.

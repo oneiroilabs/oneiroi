@@ -90,7 +90,9 @@ much as before. This is the stochastic simplification of Cook et al. (2007).
 - **At least one in 16 stays**, four times as large. Leaves used to vanish below
   a pixel and left bare trees. Now they do so at a quarter of the size.
 - **Only in values of 8192 copies or more.** Fewer cost little, and are more
-  often things of their own, like the posts of a fence.
+  often things of their own, like the posts of a fence. Of entities which are
+  drawn at once in Bevy, it is how many copies each of them has, so that a tree
+  looks the same however many others there are.
 - The culling decides it, for each view on its own, so the shadow map has its own
   selection. What it decides goes next to the row in the list of visible copies.
 
