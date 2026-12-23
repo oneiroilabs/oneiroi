@@ -48,6 +48,23 @@ wgpu puts a barrier between any two dispatches whose bindings can be written,
 also inside a pass. The pages of the store are always bound like that, so fewer
 passes save work on the CPU but no barriers on the GPU.
 
+## Backends
+
+What runs where, in which order and in which dispatch is worked out in
+`oneiroi_core::device`, without any graphics API. A backend implements its
+`Device` trait and adds what differs between APIs: buffers, pipelines,
+barriers and timestamps. `GpuExecutor` does that with wgpu. The
+[port to Godot](./crates.md#godot-and-c) will do it with Godot's `RenderingDevice`.
+
+- **The plan is data:** a level is a list of dispatches and one list of the
+  words of all calls. A dispatch names its node and pass, not a pipeline.
+  The backend looks up its own while it records.
+- **Steps:** a backend records the dispatches of a level step by step. Those of
+  one step may run at the same time, so there is one barrier for a step, as
+  AMD's RDNA guide advises (batch barriers).
+- **Tested without a GPU:** the tests of `device` have a backend of a hundred
+  lines, whose kernels read only what was there before their step.
+
 ## Pipelines
 
 - **Nothing waits for a compile.** The pipelines of all kernels and drawable
@@ -81,6 +98,8 @@ passes save work on the CPU but no barriers on the GPU.
 | Making the directions of a Polyline on the CPU, as a stage | Where its points come from the GPU it needs a readback. Running small nodes on the CPU as a whole covers the other case |
 | Comparing the pipeline cache with what is on disk | AMD's driver shuffles it on every run |
 | Types aligned to 16 bytes | See [Work on the CPU](./cpu-work.md#alignment-of-the-store) |
+| A copy of the planning in each backend | It is where most of the tuning went: batches, uneven calls, the choice between CPU and GPU. Copies would drift apart |
+| A crate of its own for the planning | It only needs what `oneiroi-core` has, and brings no dependency. Another crate would be one more name to look in |
 | GL as a backend | AMD's OpenGL driver crashed while a process exited, and GL lacks what Oneiroi needs. `WGPU_BACKEND=gl` still asks for it |
 
 **A trap:** a stage adds a pass, and so a barrier, to its whole level, also

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use oneiroi_core::{
-    node::{DeviceCaps, GpuKernel, Inputs, NodeDef},
+    node::{DeviceCaps, GpuKernel, NodeDef},
     shader::{self, ShaderError},
 };
 
@@ -65,49 +65,10 @@ fn build_pipeline(
 
 pub(super) struct Pipeline {
     pub(super) kernel: &'static GpuKernel,
-    /// One per pass: every stage, then every output, offsets included.
+    /// One per pass, see [`Runs::Kernel`](oneiroi_core::device::Runs::Kernel).
     /// `None` for what the CPU makes.
     pub(super) pipelines: Vec<Option<wgpu::ComputePipeline>>,
     pub(super) call_words: usize,
-}
-
-/// What one pass of a kernel makes.
-#[derive(Clone, Copy)]
-pub(super) struct Pass {
-    /// The words of one element.
-    pub(super) words: usize,
-    pub(super) len: fn(&Inputs<'_>) -> usize,
-    /// Made on the CPU instead.
-    pub(super) words_of: Option<fn(&Inputs<'_>) -> Vec<u32>>,
-    /// A stage, which every pass reads, or else an output.
-    pub(super) stage: bool,
-}
-
-/// The passes of `kernel` of `node` in the order they run.
-pub(super) fn passes(node: &NodeDef, kernel: &GpuKernel) -> Vec<Pass> {
-    let stages = kernel.stages.iter().map(|stage| Pass {
-        words: stage.ty.words as usize,
-        len: stage.len,
-        words_of: stage.words,
-        stage: true,
-    });
-    let words = node
-        .outputs
-        .iter()
-        .map(|port| port.ty.words as usize)
-        .chain(node.hidden_outputs().map(|_| 1))
-        .chain(node.total_outputs().map(|_| 1));
-    let outputs = kernel
-        .outputs
-        .iter()
-        .zip(words)
-        .map(|(output, words)| Pass {
-            words,
-            len: output.len,
-            words_of: output.words,
-            stage: false,
-        });
-    stages.chain(outputs).collect()
 }
 
 impl GpuExecutor {
