@@ -38,6 +38,7 @@ oneiroi-render.workspace = true
 oneiroi-wgpu.workspace = true
 glam.workspace = true
 env_logger.workspace = true
+serde_json.workspace = true
 # Screenshots of the run of `ONEIROI_PROFILE=script`, already a dependency of iced.
 png = "0.18"
 # The file dialog of the system.

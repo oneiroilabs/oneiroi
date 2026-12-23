@@ -1,7 +1,11 @@
 //! The document itself: its graphs, which one is open, and what the host shows of it.
 //! What can be done to it is in the modules below, by what an artist does.
 
-use std::{cell::OnceCell, collections::HashMap, time::Instant};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use oneiroi_core::{node::NodeRegistry, program::ProgramId, types::TypeInfo};
 use oneiroi_graph::{
@@ -37,6 +41,10 @@ pub struct Document<H> {
     current: String,
     history: History<Edit>,
     step: Option<Step>,
+    /// The [state](History::state) which is saved, `None` if none is.
+    saved: Option<u64>,
+    /// Counts everything done which can change what is saved.
+    edits: u64,
     /// What the graphs the current one uses lowered to, the ones which
     /// could be.
     programs: HashMap<String, ProgramId>,
@@ -60,16 +68,26 @@ pub struct Document<H> {
     palette: OnceCell<Vec<PaletteEntry>>,
 }
 
+/// The name of the first graph no other one uses, or of the first of all if they
+/// use each other in a circle.
+fn first_to_open(library: &Library) -> String {
+    let used: HashSet<&str> = library.iter().flat_map(Graph::dependencies).collect();
+    let mut unused = library.iter().filter(|graph| !used.contains(&*graph.name));
+    let first = unused.next().or(library.iter().next());
+    first.expect("there is a graph").name.clone()
+}
+
 impl<H: Host> Document<H> {
     /// A document of several graphs, with `current` opened. An empty
-    /// library gets a graph to start with.
+    /// library gets a graph to start with. Without one of that name it is one which
+    /// no other uses, like a palace and not one of its windows.
     pub fn new(mut library: Library, current: &str, mut host: H) -> Self {
         if library.is_empty() {
             library.insert(Graph::new("untitled"));
         }
         let current = match library.get(current) {
             Some(graph) => graph.name.clone(),
-            None => library.iter().next().unwrap().name.clone(),
+            None => first_to_open(&library),
         };
 
         let mut registry = NodeRegistry::new();
@@ -82,6 +100,8 @@ impl<H: Host> Document<H> {
             current,
             history: History::default(),
             step: None,
+            saved: Some(0),
+            edits: 0,
             programs: HashMap::new(),
             library_errors: Vec::new(),
             lowered_for: None,

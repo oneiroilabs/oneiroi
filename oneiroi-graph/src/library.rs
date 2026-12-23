@@ -108,6 +108,18 @@ impl Library {
         self.graphs.is_empty()
     }
 
+    /// Lets `rename` change the path of every file which is named: images, and
+    /// the light around. They are kept from the folder the library is saved in,
+    /// so they change when it is saved in another one.
+    pub fn rename_files(&mut self, mut rename: impl FnMut(&str) -> String) {
+        for graph in self.graphs.values_mut() {
+            graph.rename_files(&mut rename);
+        }
+        if let Some(environment) = &mut self.environment {
+            environment.path = rename(&environment.path);
+        }
+    }
+
     /// Whether the graph `name` uses the graph `other`, however indirect.
     /// A graph also counts as using itself.
     pub fn uses(&self, name: &str, other: &str) -> bool {

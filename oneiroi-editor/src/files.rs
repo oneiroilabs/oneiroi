@@ -28,6 +28,23 @@ pub fn stored_path(file: &Path, project: &Path) -> String {
     }
 }
 
+/// Where the file kept as `stored` is, for a graph saved in `project`.
+pub fn whole_path(project: &Path, stored: &str) -> String {
+    match stored.is_empty() {
+        true => String::new(),
+        false => project.join(stored).to_string_lossy().into_owned(),
+    }
+}
+
+/// How the file kept as `stored` in `from` is kept once the graph is saved in
+/// `to`.
+pub fn moved_path(stored: &str, from: &Path, to: &Path) -> String {
+    match stored.is_empty() {
+        true => String::new(),
+        false => stored_path(&from.join(stored), to),
+    }
+}
+
 /// The folder the file kept as `stored` is in, if there is one.
 pub fn folder_of(stored: &str, project: &Path) -> Option<PathBuf> {
     if stored.is_empty() {
@@ -60,6 +77,18 @@ mod tests {
         assert_eq!(Path::new(&stored), beside);
         assert_eq!(project.join(&stored), beside);
         assert_eq!(file_name(&stored), "a.png");
+    }
+
+    #[test]
+    fn a_file_is_the_same_one_after_the_graph_moved() {
+        let root = std::env::temp_dir();
+        let (old, new) = (root.join("a"), root.join("a").join("deeper"));
+        let inside = moved_path("deeper/x.png", &old, &new);
+        assert_eq!(inside, "x.png");
+        let outside = moved_path("y.png", &old, &new);
+        assert_eq!(Path::new(&outside), old.join("y.png"));
+        assert_eq!(moved_path(&inside, &new, &old), "deeper/x.png");
+        assert_eq!(moved_path("", &old, &new), "");
     }
 
     #[test]

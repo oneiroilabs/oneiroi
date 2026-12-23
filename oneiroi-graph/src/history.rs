@@ -67,6 +67,8 @@ struct Step<K> {
     parts: Vec<Part>,
     /// The graph which was open before and after it.
     open: [String; 2],
+    /// Names what the library is after it, see [`History::state`].
+    state: u64,
 }
 
 /// The edits of a library which can be taken back, and the ones which were.
@@ -78,6 +80,10 @@ pub struct History<K> {
     undone: Vec<Step<K>>,
     /// Whether the last step can still grow.
     growing: bool,
+    /// What the library was before the first step which is kept.
+    first: u64,
+    /// The last number given to a state.
+    states: u64,
 }
 
 impl<K> Default for History<K> {
@@ -86,6 +92,8 @@ impl<K> Default for History<K> {
             done: VecDeque::new(),
             undone: Vec::new(),
             growing: false,
+            first: 0,
+            states: 0,
         }
     }
 }
@@ -107,12 +115,14 @@ impl<K: PartialEq> History<K> {
         }
         self.undone.clear();
         if self.done.len() == STEPS {
-            self.done.pop_front();
+            self.first = self.done.pop_front().map_or(0, |step| step.state);
         }
+        self.states += 1;
         self.done.push_back(Step {
             of,
             parts: before,
             open,
+            state: self.states,
         });
         self.growing = true;
     }
@@ -120,6 +130,26 @@ impl<K: PartialEq> History<K> {
     /// The next edit is a step of its own, even of the same: a drag ended.
     pub fn settle(&mut self) {
         self.growing = false;
+    }
+
+    /// A number for what the library is now: the same one again only once the
+    /// steps since were taken back or made again. A step which still grows
+    /// keeps its number, so [settle](History::settle) it first to remember one.
+    pub fn state(&self) -> u64 {
+        self.done.back().map_or(self.first, |step| step.state)
+    }
+
+    /// Like [`Library::rename_files`], so that a step taken back names the
+    /// files where they are now.
+    pub fn rename_files(&mut self, mut rename: impl FnMut(&str) -> String) {
+        let steps = self.done.iter_mut().chain(&mut self.undone);
+        for part in steps.flat_map(|step| &mut step.parts) {
+            match part {
+                Part::Graph(_, Some(graph)) => graph.rename_files(&mut rename),
+                Part::Environment(Some(image)) => image.path = rename(&image.path),
+                Part::Graph(_, None) | Part::Environment(None) => {}
+            }
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -244,6 +274,34 @@ mod tests {
         assert!(!history.can_redo(), "another edit took its place");
         history.undo(&mut library, "a");
         assert_eq!(x(&library, node), 1.0);
+    }
+
+    /// An editor tells by it whether there is anything to save.
+    #[test]
+    fn a_state_is_known_again_once_it_is_back() {
+        let (mut library, node) = library();
+        let mut history = History::default();
+        let start = history.state();
+        move_to(&mut history, &mut library, node, 1.0, None);
+        let saved = history.state();
+        assert_ne!(saved, start);
+        move_to(&mut history, &mut library, node, 2.0, None);
+        assert_ne!(history.state(), saved);
+        history.undo(&mut library, "a");
+        assert_eq!(history.state(), saved);
+        history.undo(&mut library, "a");
+        assert_eq!(history.state(), start);
+        // The same place as before, but the steps to it are others.
+        move_to(&mut history, &mut library, node, 3.0, None);
+        assert!(history.state() != saved && history.state() != start);
+
+        // Also once so many steps were made that the first ones are gone.
+        let kept = history.state();
+        for x in 0..STEPS {
+            move_to(&mut history, &mut library, node, 10.0 + x as f32, None);
+        }
+        while history.undo(&mut library, "a").is_some() {}
+        assert_eq!((history.state(), x(&library, node)), (kept, 3.0));
     }
 
     #[test]
