@@ -68,9 +68,11 @@
 - **WARP needs DXC.** With shaders compiled by FXC it crashed on large ones. It
   comes from NuGet, as that version compiles about ten times faster than the one
   in Windows.
-- **The tests on WARP stop after 10 minutes.** They take 2, but on about every
-  sixth runner an hour or more. A stopped run is started again by hand, and its
-  log names the processor it ran on.
+- **WARP needs AVX-512.** Without it, compiling the shaders of the tests which
+  draw takes an hour or more instead of a minute. About every fifth runner of
+  GitHub has no AVX-512, and it can not be chosen. A job which gets one stops at
+  once and leaves the tests to another. After two of them, the third tests on
+  what it gets, and stops after 10 minutes.
 
 ## Tried or rejected
 
@@ -83,6 +85,7 @@
 | Capturing the edits of `oneiroi-bench` too | 90 cases on the GPU: more than an hour |
 | Calling the capture library of the Radeon panel | It comes without a header or documentation. The command line does the same |
 | Comparing with saved times only | They also change with the driver and what else the PC does |
+| Another version of WARP for processors without AVX-512 | Four versions from NuGet and the one of Windows were all as slow: 2 of 57 tests in 200 s |
 | Building the benchmarks of main in CI, to download them | It saves no more than the shared build of main, and needs a build and a download for each merge. A pull request has to test its own code, so its tests get no faster either. It would be of use to time an old main with the driver of today |
 | A target directory for each commit of main | Every merge would build all dependencies again, 2 min, so that two commits can be built at once |
 | Marking frames for the profiler | Its command line starts a capture at a frame which is presented, a draw or a dispatch. Benchmarks present nothing |
