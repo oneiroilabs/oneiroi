@@ -31,13 +31,13 @@ use std::{
 };
 
 use glam::{Affine3A, Mat4, Vec3};
-use oneiroi_core::{node::Drawable, shader::ShaderError};
+use oneiroi_core::{node::Drawable, wgsl::ShaderError};
 
-use crate::shader::{LodColors, LodMethod};
 use crate::{
     background::{Background, PipelineCache},
     images::Images,
 };
+use oneiroi_shaders::{LodColors, LodMethod};
 
 use self::{
     counts::Counts,
@@ -126,7 +126,7 @@ pub struct DrawStage {
     host: Option<HostLight>,
     /// The images materials read, made the first time they are needed.
     images: Option<Images>,
-    /// The bind group of [`MATERIALS_GROUP`](crate::shader::MATERIALS_GROUP).
+    /// The bind group of [`MATERIALS_GROUP`](oneiroi_shaders::MATERIALS_GROUP).
     materials_bound: Option<(material::MaterialsKey, wgpu::BindGroup)>,
     /// Every page constants of materials are read from, which that group binds
     /// for devices with binding arrays.

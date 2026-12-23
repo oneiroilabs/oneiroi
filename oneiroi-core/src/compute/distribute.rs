@@ -4,8 +4,8 @@
 use std::fmt::Write;
 
 use crate::{
-    shader::{PCG, ROTATE_WGSL, SURFACE_POINT},
     types::{Domain, Spacing, Strategy},
+    wgsl::{PCG, ROTATE_WGSL, SURFACE_POINT},
 };
 
 const DISTRIBUTE: &str = crate::wgsl!(

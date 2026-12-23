@@ -9,8 +9,7 @@ use oneiroi_core::{
     node::{Drawable, Topology},
     store::Handle,
 };
-
-use crate::shader::{
+use oneiroi_shaders::{
     IMAGE_SLOTS_BINDING, Images as Access, Looks, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
     MATERIAL_PAGE_SLOTS_BINDING,
 };

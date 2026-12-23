@@ -3,8 +3,9 @@
 use std::fmt::Write;
 
 use oneiroi_core::{
+    compute::distribute_tree,
     node::{Drawable, Topology},
-    shader::{ShaderError, distribute_tree, validate},
+    wgsl::{ShaderError, validate},
 };
 
 use super::draw::declare_elements;

@@ -18,9 +18,9 @@ use oneiroi_core::{
     device::{self, Device, Limits, Plan, Ready},
     engine::{Executor, GatherRange, Work},
     node::{DeviceCaps, NodeDef},
-    shader::ShaderError,
     store::{ContentKey, Handle, Store},
     tasks::TaskPool,
+    wgsl::ShaderError,
 };
 
 use crate::{

@@ -33,8 +33,8 @@ use oneiroi_editor::profile;
 use oneiroi_editor::style;
 use oneiroi_graph::{EnvironmentImage, Input, NodeId, NodeKind, Note};
 use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
+use oneiroi_shaders::LodColors;
 use oneiroi_wgpu::images::IMAGE_EXTENSIONS;
-use oneiroi_wgpu::shader::LodColors;
 
 mod graphs;
 mod saving;

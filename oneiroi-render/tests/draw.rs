@@ -35,12 +35,12 @@ use oneiroi_render::{
     },
     orbit::OrbitCamera,
 };
+use oneiroi_shaders::{Images as Access, LodColors};
 use oneiroi_wgpu::{
     AutoDetail, CopiedShape, Copies, DeferredExecutor, DrawSource, DrawStage, DrawView,
     GpuExecutor, HostLight, PassKind, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
-    shader::{Images as Access, LodColors},
 };
 
 const SIZE: u32 = 128;

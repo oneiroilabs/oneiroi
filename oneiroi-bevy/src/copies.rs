@@ -8,8 +8,9 @@ use std::{ops::Range, sync::Arc};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use oneiroi::{
     glam::Affine3A,
-    gpu::{DrawSource, JoinedValues, images::ImageId, shader::Place, wgpu},
+    gpu::{DrawSource, JoinedValues, images::ImageId, wgpu},
     material::BAKED_ORDER,
+    shaders::Place,
     store::Handle,
 };
 

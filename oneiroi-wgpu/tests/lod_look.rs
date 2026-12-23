@@ -19,7 +19,7 @@ use oneiroi_nodes::{
     primitive::dim3::{Frame, Plane, Sphere, Torus},
     surface::Surface,
 };
-use oneiroi_wgpu::shader::{
+use oneiroi_shaders::{
     LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS,
     LOD_VIEWS_WORDS, LodArgs, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, eye_of,
 };

@@ -2,8 +2,8 @@
 //! them over.
 
 use oneiroi_core::{
+    compute::CALL_WINDOW,
     device::{Dispatch, Runs},
-    shader::CALL_WINDOW,
 };
 
 use super::GpuExecutor;

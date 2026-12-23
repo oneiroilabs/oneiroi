@@ -4,10 +4,10 @@
 use std::{cmp::Reverse, ops::Range};
 
 use crate::{
+    compute::{CALL_WINDOW, WORKGROUP_SIZE},
     cost::{self, Place},
     engine::{Executor, Work},
     node::{GpuKernel, Inputs, NodeDef},
-    shader::{CALL_WINDOW, WORKGROUP_SIZE},
     store::{ContentKey, Handle, Store},
 };
 

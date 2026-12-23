@@ -24,9 +24,9 @@ use oneiroi_nodes::{
     primitive::dim3::{Plane, Sphere},
 };
 use oneiroi_render::{Renderer, light::our_light, orbit::OrbitCamera};
+use oneiroi_shaders::{LodColors, SCATTER_TILES, SCATTER_WANTED};
 use oneiroi_wgpu::{
     AutoDetail, CopiedShape, DrawSource, DrawStage, DrawView, Scattered, ViewMaterial,
-    shader::{LodColors, SCATTER_TILES, SCATTER_WANTED},
 };
 use wgpu::util::DeviceExt;
 

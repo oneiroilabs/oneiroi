@@ -4,9 +4,8 @@ use std::fmt::Write;
 
 use oneiroi_core::{
     node::{Drawable, Topology},
-    shader::{PCG, ShaderError, bindless, validate_with},
+    wgsl::{PCG, ShaderError, bindless, validate_with},
 };
-use wgpu::naga;
 
 use super::{
     WORKGROUPS_PER_ROW,
@@ -75,7 +74,8 @@ pub enum LodMethod {
 ///   [`LOD_MESH_ARGS`](super::LOD_MESH_ARGS) of the state.
 /// - [`LodMethod::VertexPulling`]: entry points `vs_main` and `fs_main`.
 ///   Draw all buckets at [`LOD_DRAW_ARGS`](super::LOD_DRAW_ARGS) of the
-///   state with one multi draw of [`LOD_BUCKETS`](super::LOD_BUCKETS): each
+///   state with one multi draw of [`LOD_DRAWS`](super::LOD_DRAWS): one for
+///   each bucket, and one for each grid small copies are drawn with. Each
 ///   starts at its first vertex in
 ///   [`lod_bucket_vertices`](super::lod_bucket_vertices), the vertex
 ///   buffer at location 0 (a `u32` per vertex, see

@@ -7,7 +7,7 @@
 
 use oneiroi_core::node::PatchDetail;
 
-use crate::shader::{LOD_GRID_CELLS, LOD_GRIDS};
+use oneiroi_shaders::{LOD_GRID_CELLS, LOD_GRIDS};
 
 use super::{copies::Copied, lod::MOST_LOOKED_AT};
 
@@ -119,12 +119,12 @@ impl Grids {
             .flatten()
     }
 
-    /// [`CullArgs::grid_scales`](crate::shader::CullArgs::grid_scales).
+    /// [`CullArgs::grid_scales`](oneiroi_shaders::CullArgs::grid_scales).
     pub(super) fn scales(&self) -> [f32; GRIDS] {
         self.grids.map(|grid| grid.scale)
     }
 
-    /// [`CopyArgs::grids`](crate::shader::CopyArgs::grids).
+    /// [`CopyArgs::grids`](oneiroi_shaders::CopyArgs::grids).
     pub(super) fn steps(&self) -> [u32; GRIDS] {
         self.grids.map(|grid| grid.steps[0] | grid.steps[1] << 16)
     }
