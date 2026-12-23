@@ -641,6 +641,7 @@ impl DrawStage {
                 };
                 source.material(&device, job)
             },
+            self.woken(),
             move || {
                 if let Some(cache) = saved {
                     cache.save_or_warn();

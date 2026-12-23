@@ -22,7 +22,10 @@ use iced::{
 
 use oneiroi_wgpu::{LevelStats, PassKind, PassTime};
 
-use crate::document::{Compute, Counts, Session};
+use crate::{
+    document::{Compute, Counts, Session},
+    style,
+};
 
 /// How many frames the monitor keeps.
 pub const SAMPLES: usize = 128;
@@ -411,9 +414,6 @@ const BAR: f32 = 2.0;
 /// How tall the graph of frame times is.
 const CHART: f32 = 28.0;
 
-const GOOD: Color = Color::from_rgb(0.35, 0.8, 0.45);
-const SLOW: Color = Color::from_rgb(0.95, 0.75, 0.25);
-const BAD: Color = Color::from_rgb(0.95, 0.35, 0.3);
 const CPU: Color = Color::from_rgba(0.45, 0.65, 1.0, 0.9);
 const ON_GPU: Color = Color::from_rgb(0.75, 0.55, 0.95);
 
@@ -473,7 +473,7 @@ impl<Message> canvas::Program<Message> for Monitor {
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill(
             &Path::rectangle(Point::new(PAD, PAD), Size::new(WIDTH, height)),
-            Color::from_rgba(0.08, 0.08, 0.1, 0.75),
+            style::HEADER.scale_alpha(0.75),
         );
         let left = 2.0 * PAD;
         for (i, line) in lines.enumerate() {
@@ -515,7 +515,10 @@ impl<Message> canvas::Program<Message> for Monitor {
             let h = (views * scale).min(CHART);
             bars[3].rectangle(Point::new(x, bottom - h), Size::new(BAR - 0.5, h));
         }
-        for (bar, color) in bars.into_iter().zip([GOOD, SLOW, BAD, CPU]) {
+        for (bar, color) in bars
+            .into_iter()
+            .zip([style::GOOD, style::WARNING, style::ERROR, CPU])
+        {
             frame.fill(&bar.build(), color);
         }
         // Where a frame takes as long as 60 frames a second allow.
@@ -566,7 +569,7 @@ impl<Message> canvas::Program<Message> for Monitor {
                 parts[2].rectangle(Point::new(x, floor - LEVELS - 2.0), size(2.0));
             }
         }
-        for (part, color) in parts.into_iter().zip([ON_GPU, CPU, BAD]) {
+        for (part, color) in parts.into_iter().zip([ON_GPU, CPU, style::ERROR]) {
             frame.fill(&part.build(), color);
         }
         // Under each level how long the CPU took for it, and under that

@@ -1,17 +1,18 @@
 //! The images materials of the preview read: loaded on another thread,
 //! shown as a checker until then, and loaded again whenever their file is
-//! saved. Paths are relative to where the editor runs, which is where the
-//! graph is saved.
+//! saved. Paths are relative to the folder the graph is saved in.
 
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex},
 };
 
 use iced::futures::{Stream, channel::mpsc};
 use oneiroi_core::material::{ColorSpace, TextureDecl};
 use oneiroi_wgpu::images::{ImageId, ImageLoader, Images};
+
+use crate::files::whole_path;
 
 /// Wakes the editor, which draws only when something happens, when an
 /// image was decoded: see [`changed`].
@@ -39,10 +40,12 @@ pub fn wake() {
     let _ = WAKE.0.unbounded_send(());
 }
 
-/// The images of the preview, by the path and colour space they are read
-/// with.
+/// The images of the preview, by the whole path and the colour space they are
+/// read with. They stay loaded when the graph is saved in another folder.
 pub struct Textures {
     loader: ImageLoader,
+    /// Where relative paths start.
+    folder: PathBuf,
     ids: HashMap<(Arc<str>, ColorSpace), ImageId>,
     /// How many asked for are not decoded the first time yet.
     loading: usize,
@@ -61,6 +64,7 @@ impl Textures {
     pub fn new() -> Self {
         Self {
             loader: ImageLoader::new(wake),
+            folder: PathBuf::new(),
             ids: HashMap::new(),
             loading: 0,
             errors: Vec::new(),
@@ -106,7 +110,14 @@ impl Textures {
         changed
     }
 
-    /// Why images could not be loaded, by their path.
+    /// Reads relative paths from `folder` from now on.
+    pub fn read_from(&mut self, folder: &Path) {
+        if self.folder != folder {
+            self.folder = folder.into();
+        }
+    }
+
+    /// Why images could not be loaded, by their whole path.
     pub fn errors(&self) -> &[(Arc<str>, String)] {
         &self.errors
     }
@@ -116,12 +127,12 @@ impl Textures {
     /// one which was never asked for.
     pub fn ids(&mut self, textures: &[TextureDecl]) -> impl Iterator<Item = ImageId> {
         textures.iter().map(|texture| {
-            let key = (texture.path.clone(), texture.color);
+            let path = whole_path(&self.folder, &texture.path);
+            let key = (Arc::<str>::from(path.as_str()), texture.color);
             *self.ids.entry(key).or_insert_with(|| {
                 if !texture.path.is_empty() {
                     self.loading += 1;
-                    self.loader
-                        .load(PathBuf::from(&*texture.path), texture.color);
+                    self.loader.load(PathBuf::from(path), texture.color);
                 }
                 ImageId::CHECKER
             })

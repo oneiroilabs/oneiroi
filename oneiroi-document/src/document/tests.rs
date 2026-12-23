@@ -1,0 +1,960 @@
+use glam::Vec2;
+use oneiroi_core::{
+    node::NodeRegistry,
+    program::{Program, ProgramId},
+    types::{DataType, TypeInfo},
+};
+use oneiroi_graph::{
+    EnvironmentImage, Input, Library, LowerErrorKind, NodeId, NodeKind, Note, Value,
+};
+use oneiroi_nodes::meta::Kind;
+
+use crate::{
+    Host, NEW_PORT, PortView, Side, components, format_value, parse_value, view::new_port,
+};
+use glam::Vec3;
+use oneiroi_core::{program::ProgramSet, types::Scalar};
+
+use super::*;
+use crate::examples;
+
+/// A host without an engine: it only keeps what it is told to show.
+#[derive(Default)]
+struct Shown {
+    programs: ProgramSet,
+    /// The hash of the program, which says what is computed.
+    program: Option<u64>,
+    light: Option<EnvironmentImage>,
+}
+
+impl Host for Shown {
+    fn programs<R>(&self, read: impl FnOnce(&ProgramSet) -> R) -> R {
+        read(&self.programs)
+    }
+
+    fn programs_mut<R>(&mut self, write: impl FnOnce(&mut ProgramSet) -> R) -> R {
+        write(&mut self.programs)
+    }
+
+    fn show(
+        &mut self,
+        program: Option<Program>,
+        keep: impl Iterator<Item = ProgramId>,
+        _: &NodeRegistry,
+    ) {
+        self.program = program.map(|program| program.hash);
+        self.programs.retain(keep);
+    }
+
+    fn light(&mut self, image: Option<&EnvironmentImage>) {
+        self.light = image.cloned();
+    }
+}
+
+type Document = super::Document<Shown>;
+
+impl Document {
+    fn example() -> Self {
+        Self::new(examples::library(), "tube", Shown::default())
+    }
+
+    fn reopened(&self) -> Self {
+        let library = Library::from_json(&self.to_json()).unwrap();
+        Self::new(library, "", Shown::default())
+    }
+
+    fn shown(&self) -> Option<u64> {
+        self.host.program
+    }
+}
+
+fn nodes(document: &Document) -> [NodeId; 3] {
+    let find = |id: &str| {
+        document
+            .graph()
+            .nodes()
+            .find(|(_, node)| node.kind == NodeKind::Node(id.into()))
+            .unwrap()
+            .0
+    };
+    [
+        find("curve.nurbs"),
+        find("curve.circle"),
+        find("curve.sweep"),
+    ]
+}
+
+/// A mesh of the sweep of the example. It is in no palette, but a
+/// file can still name it.
+fn add_mesh(document: &mut Document) -> NodeId {
+    let [_, _, sweep] = nodes(document);
+    let mesh = document.add_node("surface.mesh", [540.0, 110.0]);
+    assert!(document.connect(sweep, "surface", mesh, "surface"));
+    mesh
+}
+
+#[test]
+fn required_inputs_are_told_from_optional_ones() {
+    let document = Document::example();
+    let [curve, _, sweep] = nodes(&document);
+    let required = |node, name: &str| {
+        let view = document.view(node).unwrap();
+        let port = view.inputs.iter().find(|port| port.name == name).unwrap();
+        (port.required, port.optional())
+    };
+    // Linked or not, the spine and the profile are needed, the scale
+    // and the knots are not, and the ends always have one.
+    assert_eq!(required(sweep, "spine"), (true, false));
+    assert_eq!(required(sweep, "profile"), (true, false));
+    assert_eq!(required(sweep, "scale"), (false, true));
+    assert_eq!(required(sweep, "ends"), (false, false));
+    assert_eq!(required(curve, "points"), (true, false));
+    assert_eq!(required(curve, "knots"), (false, true));
+}
+
+#[test]
+fn a_missing_required_input_breaks_its_node() {
+    let mut document = Document::example();
+    let [curve, _, sweep] = nodes(&document);
+    assert!(document.error().is_none(), "{:?}", document.error());
+    document.reset(sweep, "spine");
+    let error = document.error().unwrap();
+    assert_eq!(
+        (error.node, error.port.as_deref()),
+        (Some(sweep), Some("spine"))
+    );
+    assert!(matches!(error.kind, LowerErrorKind::NeedsLink));
+    assert!(document.connect(curve, "segments", sweep, "spine"));
+    assert!(document.error().is_none(), "{:?}", document.error());
+}
+
+#[test]
+fn nodes_are_shown_as_the_registry_describes_them() {
+    let mut document = Document::example();
+    let [_, _, sweep] = nodes(&document);
+    let mesh = add_mesh(&mut document);
+
+    let view = document.view(sweep).unwrap();
+    assert_eq!(view.title, "Sweep");
+    let ports = |ports: &[PortView]| -> Vec<_> {
+        ports
+            .iter()
+            .map(|p| (p.name.clone(), p.ty.name()))
+            .collect()
+    };
+    assert_eq!(
+        ports(&view.inputs),
+        [
+            ("spine".to_string(), "cubic_nurbs_segment"),
+            ("profile".to_string(), "profile"),
+            ("ends".to_string(), "u32"),
+            ("scale".to_string(), "cubic_nurbs_segment")
+        ]
+    );
+    // What comes out is known by what went in: a circle along a curve.
+    assert_eq!(
+        ports(&view.outputs),
+        [("surface".to_string(), "tube_patch")]
+    );
+    assert_eq!(document.view(mesh).unwrap().outputs.len(), 4);
+
+    let labels: Vec<_> = document.palette().iter().map(|e| e.to_string()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Curve / Arc",
+            "Curve / Circle",
+            "Curve / Curve 2D",
+            "Curve / NURBS Curve",
+            "Curve / Polyline",
+            "Curve / Rectangle",
+            "Curve / Sample Curve",
+            "Curve / Sweep",
+            "Curve / Translate Curve",
+            "Instance / Instance on Points",
+            "Instance / Transform",
+            "Material / Image Texture",
+            "Material / Instance Position",
+            "Material / Material Output",
+            "Material / Normal",
+            "Material / Part",
+            "Material / Position",
+            "Material / Random per Instance",
+            "Material / Set Material",
+            "Material / Standard Material",
+            "Material / Surface UV",
+            "Material / Triplanar Texture",
+            "Material / UV in Meters",
+            "Points / Distribute Points",
+            "Points / Points on Circle",
+            "Points / Points on Grid",
+            "Points / Points on Line",
+            "Surface / Cone",
+            "Surface / Cylinder",
+            "Surface / Disk",
+            "Surface / Loft",
+            "Surface / Plane",
+            "Surface / Revolve",
+            "Surface / Sphere",
+            "Surface / Torus",
+            "Value / Combine XYZ",
+            "Value / Distance",
+            "Value / Map Range",
+            "Value / Math",
+            "Value / Mix",
+            "Value / Noise",
+            "Value / Numbers",
+            "Value / Random Value",
+            "Value / Separate XYZ",
+            "Value / Vector Math",
+            "Value / Vectors",
+            "Graph / Input",
+            "Graph / Output",
+            "Graph / Join",
+            "Graph / apple tree",
+            "Graph / baluster",
+            "Graph / bay",
+            "Graph / blossom",
+            "Graph / branch",
+            "Graph / cherry tree",
+            "Graph / column",
+            "Graph / fence",
+            "Graph / instances",
+            "Graph / leaf",
+            "Graph / meadow",
+            "Graph / palace",
+            "Graph / portico",
+            "Graph / roof ring",
+            "Graph / wildflower",
+            "Graph / window",
+            "Graph / wing"
+        ]
+    );
+
+    let added = document.add_node("curve.sample", [10.0, 20.0]);
+    assert_eq!(
+        document.graph().node(added).unwrap().meta.position,
+        [10.0, 20.0]
+    );
+    document.move_nodes(&[added], [5.0, -5.0]);
+    assert_eq!(
+        document.graph().node(added).unwrap().meta.position,
+        [15.0, 15.0]
+    );
+}
+
+#[test]
+fn pins_are_coloured_by_what_they_carry() {
+    let document = Document::example();
+    let [curve, circle, sweep] = nodes(&document);
+    let hue = |node, output: bool| {
+        let view = document.view(node).unwrap();
+        let port = if output {
+            &view.outputs[0]
+        } else {
+            &view.inputs[1]
+        };
+        document.kind_text(port).hue
+    };
+    // A circle is stored as something else than a NURBS curve, and both are
+    // curves. So is what goes into a sweep.
+    let amber = Kind::Curve.text().hue;
+    assert_eq!(hue(curve, true), amber);
+    assert_eq!(hue(circle, true), amber);
+    assert_eq!(hue(sweep, false), amber);
+    assert_eq!(document.kind_text(&new_port()).label, "Anything");
+}
+
+#[test]
+fn ports_are_described_by_notes_over_their_nodes() {
+    let mut document = Document::example();
+    let [curve, _, sweep] = nodes(&document);
+
+    let view = document.view(curve).unwrap();
+    assert_eq!(view.title, "NURBS Curve");
+    assert!(view.doc.starts_with("A smooth curve"), "{}", view.doc);
+    let points = &view.inputs[0];
+    assert_eq!(
+        (points.name.as_str(), points.label.as_str()),
+        ("points", "Control points")
+    );
+    assert!(points.doc.contains("weight"), "{}", points.doc);
+
+    // A note changes what is shown.
+    document.set_note(
+        sweep,
+        Side::Input,
+        "spine",
+        Note {
+            label: Some("Path".into()),
+            doc: Some("Where the tube *goes*.".into()),
+        },
+    );
+    let spine = document.view(sweep).unwrap().inputs[0].clone();
+    assert_eq!(
+        (spine.label.as_str(), spine.doc.as_str()),
+        ("Path", "Where the tube *goes*.")
+    );
+
+    // An empty one takes it away again.
+    document.set_note(
+        sweep,
+        Side::Input,
+        "spine",
+        Note {
+            label: Some(" ".into()),
+            doc: None,
+        },
+    );
+    assert_eq!(document.note(sweep, Side::Input, "spine"), Note::default());
+    assert_eq!(document.view(sweep).unwrap().inputs[0].label, "Spine");
+}
+
+#[test]
+fn a_graph_as_a_node_is_described_by_what_is_inside() {
+    let mut document = Document::example();
+    document.new_graph();
+    let circle = document.add_node("curve.circle", [0.0, 0.0]);
+    assert!(document.toggle_exposed(circle, "radius"));
+    document.toggle_output(circle, "circle");
+
+    document.open("tube");
+    let used = document.add(NodeKind::Graph("graph".into()), [0.0, 0.0]);
+    let view = document.view(used).unwrap();
+    // Without notes, like the ports the parameters and outputs come from.
+    assert_eq!(view.doc, "");
+    assert_eq!(view.inputs[0].label, "Radius");
+    assert_eq!(view.inputs[0].doc, "The radius.");
+
+    // A note inside wins over the node, and one of the graph over both.
+    document.open("graph");
+    document.set_note(
+        circle,
+        Side::Input,
+        "radius",
+        Note {
+            label: None,
+            doc: Some("How round.".into()),
+        },
+    );
+    document.open("tube");
+    assert_eq!(document.view(used).unwrap().inputs[0].doc, "How round.");
+    document.open("graph");
+    let mut about = document.about().clone();
+    about.doc = Some("A circle of its own.".into());
+    about.set_param_note(
+        "radius",
+        Note {
+            label: Some("Size".into()),
+            doc: Some("How large.".into()),
+        },
+    );
+    document.set_about(about);
+    document.open("tube");
+    let view = document.view(used).unwrap();
+    assert_eq!(view.doc, "A circle of its own.");
+    assert_eq!(
+        (view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()),
+        ("Size", "How large.")
+    );
+    assert_eq!(view.outputs[0].doc, "The circle.");
+
+    // And a note on the node in this graph wins over all of them.
+    document.set_note(
+        used,
+        Side::Input,
+        "radius",
+        Note {
+            label: Some("Thickness".into()),
+            doc: None,
+        },
+    );
+    let view = document.view(used).unwrap();
+    assert_eq!(
+        (view.inputs[0].label.as_str(), view.inputs[0].doc.as_str()),
+        ("Thickness", "How large.")
+    );
+
+    let mut loaded = document.reopened();
+    loaded.open("tube");
+    assert_eq!(loaded.view(used), document.view(used));
+}
+
+#[test]
+fn outputs_and_parameters_can_be_taken_back() {
+    let mut document = Document::example();
+    let [_, circle, sweep] = nodes(&document);
+
+    // The surface is an output of the example already.
+    document.toggle_output(circle, "circle");
+    let names: Vec<_> = document
+        .graph()
+        .outputs()
+        .iter()
+        .map(|o| o.name.clone())
+        .collect();
+    assert_eq!(names, ["surface", "circle"]);
+    document.toggle_output(sweep, "surface");
+    assert!(!document.is_output(sweep, "surface") && document.is_output(circle, "circle"));
+
+    // The value an input had is what the parameter starts with, and
+    // what it goes back to.
+    assert!(document.toggle_exposed(circle, "radius"));
+    assert_eq!(
+        document.input_text(circle, "radius").unwrap(),
+        ("parameter `radius`".into(), false)
+    );
+    assert_eq!(document.param_text("radius").as_deref(), Some("0.25"));
+    assert!(document.toggle_exposed(circle, "radius"));
+    // Nothing takes the parameter anymore, so it is gone.
+    assert!(document.graph().param("radius").is_none());
+    assert!(!document.is_exposed(circle, "radius"));
+    assert_eq!(document.input_text(circle, "radius").unwrap().0, "0.25");
+    // A link is not a value to expose.
+    assert!(!document.toggle_exposed(sweep, "spine"));
+}
+
+#[test]
+fn an_input_to_pick_from_offers_its_choices() {
+    use oneiroi_core::node::{NodeDef, PortDecl};
+    static PICK: NodeDef = NodeDef {
+        id: "test.pick",
+        version: 0,
+        inputs: &[PortDecl::new::<u32>("mode").choices(&["first", "second", "third"])],
+        outputs: &[PortDecl::new::<u32>("mode")],
+        cpu: |inputs, outputs| outputs.set(0, &[inputs.choice(0) as u32]),
+        gpu: &[],
+    };
+    let mut document = Document::example();
+    document.registry_mut().register(&PICK);
+    let node = document.add(NodeKind::Node("test.pick".into()), [0.0, 0.0]);
+
+    let first = vec!["first".to_string(), "second".into(), "third".into()];
+    assert_eq!(
+        document.input_choice(node, "mode"),
+        Some((first.clone(), 0))
+    );
+    assert!(document.choose(node, "mode", "third"));
+    assert_eq!(document.input_choice(node, "mode"), Some((first, 2)));
+    assert!(!document.choose(node, "mode", "fourth"));
+    // Other inputs have nothing to pick from.
+    let [curve, ..] = nodes(&document);
+    assert_eq!(document.input_choice(curve, "points"), None);
+}
+
+#[test]
+fn links_say_where_copies_become_shapes() {
+    let mut document = Document::example();
+    assert!(document.open("meadow"));
+    let node = |document: &Document, id: &str, nth: usize| {
+        let kind = NodeKind::Node(id.into());
+        let mut nodes = document
+            .graph()
+            .nodes()
+            .filter(|(_, node)| node.kind == kind);
+        nodes.nth(nth).unwrap().0
+    };
+    // Grass on the plane takes nothing, petals on the shade of placed disks do.
+    let realized: Vec<(NodeId, String)> = document
+        .graph()
+        .nodes()
+        .flat_map(|(id, node)| {
+            node.inputs
+                .iter()
+                .map(move |(name, input)| (id, name, input))
+        })
+        .filter_map(|(id, name, input)| match input {
+            Input::Link { node, output, .. } => document
+                .realizes(*node, output, id, name)
+                .then(|| (id, name.clone())),
+            _ => None,
+        })
+        .collect();
+    let [(spread, port)] = &realized[..] else {
+        panic!("{realized:?}");
+    };
+    let is_spread = NodeKind::Node("distribute.points".into());
+    assert_eq!(document.graph().node(*spread).unwrap().kind, is_spread);
+    assert_eq!(port, "shape");
+
+    // Placed shapes on points are only referred to. On points spread over a
+    // surface they have to be made first, though either input takes its own.
+    let sphere = document.add_node("surface.sphere", [0.0, 0.0]);
+    let moved = document.add_node("instance.transform", [0.0, 0.0]);
+    let placed = document.add_node("instance.on_points", [0.0, 0.0]);
+    assert!(document.connect(sphere, "surface", moved, "shape"));
+    assert!(document.connect(moved, "instances", placed, "shape"));
+    assert!(!document.realizes(moved, "instances", placed, "shape"));
+    let points = node(&document, "distribute.points", 0);
+    assert!(document.connect(points, "points", placed, "points"));
+    assert!(document.realizes(moved, "instances", placed, "shape"));
+    assert!(!document.realizes(points, "points", placed, "points"));
+}
+
+#[test]
+fn errors_are_in_the_words_of_the_sockets() {
+    let mut document = Document::example();
+    let [curve, circle, sweep] = nodes(&document);
+    // As a file can hold a link which the editor would not make.
+    let message = |document: &mut Document, from: (NodeId, &str), to: (NodeId, &str)| {
+        let before = document.graph().clone();
+        let graph = document.graph_mut();
+        graph.connect(from.0, from.1, to.0, to.1).unwrap();
+        graph.display = Some(to.0);
+        document.refresh();
+        let message = document.problem().unwrap();
+        *document.graph_mut() = before;
+        document.refresh();
+        message
+    };
+    let sphere = document.add_node("surface.sphere", [0.0, 0.0]);
+    let sphere = (sphere, "surface");
+    assert_eq!(
+        message(&mut document, sphere, (sweep, "profile")),
+        "Profile of Sweep takes a curve, and this is a surface"
+    );
+    let radii = document.add_node("value.f32", [0.0, 0.0]);
+    assert!(document.set_input(radii, "values", "1, 2"));
+    assert_eq!(
+        message(&mut document, (radii, "values"), (circle, "radius")),
+        "Radius of Circle takes only one, and this is a list"
+    );
+    assert_eq!(
+        message(&mut document, sphere, (curve, "points")),
+        "Control points of NURBS Curve takes points, and this is a surface"
+    );
+    // Of the same kind, but only a material knows it.
+    let noise = document.add_node("value.noise", [0.0, 0.0]);
+    let at = document.add_node("material.position", [0.0, 0.0]);
+    assert!(document.connect(at, "position", noise, "vectors"));
+    let said = message(&mut document, (noise, "values"), (circle, "radius"));
+    assert_eq!(said, "Radius of Circle does not take numbers per pixel");
+}
+
+#[test]
+fn what_a_graph_shows_is_named_after_the_socket() {
+    let mut document = Document::example();
+    let [curve, circle, sweep] = nodes(&document);
+    document.toggle_output(curve, "segments");
+    document.toggle_output(sweep, "surface");
+    let names = |document: &Document| -> Vec<String> {
+        let outputs = document.graph().outputs().iter();
+        outputs.map(|output| output.name.clone()).collect()
+    };
+    // It showed its surface before, which is taken away again.
+    assert_eq!(names(&document), ["curve"]);
+    // An input is named so as well. A name which says the same stays as code
+    // knows it.
+    document.disconnect(curve, "segments", sweep, "spine");
+    assert!(document.toggle_exposed(sweep, "spine"));
+    assert!(document.toggle_exposed(circle, "radius"));
+    assert!(document.toggle_exposed(curve, "points"));
+    let params: Vec<_> = document.graph().params().iter().map(|p| &p.name).collect();
+    assert_eq!(params, ["spine", "radius", "control points"]);
+}
+
+#[test]
+fn types_are_typed_in_by_their_components() {
+    use oneiroi_nodes::curve::{ControlPoint, EvaluatedFrame, nurbs::CurveSegment};
+
+    let labels = |ty: &TypeInfo| {
+        components(ty).map(|all| all.into_iter().map(|c| c.label).collect::<Vec<_>>())
+    };
+    assert_eq!(labels(&f32::INFO), Some(vec![String::new()]));
+    assert_eq!(
+        labels(&Vec3::INFO),
+        Some(vec!["x".into(), "y".into(), "z".into()])
+    );
+    assert_eq!(components(&u32::INFO).unwrap()[0].scalar, Scalar::U32);
+    // The position is the only vector, so its numbers are its axes.
+    assert_eq!(
+        labels(&ControlPoint::INFO),
+        Some(vec!["x".into(), "y".into(), "z".into(), "weight".into()])
+    );
+    // Curves and frames are linked, never typed in.
+    assert_eq!(labels(&CurveSegment::INFO), None);
+    assert_eq!(labels(&EvaluatedFrame::INFO), None);
+}
+
+#[test]
+fn a_curve_2d_node_is_drawn_too() {
+    let mut document = Document::example();
+    let curve = document.add_node("curve.curve_2d", [0.0, 0.0]);
+    // At its default: flat at 1.
+    let drawing = document.curve_drawing(curve, "points").unwrap();
+    assert_eq!(
+        (drawing.points, drawing.inline),
+        (vec![Vec2::new(0.0, 1.0), Vec2::ONE], false)
+    );
+    assert!(document.curve_drawing(curve, "interpolation").is_none());
+    assert!(document.set_curve(curve, "points", &[Vec2::ZERO, Vec2::new(1.0, 2.0)], 2));
+    assert_eq!(document.input_choice(curve, "interpolation").unwrap().1, 2);
+    assert_eq!(
+        document.curve_drawing(curve, "points").unwrap().points[1],
+        Vec2::new(1.0, 2.0)
+    );
+}
+
+/// What is kept from edit to edit has to be what a document which was
+/// just opened makes of the same graphs.
+fn assert_like_new(document: &Document, edit: &str) {
+    let mut new = document.reopened();
+    assert!(new.open(document.current()));
+    for (id, _) in document.graph().nodes() {
+        assert_eq!(document.view(id), new.view(id), "{edit}: node {id:?}");
+    }
+    let entries = |document: &Document| -> Vec<String> {
+        document.palette().iter().map(|e| e.to_string()).collect()
+    };
+    assert_eq!(entries(document), entries(&new), "{edit}");
+    // By their content keys, so also what is inside them.
+    assert!(document.shown() == new.shown(), "{edit}");
+    assert_eq!(document.error(), new.error(), "{edit}");
+}
+
+#[test]
+fn what_is_kept_between_edits_is_what_a_new_document_makes() {
+    let mut document = Document::example();
+    let [curve, circle, sweep] = nodes(&document);
+    assert_like_new(&document, "nothing");
+
+    let handle = document.gizmo(curve).unwrap().handles[2].clone();
+    assert!(document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+    assert!(document.views.get().is_some(), "a drag keeps the views");
+    assert_like_new(&document, "a gizmo");
+    document.move_nodes(&[curve], [5.0, 5.0]);
+    assert!(document.views.get().is_some(), "a move keeps the views");
+    assert!(document.set_input(circle, "radius", "0.4"));
+    assert_like_new(&document, "a value");
+
+    // A join is named after what is linked to it.
+    let join = document.add(NodeKind::Join, [0.0, 0.0]);
+    assert!(document.connect(circle, "circle", join, NEW_PORT));
+    assert_like_new(&document, "a link");
+    let note = Note {
+        label: Some("Around".into()),
+        doc: None,
+    };
+    document.set_note(sweep, Side::Input, "profile", note);
+    assert_like_new(&document, "a note");
+
+    // A parameter is like the input it is linked to, until a value
+    // takes the place of the link.
+    assert!(document.toggle_exposed(circle, "radius"));
+    assert_like_new(&document, "a parameter");
+    assert!(document.set_param("radius", "0.6"));
+    assert!(
+        document.carried.get().is_some(),
+        "another number keeps what the outputs carry"
+    );
+    assert_like_new(&document, "another number for a parameter");
+    let radius = document.graph_for_value(circle, "radius");
+    assert!(radius.set(circle, "radius", 0.3f32).is_ok());
+    document.refresh();
+    assert_like_new(&document, "a value in place of a link");
+    document.remove_nodes(&[join]);
+    assert_like_new(&document, "a node less");
+}
+
+/// Whatever is edited, taking it back gives the same graphs, views and
+/// preview as before, and making it again the same as after.
+#[test]
+fn every_edit_is_taken_back_and_made_again() {
+    let mut document = Document::example();
+    let [curve, circle, sweep] = nodes(&document);
+    let handle = document.gizmo(curve).unwrap().handles[2].clone();
+    type Change<'a> = &'a dyn Fn(&mut Document);
+    let edits: [(&str, Change); 16] = [
+        ("add", &|d| _ = d.add_node("curve.circle", [1.0, 2.0])),
+        ("move", &|d| d.move_nodes(&[circle, sweep], [5.0, 5.0])),
+        ("value", &|d| assert!(d.set_input(circle, "radius", "0.4"))),
+        ("gizmo", &|d| {
+            assert!(d.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+        }),
+        ("expose", &|d| assert!(d.toggle_exposed(circle, "radius"))),
+        ("parameter", &|d| assert!(d.set_param("radius", "0.6"))),
+        ("cut", &|d| d.disconnect(circle, "circle", sweep, "profile")),
+        ("link", &|d| {
+            assert!(d.connect(circle, "circle", sweep, "profile"));
+        }),
+        ("show", &|d| d.set_display(Some(circle))),
+        ("note", &|d| {
+            let label = Some("Around".into());
+            let note = Note { label, doc: None };
+            d.set_note(sweep, Side::Input, "profile", note);
+        }),
+        ("delete", &|d| d.remove_nodes(&[curve, circle])),
+        ("new graph", &|d| _ = d.new_graph()),
+        ("use it", &|d| {
+            assert!(d.open("tube"));
+            d.add(NodeKind::Graph("graph".into()), [0.0, 0.0]);
+        }),
+        ("rename", &|d| assert!(d.rename_graph("graph", "ring"))),
+        ("duplicate", &|d| {
+            assert_eq!(d.duplicate_graph("tube").unwrap(), "tube 2");
+        }),
+        ("delete graph", &|d| assert!(d.delete_graph("tube 2"))),
+    ];
+    let state = |d: &Document| (d.to_json(), d.current().to_string());
+    let mut states = vec![state(&document)];
+    for (name, edit) in &edits {
+        document.begin(None);
+        edit(&mut document);
+        document.end();
+        assert_ne!(states.last(), Some(&state(&document)), "{name}");
+        states.push(state(&document));
+    }
+    for (index, (name, _)) in edits.iter().enumerate().rev() {
+        assert!(document.undo(), "{name}");
+        assert_eq!(state(&document), states[index], "{name}");
+        assert_like_new(&document, name);
+    }
+    assert!(!document.undo());
+    for (index, (name, _)) in edits.iter().enumerate() {
+        assert!(document.redo(), "{name}");
+        assert_eq!(state(&document), states[index + 1], "{name}");
+        assert_like_new(&document, name);
+    }
+    assert!(!document.redo());
+}
+
+#[test]
+fn a_renamed_graph_stays_the_node_it_was() {
+    let mut document = Document::example();
+    let user = document.new_graph();
+    let used = document.add(NodeKind::Graph("tube".into()), [0.0, 0.0]);
+    document.set_display(Some(used));
+    let shown = document.shown();
+    assert!(shown.is_some());
+
+    // Not to a name which is taken, or to none.
+    for to in ["", "tube", user.as_str()] {
+        assert!(!document.rename_graph("tube", to), "{to}");
+    }
+    assert!(document.rename_graph("tube", "pipe"));
+    let kind = &document.graph().node(used).unwrap().kind;
+    assert_eq!(*kind, NodeKind::Graph("pipe".into()));
+    assert_eq!(document.view(used).unwrap().title, "pipe");
+    assert_eq!(document.shown(), shown, "nothing has to run again");
+    assert_like_new(&document, "user open");
+
+    // The open graph itself.
+    assert!(document.rename_graph(&user, "home"));
+    assert_eq!(document.current(), "home");
+    assert_like_new(&document, "renamed open");
+}
+
+#[test]
+fn only_what_no_other_graph_uses_can_be_deleted() {
+    let mut document = Document::example();
+    let user = document.new_graph();
+    // Twice, but it is one user.
+    let used = [(); 2].map(|_| document.add(NodeKind::Graph("tube".into()), [0.0, 0.0]));
+    let users = |d: &Document, name: &str| {
+        let mut entries = d.graph_entries().iter();
+        entries
+            .find(|graph| graph.name == name)
+            .unwrap()
+            .used_by
+            .clone()
+    };
+    assert_eq!(users(&document, "tube"), [&*user]);
+    assert!(!document.delete_graph("tube"));
+
+    document.remove_nodes(&used);
+    assert!(users(&document, "tube").is_empty());
+    assert!(document.delete_graph("tube"));
+    assert_eq!(document.current(), user, "the open one stays open");
+
+    // The last one stays: there is always a graph to edit.
+    while let Some(next) = {
+        let mut names = document.graphs().into_iter();
+        names.find(|name| document.can_delete_graph(name))
+    } {
+        assert!(document.delete_graph(&next));
+        assert!(document.graphs().contains(&document.current().to_string()));
+    }
+    assert_eq!(document.graphs().len(), 1);
+}
+
+#[test]
+fn copies_are_numbered_on() {
+    let mut document = Document::example();
+    let tube = document.graph().clone();
+    assert_eq!(document.duplicate_graph("tube").unwrap(), "tube 2");
+    assert_eq!(document.duplicate_graph("tube 2").unwrap(), "tube 3");
+    assert_eq!(document.current(), "tube 3");
+    let mut copy = document.graph().clone();
+    copy.name = "tube".into();
+    assert_eq!(copy, tube);
+    assert_eq!(document.duplicate_graph("no such graph"), None);
+}
+
+/// The graph view unlinks when a link is picked up, and links when it is
+/// dropped on another pin.
+#[test]
+fn a_link_moved_to_another_pin_is_one_step() {
+    let mut document = Document::example();
+    let [_, circle, sweep] = nodes(&document);
+    let before = document.to_json();
+    document.begin(Some(Edit::Links));
+    document.disconnect(circle, "circle", sweep, "profile");
+    document.end();
+    document.begin(Some(Edit::Links));
+    assert!(document.connect(circle, "circle", sweep, "spine"));
+    document.end();
+    assert!(document.undo());
+    assert_eq!(document.to_json(), before);
+    assert!(!document.can_undo());
+}
+
+/// A graph used by the open one is another one after its edit was taken
+/// back while the open one was on the screen.
+#[test]
+fn taking_an_edit_back_reaches_the_graphs_which_use_it() {
+    let mut document = Document::example();
+    let user = document.new_graph();
+    assert!(document.open("tube"));
+    let circle = nodes(&document)[1];
+    assert!(document.open(&user));
+    let used = document.add(NodeKind::Graph("tube".into()), [0.0, 0.0]);
+    document.set_display(Some(used));
+    assert_like_new(&document, "used");
+    let before = document.shown();
+
+    assert!(document.open("tube"));
+    document.begin(None);
+    assert!(document.set_input(circle, "radius", "0.4"));
+    document.end();
+    assert!(document.open(&user));
+    assert!(document.shown() != before);
+
+    assert!(document.undo());
+    assert_eq!(document.current(), "tube", "where it was made");
+    assert!(document.open(&user));
+    assert!(document.shown() == before);
+}
+
+#[test]
+fn graphs_used_as_nodes_are_lowered_again_when_they_changed() {
+    let mut document = Document::example();
+    assert!(document.open("palace"));
+    assert_like_new(&document, "opened");
+    let (user, used) = document
+        .graph()
+        .nodes()
+        .find_map(|(id, node)| match &node.kind {
+            NodeKind::Graph(name) => Some((id, name.clone())),
+            _ => None,
+        })
+        .unwrap();
+
+    // An edit of the graph which uses them lowers none of them again.
+    let before = document.programs.clone();
+    let input = document
+        .view(user)
+        .unwrap()
+        .inputs
+        .iter()
+        .find(|port| document.input_text(user, &port.name).is_some_and(|t| t.1))
+        .map(|port| port.name.clone())
+        .unwrap();
+    let shown = document.shown();
+    assert!(document.set_input(user, &input, "1.75"));
+    assert_eq!(document.programs, before);
+    assert!(document.shown() != shown);
+    assert_like_new(&document, "a value of a graph");
+
+    // One inside a graph it uses does, seen once it is open again.
+    let shown = document.shown();
+    assert!(document.open(&used));
+    let param = document.graph().params()[0].name.clone();
+    assert!(document.rename_param(&param, "renamed"));
+    assert_like_new(&document, "inside");
+    assert!(document.open("palace"));
+    assert_ne!(document.programs, before);
+    assert!(document.shown() != shown);
+    assert_like_new(&document, "opened again");
+
+    // Another graph as a node is lowered as it is added.
+    document.add(NodeKind::Graph("tube".into()), [0.0, 0.0]);
+    assert!(document.programs.contains_key("tube"));
+    assert_like_new(&document, "a graph more");
+}
+
+#[test]
+fn values_are_read_and_written_as_text() {
+    assert_eq!(
+        parse_value("1, 2.5  3", Scalar::F32),
+        Some(Value::F32(vec![1.0, 2.5, 3.0]))
+    );
+    assert_eq!(
+        parse_value("4,5", Scalar::U32),
+        Some(Value::U32(vec![4, 5]))
+    );
+    assert_eq!(parse_value("-1", Scalar::U32), None);
+    assert_eq!(parse_value("", Scalar::F32), Some(Value::F32(vec![])));
+    assert_eq!(format_value(&Value::F32(vec![0.5, 2.0])), "0.5, 2");
+}
+
+/// Saving in another folder names the images from there, in every step to take
+/// back too, or undo would bring back paths which lead nowhere.
+#[test]
+fn files_are_renamed_in_the_past_as_well() {
+    let mut document = Document::example();
+    let node = document.add_node("material.texture", [0.0, 0.0]);
+    let pick = |document: &mut Document, path: &str| {
+        document.begin(None);
+        assert!(document.set_input(node, "image", path));
+        document.end();
+    };
+    pick(&mut document, "a.png");
+    pick(&mut document, "b.png");
+    document.mark_saved();
+    document.rename_files(|path| format!("../old/{path}"));
+    let path = |document: &Document| document.input_text(node, "image").unwrap().0;
+    assert_eq!(path(&document), "../old/b.png");
+    assert!(!document.is_changed());
+    assert!(document.undo());
+    assert_eq!(path(&document), "../old/a.png");
+    assert!(document.is_changed());
+    assert!(document.redo());
+    assert_eq!(path(&document), "../old/b.png");
+    assert!(!document.is_changed());
+}
+
+#[test]
+fn a_drag_after_saving_is_not_saved() {
+    let mut document = Document::example();
+    let [curve, ..] = nodes(&document);
+    let drag = |document: &mut Document| {
+        document.begin(Some(Edit::Moved(vec![curve])));
+        document.move_nodes(&[curve], [1.0, 0.0]);
+        document.end();
+    };
+    drag(&mut document);
+    let edits = document.edits();
+    document.mark_saved();
+    // Still the same drag: the button was not let go.
+    drag(&mut document);
+    assert!(document.is_changed() && document.edits() != edits);
+}
+
+#[test]
+fn a_file_opens_with_what_is_made_of_the_others() {
+    let mut library = oneiroi_graph::examples::palace();
+    let open = |library: &Library| {
+        let document = Document::new(library.clone(), "", Shown::default());
+        document.current().to_string()
+    };
+    assert_eq!(open(&library), "palace");
+    // Broken, but still one is opened: they use each other.
+    let mut user = Graph::new("b");
+    user.add_node(NodeKind::Graph("a".into()));
+    let mut used = Graph::new("a");
+    used.add_node(NodeKind::Graph("b".into()));
+    library = Library::new();
+    library.insert(user);
+    library.insert(used);
+    assert_eq!(open(&library), "a");
+}
