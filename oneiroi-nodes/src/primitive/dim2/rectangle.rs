@@ -64,12 +64,12 @@ node! {
         version: 2,
         inputs {
             /// How wide it is along `x`.
-            port PortDecl::new::<f32>("width").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("width").with_default(&[1.0f32]).one() => Size;
             /// How high it is along `y`.
-            port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one() => Size;
             /// The radius of its corners, `0` for sharp ones. At most half its
             /// shorter side.
-            port PortDecl::new::<f32>("corner_radius").with_default(&[0.0f32]).one();
+            port PortDecl::new::<f32>("corner_radius").with_default(&[0.0f32]).one() => Size;
         }
         outputs {
             /// The rectangle.

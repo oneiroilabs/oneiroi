@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use oneiroi_core::{node::Cardinality, program::Program, types::TypeInfo};
 use oneiroi_graph::{Carried, Context, Graph, GraphParam, Input, JOINED, NodeId, NodeKind};
-use oneiroi_nodes::meta::{Kind, KindText, TypeMeta, label_of, markdown};
+use oneiroi_nodes::meta::{Kind, KindText, Quantity, TypeMeta, label_of, markdown};
 
 use crate::{
     Host, NEW_PORT, NodeView, PinType, PortView, Side,
@@ -80,6 +80,9 @@ impl<H: Host> Document<H> {
         ] {
             for port in ports {
                 (port.label, port.doc) = self.port_text(graph, id, side, &port.name, 0);
+                if side == Side::Input {
+                    port.quantity = self.input_quantity(graph, id, &port.name, 0);
+                }
             }
         }
         Some(view)
@@ -246,6 +249,40 @@ impl<H: Host> Document<H> {
             note.and_then(|note| note.label.clone()).unwrap_or(label),
             note.and_then(|note| note.doc.clone()).unwrap_or(doc),
         )
+    }
+
+    /// What the numbers of an input are: what the node says, and for a node which is
+    /// a graph, what the input its parameter is linked to says.
+    pub(super) fn input_quantity(
+        &self,
+        graph: &Graph,
+        id: NodeId,
+        input: &str,
+        depth: u32,
+    ) -> Quantity {
+        match graph.node(id).map(|node| &node.kind) {
+            Some(NodeKind::Node(node)) => self
+                .meta
+                .node(node)
+                .and_then(|meta| meta.inputs.iter().find(|port| port.name == input))
+                .map_or(Quantity::Number, |port| port.quantity),
+            // The depth guards against a graph which uses itself.
+            Some(NodeKind::Graph(name)) if depth < 32 => {
+                self.library.get(name).map_or(Quantity::Number, |graph| {
+                    self.param_quantity(graph, input, depth + 1)
+                })
+            }
+            Some(NodeKind::Graph(_) | NodeKind::Input | NodeKind::Output | NodeKind::Join)
+            | None => Quantity::Number,
+        }
+    }
+
+    /// What the numbers of a parameter of `graph` are.
+    pub(super) fn param_quantity(&self, graph: &Graph, name: &str, depth: u32) -> Quantity {
+        match graph.param_source(name) {
+            Some((node, input)) => self.input_quantity(graph, node, input, depth),
+            None => Quantity::Number,
+        }
     }
 
     /// A parameter of the open graph as a port: of its own type, or of the

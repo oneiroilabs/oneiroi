@@ -27,9 +27,11 @@ use oneiroi_editor::gizmo_view::GizmoOverlay;
 use oneiroi_editor::key_focus::key_focus;
 use oneiroi_editor::look::{self, PinLook};
 use oneiroi_editor::monitor::Monitor;
+use oneiroi_editor::number_field::{Number, number_field};
 use oneiroi_editor::presses::presses;
 use oneiroi_editor::preview::{Detail, Preview};
 use oneiroi_editor::profile;
+use oneiroi_editor::rows::{self, rows};
 use oneiroi_editor::style;
 use oneiroi_graph::{EnvironmentImage, Input, NodeId, NodeKind, Note};
 use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
@@ -313,6 +315,12 @@ enum Message {
     /// A number of an element of an input or a parameter typed in: which
     /// element, which of its numbers, and the text.
     Component(Target, usize, usize, String),
+    /// A number dragged there, like [`Message::Component`].
+    Dragged(Target, usize, usize, String),
+    /// A field of a number is not typed into anymore.
+    Left(Target, usize, usize),
+    /// How far a long list is scrolled down.
+    ListScrolled(Target, f32),
     /// Another element at the end of a list.
     AddElement(Target),
     RemoveElement(Target, usize),
@@ -376,7 +384,8 @@ impl Message {
         Some(match self {
             Self::Moved(_, nodes) => Edit::Moved(nodes.iter().copied().map(NodeId::from).collect()),
             Self::Connected(..) | Self::Disconnected(..) | Self::EdgesCut(..) => Edit::Links,
-            Self::Component(target, element, component, _) => {
+            Self::Component(target, element, component, _)
+            | Self::Dragged(target, element, component, _) => {
                 Edit::Component(target.clone(), *element, *component)
             }
             Self::CurveEdited(node, input, _) => Edit::Curve((*node).into(), input.clone()),
@@ -477,6 +486,8 @@ struct Editor {
     /// and component. It is kept while it is typed, even when it is
     /// already set, so a number can be typed as `1.` on the way to `1.5`.
     typing: HashMap<(Target, usize, usize), String>,
+    /// How far the lists of numbers are scrolled down, the long ones.
+    scrolled: HashMap<Target, f32>,
     /// Counts up to aim the preview at the mesh again.
     frame: u64,
     /// What the last save, load or edit had to say.
@@ -618,6 +629,7 @@ impl Editor {
             picked: None,
             edits: HashMap::new(),
             typing: HashMap::new(),
+            scrolled: HashMap::new(),
             frame: 0,
             note: None,
             detail: 1,
@@ -1004,6 +1016,10 @@ impl Editor {
                     });
             }
             Message::Graphs(Graphs::Rename(name)) => return self.rename(name),
+            Message::ListScrolled(target, offset) => {
+                self.scrolled.insert(target, offset);
+                return Task::none();
+            }
             Message::Graphs(Graphs::Scrolled(offset)) => {
                 self.scrolled(offset);
                 return Task::none();
@@ -1056,6 +1072,7 @@ impl Editor {
                 | Message::Moved(..)
                 | Message::Selected(..)
                 | Message::Edited(..)
+                | Message::Left(..)
                 | Message::Graphs(Graphs::Search(..) | Graphs::Typed(..) | Graphs::Keep)
                 | Message::Frame
                 | Message::Detail(..)
@@ -1473,6 +1490,14 @@ impl Editor {
                     .set_component(&target, element, component, &text);
                 self.typing.insert((target, element, component), text);
             }
+            Message::Dragged(target, element, component, text) => {
+                self.document
+                    .set_component(&target, element, component, &text);
+                self.typing.remove(&(target, element, component));
+            }
+            Message::Left(target, element, component) => {
+                self.typing.remove(&(target, element, component));
+            }
             Message::AddElement(target) => {
                 self.forget(&target);
                 self.document.add_element(&target);
@@ -1557,6 +1582,7 @@ impl Editor {
             | Message::PaneDragged(
                 pane_grid::DragEvent::Picked { .. } | pane_grid::DragEvent::Canceled { .. },
             )
+            | Message::ListScrolled(..)
             | Message::Placed(..)
             | Message::Pointer(..)
             | Message::Released(..)
@@ -1631,6 +1657,7 @@ impl Editor {
     /// and the preview aims at the new one.
     fn switched(&mut self) {
         self.edits.clear();
+        self.scrolled.clear();
         self.panel.keep_name();
         self.frame += 1;
     }
@@ -2205,7 +2232,17 @@ impl Editor {
                 exposed,
                 Message::Expose(node.raw(), port.name.clone()),
             );
-            let reset = style::action("reset", Message::Reset(node.raw(), port.name.clone()));
+            // Only where there is something to take back, but its room stays.
+            const RESET: u32 = 20;
+            let reset: Element<'_, Message> = match self.document.is_set(node, &port.name) {
+                true => tooltip(
+                    style::sign("↺", Message::Reset(node.raw(), port.name.clone())).width(RESET),
+                    self.tip(|| "Take back what is set here".into()),
+                )
+                .position(tooltip::Position::Bottom)
+                ._boxed(),
+                false => space().width(RESET)._boxed(),
+            };
             // A graph can run once for each element of what is linked.
             let middle: Element<'_, Message> = if self.document.can_be_each(node, &port.name) {
                 let each = self.document.is_each(node, &port.name);
@@ -2221,7 +2258,7 @@ impl Editor {
                 true => style::field_below,
                 false => style::field_row,
             };
-            rows = rows.push(row(label._boxed(), field, [middle, reset._boxed()]));
+            rows = rows.push(row(label._boxed(), field, [middle, reset]));
             if self.edit_notes {
                 rows = rows.push(self.note_fields(node, Side::Input, port));
             }
@@ -2440,45 +2477,37 @@ impl Editor {
         const INDEX: u32 = 22;
         // As wide as the button which takes an element out.
         const REMOVE: u32 = 24;
-        let Fields {
-            components,
-            elements,
-            cardinality,
-        } = fields;
-        let input = |element: usize, component: usize, stored: &str| -> Element<'_, Message> {
-            let key = (target.clone(), element, component);
-            let typed = self.typing.get(&key);
-            let scalar = components[component].scalar;
-            let invalid = typed.is_some_and(|typed| parse_word(typed, scalar).is_none());
-            let target = target.clone();
-            style::field("", typed.map_or(stored, String::as_str).to_string())
-                .on_input(move |text| Message::Component(target.clone(), element, component, text))
-                .style(style::typed(!invalid))
-                ._boxed()
-        };
+        /// A longer list scrolls by itself.
+        const SHOWN: usize = 12;
+        let quantity = fields.quantity;
         let label = |component: &oneiroi_editor::document::Component| {
             style::small(component.label.clone()).color(look::axis_color(component.axis))
         };
 
-        if cardinality == Cardinality::One {
+        if fields.cardinality == Cardinality::One {
             let mut line = row![].spacing(style::NEAR).align_y(Center);
-            for (index, (component, stored)) in components.iter().zip(&elements[0]).enumerate() {
+            for (index, component) in fields.components.iter().enumerate() {
                 if !component.label.is_empty() {
                     line = line.push(label(component)._boxed());
                 }
-                line = line.push(input(0, index, stored));
+                line = line.push(self.number(&target, &fields, [0, index]));
+            }
+            if !quantity.unit().is_empty() {
+                line = line.push(style::hint(quantity.unit())._boxed());
             }
             return line._boxed();
         }
 
         let mut table = column![].spacing(style::TIGHT);
-        if components
+        let long = fields.len() > SHOWN;
+        if fields
+            .components
             .iter()
             .any(|component| !component.label.is_empty())
-            && !elements.is_empty()
+            && !fields.is_empty()
         {
             let mut header = row![space().width(INDEX)].spacing(style::NEAR);
-            for component in &components {
+            for component in &fields.components {
                 header = header.push(
                     container(label(component))
                         .width(Fill)
@@ -2486,27 +2515,43 @@ impl Editor {
                         ._boxed(),
                 );
             }
-            table = table.push(header.push(space().width(REMOVE)._boxed()));
+            // The rows of a long list end at its scrollbar.
+            let end = if long { style::SCROLLBAR } else { 0.0 };
+            header = header.push(space().width(REMOVE)._boxed());
+            table = table.push(header.padding(iced::Padding::ZERO.right(end))._boxed());
         }
-        for (element, numbers) in elements.iter().enumerate() {
-            let mut line = row![style::hint((element + 1).to_string()).width(INDEX)]
-                .spacing(style::NEAR)
-                .align_y(Center);
-            for (component, stored) in numbers.iter().enumerate() {
-                line = line.push(input(element, component, stored));
-            }
-            line = line.push(
-                style::sign("×", Message::RemoveElement(target.clone(), element))
-                    .width(REMOVE)
-                    ._boxed(),
-            );
-            table = table.push(line);
-        }
-        let count = match elements.len() {
+        let len = fields.len();
+        let count = match len {
             0 => "empty".to_string(),
             1 => "1 element".to_string(),
             len => format!("{len} elements"),
         };
+        let line = {
+            let target = target.clone();
+            move |element: usize| -> Element<'_, Message> {
+                let mut line = row![style::hint((element + 1).to_string()).width(INDEX)]
+                    .spacing(style::NEAR)
+                    .align_y(Center);
+                for index in 0..fields.components.len() {
+                    line = line.push(self.number(&target, &fields, [element, index]));
+                }
+                let remove = Message::RemoveElement(target.clone(), element);
+                line.push(style::sign("×", remove).width(REMOVE)._boxed())
+                    ._boxed()
+            }
+        };
+        if !long {
+            for element in 0..len {
+                table = table.push(line(element));
+            }
+        } else {
+            let offset = self.scrolled.get(&target).copied().unwrap_or(0.0);
+            let scrolled = target.clone();
+            let list = rows(len, offset, line, move |offset| {
+                Message::ListScrolled(scrolled.clone(), offset)
+            });
+            table = table.push(container(list).height(rows::height(SHOWN))._boxed());
+        }
         table = table.push(
             row![
                 space().width(INDEX),
@@ -2514,9 +2559,41 @@ impl Editor {
                 style::hint(count),
             ]
             .spacing(style::GAP)
-            .align_y(Center),
+            .align_y(Center)
+            ._boxed(),
         );
         table.width(Fill)._boxed()
+    }
+
+    /// A field for the number `component` of `element` of `target`, which holds
+    /// `fields`.
+    fn number(
+        &self,
+        target: &Target,
+        fields: &Fields,
+        [element, component]: [usize; 2],
+    ) -> Element<'_, Message> {
+        let scalar = fields.components[component].scalar;
+        let typed = self.typing.get(&(target.clone(), element, component));
+        let valid = typed.is_none_or(|typed| parse_word(typed, scalar).is_some());
+        let leave = Message::Left(target.clone(), element, component);
+        let (typing, dragging) = (target.clone(), target.clone());
+        let field = style::field(
+            "",
+            typed
+                .cloned()
+                .unwrap_or_else(|| fields.text(element, component)),
+        )
+        .on_input(move |text| Message::Component(typing.clone(), element, component, text))
+        .on_submit(leave.clone())
+        .style(style::typed(valid));
+        let number = Number {
+            value: fields.number(element, component),
+            scalar,
+            quantity: fields.quantity,
+        };
+        let drag = move |text| Message::Dragged(dragging.clone(), element, component, text);
+        number_field(field, number, drag, leave)._boxed()
     }
 
     /// Fields for another name of `port` and how this node uses it. Left
@@ -2759,6 +2836,33 @@ mod tests {
         let _ = editor.update(Message::WindowClosed(window));
         assert!(editor.popped.is_empty());
         assert_eq!(panes(&editor).len(), 4);
+    }
+
+    #[test]
+    fn a_dragged_number_is_one_step_and_shows_over_what_was_typed() {
+        let (mut editor, _) = Editor::new();
+        let circle = editor.document.add_node("curve.circle", [0.0, 0.0]);
+        let radius = Target::Input(circle, "radius".into());
+        let text = |editor: &Editor| editor.document.fields(&radius).unwrap().text(0, 0);
+        let typed = |text: &str| Message::Component(radius.clone(), 0, 0, text.into());
+        let dragged = |text: &str| Message::Dragged(radius.clone(), 0, 0, text.into());
+
+        let _ = editor.update(Message::Pressed);
+        let _ = editor.update(typed("-3"));
+        assert_eq!(text(&editor), "0", "as far as it goes");
+        assert!(!editor.typing.is_empty(), "what is typed stays meanwhile");
+        let _ = editor.update(Message::Left(radius.clone(), 0, 0));
+        assert!(editor.typing.is_empty());
+
+        let _ = editor.update(typed("2."));
+        let _ = editor.update(Message::Pressed);
+        for at in ["2.1", "2.2", "2.3"] {
+            let _ = editor.update(dragged(at));
+        }
+        assert_eq!(text(&editor), "2.3");
+        assert!(editor.typing.is_empty());
+        let _ = editor.update(Message::Undo);
+        assert_eq!(text(&editor), "2");
     }
 
     #[test]

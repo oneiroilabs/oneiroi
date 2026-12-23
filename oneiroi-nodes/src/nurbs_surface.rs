@@ -505,12 +505,12 @@ node! {
         version: 1,
         inputs {
             /// How far it is from the middle.
-            port PortDecl::new::<f32>("radius").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("radius").with_default(&[1.0f32]).one() => Size;
             /// Where it starts, in degrees from `x` towards `y`.
-            port PortDecl::new::<f32>("start").with_default(&[-90.0f32]).one();
+            port PortDecl::new::<f32>("start").with_default(&[-90.0f32]).one() => Angle;
             /// Where it ends, in degrees. More than a whole turn from the
             /// start goes around again.
-            port PortDecl::new::<f32>("end").with_default(&[90.0f32]).one();
+            port PortDecl::new::<f32>("end").with_default(&[90.0f32]).one() => Angle;
         }
         outputs {
             /// The arc.
@@ -542,7 +542,7 @@ node! {
             /// The direction of the axis they turn around.
             port PortDecl::new::<Vec3>("axis").with_default(&[Vec3::Y]).one();
             /// How far they turn, in degrees: 360 all the way around.
-            port PortDecl::new::<f32>("angle").with_default(&[360.0f32]).one();
+            port PortDecl::new::<f32>("angle").with_default(&[360.0f32]).one() => Angle;
         }
         outputs {
             /// A surface for each curve.

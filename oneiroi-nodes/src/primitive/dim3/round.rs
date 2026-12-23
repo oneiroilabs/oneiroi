@@ -606,9 +606,9 @@ node! {
         version: 1,
         inputs {
             /// How far it reaches from its axis.
-            port PortDecl::new::<f32>("radius").with_default(&[0.5f32]).one();
+            port PortDecl::new::<f32>("radius").with_default(&[0.5f32]).one() => Size;
             /// How high it goes.
-            port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one() => Size;
             /// Which ends are closed: both, the bottom, the top, or none.
             port PortDecl::new::<u32>("caps").choices(EndCaps::CHOICES);
         }
@@ -655,11 +655,11 @@ node! {
         version: 1,
         inputs {
             /// The radius at the bottom.
-            port PortDecl::new::<f32>("bottom").with_default(&[0.5f32]).one(), "Bottom radius";
+            port PortDecl::new::<f32>("bottom").with_default(&[0.5f32]).one(), "Bottom radius" => Size;
             /// The radius at the top: `0` makes a point.
-            port PortDecl::new::<f32>("top").with_default(&[0.0f32]).one(), "Top radius";
+            port PortDecl::new::<f32>("top").with_default(&[0.0f32]).one(), "Top radius" => Size;
             /// How high it goes.
-            port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("height").with_default(&[1.0f32]).one() => Size;
             /// Which ends are closed: both, the bottom, the top, or none.
             port PortDecl::new::<u32>("caps")
                 .with_default(&[EndCaps::Bottom as u32])

@@ -139,7 +139,7 @@ node! {
         version: 1,
         inputs {
             /// Other seeds give other numbers to the same instances.
-            port PortDecl::new::<u32>("seed").with_default(&[0u32]).one();
+            port PortDecl::new::<u32>("seed").with_default(&[0u32]).one() => Seed;
         }
         outputs {
             /// The number of the instance, for every pixel of it.
@@ -215,10 +215,10 @@ node! {
             /// The file, relative to the project, like `textures/stone.png`.
             port PortDecl::of("image", IMAGE);
             /// How many meters one repeat of the image covers.
-            port PortDecl::new::<f32>("size").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("size").with_default(&[1.0f32]).one() => Size;
             /// How sharply the sides give way to each other where the surface
             /// turns: `1` blends softly, higher values cut more sharply.
-            port PortDecl::new::<f32>("sharpness").with_default(&[4.0f32]).one();
+            port PortDecl::new::<f32>("sharpness").with_default(&[4.0f32]).one() => Factor;
             /// Where the image is laid on: the `world`, or the shape as it was
             /// when its material was set (`rest`).
             port PortDecl::new::<u32>("space").choices(SPACES);
@@ -252,25 +252,25 @@ generic_node! {
             /// The color of the surface, red, green and blue from `0` to `1`.
             port GenericPort::implementing("base_color", VECTOR)
                 .with_default(&[Vec3::new(0.8, 0.8, 0.8)])
-                .one(), "Base Color";
+                .one(), "Base Color" => Color;
             /// How much of the surface is there, from `0` to `1`. Only a mask uses it.
-            port GenericPort::implementing("alpha", NUMBER).with_default(&[1.0f32]).one();
+            port GenericPort::implementing("alpha", NUMBER).with_default(&[1.0f32]).one() => Fraction;
             /// Below which alpha a mask cuts a hole.
-            port GenericPort::exact::<f32>("alpha_cutoff").with_default(&[0.5f32]).one(), "Alpha Cutoff";
+            port GenericPort::exact::<f32>("alpha_cutoff").with_default(&[0.5f32]).one(), "Alpha Cutoff" => Fraction;
             /// `1` for metal, `0` for everything else.
-            port GenericPort::implementing("metallic", NUMBER).with_default(&[0.0f32]).one();
+            port GenericPort::implementing("metallic", NUMBER).with_default(&[0.0f32]).one() => Fraction;
             /// How rough the surface is, from `0` for a mirror to `1` for chalk.
             port GenericPort::implementing("perceptual_roughness", NUMBER)
                 .with_default(&[0.5f32])
-                .one(), "Roughness";
+                .one(), "Roughness" => Fraction;
             /// How much light the surface reflects head on, which is about `0.5`
             /// for most things which are no metal.
-            port GenericPort::implementing("reflectance", NUMBER).with_default(&[0.5f32]).one();
+            port GenericPort::implementing("reflectance", NUMBER).with_default(&[0.5f32]).one() => Fraction;
             /// Light the surface gives off itself, in the same units as its color.
-            port GenericPort::implementing("emissive", VECTOR).with_default(&[Vec3::ZERO]).one();
+            port GenericPort::implementing("emissive", VECTOR).with_default(&[Vec3::ZERO]).one() => Light;
             /// How much of the light from around reaches the surface, from `0` in a
             /// deep crack to `1` out in the open.
-            port GenericPort::implementing("occlusion", NUMBER).with_default(&[1.0f32]).one();
+            port GenericPort::implementing("occlusion", NUMBER).with_default(&[1.0f32]).one() => Fraction;
             /// Whether alpha cuts holes: not at all (`opaque`), or where it is below
             /// the cutoff (`mask`).
             port GenericPort::exact::<u32>("alpha_mode").choices(AlphaMode::CHOICES), "Alpha Mode";
@@ -328,32 +328,32 @@ node! {
         version: 1,
         inputs {
             /// The color of the surface, red, green and blue from `0` to `1`.
-            port PortDecl::new::<Vec3>("base_color").with_default(&[Vec3::new(0.8, 0.8, 0.8)]).one();
+            port PortDecl::new::<Vec3>("base_color").with_default(&[Vec3::new(0.8, 0.8, 0.8)]).one() => Color;
             /// How much of the surface is there, from `0` to `1`. Only a mask uses it.
-            port PortDecl::new::<f32>("alpha").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("alpha").with_default(&[1.0f32]).one() => Fraction;
             /// Below which alpha a mask cuts a hole.
-            port PortDecl::new::<f32>("alpha_cutoff").with_default(&[0.5f32]).one();
+            port PortDecl::new::<f32>("alpha_cutoff").with_default(&[0.5f32]).one() => Fraction;
             /// `1` for metal, `0` for everything else.
-            port PortDecl::new::<f32>("metallic").with_default(&[0.0f32]).one();
+            port PortDecl::new::<f32>("metallic").with_default(&[0.0f32]).one() => Fraction;
             /// How rough the surface is, from `0` for a mirror to `1` for chalk.
-            port PortDecl::new::<f32>("perceptual_roughness").with_default(&[0.5f32]).one();
+            port PortDecl::new::<f32>("perceptual_roughness").with_default(&[0.5f32]).one() => Fraction;
             /// How much light the surface reflects head on, about `0.5` for most
             /// things which are no metal.
-            port PortDecl::new::<f32>("reflectance").with_default(&[0.5f32]).one();
+            port PortDecl::new::<f32>("reflectance").with_default(&[0.5f32]).one() => Fraction;
             /// Light the surface gives off itself.
-            port PortDecl::new::<Vec3>("emissive").with_default(&[Vec3::ZERO]).one();
+            port PortDecl::new::<Vec3>("emissive").with_default(&[Vec3::ZERO]).one() => Light;
             /// How much of the light from around reaches the surface.
-            port PortDecl::new::<f32>("occlusion").with_default(&[1.0f32]).one();
+            port PortDecl::new::<f32>("occlusion").with_default(&[1.0f32]).one() => Fraction;
             /// How far every copy strays from the color, at most: its hue in turns,
             /// its saturation and its value as parts of what they are. Each copy
             /// strays by a random amount of its own.
-            port PortDecl::new::<Vec3>("tint").with_default(&[Vec3::ZERO]).one();
+            port PortDecl::new::<Vec3>("tint").with_default(&[Vec3::ZERO]).one() => Fraction;
             /// The color of the second layer.
-            port PortDecl::new::<Vec3>("layer_color").with_default(&[Vec3::new(0.25, 0.4, 0.15)]).one();
+            port PortDecl::new::<Vec3>("layer_color").with_default(&[Vec3::new(0.25, 0.4, 0.15)]).one() => Color;
             /// How metallic the second layer is.
-            port PortDecl::new::<f32>("layer_metallic").with_default(&[0.0f32]).one();
+            port PortDecl::new::<f32>("layer_metallic").with_default(&[0.0f32]).one() => Fraction;
             /// How rough the second layer is.
-            port PortDecl::new::<f32>("layer_roughness").with_default(&[0.9f32]).one();
+            port PortDecl::new::<f32>("layer_roughness").with_default(&[0.9f32]).one() => Fraction;
             /// Where the second layer is: `none`, where the surface faces up
             /// (`facing`, by how much, from `-1` to `1`), where it is high
             /// (`height`, in meters), or on one `part`.
@@ -362,7 +362,7 @@ node! {
             /// is, or the number of the part.
             port PortDecl::new::<f32>("threshold").with_default(&[0.7f32]).one();
             /// How gradually the layer starts, around the threshold.
-            port PortDecl::new::<f32>("softness").with_default(&[0.1f32]).one();
+            port PortDecl::new::<f32>("softness").with_default(&[0.1f32]).one() => Factor;
             /// Whether alpha cuts holes: not at all (`opaque`), or where it is below
             /// the cutoff (`mask`).
             port PortDecl::new::<u32>("alpha_mode").choices(AlphaMode::CHOICES);

@@ -6,7 +6,7 @@ use oneiroi_core::{
     types::{Trait, TypeInfo},
 };
 use oneiroi_graph::Carried;
-use oneiroi_nodes::meta::label_of;
+use oneiroi_nodes::meta::{Quantity, label_of};
 
 /// What a pin carries, as far as it is known.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,6 +57,8 @@ pub struct PortView {
     /// The type of the default of an input which takes a trait, like a
     /// number which can be one per pixel too: what is typed in is one.
     pub default_ty: Option<TypeInfo>,
+    /// What the numbers of an input are.
+    pub quantity: Quantity,
     /// What an output carries in this graph, as far as it runs, and an output of
     /// the graph gets: a part for each type and material.
     pub parts: Vec<Carried>,
@@ -75,6 +77,7 @@ impl PortView {
             required: false,
             choices: Vec::new(),
             default_ty: None,
+            quantity: Quantity::Number,
             parts: Vec::new(),
         }
     }

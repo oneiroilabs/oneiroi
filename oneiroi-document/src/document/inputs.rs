@@ -2,10 +2,11 @@
 
 use oneiroi_core::{material::IMAGE, node::Cardinality, types::TypeInfo};
 use oneiroi_graph::{Input, NodeId, Value};
+use oneiroi_nodes::meta::Quantity;
 
 use crate::{
     Fields, Host, PinType, Target, components, format_value, parse_value, parse_word,
-    values::{format_word, value_words, words_to_value},
+    values::{limited, value_words, words_to_value},
 };
 
 use super::Document;
@@ -180,25 +181,34 @@ impl<H: Host> Document<H> {
             return None;
         }
         let components = components(&ty)?;
-        let elements = words
-            .chunks_exact(components.len())
-            .map(|element| {
-                element
-                    .iter()
-                    .zip(&components)
-                    .map(|(word, c)| format_word(*word, c.scalar))
-                    .collect()
-            })
-            .collect();
         Some(Fields {
             components,
-            elements,
+            words,
             cardinality,
+            quantity: self.quantity(target),
         })
     }
 
-    /// Sets one number of one element of `target` from text. Returns
-    /// whether the text is a number of its kind.
+    /// What the numbers of `target` are.
+    fn quantity(&self, target: &Target) -> Quantity {
+        match target {
+            Target::Input(node, input) => self
+                .view(*node)
+                .and_then(|view| view.inputs.iter().find(|port| port.name == *input))
+                .map_or(Quantity::Number, |port| port.quantity),
+            Target::Param(name) => self.param_quantity(self.graph(), name, 0),
+        }
+    }
+
+    /// Whether anything is set on an input, or linked to it.
+    pub fn is_set(&self, node: NodeId, input: &str) -> bool {
+        self.graph()
+            .node(node)
+            .is_some_and(|node| node.inputs.contains_key(input))
+    }
+
+    /// Sets one number of one element of `target` from text, or the closest one its
+    /// [`Quantity`] allows. Returns whether the text is a number of its kind.
     pub fn set_component(
         &mut self,
         target: &Target,
@@ -218,7 +228,8 @@ impl<H: Host> Document<H> {
         ) else {
             return false;
         };
-        match parse_word(text, c.scalar) {
+        let parsed = parse_word(text, c.scalar);
+        match parsed.map(|word| limited(word, c.scalar, self.quantity(target))) {
             Some(parsed) if parsed == *word => true,
             Some(parsed) => {
                 *word = parsed;

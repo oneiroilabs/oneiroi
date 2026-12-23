@@ -557,7 +557,7 @@ generic_node! {
         category: "Value",
         inputs {
             /// How far from `a` towards `b`.
-            port GenericPort::implementing("factor", NUMBER).with_default(&[0.5f32]);
+            port GenericPort::implementing("factor", NUMBER).with_default(&[0.5f32]) => Fraction;
             /// What a factor of `0` gives.
             port GenericPort::implementing("a", VECTOR).with_default(&[Vec3::ZERO]);
             /// What a factor of `1` gives.
