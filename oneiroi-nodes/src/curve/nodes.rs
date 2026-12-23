@@ -1030,7 +1030,11 @@ pub fn register(registry: &mut NodeRegistry) {
 
 #[cfg(test)]
 mod tests {
-    use oneiroi_core::{engine::Engine, program::ProgramBuilder};
+    use oneiroi_core::{
+        compute::{Memory, compute},
+        engine::Engine,
+        program::ProgramBuilder,
+    };
 
     use super::*;
     use crate::curve::nurbs::{CubicNurbs, clamped_uniform_knots};
@@ -1186,7 +1190,9 @@ mod tests {
         let mut checked = 0;
         for node in registry.iter() {
             for kernel in node.gpu {
-                oneiroi_core::compute::compute(node, kernel).unwrap_or_else(|e| panic!("{e}"));
+                for memory in [Memory::Pages, Memory::Arena] {
+                    compute(node, kernel, memory).unwrap_or_else(|e| panic!("{e}"));
+                }
                 checked += 1;
             }
         }

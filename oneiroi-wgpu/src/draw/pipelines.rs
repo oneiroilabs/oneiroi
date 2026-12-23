@@ -8,6 +8,7 @@ use std::{
 };
 
 use oneiroi_core::{
+    background::Background,
     material::{Faces, MaterialSettings},
     node::{Drawable, Topology},
     wgsl::ShaderError,
@@ -25,10 +26,7 @@ use super::{
     prepare::Preparing,
     scatter::ScatterPipelines,
 };
-use crate::{
-    background::{Background, PipelineCache},
-    images::materials_layout,
-};
+use crate::{background::PipelineCache, images::materials_layout};
 
 /// Which of the shaders of a type something is drawn with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

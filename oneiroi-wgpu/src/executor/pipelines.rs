@@ -4,12 +4,13 @@
 use std::collections::{HashMap, HashSet};
 
 use oneiroi_core::{
-    compute::{compute, stage_entry},
+    background::Background,
+    compute::{Memory, compute, stage_entry},
     node::{DeviceCaps, GpuKernel, NodeDef},
     wgsl::ShaderError,
 };
 
-use crate::background::{Background, PipelineCache};
+use crate::background::PipelineCache;
 
 use super::GpuExecutor;
 
@@ -25,7 +26,7 @@ fn build_pipeline(
     let Some(kernel) = node.gpu_kernel(caps) else {
         return Ok(None);
     };
-    let shader = compute(node, kernel)?;
+    let shader = compute(node, kernel, Memory::Pages)?;
     let stages = kernel
         .stages
         .iter()

@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 
 use oneiroi_core::{
-    compute::{CALL_WINDOW, GATHER},
+    compute::{CALL_WINDOW, Memory, gather},
     store::Handle,
 };
 
@@ -78,7 +78,7 @@ impl GpuExecutor {
             &pipeline_layout,
             None,
             "Oneiroi Gather",
-            GATHER,
+            &gather(Memory::Pages),
             "main",
         )
         .inspect_err(|error| eprintln!("oneiroi: no kernels on this device: {error}"))

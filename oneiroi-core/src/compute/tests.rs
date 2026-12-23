@@ -67,7 +67,7 @@ const GROW: &str = "
 #[test]
 fn the_shader_around_a_kernel_compiles() {
     let (node, kernel) = node(GROW);
-    let shader = compute(&node, &kernel).unwrap().wgsl;
+    let shader = compute(&node, &kernel, Memory::Pages).unwrap().wgsl;
 
     // The type is declared once, without its padding.
     assert_eq!(shader.matches("struct Particle {").count(), 1);
@@ -76,7 +76,10 @@ fn the_shader_around_a_kernel_compiles() {
     assert!(shader.contains("fn in_particles(index: u32) -> Particle"));
     assert!(shader.contains("fn in_scale(index: u32) -> f32"));
     // A call names where both inputs are and where the output goes.
-    assert_eq!(compute(&node, &kernel).unwrap().call_words, 9);
+    assert_eq!(
+        compute(&node, &kernel, Memory::Pages).unwrap().call_words,
+        9
+    );
     assert!(shader.contains("call = group.y * 9u;"));
     // 21 words per particle: the padding is skipped when reading and
     // zeroed when writing.
@@ -133,7 +136,7 @@ fn structs_can_be_made_of_structs() {
         work: crate::cost::write,
         stages: &[],
     };
-    let shader = compute(&node, &kernel).unwrap().wgsl;
+    let shader = compute(&node, &kernel, Memory::Pages).unwrap().wgsl;
 
     // The inner struct is declared once and before the outer one.
     assert_eq!(shader.matches("struct Particle {").count(), 1);
@@ -147,7 +150,7 @@ fn structs_can_be_made_of_structs() {
 #[test]
 fn a_broken_kernel_is_reported_with_its_node() {
     let (node, kernel) = node("fn grow(index: u32) -> Particle { return in_nothing(index); }");
-    let Err(ShaderError::Invalid { node, message }) = compute(&node, &kernel) else {
+    let Err(ShaderError::Invalid { node, message }) = compute(&node, &kernel, Memory::Pages) else {
         panic!("the kernel calls a function which does not exist");
     };
     assert_eq!(node, "test.grow");
@@ -156,14 +159,16 @@ fn a_broken_kernel_is_reported_with_its_node() {
     // A kernel of the wrong type does not get past the validation.
     let (node, kernel) = self::node("fn grow(index: u32) -> f32 { return 1.0; }");
     assert!(matches!(
-        compute(&node, &kernel),
+        compute(&node, &kernel, Memory::Pages),
         Err(ShaderError::Invalid { .. })
     ));
 }
 
 #[test]
 fn the_gather_shader_compiles() {
-    validate_with("gather", GATHER, bindless()).unwrap();
+    for memory in [Memory::Pages, Memory::Arena] {
+        validate_with("gather", &gather(memory), memory.capabilities()).unwrap();
+    }
 }
 
 #[test]
@@ -171,7 +176,7 @@ fn every_output_needs_an_entry() {
     let (mut node, kernel) = node(GROW);
     node.outputs = &[];
     assert_eq!(
-        compute(&node, &kernel).unwrap_err(),
+        compute(&node, &kernel, Memory::Pages).unwrap_err(),
         ShaderError::Outputs {
             node: "test.grow",
             found: 1
@@ -219,7 +224,7 @@ fn groups_can_be_read_and_made() {
         work: crate::cost::write,
         stages: &[],
     };
-    let shader = compute(&node, &kernel).unwrap();
+    let shader = compute(&node, &kernel, Memory::Pages).unwrap();
     // The values and their offsets, and where the output goes.
     assert_eq!(shader.call_words, 9);
     assert!(shader.wgsl.contains("fn main_0(") && shader.wgsl.contains("fn main_1("));

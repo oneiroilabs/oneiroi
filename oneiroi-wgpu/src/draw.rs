@@ -30,12 +30,9 @@ use std::{
 };
 
 use glam::{Affine3A, Mat4, Vec3};
-use oneiroi_core::{node::Drawable, wgsl::ShaderError};
+use oneiroi_core::{background::Background, node::Drawable, wgsl::ShaderError};
 
-use crate::{
-    background::{Background, PipelineCache},
-    images::Images,
-};
+use crate::{background::PipelineCache, images::Images};
 use oneiroi_shaders::LodColors;
 
 use self::{
