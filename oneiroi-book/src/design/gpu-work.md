@@ -37,8 +37,8 @@ count depends on the length of the curve.
   split the work up.
 - **Small work stays on the CPU:** calls of a node whose inputs the CPU has run
   there if it is [done sooner](./cost.md). An edit of a fence of 10 pickets
-  took 44 µs with small work on the CPU and 565 µs all on the device, one of
-  the palace 365 and 577 µs.
+  takes 52 µs this way and 736 µs all on the device, one of the palace 128
+  and 608 µs.
 - **Uneven calls:** a dispatch gives every call as many workgroups as its
   largest one. It is split only where that saves more empty
   workgroups than start in the time another dispatch costs (5 to 8 µs), about
