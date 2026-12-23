@@ -16,7 +16,7 @@ use std::{
 
 use crate::{
     run::Clocks,
-    times::{HOLD, TIMES},
+    times::{self, HOLD, STATE, TIMES},
 };
 
 #[derive(Clone)]
@@ -36,7 +36,8 @@ pub struct Job {
     pub dispatches: u32,
     /// How long the benchmark draws before it is captured, until its
     /// shaders are compiled. Without one, twice as long as it took to
-    /// measure: it had compiled them by then.
+    /// measure: it had compiled them by then. Longer if it says that it had
+    /// not settled.
     pub warm: Option<Duration>,
     /// How long to wait for a capture after that.
     pub patience: Duration,
@@ -61,8 +62,8 @@ pub struct Timed {
 
 /// The shortest time a benchmark draws before it is captured.
 const LEAST_WARM: Duration = Duration::from_secs(3);
-/// How often a capture is taken again which does not hold a whole frame,
-/// with twice the dispatches and twice as long to compile each time.
+/// How often a capture is taken again: with twice the dispatches if it does
+/// not hold a whole frame, and later if the benchmark had not settled.
 const AGAIN: u32 = 3;
 /// How often to look whether a capture is there.
 const LOOK: Duration = Duration::from_millis(200);
@@ -269,7 +270,8 @@ fn time_once(job: &Job, start: u32) -> Result<Option<PathBuf>, String> {
 /// counts the passes of a frame which are not in a capture. It is taken
 /// again with more dispatches then, as the panel counts those and knows
 /// nothing of frames, until none is missing or more brought nothing new: a
-/// pass without any work is in no capture.
+/// pass without any work is in no capture. One of a benchmark which had not
+/// settled is taken again later.
 pub fn capture(
     job: &Job,
     took: Duration,
@@ -289,7 +291,16 @@ pub fn capture(
         let mut before = None;
         for left in (0..=AGAIN).rev() {
             eprintln!("capturing {}", target.display());
-            capture_once(job, detail, span, &target)?;
+            let settled = capture_once(job, detail, span, &target)?;
+            if let Some(after) = settled.filter(|&after| after > span.warm) {
+                if left == 0 {
+                    let warm = span.warm.as_secs_f64();
+                    return Err(format!("it has not settled after {warm:.0} s"));
+                }
+                // How long it takes varies.
+                span.warm = after * 3 / 2;
+                continue;
+            }
             let lacks = missing(&target)?;
             if lacks <= never {
                 break;
@@ -302,16 +313,24 @@ pub fn capture(
             before = Some(lacks);
             // Those after it start with what was enough.
             span.dispatches *= 2;
-            span.warm *= 2;
         }
         captures.push(target);
     }
     Ok(captures)
 }
 
-fn capture_once(job: &Job, detail: Detail, span: Span, target: &Path) -> Result<(), String> {
-    // One of an earlier run would pass for this one.
+/// Takes one capture into `target`, and after how long the benchmark had
+/// settled, if it says so.
+fn capture_once(
+    job: &Job,
+    detail: Detail,
+    span: Span,
+    target: &Path,
+) -> Result<Option<Duration>, String> {
+    // Those of an earlier run would pass for this one.
+    let state = target.with_extension("state");
     remove(target)?;
+    remove(&state)?;
     // The panel first: it has to be there when the driver looks for it.
     let mut panel = Running(spawn(
         Command::new(&job.panel)
@@ -326,6 +345,7 @@ fn capture_once(job: &Job, detail: Detail, span: Span, target: &Path) -> Result<
         Command::new(&job.benchmark)
             .args(&job.args)
             .env(HOLD, hold.as_secs().max(1).to_string())
+            .env(STATE, &state)
             // Labels its passes, which is all a capture knows them by.
             .env("WGPU_DEBUG", "1")
             .env_remove(TIMES),
@@ -333,28 +353,49 @@ fn capture_once(job: &Job, detail: Detail, span: Span, target: &Path) -> Result<
     let from = Instant::now();
     let mut size = 0;
     let mut grown = Instant::now();
+    let mut captured = false;
+    let mut settled = None;
     while from.elapsed() < hold {
         std::thread::sleep(LOOK);
+        let said = std::fs::read_to_string(&state);
+        if settled.is_none() && said.as_deref().is_ok_and(|said| said == times::SETTLED) {
+            settled = Some(from.elapsed());
+        }
+        if captured {
+            // Still there only to say when it settles.
+            match settled {
+                Some(_) => return Ok(settled),
+                None => continue,
+            }
+        }
         let now = std::fs::metadata(target).map_or(0, |file| file.len());
         if now != size {
             size = now;
             grown = Instant::now();
         } else if size > 0 && grown.elapsed() >= SETTLED {
-            return Ok(());
+            captured = true;
         }
         if let Ok(Some(status)) = panel.0.try_wait() {
             // Done, or it gave up, which waiting would not change. It may
             // have written the file just now.
             let written = std::fs::metadata(target).is_ok_and(|file| file.len() > 0);
-            return match (written, status.success()) {
-                (true, true) => Ok(()),
-                _ => Err(format!(
+            if !written || !status.success() {
+                return Err(format!(
                     "the panel stopped without a capture ({status}); what it says is above. A RadeonDeveloperService left over from before has to be ended first"
-                )),
-            };
+                ));
+            }
+            captured = true;
+        }
+        // Not every benchmark says how far it is.
+        if captured && (settled.is_some() || said.is_err()) {
+            return Ok(settled);
         }
     }
-    Err(format!("no capture after {} s", hold.as_secs()))
+    let hold = hold.as_secs();
+    Err(match captured {
+        true => format!("it has not settled after {hold} s"),
+        false => format!("no capture after {hold} s"),
+    })
 }
 
 /// Waits until `panel` says that it is ready, or for as long as it may

@@ -71,7 +71,8 @@ The times go to `frames/`, a file per GPU. Commit it with the branch: its
 history shows how they changed. `--only <text>` checks only cases with that in
 their name, `--base <branch>` compares with another branch. Without `--panel`
 (or `ONEIROI_PERF_PANEL`) it only times: the clocks are not held, and nothing
-is captured or kept.
+is captured or kept. Nor are times kept while there are changes which are not
+committed. It exits with 2 if something got slower.
 
 ## Why a frame takes as long as it does
 
@@ -97,4 +98,5 @@ waves or cache hits, is listed with it.
 Any benchmark can be measured which draws one case and heeds two
 variables: with `ONEIROI_PERF_TIMES` it writes the `Times` of its passes to
 that file and exits, with `ONEIROI_PERF_HOLD` it draws for that many
-seconds and exits.
+seconds and exits. `Hold` does the latter, and says when all shaders are
+compiled, as a capture before that shows another frame.

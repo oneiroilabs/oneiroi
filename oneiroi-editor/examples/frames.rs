@@ -19,7 +19,7 @@ use oneiroi_editor::{
     document::Document,
     preview::{CameraState, Detail, Preview, PreviewPipeline},
 };
-use oneiroi_perf::times::{HOLD, TIMES, Times};
+use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::orbit::OrbitCamera;
 use oneiroi_wgpu::shader::LodColors;
 
@@ -184,6 +184,10 @@ impl Bench {
         let mut session = self.preview.session.lock().unwrap();
         let (center, radius) = session.bounds().expect("the graph shows something");
         session.framed = Some((self.preview.frame, view.camera(center, radius)));
+        drop(session);
+        for _ in 0..WARM {
+            self.frame();
+        }
     }
 
     /// The passes of [`FRAMES`] frames.
@@ -213,6 +217,7 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    let hold = Hold::asked();
     let mut document = Document::example();
     if document.current() != graph && !document.open(&graph) {
         eprintln!("there is no graph `{graph}`: {:?}", document.graphs());
@@ -252,12 +257,8 @@ fn main() {
         queue,
     };
     bench.settle(view);
-    if let Ok(held) = std::env::var(HOLD) {
-        let seconds = held.parse().expect("seconds to hold the case for");
-        let until = Instant::now() + Duration::from_secs(seconds);
-        while Instant::now() < until {
-            bench.frame();
-        }
+    if let Some(hold) = hold {
+        hold.draw(|| bench.frame());
         return;
     }
     let times = bench.measure(format!("{} {:?}", info.name, info.backend));

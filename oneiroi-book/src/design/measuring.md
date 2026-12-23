@@ -31,6 +31,13 @@
     said to maybe be slower, to be measured again on an idle PC.
   - The panel counts dispatches and not frames. A capture is taken again with
     more of them until it has every pass the timestamps have.
+  - A benchmark says when its shaders are compiled, and is captured again later
+    if it was too early. The profiler slows compiling down: twice the time of a
+    start was not enough for the meadow, whose two captures then showed
+    different frames.
+  - The profiler captures at its own clocks, about 1.6 times as fast as the
+    held ones. Captures are never compared with timestamps because of that
+    either.
   - The times go to `benchmarks/frames` and into git. Small losses, each below
     what a check reports, add up there where they can be seen.
 - **A sum of passes is not a frame.** 24 ms of copies between the passes stayed
