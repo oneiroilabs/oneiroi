@@ -1,0 +1,288 @@
+//! What runs and draws every instance.
+
+use std::{cell::RefCell, collections::HashMap};
+
+use godot::{
+    classes::{Camera3D, EditorInterface, Engine as Godot, ProjectSettings, RenderingServer},
+    prelude::*,
+};
+use oneiroi::{
+    engine::{Engine, Executor, Instance},
+    node::NodeRegistry,
+    nodes,
+    program::ProgramId,
+};
+
+use crate::{
+    device::GodotExecutor,
+    draw::{ShownId, SurfaceStage},
+    library::OneiroiLibrary,
+};
+
+/// How many words of results nobody shows anymore are kept: 256 MiB.
+const BUDGET_WORDS: u64 = 1 << 26;
+
+/// `rendering/driver/threads/thread_model`: drawing on a thread of its own.
+const SEPARATE: i64 = 2;
+
+/// Where a node is and whether it is seen.
+#[derive(Debug, Clone, Copy)]
+pub struct Placed {
+    pub scenario: Rid,
+    pub world: Transform3D,
+    pub visible: bool,
+}
+
+struct Shown {
+    instance: Instance,
+    id: ShownId,
+    placed: Placed,
+    changed: bool,
+}
+
+/// One for everything which is shown, as graphs share what they have in common.
+pub struct Runtime {
+    // Dropped first: it draws what the engine has.
+    stage: SurfaceStage,
+    engine: Engine<GodotExecutor>,
+    registry: NodeRegistry,
+    /// By the node which shows it.
+    shown: HashMap<InstanceId, Shown>,
+    /// The programs of graphs, by the library, its revision and the name.
+    programs: HashMap<(InstanceId, u64, String), ProgramId>,
+    /// Whether something changed since the last [`Runtime::update`].
+    due: bool,
+    prepare: Callable,
+}
+
+enum State {
+    /// Nothing was shown yet.
+    Idle,
+    /// Godot has nothing we can draw with, which was said.
+    Unable,
+    Running(Box<Runtime>),
+}
+
+// Godot draws and calls nodes on the main thread.
+thread_local! {
+    static STATE: RefCell<State> = const { RefCell::new(State::Idle) };
+}
+
+impl Runtime {
+    fn new() -> Result<Self, String> {
+        let threads = ProjectSettings::singleton()
+            .get_setting("rendering/driver/threads/thread_model")
+            .try_to::<i64>();
+        if threads.is_ok_and(|threads| threads == SEPARATE) {
+            return Err("nothing is drawn with rendering on a separate thread".into());
+        }
+        let mut server = RenderingServer::singleton();
+        let Some(rd) = server.get_rendering_device() else {
+            return Err("only the renderers Forward+ and Mobile can draw graphs".into());
+        };
+        let mut registry = NodeRegistry::new();
+        nodes::register(&mut registry);
+        let mut executor = GodotExecutor::new(rd);
+        executor.compile_in_background(registry.iter());
+        let stage = SurfaceStage::new(&executor).map_err(|error| error.to_string())?;
+        let prepare = Callable::from_fn("oneiroi_prepare", |_| {
+            Runtime::running(Runtime::prepare);
+        });
+        server.connect("frame_pre_draw", &prepare);
+        Ok(Self {
+            stage,
+            engine: Engine::new(executor),
+            registry,
+            shown: HashMap::new(),
+            programs: HashMap::new(),
+            due: false,
+            prepare,
+        })
+    }
+
+    /// Calls `run` with the runtime, which is there from the first time on. `None`
+    /// where graphs can't be drawn, which is an error the first time.
+    pub fn with<R>(run: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        STATE.with_borrow_mut(|state| {
+            if let State::Idle = state {
+                *state = match Self::new() {
+                    Ok(runtime) => State::Running(Box::new(runtime)),
+                    Err(error) => {
+                        godot_error!("oneiroi: {error}");
+                        State::Unable
+                    }
+                };
+            }
+            match state {
+                State::Running(runtime) => Some(run(runtime)),
+                State::Idle | State::Unable => None,
+            }
+        })
+    }
+
+    /// Like [`Runtime::with`], but only once something was shown.
+    pub fn running<R>(run: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        STATE.with_borrow_mut(|state| match state {
+            State::Running(runtime) => Some(run(runtime)),
+            State::Idle | State::Unable => None,
+        })
+    }
+
+    /// Frees everything, before Godot does so with its device.
+    pub fn stop() {
+        let state = STATE.replace(State::Idle);
+        if let State::Running(runtime) = state {
+            RenderingServer::singleton().disconnect("frame_pre_draw", &runtime.prepare);
+        }
+    }
+
+    /// Shows the graph `name` for `node`, in place of what it showed before, with these
+    /// parameters and all others as the graph has them. A graph which is broken changes
+    /// nothing.
+    pub fn show<'a>(
+        &mut self,
+        node: InstanceId,
+        library: &Gd<OneiroiLibrary>,
+        name: &str,
+        params: impl Iterator<Item = (&'a str, Vec<u32>)>,
+        placed: Placed,
+    ) -> Result<(), String> {
+        let program = {
+            let id = library.instance_id();
+            let library = library.bind();
+            let key = (id, library.revision(), name.to_string());
+            match self.programs.get(&key) {
+                Some(program) => *program,
+                None => {
+                    let programs = self.engine.programs_mut();
+                    let program = library
+                        .library()
+                        .program(name, &self.registry, programs)
+                        .map_err(|error| error.to_string())?;
+                    self.programs.insert(key, program);
+                    program
+                }
+            }
+        };
+        let mut instance = self.engine.instantiate(program);
+        for (param, words) in params {
+            // A graph can say it has a parameter which its program does not need.
+            let _ = self.engine.set_param_words(&mut instance, param, &words);
+        }
+        let id = match self.shown.remove(&node) {
+            Some(shown) => shown.id,
+            None => self.stage.add(),
+        };
+        let shown = Shown {
+            instance,
+            id,
+            placed,
+            changed: true,
+        };
+        self.shown.insert(node, shown);
+        self.ask();
+        Ok(())
+    }
+
+    pub fn set_param(&mut self, node: InstanceId, param: &str, words: &[u32]) {
+        let Some(shown) = self.shown.get_mut(&node) else {
+            return;
+        };
+        let set = self
+            .engine
+            .set_param_words(&mut shown.instance, param, words);
+        if set.is_ok() {
+            shown.changed = true;
+            self.ask();
+        }
+    }
+
+    pub fn place(&mut self, node: InstanceId, placed: Placed) {
+        if let Some(shown) = self.shown.get_mut(&node) {
+            shown.placed = placed;
+            self.stage.place(shown.id, placed.world, placed.visible);
+        }
+    }
+
+    pub fn remove(&mut self, node: InstanceId) {
+        if let Some(shown) = self.shown.remove(&node) {
+            self.stage.remove(shown.id);
+            self.ask();
+        }
+    }
+
+    /// Runs [`Runtime::update`] before the next frame, once for all changes until then.
+    /// Not while Godot draws: the editor only draws again if something it knows of
+    /// changed, like an instance.
+    fn ask(&mut self) {
+        if !self.due {
+            self.due = true;
+            let update = Callable::from_fn("oneiroi_update", |_| {
+                Runtime::running(Runtime::update);
+            });
+            update.call_deferred(&[]);
+        }
+    }
+
+    /// Runs every graph which changed.
+    fn update(&mut self) {
+        self.due = false;
+        let changed = self.shown.values_mut().filter(|shown| shown.changed);
+        self.engine
+            .evaluate(changed.map(|shown| &mut shown.instance));
+        self.engine.executor_mut().submit();
+        for shown in self.shown.values_mut().filter(|shown| shown.changed) {
+            shown.changed = false;
+            self.stage.show(
+                shown.id,
+                &mut self.engine,
+                &self.registry,
+                &shown.instance,
+                shown.placed.scenario,
+            );
+            let Placed { world, visible, .. } = shown.placed;
+            self.stage.place(shown.id, world, visible);
+        }
+        let shown = || self.shown.values().map(|shown| shown.instance.program());
+        self.programs
+            .retain(|_, program| shown().any(|used| used == *program));
+        self.engine.programs_mut().retain(shown());
+        self.engine.end_frame(BUDGET_WORDS);
+    }
+
+    /// Finds what the camera sees, right before Godot draws.
+    fn prepare(&mut self) {
+        let Some((camera, size)) = self.camera() else {
+            return;
+        };
+        self.stage.prepare(self.engine.executor(), &camera, size);
+    }
+
+    /// The one which is looked through, and how many pixels it has.
+    fn camera(&self) -> Option<(Gd<Camera3D>, Vector2)> {
+        let viewport = match Godot::singleton().is_editor_hint() {
+            // The camera somebody edits with, and not the ones of the scene.
+            true => EditorInterface::singleton()
+                .get_editor_viewport_3d()?
+                .upcast(),
+            false => {
+                let mut nodes = self.shown.keys();
+                nodes.find_map(|node| {
+                    let node: Gd<Node> = Gd::try_from_instance_id(*node).ok()?;
+                    node.get_viewport()
+                })?
+            }
+        };
+        let camera = viewport.get_camera_3d()?;
+        Some((camera, viewport.get_visible_rect().size))
+    }
+
+    /// See [`SurfaceStage::drawn`].
+    #[cfg(feature = "check")]
+    pub fn drawn(&mut self, node: InstanceId) -> (u32, u32) {
+        match self.shown.get(&node) {
+            Some(shown) => self.stage.drawn(shown.id),
+            None => (0, 0),
+        }
+    }
+}

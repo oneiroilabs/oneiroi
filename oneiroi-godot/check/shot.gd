@@ -33,8 +33,8 @@ func _init() -> void:
 	camera.fov = 45
 	view.add_child(camera)
 	camera.look_at_from_position(Vector3(numbers[0], numbers[1], numbers[2]), Vector3(numbers[3], numbers[4], numbers[5]))
-	var shown: Node3D = ClassDB.instantiate("OneiroiShow")
-	shown.graph = args[0]
+	var shown: Node3D = ClassDB.instantiate("OneiroiInstance")
+	shown.library = ClassDB.class_call_static("OneiroiCheck", "example", args[0])
 	view.add_child(shown)
 	for i in 4:
 		await process_frame

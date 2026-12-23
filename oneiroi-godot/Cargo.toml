@@ -21,7 +21,8 @@ godot = { git = "https://github.com/godot-rust/gdext", rev = "0d0db0ac0a22dd34a6
     "api-4-8",
     "experimental-threads",
 ] }
-oneiroi = { path = "../oneiroi" }
+oneiroi = { path = "../oneiroi", features = ["meta"] }
+oneiroi-document = { path = "../oneiroi-document" }
 naga = { version = "30", features = ["wgsl-in", "spv-out", "glsl-out"] }
 bytemuck = "1"
 

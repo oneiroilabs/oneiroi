@@ -19,7 +19,7 @@ var failed := 0
 
 
 func _init() -> void:
-	if not ClassDB.class_exists("OneiroiShow"):
+	if not ClassDB.class_exists("OneiroiCheck"):
 		printerr("Build the plugin with --features check first")
 		quit(1)
 		return
@@ -104,8 +104,8 @@ func sphere() -> void:
 
 
 func show(graph: String, at := Transform3D.IDENTITY) -> Node3D:
-	var shown: Node3D = ClassDB.instantiate("OneiroiShow")
-	shown.graph = graph
+	var shown: Node3D = ClassDB.instantiate("OneiroiInstance")
+	shown.library = ClassDB.class_call_static("OneiroiCheck", "example", graph)
 	shown.transform = at
 	view.add_child(shown)
 	return shown

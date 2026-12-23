@@ -66,6 +66,7 @@ pub(super) struct Value {
     /// Center and radius.
     bounds: (Vec3, f32),
     world: Transform3D,
+    visible: bool,
     /// The words of the arena it reads, and whether the image has them already.
     ranges: Vec<(u32, u32)>,
     copied: bool,
@@ -89,6 +90,7 @@ impl Value {
             surfaces: None,
             bounds: (Vec3::ZERO, 0.0),
             world: Transform3D::IDENTITY,
+            visible: true,
             ranges: Vec::new(),
             copied: false,
             looked: None,
@@ -117,10 +119,12 @@ impl Value {
         true
     }
 
-    pub fn set_world(&mut self, world: Transform3D) {
-        self.world = world;
+    pub fn set_world(&mut self, world: Transform3D, visible: bool) {
+        (self.world, self.visible) = (world, visible);
+        let mut server = RenderingServer::singleton();
         for surface in self.surfaces.iter().flatten() {
-            RenderingServer::singleton().instance_set_transform(surface.instance, world);
+            server.instance_set_transform(surface.instance, world);
+            server.instance_set_visible(surface.instance, visible);
         }
     }
 
@@ -298,6 +302,9 @@ impl Value {
         let (Some(place), Some(surfaces)) = (&self.place, &mut self.surfaces) else {
             return;
         };
+        if !self.visible {
+            return;
+        }
         let camera = view.clip_from_world * matrix(self.world);
         let one_sided = self.faces == Faces::Front;
         let (sun, pixels) = around_all(camera, self.bounds, view.viewport[1]);

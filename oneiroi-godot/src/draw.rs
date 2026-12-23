@@ -86,7 +86,6 @@ impl SurfaceStage {
         registry: &NodeRegistry,
         instance: &Instance,
         scenario: Rid,
-        world: Transform3D,
     ) {
         let items = DrawItems::of(engine, registry, instance);
         let (store, executor) = engine.parts_mut();
@@ -140,7 +139,6 @@ impl SurfaceStage {
         }
         for value in &mut values {
             value.place(&mut self.rd, store, executor, &self.grids, scenario);
-            value.set_world(world);
         }
         self.values.insert(id, values);
     }
@@ -165,10 +163,11 @@ impl SurfaceStage {
         shader.clone()
     }
 
-    /// Moves everything `id` shows.
-    pub fn set_world(&mut self, id: ShownId, world: Transform3D) {
+    /// Moves everything `id` shows, and hides it unless it is `visible`. Nothing is
+    /// computed for what is hidden.
+    pub fn place(&mut self, id: ShownId, world: Transform3D, visible: bool) {
         for value in self.values.get_mut(&id).into_iter().flatten() {
-            value.set_world(world);
+            value.set_world(world, visible);
         }
     }
 

@@ -341,6 +341,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneiroi-document"
+version = "0.0.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "oneiroi-core",
+ "oneiroi-graph",
+ "oneiroi-nodes",
+]
+
+[[package]]
 name = "oneiroi-godot"
 version = "0.0.0"
 dependencies = [
@@ -348,6 +359,7 @@ dependencies = [
  "godot",
  "naga",
  "oneiroi",
+ "oneiroi-document",
 ]
 
 [[package]]
@@ -362,12 +374,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oneiroi-meta"
+version = "0.0.0"
+
+[[package]]
 name = "oneiroi-nodes"
 version = "0.0.0"
 dependencies = [
  "bytemuck",
  "glam",
  "oneiroi-core",
+ "oneiroi-meta",
+ "paste",
 ]
 
 [[package]]
@@ -379,6 +397,12 @@ dependencies = [
  "naga",
  "oneiroi-core",
 ]
+
+[[package]]
+name = "paste"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "proc-macro2"

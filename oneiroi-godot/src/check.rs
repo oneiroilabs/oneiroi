@@ -1,12 +1,10 @@
 //! Checks what the nodes make on a device of Godot against the CPU.
 
-mod show;
-
 use godot::{classes::RenderingServer, prelude::*};
 use oneiroi::{
     device::Placing,
     engine::{Engine, Executor, Instance},
-    graph::{Library, examples},
+    graph::{Graph, GraphParam, Library, NodeKind, examples},
     node::{Cardinality, NodeDef, NodeRegistry},
     nodes,
     program::{ProgramBuilder, ProgramId, groups_param, prototype_param, total_param},
@@ -14,7 +12,7 @@ use oneiroi::{
     types::Scalar,
 };
 
-use crate::device::GodotExecutor;
+use crate::{device::GodotExecutor, library::OneiroiLibrary};
 
 #[derive(GodotClass)]
 #[class(no_init, base=RefCounted)]
@@ -22,6 +20,32 @@ struct OneiroiCheck {}
 
 #[godot_api]
 impl OneiroiCheck {
+    /// A library with the graph `name`: `sphere`, or an example of ours.
+    #[func]
+    fn example(name: GString) -> Option<Gd<OneiroiLibrary>> {
+        let mut library = Library::new();
+        match name.to_string().as_str() {
+            "sphere" => {
+                let mut graph = Graph::new("sphere");
+                let input = graph.add_node(NodeKind::Input);
+                graph.add_param(GraphParam::new("radius")).ok()?;
+                let sphere = graph.add("surface.sphere");
+                graph.connect(input, "radius", sphere, "radius").ok()?;
+                graph.add_output("surface", sphere, "surface").ok()?;
+                library.insert(graph);
+            }
+            "fence" => {
+                library.insert(examples::fence());
+            }
+            "palace" => library = examples::palace(),
+            "meadow" => library = examples::meadow(),
+            _ => return None,
+        }
+        let mut resource = OneiroiLibrary::new_gd();
+        resource.bind_mut().replace(library);
+        Some(resource)
+    }
+
     /// Whether every node and graph makes on the device what it makes on the CPU.
     /// Says what does not.
     #[func]

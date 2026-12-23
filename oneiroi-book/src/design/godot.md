@@ -1,8 +1,8 @@
 # Godot
 
 `oneiroi-godot` is being ported to the new engine, for Godot 4.8. So far it runs
-nodes on Godot's `RenderingDevice` and draws their surfaces with Godot's light and
-shadows. A node for scenes and the node editor follow. The plugin for the old engine and Godot 4.4 is in `oneiroi-godot-4.4` until the new one
+nodes on Godot's `RenderingDevice`, draws their surfaces with Godot's light and
+shadows, and has a node for scenes. The node editor follows. The plugin for the old engine and Godot 4.4 is in `oneiroi-godot-4.4` until the new one
 can do what its editor does.
 
 The crate is outside of the workspace, with a lock file of its own: only it needs
@@ -80,6 +80,42 @@ Limits:
 - How long it takes on a graphics card was only measured with the prototype
   (`benchmarks/godot.md`).
 
+## Graphs in scenes
+
+A file of our editor whose name ends with `.oni` is a resource of Godot, an
+`OneiroiLibrary`. What is in it is the same as in the files every other host reads: Godot
+only finds what loads a file by its ending, and `.json` is its own. A node
+`OneiroiInstance` shows a graph of a library, or without a name the first which no
+other graph uses.
+
+- **Parameters are properties** of the node, `parameters/height`, so the inspector,
+  animations, undo and scripts work with them as with everything else. What the node
+  editor knows of an input is shown there too: its unit, its limits, its choices, and
+  colors as colors. `oneiroi-document` says so, which is what every editor of ours is
+  built on.
+- **Only what was set is saved** in the scene, so everything else follows the graph when
+  its file changes. A parameter which the graph does not have anymore stays in the scene,
+  in case it comes back.
+- **One runtime for everything shown.** Instances share an engine, a store and
+  shaders. All changes until the next frame are run together. That is done before the
+  frame and not while Godot draws it, as its editor draws only when something it
+  knows of has changed. What the camera sees is found right before Godot draws, at
+  `frame_pre_draw`.
+- **A graph which is broken** says so in the tree of the scene, and what was there before
+  stays.
+
+Limits:
+
+- In the editor, only the first of its four 3D viewports has the right detail.
+- Not with rendering on a separate thread, as everything on the device has to be called
+  from the thread which draws. Not with the Compatibility renderer, which has no
+  `RenderingDevice`. Both are said once as an error.
+- Two nodes which show the same are drawn on their own, each with two instances of
+  Godot.
+- Only numbers, vectors, colors and lists of them can be set. Curves are drawn by hand in
+  the old plugin and come with the handles in the viewport.
+- A surface can't be clicked in the viewport, only the node in the tree.
+
 ## Checking it
 
 `oneiroi-godot/check` is a project which runs the examples of every kernel, the
@@ -93,12 +129,14 @@ cargo build --features check
 godot --path check --import
 godot --path check -s check.gd
 godot --path check -s draw.gd
+godot --path check -s instance.gd
 ```
 
 `draw.gd` draws a turned sphere with its shadow and compares the picture with the same
 sphere as a mesh of Godot. This is how the wrong diffuse light was found. It also draws
 the fence, the palace and the meadow. CI fails when Godot prints an error, since a shader it can't
-compile does not stop it. `shot.gd` saves a picture of a graph from anywhere.
+compile does not stop it. `instance.gd` saves and loads a library and a scene, sets
+parameters and changes the graph under a node. `shot.gd` saves a picture of a graph from anywhere.
 
 From the same camera, the fence and the palace have the same outlines as in our editor:
 of 19000 pixels of the palace, one lies outside. This was compared once by hand, with
@@ -119,3 +157,5 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | A draw for every number of steps, 64 for each side | Every draw of an indirect MultiMesh is a surface of the mesh, which costs Godot time on the CPU also when it is empty. 15 sizes waste few triangles |
 | Writing the points of all pieces into a mesh | Fills memory with what the vertex shader computes from a few words |
 | Hiding what the camera does not see in the shadow maps too | Shadows of what is behind the camera would vanish |
+| Saving every parameter, also one which was not set | A default which changes in the graph would never reach a scene. Godot does this for properties it has no default of, so those which are not set are only shown and not saved |
+| Libraries imported by Godot, like images | An import is a copy in a format of Godot, made for what is slow to read. Reading a graph is not, and the editor has to write the same file |
