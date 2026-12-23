@@ -11,7 +11,7 @@ use crate::shader::{DrawArgs, LodColors};
 use super::{
     AutoDetail, DrawStage, DrawView,
     bound::whole,
-    copies::{Copied, Copies, CopyBindings, Places},
+    copies::{Copied, Copies, CopyBindings, OwnLooks, Places},
     lod::ViewPrepass,
     material::UsedMaterial,
     pipelines::{DrawKey, Kind, MaterialKey, Pass},
@@ -71,7 +71,7 @@ pub(super) struct Preparing<'a> {
     /// `world` in it already, and its light is turned back.
     pub(super) view: &'a DrawView,
     /// See [`Places::looks`].
-    pub(super) looks: &'a [u32],
+    pub(super) looks: OwnLooks<'a>,
 }
 
 /// `view` as it is seen from where what is drawn is itself.
@@ -156,8 +156,13 @@ impl DrawStage {
             drawable: drawable.drawn(),
             view: seen,
             looks: match &source {
-                DrawSource::Places(places) => places.looks,
-                DrawSource::Elements(..) | DrawSource::Copies(_) | DrawSource::Scattered(_) => &[],
+                DrawSource::Places(places) => OwnLooks {
+                    constants: places.looks,
+                    images: places.images,
+                },
+                DrawSource::Elements(..) | DrawSource::Copies(_) | DrawSource::Scattered(_) => {
+                    OwnLooks::default()
+                }
             },
         };
         self.fit_view(preparing);

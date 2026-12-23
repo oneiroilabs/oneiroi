@@ -672,6 +672,9 @@ mod tests {
                 .bake
                 .map(|plan| plan.sizes)
         };
+        // Reading images takes longer than single values do.
+        assert_eq!(bake(&document), None);
+        assert!(document.choose(output, "baking", "bake"));
         assert_eq!(bake(&document), Some([1, 1, 1]));
         let uv = document.add_node("material.surface_uv", [300.0, 300.0]);
         assert!(document.connect(uv, "uv", output, "base_color"));
@@ -723,11 +726,28 @@ mod tests {
             (material.structure, material.bake.map(|plan| plan.forced))
         };
         let (structure, auto) = shown(&document);
-        assert_eq!(auto, Some(false));
+        assert_eq!(auto, None);
         assert!(document.choose(output, "baking", "live"));
         assert_eq!(shown(&document), (structure, None));
         assert!(document.choose(output, "baking", "bake"));
         assert_eq!(shown(&document), (structure, Some(true)));
+        // By itself once it is very expensive.
+        assert!(document.choose(output, "baking", "auto"));
+        let mut place = uv;
+        for _ in 0..3 {
+            let noise = document.add_node("value.noise", [300.0, 200.0]);
+            assert!(document.set_input(noise, "detail", "9"));
+            let port = if place == uv { "uv" } else { "vectors" };
+            assert!(document.connect(place, port, noise, "vectors"));
+            let mix = document.add_node("value.mix", [400.0, 200.0]);
+            assert!(document.connect(noise, "values", mix, "factor"));
+            place = mix;
+        }
+        assert!(document.connect(place, "vectors", output, "base_color"));
+        assert_eq!(shown(&document).1, Some(false));
+        assert!(document.choose(output, "baking", "live"));
+        assert_eq!(shown(&document).1, None);
+        assert!(document.choose(output, "baking", "bake"));
         let position = document.add_node("material.position", [300.0, 400.0]);
         assert!(document.connect(position, "position", output, "emissive"));
         assert_eq!(shown(&document).1, None);
@@ -767,6 +787,7 @@ mod tests {
         };
         assert_eq!(bake(&document), None);
         assert!(document.set_input(noise, "tile", "4"));
+        assert!(document.choose(output, "baking", "bake"));
         assert_eq!(
             bake(&document),
             Some((BakeDomain::Meters, 2.0, [1, 128, 1]))

@@ -78,11 +78,26 @@ shader all baked materials share.
   the instance or the view stays live.
 - **How large** depends on how fine the pattern is, from 64² to 4096², or 1024²
   where lowering can not tell. A bake of 1024² takes 1.3 ms, one of 4096² 12 ms.
-- **How many:** 256 MB of them by default. Those which save the most work per
+- **When it is worth it.** Only where a material is very expensive and a bake is
+  much faster, in the editor and in every engine:
+  - Each function a node calls for a pixel says about how many instructions and
+    image reads it takes, by what lowering knows of its inputs. Noise counts its
+    octaves, and whether it tiles. Only what the material reads counts, and only
+    what is not the same for all pixels.
+  - `Prices` says what both take on a graphics card. They are apart, as what a
+    read takes next to an instruction differs most from card to card.
+  - A bake takes three reads. `BakePlan::is_worth_it` compares, and is the one
+    place which decides. It wants at least 250 ps for each pixel, about 0.5 ms of a
+    picture at 1440p, which is five octaves of noise.
+  - On an RX 7800 XT an octave of noise takes 65 ps for each pixel, 195 if it
+    tiles, and the reads of a bake 15 together (`benchmarks/baking.md`).
+  - It is a guess before anything ran: how many pixels are covered would be a
+    readback, and octaves finer than a pixel are left out where it is drawn.
+- **How many:** 256 MB of them by default. Those which save the most time per
   byte go first. How many pixels a material covers is not counted, as that would
   be a readback.
 - **Material Output can choose:** always live, or always baked outside of the
-  budget.
+  budget, however cheap it is.
 
 ## Light
 
@@ -146,6 +161,8 @@ and patches are drawn in the order of their detail. If glass is needed,
 | `front_facing` to tell the sides apart | Only what picks its own detail has triangles which go around the way its normal says |
 | Our light in the same group as the images | It saved a third bind group, but our light was then another case in every shader, next to that of a host |
 | The camera's place in our own arguments of the light | Every host had to fill in and bind a light of ours only for that. Now the light says where the camera is |
+| Baking all that can be baked | It was that way first. A colour or a gradient costs less than the three images it was baked into, and they take memory |
+| The number of nodes as the cost of a material | It was that way first. Noise of 16 octaves counted as much as an addition |
 | Splitting joins by material | Every node after the join ran once for each material |
 
 ## Next

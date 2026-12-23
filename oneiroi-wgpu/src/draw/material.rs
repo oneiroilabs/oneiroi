@@ -11,7 +11,7 @@ use oneiroi_core::{
 };
 
 use crate::shader::{
-    IMAGE_SLOTS_BINDING, Images as Access, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
+    IMAGE_SLOTS_BINDING, Images as Access, Looks, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS,
     MATERIAL_PAGE_SLOTS_BINDING,
 };
 
@@ -91,15 +91,15 @@ pub(super) struct MaterialShape {
     settings: MaterialSettings,
     constants: u32,
     textures: u32,
-    /// Whether each group of what is copied has constants of its own.
-    looks: bool,
+    /// What of it each value has of its own.
+    looks: Looks,
 }
 
 /// The entry of a constant of a material in the table of a view, see
 /// [`MATERIAL_BINDING`]: which page it is in, and the word it starts at. The
 /// entry of an image has where it is in the array of all images in its first
-/// word. Behind them are the [`Copies::looks`](super::Copies::looks), four to an
-/// entry.
+/// word. Behind them is what each value has of its own, see
+/// [`OwnLooks`](super::copies::OwnLooks).
 pub(super) type ConstantRef = [u32; 4];
 
 /// Every page constants of materials were read from, in the order they
@@ -171,7 +171,7 @@ impl UsedMaterial {
             settings: self.settings,
             constants: self.constants.len() as u32,
             textures: self.images.len() as u32,
-            looks: false,
+            looks: Looks::Same,
         }
     }
 
@@ -435,7 +435,7 @@ impl DrawStage {
         pass: Pass,
     ) -> Option<MaterialKey> {
         let shape = self.used(preparing.index).map(|used| MaterialShape {
-            looks: !preparing.looks.is_empty(),
+            looks: preparing.looks.kind(),
             ..used.shape()
         });
         self.material_key(preparing.device, &preparing.drawable, kind, pass, shape)
@@ -469,7 +469,10 @@ impl DrawStage {
             structure,
             pass,
             images: access,
-            looks: structure != OPAQUE_DEPTH && shape.as_ref().is_some_and(|shape| shape.looks),
+            looks: match &shape {
+                Some(shape) if structure != OPAQUE_DEPTH => shape.looks,
+                _ => Looks::Same,
+            },
             host: self.host_id(pass),
         };
         if let Some(pipeline) = self.materials.get(&key) {
@@ -497,6 +500,37 @@ impl DrawStage {
             background.hurry(&job);
         }
         None
+    }
+
+    /// Whether surfaces of `drawable` can be drawn with `material` right away, where
+    /// each value has `looks` of its own: into a picture, or into a shadow map. What is
+    /// missing for that is compiled on another thread, so ask again in a later frame.
+    pub fn is_material_ready(
+        &mut self,
+        device: &wgpu::Device,
+        drawable: &Drawable,
+        material: &SharedMaterial,
+        looks: Looks,
+        shadow: bool,
+    ) -> bool {
+        let lod = Kind::Lod(match self.mesh_shaders {
+            true => crate::shader::LodMethod::MeshShader,
+            false => crate::shader::LodMethod::VertexPulling,
+        });
+        let pass = match shadow {
+            true => Pass::Depth,
+            false => Pass::Color,
+        };
+        let shape = MaterialShape {
+            wgsl: material.wgsl.clone(),
+            structure: material.structure,
+            settings: material.settings,
+            constants: material.constants,
+            textures: material.textures,
+            looks,
+        };
+        let key = self.material_key(device, drawable, lod, pass, Some(shape));
+        key.is_some()
     }
 
     /// What lights `pass`, see [`MaterialKey::host`].
@@ -546,7 +580,7 @@ impl DrawStage {
                             structure,
                             pass,
                             images: access,
-                            looks: false,
+                            looks: Looks::Same,
                             host: self.host_id(pass),
                         };
                         if self.materials.contains_key(&key)
@@ -686,11 +720,8 @@ impl DrawStage {
         if !used.constant_refs(access, &mut self.pages, &mut pages, &mut table) {
             return None;
         }
-        table.extend(looks.chunks(4).map(|offsets| {
-            let mut entry = [0; 4];
-            entry[..offsets.len()].copy_from_slice(offsets);
-            entry
-        }));
+        let shared: Vec<u32> = used.constants.iter().map(|(_, at)| at.offset).collect();
+        looks.write(&shared, used.images.len(), &mut table);
         let images = self.images.as_ref().expect("made above");
         let slots: Vec<ImageId> = match access {
             Access::Bindless => Vec::new(),

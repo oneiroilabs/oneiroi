@@ -25,8 +25,9 @@ use bevy::{
 use oneiroi::gpu::DrawStage;
 
 use crate::{
-    render::{self, Extracted, Placement, Stages, ViewKind},
-    textures::{GpuTextures, StageTextures},
+    bakes::Bakes,
+    render::{self, Extracted, Placement, Seen, Stages, ViewKind},
+    textures::{GpuTextures, ImageOf, StageTextures},
 };
 
 /// How far a surface may be off in a shadow map, in its texels: more than on
@@ -72,6 +73,11 @@ pub struct Shadows {
 }
 
 impl Shadows {
+    /// What draws into the maps, once there are any.
+    pub fn stage(&mut self) -> Option<&mut DrawStage> {
+        self.stage.as_mut()
+    }
+
     /// Whether it still waits for shaders.
     #[cfg(test)]
     pub fn compiling(&self) -> bool {
@@ -88,7 +94,7 @@ impl Shadows {
 fn prepare(
     mut shadows: ResMut<Shadows>,
     stages: Res<Stages>,
-    extracted: Res<Extracted>,
+    (extracted, bakes): (Res<Extracted>, Res<Bakes>),
     (mut textures, loaded): (ResMut<GpuTextures>, Res<RenderAssets<GpuImage>>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     lights: Query<(Entity, &ExtractedView, Option<&RenderLayers>), With<ShadowView>>,
@@ -118,9 +124,10 @@ fn prepare(
         return;
     };
     let known = &mut shadows.textures;
-    let mut image = |stage: &mut DrawStage, image: Option<AssetId<Image>>| {
+    let mut image = |stage: &mut DrawStage, image: ImageOf| {
         let images = stage.images(device.wgpu_device(), &queue);
-        known.id(image, images, &mut textures, &loaded, (&device, &queue))
+        let from = (&mut *textures, &*loaded, Some(&*bakes));
+        known.id(image, images, from, (&device, &queue))
     };
     let lights: Vec<_> = lights
         .iter()
@@ -138,8 +145,12 @@ fn prepare(
         let first = index;
         let from = render::seen_from(view, view.viewport.zw(), ERROR);
         let seen = |instance: &Placement| instance.casts && instance.layers.intersects(layers);
-        let kind = ViewKind::Shadow;
-        extracted.prepare(stage, &mut index, on, &seen, &from, kind, &mut image);
+        let from = Seen {
+            from: &from,
+            kind: ViewKind::Shadow,
+            bakes: &bakes,
+        };
+        extracted.prepare(stage, &mut index, on, &seen, from, &mut image);
         if index > first {
             shadows.maps.push((*light, first..index));
         }

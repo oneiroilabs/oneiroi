@@ -196,7 +196,7 @@ So entities which **look alike** are drawn at once, in a single view for each
 camera and shadow map:
 
 - **Who looks alike:** entities which show the same types of values, with materials
-  which only differ in values, like a colour. The shapes may differ as well, and so
+  which only differ in values, like a colour, or in the images they read. The shapes may differ as well, and so
   may what they are copies of and how many there are, like the leaves of trees. Each
   look is found once when an entity changes, so that comparing two of them in a
   frame is comparing pointers. Entities also have to throw shadows alike and be on
@@ -245,6 +245,50 @@ By AMD's RDNA Performance Guide:
 - *Avoid just in time compilation of PSOs*: the shader for this is compiled on another
   thread when a camera appears, and nothing waits for it.
 
+## Baked materials
+
+A material which only depends on where on a surface it is can be
+[baked](./materials.md#baking): it is drawn into three images once, and costs three
+reads for each pixel after that, however many nodes it has. The baker is the one of
+the editor, but what is around it is not the same:
+
+- **Baked once for all cameras.** Every camera and the shadow maps have an array of
+  images of their own. Bakes are made outside of them, in the render world, and each
+  camera has them among its images.
+- **Live first.** A material is drawn live until it is baked and every shader which
+  draws it baked is there. So nothing shows a stand-in, and nothing waits. The price
+  is that its own shader is compiled as well.
+- **Only what rests.** A material is baked once it stayed as it is for 10 frames. One
+  which is animated is never baked, or it would be again in every frame.
+- **A few in a frame.** At most eight, and no more texels than one of 1024² has, which
+  takes 1.3 ms. A level full of them is baked over some frames instead of in a long one.
+- **By what it is made of.** Entities with the same material share a bake, whatever
+  graph it is from. What nothing shows is kept for 120 frames.
+- **What is worth it** is [decided by cost](./materials.md#baking), as in the editor.
+  What reads image files is only baked if the graph asks for it with **Bake**: how large
+  they are is not known, so a bake might be coarser.
+- **Not to share a view.** Cheap materials which are built differently would share one if
+  they were baked, but take longer for each pixel. They stay live, with a view each.
+- **`Oneiroi::bake_bytes`** says how much they take at most, 256 MB at first. With 0
+  only what a graph asks for is baked.
+
+**Each value has images of its own.** Otherwise every colour of a baked pattern would
+be a view again. The table of a view has where the images of each value are, behind
+where its constants are, and each pixel reads out of the array by that. Materials which
+were built differently share a view too once they are baked: one shader draws all of
+them which have the same settings. The same way, live materials which only read other
+images share one.
+
+An image which is not the same for a whole draw costs more: AMD's hardware reads one
+image at a time, so the compiler puts a loop around each read, once for each image in a
+wave. Where nearly every wave sees one image, that loop costs nothing. What does is
+that each pixel waits for where its images and its constants are, and then for the
+constants. So there are three shaders, for materials which are the same for all values,
+have other constants, or other images as well.
+
+By AMD's RDNA Performance Guide, *avoid just in time compilation of PSOs*: they are
+compiled on another thread, and only used once they are there.
+
 ## Never waiting
 
 Copies need the size of their shape, which only the GPU may know. It is a small
@@ -277,18 +321,20 @@ drawn whole, and coarser up close.
 - Lines are not lit, and not tonemapped without `Hdr`.
 - `StandardMaterial` has more than our materials: clearcoat, transmission and
   anisotropy stay at nothing.
-- Materials are never baked, so one with many layers costs the same from afar.
+- A material which depends on the world, the instance or the view is never baked, so
+  one with many layers costs the same from afar.
+- Devices without arrays of images and buffers draw each baked material and each other
+  image in a view of its own. DX12 is one, since wgpu has no arrays of buffers there.
 - A file is read as colours or as numbers. Bevy keeps one image for each path, so
   a file which is used as both is what it was asked for first.
 - Not in the prepass, so no SSAO, TAA or contact shadows, see above.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
-- An entity whose material is built differently or has other images is a view of its
-  own, for each camera and shadow map, also where it is not in the picture. So is one
+- An entity whose material is built differently and not baked is a view of its own, for each camera and shadow map, also where it is not in the picture. So is one
   which shows copies on distributed points.
 - Entities which look alike share the room for cut patches, so many of them close to
   the camera may be coarser than its entities on their own.
 - On DX12 many views are far slower than on Vulkan, see below. That is left where many
-  entities have other images.
+  entities have materials which are built differently.
 - On DX12 a first start takes seconds to look right, though nothing waits for it. In
   the example `tube` (RX 7800 XT, FXC) the tubes, their materials and their shadows
   were there after 5 to 6 s, on Vulkan after 1 s. See
@@ -329,7 +375,17 @@ and six for a lamp (2026-12-23, all passes in `benchmarks/entities.md`):
 | 2000 trees with 64 leaves each, a sun with shadows | 180.5 | 3.7 | | 51.2 | 2.2 |
 
 The left numbers are still what entities cost whose materials are all built
-differently or have other images.
+differently, unless they are baked.
+
+Baking 500 entities with 8 layers of noise takes the main pass from 2.0 ms to 0.29, and
+the CPU frame from 2.5 to 2.3. On DX12 all passes together only go from 2.6 to 2.1 ms,
+and the CPU frame rises from 3.0 to 3.8, since each baked material is a view there
+(2026-12-23, `benchmarks/baking.md`).
+
+500 entities with one of 16 images each went from 2.2 ms of CPU to 1.6, and from 0.83 ms
+of GPU to 0.63, as one view instead of 16. The main pass alone got slower, from 0.267 to
+0.302 ms, since each pixel looks up its image and its constants (captures:
+`benchmarks/baking.md`).
 
 Few entities in other colours cost a little more on the GPU than on their own: two of
 them with one filling the picture take 0.07 ms more, with shadows. About half is the
@@ -376,6 +432,9 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | Buffers which many views share, each bound at its own offset | Fewer buffers for wgpu to keep track of, but as many bind groups, clears and draws. One view for all of them has none of that |
 | One shader which always reads values for each shape | Every pixel of all copies would pay for it, also in a meadow where all have the same |
 | Sharing a view only from a dozen entities on | By our estimate the GPU breaks even there: a view of its own costs it about 5 µs for each entity with shadows, sharing one 70 µs at most. But the CPU gains 20 µs with each entity, and the picture would switch shaders whenever one appears or goes |
-| Other images in one view | A pixel then picks its image out of an array by a number which is not the same for the whole draw, which not every device can |
+| Baking in every camera | Each would bake the same again and hold it, 21 MB for one of 1024² |
+| Baking right when a material appears, as the editor does | Something has to stand in until its shader is there. In the editor that is a grey material, in a game it would be seen |
+| A fourth shader, for other images with the same constants | It would save up to half of the 0.035 ms which 500 entities with other images cost more in the main pass, for one more shader to compile for each material. Not tried |
+| Baking everything which can be | A material of one image file would take three times the memory, and could be coarser |
 | One shader which culls copies in the editor and entities in Bevy | It took 30 registers instead of 20, and 2.5 µs more in the palace, where nothing has places. They are two now |
 | Entities as instances of the graph | It would evaluate a graph again for every entity that moves |

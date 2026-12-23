@@ -14,13 +14,16 @@ use oneiroi::{
         DeferredExecutor, DrawItems, GpuExecutor, ItemMaterial, Likeness, PlaceableValue, Placed,
         ShapeSummary,
         items::{constants_of, slices_of},
+        shader::Images,
         wgpu::Buffer,
     },
-    material::{MaterialSettings, TextureDecl},
+    material::{BakeDomain, BakePlan, MaterialSettings, TextureDecl},
     node::NodeRegistry,
     program::ProgramId,
     store::{self, ContentKey, Store},
 };
+
+use crate::bakes;
 
 /// The elements and offsets of a shape which is copied.
 type ShapeKey = (ContentKey, ContentKey);
@@ -32,7 +35,19 @@ type ValueKeys = Vec<(Option<ContentKey>, Option<ShapeKey>)>;
 /// they are, the elements of their shapes and the values of their materials. Of
 /// each value they show, in the order of [`DrawnLook::parts`].
 #[derive(PartialEq, Eq, Hash)]
-struct LookKey(Vec<(Likeness, Option<MaterialKey>)>);
+struct LookKey(Vec<(Likeness, Option<LookMaterial>)>);
+
+#[derive(PartialEq, Eq, Hash)]
+enum LookMaterial {
+    Live(MaterialKey),
+    /// All of them share a shader, whatever they were baked from.
+    Baked {
+        settings: MaterialSettings,
+        domain: BakeDomain,
+        /// Which it is, where images are bound with each draw.
+        key: Option<u64>,
+    },
+}
 
 #[derive(PartialEq, Eq, Hash)]
 struct MaterialKey {
@@ -40,7 +55,8 @@ struct MaterialKey {
     settings: MaterialSettings,
     /// Only the pages the constants are in: where in them is up to each shape.
     pages: Vec<u32>,
-    images: Box<[Option<Handle<Image>>]>,
+    /// Where they are bound with each draw. Else each value has its own.
+    images: Option<Box<[Option<Handle<Image>>]>>,
 }
 
 /// Says who looks alike: the same one is the same look.
@@ -55,13 +71,13 @@ pub struct Known {
     /// same values can still have other materials.
     drawn: HashMap<(ProgramId, ValueKeys), Weak<Drawn>>,
     looks: HashMap<LookKey, Weak<Look>>,
+    /// How shaders get at images.
+    pub images: Images,
 }
 
 impl Drawn {
-    /// Where the constants of `material` are.
-    pub fn constants_of(&self, material: Option<u32>) -> &[(Buffer, store::Handle)] {
-        let of = material.and_then(|at| self.materials[at as usize].as_ref());
-        of.map_or(&[], |of| &self.constants[of.constants.clone()])
+    pub fn material(&self, at: Option<u32>) -> Option<&DrawnMaterial> {
+        self.materials[at? as usize].as_ref()
     }
 
     /// The views of what is no copies itself.
@@ -89,6 +105,8 @@ pub struct Drawn {
     pub constants: Vec<(Buffer, store::Handle)>,
     /// How it is drawn together with others, if it can be.
     pub look: Option<DrawnLook>,
+    /// Whether any of the materials has a [`DrawnMaterial::bake`].
+    pub can_be_baked: bool,
     _holder: Arc<()>,
 }
 
@@ -101,6 +119,8 @@ pub struct DrawnView {
 /// How what looks alike is drawn at once.
 pub struct DrawnLook {
     pub look: Arc<Look>,
+    /// Once every material which can be is baked.
+    pub baked: Arc<Look>,
     /// Another view for each.
     pub parts: Vec<DrawnPart>,
 }
@@ -119,6 +139,15 @@ pub struct DrawnMaterial {
     pub constants: Range<usize>,
     /// The images it reads, `None` where it names none.
     pub images: Box<[Option<Handle<Image>>]>,
+    /// How it is baked, if it is worth it.
+    pub bake: Option<DrawnBake>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DrawnBake {
+    /// The same for whatever looks the same baked.
+    pub key: u64,
+    pub plan: BakePlan,
 }
 
 /// Loads the image a material names.
@@ -263,12 +292,21 @@ fn place(
     let mut material = |material: &ItemMaterial| {
         let first = constants.len();
         constants.extend(constants_of(store, gpu, material)?);
+        let images: Box<[_]> = material.textures.iter().map(&mut *load).collect();
+        // How large images are is not known, so a bake might be coarser.
+        let plan = material.bake;
+        let plan = plan.filter(|plan| plan.forced || images.is_empty());
+        let bake = plan.map(|plan| DrawnBake {
+            key: bakes::key(material.structure, &material.constants, &images, &plan),
+            plan,
+        });
         Some(DrawnMaterial {
             wgsl: material.wgsl.clone(),
             structure: material.structure,
             settings: material.settings,
             constants: first..constants.len(),
-            images: material.textures.iter().map(&mut *load).collect(),
+            images,
+            bake,
         })
     };
     let materials = items.materials.iter();
@@ -298,8 +336,10 @@ fn place(
     });
     let parts = parts.collect::<Option<Vec<_>>>();
     let look = parts.map(|parts| look_of(known, parts, (&materials, &constants)));
+    let can_be_baked = materials.iter().flatten().any(|of| of.bake.is_some());
     Some(Drawn {
         look,
+        can_be_baked,
         views,
         materials,
         constants,
@@ -312,25 +352,43 @@ fn look_of(
     parts: Vec<DrawnPart>,
     (materials, constants): (&[Option<DrawnMaterial>], &[(Buffer, store::Handle)]),
 ) -> DrawnLook {
-    let key = parts.iter().map(|DrawnPart { value, material }| {
-        let material = material.and_then(|at| {
-            let drawn = materials[at as usize].as_ref()?;
-            let constants = constants[drawn.constants.clone()].iter();
-            Some(MaterialKey {
-                structure: drawn.structure,
-                settings: drawn.settings,
-                pages: constants.map(|(_, at)| at.page).collect(),
-                images: drawn.images.clone(),
-            })
+    let slots = match known.images {
+        Images::Bindless => false,
+        Images::Slots => true,
+    };
+    let mut look = |baked: bool| {
+        let key = parts.iter().map(|DrawnPart { value, material }| {
+            let drawn = material.and_then(|at| materials[at as usize].as_ref());
+            let material = drawn.map(|drawn| match drawn.bake.filter(|_| baked) {
+                Some(bake) => LookMaterial::Baked {
+                    settings: drawn.settings,
+                    domain: bake.plan.domain,
+                    key: slots.then_some(bake.key),
+                },
+                None => {
+                    let constants = constants[drawn.constants.clone()].iter();
+                    LookMaterial::Live(MaterialKey {
+                        structure: drawn.structure,
+                        settings: drawn.settings,
+                        pages: constants.map(|(_, at)| at.page).collect(),
+                        images: slots.then(|| drawn.images.clone()),
+                    })
+                }
+            });
+            (value.likeness(), material)
         });
-        (value.likeness(), material)
-    });
-    let key = LookKey(key.collect());
-    let look = known.looks.get(&key).and_then(Weak::upgrade);
-    let look = look.unwrap_or_else(|| {
-        let look = Arc::new(Look);
-        known.looks.insert(key, Arc::downgrade(&look));
-        look
-    });
-    DrawnLook { look, parts }
+        let key = LookKey(key.collect());
+        let look = known.looks.get(&key).and_then(Weak::upgrade);
+        look.unwrap_or_else(|| {
+            let look = Arc::new(Look);
+            known.looks.insert(key, Arc::downgrade(&look));
+            look
+        })
+    };
+    let (live, baked) = (look(false), look(true));
+    DrawnLook {
+        look: live,
+        baked,
+        parts,
+    }
 }

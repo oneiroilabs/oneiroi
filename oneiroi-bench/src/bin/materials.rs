@@ -797,12 +797,13 @@ fn bake(bench: &Bench) {
             name,
             library,
             fineness,
+            cost,
             ..
-        }) => (name, library, fineness),
+        }) => (name, library, fineness, cost),
         _ => panic!("{} works per pixel", node.id),
     };
-    let (noise, noise_library, noise_fineness) = call(&NOISE_PIXELS);
-    let (combine, combine_library, combine_fineness) = call(&COMBINE_XYZ_PIXELS);
+    let (noise, noise_library, noise_fineness, noise_cost) = call(&NOISE_PIXELS);
+    let (combine, combine_library, combine_fineness, combine_cost) = call(&COMBINE_XYZ_PIXELS);
     let (device, queue) = (&bench.device, &bench.queue);
     let mut images = Images::with_access(device, queue, image_access(device));
     let mut baker = Baker::with_budget(device, u64::MAX);
@@ -818,12 +819,14 @@ fn bake(bench: &Bench) {
             library: noise_library,
             args: [0, 1, 2, 3, 4].into(),
             fineness: noise_fineness,
+            cost: noise_cost,
         });
         exprs.push(Expr::Call {
             name: combine,
             library: combine_library,
             args: [5, 5, 5].into(),
             fineness: combine_fineness,
+            cost: combine_cost,
         });
         exprs.push(Expr::Constant(ConstantKind::F32));
         exprs.push(Expr::Constant(ConstantKind::Vec3));

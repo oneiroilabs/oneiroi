@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use oneiroi_core::{
     engine::Engine,
     material::{
-        AlphaMode, ColorSpace, Faces, MAX_MATERIAL_TEXTURES, MaterialSettings, standard_material,
-        validate,
+        AlphaMode, Baking, ColorSpace, Faces, MAX_MATERIAL_TEXTURES, MaterialSettings,
+        standard_material, validate,
     },
     node::NodeRegistry,
     program::{Op, OpKind, Program, ProgramId, ProgramSet, SlotId, SlotSource},
@@ -889,6 +889,10 @@ fn a_material_names_the_images_it_reads_and_its_shader_does_not() {
 fn an_image_without_a_uv_covers_every_patch() {
     let programs = ProgramSet::default();
     let (mut graph, textures) = textured(["bricks.png", "mask.png"]);
+    let is_output = |kind: &NodeKind| matches!(kind, NodeKind::Node(id) if id == "material.output");
+    let output = graph.nodes().find(|(_, node)| is_output(&node.kind));
+    let (output, _) = output.expect("it has a material");
+    graph.set(output, "baking", Baking::Bake as u32).unwrap();
     let linked = lower(&graph, &programs).unwrap();
     for texture in textures {
         graph.reset(texture, "uv").unwrap();

@@ -4,13 +4,13 @@
 use oneiroi_core::{
     material::{
         AlphaMode, BakeImage, ColorSpace, ConstantKind, Expr, Fineness, Generated, Lighting,
-        MaterialSettings, ShadedInput, TextureDecl, generate,
+        MaterialSettings, ShadedInput, TextureDecl, cheap, generate,
     },
     node::{Drawable, NodeRegistry, Topology},
     shader::validate,
 };
 use oneiroi_wgpu::shader::{
-    DrawMaterial, Images, LodMethod, bake, draw, draw_lod, draw_lod_with, draw_with, scatter,
+    DrawMaterial, Images, LodMethod, Looks, bake, draw, draw_lod, draw_lod_with, draw_with, scatter,
 };
 
 /// Functions of a material which take what a pixel knows: where it is, and
@@ -104,6 +104,7 @@ fn everything(settings: &MaterialSettings) -> Generated {
             library: &[RANDOM_WGSL],
             args: [2, 3].into(),
             fineness: Fineness::unknown,
+            cost: cheap,
         },
         Expr::Input(SurfaceUv),
         Expr::Field { of: 5, field: "x" },
@@ -117,6 +118,7 @@ fn everything(settings: &MaterialSettings) -> Generated {
             library: &[POSITION_WGSL],
             args: [10, 0, 3].into(),
             fineness: Fineness::unknown,
+            cost: cheap,
         },
         Expr::Texture {
             texture: TextureDecl {
@@ -133,6 +135,7 @@ fn everything(settings: &MaterialSettings) -> Generated {
             library: &[POSITION_WGSL],
             args: [9, 15, 3].into(),
             fineness: Fineness::unknown,
+            cost: cheap,
         },
     ];
     // base color, alpha, cutoff, metallic, roughness, reflectance,
@@ -149,7 +152,7 @@ fn drawn(generated: &Generated, settings: MaterialSettings, images: Images) -> D
         constants: generated.constants.len() as u32,
         textures: generated.textures.len() as u32,
         images,
-        looks: false,
+        looks: Looks::Same,
         host: None,
     }
 }
@@ -178,12 +181,16 @@ fn every_surface_can_be_drawn_with_a_material() {
         // The 9 surface types, instances of each, and each of the 9
         // scattered over the 9 kinds of points.
         assert_eq!(drawn, 9 + 9 + 9 * 9);
-        // Many values can have constants of their own each.
-        let material = DrawMaterial {
-            looks: true,
-            ..material
+        // Many values can have constants of their own each, and images as well.
+        let own = match images {
+            Images::Bindless => &[Looks::Constants, Looks::Images][..],
+            Images::Slots => &[Looks::Constants],
         };
-        for drawable in placed(&registry) {
+        let all = own
+            .iter()
+            .flat_map(|&looks| placed(&registry).into_iter().map(move |of| (looks, of)));
+        for (looks, drawable) in all {
+            let material = DrawMaterial { looks, ..material };
             if drawable.topology == Topology::Surface {
                 draw_with(&drawable, Some(material)).unwrap_or_else(|e| panic!("{e}"));
                 for method in [LodMethod::VertexPulling, LodMethod::MeshShader] {
@@ -241,7 +248,7 @@ fn images_are_read_where_they_are_bound() {
     assert!(bindless.contains("binding_array<texture_2d<f32>>"));
     let after = generated.constants.len();
     assert!(
-        bindless.contains(&format!("material_table[{after}u + image]")),
+        bindless.contains(&format!("material_table[{after}u + image].x")),
         "{bindless}"
     );
     assert!(bindless.contains("binding_array<MaterialPage>"));
