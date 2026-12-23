@@ -21,6 +21,11 @@ use super::{
     view::{BindKey, Draw, Prepared, View, Work},
 };
 
+/// The steps along and across every patch of a surface which would pick them
+/// itself, while the shader for that compiles: few, since there may be a lot of
+/// patches, but enough to look round.
+const STAND_IN_STEPS: (u32, u32) = (8, 8);
+
 /// What a view draws, and where that is.
 #[derive(Debug, Clone, Copy)]
 pub enum DrawSource<'a> {
@@ -284,11 +289,18 @@ impl DrawStage {
     /// in its own colours: the colours of LOD are of the type. A view of the
     /// shadow map draws only depth, which a material needs a pipeline of its own
     /// for.
-    pub(super) fn material_pass(&self, preparing: &Preparing<'_>) -> Option<Pass> {
+    ///
+    /// Fixed steps which stand in for a shader which picks its own detail have no
+    /// material: compiling it would hold up the one which stays.
+    pub(super) fn material_pass(&self, preparing: &Preparing<'_>, kind: Kind) -> Option<Pass> {
         let in_colors = preparing
             .auto()
             .is_none_or(|auto| auto.colors == LodColors::Shaded);
-        match (self.is_shadow_view(preparing.index), in_colors) {
+        let stands_in = kind == Kind::Fixed && preparing.auto().is_some();
+        match (
+            self.is_shadow_view(preparing.index),
+            in_colors && !stands_in,
+        ) {
             (true, _) => Some(Pass::Depth),
             (false, true) => Some(Pass::Color),
             (false, false) => None,
@@ -313,7 +325,7 @@ impl DrawStage {
             ..
         } = *preparing;
         let has_slices = self.has_slices(index);
-        let (key, batches) = match (self.material_pass(preparing), kind) {
+        let (key, batches) = match (self.material_pass(preparing, kind), kind) {
             (None, _) => (None, None),
             (Some(pass), Kind::Lod(_)) if in_slices && has_slices => {
                 let batches = self.batches(index, device, drawable, kind, pass);
@@ -343,7 +355,11 @@ impl DrawStage {
         count: u32,
     ) -> (BufferRange, Draw) {
         let view = preparing.view;
-        let (rings, sides) = (view.rings.max(1), view.sides.max(1));
+        let (rings, sides) = match preparing.auto() {
+            // Until the shader which picks them is there.
+            Some(_) => STAND_IN_STEPS,
+            None => (view.rings.max(1), view.sides.max(1)),
+        };
         let args = DrawArgs {
             view_projection: view.view_projection.to_cols_array_2d(),
             light: view.light.extend(0.0).to_array(),

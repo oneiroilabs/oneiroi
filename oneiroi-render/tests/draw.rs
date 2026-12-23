@@ -2729,6 +2729,38 @@ fn a_material_does_not_wait_for_the_shaders_of_its_type() {
     }
 }
 
+/// While the shader which picks the detail compiles, the surface is there with
+/// fixed steps, as large as it will be: with one step around a tube it had no
+/// width, and nothing was seen.
+#[test]
+fn fixed_steps_stand_in_for_the_detail() {
+    let Some(mut scene) = scene(true) else {
+        return;
+    };
+    let mut renderer = Renderer::new(&scene.device, FORMAT);
+    let drawables = scene.registry.drawables();
+    renderer
+        .stage
+        .compile_in_background(&scene.device, drawables);
+    let view = scene.auto(0.25, LodColors::Shaded);
+    let stand_in = loop {
+        let picture = scene.drawn(&mut renderer, view);
+        if renderer.stage.has_prepared() {
+            break picture;
+        }
+        assert!(renderer.stage.compiling(), "it never showed up");
+    };
+    renderer.stage.wait_for_pipelines();
+    let picked = scene.drawn(&mut renderer, view);
+    assert_ne!(stand_in, picked, "nothing stood in");
+    let (few, all) = (covered(&stand_in), covered(&picked));
+    assert!(all > 500);
+    assert!(
+        few * 100 > all * 95 && few * 95 < all * 100,
+        "{few} of {all}"
+    );
+}
+
 /// Copies of a standard material with a tint stray from its colour, each
 /// by its own amount, and without a tint have exactly it.
 #[test]
