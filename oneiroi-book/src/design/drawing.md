@@ -245,7 +245,9 @@ saves about 1 ms per frame in the meadow.
 left of a tube. The tip of a blade of grass is such an edge too, as rounding leaves it a
 length of about a millionth. So blades, petals and leaves had up to four times the
 triangles for a tip nobody can see, on DX12 more of them than on Vulkan. What is shorter than a twentieth of a pixel
-is a point now. It must not follow the error: with a large one, whole tubes were gone.
+is a point now. It only shows where each patch is looked at, as in Godot, where a frame of
+the meadow got 7 to 21% faster: small copies of
+[one detail each](#one-detail-per-copy) never had those steps. The limit must not follow the error: with a large one, whole tubes were gone.
 
 **Another one:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
 look wrong and drew hidden pieces, where DX12 got it right. The loop is written
