@@ -74,6 +74,8 @@ struct Tiny {
     /// How many dispatches each step had.
     steps: Vec<usize>,
     brought_back: usize,
+    /// How many times it was waited for.
+    waits: usize,
     most_groups: u32,
 }
 
@@ -122,6 +124,7 @@ impl Device for Tiny {
 
     fn bring_back(&mut self, store: &mut Store, keys: &[ContentKey]) {
         self.record();
+        self.waits += 1;
         for &key in keys {
             if store.is_resident(key) {
                 continue;
@@ -258,4 +261,118 @@ fn no_dispatch_is_larger_than_the_device_takes() {
         assert_eq!(made, input.iter().map(|n| n + 1).collect::<Vec<_>>());
     }
     assert_eq!(device.steps, [3]);
+}
+
+/// `joins` joins, each of what [`NEXT`] makes of numbers of its own.
+fn joined(joins: u32) -> (Tiny, Vec<Vec<u32>>) {
+    let mut b = ProgramBuilder::new("joined");
+    let numbers = b.param::<u32>("numbers", &[]);
+    let next = b.node(&NEXT, &[numbers]).unwrap()[0];
+    let joined = b.join(&[next, numbers]).unwrap();
+    b.output("numbers", joined);
+    let mut engine = Engine::new(Tiny::new(1024));
+    let program = engine.add_program(b.finish());
+    let mut instances: Vec<_> = (0..joins)
+        .map(|number| {
+            let mut instance = engine.instantiate(program);
+            let numbers = vec![number * 10; 1 + number as usize];
+            engine
+                .set_param(&mut instance, "numbers", &numbers)
+                .unwrap();
+            instance
+        })
+        .collect();
+    engine.evaluate(instances.iter_mut());
+    let made = instances
+        .iter()
+        .map(|instance| engine.fetch::<u32>(instance, "numbers").unwrap().to_vec())
+        .collect();
+    (std::mem::take(engine.executor_mut()), made)
+}
+
+#[test]
+fn joins_of_many_instances_share_a_dispatch() {
+    let (device, made) = joined(8);
+    for (number, made) in made.iter().enumerate() {
+        let from = number as u32 * 10;
+        let mut expected = vec![from + 1; 1 + number];
+        expected.extend(vec![from; 1 + number]);
+        assert_eq!(*made, expected);
+    }
+    // The nodes, then the joins.
+    assert_eq!(device.steps, [1, 1]);
+}
+
+#[test]
+fn a_join_of_a_join_reads_what_the_first_made() {
+    let mut b = ProgramBuilder::new("joins");
+    let numbers = b.param::<u32>("numbers", &[]);
+    let next = b.node(&NEXT, &[numbers]).unwrap()[0];
+    let first = b.join(&[next, numbers]).unwrap();
+    let second = b.join(&[first, next]).unwrap();
+    b.output("numbers", second);
+    let mut engine = Engine::new(Tiny::new(1024));
+    let program = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(program);
+    engine.set_param(&mut instance, "numbers", &[1u32]).unwrap();
+    engine.evaluate([&mut instance]);
+    assert_eq!(
+        engine.fetch::<u32>(&instance, "numbers").unwrap(),
+        [2, 1, 2]
+    );
+}
+
+#[test]
+fn a_call_for_each_element_may_end_in_a_join() {
+    let mut inner = ProgramBuilder::new("one");
+    let number = inner.param::<u32>("number", &[]);
+    let next = inner.node(&NEXT, &[number]).unwrap()[0];
+    let both = inner.join(&[next, number]).unwrap();
+    inner.output("numbers", both);
+
+    let mut engine = Engine::new(Tiny::new(1024));
+    let inner = engine.add_program(inner.finish());
+    let mut b = ProgramBuilder::new("all");
+    let numbers = b.param::<u32>("numbers", &[]);
+    let all = b
+        .for_each(engine.programs_mut(), inner, &[Some(numbers)], 0, 16)
+        .unwrap()[0];
+    b.output("numbers", all);
+    let program = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(program);
+    engine
+        .set_param(&mut instance, "numbers", &[1u32, 5])
+        .unwrap();
+    engine.evaluate([&mut instance]);
+    assert_eq!(
+        engine.fetch::<u32>(&instance, "numbers").unwrap(),
+        [2, 1, 6, 5]
+    );
+}
+
+#[test]
+fn nodes_on_the_cpu_wait_once_for_all_they_read() {
+    let mut b = ProgramBuilder::new("cpu");
+    let numbers = b.param::<u32>("numbers", &[]);
+    let next = b.node(&NEXT, &[numbers]).unwrap()[0];
+    let slow = b.node(&ONLY_CPU, &[next]).unwrap()[0];
+    b.output("numbers", slow);
+    let mut engine = Engine::new(Tiny::new(1024));
+    let program = engine.add_program(b.finish());
+    let mut instances: Vec<_> = (0..5u32)
+        .map(|number| {
+            let mut instance = engine.instantiate(program);
+            engine
+                .set_param(&mut instance, "numbers", &[number])
+                .unwrap();
+            instance
+        })
+        .collect();
+    engine.evaluate(instances.iter_mut());
+    let device = engine.executor();
+    assert_eq!((device.waits, device.brought_back), (1, 5));
+    for (number, instance) in instances.iter().enumerate() {
+        let made = engine.read::<u32>(instance, "numbers").unwrap();
+        assert_eq!(made, [number as u32 + 2]);
+    }
 }

@@ -304,6 +304,8 @@ pub trait Device {
 /// for it.
 pub fn execute(device: &mut impl Device, store: &mut Store, work: &[Work]) {
     if work.is_empty() {
+        // Joins after this may read what the joins before it make.
+        device.record();
         return;
     }
     let plan = device.plan_mut();

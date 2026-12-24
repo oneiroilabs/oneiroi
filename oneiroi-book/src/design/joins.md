@@ -11,7 +11,7 @@ unlink it.
 - **Order counts:** the key is made of the keys of the inputs in their order.
   Editing one input runs only that input again.
 - **It copies on the device.** All lengths are known from the store, so nothing
-  is read back.
+  is read back. Many joins [share a dispatch](./gpu-work.md#levels-passes-and-submits).
 - **Groups** are kept for types made of parts: three curves and a list of two
   make five curves. Everything else becomes one longer list.
 - **In a graph** its inputs are named by their place and always close up. A link

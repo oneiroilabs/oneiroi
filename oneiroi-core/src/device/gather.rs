@@ -9,7 +9,8 @@ use crate::{
 
 use super::{Device, Dispatch, Runs};
 
-/// Copies the ranges together on the device. Nothing is brought over.
+/// Copies the ranges together on the device. Nothing is brought over. Joins
+/// one after the other share a dispatch, where that is done sooner.
 pub fn gather(
     device: &mut impl Device,
     store: &mut Store,
@@ -80,18 +81,58 @@ pub fn gather(
         }
     }
     let max_rows = (CALL_WINDOW as usize / GATHER_CALL_WORDS).min(max_groups as usize);
-    let level = &mut device.plan_mut().level;
+    let plan = device.plan_mut();
+    let worth = plan.prices.workgroups_per_dispatch();
+    let level = &mut plan.level;
     for chunk in calls.chunks(max_rows) {
         let longest = chunk.iter().map(|call| call[2]).max().unwrap_or(0);
+        let groups = (longest.div_ceil(64), chunk.len() as u32);
         let start = level.calls.len() as u32;
         level.calls.extend(chunk.iter().flatten());
+        let end = level.calls.len() as u32;
+        if let Some(last) = level.dispatches.last_mut()
+            && matches!(last.runs, Runs::Gather)
+            && let Some(both) = together(last.groups, groups, worth)
+            && both.1 as usize <= max_rows
+        {
+            debug_assert_eq!(
+                last.calls.end, start,
+                "calls are in the order of dispatches"
+            );
+            last.calls.end = end;
+            last.groups = both;
+            continue;
+        }
         level.dispatches.push(Dispatch {
             step: 0,
             runs: Runs::Gather,
-            calls: start..level.calls.len() as u32,
-            groups: (longest.div_ceil(64), chunk.len() as u32),
+            calls: start..end,
+            groups,
         });
     }
     // Recorded with the other joins, in one pass, before the first work which
     // reads them: they do not overlap and only read what is made.
+}
+
+/// The workgroups of one dispatch for the calls of two, each as many for a
+/// call as calls. `None` if it starts more than `worth` for nothing, which
+/// take longer than another dispatch.
+fn together(a: (u32, u32), b: (u32, u32), worth: u64) -> Option<(u32, u32)> {
+    let started = |(width, calls): (u32, u32)| u64::from(width) * u64::from(calls);
+    let both = (a.0.max(b.0), a.1 + b.1);
+    (started(both) - started(a) - started(b) <= worth).then_some(both)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::together;
+
+    #[test]
+    fn joins_share_a_dispatch_unless_much_is_started_for_nothing() {
+        assert_eq!(together((1, 2), (3, 2), 16), Some((3, 4)));
+        // 99 more for each of the two short ones.
+        assert_eq!(together((1, 2), (100, 1), 198), Some((100, 3)));
+        assert_eq!(together((1, 2), (100, 1), 197), None);
+        assert_eq!(together((100, 1), (1, 2), 197), None);
+    }
 }

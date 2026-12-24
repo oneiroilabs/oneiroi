@@ -1,6 +1,5 @@
 ---
 source: oneiroi-bench/tests/counters.rs
-assertion_line: 72
 expression: edits
 ---
 - scenario: nurbs
@@ -124,16 +123,16 @@ expression: edits
   counters:
     gpu_nodes: 22
     cpu_nodes: 3
-    dispatches: 14
+    dispatches: 11
     passes: 9
-    submits: 5
+    submits: 3
     downloads: 3
     buffers: 0
 - scenario: palace
   counters:
     gpu_nodes: 62
     cpu_nodes: 3
-    dispatches: 27
+    dispatches: 21
     passes: 12
     submits: 3
     downloads: 1
@@ -191,6 +190,15 @@ expression: edits
     passes: 3
     submits: 1
     downloads: 0
+    buffers: 0
+- scenario: town
+  counters:
+    gpu_nodes: 345
+    cpu_nodes: 24
+    dispatches: 28
+    passes: 12
+    submits: 3
+    downloads: 16
     buffers: 0
 - scenario: "scene, linked"
   counters:

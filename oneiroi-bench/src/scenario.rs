@@ -652,6 +652,29 @@ pub const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        name: "town",
+        about: "As many fences, palaces and instances of the graphs of `scene, a few move` as the first number, no two alike, all of which change with every edit. The second is how many graphs the last are of",
+        sizes: TOWNS,
+        quick: TOWNS_QUICK,
+        work: Work::Scene {
+            build: town,
+            edit: |size, n| {
+                let copies = size.curves as usize;
+                (0..copies)
+                    .flat_map(|copy| {
+                        let length = longer(town_length(copy), n);
+                        let height = longer(town_height(copy), n);
+                        [
+                            (copy, vec![("length", words(&[length]))]),
+                            (copies + copy, vec![("height", words(&[height]))]),
+                            (2 * copies + copy, offset(copy as u32, n)),
+                        ]
+                    })
+                    .collect()
+            },
+        },
+    },
+    Scenario {
         name: "scene, linked",
         about: "Rails of the curves of `scene, a few move`, each followed by a tube along it, of which 4 rails move with every edit. A size is the rails × the graphs of tubes",
         sizes: SCENES,
@@ -670,6 +693,64 @@ pub const SCENARIOS: &[Scenario] = &[
         },
     },
 ];
+
+/// For the town, as many copies of each × as many graphs of a scene.
+const TOWNS: &[Size] = &[
+    Size::new(4, 4),
+    Size::new(16, 4),
+    Size::new(64, 4),
+    Size::new(256, 4),
+];
+const TOWNS_QUICK: &[Size] = &[Size::new(4, 4), Size::new(64, 4)];
+
+/// How long a fence of the town is before the first edit.
+fn town_length(copy: usize) -> f32 {
+    4.0 + copy as f32
+}
+
+/// How high a palace of the town is before the first edit.
+fn town_height(copy: usize) -> f32 {
+    PALACE_HEIGHT + copy as f32 * 0.1
+}
+
+/// `size.curves` fences, as many palaces, and [`scene`].
+fn town(registry: &NodeRegistry, programs: &mut ProgramSet, size: Size) -> Scene {
+    let library = oneiroi_graph::examples::palace();
+    let graphs = library
+        .lower_into(registry, programs)
+        .expect("the palace is a whole library");
+    let palace = library
+        .get("palace")
+        .expect("the library has the palace")
+        .lower(oneiroi_graph::Context {
+            registry,
+            programs,
+            graphs: &graphs,
+        })
+        .expect("the palace is a whole graph");
+    let fence = oneiroi_graph::examples::fence()
+        .lower(oneiroi_graph::Context {
+            registry,
+            programs,
+            graphs: &std::collections::HashMap::new(),
+        })
+        .expect("the fence is a whole graph");
+
+    let mut scene = scene(registry, programs, size);
+    let first = scene.graphs.len();
+    scene.graphs.extend([fence, palace]);
+    let copies = 0..size.curves as usize;
+    let fences = copies.clone().map(|copy| {
+        let length = words(&[town_length(copy)]);
+        (first, vec![("length", length)])
+    });
+    let palaces = copies.map(|copy| {
+        let height = words(&[town_height(copy)]);
+        (first + 1, vec![("height", height)])
+    });
+    scene.instances = fences.chain(palaces).chain(scene.instances).collect();
+    scene
+}
 
 /// `size.curves` rails, the first instances, each followed by a tube of
 /// one of `size.points` graphs.

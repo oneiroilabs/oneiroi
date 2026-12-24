@@ -1015,8 +1015,11 @@ fn entities_which_look_alike_are_drawn_at_once() {
         let world = studio.app.sub_app(RenderApp).world();
         let maps = world.resource::<Shadows>().views();
         assert!(maps.len() > 1, "a sun has several maps");
-        assert!(maps.iter().all(|&views| views == maps[0]), "{maps:?}");
-        (render::views(&studio.app), maps[0])
+        (render::views(&studio.app), maps)
+    };
+    let are = |studio: &Studio, seen: usize, cast: usize| {
+        let (views, maps) = views(studio);
+        views == seen && maps.iter().all(|&views| views == cast)
     };
     // On layers of their own too, so that no two are seen by the same.
     for (index, &entity) in entities.iter().enumerate() {
@@ -1024,9 +1027,10 @@ fn entities_which_look_alike_are_drawn_at_once() {
         studio.app.world_mut().entity_mut(entity).insert(layers);
     }
     let alone = studio.picture();
-    assert_eq!(views(&studio), (8, 6));
+    assert!(are(&studio, 8, 6), "{:?}", views(&studio));
 
-    // They stay as they are until the shader for copies is there.
+    // They stay as they are until the shader for copies is there. It may come
+    // between two maps of the same frame.
     for &entity in &entities {
         let mut entity = studio.app.world_mut().entity_mut(entity);
         entity.remove::<RenderLayers>();
@@ -1036,9 +1040,9 @@ fn entities_which_look_alike_are_drawn_at_once() {
         assert!(waited < 2000, "they are still drawn one by one");
         studio.app.update();
         // Those with a shadow and those without.
-        match views(&studio) {
-            (2, 1) => at_once += 1,
-            _ => waited += 1,
+        match are(&studio, 2, 1) {
+            true => at_once += 1,
+            false => waited += 1,
         }
         if let Some(picture) = studio.latest.lock().unwrap().take() {
             let mut off = 0;
@@ -1060,7 +1064,7 @@ fn entities_which_look_alike_are_drawn_at_once() {
         studio.app.world_mut().entity_mut(entity).insert(layers);
     }
     let without = studio.picture();
-    assert_eq!(views(&studio), (2, 1));
+    assert!(are(&studio, 2, 1), "{:?}", views(&studio));
     let gone = |x: usize, y: usize| alone[y * SIZE + x] != without[y * SIZE + x];
     let changed = (0..SIZE * SIZE)
         .filter(|at| gone(at % SIZE, at / SIZE))
