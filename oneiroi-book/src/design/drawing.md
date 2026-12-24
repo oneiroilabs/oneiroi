@@ -155,6 +155,11 @@ colour of their shape.
 - **The quad faces the camera.** It is as long as the shape seen from there, and as
   wide as it takes to cover as much: the CPU looks at the shape from 81 directions
   and notes how much of its area is behind another part.
+- **It leans like the shape and is in front of it.** It goes through the shape's axis as
+  it is in space, moved to the closest point of a box around the shape. At first it
+  went through the middle, flat to the camera. A brick is set into mortar up to a
+  centimetre below its face, so from the side half of each quad was behind it, and walls were
+  grey from afar.
 - **Its colour is the one of a single point.** The shape has 16 points spread over its
   area, and the number of the copy picks one of those which are seen. So nothing is
   averaged, no material needs a second shader, and the light is worked out as for any
@@ -167,7 +172,7 @@ colour of their shape.
   pixels.
 - **Quads for the sun are behind the shape.** They face the sun and not the camera, so
   they would stick out of the quads of the camera and shade half of each.
-- **624 bytes for each shape,** worked out when the shape changes, and uploaded then.
+- **640 bytes for each shape,** worked out when the shape changes, and uploaded then.
   That took 2 to 10 ms at first, which is a lot while someone drags a slider. Now
   it is about 1 ms on a slow machine: 32 pixels each way are enough to see what
   hides what, and the picture from behind is the one from the front.
@@ -352,6 +357,8 @@ saves about 1 ms per frame in the meadow.
 | The level of a grid out of the bits of its steps, not `ceil(log2(steps))` | It was to keep 4 steps from becoming 8 where `log2(4)` is rounded up. Both drivers of the RX 7800 XT get whole powers of two right, so it left out 0.03% of the triangles |
 | The average colour of a material for quads | It needs a second shader for each material, or a readback, and a new average with every change. One point for each copy gives the same average |
 | Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
+| Quads as far in front as the shape is long | Nothing hides them, but bricks were drawn over the windows, which are two centimetres in front of them |
+| Quads in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall |
 | Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
 | Thinning out from 3 or 4 pixels on, now that a copy is cheap | A quad takes 1.4 ns, and there are many: 3.30 and 2.33 instead of 1.46 ms |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
