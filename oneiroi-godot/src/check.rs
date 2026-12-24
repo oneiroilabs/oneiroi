@@ -4,7 +4,7 @@ use godot::{classes::RenderingServer, prelude::*};
 use oneiroi::{
     device::Placing,
     engine::{Engine, Executor, Instance},
-    graph::{Graph, GraphParam, Library, NodeKind, examples},
+    graph::{Graph, GraphParam, Library, NodeKind, Value, examples},
     node::{Cardinality, NodeDef, NodeRegistry},
     nodes,
     program::{ProgramBuilder, ProgramId, groups_param, prototype_param, total_param},
@@ -20,11 +20,38 @@ struct OneiroiCheck {}
 
 #[godot_api]
 impl OneiroiCheck {
-    /// A library with the graph `name`: `sphere`, or an example of ours.
+    /// A library with the graph `name`: an example of ours, a `sphere`, a `colored` one,
+    /// or a `painted` one, once for each unit of x and y with the image
+    /// `user://painted.res`.
     #[func]
     fn example(name: GString) -> Option<Gd<OneiroiLibrary>> {
         let mut library = Library::new();
         match name.to_string().as_str() {
+            "colored" | "painted" => {
+                let mut graph = Graph::new(name.to_string());
+                let input = graph.add_node(NodeKind::Input);
+                let sphere = graph.add("surface.sphere");
+                graph.set(sphere, "radius", 1.0f32).ok()?;
+                let look = graph.add("material.output");
+                if graph.name == "colored" {
+                    let color = GraphParam::new("color");
+                    graph.add_param(color).ok()?;
+                    graph.connect(input, "color", look, "base_color").ok()?;
+                } else {
+                    let position = graph.add("material.position");
+                    graph.set(position, "space", 1u32).ok()?;
+                    let texture = graph.add("material.texture");
+                    graph.connect(position, "position", texture, "uv").ok()?;
+                    let path = Value::Text("user://painted.res".into());
+                    graph.set(texture, "image", path).ok()?;
+                    graph.connect(texture, "color", look, "base_color").ok()?;
+                }
+                let set = graph.add("material.set");
+                graph.connect(sphere, "surface", set, "shape").ok()?;
+                graph.connect(look, "material", set, "material").ok()?;
+                graph.add_output("surface", set, "shape").ok()?;
+                library.insert(graph);
+            }
             "sphere" => {
                 let mut graph = Graph::new("sphere");
                 let input = graph.add_node(NodeKind::Input);

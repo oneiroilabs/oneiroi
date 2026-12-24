@@ -1,6 +1,6 @@
 //! Values which look alike, drawn as one wherever they are.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use godot::{
     classes::{
@@ -12,17 +12,20 @@ use godot::{
 };
 use oneiroi::{
     glam::{Affine3A, Mat4, Vec3},
-    material::Faces,
+    material::{ColorSpace, Faces},
+    node::Drawable,
     shaders::{
         CopyArgs, CullArgs, LodArgs, LodShader, MAX_LOD_LEVEL, PLACED_VALUE_WORDS, PLACES_ACROSS,
         Place, around_of, eye_of,
-        items::{DrawItem, JoinedShapes},
+        items::{DrawItem, ItemMaterial, JoinedShapes},
     },
     store::ContentKey,
 };
 
 use super::{
     ERROR, SHADOW_ERROR, ShownId,
+    images::Images,
+    looks::Looks,
     passes::{Passes, Steps},
     shader,
     surface::{MOST_PIECES, Room, Surface},
@@ -49,18 +52,38 @@ pub(super) struct View {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct Likeness {
     pub shader: ShaderKey,
-    constants: Vec<ContentKey>,
+    scenario: Rid,
+    /// The paths of the images it reads.
+    images: Vec<Arc<str>>,
     /// Every place has room for as many copies and patches as the largest value has, so
     /// large ones stay among themselves: the next power of two of both.
     room: (u32, u32),
 }
 
-/// The type, the structure of the material and the world they are in.
+/// What a shader is written for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ShaderKey {
     pub ty: &'static str,
-    pub structure: Option<u64>,
-    pub scenario: Rid,
+    /// The structure of the material.
+    structure: Option<u64>,
+    /// A bit for each image of which the colors are only numbers, which Godot wants to
+    /// know in the shader.
+    linear: u32,
+}
+
+impl ShaderKey {
+    pub fn of(drawable: &Drawable, material: Option<&ItemMaterial>) -> Self {
+        let textures = material.map_or(&[][..], |material| &material.textures);
+        let linear = textures.iter().map(|texture| match texture.color {
+            ColorSpace::Srgb => 0,
+            ColorSpace::Linear => 1,
+        });
+        Self {
+            ty: drawable.ty.name,
+            structure: material.map(|material| material.structure),
+            linear: linear.rev().fold(0, |bits, bit| bits << 1 | bit),
+        }
+    }
 }
 
 impl Likeness {
@@ -69,12 +92,12 @@ impl Likeness {
         let (rows, slots) = value.ready.as_ref()?.room();
         let material = value.material.as_ref();
         Some(Self {
-            shader: ShaderKey {
-                ty: value.drawable.ty.name,
-                structure: material.map(|(structure, _)| *structure),
-                scenario,
-            },
-            constants: material.map_or(Vec::new(), |(_, constants)| constants.clone()),
+            shader: ShaderKey::of(&value.drawable, material),
+            scenario,
+            images: material.map_or(Vec::new(), |material| {
+                let textures = material.textures.iter();
+                textures.map(|texture| texture.path.clone()).collect()
+            }),
             room: (rows.next_power_of_two(), slots.next_power_of_two()),
         })
     }
@@ -108,7 +131,12 @@ pub(super) struct Group {
     split: bool,
     faces: Faces,
     /// What each of `surfaces` is drawn with.
-    looks: [Gd<ShaderMaterial>; 2],
+    materials: [Gd<ShaderMaterial>; 2],
+    /// The parameters for its images, and which image each is for.
+    images: Vec<(String, usize)>,
+    /// The constants of its materials, and which of them each place has.
+    pub looks: Looks,
+    look_of: Vec<u32>,
     /// What the camera sees, and what casts shadows: that is hidden from no side, and
     /// next to what the camera sees it may still cast one into it.
     surfaces: Option<[Surface; 2]>,
@@ -134,13 +162,16 @@ pub(super) struct Group {
 }
 
 impl Group {
-    pub fn new(likeness: Likeness, looks: [Gd<ShaderMaterial>; 2]) -> Self {
+    pub fn new(likeness: Likeness, materials: [Gd<ShaderMaterial>; 2]) -> Self {
         Self {
             likeness,
             shown: Vec::new(),
             split: false,
             faces: Faces::Front,
-            looks,
+            materials,
+            images: Vec::new(),
+            looks: Looks::default(),
+            look_of: Vec::new(),
             surfaces: None,
             values: Vec::new(),
             bounds: Vec::new(),
@@ -192,12 +223,28 @@ impl Group {
         let words = ty.prototype.map_or(1, |shape| shape.words);
         let shapes = JoinedShapes::new(all.iter().map(|ready| ready.joined()), words);
 
-        let at: PackedInt32Array = all[0].constants.iter().map(|at| *at as i32).collect();
-        for look in &mut self.looks {
-            if !at.is_empty() {
-                look.set_shader_parameter(shader::CONSTANTS, &at.to_variant());
+        // Each look once, however many have it.
+        let mut known: HashMap<&[ContentKey], u32> = HashMap::new();
+        let mut starts = Vec::new();
+        self.look_of.clear();
+        for member in members {
+            let material = member.value.material.as_ref();
+            let keys = material.map_or(&[][..], |material| &material.constants);
+            let next = known.len() as u32;
+            let at = *known.entry(keys).or_insert(next);
+            if at == next {
+                let ready = member.value.ready.as_ref().expect("only what is ready");
+                starts.extend(&ready.constants);
             }
+            self.look_of.push(at);
         }
+        self.looks.set(rd, starts);
+        for material in &mut self.materials {
+            let constants = self.looks.texture().to_variant();
+            material.set_shader_parameter(shader::CONSTANTS, &constants);
+        }
+        let material = members[0].value.material.as_ref();
+        self.images = material.map_or(Vec::new(), shader::images_of);
 
         let places = members.len() as u32;
         let copies = places * shapes.rows_each;
@@ -210,7 +257,7 @@ impl Group {
             shapes.spheres.len().next_power_of_two() as u32,
         );
         let kept = self.surfaces.as_ref();
-        if self.likeness.shader.scenario != likeness.shader.scenario
+        if self.likeness.scenario != likeness.scenario
             || kept.is_none_or(|[surface, _]| !surface.room.fits(&room))
         {
             self.hide(rd);
@@ -218,9 +265,9 @@ impl Group {
                 ShadowCastingSetting::OFF,
                 ShadowCastingSetting::SHADOWS_ONLY,
             ];
-            let scenario = likeness.shader.scenario;
+            let scenario = likeness.scenario;
             let surfaces = casts.map(|casts| Surface::new(rd, grids, room, scenario, casts));
-            for (surface, look) in surfaces.iter().zip(&mut self.looks) {
+            for (surface, look) in surfaces.iter().zip(&mut self.materials) {
                 look.set_shader_parameter(shader::PIECES, &surface.texture().to_variant());
                 surface.set_material(look);
             }
@@ -339,17 +386,29 @@ impl Group {
                 rid: Some(image),
                 len,
             };
-            for look in &mut self.looks {
+            for look in &mut self.materials {
                 look.set_shader_parameter(shader::PLACES, &self.texture.to_variant());
             }
         }
         let mut texels = vec![[0f32; 4]; (self.image.len * PLACES_ACROSS * 4) as usize];
-        for (texels, place) in texels.as_chunks_mut::<4>().0.iter_mut().zip(places) {
+        let texels_of = texels.as_chunks_mut::<4>().0.iter_mut();
+        for ((texels, place), look) in texels_of.zip(places).zip(&self.look_of) {
             let [x, y, z] = place.world;
-            *texels = [x, y, z, [place.growth, 0.0, 0.0, 0.0]];
+            *texels = [x, y, z, [place.growth, *look as f32, 0.0, 0.0]];
         }
         let bytes = PackedByteArray::from(bytemuck::cast_slice::<[f32; 4], u8>(&texels));
         rd.texture_update(self.image.rid.expect("made before"), 0, &bytes);
+    }
+
+    /// Reads the images which are there already. Godot has white for the others.
+    pub fn set_images(&mut self, images: &Images) {
+        for (parameter, at) in &self.images {
+            let image = images.get(&self.likeness.images[*at]);
+            for material in &mut self.materials {
+                let image = image.map_or(Variant::nil(), ToGodot::to_variant);
+                material.set_shader_parameter(parameter.as_str(), &image);
+            }
+        }
     }
 
     /// Asks for the words it reads to be copied into the image.
@@ -466,6 +525,7 @@ impl Group {
     pub fn free(&mut self, rd: &mut Gd<RenderingDevice>) {
         self.hide(rd);
         self.texture.set_texture_rd_rid(Rid::Invalid);
+        self.looks.free(rd);
         free(rd, &mut self.buffer);
         free(rd, &mut self.image);
     }

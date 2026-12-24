@@ -2,6 +2,8 @@
 
 mod grid;
 mod group;
+mod images;
+mod looks;
 mod passes;
 pub mod shader;
 mod surface;
@@ -24,6 +26,7 @@ use oneiroi::{
 
 use self::{
     group::{Group, Likeness, Member, ShaderKey, View},
+    images::Images,
     passes::Passes,
     surface::STEPS,
     value::{Summaries, Value},
@@ -51,8 +54,11 @@ pub struct SurfaceStage {
     cull: [Pass; 2],
     /// By the name of the type, `None` where Godot refused them.
     passes: HashMap<&'static str, Option<Passes>>,
-    /// By the type, the structure of the material, and whether they cast shadows.
-    shaders: HashMap<(&'static str, Option<u64>, bool), Option<Gd<Shader>>>,
+    /// Copies the constants of materials.
+    gather: Pass,
+    /// Whether they cast shadows as well.
+    shaders: HashMap<(ShaderKey, bool), Option<Gd<Shader>>>,
+    images: Images,
     /// In the order they were added, so that the same are drawn together again.
     shown: BTreeMap<ShownId, Shown>,
     summaries: Summaries,
@@ -91,6 +97,8 @@ impl SurfaceStage {
             grids: grid::grids(),
             words: Words::new(&mut rd)?,
             cull: passes::culling(&mut rd)?,
+            gather: looks::gather(&mut rd)?,
+            images: Images::default(),
             passes: HashMap::new(),
             shaders: HashMap::new(),
             shown: BTreeMap::new(),
@@ -140,6 +148,9 @@ impl SurfaceStage {
             if !self.can_draw(&drawable, material) {
                 continue;
             }
+            for texture in material.iter().flat_map(|material| &material.textures) {
+                self.images.ask(&texture.path);
+            }
             let summaries = &mut self.summaries;
             values.push(Value::new(
                 item, drawable, material, store, executor, summaries,
@@ -173,8 +184,7 @@ impl SurfaceStage {
         material: Option<&ItemMaterial>,
         shadows: bool,
     ) -> Option<Gd<Shader>> {
-        let structure = material.map(|material| material.structure);
-        let key = (drawable.ty.name, structure, shadows);
+        let key = (ShaderKey::of(drawable, material), shadows);
         let shader = self.shaders.entry(key).or_insert_with(|| {
             let code = shader::of(drawable, material, shadows)
                 .inspect_err(|error| godot_error!("oneiroi: {error}"))
@@ -220,6 +230,20 @@ impl SurfaceStage {
                 }
             }
             Changed::Values => self.group(),
+        }
+    }
+
+    /// Whether images are on their way, see [`SurfaceStage::follow_images`].
+    pub fn awaits_images(&self) -> bool {
+        self.images.loading()
+    }
+
+    /// Shows the images which arrived since the last time.
+    pub fn follow_images(&mut self) {
+        if self.images.arrive() {
+            for group in &mut self.groups {
+                group.set_images(&self.images);
+            }
         }
     }
 
@@ -283,8 +307,7 @@ impl SurfaceStage {
             });
             let mut group = kept.unwrap_or_else(|| {
                 let looks = [false, true].map(|shadows| {
-                    let ShaderKey { ty, structure, .. } = likeness.shader;
-                    let shader = self.shaders[&(ty, structure, shadows)].as_ref();
+                    let shader = self.shaders[&(likeness.shader, shadows)].as_ref();
                     let mut look = ShaderMaterial::new_gd();
                     look.set_shader(shader.expect("checked before"));
                     look.set_shader_parameter(shader::WORDS, &self.words.texture().to_variant());
@@ -293,6 +316,7 @@ impl SurfaceStage {
                 Group::new(likeness.clone(), looks)
             });
             group.show(&mut self.rd, &self.grids, likeness, &members);
+            group.set_images(&self.images);
             self.groups.push(group);
         }
         for mut group in before.into_iter().flatten() {
@@ -301,6 +325,10 @@ impl SurfaceStage {
         // Those which are left are of the values.
         self.summaries
             .retain(|_, summary| std::sync::Arc::strong_count(summary) > 1);
+        let values = self.shown.values().flat_map(|shown| &shown.values);
+        let materials = values.filter_map(|value| value.material.as_ref());
+        let textures = materials.flat_map(|material| &material.textures);
+        self.images.retain(textures.map(|texture| &texture.path));
     }
 
     /// Finds what `camera` sees, before Godot draws the frame.
@@ -317,6 +345,15 @@ impl SurfaceStage {
             clip_from_world: clip_from_world(camera),
             viewport: [viewport.x, viewport.y],
         };
+        let due = self.groups.iter().any(|group| group.looks.is_due());
+        if due {
+            let words = executor.arena_words();
+            let list = rd.compute_list_begin();
+            for group in &mut self.groups {
+                group.looks.record(rd, list, &self.gather, arena, words);
+            }
+            rd.compute_list_end();
+        }
         let mut seen = Vec::new();
         for group in &mut self.groups {
             group.copy_words(&mut self.words, anew);
@@ -389,7 +426,7 @@ impl Drop for SurfaceStage {
         }
         self.words.free(&mut self.rd);
         let passes = self.passes.values().flatten().flat_map(Passes::each);
-        for pass in passes.chain(self.cull) {
+        for pass in passes.chain(self.cull).chain([self.gather]) {
             self.rd.free_rid(pass.shader);
         }
     }
