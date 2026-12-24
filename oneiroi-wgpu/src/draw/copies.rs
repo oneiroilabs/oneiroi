@@ -217,7 +217,7 @@ impl<'a> Copied<'a> {
                 let block = rows - places;
                 // Without a detail of their own, they are not thinned out either.
                 let most = match auto {
-                    true => MOST_SEEN,
+                    true => *MOST_SEEN,
                     false => Copies::MOST,
                 };
                 (

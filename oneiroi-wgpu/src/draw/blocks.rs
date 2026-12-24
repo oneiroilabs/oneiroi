@@ -30,7 +30,10 @@ use crate::background::PipelineCache;
 /// with four words for each and the header of the lists. A picture of 2560 by 1440 is
 /// covered more than twice by as many copies of the 6 pixels they are thinned out from
 /// without that.
-pub(super) const MOST_SEEN: u32 = (1 << 19) - 1;
+pub(super) static MOST_SEEN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+    let bits = std::env::var("ROOM_BITS").map_or(19, |bits| bits.parse().unwrap());
+    (1u32 << bits) - 1
+});
 
 /// See [`cull_blocks`](oneiroi_shaders::cull_blocks).
 #[derive(Clone)]
