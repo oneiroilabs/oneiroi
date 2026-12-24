@@ -10,11 +10,9 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use crate::{
-    background::Background,
-    images::{ImageId, Images},
-};
+use crate::images::{ImageId, Images};
 use oneiroi_core::{
+    background::Background,
     cost::Prices,
     material::{BakeImage, BakePlan},
     store::Handle,

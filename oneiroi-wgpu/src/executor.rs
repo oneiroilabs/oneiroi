@@ -14,6 +14,7 @@ pub use oneiroi_core::device::{GpuStats, LevelStats, Placing};
 use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
+    background::Background,
     cost::Prices,
     device::{self, Device, Limits, Plan, Ready},
     engine::{Executor, GatherRange, Work},
@@ -23,10 +24,7 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 
-use crate::{
-    background::{Background, PipelineCache},
-    timestamps::Timestamps,
-};
+use crate::{background::PipelineCache, timestamps::Timestamps};
 
 use self::{
     bindless::Bindless,
