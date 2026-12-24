@@ -556,7 +556,7 @@ fn a_changed_library_changes_the_picture() {
 fn the_sun_does_not_reach_the_outline_of_the_dark_side() {
     let _one = one_at_a_time();
     let mut studio = Studio::new(Msaa::Off);
-    studio.oneiroi().coarseness = 8.0;
+    studio.oneiroi().coarseness = 4.0;
     let sphere = sphere(&mut studio.oneiroi());
     studio.spawn(sphere, Transform::default());
     let lit = studio.picture();
@@ -596,8 +596,10 @@ fn a_scaled_window_is_drawn_coarser() {
     let coarser = studio.picture();
     studio.oneiroi().coarseness = 1.0;
     let world = studio.app.world_mut();
-    let mut targets = world.query::<&mut RenderTarget>();
-    let mut target = targets.single_mut(world).unwrap();
+    let mut cameras = world.query::<(&mut RenderTarget, &mut Projection)>();
+    let (mut target, mut projection) = cameras.single_mut(world).unwrap();
+    // Bevy looks at the target again when a window changes, but not for this.
+    projection.set_changed();
     let RenderTarget::Image(image) = &mut *target else {
         panic!("the camera draws into an image");
     };
