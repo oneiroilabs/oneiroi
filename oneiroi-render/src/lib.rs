@@ -5,14 +5,12 @@
 //! A host with a renderer of its own, like Bevy, does without this crate and
 //! brings its own light to a [`DrawStage`](oneiroi_wgpu::DrawStage).
 
-pub mod budget;
 pub mod light;
 pub mod mesh;
 pub mod orbit;
 pub mod renderer;
 mod shadows;
 
-pub use budget::DetailBudget;
 pub use light::{Environment, HDR_FORMAT, Sky, Tonemapper};
 pub use mesh::{MeshData, MeshPreview};
 pub use renderer::Renderer;

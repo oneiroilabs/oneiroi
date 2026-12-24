@@ -7,6 +7,8 @@
 //! Besides the graphs of the example there is `forest`: the meadow with 400
 //! trees of each kind, more copies than any of them has.
 //!
+//! `SCALE` is the scale of the window it would be in, 1 without.
+//!
 //! With `PICTURE` it saves the frame as a png file of that name instead of
 //! measuring it.
 //!
@@ -17,13 +19,15 @@ use std::time::{Duration, Instant};
 
 use glam::Vec3;
 use iced::{
-    Rectangle, Size, mouse, wgpu,
+    Rectangle, Size,
+    advanced::renderer::Scale,
+    mouse, wgpu,
     widget::shader::{self, Pipeline, Primitive, Viewport},
 };
 use oneiroi_core::engine::Metrics;
 use oneiroi_editor::{
     document::Document,
-    preview::{CameraState, Detail, Preview, PreviewPipeline},
+    preview::{CameraState, Preview, PreviewPipeline},
 };
 use oneiroi_graph::NodeKind;
 use oneiroi_perf::times::{Hold, TIMES, Times};
@@ -164,13 +168,18 @@ struct Bench {
     texture: wgpu::Texture,
     target: wgpu::TextureView,
     size: (u32, u32),
+    /// Of the window it would be in.
+    scale: f32,
 }
 
 impl Bench {
     /// Draws a frame as the editor does, and waits for the device.
     fn frame(&mut self) {
         let size = Size::new(self.size.0, self.size.1);
-        let bounds = Rectangle::with_size(Size::new(size.width as f32, size.height as f32));
+        let bounds = Rectangle::with_size(Size::new(
+            size.width as f32 / self.scale,
+            size.height as f32 / self.scale,
+        ));
         let shot = shader::Program::<()>::draw(
             &self.preview,
             &CameraState::default(),
@@ -182,7 +191,13 @@ impl Bench {
             &self.device,
             &self.queue,
             &bounds,
-            &Viewport::with_physical_size(size, Default::default()),
+            &Viewport::with_physical_size(
+                size,
+                Scale {
+                    window: self.scale,
+                    application: 1.0,
+                },
+            ),
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
         shot.render(
@@ -329,7 +344,6 @@ fn main() {
         preview: Preview {
             session: document.session(),
             frame: 0,
-            detail: Detail::Error(0.5),
             colors: LodColors::Shaded,
             orbit: None,
             metrics: Metrics::Off,
@@ -337,6 +351,7 @@ fn main() {
         target: target.create_view(&Default::default()),
         texture: target,
         size,
+        scale: std::env::var("SCALE").map_or(1.0, |scale| scale.parse().expect("a number")),
         device,
         queue,
     };

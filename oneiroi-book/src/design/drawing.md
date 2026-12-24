@@ -50,6 +50,35 @@ It used to be a fixed length of a step in pixels. The change made the palace
 41,000 instead of 167,000 triangles, and a close view of a million copies 34%
 faster.
 
+### One limit for every screen
+
+What is too small to see does not depend on pixels but on the angle they have for
+the eye. So all limits are **in pixels of a usual screen** at arm's length, and are as
+much larger as the window is scaled. On a 4K screen at 150% that is 0.75 pixels for a
+surface, 18 for a copy which becomes a quad and 9 for one which is thinned out.
+- **The system knows the scale already,** and nobody has to be asked for a distance.
+  Only a television reports nothing useful: there a game sets `Oneiroi::coarseness`.
+- **There is one number, not one per limit.** The size of the view which the shaders
+  measure with is divided by the scale once, so no shader has more to do. At 100% the
+  picture is the same as before, bit for bit.
+- **The editor had a picker** from *finest* to *coarsest*, and one for 20,000 triangles.
+  It moved the first limit only. *Finest* cost up to 29% more GPU time close to a
+  meadow, with nothing to see for it. *Coarsest* saved nothing in a forest, where small
+  copies are at their fewest steps already. Who wants to look closer zooms in.
+- **An artist can still see the steps** with the *detail* colours.
+- **The shadow map keeps its own limit,** a texel. It is not on the screen.
+- **Grass gets sparser on a dense screen,** as sparse as it is on a usual one. Its points
+  fade out by the same limit, and the blades which stay are not made wider as thinned
+  out copies are. With twice the pixels at 200% that is easy to see in a meadow.
+- **A picture which is enlarged,** as with DLSS, has larger pixels than the screen.
+  Bevy takes that into account, so nothing is finer than what is drawn and nothing is
+  made coarser twice.
+- **Not in Godot yet,** which reports the scale of the screen on some systems only.
+
+Judged with [FLIP](https://research.nvidia.com/publication/flip), half a pixel
+changes 0.4% of a palace in a way one may see, a pixel 1.4%: round arches begin to show
+straight pieces.
+
 ## One side
 
 Surfaces have one side, where their normals point. Pieces which face away are
@@ -358,6 +387,8 @@ saves about 1 ms per frame in the meadow.
 | Finding tree and leaf by a whole division, and the planes of the camera for each copy | The culling fetched 10 instead of 38 to 54 MB per frame, but 40 more vector instructions per wave made it 8 to 13% slower (RX 7800 XT, held clocks): it no longer waited for memory, but for its own arithmetic |
 | Dividing once for a workgroup | A block may end inside of one, and telling its two trees apart took more instructions than it saved |
 | Any number of levels of places | A leaf would read a row for each level, and the shader would loop. Two levels are at most a few rows more for what artists nest |
+| A detail for each view which holds a number of triangles | Triangles are not time, and it only changed how far surfaces may be off, which does nothing for a forest |
+| Finer limits for outlines than for what is inside | From 0.5 to 2 pixels everywhere saves only 7% in a palace, so this saves less |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
 **A trap:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
@@ -366,6 +397,8 @@ with `select` now.
 
 ## Next
 
+- **A budget for the time of a frame.** While it takes longer than a host wants, the same
+  limits grow by one factor, and go back once there is room.
 - **Fixed room for what is seen.** The lists of visible copies have room for every copy
   there is. Whole trees could be culled first, and thinned out until what is left fits.
 - **[Places](#trees-as-places) in Bevy and Godot.**

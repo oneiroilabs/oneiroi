@@ -143,7 +143,7 @@ fn prepare(
     let on = (&*device, &*queue);
     for (light, view, layers) in &lights {
         let first = index;
-        let from = render::seen_from(view, view.viewport.zw(), ERROR);
+        let from = render::seen_from(view, view.viewport.zw().as_vec2().into(), ERROR);
         let seen = |instance: &Placement| instance.casts && instance.layers.intersects(layers);
         let from = Seen {
             from: &from,

@@ -133,7 +133,7 @@ impl Studio {
         instance::register_shape::<dim3::Sphere>(&mut registry);
         studio.oneiroi().registry = registry;
         // As round as the finest mesh.
-        studio.oneiroi().error = 0.05;
+        studio.oneiroi().coarseness = 0.1;
         // The engine has the device after the first frame. Everything with a
         // kernel runs on it from then on, however little it is.
         studio.app.update();
@@ -556,7 +556,7 @@ fn a_changed_library_changes_the_picture() {
 fn the_sun_does_not_reach_the_outline_of_the_dark_side() {
     let _one = one_at_a_time();
     let mut studio = Studio::new(Msaa::Off);
-    studio.oneiroi().error = 4.0;
+    studio.oneiroi().coarseness = 8.0;
     let sphere = sphere(&mut studio.oneiroi());
     studio.spawn(sphere, Transform::default());
     let lit = studio.picture();
@@ -580,6 +580,31 @@ fn the_sun_does_not_reach_the_outline_of_the_dark_side() {
     }
     assert!(dark > 100, "only {dark} pixels face away");
     assert_eq!(reached, 0, "of {dark} pixels which face away");
+}
+
+/// What is too small to see is as much larger in pixels as the window is scaled, the
+/// same as if everything is asked for coarser by that much.
+#[test]
+fn a_scaled_window_is_drawn_coarser() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let sphere = sphere(&mut studio.oneiroi());
+    studio.spawn(sphere, Transform::default());
+    studio.oneiroi().coarseness = 1.0;
+    let usual = studio.picture();
+    studio.oneiroi().coarseness = 8.0;
+    let coarser = studio.picture();
+    studio.oneiroi().coarseness = 1.0;
+    let world = studio.app.world_mut();
+    let mut targets = world.query::<&mut RenderTarget>();
+    let mut target = targets.single_mut(world).unwrap();
+    let RenderTarget::Image(image) = &mut *target else {
+        panic!("the camera draws into an image");
+    };
+    image.scale_factor = 8.0;
+    let scaled = studio.picture();
+    assert!(coarser != usual);
+    assert!(scaled == coarser);
 }
 
 /// A wall of Bevy in front of the left half of a sphere and one behind the

@@ -26,7 +26,7 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 use oneiroi_render::{
-    DetailBudget, MeshData, MeshPreview, Renderer,
+    MeshData, MeshPreview, Renderer,
     light::{Environment, HDR_FORMAT, SHADOW_SIZE, Sky, SunShadow, Tonemapper},
     orbit::OrbitCamera,
 };
@@ -42,21 +42,6 @@ use crate::document::{PreviewContent, Scene, Session};
 use crate::environment::EnvironmentLoader;
 use crate::files::whole_path;
 use crate::textures::{Textures, wake};
-
-/// How finely surfaces are drawn.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Detail {
-    /// Surfaces are drawn at most about this far off on screen, in pixels.
-    /// The less it is, the more triangles everything curved gets.
-    Error(f32),
-    /// As fine as this many triangles allow, whatever is in view.
-    Triangles(u32),
-}
-
-/// How many frames are drawn after something changed, for a budget of
-/// triangles to find its detail. Triangles are counted a frame or two
-/// late, and the detail only changes by a little every frame.
-const SETTLE_FRAMES: u32 = 30;
 
 /// How many steps every piece of a line is drawn with.
 const LINE_STEPS: u32 = 64;
@@ -75,8 +60,6 @@ pub struct Preview {
     pub session: Arc<Mutex<Session>>,
     /// The camera is aimed at what is shown again whenever this changes.
     pub frame: u64,
-    /// How finely surfaces are drawn.
-    pub detail: Detail,
     /// How surfaces are coloured: by how fine a patch is drawn, or by the
     /// meshlet it is drawn in.
     pub colors: LodColors,
@@ -130,24 +113,14 @@ impl<Message> shader::Program<Message> for Preview {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Message>> {
-        let budget = matches!(self.detail, Detail::Triangles(_));
         if let Event::Window(iced::window::Event::RedrawRequested(at)) = event {
             let mut session = self.session.lock().unwrap();
             // Where the frame starts, for the performance monitor.
             session.times.redraw(*at);
-            // Draw again while the detail of a budget is not found yet.
-            if budget && session.settling > 0 {
-                session.settling -= 1;
-                return Some(Action::request_redraw());
-            }
             if session.baking || session.awaiting() {
                 return Some(Action::request_redraw());
             }
             return None;
-        }
-        // Moving the camera changes how many triangles it takes.
-        if budget && matches!(event, Event::Mouse(_)) && cursor.position_in(bounds).is_some() {
-            self.session.lock().unwrap().settling = SETTLE_FRAMES;
         }
         if state.framed != Some(self.frame)
             && let Some(camera) = self.aim()
@@ -228,7 +201,6 @@ impl<Message> shader::Program<Message> for Preview {
             session: self.session.clone(),
             camera,
             frame,
-            detail: self.detail,
             colors: self.colors,
             metrics: self.metrics,
         }
@@ -241,7 +213,6 @@ pub struct Shot {
     camera: OrbitCamera,
     /// A request to aim the camera which is not answered yet.
     frame: Option<u64>,
-    detail: Detail,
     colors: LodColors,
     metrics: Metrics,
 }
@@ -298,8 +269,6 @@ pub struct PreviewPipeline {
     bounds: (f32, f32, f32, f32),
     /// The light everything is drawn into, of the size of the widget.
     hdr: Option<iced::wgpu::TextureView>,
-    /// Finds the detail of a budget of triangles, if there is one.
-    budget: DetailBudget,
     /// The images materials read.
     textures: Textures,
     /// Bakes materials which can be, see [`Bakes`].
@@ -464,7 +433,6 @@ impl Pipeline for PreviewPipeline {
             uploaded: None,
             bounds: (0.0, 0.0, 1.0, 1.0),
             hdr: None,
-            budget: DetailBudget::new(0, 0.5),
             textures: Textures::new(),
             bakes: Bakes::default(),
             materials: FrameMaterials::default(),
@@ -565,15 +533,12 @@ impl Shot {
             sides: 1,
             // A surface gets as much detail as there is to see of it.
             auto: Some(AutoDetail {
-                error: match self.detail {
-                    Detail::Error(error) => error,
-                    Detail::Triangles(triangles) => {
-                        pipeline.budget.triangles = triangles;
-                        pipeline.budget.error()
-                    }
-                },
+                error: AutoDetail::ERROR,
                 max_level: MAX_LEVEL,
-                viewport: (pipeline.bounds.2, pipeline.bounds.3),
+                viewport: AutoDetail::area(
+                    (pipeline.bounds.2, pipeline.bounds.3),
+                    viewport.scale_factor(),
+                ),
                 colors: self.colors,
                 count: true,
             }),
@@ -617,13 +582,6 @@ impl Shot {
                     &scene,
                 );
                 pipeline.prepare_values(session, device, queue, size, drawn, &view);
-                if let (Detail::Triangles(_), Some(triangles)) = (self.detail, session.triangles) {
-                    // The budget adjusts the detail a little every time.
-                    pipeline.budget.update(triangles);
-                    if !pipeline.budget.settled(triangles) {
-                        session.settling = session.settling.max(SETTLE_FRAMES / 3);
-                    }
-                }
             }
             PreviewContent::Mesh { .. } => {
                 pipeline.prepare_mesh(session, device, queue, size, &scene, &view)
@@ -1167,7 +1125,6 @@ mod tests {
         let preview = Preview {
             session,
             frame: 1,
-            detail: Detail::Triangles(1),
             colors: LodColors::Shaded,
             orbit: Some((0.5, 0.4)),
             metrics: Metrics::Off,
@@ -1262,7 +1219,6 @@ mod tests {
         let preview = Preview {
             session: crate::document::Document::example().session(),
             frame: 0,
-            detail: Detail::Error(1.0),
             colors: LodColors::Shaded,
             orbit: None,
             metrics: Metrics::Off,
@@ -1315,7 +1271,6 @@ mod tests {
         let mut preview = Preview {
             session,
             frame: 0,
-            detail: Detail::Triangles(1),
             colors: LodColors::Shaded,
             orbit: None,
             metrics: Metrics::Off,
