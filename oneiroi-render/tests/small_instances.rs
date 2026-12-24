@@ -11,7 +11,7 @@ mod common;
 use glam::{Affine3A, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use oneiroi_core::{
     key::ContentKey,
-    material::{Faces, Lighting, MaterialSettings},
+    material::{Faces, Lighting, MaterialSettings, ShaderOp},
     node::{Drawable, NodeRegistry, PatchDetail, SingleStep},
     store::Handle,
     types::{CopyRow, CopyTable, CopyTotal, DataType, Similarity},
@@ -83,6 +83,7 @@ struct Scene<'a> {
     known: bool,
     /// If the first rows are places of a block which the others are.
     blocks: Option<Blocks>,
+    material: String,
 }
 
 impl<'a> Scene<'a> {
@@ -115,6 +116,7 @@ impl<'a> Scene<'a> {
             error: 1.0,
             known: false,
             blocks: None,
+            material: MATERIAL.into(),
         }
     }
 
@@ -214,7 +216,7 @@ impl<'a> Scene<'a> {
         renderer.stage.use_material(
             0,
             Some(ViewMaterial {
-                wgsl: &MATERIAL.into(),
+                wgsl: &self.material.as_str().into(),
                 structure: 1,
                 settings: MaterialSettings {
                     faces: self.faces,
@@ -738,6 +740,49 @@ fn far_copies_are_fewer_and_cover_as_much() {
     assert!((drawn[0] - 1.0).abs() < 0.1, "{drawn:?}");
     assert!(drawn.is_sorted_by(|a, b| a > b), "{drawn:?}");
     assert!(drawn[3] < 0.15, "{drawn:?}");
+}
+
+/// The colour of a copy is as likely to be any other one after far ones are thinned out:
+/// which ones stay has nothing to do with the random number a material gives them.
+#[test]
+fn far_copies_keep_their_mix_of_colours() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.2, 0.3)]);
+    let detail = (drawable.detail)(&shape);
+    let Some(ShaderOp::Function { library, .. }) =
+        registry.shader(&oneiroi_nodes::material::RANDOM)
+    else {
+        panic!("not a function");
+    };
+    let mut scene = Scene::new(&device, &queue, drawable, &twigs(70_000), shape);
+    let aspect = WIDTH as f32 / HEIGHT as f32;
+    let view = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1)
+        * Mat4::look_at_rh(Vec3::new(90.0, 40.0, 60.0), Vec3::ZERO, Vec3::Y);
+    for seed in [0, 1] {
+        scene.material = format!(
+            "{}
+fn material(input: MaterialInput) -> MaterialSurface {{
+    let color = vec3<f32>(material_random(input.instance, {seed}u), 0.0, 1.0);
+    return MaterialSurface(color, 1.0, 0.5, 0.0, 1.0, 0.0, vec3<f32>(0.0), 1.0);
+}}
+",
+            library.concat()
+        );
+        let drawn = scene.draw(view, detail);
+        let copies = drawn.triangles / 2;
+        assert!(copies < 20_000, "{copies} of 70000 copies are drawn");
+        // Only what a copy covers all of: the others are mixed with what is behind.
+        let colours = drawn.pixels.iter().filter(|p| p[2] == 255);
+        let numbers: Vec<f32> = colours.map(|p| (p[0] as f32 / 255.0).powf(2.2)).collect();
+        assert!(numbers.len() > 5_000, "{} pixels", numbers.len());
+        let mean = numbers.iter().sum::<f32>() / numbers.len() as f32;
+        assert!((mean - 0.5).abs() < 0.03, "seed {seed}: {mean} on average");
+    }
 }
 
 /// `count` leaves, in twigs all around the origin.

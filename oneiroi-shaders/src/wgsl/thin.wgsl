@@ -42,9 +42,10 @@ fn thin_part(pixels: f32) -> f32 {
     return max((1.0 + THIN_GROWING) * side * side, THIN_LEAST);
 }
 
-// From 0 for the first copy to stay to 1 for the last.
+// From 0 for the first copy to stay to 1 for the last. Not `pcg(index)`: a material colours
+// copies by that number, and only those of some colours would stay.
 fn thin_place(index: u32) -> f32 {
-    return (f32(pcg(index) >> 8u) + 0.5) / 16777216.0;
+    return (f32(pcg(~index) >> 8u) + 0.5) / 16777216.0;
 }
 
 // What `(1 / x - 1)^2` adds up to, up to `x`.
