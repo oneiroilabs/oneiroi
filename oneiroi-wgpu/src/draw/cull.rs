@@ -188,9 +188,7 @@ impl DrawStage {
             slots: copied.slots,
             vertices,
             thin_pixels: match preparing.auto() {
-                Some(_) if copied.together() >= THIN_COPIES => {
-                    crate::items::probe("THIN", THIN_PIXELS)
-                }
+                Some(_) if copied.together() >= THIN_COPIES => THIN_PIXELS,
                 _ => 0.0,
             },
             places_offset: copied.places_offset,

@@ -25,11 +25,6 @@ const SCATTER_BUDGET: u32 = 1 << 18;
 /// How many pixels apart points on a surface are where they fade out.
 const SCATTER_FADE: f32 = 6.0;
 
-/// Only to measure: `default`, unless the variable `name` says something else.
-pub(crate) fn probe(name: &str, default: f32) -> f32 {
-    std::env::var(name).map_or(default, |value| value.parse().expect("pixels"))
-}
-
 /// Copies smaller than this many pixels across are too small to see.
 const MIN_PIXELS: f32 = 1.0;
 
@@ -339,7 +334,7 @@ impl Placed {
                 elements: (page, *handle),
                 shape,
                 budget: SCATTER_BUDGET,
-                fade: probe("FADE", SCATTER_FADE),
+                fade: SCATTER_FADE,
                 min_pixels: MIN_PIXELS,
             }),
             None => DrawSource::Copies(Copies {
