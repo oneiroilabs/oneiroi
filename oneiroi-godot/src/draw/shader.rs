@@ -5,7 +5,8 @@ use std::fmt::Write;
 use naga::back::glsl;
 use oneiroi::{
     material::{
-        AlphaMode, Faces, Lighting, MATERIAL_INTERFACE, MaterialSettings, default_material,
+        AlphaMode, ColorSpace, Faces, Lighting, MATERIAL_INTERFACE, MaterialSettings, TextureDecl,
+        TextureFilter, TextureWrap, default_material, sampler_of,
     },
     node::Drawable,
     shaders::{PIECE_SIZES, draw_pieces, items::ItemMaterial},
@@ -16,16 +17,23 @@ use oneiroi::{
 pub const WORDS: &str = "words";
 pub const PIECES: &str = "pieces";
 pub const PLACES: &str = "places";
-/// The word each constant of the material starts at.
+/// The constants of the material, see [`Looks`](super::looks::Looks).
 pub const CONSTANTS: &str = "constants";
 
+/// The parameter for image `image` of a material as sampler `sampler` reads it: how an
+/// image is read is part of the parameter in Godot.
+pub fn image(image: u32, sampler: u32) -> String {
+    format!("image_{image}_{sampler}")
+}
+
 /// Names as naga writes them, and what they are called here.
-const NAMES: [(&str, &str); 5] = [
+const NAMES: [(&str, &str); 6] = [
     ("mat3x3", "mat3"),
     ("mat4x4", "mat4"),
     ("_group_0_binding_14_fs", WORDS),
     ("_group_0_binding_11_fs", PIECES),
     ("_group_0_binding_15_fs", PLACES),
+    ("_group_0_binding_16_fs", CONSTANTS),
 ];
 
 /// Names Godot keeps for itself, and GLSL does not.
@@ -45,6 +53,71 @@ pub struct Material<'a> {
     pub wgsl: &'a str,
     pub settings: MaterialSettings,
     pub constants: usize,
+    pub textures: &'a [TextureDecl],
+}
+
+impl Material<'_> {
+    /// Every way an image is read in, by the numbers of the image and the sampler.
+    fn samples(&self) -> Vec<(u32, u32)> {
+        let mut samples = Vec::new();
+        for call in self.wgsl.split("material_sample(").skip(1) {
+            let mut numbers = call.split("u, ").map_while(|number| number.parse().ok());
+            let sample = numbers.next().zip(numbers.next());
+            samples.extend(sample.filter(|sample| !samples.contains(sample)));
+        }
+        samples
+    }
+
+    /// The parameters for its images, and `material_sample` which reads them.
+    fn images(&self) -> (String, String) {
+        let mut uniforms = String::new();
+        let mut read = String::from("vec4 material_sample(uint image, uint way, vec2 uv) {\n");
+        for (at, sampler) in self.samples() {
+            let name = image(at, sampler);
+            let (wrap, filter) = sampler_of(sampler);
+            let color = match self.textures[at as usize].color {
+                ColorSpace::Srgb => "source_color, ",
+                ColorSpace::Linear => "",
+            };
+            let wrap = match wrap {
+                TextureWrap::Repeat => "repeat_enable",
+                TextureWrap::Clamp => "repeat_disable",
+            };
+            let filter = match filter {
+                TextureFilter::Linear => "filter_linear_mipmap_anisotropic",
+                TextureFilter::Nearest => "filter_nearest_mipmap",
+            };
+            let _ = writeln!(
+                uniforms,
+                "uniform sampler2D {name} : {color}{filter}, {wrap};"
+            );
+            let _ = writeln!(
+                read,
+                "    if (image == {at}u && way == {sampler}u) {{\n        return texture({name}, uv);\n    }}"
+            );
+        }
+        read.push_str("    return vec4(1.0);\n}");
+        (uniforms, read)
+    }
+}
+
+/// The parameters `material` has for its images, and the number of the image each is for.
+pub fn images_of(material: &ItemMaterial) -> Vec<(String, usize)> {
+    let samples = Material::from(material).samples().into_iter();
+    samples
+        .map(|(at, sampler)| (image(at, sampler), at as usize))
+        .collect()
+}
+
+impl<'a> From<&'a ItemMaterial> for Material<'a> {
+    fn from(material: &'a ItemMaterial) -> Self {
+        Self {
+            wgsl: &material.wgsl,
+            settings: material.settings,
+            constants: material.constants.len(),
+            textures: &material.textures,
+        }
+    }
 }
 
 /// The shader of `drawable` with `material`, or with the plain one. For what casts
@@ -57,15 +130,14 @@ pub fn of(
 ) -> Result<String, ShaderError> {
     let plain = default_material();
     let mut look = match material {
-        Some(material) if !shadows || material.settings.alpha_mode == AlphaMode::Mask => Material {
-            wgsl: &material.wgsl,
-            settings: material.settings,
-            constants: material.constants.len(),
-        },
+        Some(material) if !shadows || material.settings.alpha_mode == AlphaMode::Mask => {
+            Material::from(material)
+        }
         _ => Material {
             wgsl: &plain.wgsl,
             settings: plain.settings,
             constants: 0,
+            textures: &[],
         },
     };
     if shadows {
@@ -100,8 +172,11 @@ pub fn spatial(drawable: &Drawable, material: &Material<'_>) -> Result<String, S
     };
     let constants = match material.constants {
         0 => String::new(),
-        count => format!("uniform uint {CONSTANTS}[{count}];\n"),
+        _ => {
+            format!("uniform usampler2D {CONSTANTS} : filter_nearest, repeat_disable;\n")
+        }
     };
+    let (images, _) = material.images();
     Ok(format!(
         "shader_type spatial;
 render_mode {faces}, diffuse_burley{light};
@@ -109,7 +184,7 @@ render_mode {faces}, diffuse_burley{light};
 uniform usampler2D {WORDS} : filter_nearest, repeat_disable;
 uniform usampler2D {PIECES} : filter_nearest, repeat_disable;
 uniform sampler2D {PLACES} : filter_nearest, repeat_disable;
-{constants}
+{constants}{images}
 varying vec3 at_world;
 varying vec3 at_rest;
 varying vec3 at_rest_normal;
@@ -117,6 +192,7 @@ varying vec2 at_uv;
 varying vec2 at_meters;
 varying flat vec3 at_origin;
 varying flat uint at_number;
+varying flat uint at_look;
 
 {functions}
 void vertex() {{
@@ -133,6 +209,7 @@ void vertex() {{
     at_meters = point.meters;
     at_origin = (MODEL_MATRIX * vec4(point.origin, 1.0)).xyz;
     at_number = point.instance_0;
+    at_look = point.look;
 }}
 
 void fragment() {{
@@ -166,18 +243,22 @@ fn functions(drawable: &Drawable, material: &Material<'_>) -> Result<String, Sha
     let _ = writeln!(
         wgsl,
         "{MATERIAL_INTERFACE}
-// Only Godot knows, see `constant_start`.
-fn constant_start(index: u32) -> u32 {{
-    return index;
+@group(0) @binding(16) var constants_image: texture_2d<u32>;
+
+// Which of the values a pixel is of, and an image: only Godot has them.
+fn material_look() -> u32 {{
+    return 0u;
 }}
 
 fn material_constant(index: u32) -> vec4<f32> {{
-    let at = constant_start(index);
-    return bitcast<vec4<f32>>(vec4<u32>(words_at(at), words_at(at + 1u), words_at(at + 2u), words_at(at + 3u)));
+    let texel = (material_look() * {constants}u + index) * 2u;
+    let a = textureLoad(constants_image, vec2<u32>(texel % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
+    let b = textureLoad(constants_image, vec2<u32>((texel + 1u) % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
+    return bitcast<vec4<f32>>(vec4<u32>(a.xz | (a.yw << vec2<u32>(16u)), b.xz | (b.yw << vec2<u32>(16u))));
 }}
 
 fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32> {{
-    return vec4<f32>(1.0);
+    return vec4<f32>(uv, f32(image), f32(sampler_index));
 }}
 
 {}
@@ -188,20 +269,22 @@ fn fs_main(@location(0) @interpolate(flat) at: vec4<u32>) -> @location(0) vec4<f
     let point = piece_vertex(at.x, at.y, at.z, at.w);
     var input: MaterialInput;
     input.world_position = point.world + point.normal + point.rest + point.rest_normal + point.origin;
-    input.uv_meters = vec3<f32>(point.uv, f32(point.instance));
+    input.uv_meters = vec3<f32>(point.uv, f32(point.instance + point.look));
     input.surface_uv = vec3<f32>(point.meters, 0.0);
     return vec4<f32>(material(input).base_color, 1.0);
 }}",
-        material.wgsl
+        material.wgsl,
+        constants = material.constants,
     );
-    translate(&wgsl).map_err(|message| ShaderError::Invalid {
+    let (_, sample) = material.images();
+    translate(&wgsl, &sample).map_err(|message| ShaderError::Invalid {
         node: drawable.ty.name,
         message,
     })
 }
 
 /// The functions and types of `wgsl` which its entry point needs.
-fn translate(wgsl: &str) -> Result<String, String> {
+fn translate(wgsl: &str, sample: &str) -> Result<String, String> {
     let mut module =
         naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
     // The draws of others need more of what the WGSL has.
@@ -233,7 +316,7 @@ fn translate(wgsl: &str) -> Result<String, String> {
     )
     .and_then(|mut writer| writer.write())
     .map_err(|error| error.to_string())?;
-    godot(&glsl)
+    godot(&glsl, sample)
 }
 
 /// Godot shifts what has a sign only by what has one, WGSL and GLSL never do.
@@ -252,8 +335,9 @@ uvec2 shift_right(uvec2 a, uvec2 b) { return a >> b; }
 uvec3 shift_right(uvec3 a, uvec3 b) { return a >> b; }
 ";
 
-/// The types and functions of `glsl` in the language of Godot, which is close to it.
-fn godot(glsl: &str) -> Result<String, String> {
+/// The types and functions of `glsl` in the language of Godot, which is close to it, with
+/// `sample` for its `material_sample`.
+fn godot(glsl: &str, sample: &str) -> Result<String, String> {
     let end = glsl.find("void main() {").unwrap_or(glsl.len());
     let mut out = String::from(SHIFTS);
     let mut lines = glsl[..end].lines();
@@ -266,11 +350,15 @@ fn godot(glsl: &str) -> Result<String, String> {
         {
             continue;
         }
-        if line.starts_with("uint constant_start(") {
-            let _ = writeln!(
-                out,
-                "uint constant_start(uint index) {{\n    return {CONSTANTS}[index];\n}}"
-            );
+        let own = [
+            (
+                "uint material_look(",
+                "uint material_look() {\n    return at_look;\n}",
+            ),
+            ("vec4 material_sample(", sample),
+        ];
+        if let Some((_, own)) = own.iter().find(|(start, _)| line.starts_with(start)) {
+            let _ = writeln!(out, "{own}");
             lines.by_ref().find(|line| *line == "}");
             continue;
         }
@@ -426,6 +514,7 @@ mod tests {
             wgsl: &standard.wgsl,
             settings,
             constants: standard.constants.len(),
+            textures: &[],
         };
         let mut surfaces = 0;
         for drawable in registry.drawables() {
@@ -440,7 +529,7 @@ mod tests {
             ] {
                 assert!(!code.contains(wrong), "{}: {wrong}", drawable.ty.name);
             }
-            assert!(code.contains("return constants[index];"));
+            assert!(code.contains("texelFetch(constants, "));
         }
         assert!(surfaces > 0);
     }
@@ -463,7 +552,7 @@ mod tests {
     return 3.0;
 }
 ";
-        let code = godot(glsl).unwrap();
+        let code = godot(glsl, "").unwrap();
         let code = code.strip_prefix(SHIFTS).unwrap();
         let lines: Vec<_> = code
             .lines()
@@ -488,7 +577,7 @@ mod tests {
         );
         // What it can't say is not drawn wrong.
         let nested = glsl.replace("                return 1.0;", "                break;");
-        assert!(godot(&nested).is_err());
+        assert!(godot(&nested, "").is_err());
     }
 
     #[test]

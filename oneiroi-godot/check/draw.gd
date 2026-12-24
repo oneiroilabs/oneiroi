@@ -53,6 +53,34 @@ func _init() -> void:
 		Transform3D(turned.scaled(Vector3(0.2, 0.5, 0.3)), Vector3(-0.7, 0, 0.3)),
 		Transform3D(turned.scaled(Vector3(-0.3, 0.3, 0.3)), Vector3(1, 0.2, -0.4)),
 	])
+	# Other colors and images, still drawn as one.
+	var row := [-1.0, 0.0, 1.0].map(func(x): return Transform3D(turned.scaled(Vector3.ONE * 0.4), Vector3(x, 0, 0)))
+	var colors := [Color(0.8, 0.1, 0.1), Color(0.1, 0.6, 0.2), Color(0.1, 0.2, 0.9)]
+	await spheres("colored spheres", row, "colored", colors.map(func(color):
+		var material := StandardMaterial3D.new()
+		material.albedo_color = color
+		material.roughness = 0.5
+		return material), colors)
+	var pattern := Image.create_empty(64, 64, false, Image.FORMAT_RGB8)
+	for x in 64:
+		for y in 64:
+# Not the same turned or mirrored, and without edges, where a pixel tells little.
+			var at := Vector2(x + 0.5, y + 0.5) / 64 * TAU
+			pattern.set_pixel(x, y, Color(0.5 + 0.4 * sin(at.x), 0.5 + 0.4 * sin(at.y), 0.5 + 0.4 * sin(2 * at.x + at.y)))
+	pattern.generate_mipmaps()
+	var painting := ImageTexture.create_from_image(pattern)
+	ResourceSaver.save(painting, "user://painted.res")
+	var painted := ShaderMaterial.new()
+	painted.shader = Shader.new()
+	painted.shader.code = """shader_type spatial;
+uniform sampler2D painting : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+varying vec3 at;
+void vertex() { at = VERTEX; }
+void fragment() { ALBEDO = texture(painting, at.xy).rgb; ROUGHNESS = 0.5; }"""
+	painted.set_shader_parameter("painting", painting)
+	# Its colors change so quickly that the pieces, which are coarser than the mesh of Godot,
+	# move them a bit.
+	await spheres("painted spheres", row, "painted", [painted, painted, painted], [], 0.2)
 	for graph in LOOK:
 		var shown := show(graph)
 		var picture := await look(LOOK[graph][0], LOOK[graph][1])
@@ -73,7 +101,7 @@ func _init() -> void:
 
 # Have to look like the spheres of Godot: where they are, which way they face, and the
 # shadows they throw on a floor. Moved and turned, as their nodes are.
-func spheres(what: String, places: Array) -> void:
+func spheres(what: String, places: Array, graph := "sphere", materials := [], colors := [], most := 0.08) -> void:
 	var floor_mesh := PlaneMesh.new()
 	floor_mesh.size = Vector2(6, 6)
 	var ground := MeshInstance3D.new()
@@ -82,11 +110,15 @@ func spheres(what: String, places: Array) -> void:
 	view.add_child(ground)
 
 	# Shown somewhere else first, so they have to follow their nodes.
-	var shown := places.map(func(_at): return show("sphere"))
+	var shown := places.map(func(_at): return show(graph))
+	for i in colors.size():
+		shown[i].set("parameters/color", colors[i])
 	await look(EYE, Vector3.ZERO)
 	for i in places.size():
 		shown[i].transform = places[i]
 	var ours := await look(EYE, Vector3.ZERO)
+	if shown[0].drawn().x < places.size():
+		fail(what + " are not drawn as one")
 	for node in shown:
 		node.queue_free()
 	await process_frame
@@ -100,10 +132,13 @@ func spheres(what: String, places: Array) -> void:
 	var material := StandardMaterial3D.new()
 	material.albedo_color = Color(GRAY, GRAY, GRAY).linear_to_srgb()
 	material.roughness = 0.5
-	mesh.material = material
-	var theirs := places.map(func(at):
+	if materials.is_empty():
+		materials = places.map(func(_at): return material)
+	var theirs := range(places.size()).map(func(i):
+		var at: Transform3D = places[i]
 		var node := MeshInstance3D.new()
 		node.mesh = mesh
+		node.material_override = materials[i]
 		node.transform = at
 		view.add_child(node)
 		return node)
@@ -113,7 +148,7 @@ func spheres(what: String, places: Array) -> void:
 	var seen := apart(without, expected)
 	print(what, ": ", off, " of the pixels differ, ", seen, " without it")
 	# What differs are pixels along the outlines.
-	if seen < 0.05 or off > 0.08 * seen:
+	if seen < 0.05 or off > most * seen:
 		ours.save_png("user://ours.png")
 		expected.save_png("user://expected.png")
 		fail(what + " does not look like in Godot")

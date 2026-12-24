@@ -3,7 +3,9 @@
 use std::{cell::RefCell, collections::HashMap};
 
 use godot::{
-    classes::{Camera3D, EditorInterface, Engine as Godot, ProjectSettings, RenderingServer},
+    classes::{
+        Camera3D, EditorInterface, Engine as Godot, ProjectSettings, RenderingServer, SceneTree,
+    },
     prelude::*,
 };
 use oneiroi::{
@@ -55,6 +57,9 @@ pub struct Runtime {
     /// Whether what is shown changed since then, and not only where it is.
     stale: bool,
     prepare: Callable,
+    /// Runs every frame while images are on their way.
+    await_images: Callable,
+    awaiting: bool,
 }
 
 enum State {
@@ -68,6 +73,11 @@ enum State {
 // Godot draws and calls nodes on the main thread.
 thread_local! {
     static STATE: RefCell<State> = const { RefCell::new(State::Idle) };
+}
+
+fn tree() -> Gd<SceneTree> {
+    let main_loop = Godot::singleton().get_main_loop();
+    main_loop.expect("nothing is shown without it").cast()
 }
 
 impl Runtime {
@@ -100,6 +110,10 @@ impl Runtime {
             due: false,
             stale: false,
             prepare,
+            await_images: Callable::from_fn("oneiroi_images", |_| {
+                Runtime::running(Runtime::follow_images);
+            }),
+            awaiting: false,
         })
     }
 
@@ -136,6 +150,9 @@ impl Runtime {
         let state = STATE.replace(State::Idle);
         if let State::Running(runtime) = state {
             RenderingServer::singleton().disconnect("frame_pre_draw", &runtime.prepare);
+            if runtime.awaiting {
+                tree().disconnect("process_frame", &runtime.await_images);
+            }
         }
     }
 
@@ -238,6 +255,22 @@ impl Runtime {
             self.evaluate();
         }
         self.stage.settle();
+        self.follow_images();
+    }
+
+    /// Looks for images every frame while some are on their way, also when the editor
+    /// draws none.
+    fn follow_images(&mut self) {
+        self.stage.follow_images();
+        let awaits = self.stage.awaits_images();
+        if awaits != self.awaiting {
+            self.awaiting = awaits;
+            let mut tree = tree();
+            match awaits {
+                true => _ = tree.connect("process_frame", &self.await_images),
+                false => tree.disconnect("process_frame", &self.await_images),
+            }
+        }
     }
 
     /// Runs every graph which changed.

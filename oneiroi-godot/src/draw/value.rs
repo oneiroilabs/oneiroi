@@ -54,8 +54,7 @@ pub(super) struct Value {
     pub item: DrawItem,
     /// How it is drawn, see [`Drawable::placed`].
     pub drawable: Drawable,
-    /// The structure of its material and the constants that reads.
-    pub material: Option<(u64, Vec<ContentKey>)>,
+    pub material: Option<ItemMaterial>,
     pub faces: Faces,
     /// `None` if there is nothing to draw, or was no room for it.
     pub ready: Option<Ready>,
@@ -82,7 +81,7 @@ impl Value {
         Self {
             item: *item,
             drawable,
-            material: material.map(|material| (material.structure, material.constants.clone())),
+            material: material.cloned(),
             faces: material.map_or(Faces::Front, |material| material.settings.faces),
             ready: ready(item, &drawable, constants, store, executor, summaries),
             _holder: holder,
@@ -151,7 +150,6 @@ fn ready(
         .iter()
         .map(|key| place(*key))
         .collect::<Option<_>>()?;
-    ranges.extend(&constants);
     Some(Ready {
         elements: elements.0,
         rows,

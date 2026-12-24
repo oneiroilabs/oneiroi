@@ -112,13 +112,23 @@ other graph uses.
   frame and not while Godot draws it, as its editor draws only when something it
   knows of has changed. What the camera sees is found right before Godot draws, at
   `frame_pre_draw`.
-- **What looks alike is drawn as one.** Surfaces of all nodes with the same type and the
-  same material are one MultiMesh, whatever their shapes are, as entities are in Bevy
+- **What looks alike is drawn as one.** Surfaces of all nodes with the same type and
+  materials which only differ in values, like a color, are one MultiMesh, whatever their
+  shapes are, as entities are in Bevy
   (Design > Bevy > Many entities). A table says where each is and which surface it
   shows, the passes read it as a buffer and the vertex shader as an image. Moving nodes
   only writes the table. A group has room for as many pieces as one surface may have, and
   values of very different sizes are not put together, since each place has room for the
   largest.
+- **The constants of materials are gathered on the device.** A material of Godot reads no
+  buffers, so a compute pass copies the constants of each look into an image of the group,
+  one behind the other: a pixel reads two texels for each, and nothing has to say where they
+  are. It runs when a constant changes, and nothing goes through the CPU.
+- **Images are textures of the project**, by the path a texture node names, relative to
+  `res://`. So they are imported, compressed, get mips and are packed into a game like all
+  others, and follow when their file changes. Another thread loads them, and until then
+  the material reads white. How an image is repeated and filtered, and whether it has colors
+  or numbers, is part of the parameter in the shader.
 - **A node which is alike to no other moves as an instance of Godot**, with the same
   shaders and a table which puts it where it is itself. So Godot knows how it moves, which
   its motion vectors need.
@@ -133,7 +143,9 @@ Limits:
   `RenderingDevice`. Both are said once as an error.
 - Nodes which are drawn as one have no motion vectors of their own: with TAA or motion
   blur, those which move leave a trail. A shader of Godot can't say where a point was.
-- Nodes whose materials have other constants, like a color, are not drawn as one yet.
+- Nodes whose materials read other images are not drawn as one, since Godot has no arrays of
+  textures of different sizes.
+- Materials are never [baked](./materials.md#baking), each pixel works out all of its material.
 - Godot culls what is drawn as one as a whole. The passes cull every node on its own for the
   camera, but in the shadows of the sun each split gets all of them.
 - Copies of which only the device knows how many patches each shape has are not drawn,
@@ -159,7 +171,8 @@ godot --path check -s instance.gd
 ```
 
 `draw.gd` draws a turned sphere with its shadow and compares the picture with the same
-sphere as a mesh of Godot. This is how the wrong diffuse light was found. It also draws
+sphere as a mesh of Godot. This is how the wrong diffuse light was found. Spheres in several
+colors and with an image are compared as well, and have to be drawn as one. It also draws
 the fence, the palace and the meadow. CI fails when Godot prints an error, since a shader it can't
 compile does not stop it. `instance.gd` saves and loads a library and a scene, sets
 parameters and changes the graph under a node. `shot.gd` saves a picture of a graph from anywhere.
@@ -188,6 +201,7 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | Writing the points of all pieces into a mesh | Fills memory with what the vertex shader computes from a few words |
 | Shadows as fine as the closest part of a surface needs | One view without perspective around all of it, which needed no other passes. Fine for a sphere, but the palace had 16 times the triangles in shadow maps it has on screen, and the meadow took 23 ms |
 | Shadows as exact as what is seen, half a pixel | It takes 47 % more triangles in the meadow and 0.7 to 0.9 ms (`benchmarks/godot.md`). At a pixel the shadow of a sphere on a flat floor has faint corners (0.44 % of the pixels differ from Godot's sphere, 0.34 % at half a pixel). The fence looks the same, in the palace 0.06 % of the pixels change. `SHADOW_ERROR` in `draw.rs` sets it |
+| A table of where the constants of each look start | As on wgpu, where a pixel reads them right where the graph left them. In Godot they have to be in an image anyway, and a pixel would read a third texel for each constant |
 | Hiding what the camera does not see in the shadow maps too | Shadows of what is behind the camera would vanish |
 | Two instances of Godot for each node | 500 spheres took 17 ms, and 1.2 ms as meshes of Godot: 7500 draws, and 5 ms on the CPU |
 | The place of a node in the transform of its piece in the MultiMesh | A pass could write them there, but that is 48 bytes for each piece instead of 56 for each node. It would not help motion vectors either: which piece is at which index changes with the camera |
