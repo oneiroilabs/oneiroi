@@ -2,8 +2,8 @@ extends SceneTree
 # Times one scene and prints medians in ms, for the same spheres, camera and
 # sun as `light_bench` of oneiroi-bevy. For benchmarks/godot.md.
 #   Godot --path check --gpu-profile --disable-vsync --script bench.gd -- <scene> <who> <count> <shadows|sun> <still|moving|nodes> [picture.png]
-# scene: sphere, fence, palace or meadow. who: ours (an OneiroiInstance each), meshes
-# (a MeshInstance3D each, sphere only) or none (what Godot needs without them). moving:
+# scene: sphere, colored (each in a color of its own), fence, palace or meadow. who: ours (an OneiroiInstance each), meshes
+# (a MeshInstance3D each, spheres only) or none (what Godot needs without them). moving:
 # the camera does a little, so the detail is found anew in every frame. nodes: all of
 # them do.
 
@@ -14,11 +14,14 @@ func median(values: Array) -> float:
 	values.sort()
 	return values[(values.size() - 1) / 2] if values.size() else -1.0
 
+func color_of(index: int) -> Color:
+	return Color.from_hsv(fmod(index * 0.618, 1.0), 0.6, 0.8)
+
 func _init():
 	var a = OS.get_cmdline_user_args()
 	var count := int(a[2])
 	var side := ceilf(sqrt(count))
-	var spacing := {"sphere": 2.5, "fence": 6.0, "palace": 60.0, "meadow": 60.0}[a[0]] as float
+	var spacing := {"sphere": 2.5, "colored": 2.5, "fence": 6.0, "palace": 60.0, "meadow": 60.0}[a[0]] as float
 	# In a viewport of its own, so the size of the screen doesn't matter.
 	var view := SubViewport.new()
 	view.size = Vector2i(2560, 1440)
@@ -66,6 +69,7 @@ func _init():
 			var node: Node3D = ClassDB.instantiate("OneiroiInstance")
 			node.library = library
 			node.position = at
+			if a[0] == "colored": node.set("parameters/color", color_of(shown.size()))
 			view.add_child(node)
 			shown.append(node)
 			moved.append(node)
@@ -80,6 +84,9 @@ func _init():
 			var it := MeshInstance3D.new()
 			it.mesh = mesh
 			it.position = at
+			if a[0] == "colored":
+				it.material_override = StandardMaterial3D.new()
+				it.material_override.albedo_color = color_of(moved.size())
 			view.add_child(it)
 			moved.append(it)
 	var rid := view.get_viewport_rid()
