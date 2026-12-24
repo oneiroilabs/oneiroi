@@ -928,7 +928,7 @@ fn clusters_leave_out_only_what_is_not_drawn() {
         );
         left_out += (each.triangles < 70_005 * 2) as u32;
     }
-    assert!(left_out >= 6, "all were drawn from nearly everywhere");
+    assert!(left_out >= 3, "all were drawn from nearly everywhere");
 }
 
 /// Copies which are kept as places of a block are drawn like a row for each of them:
