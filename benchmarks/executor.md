@@ -5,6 +5,37 @@ first. Both commits built with `cargo build --release -p oneiroi-bench`, as
 `oneiroi-perf build` leaves out the optimization over all crates, and run with
 `--backends gpu`, starts taking turns.
 
+## 2026-12-24: joins share dispatches, and one wait for what the CPU reads (#189)
+
+RX 7800 XT with Vulkan, driver 26.12.1. `6d653f6` (main with the scenario
+`town`) against `5356aaa`, built with `oneiroi-perf build`, 5 starts each and 3
+with everything on the device. Medians of the medians of each start, in µs.
+
+| Case | total before | #189 | device before | #189 | dispatches |
+|---|---:|---:|---:|---:|---:|
+| town 4 × 4 | 675 | 650 | 0 | 0 | 0 |
+| town 16 × 4 | 7379 | 2518 | 31 | 32 | 9 |
+| town 64 × 4 | 31574 | 7858 | 1170 | 111 | 731 to 28 |
+| town 256 × 4 | 158086 | 55568 | 4510 | 243 | 2859 to 46 |
+| fence 10 × 1, all on the device | 585 | 424 | 34 | 29 | 14 to 11 |
+| fence 1000 × 1, all on the device | 867 | 691 | 34 | 29 | 14 to 11 |
+| palace 5 × 1, all on the device | 623 | 593 | 71 | 61 | 27 to 21 |
+| palace 80 × 1, all on the device | 684 | 657 | 71 | 61 | 27 to 21 |
+
+Most of what the town gains is waiting: `download` of town 64 × 4 went from
+22110 to 594.
+
+In the 109 cases of the other scenarios (without fence and palace) the counters are the same. None
+got slower: five of at most 32 µs got 3 to 7% faster in total as all starts of
+one build are beyond all of the other, and no device time changed. The sums of their medians, in ms:
+
+| | before | #189 |
+|---|---:|---:|
+| total | 144.78 | 144.65 |
+| plan | 19.57 | 19.51 |
+| flush | 92.51 | 92.52 |
+| device | 8.27 | 8.26 |
+
 ## 2026-12-23: the search for the row of a copy, written for AMD's Vulkan driver (#174)
 
 RX 7800 XT with Vulkan, driver 32.0.32031.5009. main (`75096d5`) against
