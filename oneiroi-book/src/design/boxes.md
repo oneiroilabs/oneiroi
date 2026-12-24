@@ -25,7 +25,7 @@ make will be before they run: a sphere of radius 2 is in a box from -2 to 2.
 
 In the fence, the palace and the meadow everything which is drawn has a box. Most are as
 small as they can be, the worst is 1.9 times too large along a side.
-`oneiroi-graph/tests/bounds.rs` makes the values of every node which has a rule, of 300 random graphs and
+`oneiroi-graph/tests/bounds.rs` makes the values of every node which has a rule, of 100 random graphs and
 of the examples, and looks whether all of it is inside.
 
 ## Who uses them

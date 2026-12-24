@@ -14,7 +14,12 @@ use oneiroi::{
     wgsl::ShaderError,
 };
 
-use super::{shader, surface::MOST_PIECES, value::{Value, aabb}, words::Words};
+use super::{
+    shader,
+    surface::MOST_PIECES,
+    value::{Value, aabb},
+    words::Words,
+};
 
 /// How many straight parts an element is drawn with, as in all hosts.
 const STEPS: u32 = 64;

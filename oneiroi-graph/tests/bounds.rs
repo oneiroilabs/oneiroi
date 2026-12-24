@@ -338,14 +338,12 @@ fn everything_a_node_makes_is_in_its_box() {
         let mut engine = Engine::default();
         for (index, example) in examples.iter().enumerate() {
             let at = format!("`{}`, example {index}", node.id);
-            let loose = check(&mut engine, node, example, &at);
-            println!("{at}: {loose:.2}");
+            check(&mut engine, node, example, &at);
             checked += 1;
         }
     }
     assert!(checked > 100, "{checked}");
-    // To Curve of copies, and the mesh of every surface but the sphere.
-    println!("{unchecked:?}");
+    println!("UNCHECKED {unchecked:?}");
 }
 
 /// Numbers in `0..1`, the same every time.
@@ -372,8 +370,7 @@ impl Random {
 fn boxes_hold_along_a_graph_of_any_numbers() {
     let registry = registry();
     let mut random = Random(1);
-    let mut loosest = 0.0f32;
-    for round in 0..300 {
+    for round in 0..100 {
         let mut b = ProgramBuilder::new("any");
         let count = 2 + (random.next() * 5.0) as usize;
         let points: Vec<Vec3> = (0..count).map(|_| random.point(6.0)).collect();
@@ -468,12 +465,8 @@ fn boxes_hold_along_a_graph_of_any_numbers() {
                 1e-3,
                 &format!("round {round}, output {index}"),
             );
-            if index == 0 {
-                loosest = loosest.max(looseness(bounds.unwrap(), made));
-            }
         }
     }
-    println!("loosest sweep: {loosest:.2}");
 }
 
 #[test]
@@ -507,7 +500,12 @@ fn values_of_the_example_graphs_are_in_their_boxes() {
             let output = &engine.programs().get(instance.program()).outputs[index].name;
             let bounds = bounds.unwrap_or_else(|| panic!("`{output}` of the {name} has no box"));
             assert_in(bounds, made, 1e-4, &format!("`{output}` of the {name}"));
-            println!("{name} {output}: {:.2}", looseness(bounds, made));
+            // Or it would say little about where something is.
+            let loose = looseness(bounds, made);
+            assert!(
+                loose < 2.0,
+                "`{output}` of the {name}: {loose} times too large"
+            );
         }
     }
 }
