@@ -74,11 +74,12 @@ pub enum LodMethod {
 ///   [`LOD_MESH_ARGS`](super::LOD_MESH_ARGS) of the state.
 /// - [`LodMethod::VertexPulling`]: entry points `vs_main` and `fs_main`.
 ///   Draw all buckets at [`LOD_DRAW_ARGS`](super::LOD_DRAW_ARGS) of the
-///   state with one multi draw of [`LOD_BUCKETS`](super::LOD_BUCKETS): each
-///   starts at its first vertex in
-///   [`lod_bucket_vertices`](super::lod_bucket_vertices), the vertex
-///   buffer at location 0 (a `u32` per vertex, see
-///   [`LOD_BUCKET_SHIFT`](super::LOD_BUCKET_SHIFT)).
+///   state with one indexed multi draw of [`LOD_DRAWS`](super::LOD_DRAWS): one for
+///   each bucket, and one for each grid small copies are drawn with. Each
+///   is indexed with [`lod_indices`](super::lod_indices), of 16 bits, and
+///   starts at its first corner in [`lod_corners`](super::lod_corners), the
+///   vertex buffer at location 0 (a `u32` per corner, see
+///   [`LOD_CORNER_BITS`](super::LOD_CORNER_BITS)).
 ///
 /// Group 0 of the draw: binding 0 is the page the patches live in
 /// (read-only `array<u32>`), binding 1 a uniform [`LodArgs`](super::LodArgs)
@@ -117,6 +118,7 @@ impl LodShader {
     /// sees that far away. `view_projection` is [`around_of`](super::around_of) the
     /// camera then, and `eye` all zeros.
     pub fn prepass_around(&self) -> Result<String, ShaderError> {
+        debug_assert!(self.prepass_alone.contains(LOD_SEEN));
         let wgsl = self.prepass_alone.replace(LOD_SEEN, LOD_AROUND);
         validate_with("shadows", &wgsl, naga::valid::Capabilities::empty())?;
         Ok(wgsl)
@@ -256,12 +258,16 @@ fn constants(out: &mut String) {
 const LOD_RECORD_WORDS: u32 = {LOD_RECORD_WORDS}u;
 const LOD_MAX_LEVEL: u32 = {MAX_LOD_LEVEL}u;
 const LOD_BUCKETS: u32 = {LOD_BUCKETS}u;
-const LOD_BUCKET_SHIFT: u32 = {LOD_BUCKET_SHIFT}u;
+const LOD_CORNER_BITS: u32 = {LOD_CORNER_BITS}u;
+const LOD_GRIDS: u32 = {LOD_GRIDS}u;
+const LOD_GRID_MAX_LEVEL: u32 = {LOD_GRID_MAX_LEVEL}u;
+const LOD_GRID_FIRST: u32 = {LOD_GRID_FIRST}u;
 const LOD_SPLIT_ARGS: u32 = {LOD_SPLIT_ARGS}u;
 const LOD_LOOK_ARGS: u32 = {LOD_LOOK_ARGS}u;
 const LOD_SORT_ARGS: u32 = {LOD_SORT_ARGS}u;
 const LOD_MESH_ARGS: u32 = {LOD_MESH_ARGS}u;
 const LOD_DRAW_ARGS: u32 = {LOD_DRAW_ARGS}u;
+const LOD_DRAW_WORDS: u32 = {LOD_DRAW_WORDS}u;
 const LOD_SPLIT_TAKEN: u32 = {LOD_SPLIT_TAKEN}u;
 const LOD_PATCHES_TAKEN: u32 = {LOD_PATCHES_TAKEN}u;
 const LOD_TRIANGLES: u32 = {LOD_TRIANGLES}u;

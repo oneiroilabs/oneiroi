@@ -15,7 +15,7 @@ use oneiroi_core::{
     },
 };
 
-use super::{FRUSTUM, WORKGROUPS_PER_ROW};
+use super::{FRUSTUM, VISIBLE_HEADER, WORKGROUPS_PER_ROW, draw::VISIBLE};
 
 /// Where the generator keeps its work in the buffer at binding 3, in
 /// words: the arguments of its indirect passes, how many items it made of
@@ -32,6 +32,8 @@ pub const SCATTER_CELLS: u64 = 8;
 pub const SCATTER_TILES: u64 = 9;
 
 pub const SCATTER_WANTED: u64 = 10;
+
+pub const SCATTER_ROWS: u64 = 11;
 
 pub const SCATTER_CLEARED: std::ops::Range<u64> = 0..12;
 
@@ -94,6 +96,8 @@ pub fn scatter(source: &Drawable) -> Result<String, ShaderError> {
         out,
         "struct ScatterArgs {{
     view_projection: mat4x4<f32>,
+    grid_scales: vec3<f32>,
+    most_looked_at: u32,
     viewport: vec2<f32>,
     fade: f32,
     min_pixels: f32,
@@ -127,6 +131,8 @@ const TILES_ARGS: u32 = {tiles_args}u;
 const CELLS: u32 = {cells}u;
 const TILES: u32 = {tiles}u;
 const WANTED: u32 = {wanted}u;
+const ROWS: u32 = {rows}u;
+const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
 const FADE: u32 = {fade}u;
 const HEADER: u32 = {header}u;
 const ITEM: u32 = {item}u;
@@ -173,6 +179,7 @@ fn align_of(index: u32) -> u32 {{
         cells = SCATTER_CELLS,
         tiles = SCATTER_TILES,
         wanted = SCATTER_WANTED,
+        rows = SCATTER_ROWS,
         fade = SCATTER_FADE,
         header = SCATTER_HEADER_WORDS,
         item = SCATTER_ITEM_WORDS,
@@ -191,5 +198,6 @@ const SCATTER: &str = oneiroi_core::wgsl!(
     ALIGNED_WGSL,
     VARIED_WGSL,
     FRUSTUM,
+    VISIBLE,
     include_str!("wgsl/scatter.wgsl"),
 );

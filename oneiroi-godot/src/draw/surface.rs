@@ -13,7 +13,7 @@ use godot::{
 use oneiroi::shaders::{
     CopyArgs, CullArgs, LOD_BUCKETS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS,
     LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_VIEWS_WORDS, LodArgs, LodShader, PIECE_TEXELS,
-    PIECE_WIDTH, PIECE_WORK_WORDS, WORKGROUPS_PER_ROW,
+    PIECE_WIDTH, PIECE_WORK_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
 use super::{passes::Steps, words};
@@ -131,7 +131,7 @@ impl Surface {
             cull_args: rd.uniform_buffer_create(size_of::<CullArgs>() as u32),
             copy_args: rd.uniform_buffer_create(size_of::<CopyArgs>() as u32),
             spheres: storage(rd, u64::from(room.groups) * 4),
-            visible: storage(rd, 1 + 2 * u64::from(room.copies)),
+            visible: storage(rd, VISIBLE_HEADER + 2 * u64::from(room.copies)),
         });
         let buffers = Buffers {
             args: rd.uniform_buffer_create(size_of::<LodArgs>() as u32),
@@ -204,7 +204,7 @@ impl Surface {
         write(rd, buffers.args, std::slice::from_ref(args));
         if let Some(copies) = &buffers.copies {
             write(rd, copies.cull_args, std::slice::from_ref(cull));
-            rd.buffer_clear(copies.visible, 0, 4);
+            rd.buffer_clear(copies.visible, 0, (VISIBLE_HEADER * 4) as u32);
         }
         let cleared = LOD_CLEARED.start * 4..LOD_CLEARED.end * 4;
         rd.buffer_clear(

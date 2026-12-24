@@ -171,8 +171,61 @@ pub enum Topology {
     Line,
 }
 
+/// How finely the patches of a shape have to be drawn, whichever of them it is
+/// and wherever it is, see [`Drawable::detail`]. The worst of all patches, so
+/// that all of them can get the same steps without looking at any. Every pair is
+/// along and across a patch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PatchDetail {
+    /// How far a patch is off with a single step that way, for how its lines
+    /// bend: with `n` steps it is an `n * n`th of that.
+    pub bend: [f32; 2],
+    /// How far it is off with a single step both ways for how it is twisted:
+    /// with `n` by `m` steps an `n * m`th of that.
+    pub twist: f32,
+    /// How long the longest of its lines is.
+    pub longest_line: [f32; 2],
+    /// The fewest steps which leave anything of every patch: more than one where
+    /// it goes around something, or from one point to another.
+    pub least: [u32; 2],
+    /// Whether some patch has an edge which runs along it where another one has
+    /// it running across. Without a gap between them only with the same steps
+    /// both ways.
+    pub crossed: bool,
+    /// Whether the normals point to where the triangles of a patch go around the
+    /// other way than its grid does. `None` where the patches do not agree.
+    pub mirrored: Option<bool>,
+}
+
+impl PatchDetail {
+    /// How far off everything is with a single step both ways. `None` if there
+    /// would be nothing left of some patch.
+    pub fn single_step(&self) -> Option<SingleStep> {
+        (self.least == [1, 1]).then(|| SingleStep {
+            error: self.bend[0].max(self.bend[1]).max(self.twist),
+            longest_line: self.longest_line[0].max(self.longest_line[1]),
+        })
+    }
+
+    /// What holds for the patches of both.
+    pub fn and(&self, other: &Self) -> Self {
+        let worst = |a: [f32; 2], b: [f32; 2]| [a[0].max(b[0]), a[1].max(b[1])];
+        Self {
+            bend: worst(self.bend, other.bend),
+            twist: self.twist.max(other.twist),
+            longest_line: worst(self.longest_line, other.longest_line),
+            least: [
+                self.least[0].max(other.least[0]),
+                self.least[1].max(other.least[1]),
+            ],
+            crossed: self.crossed || other.crossed,
+            mirrored: self.mirrored.filter(|_| self.mirrored == other.mirrored),
+        }
+    }
+}
+
 /// How patches look with a single step both ways, see
-/// [`Drawable::single_step`].
+/// [`PatchDetail::single_step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SingleStep {
     /// How far one is off at most: 0 where all are flat.
@@ -200,12 +253,10 @@ pub struct Drawable {
     /// Center and radius of a sphere around all of `words`, which are
     /// elements of the type. `None` if there is nothing to be around.
     pub bounds: fn(words: &[u32]) -> Option<(glam::Vec3, f32)>,
-    /// What tells whether every patch of `words` is fine with a single step
-    /// both ways, the way `draw_lod` of oneiroi-shaders finds how
-    /// fine it has to be. `None` where there is a patch which takes more
-    /// than one step however small it is: one which goes around something,
-    /// or from one point to another.
-    pub single_step: fn(words: &[u32]) -> Option<SingleStep>,
+    /// How finely the patches in `words` have to be drawn, found the way
+    /// `draw_lod` of oneiroi-shaders finds it for a single one. `None`
+    /// where there is nothing to find.
+    pub detail: fn(words: &[u32]) -> Option<PatchDetail>,
     /// Whether a patch of a surface may be drawn as several, as many as
     /// it looks like it needs where it is drawn: one far away, more up
     /// close. Its WGSL then has

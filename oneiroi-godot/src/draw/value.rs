@@ -191,7 +191,8 @@ impl Value {
                 let slots = summary
                     .as_ref()
                     .map_or(elements_len, |summary| summary.slots);
-                let single = summary.as_ref().and_then(|summary| summary.single_step);
+                let detail = summary.as_ref().and_then(|summary| summary.detail);
+                let single = detail.and_then(|detail| detail.single_step());
                 spheres = match &summary {
                     Some(summary) => summary.spheres.clone(),
                     None => {
@@ -204,6 +205,8 @@ impl Value {
                 let reach = |[x, y, z, radius]: &[f32; 4]| Vec3::new(*x, *y, *z).length() + radius;
                 let present = spheres.iter().filter(|sphere| sphere[3] >= 0.0);
                 copies = Some(CopyArgs {
+                    grids: [0; _],
+                    grids_mirrored: 0,
                     rows_offset: value,
                     rows: count,
                     groups_offset: offsets.0,
@@ -217,7 +220,8 @@ impl Value {
                     places_offset: 0,
                     values_offset: 0,
                     rows_each: 0,
-                    _padding: [0; 3],
+                    full: 0,
+                    _padding: [0; 2],
                 });
                 let rows = summary.as_ref().and(own);
                 self.bounds = rows
@@ -346,6 +350,10 @@ impl Value {
                 &args,
                 &CullArgs {
                     view_projection: args.view_projection,
+                    // Small copies are looked at like all others: their pieces go to
+                    // Godot in an image, so a grid for a whole copy saves little.
+                    grid_scales: [-1.0; _],
+                    most_looked_at: u32::MAX,
                     viewport: args.viewport,
                     min_pixels: MIN_PIXELS,
                     rows_offset: copies.map_or(0, |copies| copies.rows_offset),

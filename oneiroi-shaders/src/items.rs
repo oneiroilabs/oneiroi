@@ -6,7 +6,7 @@ use std::{ops::Range, sync::Arc};
 use oneiroi_core::{
     engine::{Engine, Executor, Instance},
     material::{BakePlan, MaterialSettings, TextureDecl},
-    node::{Drawable, NodeRegistry, SingleStep, Topology},
+    node::{Drawable, NodeRegistry, PatchDetail, Topology},
     store::{ContentKey, Handle},
 };
 
@@ -133,8 +133,8 @@ pub struct ShapeSummary {
     /// Center and radius around each group, a negative radius for an
     /// empty one.
     pub spheres: Vec<[f32; 4]>,
-    /// See [`Drawable::single_step`].
-    pub single_step: Option<SingleStep>,
+    /// See [`Drawable::detail`].
+    pub detail: Option<PatchDetail>,
     /// How many elements the longest group has.
     pub slots: u32,
 }
@@ -175,7 +175,7 @@ impl ShapeSummary {
                 .map(|range| [range.start as u32, range.end as u32])
                 .collect(),
             spheres,
-            single_step: (drawable.single_step)(words),
+            detail: (drawable.detail)(words),
             slots: slots.unwrap_or(0),
         })
     }
