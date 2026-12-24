@@ -202,6 +202,10 @@ rows of one tree and a row for where each tree stands**.
 - **The shader which culls has a version for it,** as others would pay for it with
   registers. The ones which draw have a branch: the RDNA guide asks for few
   pipelines, and each material would have needed another one.
+- **What all copies share is worked out once, on the CPU:** how long the rows of the
+  camera's matrix and the normals of its planes are, and one divided by the rows of a
+  block. RDNA 3 has no scalar unit for floats and no whole division, so every copy
+  paid for both. See [what it took first](#tried-or-rejected).
 - **Hosts say whether they can draw it,** with `NodeRegistry::with_places`. Only the
   editor does so far. Bevy and Godot get a row for each copy as ever.
 
@@ -275,6 +279,8 @@ saves about 1 ms per frame in the meadow.
 | A single step for small copies, and a look for all which need more | A leaf needs two steps at least, so every leaf was looked at however small it was |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
 | Places of a block as a type or an output of their own | Every node which takes copies would have had to take both, and an artist would have seen the difference |
+| Finding tree and leaf by a whole division, and the planes of the camera for each copy | The culling fetched 10 instead of 38 to 54 MB per frame, but 40 more vector instructions per wave made it 8 to 13% slower (RX 7800 XT, held clocks): it no longer waited for memory, but for its own arithmetic |
+| Dividing once for a workgroup | A block may end inside of one, and telling its two trees apart took more instructions than it saved |
 | Any number of levels of places | A leaf would read a row for each level, and the shader would loop. Two levels are at most a few rows more for what artists nest |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
