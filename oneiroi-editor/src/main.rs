@@ -35,7 +35,7 @@ use oneiroi_editor::profile;
 use oneiroi_editor::rows::{self, rows};
 use oneiroi_editor::style;
 use oneiroi_graph::{EnvironmentImage, Input, NodeId, NodeKind, Note};
-use oneiroi_nodes::curve::curve2d::INTERPOLATIONS;
+use oneiroi_nodes::{curve::curve2d::INTERPOLATIONS, meta::gizmo::Move};
 use oneiroi_shaders::LodColors;
 use oneiroi_wgpu::images::IMAGE_EXTENSIONS;
 
@@ -359,8 +359,8 @@ enum Message {
     Sky,
     /// How bright the image of light is, in stops.
     Brightness(f32),
-    /// A handle of the gizmo of a node dragged to a point.
-    GizmoDragged(u32, usize, [f32; 3]),
+    /// A handle of the gizmo of a node was dragged.
+    GizmoDragged(u32, usize, Move),
     /// A link in documentation was clicked, which leads nowhere yet.
     Link,
     /// A frame of the run `ONEIROI_PROFILE=script` asks for.
@@ -1278,7 +1278,7 @@ impl Editor {
                 // Back and forth along x by up to a tenth of a unit.
                 let turned = (step - dragged) as f32 / EDIT as f32 * std::f32::consts::TAU;
                 let to = [at[0] + 0.1 * turned.sin(), at[1], at[2]];
-                self.update(Message::GizmoDragged(node, handle, to))
+                self.update(Message::GizmoDragged(node, handle, Move::To(to)))
             }
             step if step == edited => {
                 report("edit with a gizmo");
@@ -1886,9 +1886,10 @@ impl Editor {
         };
         let preview: Element<'_, Message> = match gizmo {
             Some((node, gizmo)) => {
-                let overlay: Element<'_, (usize, [f32; 3])> = canvas(GizmoOverlay {
+                let overlay: Element<'_, (usize, Move)> = canvas(GizmoOverlay {
+                    document: &self.document,
+                    node,
                     gizmo,
-                    session: self.document.session(),
                 })
                 .width(Fill)
                 .height(Fill)

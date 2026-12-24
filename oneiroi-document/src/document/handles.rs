@@ -5,12 +5,12 @@ use oneiroi_core::{node::Items, types::DataType};
 use oneiroi_graph::{Inline, Input, NodeId, NodeKind, Value};
 use oneiroi_nodes::{
     curve::{CURVE_2D, curve2d::INTERPOLATIONS, nurbs::CurveSegment},
-    meta::gizmo::{Gizmo, GizmoInputs, GizmoMeta, Handle, Point as GizmoPoint},
+    meta::gizmo::{Edit, Gizmo, GizmoInputs, GizmoMeta, Handle, Move},
 };
 
 use crate::{
     CurveDrawing, Host, PinType, PortView,
-    values::{value_words, words_to_value},
+    values::{components, short_number, value_words, words_to_value},
 };
 
 use super::Document;
@@ -160,17 +160,13 @@ impl<H: Host> Document<H> {
 
     /// Drags `handle` of the gizmo of `node` to `to`: sets the inputs the
     /// gizmo says. Returns whether anything changed.
-    pub fn drag_gizmo(&mut self, node: NodeId, handle: &Handle, to: GizmoPoint) -> bool {
+    pub fn drag_gizmo(&mut self, node: NodeId, handle: &Handle, to: Move) -> bool {
         let Some((meta, inputs)) = self.gizmo_inputs(node) else {
             return false;
         };
         let mut changed = false;
-        for edit in (meta.drag)(&inputs, handle, to) {
-            let Some(ty) = self
-                .view(node)
-                .and_then(|view| view.inputs.iter().find(|port| port.name == edit.port))
-                .and_then(PortView::typed)
-            else {
+        for edit in meta.moved(&inputs, handle, to) {
+            let Some(ty) = self.input_view(node, edit.port).and_then(PortView::typed) else {
                 continue;
             };
             if inputs.get(edit.port) == Some(edit.words.as_slice()) {
@@ -185,5 +181,43 @@ impl<H: Host> Document<H> {
             self.refresh();
         }
         changed
+    }
+
+    fn input_view(&self, node: NodeId, input: &str) -> Option<&PortView> {
+        let view = self.view(node)?;
+        view.inputs.iter().find(|port| port.name == input)
+    }
+
+    /// What `handle` of the gizmo of `node` changes, as it is now: a line of
+    /// text for each input, with the numbers and their unit.
+    pub fn handle_text(&self, node: NodeId, handle: &Handle) -> Vec<String> {
+        let Some((meta, inputs)) = self.gizmo_inputs(node) else {
+            return Vec::new();
+        };
+        let line = |edit: Edit| {
+            let port = self.input_view(node, edit.port)?;
+            let components = components(&port.typed()?)?;
+            let first = handle.element * components.len();
+            let words = edit.words.get(first..first + components.len())?;
+            let only = handle.number().map(|(word, _)| word);
+            let mut text = port.label.clone();
+            for (index, (component, word)) in components.iter().zip(words).enumerate() {
+                if only.is_some_and(|only| only != index) {
+                    continue;
+                }
+                if !component.label.is_empty() {
+                    text += &format!(" {}", component.label);
+                }
+                text += &format!(" {}", short_number(*word, component.scalar));
+            }
+            match port.quantity.unit() {
+                "" => {}
+                "°" => text.push('°'),
+                unit => text += &format!(" {unit}"),
+            }
+            Some(text)
+        };
+        let edits = meta.moved(&inputs, handle, handle.stay());
+        edits.into_iter().filter_map(line).collect()
     }
 }
