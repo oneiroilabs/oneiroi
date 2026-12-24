@@ -874,8 +874,14 @@ fn graphs_used_as_nodes_are_lowered_again_when_they_changed() {
     // One inside a graph it uses does, seen once it is open again.
     let shown = document.shown();
     assert!(document.open(&used));
-    let param = document.graph().params()[0].name.clone();
-    assert!(document.rename_param(&param, "renamed"));
+    let numbers = document.graph().nodes().find_map(|(id, node)| {
+        let mut inputs = node.inputs.iter();
+        let number = |input: &Input| matches!(input, Input::Value(Value::F32(v)) if v.len() == 1);
+        let (name, _) = inputs.find(|(_, input)| number(input))?;
+        Some((id, name.clone()))
+    });
+    let (node, input) = numbers.unwrap();
+    assert!(document.set_input(node, &input, "0.375"));
     assert_like_new(&document, "inside");
     assert!(document.open("palace"));
     assert_ne!(document.programs, before);
@@ -1308,4 +1314,52 @@ fn a_duplicated_node_is_next_to_the_original() {
     });
     assert_eq!(same.count(), 1);
     assert_like_new(&document, "duplicate");
+}
+
+#[test]
+fn a_renamed_pin_stays_linked_where_the_graph_is_a_node() {
+    let mut document = Document::example();
+    let circle = document
+        .graph()
+        .nodes()
+        .find_map(|(id, node)| (node.kind == NodeKind::Node("curve.circle".into())).then_some(id));
+    assert!(document.toggle_exposed(circle.unwrap(), "radius"));
+    let param = "radius";
+    let output = document.graph().outputs()[0].name.clone();
+    let user = document.new_graph();
+    let node = document.add(NodeKind::Graph("tube".into()), [0.0; 2]);
+    let [from, to] = [
+        document.graph().input_node(),
+        document.graph().output_node(),
+    ];
+    assert!(document.connect(from.unwrap(), NEW_PORT, node, param));
+    assert!(document.connect(node, &output, to.unwrap(), NEW_PORT));
+    let shown = document.shown();
+    assert!(shown.is_some());
+    let before = document.library().clone();
+
+    assert!(document.open("tube"));
+    document.begin(None);
+    assert!(document.rename_param(param, "how wide"));
+    assert!(document.rename_output(&output, "pipe"));
+    document.end();
+    assert!(document.open(&user));
+    assert_eq!(document.shown(), shown, "it runs the same");
+    let links = document.links();
+    assert!(
+        links
+            .iter()
+            .any(|link| link.to == node && link.input == "how wide")
+    );
+    assert!(
+        links
+            .iter()
+            .any(|link| link.from == node && link.output == "pipe")
+    );
+    assert_eq!(links.len(), 2);
+    assert_like_new(&document, "renamed pins");
+
+    // One step for all graphs.
+    assert!(document.undo());
+    assert_eq!(*document.library(), before);
 }

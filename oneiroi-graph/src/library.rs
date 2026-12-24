@@ -11,7 +11,7 @@ use oneiroi_core::{
     types::TypeInfo,
 };
 
-use crate::{Context, Graph, LowerError, NodeId};
+use crate::{Context, EditError, Graph, LowerError, NodeId};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LibraryError {
@@ -124,6 +124,29 @@ impl Library {
             graph.rename_dependency(from, to);
         }
         true
+    }
+
+    /// Gives a parameter of the graph `graph` another name, which the links to it
+    /// follow wherever that graph is a node. Without that graph nothing happens.
+    pub fn rename_param(&mut self, graph: &str, from: &str, to: &str) -> Result<(), EditError> {
+        if let Some(graph) = self.get_mut(graph) {
+            graph.rename_param(from, to)?;
+        }
+        for user in self.graphs.values_mut() {
+            user.rename_input_of(graph, from, to);
+        }
+        Ok(())
+    }
+
+    /// Like [`Library::rename_param`] for an output.
+    pub fn rename_output(&mut self, graph: &str, from: &str, to: &str) -> Result<(), EditError> {
+        if let Some(graph) = self.get_mut(graph) {
+            graph.rename_output(from, to)?;
+        }
+        for user in self.graphs.values_mut() {
+            user.rename_output_of(graph, from, to);
+        }
+        Ok(())
     }
 
     /// Lets `rename` change the path of every file which is named: images, and
