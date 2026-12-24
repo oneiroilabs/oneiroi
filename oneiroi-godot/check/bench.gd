@@ -57,6 +57,10 @@ func _init():
 	else:
 		var far := side * spacing / 2.5
 		camera.look_at_from_position(Vector3(0, far * 2.0, far * 2.2), Vector3.ZERO)
+	if OS.has_environment("AWAY"):
+		# With all of it behind the camera.
+		var back := side * spacing + 60.0
+		camera.look_at_from_position(Vector3(0, 3, back), Vector3(0, 3, back + 1.0))
 	var half := (side - 1) / 2
 	var places := []
 	for i in count:
