@@ -22,14 +22,15 @@ pub use args::{
     LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_PATCHES_TAKEN, LOD_RECORD_WORDS,
     LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL,
     LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, PLACE_WORDS, PLACED_VALUE_WORDS,
-    Place, PlacedValue, ScatterArgs, eye_of, lod_bucket_vertex_count, lod_bucket_vertices, mirrors,
+    Place, PlacedValue, ScatterArgs, around_of, eye_of, lod_bucket_vertex_count,
+    lod_bucket_vertices, mirrors,
 };
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
 pub use draw::{
     DrawMaterial, DrawShader, HOST_LIGHT_GROUPS, IMAGE_SLOTS_BINDING, IMAGES_BINDING, Images,
     Looks, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING,
-    MATERIAL_PAGES_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake, cull, draw, draw_with,
-    probe_surface,
+    MATERIAL_PAGES_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake, cull, cull_around, draw,
+    draw_with, probe_surface,
 };
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
 pub use pieces::{
@@ -50,6 +51,7 @@ use oneiroi_core::wgsl::bindless;
 pub const WORKGROUPS_PER_ROW: u32 = 32768;
 
 const FRUSTUM: &str = include_str!("wgsl/frustum.wgsl");
+const AROUND: &str = include_str!("wgsl/around.wgsl");
 
 /// What a device needs to draw `material`, as `naga` calls it.
 fn material_capabilities(material: Option<DrawMaterial<'_>>) -> naga::valid::Capabilities {

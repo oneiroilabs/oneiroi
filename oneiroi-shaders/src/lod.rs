@@ -8,7 +8,7 @@ use oneiroi_core::{
 };
 
 use super::{
-    WORKGROUPS_PER_ROW,
+    AROUND, WORKGROUPS_PER_ROW,
     draw::{DrawMaterial, declare_elements, material_fragment, vertex_output},
 };
 
@@ -111,6 +111,17 @@ pub struct LodShader {
 }
 
 impl LodShader {
+    /// [`prepass_alone`](Self::prepass_alone) for what casts shadows into what the
+    /// camera sees. Nothing is left out for being beside or behind the camera, as its
+    /// shadow may still be seen, and what is far away is as coarse as what the camera
+    /// sees that far away. `view_projection` is [`around_of`](super::around_of) the
+    /// camera then, and `eye` all zeros.
+    pub fn prepass_around(&self) -> Result<String, ShaderError> {
+        let wgsl = self.prepass_alone.replace(LOD_SEEN, LOD_AROUND);
+        validate_with("shadows", &wgsl, naga::valid::Capabilities::empty())?;
+        Ok(wgsl)
+    }
+
     /// The finest [`LodMethod::MeshShader`] draws.
     pub const MESH_MAX_LEVEL: u32 = 6;
 
@@ -151,6 +162,11 @@ impl LodColors {
 }
 
 const LOD_COMMON: &str = oneiroi_core::wgsl!(LodColors::WGSL, include_str!("wgsl/lod_common.wgsl"));
+
+/// What of [`LOD_COMMON`] is about the one who sees it, and the same for what casts
+/// shadows, see [`LodShader::prepass_around`].
+const LOD_SEEN: &str = include_str!("wgsl/lod_seen.wgsl");
+const LOD_AROUND: &str = oneiroi_core::wgsl!(AROUND, include_str!("wgsl/lod_around.wgsl"));
 
 const LOD_FRAGMENT: &str = oneiroi_core::wgsl!(PCG, include_str!("wgsl/lod_fragment.wgsl"));
 
@@ -266,7 +282,7 @@ const LOD_BATCH_WORDS: u32 = {LOD_BATCH_WORDS}u;
 /// pieces of them.
 pub(super) fn declare_subs(out: &mut String, drawable: &Drawable) -> &'static str {
     constants(out);
-    let _ = writeln!(out, "{LOD_COMMON}");
+    let _ = writeln!(out, "{LOD_COMMON}\n{LOD_SEEN}");
     let element = declare_elements(out, drawable, true);
     let _ = writeln!(out, "{}", LOD_SUB.replace("ELEMENT", element));
     element

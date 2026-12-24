@@ -118,12 +118,12 @@ impl INode3D for OneiroiShow {
 
 #[godot_api]
 impl OneiroiShow {
-    /// How many pieces the camera sees and how many triangles they are. Waits for the
-    /// device.
+    /// How many pieces the camera sees and how many triangles they are, and then both
+    /// for the shadows. Waits for the device.
     #[func]
-    fn drawn(&mut self) -> Vector2i {
+    fn drawn(&mut self) -> Vector4i {
         let shown = self.shown.as_mut();
-        let (pieces, triangles) = shown.map_or((0, 0), |shown| shown.stage.drawn(shown.id));
-        Vector2i::new(pieces as i32, triangles as i32)
+        let drawn = shown.map_or([0; 4], |shown| shown.stage.drawn(shown.id));
+        Vector4i::from_array(drawn.map(|count| count as i32))
     }
 }

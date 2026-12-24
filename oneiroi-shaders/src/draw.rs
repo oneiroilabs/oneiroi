@@ -15,7 +15,7 @@ use oneiroi_core::{
     },
 };
 
-use super::{FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS};
+use super::{AROUND, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS};
 
 /// A shader which draws the elements of a [`Drawable`] type straight out
 /// of a page of the store. No vertices are stored anywhere: every one is
@@ -410,6 +410,35 @@ fn surface_point(element: &str) -> String {
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
 pub fn cull(placed: bool) -> Result<String, ShaderError> {
+    let wgsl = cull_with(placed, FRUSTUM, SEEN_FROM_FRONT);
+    validate("cull", &wgsl)?;
+    Ok(wgsl)
+}
+
+/// [`cull`] for copies which cast shadows into what the camera sees: only those too
+/// small to see are left out, as `view_projection` is
+/// [`around_of`](super::around_of) the camera. Those thinned out are the same the
+/// camera sees fewer of, so that their shadows fit them.
+pub fn cull_around() -> Result<String, ShaderError> {
+    let wgsl = cull_with(false, AROUND, SEEN_FROM_ALL_SIDES);
+    validate("cull around", &wgsl)?;
+    Ok(wgsl)
+}
+
+/// How `cs_cull` finds how far away a copy is, `depth`, and `across`, how much of half
+/// the height of the screen something of length 1 takes at a depth of 1.
+const SEEN_FROM_FRONT: &str = "    if (outside(m, center, radius)) {
+        return;
+    }
+    // How large it is on screen, where its center is in front.
+    let y = matrix_row(m, 1u);
+    let w = matrix_row(m, 3u);
+    let depth = dot(w.xyz, center) + w.w;
+    let across = length(y.xyz);";
+const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(m, center);
+    let across = m[1].y;";
+
+fn cull_with(placed: bool, view: &str, seen: &str) -> String {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     let out = &mut wgsl;
@@ -480,7 +509,7 @@ fn row_at(base: u32) -> {name} {{
 
 {ROTATE_WGSL}
 {PCG}
-{FRUSTUM}
+{view}
 {THIN}
 @compute @workgroup_size(64)
 fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
@@ -499,16 +528,10 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
     var radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
 {center}
     let m = args.view_projection;
-    if (outside(m, center, radius)) {{
-        return;
-    }}
-    // How large it is on screen, where its center is in front.
-    let y = matrix_row(m, 1u);
-    let w = matrix_row(m, 3u);
-    let depth = dot(w.xyz, center) + w.w;
+{seen}
     var size = 1.0;
     if (depth > radius) {{
-        let pixels = radius * length(y.xyz) / depth * args.viewport.y;
+        let pixels = radius * across / depth * args.viewport.y;
         size = thinned_size(at, pixels);
         if (size <= 0.0 || pixels * size < args.min_pixels) {{
             return;
@@ -531,8 +554,7 @@ fn cs_finish() {{
         name = row.wgsl,
         read = read_element(row, "page", "base"),
     );
-    validate("cull", &wgsl)?;
-    Ok(wgsl)
+    wgsl
 }
 
 /// Writes the shader which draws values of a drawable type, and checks

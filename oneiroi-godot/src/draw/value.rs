@@ -13,7 +13,7 @@ use oneiroi::{
     glam::{Mat4, Quat, Vec3},
     material::Faces,
     shaders::{
-        CopyArgs, CullArgs, LodArgs, LodShader, MAX_LOD_LEVEL, eye_of,
+        CopyArgs, CullArgs, LodArgs, LodShader, MAX_LOD_LEVEL, around_of, eye_of,
         items::{DrawItem, ItemMaterial, ShapeSummary},
     },
     store::{ContentKey, Store},
@@ -21,8 +21,8 @@ use oneiroi::{
 };
 
 use super::{
-    ERROR, matrix,
-    passes::Passes,
+    ERROR, SHADOW_ERROR, matrix,
+    passes::{Passes, Steps},
     shader,
     surface::{Room, Surface},
     words::Words,
@@ -290,30 +290,33 @@ impl Value {
         &'a mut self,
         rd: &mut Gd<RenderingDevice>,
         view: &View,
-        passes: &Passes,
-        cull: &Pass,
+        passes: &'a Passes,
+        culls: &'a [Pass; 2],
         arena: Rid,
-        mut seen: impl FnMut(&'a Surface),
+        mut seen: impl FnMut(&'a Surface, &'a Steps, &'a Pass),
     ) {
         let (Some(place), Some(surfaces)) = (&self.place, &mut self.surfaces) else {
             return;
         };
         let camera = view.clip_from_world * matrix(self.world);
         let one_sided = self.faces == Faces::Front;
-        let (sun, pixels) = around_all(camera, self.bounds, view.viewport[1]);
         let room = surfaces[0].room;
-        let args = [(camera, view.viewport, one_sided), (sun, pixels, false)];
-        let args = args.map(|(clip, viewport, one_sided)| LodArgs {
+        let eye = match one_sided {
+            true => eye_of(camera),
+            false => [0.0; 4],
+        };
+        let views = [
+            (camera, eye, ERROR),
+            (around_of(camera), [0.0; 4], SHADOW_ERROR),
+        ];
+        let args = views.map(|(clip, eye, error)| LodArgs {
             view_projection: clip.to_cols_array_2d(),
             light: [0.0; 4],
             color: [0.0; 4],
-            eye: match one_sided {
-                true => eye_of(clip),
-                false => [0.0; 4],
-            },
+            eye,
             world: [[0.0; 4]; 3],
-            viewport,
-            error: ERROR,
+            viewport: view.viewport,
+            error,
             offset: place.offset,
             max_level: MAX_LOD_LEVEL,
             debug: 0,
@@ -334,7 +337,8 @@ impl Value {
             return;
         }
         self.looked = Some(args);
-        for (surface, args) in surfaces.iter_mut().zip(args) {
+        let steps = [&passes.camera, &passes.shadows];
+        for (at, (surface, args)) in surfaces.iter_mut().zip(args).enumerate() {
             let copies = place.copies.as_ref();
             let rows = copies.map_or(0, |copies| copies.rows);
             surface.look(
@@ -358,10 +362,10 @@ impl Value {
                     _padding: 0,
                 },
             );
-            surface.bind(rd, passes, cull, arena);
+            surface.bind(rd, steps[at], &culls[at], arena);
         }
-        for surface in surfaces.iter() {
-            seen(surface);
+        for (at, surface) in surfaces.iter().enumerate() {
+            seen(surface, steps[at], &culls[at]);
         }
     }
 
@@ -377,9 +381,9 @@ impl Value {
     }
 
     #[cfg(feature = "check")]
-    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<u32> {
-        let surfaces = self.surfaces.as_ref();
-        surfaces.map_or(Vec::new(), |[camera, _]| camera.drawn(rd))
+    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<Vec<u32>> {
+        let surfaces = self.surfaces.iter().flatten();
+        surfaces.map(|surface| surface.drawn(rd)).collect()
     }
 }
 
@@ -401,26 +405,4 @@ fn around(rows: &[u32], spheres: &[[f32; 4]]) -> Option<(Vec3, f32)> {
         high = high.max(center + reach);
     }
     (low.x <= high.x).then(|| ((low + high) * 0.5, (high - low).length() * 0.5))
-}
-
-/// What sees all of `bounds` from no side in particular, as fine as what sees `clip`
-/// with `height` pixels sees the part of it which is closest: and with how many
-/// pixels.
-fn around_all(clip: Mat4, (center, radius): (Vec3, f32), height: f32) -> (Mat4, [f32; 2]) {
-    let radius = radius.max(1e-3);
-    let (y, w) = (clip.row(1).truncate(), clip.row(3));
-    // Around the camera, about as far away as it is large.
-    let depth = w.truncate().dot(center) + w.w - radius * w.truncate().length();
-    let near = depth.max(radius * 0.1);
-    // With twice as much room as it takes.
-    let scale = 0.5 / radius;
-    let pixels = height * y.length() / near / scale;
-    let away = -center * scale;
-    let clip = Mat4::from_cols_array_2d(&[
-        [scale, 0.0, 0.0, 0.0],
-        [0.0, scale, 0.0, 0.0],
-        [0.0, 0.0, 0.0, 0.0],
-        [away.x, away.y, 0.5, 1.0],
-    ]);
-    (clip, [pixels; 2])
 }
