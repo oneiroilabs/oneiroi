@@ -141,6 +141,10 @@ impl OneiroiNodeValues {
         }
     }
 
+    pub fn node(&self) -> NodeId {
+        self.node
+    }
+
     /// The graph `from` is called `to` now.
     pub fn rename_graph(&mut self, from: &GString, to: &GString) {
         if self.graph == from.to_string() {

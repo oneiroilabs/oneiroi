@@ -515,7 +515,9 @@ impl OneiroiGraphEditor {
     fn clear(&mut self) {
         self.base_mut().clear_connections();
         self.links.clear();
-        self.values = None;
+        if let Some(values) = self.values.take() {
+            self.uninspect(&values);
+        }
         for (_, Shown { mut node, .. }) in std::mem::take(&mut self.shown) {
             self.base_mut().remove_child(&node);
             node.queue_free();
@@ -586,12 +588,30 @@ impl OneiroiGraphEditor {
             self.connect_all(&links);
             self.links = links;
         }
+        let gone = |values: &mut Gd<OneiroiNodeValues>| graph.node(values.bind().node()).is_none();
+        if let Some(values) = self.values.take_if(gone) {
+            self.uninspect(&values);
+        }
         if let Some(values) = &mut self.values {
             values.bind_mut().follow(&document);
         }
         self.show_menu(&document);
         self.opened = Some((library, document));
         self.show_eyes();
+    }
+
+    /// Takes a node out of the inspector, unless that has something else by now.
+    fn uninspect(&self, values: &Gd<OneiroiNodeValues>) {
+        if !in_editor() {
+            return;
+        }
+        let editor = EditorInterface::singleton();
+        let inspector = editor.get_inspector();
+        let inspected = inspector.and_then(|inspector| inspector.get_edited_object());
+        if inspected.is_some_and(|object| object.instance_id() == values.instance_id()) {
+            let inspect = editor.callable("inspect_object");
+            inspect.call_deferred(&[Variant::nil()]);
+        }
     }
 
     fn connect_all(&mut self, links: &[Link]) {

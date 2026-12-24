@@ -197,13 +197,17 @@ func names_and_copies(editor: GraphEdit) -> void:
 	await frames(2)
 	same(library.json, saved, "duplicating is one step")
 	pick(editor, picked)
+	var clipboard := DisplayServer.clipboard_get()
 	editor.copy_nodes_request.emit()
 	same(library.json, saved, "copying changes nothing")
 	editor.paste_nodes_request.emit()
 	await frames(2)
+	DisplayServer.clipboard_set(clipboard)
 	same(nodes(editor).size(), count + copies.size(), "pasting adds the same")
+	check(EditorInterface.get_inspector().get_edited_object() != null, "the inspector has a pasted node")
 	undo.undo()
-	await frames(2)
+	await frames(5)
+	same(EditorInterface.get_inspector().get_edited_object(), null, "and none once it is gone")
 	same(library.json, saved, "and is one step")
 
 	# Only one node is shown, which no file knows.
@@ -260,7 +264,8 @@ func names_and_copies(editor: GraphEdit) -> void:
 	await frames(2)
 	var pins: PopupMenu = editor.find_children("*", "PopupMenu", false, false)[0]
 	check(pins.visible, "a pin has a menu")
-	var at := pin(editor, made, true, 0)
+	# Menus are windows, whose places are on the screen.
+	var at := Vector2(get_window().position) + pin(editor, made, true, 0)
 	check(Rect2(at - Vector2(100, 100), Vector2(200, 200)).has_point(pins.position), "next to the mouse: %s, %s" % [pins.position, at])
 	press(pins, "Make a parameter of it")
 	pins.hide()
