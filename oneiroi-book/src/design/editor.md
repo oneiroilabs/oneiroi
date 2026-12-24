@@ -147,6 +147,8 @@ line.
 - **A new name goes everywhere.** A node which is a graph finds it by its name, so
   renaming changes every graph which uses it, in one step to take back. The programs
   do not depend on the name, so nothing runs again.
+- **So does another name for a parameter or an output:** the links to it in graphs which use
+  this one stay.
 - **A graph which is used can not be deleted.** The row says who uses it, and leads
   there. Taking it out would leave broken nodes in graphs nobody looks at.
   Deleting asks nothing, because it can be taken back.

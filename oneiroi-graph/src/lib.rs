@@ -22,6 +22,7 @@ use std::{
 use oneiroi_core::node::Cardinality;
 use serde::{Deserialize, Serialize};
 
+mod copy;
 pub mod examples;
 mod file;
 pub mod history;
@@ -888,6 +889,49 @@ impl Graph {
                 && name == from
             {
                 *name = to.into();
+            }
+        }
+    }
+
+    /// Every node which is the graph `graph` has its parameter `from` called `to` from
+    /// now on.
+    pub(crate) fn rename_input_of(&mut self, graph: &str, from: &str, to: &str) {
+        for node in self.nodes.values_mut() {
+            if !matches!(&node.kind, NodeKind::Graph(name) if name == graph) {
+                continue;
+            }
+            if let Some(input) = node.inputs.remove(from) {
+                node.inputs.insert(to.into(), input);
+            }
+            if let Some(note) = node.meta.inputs.remove(from) {
+                node.meta.inputs.insert(to.into(), note);
+            }
+        }
+    }
+
+    /// Like [`Graph::rename_input_of`] for an output, which every link follows.
+    pub(crate) fn rename_output_of(&mut self, graph: &str, from: &str, to: &str) {
+        let mut users = HashSet::new();
+        for (id, node) in &mut self.nodes {
+            if !matches!(&node.kind, NodeKind::Graph(name) if name == graph) {
+                continue;
+            }
+            users.insert(*id);
+            if let Some(note) = node.meta.outputs.remove(from) {
+                node.meta.outputs.insert(to.into(), note);
+            }
+        }
+        for input in self.nodes.values_mut().flat_map(|n| n.inputs.values_mut()) {
+            if let Input::Link { node, output, .. } = input
+                && users.contains(node)
+                && output == from
+            {
+                *output = to.into();
+            }
+        }
+        for output in &mut self.outputs {
+            if users.contains(&output.node) && output.output == from {
+                output.output = to.into();
             }
         }
     }

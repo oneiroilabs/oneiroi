@@ -56,6 +56,12 @@ their own.
 All slices are drawn as one view, with an indirect draw for each material: 2000
 joined tubes with one shader took 1.7 ms per frame instead of 12.
 
+A graph which uses another one gets its slices as they are, and may put copies of
+them somewhere. A slice is only another name for a part of a value, so it is cut
+right after the join it is of, and waits for no batch of work of its own. At first
+nothing but drawing was thought to read slices, and a graph with a window of glass
+and wood in a wall crashed.
+
 Outputs of a graph which are drawn with one material inside still share it where
 the graph is used. Each had a copy of its own before, so the meadow had 29
 materials for the 13 there are, and its tooltips counted them all.

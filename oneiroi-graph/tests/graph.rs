@@ -9,7 +9,7 @@ use oneiroi_core::{
 };
 use oneiroi_graph::{
     About, Context, EditError, EnvironmentImage, FormatError, Graph, GraphParam, Inline, Input,
-    JOINED, Library, LibraryError, LowerErrorKind, NodeId, NodeKind, Note, Value,
+    JOINED, Library, LibraryError, LowerErrorKind, NodeId, NodeKind, Note, Value, examples,
 };
 use oneiroi_nodes::{
     curve::{
@@ -2211,4 +2211,95 @@ fn a_forest_keeps_its_trees_once() {
         }
     }
     assert!(in_places > 0);
+}
+
+#[test]
+fn a_part_is_put_into_another_graph() {
+    let mut graph = Graph::new("from");
+    let circle = graph.add("curve.circle");
+    let sweep = graph.add("surface.sweep");
+    let join = graph.add_node(NodeKind::Join);
+    let output = graph.add_node(NodeKind::Output);
+    graph.connect(circle, "circle", join, "1").unwrap();
+    graph.connect(sweep, "surface", join, "2").unwrap();
+    graph.connect(join, JOINED, output, "all").unwrap();
+    graph
+        .expose(circle, "radius", "size", Some(2.0.into()))
+        .unwrap();
+    graph.add_param(GraphParam::new("other")).unwrap();
+    let input = graph.input_node().unwrap();
+
+    // Without the circle, and with no more parameters than it takes.
+    let part = graph.part(&[sweep, join, output]);
+    assert_eq!(part.nodes().count(), 2);
+    assert!(part.params().is_empty());
+    // The hole the circle leaves in the join is closed.
+    let names: Vec<_> = part
+        .join_inputs(join)
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(names, ["1"]);
+
+    let mut to = Graph::new("to");
+    let there = to.add("value.math");
+    let copies = to.insert(&graph.part(&[circle, input]));
+    assert_eq!(copies.len(), 2);
+    assert!(!copies.values().any(|copy| *copy == there));
+    assert_eq!(to.params(), [graph.param("size").unwrap().clone()]);
+    assert_eq!(to.exposed_as(copies[&circle], "radius"), Some("size"));
+
+    // One which is there already stays as it is.
+    to.param_mut("size").unwrap().default = Some(7.0.into());
+    let again = to.insert(&graph.part(&[circle, input]));
+    assert_eq!(to.params().len(), 1);
+    assert_eq!(to.param("size").unwrap().default, Some(7.0.into()));
+    assert_ne!(again[&circle], copies[&circle]);
+}
+
+#[test]
+fn a_duplicate_takes_what_the_original_does() {
+    let mut graph = Graph::new("graph");
+    let radius = graph.add("value.math");
+    let circle = graph.add("curve.circle");
+    let sweep = graph.add("surface.sweep");
+    graph.connect(radius, "result", circle, "radius").unwrap();
+    graph.connect(circle, "circle", sweep, "profile").unwrap();
+    let before = graph.clone();
+
+    let copies = graph.duplicate(&[circle, sweep]);
+    let from = |graph: &Graph, node, input| match graph.input_of(node, input) {
+        Some(Input::Link { node, .. }) => *node,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(from(&graph, copies[&circle], "radius"), radius);
+    assert_eq!(from(&graph, copies[&sweep], "profile"), copies[&circle]);
+    for (id, node) in before.nodes() {
+        assert_eq!(graph.node(id), Some(node));
+    }
+}
+
+#[test]
+fn a_node_of_a_graph_is_a_program_of_its_own() {
+    let library = examples::palace();
+    let registry = registry();
+    let mut engine = Engine::default();
+    let programs = engine.programs_mut();
+    let palace = library.get("palace").unwrap();
+    let drawable = |ty: &_| registry.drawable(ty).is_some();
+    let whole = library.program("palace", &registry, programs).unwrap();
+    let output = palace.output_node().unwrap();
+    let mut of = |node| library.program_of("palace", node, &registry, programs, drawable);
+    let shown = of(output).unwrap();
+    // A node which is another graph.
+    let (used, _) = palace
+        .nodes()
+        .find(|(_, node)| matches!(node.kind, NodeKind::Graph(_)))
+        .unwrap();
+    let part = of(used).unwrap();
+    assert_ne!(part, whole);
+    assert_ne!(part, shown);
+    assert_eq!(of(used).unwrap(), part, "the same program is there once");
+    let missing = library.program_of("nothing", output, &registry, programs, drawable);
+    assert_eq!(missing, Err(LibraryError::Unknown("nothing".into())));
 }
