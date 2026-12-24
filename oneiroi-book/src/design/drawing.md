@@ -205,6 +205,15 @@ rows of one tree and a row for where each tree stands**.
 - **Hosts say whether they can draw it,** with `NodeRegistry::with_places`. Only the
   editor does so far. Bevy and Godot get a row for each copy as ever.
 
+| Forest | Copies | A row for each | Places |
+|---|---:|---:|---:|
+| 20 by 20 trees of each kind | 3.2 million | 129 MB | 5 MB |
+| 50 by 50 | 20 million | 809 MB | 4 MB |
+| 100 by 100 | 81 million | 3235 MB | 11 MB |
+
+Values just below the limit keep their rows, which is why the first forest takes more
+than the second.
+
 The lists of visible copies still have room for all of them, 16 bytes for each and view.
 
 ## Values larger than a binding
