@@ -1891,6 +1891,7 @@ impl Editor {
             style::picker(picked, names, |name: &String| name.clone()).on_select(Message::Colors),
             checkbox(self.monitor)
                 .label("performance monitor")
+                .text_size(style::BODY)
                 .on_toggle(Message::Monitor),
         ]
         .spacing(style::NEAR)

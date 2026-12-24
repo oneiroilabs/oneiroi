@@ -75,6 +75,17 @@ surface, 18 for a copy which becomes a quad and 9 for one which is thinned out.
   made coarser twice.
 - **Not in Godot yet,** which reports the scale of the screen on some systems only.
 
+On an RX 7800 XT with the clock held, a picture of 3840 by 2160, in µs:
+
+| Scene | As at 100% | At 150% | Triangles as at 100% | At 150% |
+|---|---:|---:|---:|---:|
+| Forest of 800 trees, from within | 2999 | 1733 | 4.3 M | 1.7 M |
+| The same from above | 1398 | 1279 | 1.3 M | 1.2 M |
+| Meadow | 1695 | 962 | 2.2 M | 0.7 M |
+| Palace | 264 | 258 | 59 k | 51 k |
+
+So a frame at 4K takes little longer than one at 1440p, where the forest takes 1667.
+
 Judged with [FLIP](https://research.nvidia.com/publication/flip), half a pixel
 changes 0.4% of a palace in a way one may see, a pixel 1.4%: round arches begin to show
 straight pieces.
