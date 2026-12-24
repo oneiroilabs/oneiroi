@@ -134,7 +134,7 @@ impl DrawStage {
                 label: Some("Oneiroi Find Clusters"),
                 layout: &pipelines.find_layout,
                 entries: &[
-                    whole(0, copied.rows.0),
+                    copied.rows.0.entry(0),
                     args.entry(1),
                     whole(2, spheres),
                     whole(6, &clusters.buffer),

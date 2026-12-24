@@ -853,28 +853,40 @@ impl PreviewPipeline {
             return;
         };
         let constants = self.materials.constants();
-        let spans = slices_of(drawn, |key| store.get(key));
+        // `None` for what is not there.
+        let placed: Vec<(Range<usize>, Option<Placed>)> = slices_of(drawn, |key| store.get(key))
+            .into_iter()
+            .flat_map(|span| {
+                let slices = &drawn[span.clone()];
+                let summary = slices[0].shape;
+                let summary = summary.and_then(|shape| session.known_summary(shape));
+                let placed = Placed::of(store, gpu, slices, summary);
+                let missing = placed.is_none().then_some(None);
+                let parts = placed.into_iter().flat_map(Placed::parts).map(Some);
+                parts.chain(missing).map(move |part| (span.clone(), part))
+            })
+            .collect();
+        let views_of_camera = placed.len();
         let (mut triangles, mut turned_away) = (Some(0), Some(0));
         let views = [
             Some((*view, size)),
             shadow_view.map(|view| (view, (SHADOW_SIZE, SHADOW_SIZE))),
         ];
         for (casts, (view, size)) in [false, true].into_iter().zip(views.into_iter().flatten()) {
-            for (index, span) in spans.iter().enumerate() {
+            for (index, (span, placed)) in placed.iter().enumerate() {
                 let slices = &drawn[span.clone()];
                 let first = &slices[0];
                 let surface = first.drawable.topology == Topology::Surface;
                 if casts && !casts_shadow(first) {
                     continue;
                 }
-                let index = index + if casts { spans.len() } else { 0 };
+                let index = index + if casts { views_of_camera } else { 0 };
                 self.renderer.stage.shadow_view(index, casts);
                 let mut view = view;
                 if !surface {
                     view.color = Vec3::new(1.0, 0.75, 0.3);
                 }
-                let summary = first.shape.and_then(|shape| session.known_summary(shape));
-                if let Some(placed) = Placed::of(store, gpu, slices, summary) {
+                if let Some(placed) = placed {
                     let _span = crate::profile::span("views.prepare_view");
                     let materials = placed.slices.iter().zip(slices);
                     let materials: Vec<ViewSlice> = materials

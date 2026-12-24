@@ -119,6 +119,12 @@ impl Document {
         if let Some(error) = session.complaint() {
             return Some(error);
         }
+        if let Some(bytes) = session.too_large() {
+            return Some(format!(
+                "not all of it is shown: {} MB in one value are more than the graphics card takes",
+                bytes / 1_000_000
+            ));
+        }
         // Looked at in place: this is asked every frame.
         let nothing = matches!(session.scene().shown, PreviewContent::Nothing);
         match (nothing, self.displayed()) {

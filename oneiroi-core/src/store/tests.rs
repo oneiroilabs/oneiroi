@@ -395,3 +395,18 @@ fn what_was_used_stays_bounded_without_eviction() {
     }
     assert!(store.used.len() <= 2 * store.len() + 64 + 10);
 }
+
+#[test]
+fn small_values_stay_out_of_pages_which_can_not_be_bound() {
+    let mut store = Store::with_page_words(8);
+    let large = store.alloc(MOST_BOUND_WORDS + 8);
+    let bound = store.alloc(MOST_BOUND_WORDS);
+    store.free(large);
+    assert_ne!(store.alloc(8).page, large.page);
+    // Only for one which needs such a page anyway.
+    assert_eq!(store.alloc(MOST_BOUND_WORDS + 1).page, large.page);
+    assert_ne!(store.alloc(4).page, large.page);
+    // A large page which can be bound is shared as ever.
+    store.free(bound);
+    assert_eq!(store.alloc(16).page, bound.page);
+}

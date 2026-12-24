@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use oneiroi_core::store::{ContentKey, Handle, KeySet, Store};
 
-use super::GpuExecutor;
+use super::{GpuExecutor, transfer::fitting};
 
 /// Values on their way back from the device, copied together.
 pub(super) struct Request {
@@ -30,14 +30,25 @@ impl GpuExecutor {
             .filter(|&&key| !store.is_resident(key) && asked.insert(key))
             .filter_map(|&key| Some((key, store.get(key)?)))
             .collect();
-        let size: u64 = values.iter().map(|(_, handle)| handle.len as u64 * 4).sum();
-        if size == 0 {
+        if values.iter().all(|(_, handle)| handle.len == 0) {
             return;
         }
 
         // What is asked for may be recorded, but not in a pass yet.
         self.record_level();
         self.end_pass();
+        let bytes = |(_, handle): &(ContentKey, Handle)| handle.len as u64 * 4;
+        for values in fitting(&values, self.limits.max_buffer_size, bytes) {
+            self.copy_requested(values.to_vec());
+        }
+    }
+
+    /// Records the copy of `values`, which fit into one buffer together.
+    fn copy_requested(&mut self, values: Vec<(ContentKey, Handle)>) {
+        let size: u64 = values.iter().map(|(_, handle)| handle.len as u64 * 4).sum();
+        if size == 0 {
+            return;
+        }
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Oneiroi Request"),
             size,

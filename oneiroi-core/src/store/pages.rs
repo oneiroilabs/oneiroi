@@ -7,6 +7,11 @@ use crate::store::{Handle, Store};
 /// Default page size: 1 MiB.
 pub const PAGE_WORDS: u32 = 1 << 18;
 
+/// The most words any device can bind at once: 128 MiB. A longer value has a page
+/// which is not bound as a whole everywhere, so shorter ones stay out of it even
+/// once it is free.
+pub const MOST_BOUND_WORDS: u32 = 1 << 25;
+
 /// The words of a page. They never move while the page lives, so a part of
 /// them can be written while other parts are read, see
 /// [`Store::output_words`].
@@ -134,7 +139,7 @@ impl Page {
 
 impl Store {
     /// Room for `len` words: the smallest free range which fits, or a new
-    /// page if none does.
+    /// page if none does. See [`MOST_BOUND_WORDS`] for what is not shared.
     pub(super) fn alloc(&mut self, len: u32) -> Handle {
         if len == 0 {
             if self.pages.is_empty() {
@@ -147,7 +152,10 @@ impl Store {
                 len,
             };
         }
-        if let Some(&(found, page, offset)) = self.free_ranges.range((len, 0, 0)..).next() {
+        let shared = |page: u32| self.pages[page as usize].words.len <= MOST_BOUND_WORDS as usize;
+        let mut free = self.free_ranges.range((len, 0, 0)..);
+        let fits = free.find(|(_, page, _)| len > MOST_BOUND_WORDS || shared(*page));
+        if let Some(&(found, page, offset)) = fits {
             self.free_ranges.remove(&(found, page, offset));
             self.pages[page as usize].free.remove(&offset);
             if found > len {

@@ -30,6 +30,15 @@ fn gpu() -> Option<Engine<GpuExecutor>> {
 }
 
 fn executor() -> Option<GpuExecutor> {
+    let (device, queue) = device(|_| {})?;
+    let mut executor = GpuExecutor::new(device, queue);
+    // What is checked here is what the device does, however small.
+    executor.set_placing(oneiroi_wgpu::Placing::Device);
+    Some(executor)
+}
+
+/// One whose limits are those of the adapter after `limit`.
+fn device(limit: impl FnOnce(&mut wgpu::Limits)) -> Option<(wgpu::Device, wgpu::Queue)> {
     let instance = common::instance();
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
@@ -37,10 +46,12 @@ fn executor() -> Option<GpuExecutor> {
         common::unchecked("no graphics adapter, nothing was checked");
         return None;
     };
+    let mut limits = adapter.limits();
+    limit(&mut limits);
     let descriptor = wgpu::DeviceDescriptor {
         required_features: adapter.features()
             & (oneiroi_wgpu::FEATURES | wgpu::Features::TIMESTAMP_QUERY),
-        required_limits: adapter.limits(),
+        required_limits: limits,
         ..Default::default()
     };
     let Ok((device, queue)) = pollster::block_on(adapter.request_device(&descriptor)) else {
@@ -54,10 +65,7 @@ fn executor() -> Option<GpuExecutor> {
         );
         return None;
     }
-    let mut executor = GpuExecutor::new(device, queue);
-    // What is checked here is what the device does, however small.
-    executor.set_placing(oneiroi_wgpu::Placing::Device);
-    Some(executor)
+    Some((device, queue))
 }
 
 /// A curve which bends in every direction.
@@ -1145,5 +1153,128 @@ fn many_small_uploads_leave_what_only_the_gpu_has_alone() {
         for (gpu, cpu) in gpu.iter().zip(&cpu) {
             assert!((gpu - cpu).abs() <= 1e-3 * cpu.abs().max(1.0), "curve {x}");
         }
+    }
+}
+
+/// A device which takes much less at once than a page of the store can have.
+fn small_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    device(|limits| {
+        limits.max_storage_buffer_binding_size = 2 << 20;
+        limits.max_buffer_size = 4 << 20;
+    })
+}
+
+#[test]
+fn values_larger_than_a_binding_or_a_buffer_are_made_on_the_cpu() {
+    let (Some((device, queue)), mut cpu) = (small_device(), Engine::default()) else {
+        return;
+    };
+    let mut executor = GpuExecutor::new(device.clone(), queue.clone());
+    executor.set_placing(oneiroi_wgpu::Placing::Device);
+    let mut gpu = Engine::new(executor);
+    let programs = (program(&mut gpu, 6), program(&mut cpu, 6));
+    let mebibyte = (1 << 20) / size_of::<EvaluatedFrame>() as u32;
+    for (samples, on_device, page, whole) in [
+        (mebibyte, 1, true, true),
+        // Not to be bound as a whole, but there to be drawn in parts.
+        (3 * mebibyte, 0, true, false),
+        (5 * mebibyte, 0, false, false),
+        // Again next to those.
+        (mebibyte / 2, 1, true, true),
+    ] {
+        let (mut a, mut b) = (gpu.instantiate(programs.0), cpu.instantiate(programs.1));
+        gpu.set_param(&mut a, "samples", &[samples]).unwrap();
+        cpu.set_param(&mut b, "samples", &[samples]).unwrap();
+        let before = gpu.executor().stats().cpu;
+        gpu.evaluate([&mut a]);
+        cpu.evaluate([&mut b]);
+        let on_cpu = gpu.executor().stats().cpu - before;
+        assert_eq!(on_cpu, 1 - on_device, "{samples} samples");
+
+        let key = gpu.output_key(&a, "frames").unwrap();
+        let (store, executor) = gpu.parts_mut();
+        executor.sync(store);
+        let index = store.get(key).unwrap().page;
+        assert_eq!(executor.page(index).is_some(), page, "{samples} samples");
+        assert_eq!(executor.whole_page(index).is_some(), whole);
+
+        let a = gpu.fetch::<EvaluatedFrame>(&a, "frames").unwrap();
+        let b = cpu.read::<EvaluatedFrame>(&b, "frames").unwrap();
+        assert_eq!(b.len(), samples as usize);
+        assert_close(bytemuck::cast_slice(a), bytemuck::cast_slice(b));
+    }
+}
+
+/// What the device has at `handle` in `page`.
+fn words_of(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    page: &wgpu::Buffer,
+    handle: oneiroi_core::store::Handle,
+) -> Vec<u32> {
+    let size = u64::from(handle.len) * 4;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(page, u64::from(handle.offset) * 4, &staging, 0, size);
+    queue.submit([encoder.finish()]);
+    staging.map_async(wgpu::MapMode::Read, .., |result| result.unwrap());
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    bytemuck::pod_collect_to_vec(&staging.get_mapped_range(..).unwrap())
+}
+
+/// More than a single buffer holds goes up and comes down in several.
+#[test]
+fn many_values_are_moved_through_several_buffers() {
+    let (Some((device, queue)), mut cpu) = (small_device(), Engine::default()) else {
+        return;
+    };
+    let mut executor = GpuExecutor::new(device.clone(), queue.clone());
+    executor.set_placing(oneiroi_wgpu::Placing::Device);
+    let mut gpu = Engine::new(executor);
+    let programs = (program(&mut gpu, 6), program(&mut cpu, 6));
+    let samples = |n: u32| (1 << 20) / size_of::<EvaluatedFrame>() as u32 - n;
+    let mut on_gpu = Vec::new();
+    for n in 0..6 {
+        let mut instance = gpu.instantiate(programs.0);
+        gpu.set_param(&mut instance, "samples", &[samples(n)])
+            .unwrap();
+        on_gpu.push(instance);
+    }
+    gpu.evaluate(&mut on_gpu);
+    let keys: Vec<_> = on_gpu
+        .iter()
+        .map(|instance| gpu.output_key(instance, "frames").unwrap())
+        .collect();
+
+    // 40 pages of a MiB each, which only the CPU has so far.
+    let page = |n: u32| -> Vec<u32> { (0..1 << 18).map(|word| word ^ (n << 20)).collect() };
+    let inserted: Vec<_> = (0..40)
+        .map(|n| oneiroi_core::key::ContentKey::derive("page", n, &[]))
+        .collect();
+    let (store, executor) = gpu.parts_mut();
+    for (n, key) in inserted.iter().enumerate() {
+        store.insert(*key, &page(n as u32));
+    }
+    executor.download(store, &keys);
+    executor.sync(store);
+    for (n, key) in keys.iter().enumerate() {
+        let mut instance = cpu.instantiate(programs.1);
+        cpu.set_param(&mut instance, "samples", &[samples(n as u32)])
+            .unwrap();
+        cpu.evaluate([&mut instance]);
+        let expected = cpu.read::<EvaluatedFrame>(&instance, "frames").unwrap();
+        let frames = store.read::<EvaluatedFrame>(*key).expect("it came down");
+        assert_close(bytemuck::cast_slice(frames), bytemuck::cast_slice(expected));
+    }
+    for (n, key) in inserted.iter().enumerate() {
+        let handle = store.get(*key).unwrap();
+        let mirrored = executor.page(handle.page).unwrap();
+        let words = words_of(&device, &queue, mirrored, handle);
+        assert!(words == page(n as u32), "page {n}");
     }
 }

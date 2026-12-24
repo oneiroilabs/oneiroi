@@ -134,8 +134,8 @@ pub(super) struct BindKey {
 /// What the bind group of the culling of copies is made of.
 #[derive(PartialEq)]
 pub(super) struct CullKey {
-    /// The page of the rows.
-    pub(super) rows: wgpu::Buffer,
+    /// The rows, or the page they are in.
+    pub(super) rows: BufferRange,
     /// Where the places are, if there are any.
     pub(super) table: wgpu::Buffer,
     pub(super) args: BufferRange,

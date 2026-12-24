@@ -2,16 +2,16 @@
 
 use oneiroi_core::{
     node::PatchDetail,
-    store::Handle,
+    store::{Handle, MOST_BOUND_WORDS},
     types::{CopyRow, DataType},
 };
-use oneiroi_shaders::{CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS};
+use oneiroi_shaders::{CLUSTER_COPIES, CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS};
 
 use crate::images::ImageId;
 
 use super::{
     DrawStage,
-    bound::whole,
+    bound::{bound, whole},
     clusters::CopiesKey,
     cull::Culling,
     grids::{GRIDS, Grids},
@@ -21,7 +21,8 @@ use super::{
     uniforms::{BufferRange, UniformSlot},
 };
 
-/// Copies of a shape: a row for each, in the buffer of their page.
+/// Copies of a shape: a row for each, in the buffer of their page. At most
+/// [`Copies::MOST`], which any device can bind.
 #[derive(Debug, Clone, Copy)]
 pub struct Copies<'a> {
     pub rows: (&'a wgpu::Buffer, Handle),
@@ -31,6 +32,13 @@ pub struct Copies<'a> {
     /// What they are known by, if it is the same exactly while the rows and the
     /// shape are. Many copies are culled faster with it.
     pub key: Option<CopiesKey>,
+}
+
+impl Copies<'_> {
+    /// How many copies one view draws at most: more are drawn in several. Whole
+    /// [clusters](oneiroi_shaders::CLUSTER_COPIES), with room to align the binding.
+    pub const MOST: u32 =
+        (MOST_BOUND_WORDS / CopyRow::INFO.words - 1) / CLUSTER_COPIES * CLUSTER_COPIES;
 }
 
 /// Many values, each in places of its own a host has for it, like the entities of
@@ -136,7 +144,7 @@ pub struct CopiedShape<'a> {
 }
 
 /// What a view draws copies of, whichever way it was asked to.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Copied<'a> {
     /// How many copies there can be.
     pub(super) count: u32,
@@ -145,7 +153,7 @@ pub(super) struct Copied<'a> {
     /// Whether the number materials know a copy by is the
     /// [`first`](CopyRow::first) of its row, instead of which row it is.
     numbered: bool,
-    pub(super) rows: (&'a wgpu::Buffer, u32),
+    pub(super) rows: (BufferRange, u32),
     /// The page of the groups, or of the places.
     pub(super) groups: (&'a wgpu::Buffer, u32),
     pub(super) group_count: u32,
@@ -180,7 +188,7 @@ impl<'a> Copied<'a> {
             slots: shape.slots,
             min_pixels: copies.min_pixels,
             numbered,
-            rows: (copies.rows.0, copies.rows.1.offset),
+            rows: bound(copies.rows.0, copies.rows.1),
             groups: (shape.groups.0, shape.groups.1.offset),
             group_count: shape.groups.1.len,
             elements: shape.elements.1.len / words,
@@ -201,7 +209,7 @@ impl<'a> Copied<'a> {
             slots: places.slots,
             min_pixels: places.min_pixels,
             numbered: false,
-            rows: (places.rows.unwrap_or(places.table), 0),
+            rows: (BufferRange::whole(places.rows.unwrap_or(places.table)), 0),
             groups: (
                 places.table,
                 values_offset + places.count * PLACED_VALUE_WORDS as u32,
@@ -223,7 +231,7 @@ impl<'a> Copied<'a> {
 #[derive(Clone, PartialEq)]
 pub(super) struct CopyBindings {
     /// The pages of the rows and of the offsets of the groups.
-    rows: wgpu::Buffer,
+    rows: BufferRange,
     groups: wgpu::Buffer,
     /// The [`CopyArgs`].
     args: BufferRange,
@@ -235,7 +243,7 @@ impl CopyBindings {
     /// What is bound to the bindings of [`copy_entries`].
     pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
         [
-            whole(3, &self.rows),
+            self.rows.entry(3),
             whole(4, &self.groups),
             self.args.entry(5),
             whole(6, &self.visible),
@@ -245,7 +253,7 @@ impl CopyBindings {
     /// The same for the LOD prepass, in the order of the bindings.
     pub(super) fn slices(&self) -> [BufferRange; 4] {
         [
-            BufferRange::whole(&self.rows),
+            self.rows.clone(),
             BufferRange::whole(&self.groups),
             self.args.clone(),
             BufferRange::whole(&self.visible),
