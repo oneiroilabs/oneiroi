@@ -15,7 +15,8 @@ use oneiroi_shaders::{
 use super::{
     DrawStage,
     bound::whole,
-    copies::CopiedShape,
+    copies::{Copied, CopiedShape},
+    grids::{Grids, NO_GRIDS, most_looked_at},
     lod::MOST_LOOKED_AT,
     prepare::Preparing,
     uniforms::UniformSlot,
@@ -246,7 +247,8 @@ impl DrawStage {
     pub(super) fn scatter_work(
         &mut self,
         preparing: &Preparing<'_>,
-        scattered: &Scattered<'_>,
+        (scattered, copied): (&Scattered<'_>, &Copied<'_>),
+        grids: Option<&Grids>,
         vertices: u32,
     ) -> ScatterWork {
         let index = preparing.index;
@@ -256,6 +258,8 @@ impl DrawStage {
         let scattering = slot.scattering.as_ref().expect("made with the rows");
         let args = ScatterArgs {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
+            grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
+            most_looked_at: most_looked_at(copied, grids),
             viewport: preparing.viewport(),
             fade: scattered.fade,
             min_pixels: scattered.min_pixels,

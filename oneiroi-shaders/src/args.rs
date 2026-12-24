@@ -29,6 +29,11 @@ pub struct DrawArgs {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CopyArgs {
+    /// The grids of steps small copies are drawn with, see [`LOD_GRIDS`]: steps along
+    /// in the lower half, across in the upper one. Zeros if there are none.
+    pub grids: [u32; LOD_GRIDS as usize],
+    /// Not zero if triangles of those go around the other way than their grid.
+    pub grids_mirrored: u32,
     pub rows_offset: u32,
     pub rows: u32,
     pub groups_offset: u32,
@@ -61,7 +66,9 @@ pub struct CopyArgs {
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
-    pub _padding: [u32; 3],
+    /// Not zero if every group has as many elements as the longest.
+    pub full: u32,
+    pub _padding: [u32; 2],
 }
 
 /// Where one of the [placed](oneiroi_core::node::Drawable::placed) values is.
@@ -106,6 +113,13 @@ pub const PLACED_VALUE_WORDS: usize = size_of::<PlacedValue>() / 4;
 pub struct CullArgs {
     /// Column-major, as WGSL wants it.
     pub view_projection: [[f32; 4]; 4],
+    /// How many pixels a unit of the shape may have on screen for each grid of
+    /// [`CopyArgs::grids`] to be fine enough, from few steps to many. Less than 0
+    /// if there are none.
+    pub grid_scales: [f32; LOD_GRIDS as usize],
+    /// For how many copies there is room to look at their patches. All, unless
+    /// there are grids to draw the rest with.
+    pub most_looked_at: u32,
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
     /// Copies smaller than this many pixels across are not drawn.
@@ -134,6 +148,10 @@ pub struct CullArgs {
 pub struct ScatterArgs {
     /// Column-major, as WGSL wants it.
     pub view_projection: [[f32; 4]; 4],
+    /// See [`CullArgs::grid_scales`].
+    pub grid_scales: [f32; LOD_GRIDS as usize],
+    /// See [`CullArgs::most_looked_at`].
+    pub most_looked_at: u32,
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
     /// How many pixels apart the points of a level are where the level
@@ -164,6 +182,11 @@ pub struct ScatterArgs {
     pub tiles_capacity: u32,
     pub _padding: [u32; 3],
 }
+
+/// How many words are in front of the lists of visible copies: how many there are
+/// of those whose patches are looked at, and with each of [`LOD_GRIDS`]. Then
+/// two for each copy, its row and how many times its size it is drawn at.
+pub const VISIBLE_HEADER: u64 = 1 + LOD_GRIDS;
 
 /// How many words [`cull`](super::cull) writes: the arguments of an indirect draw.
 pub const CULL_WORDS: u64 = 4;
@@ -284,6 +307,18 @@ pub const LOD_BUCKETS: u64 = (MAX_LOD_LEVEL as u64 + 1) * (MAX_LOD_LEVEL as u64 
 // in one workgroup of 64.
 const _: () = assert!(LOD_BUCKETS <= 64);
 
+/// How many grids of steps small copies are drawn with as a whole, none of their
+/// patches looked at. Each is a draw of its own behind those of the buckets.
+pub const LOD_GRIDS: u64 = 3;
+
+/// The most cells such a grid has. Looking at a patch takes a graphics card about
+/// as long as drawing 50 triangles, so with many more than that it is better to
+/// know that some are not needed.
+pub const LOD_GRID_CELLS: u32 = 32;
+
+/// How many draws a view without mesh shaders is.
+pub const LOD_DRAWS: u64 = LOD_BUCKETS + LOD_GRIDS;
+
 // The buffer all views which go through the LOD prepass together share, in
 // words: how many workgroups each step takes, enough along x and y for the
 // largest view, and one along z for each.
@@ -306,11 +341,15 @@ pub const LOD_VIEWS_WORDS: u64 = 12;
 /// The mesh shaders which draw the sorted pieces, as indirect arguments.
 pub const LOD_MESH_ARGS: u64 = 0;
 
-/// An indirect draw for every bucket, four words each.
+/// An indirect indexed draw for every bucket and then every grid,
+/// [`LOD_DRAW_WORDS`] each.
 pub const LOD_DRAW_ARGS: u64 = 4;
 
+/// How long the arguments of an indexed draw are.
+pub const LOD_DRAW_WORDS: u64 = 5;
+
 /// How many of the extra records for pieces of cut patches are taken.
-pub const LOD_SPLIT_TAKEN: u64 = LOD_DRAW_ARGS + 4 * LOD_BUCKETS;
+pub const LOD_SPLIT_TAKEN: u64 = LOD_DRAW_ARGS + LOD_DRAW_WORDS * LOD_DRAWS;
 
 /// How many triangles all pieces drawn have together.
 pub const LOD_TRIANGLES: u64 = LOD_SPLIT_TAKEN + 1;
@@ -341,8 +380,12 @@ pub const LOD_BASES: u64 = LOD_CURSORS + LOD_BUCKETS;
 /// many there are in all.
 pub const LOD_MESH_FIRST: u64 = LOD_BASES + LOD_BUCKETS;
 
+/// What the first patch drawn with each grid would have in the sorted list. The
+/// others count up from there, so they need no list.
+pub const LOD_GRID_FIRST: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
+
 /// How long the state of a batch is, in words.
-pub const LOD_STATE_WORDS: u64 = LOD_MESH_FIRST + LOD_BUCKETS + 1;
+pub const LOD_STATE_WORDS: u64 = LOD_GRID_FIRST + LOD_GRIDS;
 
 /// How far apart the states of the batches of a view are, in words: the
 /// state, at the alignment of offsets of storage bindings, since the draw
@@ -356,36 +399,67 @@ pub const LOD_BATCH_WORDS: u64 = LOD_STATE_WORDS.div_ceil(64) * 64;
 pub const LOD_CLEARED: std::ops::Range<u64> = LOD_SPLIT_TAKEN..LOD_BASES;
 
 /// Without mesh shaders every bucket of a view is a draw of the same multi
-/// draw, with nothing bound in between. Which bucket a vertex is of comes
-/// from [`lod_bucket_vertices`], a vertex buffer the draw of a bucket
-/// starts at the first vertex of that bucket in: the input assembler
-/// applies the first vertex itself on every backend, where the vertex
-/// index only has it on some (DX12 patches it in through root constants
-/// for each indirect draw). Each entry is the bucket shifted up by this
-/// many bits and the vertex within the bucket. The finest bucket has
-/// `6 << (2 * MAX_LOD_LEVEL)` vertices, which have to fit below.
-pub const LOD_BUCKET_SHIFT: u32 = 2 * MAX_LOD_LEVEL + 3;
+/// draw, with nothing bound in between. Which draw a vertex is of comes from
+/// [`lod_corners`], a vertex buffer the draw starts at its own corners in: the
+/// input assembler applies the first vertex itself on every backend, where the
+/// vertex index only has it on some (DX12 patches it in through root constants
+/// for each indirect draw). Each entry is the draw shifted up by twice this many
+/// bits, how many steps along the corner is shifted up by them once, and how many
+/// across.
+pub const LOD_CORNER_BITS: u32 = MAX_LOD_LEVEL + 1;
+
+/// The finest level a grid of [`LOD_GRID_CELLS`] can have one way.
+pub const LOD_GRID_MAX_LEVEL: u32 = LOD_GRID_CELLS.ilog2();
 
 const _: () = {
-    assert!(6 << (2 * MAX_LOD_LEVEL) <= 1u64 << LOD_BUCKET_SHIFT);
-    assert!(LOD_BUCKETS << LOD_BUCKET_SHIFT <= u32::MAX as u64);
+    assert!(1 << MAX_LOD_LEVEL < 1 << LOD_CORNER_BITS);
+    assert!(LOD_DRAWS << (2 * LOD_CORNER_BITS) <= u32::MAX as u64);
+    // The corners of one draw are counted with 16 bits.
+    let side = (1u64 << MAX_LOD_LEVEL) + 1;
+    assert!(side * side <= 1 << 16);
 };
 
-/// How many vertices a draw of `bucket` has: six for every cell of the
-/// grid of its levels, see `lod_bucket_levels` in the shaders.
-pub const fn lod_bucket_vertex_count(bucket: u32) -> u32 {
-    let levels = (bucket / (MAX_LOD_LEVEL + 1), bucket % (MAX_LOD_LEVEL + 1));
-    6 << (levels.0 + levels.1)
+/// Every pair of levels up to `most`, in the order corners and triangles are in.
+fn levels_up_to(most: u32) -> impl Iterator<Item = [u32; 2]> {
+    (0..=most).flat_map(move |along| (0..=most).map(move |across| [along, across]))
 }
 
-/// The vertex buffer of the multi draw of buckets, see
-/// [`LOD_BUCKET_SHIFT`]: for every bucket in turn, the bucket and the
-/// index of each of its vertices. The same for every view and type.
-pub fn lod_bucket_vertices() -> Vec<u32> {
-    (0..LOD_BUCKETS as u32)
-        .flat_map(|bucket| {
-            (0..lod_bucket_vertex_count(bucket))
-                .map(move |vertex| bucket << LOD_BUCKET_SHIFT | vertex)
-        })
-        .collect()
+/// The vertex buffer of the multi draw, see [`LOD_CORNER_BITS`]: the corners of
+/// the cells of every bucket in turn, and then for each of [`LOD_GRIDS`],
+/// numbered behind the buckets, those of every pair of levels up to
+/// [`LOD_GRID_MAX_LEVEL`]. `lod_first_corner` of the shaders finds them. The same
+/// for every view and type.
+pub fn lod_corners() -> Vec<u32> {
+    let buckets = (0u32..).zip(levels_up_to(MAX_LOD_LEVEL));
+    let grids = (LOD_BUCKETS as u32..LOD_DRAWS as u32)
+        .flat_map(|grid| levels_up_to(LOD_GRID_MAX_LEVEL).map(move |levels| (grid, levels)));
+    let mut corners = Vec::new();
+    for (draw, [along, across]) in buckets.chain(grids) {
+        for x in 0..=1u32 << along {
+            for y in 0..=1u32 << across {
+                corners.push((draw << LOD_CORNER_BITS | x) << LOD_CORNER_BITS | y);
+            }
+        }
+    }
+    corners
+}
+
+/// The index buffer of the multi draw: for every bucket in turn two triangles for
+/// each cell of its levels, of corners counted from the first one of the draw. So
+/// a corner is worked out about once and not for each of its up to six triangles.
+/// A grid takes those of the bucket with the same levels, which
+/// `lod_first_index` of the shaders finds.
+pub fn lod_indices() -> Vec<u16> {
+    let mut indices = Vec::new();
+    for [along, across] in levels_up_to(MAX_LOD_LEVEL) {
+        let ring = (1u16 << across) + 1;
+        for x in 0..1u16 << along {
+            for y in 0..1u16 << across {
+                let near = x * ring + y;
+                let far = near + ring;
+                indices.extend([near, near + 1, far, near + 1, far + 1, far]);
+            }
+        }
+    }
+    indices
 }

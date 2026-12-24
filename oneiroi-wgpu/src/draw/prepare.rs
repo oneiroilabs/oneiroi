@@ -5,12 +5,14 @@ use oneiroi_core::{
     node::{Drawable, Topology},
     store::Handle,
 };
-use oneiroi_shaders::{DrawArgs, LodColors};
+
+use oneiroi_shaders::{DrawArgs, LodColors, LodMethod};
 
 use super::{
     AutoDetail, DrawStage, DrawView,
     bound::whole,
     copies::{Copied, Copies, CopyBindings, OwnLooks, Places},
+    grids::{Grids, most_looked_at},
     lod::ViewPrepass,
     material::UsedMaterial,
     pipelines::{DrawKey, Kind, MaterialKey, Pass},
@@ -212,15 +214,29 @@ impl DrawStage {
         if count == 0 {
             return;
         }
+        let grids = match (&copied, kind.lod(), preparing.auto()) {
+            (Some(copied), Some(LodMethod::VertexPulling), Some(auto)) => {
+                Grids::of(copied, auto.error, auto.max_level, materials.one_sided)
+            }
+            _ => None,
+        };
+        let grids = grids.as_ref();
         let copy_bindings = copied
             .as_ref()
-            .map(|copied| self.bind_copies(preparing, copied));
+            .map(|copied| self.bind_copies(preparing, copied, grids));
 
         let (args, draw) = match (kind.lod(), preparing.auto()) {
             (Some(method), Some(auto)) => {
-                let (slots, single_step) = match &copied {
-                    Some(copied) => (copied.slots, copied.single_step.is_some()),
-                    None => (1, false),
+                let (count, slots, single_step) = match &copied {
+                    Some(copied) => {
+                        let detail = copied.detail.as_ref();
+                        (
+                            most_looked_at(copied, grids),
+                            copied.slots,
+                            detail.is_some_and(|detail| detail.single_step().is_some()),
+                        )
+                    }
+                    None => (count, 1, false),
                 };
                 let patches = (u64::from(count) * u64::from(slots), single_step);
                 self.lod_draw(
@@ -239,13 +255,13 @@ impl DrawStage {
             _ => 0,
         };
         let (cull, scatter) = match (&source, &copied) {
-            (DrawSource::Scattered(scattered), _) => (
+            (DrawSource::Scattered(scattered), Some(copied)) => (
                 None,
-                Some(self.scatter_work(preparing, scattered, vertices)),
+                Some(self.scatter_work(preparing, (scattered, copied), grids, vertices)),
             ),
             (_, Some(copied)) => {
                 let cull = CullWork {
-                    bind_group: self.cull_work(preparing, copied, vertices),
+                    bind_group: self.cull_work(preparing, copied, grids, vertices),
                     copies: count,
                     placed: matches!(source, DrawSource::Places(_)),
                 };

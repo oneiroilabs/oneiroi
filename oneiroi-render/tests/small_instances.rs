@@ -1,6 +1,6 @@
-//! Instances too small for more than one step are drawn without looking at
-//! their patches. That has to give the same picture and the same triangles
-//! as looking at all of them.
+//! Small instances are drawn with the same steps for all of their patches,
+//! without looking at any. That has to be as close to the shape as looking at
+//! all of them.
 //!
 //! This needs a graphics adapter. A software one is enough. Without any it
 //! passes without having checked anything, unless `ONEIROI_REQUIRE_GPU=1`.
@@ -8,10 +8,10 @@
 #[path = "../../oneiroi-wgpu/tests/common/mod.rs"]
 mod common;
 
-use glam::{Affine3A, Mat3, Mat4, Quat, Vec2, Vec3};
+use glam::{Affine3A, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use oneiroi_core::{
     material::{Faces, Lighting, MaterialSettings},
-    node::{Drawable, NodeRegistry, SingleStep},
+    node::{Drawable, NodeRegistry, PatchDetail, SingleStep},
     store::Handle,
     types::{CopyRow, Similarity},
 };
@@ -22,8 +22,8 @@ use oneiroi_nodes::{
     surface::Surface,
 };
 use oneiroi_render::Renderer;
-use oneiroi_shaders::LodColors;
-use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, ViewMaterial};
+use oneiroi_shaders::{LodColors, PLACE_WORDS, Place, PlacedValue};
+use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, Places, ViewMaterial};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -68,7 +68,13 @@ struct Scene<'a> {
     rows_len: u32,
     shape: Vec<u32>,
     shape_page: wgpu::Buffer,
+    /// Where each group of the shape starts, and where the last one ends.
+    offsets: Vec<u32>,
     faces: Faces,
+    /// Where each row is a value of its own instead, see [`Scene::place`].
+    places: Option<wgpu::Buffer>,
+    /// See [`AutoDetail::error`].
+    error: f32,
 }
 
 impl<'a> Scene<'a> {
@@ -94,12 +100,47 @@ impl<'a> Scene<'a> {
             rows: storage(&rows),
             rows_len: rows.len() as u32,
             shape_page: storage(&shape),
+            offsets: vec![0, shape.len() as u32 / drawable.ty.prototype.unwrap().words],
             shape,
             faces: Faces::Both,
+            places: None,
+            error: 1.0,
         }
     }
 
-    fn draw(&self, view_projection: Mat4, single_step: Option<SingleStep>) -> Drawn {
+    /// Draws the shape once at each of `worlds` instead of its copies.
+    fn place(&mut self, worlds: &[Affine3A]) {
+        let places: Vec<Place> = worlds
+            .iter()
+            .map(|world| Place {
+                world: Mat4::from(*world).transpose().to_cols_array_2d()[..3]
+                    .try_into()
+                    .unwrap(),
+                growth: growth(world),
+                value: 0,
+            })
+            .collect();
+        let value = PlacedValue {
+            rows: PlacedValue::NO_ROWS,
+            count: 1,
+            groups: 0,
+        };
+        let mut table: Vec<u32> = bytemuck::pod_collect_to_vec(&places);
+        table.extend_from_slice(bytemuck::cast_slice(&[value]));
+        // All of the shape, in words.
+        table.extend([0, self.shape.len() as u32]);
+        self.places = Some(
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: None,
+                    contents: bytemuck::cast_slice(&table),
+                    usage: wgpu::BufferUsages::STORAGE,
+                }),
+        );
+        self.rows_len = (places.len() * PLACE_WORDS) as u32;
+    }
+
+    fn draw(&self, view_projection: Mat4, detail: Option<PatchDetail>) -> Drawn {
         let mut renderer = Renderer::new(self.device, FORMAT);
         let view = DrawView {
             view_projection,
@@ -109,7 +150,7 @@ impl<'a> Scene<'a> {
             rings: 1,
             sides: 1,
             auto: Some(AutoDetail {
-                error: 1.0,
+                error: self.error,
                 max_level: 6,
                 viewport: (WIDTH as f32, HEIGHT as f32),
                 colors: LodColors::Shaded,
@@ -121,8 +162,22 @@ impl<'a> Scene<'a> {
             offset: 0,
             len,
         };
-        let (center, radius) = (self.drawable.bounds)(&self.shape).unwrap();
-        let elements = self.shape.len() as u32 / self.drawable.ty.prototype.unwrap().words;
+        let words = self.drawable.ty.prototype.unwrap().words;
+        let groups = || self.offsets.windows(2).map(|ends| ends[0]..ends[1]);
+        let spheres: Vec<[f32; 4]> = groups()
+            .map(|group| {
+                let words = (group.start * words) as usize..(group.end * words) as usize;
+                let (center, radius) = (self.drawable.bounds)(&self.shape[words]).unwrap();
+                center.extend(radius).to_array()
+            })
+            .collect();
+        let groups_page = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&self.offsets),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -168,6 +223,46 @@ impl<'a> Scene<'a> {
             view.view_projection,
             None,
         );
+        let shape = CopiedShape {
+            elements: (&self.shape_page, handle(self.shape.len() as u32)),
+            groups: (&groups_page, handle(self.offsets.len() as u32)),
+            spheres: &spheres,
+            detail,
+            slots: groups().map(|group| group.end - group.start).max().unwrap(),
+        };
+        let (drawable, source) = match &self.places {
+            None => {
+                let rows = (&self.rows, handle(self.rows_len));
+                let copies = Copies {
+                    rows,
+                    shape,
+                    min_pixels: 0.0,
+                };
+                (*self.drawable, DrawSource::Copies(copies))
+            }
+            Some(table) => {
+                let places = Places {
+                    elements: &self.shape_page,
+                    rows: None,
+                    rows_each: 1,
+                    table,
+                    places: handle(self.rows_len),
+                    values: Handle {
+                        offset: self.rows_len,
+                        ..handle(0)
+                    },
+                    count: 1,
+                    spheres: &spheres,
+                    elements_in_groups: shape.slots,
+                    detail,
+                    slots: shape.slots,
+                    min_pixels: 0.0,
+                    looks: &[],
+                    images: &[],
+                };
+                (self.drawable.placed(), DrawSource::Places(places))
+            }
+        };
         for _ in 0..2 {
             renderer.stage.clear();
             renderer.stage.prepare_view(
@@ -175,18 +270,8 @@ impl<'a> Scene<'a> {
                 self.device,
                 self.queue,
                 (WIDTH, HEIGHT),
-                self.drawable,
-                DrawSource::Copies(Copies {
-                    rows: (&self.rows, handle(self.rows_len)),
-                    shape: CopiedShape {
-                        elements: (&self.shape_page, handle(self.shape.len() as u32)),
-                        groups: (&self.rows, handle(0)),
-                        spheres: &[center.extend(radius).to_array()],
-                        single_step,
-                        slots: elements,
-                    },
-                    min_pixels: 0.0,
-                }),
+                &drawable,
+                source,
                 &view,
             );
             renderer.stage.wait_for_pipelines();
@@ -235,6 +320,15 @@ impl<'a> Scene<'a> {
     }
 }
 
+/// See [`Place::growth`].
+fn growth(world: &Affine3A) -> f32 {
+    let axes = world.matrix3;
+    axes.x_axis
+        .length()
+        .max(axes.y_axis.length())
+        .max(axes.z_axis.length())
+}
+
 /// Sheets of all sizes all over a box, turned every way, the same each time.
 fn sheets() -> Vec<CopyRow> {
     let mut state = 1u32;
@@ -257,8 +351,31 @@ fn sheets() -> Vec<CopyRow> {
         .collect()
 }
 
+/// A leaf of two halves, each pointed at both ends: with a single step nothing
+/// would be left of it.
+fn leaf() -> [NurbsPatch; 2] {
+    let side = |x: f32| {
+        [
+            Vec3::ZERO,
+            Vec3::new(x, 0.2, 0.4),
+            Vec3::new(x * 1.15, 0.2, 1.2),
+            Vec3::new(0.0, -0.2, 2.0),
+        ]
+    };
+    let rib = [0.0, 0.7, 1.4, 2.0].map(|z| Vec3::new(0.0, if z == 2.0 { -0.2 } else { 0.0 }, z));
+    let between = |a: [Vec3; 4], b: [Vec3; 4]| -> [[Vec4; 4]; 4] {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| a[i].lerp(b[i], j as f32 / 3.0).extend(1.0))
+        })
+    };
+    [
+        NurbsPatch::new(between(side(0.65), rib), [0.0, 1.0], [0.0, 0.5]),
+        NurbsPatch::new(between(rib, side(-0.65)), [0.0, 1.0], [0.5, 1.0]),
+    ]
+}
+
 #[test]
-fn small_instances_are_drawn_as_if_looked_at() {
+fn small_instances_are_as_close_to_the_shape_as_if_looked_at() {
     let Some((device, queue)) = device() else {
         return;
     };
@@ -266,24 +383,27 @@ fn small_instances_are_drawn_as_if_looked_at() {
     oneiroi_nodes::register(&mut registry);
     let (patches, offsets) = NurbsPatch::examples().remove(0);
     let patches = &patches[..offsets[1] as usize];
-    // The curved patches bend too much to ever be known to face away.
-    compare::<NurbsPatch>(&device, &queue, &registry, patches, false);
-    compare::<Plane>(&device, &queue, &registry, &[Plane::new(2.0, 1.5)], true);
+    let (tori, _) = Torus::examples().remove(0);
+    compare::<NurbsPatch>(&device, &queue, &registry, patches);
+    compare::<NurbsPatch>(&device, &queue, &registry, &leaf());
+    compare::<Plane>(&device, &queue, &registry, &[Plane::new(2.0, 1.5)]);
+    compare::<Sphere>(&device, &queue, &registry, &[Sphere::new(Vec3::ONE)]);
+    compare::<Torus>(&device, &queue, &registry, &tori[..1]);
 }
 
-/// Draws sheets of `patches` from several views with and without knowing
-/// how long their single step is off. `flat` ones can face away.
+/// Draws copies of `patches` from several views with and without knowing how
+/// fine all of its patches have to be, and holds both against a picture which is
+/// far finer than either.
 fn compare<S: Shape>(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     registry: &NodeRegistry,
     patches: &[S],
-    flat: bool,
 ) {
     let drawable = registry.drawable(&S::COPIES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(patches);
-    let single_step = (drawable.single_step)(&shape);
-    assert!(single_step.is_some(), "no patch goes around anything");
+    let detail = (drawable.detail)(&shape);
+    assert!(detail.is_some());
     let mut scene = Scene::new(device, queue, drawable, &sheets(), shape);
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let perspective = |eye, target| {
@@ -301,38 +421,48 @@ fn compare<S: Shape>(
         ("beside", perspective(Vec3::new(9.0, 2.0, 7.0), Vec3::ZERO)),
         ("far", perspective(Vec3::new(30.0, 20.0, 40.0), Vec3::ZERO)),
         ("sun", sun),
+        // Seen in a mirror, where triangles go around the other way.
+        (
+            "mirrored",
+            Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0))
+                * perspective(Vec3::new(9.0, 2.0, 7.0), Vec3::ZERO),
+        ),
     ];
     for (name, view) in views {
-        scene.faces = Faces::Both;
-        let all = scene.draw(view, None);
-        let some = scene.draw(view, single_step);
-        let covered = all.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
-        eprintln!(
-            "{name_of} {name}: looked at {} of {}, {} triangles, {covered} pixels",
-            some.looked_at, all.looked_at, all.triangles
-        );
-        assert!(covered > 300, "{name}: little was drawn, {covered}");
-        // Flat ones take a single step however large they are.
-        assert_eq!(
-            all.triangles == 2 * all.looked_at,
-            flat || name == "far",
-            "{name}: {} triangles",
-            all.triangles
-        );
-        assert!(
-            some.looked_at < all.looked_at * 3 / 4,
-            "{name}: looked at {} of {}",
-            some.looked_at,
-            all.looked_at
-        );
-        assert_eq!(some.triangles, all.triangles, "{name}");
-        assert!(some.pixels == all.pixels, "{name}: another picture");
-
-        // Seen from one side only, what faces away has to be found.
-        scene.faces = Faces::Front;
-        let front = scene.draw(view, single_step);
-        assert_eq!(front.looked_at, all.looked_at, "{name}");
-        assert_eq!(front.triangles < all.triangles, flat, "{name}");
+        for faces in [Faces::Both, Faces::Front] {
+            scene.faces = faces;
+            let name = format!("{name_of} {name} {faces:?}");
+            scene.error = 0.1;
+            let exact = scene.draw(view, None);
+            scene.error = 1.0;
+            let all = scene.draw(view, None);
+            let some = scene.draw(view, detail);
+            let covered = exact.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+            // Pixels with something else in them, not only a bit of another shade.
+            let off = |drawn: &Drawn| {
+                let pixels = drawn.pixels.iter().zip(&exact.pixels);
+                pixels
+                    .filter(|(a, b)| (0..3).any(|at| a[at].abs_diff(b[at]) > 32))
+                    .count()
+            };
+            let (off_some, off_all) = (off(&some), off(&all));
+            eprintln!(
+                "{name}: looked at {} of {}, {} and {} triangles, {off_some} and {off_all} of \
+                 {covered} pixels off",
+                some.looked_at, all.looked_at, some.triangles, all.triangles
+            );
+            assert!(covered > 50, "{name}: little was drawn, {covered}");
+            assert!(
+                some.looked_at * 5 < all.looked_at,
+                "{name}: looked at {} of {}",
+                some.looked_at,
+                all.looked_at
+            );
+            assert!(
+                off_some <= off_all + covered / 500,
+                "{name}: {off_some} pixels off instead of {off_all} of {covered}"
+            );
+        }
     }
 }
 
@@ -353,7 +483,7 @@ fn more_patches_than_can_be_looked_at_are_all_drawn() {
         Plane::at(Frame::IDENTITY, Vec2::new(-1.0, 0.5)),
     ];
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&planes[..]);
-    let single_step = (drawable.single_step)(&shape);
+    let detail = (drawable.detail)(&shape);
     let rows = sheets();
     let limit = device.limits().max_storage_buffer_binding_size;
     let record = 4 * oneiroi_shaders::LOD_RECORD_WORDS;
@@ -365,10 +495,10 @@ fn more_patches_than_can_be_looked_at_are_all_drawn() {
     for faces in [Faces::Both, Faces::Front] {
         let mut scene = Scene::new(&device, &queue, drawable, &rows, shape.clone());
         scene.faces = faces;
-        let once = scene.draw(view, single_step);
+        let once = scene.draw(view, detail);
         let mut scene = Scene::new(&device, &queue, drawable, &rows, many.clone());
         scene.faces = faces;
-        let many = scene.draw(view, single_step);
+        let many = scene.draw(view, detail);
         eprintln!(
             "{faces:?}: {} and {} triangles, looked at {} and {}",
             once.triangles, many.triangles, once.looked_at, many.looked_at
@@ -382,6 +512,126 @@ fn more_patches_than_can_be_looked_at_are_all_drawn() {
             Faces::Front => assert!(many.triangles > once.triangles * times as u32),
         }
     }
+}
+
+/// Every copy is drawn with places for as many patches as the longest group has.
+/// The ones a shorter group leaves empty show nothing, and not what is behind it.
+#[test]
+fn groups_of_different_lengths_show_only_their_own_patches() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    // The one behind the second group is far larger than those in front of it.
+    let planes = [0.5, 0.7, 1.0, 9.0, 9.0].map(|size| Plane::new(size, size));
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&planes[..]);
+    let detail = (drawable.detail)(&shape);
+    let mut rows = sheets();
+    for (index, row) in rows.iter_mut().enumerate() {
+        row.group = index as u32 % 2;
+    }
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+    scene.offsets = vec![0, 2, 3, 5];
+    let view = Mat4::perspective_infinite_reverse_rh(0.9, WIDTH as f32 / HEIGHT as f32, 0.01)
+        * Mat4::look_at_rh(Vec3::new(9.0, 2.0, 7.0), Vec3::ZERO, Vec3::Y);
+    let all = scene.draw(view, None);
+    let some = scene.draw(view, detail);
+    assert!(all.looked_at > 1000 && some.looked_at < 50);
+    let covered = all.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+    assert!(covered > 300, "little was drawn, {covered}");
+    assert!(some.pixels == all.pixels, "another picture");
+}
+
+/// Something mirrored shows the same side as it does where its patches are looked at,
+/// and those which are not mirrored as well.
+#[test]
+fn small_mirrored_values_show_their_front() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(2.0, 1.5)]);
+    let detail = (drawable.detail)(&shape);
+    let rows = sheets();
+    let worlds: Vec<Affine3A> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let size = row.transform.scale * Vec3::new(1.0, 1.5, 0.6);
+            let mirror = Vec3::new(if index % 2 == 0 { -1.0 } else { 1.0 }, 1.0, 1.0);
+            let rotation = Quat::from_array(row.transform.rotation);
+            Affine3A::from_scale_rotation_translation(size * mirror, rotation, row.transform.offset)
+        })
+        .collect();
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+    scene.faces = Faces::Front;
+    scene.place(&worlds);
+    let view = Mat4::perspective_infinite_reverse_rh(0.9, WIDTH as f32 / HEIGHT as f32, 0.01)
+        * Mat4::look_at_rh(Vec3::new(9.0, 2.0, 7.0), Vec3::ZERO, Vec3::Y);
+    let all = scene.draw(view, None);
+    let some = scene.draw(view, detail);
+    assert!(all.looked_at > 1000 && some.looked_at < 50);
+    let covered = all.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+    assert!(covered > 300, "little was drawn, {covered}");
+    assert!(some.pixels == all.pixels, "another picture");
+}
+
+/// Copies whose patches there is no room to look at are drawn with the finest grid
+/// instead of not at all.
+#[test]
+fn copies_beyond_the_room_to_look_at_are_drawn_all_the_same() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    // Two leaves far beside what is seen, though the sphere around both is not: all
+    // of these copies are looked at, and then nothing of them is drawn.
+    let shape: Vec<NurbsPatch> = [Vec3::new(10.0, -15.0, 0.0), Vec3::new(30.0, 15.0, 0.0)]
+        .iter()
+        .flat_map(|&offset| {
+            leaf().map(|half| {
+                half.placed(&Placement {
+                    rotation: Mat3::IDENTITY,
+                    scale: 1.0,
+                    offset,
+                })
+            })
+        })
+        .collect();
+    let patches = shape.len() as u32;
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&shape);
+    let detail = (drawable.detail)(&shape);
+    let view = Mat4::orthographic_rh(-6.0, 6.0, -4.0, 4.0, 40.0, 0.1)
+        * Mat4::look_at_rh(Vec3::Z * 20.0, Vec3::ZERO, Vec3::Y);
+    let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+    row.transform = Similarity {
+        rotation: Quat::IDENTITY.into(),
+        offset: Vec3::ZERO,
+        scale: 1.0,
+    };
+    // There is room for the records of a million pieces, less than 7% of them kept
+    // for those which are cut.
+    let beyond = 1000;
+    let drawn = |rows: u32| {
+        let rows = vec![row; rows as usize];
+        Scene::new(&device, &queue, drawable, &rows, shape.clone()).draw(view, detail)
+    };
+    let most = drawn((1 << 20) / patches + beyond);
+    assert!(most.looked_at < 1 << 20 && most.looked_at > (1 << 20) * 9 / 10);
+    let left = (1 << 20) / patches + beyond - most.looked_at / patches;
+    assert!(left >= beyond);
+    let each = most.triangles / left;
+    assert_eq!(most.triangles, each * left);
+    // Finer than the two steps a leaf has at least.
+    assert!(each > patches * 4, "{each} triangles");
+    let room = drawn(most.looked_at / patches);
+    assert_eq!((room.triangles, room.looked_at), (0, most.looked_at));
 }
 
 /// Far away only some of many copies are drawn, larger: together they cover as
@@ -398,7 +648,7 @@ fn far_copies_are_fewer_and_cover_as_much() {
     // others, over much more than is seen.
     let side = 0.1f32;
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(side, side)]);
-    let single_step = (drawable.single_step)(&shape);
+    let detail = (drawable.detail)(&shape);
     const ACROSS: usize = 160;
     let apart = 0.4f32;
     let rows: Vec<CopyRow> = (0..ACROSS * ACROSS)
@@ -432,7 +682,7 @@ fn far_copies_are_fewer_and_cover_as_much() {
             40.0,
             0.1,
         ) * Mat4::look_at_rh(Vec3::Z * 9.0, Vec3::ZERO, Vec3::Y);
-        let picture = scene.draw(view, single_step);
+        let picture = scene.draw(view, detail);
         let covered = picture.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
         let part = covered as f32 / picture.pixels.len() as f32;
         let seen = (width / apart) * (height / apart);
@@ -444,7 +694,7 @@ fn far_copies_are_fewer_and_cover_as_much() {
             "{pixels} pixels: {part} covered instead of {expected}"
         );
         drawn.push(copies);
-        let all = few_scene.draw(view, single_step).triangles as f32 / 2.0;
+        let all = few_scene.draw(view, detail).triangles as f32 / 2.0;
         assert!(
             (all / (seen / 4.0) - 1.0).abs() < 0.15,
             "{all} of {} drawn, though there are few",
@@ -479,7 +729,7 @@ fn small_patches_of_a_large_instance_are_still_left_out() {
         .collect();
     let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&spread);
-    let single_step = (drawable.single_step)(&shape);
+    let detail = (drawable.detail)(&shape);
     let mut row: CopyRow = bytemuck::Zeroable::zeroed();
     row.transform = Similarity {
         rotation: Quat::IDENTITY.into(),
@@ -493,13 +743,13 @@ fn small_patches_of_a_large_instance_are_still_left_out() {
     };
     // All of it in view.
     let all = scene.draw(from(Vec3::ZERO, 800.0), None);
-    let some = scene.draw(from(Vec3::ZERO, 800.0), single_step);
+    let some = scene.draw(from(Vec3::ZERO, 800.0), detail);
     assert_eq!(some.looked_at, 0);
     assert_eq!(some.triangles, all.triangles);
     // Only one end of it.
     let aside = from(Vec3::X * 40.0, 400.0);
     let end = scene.draw(aside, None);
-    let known = scene.draw(aside, single_step);
+    let known = scene.draw(aside, detail);
     assert!(0 < end.triangles && end.triangles < all.triangles);
     assert_eq!(known.triangles, end.triangles);
 }
@@ -511,7 +761,7 @@ fn only_open_patches_have_a_single_step() {
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
     let single_step_of = |shape: &oneiroi_core::types::TypeInfo, words: &[u32]| {
-        (registry.drawable(shape).unwrap().single_step)(words)
+        (registry.drawable(shape).unwrap().detail)(words)?.single_step()
     };
     let planes = [Plane::new(1.0, 0.5), Plane::new(3.0, 2.0)];
     let found = single_step_of(&Plane::COPIES, bytemuck::cast_slice(&planes));
