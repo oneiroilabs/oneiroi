@@ -257,6 +257,14 @@ impl<E: Executor> Engine<E> {
         ))
     }
 
+    /// The key of the [`CopyTotal`](crate::types::CopyTotal) of output `index`, if it is
+    /// copies.
+    pub fn total_key_at(&self, instance: &Instance, index: usize) -> Option<ContentKey> {
+        let program = self.programs.get(instance.program);
+        let total = program.slot(program.outputs.get(index)?.slot).total?;
+        Some(instance.keys.as_ref()?.slots[total.0 as usize])
+    }
+
     /// Like [`Engine::groups`], but downloads the offsets first if need be.
     pub fn fetch_groups(&mut self, instance: &Instance, name: &str) -> Option<&[u32]> {
         self.fetch_key(self.groups_key(instance, name)?)

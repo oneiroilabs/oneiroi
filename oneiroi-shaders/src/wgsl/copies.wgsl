@@ -24,12 +24,15 @@ struct CopyArgs {
     // Whether `first` of a row is the number of its copy.
     numbered: u32,
     // Of values in many places, see `places.wgsl`: the words the places and
-    // the values start at, and how many copies each place has room for.
+    // the values start at, and how many copies each place has room for. Of copies which
+    // are places of a block: where those start, in `copy_rows`, and the rows of the block.
     places_offset: u32,
     values_offset: u32,
     rows_each: u32,
     // Whether every group has as many elements as the longest.
     full: u32,
+    // One divided by `rows_each`, see `share_of`.
+    share: f32,
 }
 
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;

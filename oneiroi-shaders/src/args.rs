@@ -63,12 +63,19 @@ pub struct CopyArgs {
     /// [`Place`]s and the [`PlacedValue`]s start at in the page of the groups, and
     /// how many copies there is room for at each place. The groups are then the
     /// words each starts and ends at.
+    ///
+    /// For copies which are kept as places of a block, see
+    /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places), the word the first
+    /// place starts at in the page of the rows, and how many rows the block at
+    /// `rows_offset` has: 0 if every copy has a row.
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
     /// Not zero if every group has as many elements as the longest.
     pub full: u32,
-    pub _padding: [u32; 2],
+    /// [`share_of`] `rows_each`.
+    pub share: f32,
+    pub _padding: u32,
 }
 
 /// Where one of the [placed](oneiroi_core::node::Drawable::placed) values is.
@@ -181,7 +188,43 @@ pub struct CullArgs {
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
+    /// [`share_of`] `rows_each`.
+    pub share: f32,
+    pub sight: Sight,
+}
+
+/// What culling asks about every sphere, of the matrix which is the same for all: found
+/// once here, since a GPU which has no scalar unit for floats does it for every copy.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Sight {
+    /// How long the normals of the planes left, right, below and above are.
+    pub sides: [f32; 4],
+    /// How long the rows for x, y and w are.
+    pub lengths: [f32; 3],
     pub _padding: u32,
+}
+
+impl Sight {
+    pub fn of(view_projection: glam::Mat4) -> Self {
+        let [x, y, w] = [0, 1, 3].map(|row| view_projection.row(row).truncate());
+        Self {
+            sides: [w + x, w - x, w + y, w - y].map(|plane| plane.length()),
+            lengths: [x, y, w].map(|row| row.length()),
+            _padding: 0,
+        }
+    }
+}
+
+/// What a shader multiplies the number of a copy with, half a copy further, to find
+/// which place of a block of `rows` rows it is in: whole divisions are slow on a GPU.
+/// That is exact for up to 2^22 copies, more than any page has room for, as both
+/// roundings together are off by less than the half. 0 for no rows.
+pub fn share_of(rows: u32) -> f32 {
+    match rows {
+        0 => 0.0,
+        rows => 1.0 / rows as f32,
+    }
 }
 
 /// The uniform of [`scatter`](fn@super::scatter).
@@ -202,6 +245,7 @@ pub struct ScatterArgs {
     pub fade: f32,
     /// Copies smaller than this many pixels across are not drawn.
     pub min_pixels: f32,
+    pub sight: Sight,
     /// The word the first element starts at in its page, and how many
     /// elements there are.
     pub offset: u32,

@@ -13,16 +13,15 @@ fn cluster_seen(index: u32) -> ClusterSeen {
         return NOT_IN_A_CLUSTER;
     }
     let cluster = clusters[index];
-    let m = args.view_projection;
-    if (cluster.radius < 0.0 || outside(m, cluster.center, cluster.radius)) {
+    let at = sight_of(cluster.center);
+    if (cluster.radius < 0.0 || outside(at, cluster.radius)) {
         return ClusterSeen(false, 0.0);
     }
     // As large as the largest one would be where the nearest one could be.
-    let w = matrix_row(m, 3u);
-    let nearest = dot(w.xyz, cluster.center) + w.w - length(w.xyz) * cluster.radius;
+    let nearest = at.z - args.sight.lengths.z * cluster.radius;
     if (nearest <= cluster.largest) {
         return NOT_IN_A_CLUSTER;
     }
-    let pixels = cluster.largest * length(matrix_row(m, 1u).xyz) / nearest * args.viewport.y;
+    let pixels = cluster.largest * args.sight.lengths.y / nearest * args.viewport.y;
     return ClusterSeen(true, pixels);
 }

@@ -9,6 +9,11 @@ struct Cluster {
     largest: f32,
 }
 
+// The sphere around what is in `sphere` where a row of a block puts it.
+fn sphere_within(t: Similarity, sphere: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset, sphere.w * abs(t.scale));
+}
+
 // The sphere around the copy `t` makes of what is in `sphere`, with some room for
 // what bulges out between the points that was found with.
 fn copy_sphere(t: Similarity, sphere: vec4<f32>) -> vec4<f32> {

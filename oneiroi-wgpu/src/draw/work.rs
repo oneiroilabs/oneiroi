@@ -10,6 +10,7 @@ use oneiroi_shaders::{
 
 use super::{
     DrawStage,
+    copies::CopiesAre,
     counts::COUNTED_WORDS,
     lod::{Prepass, PrepassViews, ViewPrepass},
     pipelines::DrawKey,
@@ -75,10 +76,12 @@ impl DrawStage {
                 if let Some(clusters) = &cull.clusters {
                     pass.set_bind_group(1, clusters.bind_group(), &[]);
                 }
-                pass.set_pipeline(match &cull.clusters {
-                    Some(_) => &pipelines.cull_clustered,
-                    None if cull.placed => &pipelines.cull_placed,
-                    None => &pipelines.cull,
+                pass.set_pipeline(match (cull.are, &cull.clusters) {
+                    (CopiesAre::Rows, None) => &pipelines.cull,
+                    (CopiesAre::Rows, Some(_)) => &pipelines.cull_clustered,
+                    (CopiesAre::Blocks, None) => &pipelines.cull_blocks,
+                    (CopiesAre::Blocks, Some(_)) => &pipelines.cull_clustered_blocks,
+                    (CopiesAre::Placed, _) => &pipelines.cull_placed,
                 });
                 let (x, y) = wrapped(cull.copies, 64);
                 pass.dispatch_workgroups(x, y, 1);

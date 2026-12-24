@@ -220,7 +220,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             places_offset,
             values_offset,
             rows_each,
-            full;
+            full,
+            share;
             _padding
         }
     );
@@ -239,12 +240,14 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             thin_pixels,
             places_offset,
             values_offset,
-            rows_each;
-            _padding
+            rows_each,
+            share,
+            sight
         }
     );
+    assert_same_layout!(&cull(Culled::Rows).unwrap(), Sight { sides, lengths; _padding });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
-        view_projection, grid_scales, most_looked_at, viewport, fade, min_pixels, offset, elements, capacity, groups, slots,
+        view_projection, grid_scales, most_looked_at, viewport, fade, min_pixels, sight, offset, elements, capacity, groups, slots,
         vertices, reach, cells_capacity, tiles_capacity; _padding
     });
     let lod = draw_lod(&PATCH, LodMethod::VertexPulling).unwrap();
@@ -348,4 +351,36 @@ fn shadows_are_as_fine_as_what_the_camera_sees() {
     let around = super::around_of(flat);
     assert_eq!(around.w_axis, Vec4::W);
     assert!((around.y_axis.y - 1.0).abs() < 1e-6);
+}
+
+/// Each way to cull copies has a shader which compiles.
+#[test]
+fn all_copies_can_be_culled() {
+    for culled in [
+        Culled::Rows,
+        Culled::Clustered,
+        Culled::Blocks,
+        Culled::ClusteredBlocks,
+        Culled::Placed,
+    ] {
+        cull(culled).unwrap_or_else(|error| panic!("{culled:?}: {error}"));
+    }
+    clusters().unwrap();
+}
+
+/// One copy taken for the neighbour of the block next to it would be a leaf at the wrong
+/// tree, so the places are checked around every place a block starts at.
+#[test]
+fn shares_find_the_place_of_every_copy() {
+    const MOST: u32 = 1 << 22;
+    for rows in (1..=300).chain([2520, 4680, 65_535, 65_537, 1_398_101, MOST - 1]) {
+        let share = share_of(rows);
+        // As the shaders have it.
+        let place = |copy: u32| ((copy as f32 + 0.5) * share) as u32;
+        for first in (0..MOST).step_by(rows as usize) {
+            for copy in [first, (first + rows - 1).min(MOST - 1)] {
+                assert_eq!(place(copy), copy / rows, "copy {copy} of blocks of {rows}");
+            }
+        }
+    }
 }

@@ -181,13 +181,71 @@ On an RX 7800 XT with the clock held, 1440p, in µs:
 The RDNA guide asks to read memory next to each other and to end threads early.
 Forest close by, the culling reads 48 instead of 215 MB per frame.
 
+## Trees as places
+
+A forest is few trees many times. Instance on Points gave each leaf of each tree a row
+of 40 bytes all the same: 129 MB for 800 trees, 3.2 GB for 20,000. Now it keeps **the
+rows of one tree and a row for where each tree stands**.
+- **A value is still one table of rows,** the places first and then the rows of one
+  block. How many are places is the fourth word of the total, which every value of
+  copies has had before. No new type, no port an artist could see, and nodes which
+  only pass copies on did not change.
+- **Copy `i` is row `i % block` in place `i / block`.** That is the row it had
+  before, so the random numbers of materials, which copies are thinned out, and the
+  clusters stay what they were. A test compares pictures with those of a row for
+  each: at most 3 pixels differ, by rounding.
+- **From 65,536 copies on, and only if it takes fewer rows.** Smaller values keep a
+  row for each copy: it is one read instead of two, and there is little to save.
+- **Never more than two levels.** Copies of places are either more places of the same
+  block, or places of a block which is all of the given copies, whichever has fewer
+  rows. So however a graph nests its copies, a leaf reads two rows at most.
+- **The choice follows from lengths alone,** which the CPU knows before a kernel
+  runs. Nothing is read back for it.
+- **Transform moves only the places,** so dragging a forest writes a row for each tree.
+- **The shader which culls has a version for it,** as others would pay for it with
+  registers. The ones which draw have a branch: the RDNA guide asks for few
+  pipelines, and each material would have needed another one.
+- **What all copies share is worked out once, on the CPU:** how long the rows of the
+  camera's matrix and the normals of its planes are, and one divided by the rows of a
+  block. RDNA 3 has no scalar unit for floats and no whole division, so every copy
+  paid for both. See [what it took first](#tried-or-rejected).
+- **Hosts say whether they can draw it,** with `NodeRegistry::with_places`. Only the
+  editor does so far. Bevy and Godot get a row for each copy as ever.
+
+| Forest | Copies | A row for each | Places |
+|---|---:|---:|---:|
+| 20 by 20 trees of each kind | 3.2 million | 129 MB | 5 MB |
+| 50 by 50 | 20 million | 809 MB | 4 MB |
+| 100 by 100 | 81 million | 3235 MB | 11 MB |
+
+Values just below the limit keep their rows, which is why the first forest takes more
+than the second.
+
+On an RX 7800 XT at held clocks, against a row for each copy:
+
+| Scene | Culling before | After | Frame before | After |
+|---|---:|---:|---:|---:|
+| Forest from above | 210 µs | 182 µs | 2.70 ms | 2.69 ms |
+| Forest close by | 227 µs | 187 µs | 4.15 ms | 4.10 ms |
+| Meadow | 59 µs | 56 µs | 1.06 ms | 1.06 ms |
+| Palace | 64 µs | 61 µs | 0.225 ms | 0.222 ms |
+
+The draw of the forest from above takes 1% longer, as each corner reads two rows.
+The split and the look of the palace take 0.5 µs longer each. Captures show the same
+waves, but up to 4 more registers. That is most likely the branch for places in the
+shaders which draw, which is there whether copies are places or not. The culling
+saves three times as much in the palace.
+
+The lists of visible copies still have room for all of them, 16 bytes for each and view.
+
 ## Values larger than a binding
 
 A shader reads at most 128 MiB through one binding on the devices of the editor,
 and a buffer has at most 256 MiB there. A copy takes 40 bytes, so 1330 apple trees
 have more leaves than fit into a binding. That crashed the editor.
 - **More than 3.3 million copies are drawn in parts,** each a view of its own which
-  binds only its rows. Parts are whole clusters.
+  binds only its rows. Parts are whole clusters, or whole blocks of
+  [places](#trees-as-places).
 - **Kernels do not reach such a value,** so the node which makes it runs on the CPU,
   as do those which read it. It is slower to edit, but it works.
 - **Smaller values stay out of its page,** even once it is free. They are bound with
@@ -239,6 +297,10 @@ saves about 1 ms per frame in the meadow.
 | A single step for small copies, and a look for all which need more | A leaf needs two steps at least, so every leaf was looked at however small it was |
 | The level of a grid out of the bits of its steps, not `ceil(log2(steps))` | It was to keep 4 steps from becoming 8 where `log2(4)` is rounded up. Both drivers of the RX 7800 XT get whole powers of two right, so it left out 0.03% of the triangles |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
+| Places of a block as a type or an output of their own | Every node which takes copies would have had to take both, and an artist would have seen the difference |
+| Finding tree and leaf by a whole division, and the planes of the camera for each copy | The culling fetched 10 instead of 38 to 54 MB per frame, but 40 more vector instructions per wave made it 8 to 13% slower (RX 7800 XT, held clocks): it no longer waited for memory, but for its own arithmetic |
+| Dividing once for a workgroup | A block may end inside of one, and telling its two trees apart took more instructions than it saved |
+| Any number of levels of places | A leaf would read a row for each level, and the shader would loop. Two levels are at most a few rows more for what artists nest |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
 **A trap:** an edge which ends where it starts takes at least 4 steps, or nothing would be
@@ -255,10 +317,9 @@ with `select` now.
 
 ## Next
 
-- **Trees as places instead of copies.** The leaves of 1800 trees are 280 MB of rows,
-  though there are few different trees. A node which copies copies could keep one
-  tree and where each stands, as Bevy does with entities, and the culling would work
-  out the rest.
+- **Fixed room for what is seen.** The lists of visible copies have room for every copy
+  there is. Whole trees could be culled first, and thinned out until what is left fits.
+- **[Places](#trees-as-places) in Bevy and Godot.**
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
   share corners. The two were only compared before that.
 - With a million copies close up, the draw itself is most of the frame.
