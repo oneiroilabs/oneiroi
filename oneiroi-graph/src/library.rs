@@ -8,9 +8,10 @@ use std::{
 use oneiroi_core::{
     node::NodeRegistry,
     program::{ProgramId, ProgramSet},
+    types::TypeInfo,
 };
 
-use crate::{Context, Graph, LowerError};
+use crate::{Context, EditError, Graph, LowerError, NodeId};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum LibraryError {
@@ -125,6 +126,29 @@ impl Library {
         true
     }
 
+    /// Gives a parameter of the graph `graph` another name, which the links to it
+    /// follow wherever that graph is a node. Without that graph nothing happens.
+    pub fn rename_param(&mut self, graph: &str, from: &str, to: &str) -> Result<(), EditError> {
+        if let Some(graph) = self.get_mut(graph) {
+            graph.rename_param(from, to)?;
+        }
+        for user in self.graphs.values_mut() {
+            user.rename_input_of(graph, from, to);
+        }
+        Ok(())
+    }
+
+    /// Like [`Library::rename_param`] for an output.
+    pub fn rename_output(&mut self, graph: &str, from: &str, to: &str) -> Result<(), EditError> {
+        if let Some(graph) = self.get_mut(graph) {
+            graph.rename_output(from, to)?;
+        }
+        for user in self.graphs.values_mut() {
+            user.rename_output_of(graph, from, to);
+        }
+        Ok(())
+    }
+
     /// Lets `rename` change the path of every file which is named: images, and
     /// the light around. They are kept from the folder the library is saved in,
     /// so they change when it is saved in another one.
@@ -205,6 +229,42 @@ impl Library {
         lowered
             .remove(name)
             .ok_or_else(|| LibraryError::Unknown(name.into()))
+    }
+
+    /// The program of what one node of the graph `name` gives, as
+    /// [`Graph::lower_preview`] makes it.
+    pub fn program_of(
+        &self,
+        name: &str,
+        node: NodeId,
+        registry: &NodeRegistry,
+        programs: &mut ProgramSet,
+        shown: impl Fn(&TypeInfo) -> bool,
+    ) -> Result<ProgramId, LibraryError> {
+        let graph = self
+            .get(name)
+            .ok_or_else(|| LibraryError::Unknown(name.into()))?;
+        let (graphs, errors) = self.lower_used(name, registry, programs);
+        let context = Context {
+            registry,
+            programs,
+            graphs: &graphs,
+        };
+        let program = graph.lower_preview(context, node, shown);
+        let program = program.map_err(|error| {
+            // What is wrong with a graph it uses comes first, if that is why.
+            errors
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| LibraryError::Lower {
+                    graph: name.into(),
+                    error,
+                })
+        })?;
+        Ok(match programs.find(program.hash) {
+            Some(id) => id,
+            None => programs.add(program),
+        })
     }
 
     /// Like [`Library::lower_into`], but a graph which is broken does not

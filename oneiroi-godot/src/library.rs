@@ -14,7 +14,7 @@ use godot::{
     prelude::*,
 };
 use oneiroi::{
-    graph::{Graph, Library},
+    graph::{Graph, Library, NodeId},
     node::NodeRegistry,
     nodes::meta::Quantity,
     program::{Program, ProgramId, ProgramSet},
@@ -39,6 +39,9 @@ pub struct OneiroiLibrary {
     revision: u64,
     /// The graphs somebody asked for.
     faces: Mutex<HashMap<String, Arc<Face>>>,
+    /// The node of a graph which the editor shows in place of all of it. It is not saved,
+    /// and a game never has one.
+    preview: Option<(String, NodeId)>,
     /// All of it as text: how it is saved within a scene, and what is taken over when
     /// Godot loads its file again.
     #[var(get = to_json, set = set_json, usage_flags = [STORAGE])]
@@ -131,6 +134,21 @@ impl OneiroiLibrary {
 
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn set_preview(&mut self, preview: Option<(String, NodeId)>) {
+        if self.preview != preview {
+            self.preview = preview;
+            self.revision += 1;
+            self.base_mut().emit_changed();
+        }
+    }
+
+    /// The only node of the graph `name` to show.
+    pub fn preview_of(&self, name: &str) -> Option<NodeId> {
+        let (graph, node) = self.preview.as_ref()?;
+        let there = self.library.get(graph)?.node(*node).is_some();
+        (graph == name && there).then_some(*node)
     }
 
     /// Everybody who shows one of its graphs follows.
