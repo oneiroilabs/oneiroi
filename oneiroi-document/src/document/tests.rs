@@ -1170,3 +1170,19 @@ fn the_gizmos_of_real_graphs_are_placed() {
     }
     assert!(placed > 20, "only {placed} are put anywhere");
 }
+
+#[test]
+fn several_handles_are_one_edit() {
+    let (mut document, [points]) = with_nodes(["value.vec3"]);
+    assert!(document.set_input(points, "values", "0, 0, 0, 1, 1, 1, 2, 2, 2"));
+    let edits = document.edits();
+    let handles = document.gizmo(points).unwrap().handles;
+    let moves = [
+        (&handles[0], Move::To([5.0, 0.0, 0.0])),
+        (&handles[2], Move::To([2.0, 7.0, 2.0])),
+    ];
+    assert!(document.drag_handles(points, &moves));
+    let text = document.input_text(points, "values").unwrap().0;
+    assert_eq!(text, "5, 0, 0, 1, 1, 1, 2, 7, 2");
+    assert_eq!(document.edits(), edits + 1);
+}

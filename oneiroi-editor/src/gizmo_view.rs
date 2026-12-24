@@ -8,7 +8,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use glam::{Vec2, Vec3, Vec3Swizzles};
+use glam::{Quat, Vec2, Vec3, Vec3Swizzles};
 use iced::{
     Color, Point, Rectangle, Renderer, Size, Theme, keyboard, mouse,
     widget::canvas::{self, Event, Frame, Geometry, Path, Stroke, Text},
@@ -40,7 +40,7 @@ const GROW_STEP: f64 = 0.1;
 const SNAP: f32 = 12.0;
 
 /// The gizmo of the selected node, over the preview. It publishes which
-/// handle is dragged where, once a frame at most: every edit runs the graph
+/// handles are dragged where, once a frame at most: every edit runs the graph
 /// again, and a mouse moves many times between two frames.
 pub struct GizmoOverlay<'a> {
     pub document: &'a Document,
@@ -50,13 +50,31 @@ pub struct GizmoOverlay<'a> {
     pub place: Similarity,
 }
 
-/// A handle being dragged.
-#[derive(Debug, Clone, Copy)]
+/// What of the overlay is grabbed, or under the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// A handle of the gizmo.
+    Handle(usize),
+    /// One of the handles around the points which are selected, see
+    /// [`GizmoOverlay::around`].
+    Around(usize),
+}
+
+/// What is being dragged.
+#[derive(Debug, Clone)]
 struct Drag {
-    handle: usize,
-    /// Where it was, or the number it set, when the drag started.
-    start: Move,
+    part: Part,
+    /// The handle which is grabbed, as it was when the drag started.
+    handle: Handle,
     track: Track,
+    /// The points which go with it, and where they were.
+    points: Vec<(usize, Vec3)>,
+    /// What its places are multiples of a step away from while it snaps: from
+    /// where they were for several points together, which have no place that is a
+    /// number of theirs.
+    origin: Vec3,
+    /// Where it is dragged to by now.
+    now: Option<Move>,
 }
 
 #[derive(Debug, Default)]
@@ -64,10 +82,16 @@ pub struct State {
     drag: Option<Drag>,
     /// Whether the cursor moved since where it drags to was published.
     moved: bool,
-    /// The handle under the cursor while nothing is dragged.
-    hovered: Option<usize>,
-    /// Shift locks a free handle to the axis it is dragged most along, and
-    /// control makes any handle snap.
+    /// What is under the cursor while nothing is dragged.
+    hovered: Option<Part>,
+    /// The points which are selected, and the node and how many handles it had
+    /// then: they are none of another one.
+    selected: Vec<usize>,
+    selected_of: Option<(NodeId, usize)>,
+    /// Where a rectangle around points to select was started.
+    rectangle: Option<Vec2>,
+    /// Shift locks a free handle to the axis it is dragged most along and adds
+    /// to what is selected, and control makes any handle snap.
     modifiers: keyboard::Modifiers,
 }
 
@@ -135,6 +159,12 @@ fn snap(value: f32, step: f64) -> f32 {
         }
         false => ((f64::from(value) / step).round() * step) as f32,
     }
+}
+
+/// What a place at `at` is a multiple of: less than anybody can see, to leave out
+/// digits which mean nothing.
+fn finest(lens: &Lens, at: Vec3) -> f64 {
+    power_of_ten(lens.pixel(at) * 0.1)
 }
 
 /// An angle as one less than half a turn either way.
@@ -229,6 +259,7 @@ impl Track {
         lens: &Lens,
         start: Move,
         position: Vec2,
+        origin: Vec3,
         modifiers: keyboard::Modifiers,
     ) -> Option<Move> {
         let snaps = modifiers.control();
@@ -236,11 +267,11 @@ impl Track {
         // digits nobody can see.
         let step = |at: Vec3| match snaps {
             true => round_step(lens.pixel(at) * SNAP),
-            false => power_of_ten(lens.pixel(at) * 0.1),
+            false => finest(lens, at),
         };
-        let each = |to: Vec3, step| to.map(|value| snap(value, step));
+        let each = |to: Vec3, step| origin + (to - origin).map(|value| snap(value, step));
         let along = |to: Vec3, axis: Vec3, step| {
-            let far = to.dot(axis);
+            let far = (to - origin).dot(axis);
             to + axis * (snap(far, step) - far)
         };
         let value = match start {
@@ -382,6 +413,18 @@ fn within(corners: &[Vec2], position: Vec2) -> bool {
     side.all(|side| Some(side) == first)
 }
 
+/// Whether `handle` is a point which can be selected and dragged with others.
+fn is_point(handle: &Handle) -> bool {
+    let moves = matches!(handle.constraint, Constraint::Free | Constraint::Plane(_));
+    handle.shape == Shape::Dot && moves
+}
+
+/// The middle of `points`.
+fn middle(points: impl ExactSizeIterator<Item = Vec3>) -> Vec3 {
+    let count = points.len().max(1) as f32;
+    points.sum::<Vec3>() / count
+}
+
 impl GizmoOverlay<'_> {
     fn lens(&self, bounds: Rectangle) -> Option<Lens> {
         let session = self.document.session();
@@ -389,8 +432,85 @@ impl GizmoOverlay<'_> {
         Some(Lens::new(&camera, bounds.size()).placed(&self.place))
     }
 
-    /// The handle under `position`, the closest if there are several.
-    fn picked(&self, lens: &Lens, position: Vec2) -> Option<usize> {
+    /// Whether the gizmo is made of points to select. One which has arrows of its
+    /// own is not.
+    fn has_points(&self) -> bool {
+        let handles = &self.gizmo.handles;
+        handles.iter().any(is_point) && !handles.iter().any(|h| h.shape == Shape::Arrow)
+    }
+
+    /// What tells whether the points which are selected are of this gizmo.
+    fn selects(&self) -> Option<(NodeId, usize)> {
+        Some((self.node, self.gizmo.handles.len()))
+    }
+
+    fn selected<'a>(&self, state: &'a State) -> &'a [usize] {
+        match state.selected_of == self.selects() {
+            true => &state.selected,
+            false => &[],
+        }
+    }
+
+    fn select(&self, state: &mut State, selected: Vec<usize>) {
+        state.selected = selected;
+        state.selected_of = self.selects();
+    }
+
+    fn at(&self, index: usize) -> Vec3 {
+        Vec3::from_array(self.gizmo.handles[index].at)
+    }
+
+    /// The handles which move the points `selected`, and turn and scale them
+    /// around their middle if there are several.
+    fn around(&self, selected: &[usize]) -> Vec<Handle> {
+        let Some(first) = selected.first() else {
+            return Vec::new();
+        };
+        let at = middle(selected.iter().map(|index| self.at(*index))).to_array();
+        // Points of a drawing stay in its plane.
+        let normal = match self.gizmo.handles[*first].constraint {
+            Constraint::Plane(normal) => Some(Vec3::from_array(normal)),
+            _ => None,
+        };
+        let is_normal = |axis: Vec3| normal.is_some_and(|normal| normal.dot(axis).abs() > 0.5);
+        let handle = |constraint, shape| Handle {
+            at,
+            port: "",
+            element: 0,
+            constraint,
+            shape,
+        };
+        let mut handles = Vec::new();
+        for (word, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+            let along = axis.to_array();
+            if !is_normal(axis) {
+                handles.push(handle(Constraint::Axis(along), Shape::Arrow));
+            }
+            if normal.is_none() || is_normal(axis) {
+                handles.push(handle(Constraint::Plane(along), Shape::Patch));
+                if selected.len() > 1 {
+                    let turn = Constraint::Turn {
+                        center: at,
+                        axis: along,
+                        word,
+                        value: 0.0,
+                    };
+                    handles.push(handle(turn, Shape::Ring));
+                }
+            }
+        }
+        if selected.len() > 1 {
+            let grow = Constraint::Grow {
+                word: 0,
+                value: 1.0,
+            };
+            handles.push(handle(grow, Shape::Rim));
+        }
+        handles
+    }
+
+    /// What is under `position`, the closest if there are several.
+    fn picked(&self, lens: &Lens, selected: &[usize], position: Vec2) -> Option<Part> {
         let mut seen = Vec::new();
         let mut distance_to = |handle: &Handle| {
             outline(lens, handle, &mut seen);
@@ -401,14 +521,116 @@ impl GizmoOverlay<'_> {
                 Shape::Dot | Shape::Arrow | Shape::Ring | Shape::Rim => distance(&seen, position),
             }
         };
-        self.gizmo
-            .handles
-            .iter()
-            .enumerate()
-            .map(|(index, handle)| (index, distance_to(handle)))
+        let around = self.around(selected);
+        let handles = self.gizmo.handles.iter().enumerate();
+        let around = around.iter().enumerate();
+        handles
+            .map(|(index, handle)| (Part::Handle(index), distance_to(handle)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .chain(around.map(|(index, handle)| (Part::Around(index), distance_to(handle))))
             .filter(|(_, distance)| *distance <= PICK)
             .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(part, _)| part)
+    }
+
+    /// Grabs `part` at `position`. The points which are selected go with it.
+    fn grab(&self, lens: &Lens, state: &mut State, part: Part, position: Vec2) -> Option<Drag> {
+        let mut selected = self.selected(state).to_vec();
+        let handle = match part {
+            Part::Around(index) => self.around(&selected).swap_remove(index),
+            Part::Handle(index) => {
+                let handle = self.gizmo.handles[index].clone();
+                match (
+                    self.has_points() && is_point(&handle),
+                    state.modifiers.shift(),
+                ) {
+                    (false, _) => selected.clear(),
+                    (true, true) => match selected.iter().position(|other| *other == index) {
+                        Some(at) => _ = selected.remove(at),
+                        None => selected.push(index),
+                    },
+                    (true, false) if selected.contains(&index) => {}
+                    (true, false) => selected = vec![index],
+                }
+                self.select(state, selected.clone());
+                // Shift took it out of the ones which are selected.
+                if state.modifiers.shift() && !selected.contains(&index) {
+                    return None;
+                }
+                handle
+            }
+        };
+        let several = matches!(part, Part::Around(_)) && selected.len() > 1;
+        Some(Drag {
+            part,
+            track: Track::new(lens, &handle, position)?,
+            origin: match several {
+                true => Vec3::from_array(handle.at),
+                false => Vec3::ZERO,
+            },
+            handle,
+            points: selected
+                .into_iter()
+                .map(|index| (index, self.at(index)))
+                .collect(),
+            now: None,
+        })
+    }
+
+    /// The points within the rectangle between two corners on the screen.
+    fn points_within(&self, lens: &Lens, a: Vec2, b: Vec2) -> Vec<usize> {
+        let (min, max) = (a.min(b), a.max(b));
+        let handles = self.gizmo.handles.iter().enumerate();
+        handles
+            .filter(|(_, handle)| is_point(handle))
+            .filter_map(|(index, _)| Some((index, lens.project(self.at(index))?)))
+            .filter(|(_, at)| at.cmpge(min).all() && at.cmple(max).all())
             .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// What is written next to the cursor over `handle`, or while it is dragged.
+    fn text(&self, state: &State, part: Part) -> Vec<String> {
+        let index = match (part, self.selected(state)) {
+            (Part::Handle(index), _) => index,
+            // The only one there is.
+            (Part::Around(_), [index]) => *index,
+            (Part::Around(index), selected) => {
+                return self.text_around(state, index, selected);
+            }
+        };
+        let handle = self.gizmo.handles.get(index);
+        handle.map_or(Vec::new(), |handle| {
+            self.document.handle_text(self.node, handle)
+        })
+    }
+
+    fn text_around(&self, state: &State, index: usize, selected: &[usize]) -> Vec<String> {
+        let around = self.around(selected);
+        let Some(handle) = around.get(index) else {
+            return Vec::new();
+        };
+        let what = match handle.shape {
+            Shape::Dot | Shape::Arrow | Shape::Patch => "Move",
+            Shape::Ring => "Turn",
+            Shape::Rim => "Scale",
+        };
+        let short = |value: f32| snap(value, 0.001) + 0.0;
+        let drag = state.drag.as_ref();
+        let now = drag.and_then(|drag| Some((drag, drag.now?)));
+        let by = match now {
+            None => format!("{} points", selected.len()),
+            Some((drag, Move::To(to))) => {
+                let by = Vec3::from_array(to) - Vec3::from_array(drag.handle.at);
+                format!("by x {} y {} z {}", short(by.x), short(by.y), short(by.z))
+            }
+            Some((_, Move::Value(value))) if handle.shape == Shape::Ring => {
+                format!("by {}°", short(value))
+            }
+            Some((_, Move::Value(value))) => format!("by {}", short(value)),
+        };
+        vec![format!("{what} {by}")]
     }
 }
 
@@ -419,21 +641,78 @@ fn over(cursor: mouse::Cursor, bounds: Rectangle) -> Option<Vec2> {
     Some(Vec2::new(position.x - bounds.x, position.y - bounds.y))
 }
 
+impl Drag {
+    /// Where each handle goes when the grabbed one goes to `to`.
+    fn moves(&self, lens: &Lens, to: Move) -> Vec<(usize, Move)> {
+        let start = Vec3::from_array(self.handle.at);
+        let index = match self.part {
+            Part::Handle(index) => Some(index),
+            Part::Around(_) => None,
+        };
+        // One which is no point, and goes alone.
+        if let Some(index) = index.filter(|_| self.points.is_empty()) {
+            return vec![(index, to)];
+        }
+        let place = |(index_of, at): &(usize, Vec3)| -> Vec3 {
+            match (to, self.handle.constraint) {
+                // Exactly where it is dragged, whatever adding does.
+                (Move::To(to), _) if Some(*index_of) == index => Vec3::from_array(to),
+                (Move::To(to), _) => {
+                    let by = Vec3::from_array(to).as_dvec3() - start.as_dvec3();
+                    (at.as_dvec3() + by).as_vec3()
+                }
+                (Move::Value(value), constraint) => {
+                    let from = at - start;
+                    let around = match constraint {
+                        Constraint::Turn { axis, .. } => {
+                            Quat::from_axis_angle(Vec3::from_array(axis), value.to_radians()) * from
+                        }
+                        Constraint::Grow { .. }
+                        | Constraint::Free
+                        | Constraint::Axis(_)
+                        | Constraint::Plane(_) => from * value,
+                    };
+                    let step = finest(lens, start);
+                    (start + around).map(|value| snap(value, step))
+                }
+            }
+        };
+        let points = self.points.iter();
+        points
+            .map(|point| (point.0, Move::To(place(point).to_array())))
+            .collect()
+    }
+
+    /// Back to where all of it was.
+    fn back(self) -> Vec<(usize, Move)> {
+        match (self.part, self.points.is_empty()) {
+            (Part::Handle(index), true) => vec![(index, self.handle.stay())],
+            _ => {
+                let points = self.points.into_iter();
+                let back = |(index, at): (usize, Vec3)| (index, Move::To(at.to_array()));
+                points.map(back).collect()
+            }
+        }
+    }
+}
+
 impl State {
-    /// Where the handle is dragged to, if it moved since this was asked.
-    fn take_move(&mut self, lens: &Lens, position: Option<Vec2>) -> Option<(usize, Move)> {
+    /// Where handles are dragged to, if the cursor moved since this was asked.
+    fn take_move(&mut self, lens: &Lens, position: Option<Vec2>) -> Option<Vec<(usize, Move)>> {
         let drag = self.drag.as_mut()?;
         if !std::mem::take(&mut self.moved) {
             return None;
         }
+        let start = drag.handle.stay();
         let to = drag
             .track
-            .follow(lens, drag.start, position?, self.modifiers)?;
-        Some((drag.handle, to))
+            .follow(lens, start, position?, drag.origin, self.modifiers)?;
+        drag.now = Some(to);
+        Some(drag.moves(lens, to))
     }
 }
 
-impl canvas::Program<(usize, Move)> for GizmoOverlay<'_> {
+impl canvas::Program<Vec<(usize, Move)>> for GizmoOverlay<'_> {
     type State = State;
 
     fn update(
@@ -442,33 +721,39 @@ impl canvas::Program<(usize, Move)> for GizmoOverlay<'_> {
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
-    ) -> Option<canvas::Action<(usize, Move)>> {
+    ) -> Option<canvas::Action<Vec<(usize, Move)>>> {
         if let Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)) = event {
             state.modifiers = *modifiers;
             // A drag snaps right away, without waiting for the mouse.
             state.moved = state.drag.is_some();
-            return state.drag.map(|_| canvas::Action::request_redraw());
+            return state
+                .drag
+                .as_ref()
+                .map(|_| canvas::Action::request_redraw());
         }
         let lens = self.lens(bounds)?;
+        let position = over(cursor, bounds);
+        let inside = position.filter(|_| cursor.is_over(bounds));
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                let position = over(cursor, bounds).filter(|_| cursor.is_over(bounds))?;
-                let handle = self.picked(&lens, position)?;
-                let grabbed = &self.gizmo.handles[handle];
-                state.drag = Some(Drag {
-                    handle,
-                    start: grabbed.stay(),
-                    track: Track::new(&lens, grabbed, position)?,
-                });
+                let position = inside?;
+                match self.picked(&lens, self.selected(state), position) {
+                    Some(part) => state.drag = self.grab(&lens, state, part, position),
+                    None if self.has_points() => state.rectangle = Some(position),
+                    None => return None,
+                }
                 state.moved = false;
                 Some(canvas::Action::request_redraw().and_capture())
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
+                if state.rectangle.is_some() {
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
                 // What is under it lights up, with its numbers at the cursor:
                 // nothing is drawn again for a cursor over nothing.
                 if state.drag.is_none() {
-                    let position = over(cursor, bounds).filter(|_| cursor.is_over(bounds));
-                    let hovered = position.and_then(|position| self.picked(&lens, position));
+                    let picked = |position| self.picked(&lens, self.selected(state), position);
+                    let hovered = inside.and_then(picked);
                     let before = std::mem::replace(&mut state.hovered, hovered);
                     let shown = before.or(hovered);
                     return shown.map(|_| canvas::Action::request_redraw());
@@ -479,13 +764,33 @@ impl canvas::Program<(usize, Move)> for GizmoOverlay<'_> {
             // What this publishes is still part of the frame about to be
             // drawn, so the handle is where the cursor is.
             Event::Window(window::Event::RedrawRequested(_)) => state
-                .take_move(&lens, over(cursor, bounds))
+                .take_move(&lens, position)
                 .map(canvas::Action::publish),
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                state.drag?;
+                if let Some(start) = state.rectangle.take() {
+                    let mut selected = match state.modifiers.shift() {
+                        true => self.selected(state).to_vec(),
+                        false => Vec::new(),
+                    };
+                    let end = position.unwrap_or(start);
+                    let mut within = self.points_within(&lens, start, end);
+                    within.retain(|index| !selected.contains(index));
+                    selected.extend(within);
+                    self.select(state, selected);
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
                 // Where it was let go, if no frame came after it moved there.
-                let last = state.take_move(&lens, over(cursor, bounds));
-                state.drag = None;
+                let last = state.take_move(&lens, position);
+                let drag = state.drag.take()?;
+                // A click on one of several which are selected selects it alone.
+                if let (Part::Handle(index), None, false, false) = (
+                    drag.part,
+                    drag.now,
+                    drag.points.is_empty(),
+                    state.modifiers.shift(),
+                ) {
+                    self.select(state, vec![index]);
+                }
                 let action = match last {
                     Some(last) => canvas::Action::publish(last),
                     None => canvas::Action::request_redraw(),
@@ -498,8 +803,11 @@ impl canvas::Program<(usize, Move)> for GizmoOverlay<'_> {
                 key: keyboard::Key::Named(keyboard::key::Named::Escape),
                 ..
             }) => {
+                if state.rectangle.take().is_some() {
+                    return Some(canvas::Action::request_redraw().and_capture());
+                }
                 let drag = state.drag.take()?;
-                Some(canvas::Action::publish((drag.handle, drag.start)).and_capture())
+                Some(canvas::Action::publish(drag.back()).and_capture())
             }
             _ => None,
         }
@@ -523,24 +831,39 @@ impl canvas::Program<(usize, Move)> for GizmoOverlay<'_> {
         }
 
         let position = over(cursor, bounds);
-        let active = state.drag.map(|drag| drag.handle).or(state.hovered);
+        let dragged = state.drag.as_ref().map(|drag| drag.part);
+        let active = dragged.or(state.hovered);
+        let selected = self.selected(state);
+        let around = self.around(selected);
         let mut seen = Vec::new();
-        for (index, handle) in self.gizmo.handles.iter().enumerate() {
-            let is_active = active == Some(index);
+        let handles = self.gizmo.handles.iter().enumerate();
+        let handles = handles.map(|(index, handle)| (Part::Handle(index), handle));
+        let around = around.iter().enumerate();
+        let around = around.map(|(index, handle)| (Part::Around(index), handle));
+        for (part, handle) in around.chain(handles) {
+            let is_active = active == Some(part);
             // While one is dragged, the rest of what is around it is in the way.
-            if state.drag.is_some() && !is_active && handle.shape != Shape::Dot {
+            if dragged.is_some() && !is_active && handle.shape != Shape::Dot {
                 continue;
             }
             outline(&lens, handle, &mut seen);
-            let color = match is_active {
+            let is_selected = matches!(part, Part::Handle(index) if selected.contains(&index));
+            let color = match is_active || is_selected {
                 true => palette.primary.strong.color,
                 false => color(handle, palette.background.base.text),
             };
             draw_handle(&mut frame, handle.shape, &seen, color, is_active);
         }
-        let handle = active.and_then(|index| self.gizmo.handles.get(index));
-        if let Some((handle, position)) = handle.zip(position) {
-            let lines = self.document.handle_text(self.node, handle);
+        if let Some((start, end)) = state.rectangle.zip(position) {
+            let (min, max) = (start.min(end), start.max(end));
+            let size = max - min;
+            let path = Path::rectangle(on_screen(min), Size::new(size.x, size.y));
+            let color = palette.primary.strong.color;
+            frame.fill(&path, Color { a: 0.15, ..color });
+            frame.stroke(&path, Stroke::default().with_color(color));
+        }
+        if let Some((part, position)) = active.zip(position) {
+            let lines = self.text(state, part);
             draw_text(&mut frame, bounds.size(), position, lines);
         }
         vec![frame.into_geometry()]
@@ -751,7 +1074,10 @@ mod tests {
 
     impl Hand {
         fn new() -> Self {
-            let (document, node) = transform();
+            Self::over(transform())
+        }
+
+        fn over((document, node): (Document, NodeId)) -> Self {
             Self {
                 document,
                 node,
@@ -759,7 +1085,7 @@ mod tests {
             }
         }
 
-        fn send(&mut self, event: Event, at: Vec2) -> Option<(usize, Move)> {
+        fn send(&mut self, event: Event, at: Vec2) -> Option<Vec<(usize, Move)>> {
             let gizmo = self.document.gizmo(self.node).unwrap();
             let overlay = GizmoOverlay {
                 document: &self.document,
@@ -771,9 +1097,10 @@ mod tests {
             let cursor = mouse::Cursor::Available(cursor);
             let action = overlay.update(&mut self.state, &event, BOUNDS, cursor);
             let published = action.and_then(|action| action.into_inner().0);
-            if let Some((handle, to)) = published {
-                let handle = &gizmo.handles[handle];
-                self.document.drag_gizmo(self.node, handle, to);
+            if let Some(moves) = &published {
+                let handle = |(index, to): &(usize, Move)| (&gizmo.handles[*index], *to);
+                let moves: Vec<_> = moves.iter().map(handle).collect();
+                self.document.drag_handles(self.node, &moves);
             }
             published
         }
@@ -785,19 +1112,19 @@ mod tests {
         }
 
         /// Moves to `at`, and draws a frame.
-        fn drag(&mut self, at: Vec2) -> Option<(usize, Move)> {
+        fn drag(&mut self, at: Vec2) -> Option<Vec<(usize, Move)>> {
             let position = Point::ORIGIN;
             let moved = Event::Mouse(mouse::Event::CursorMoved { position });
             assert_eq!(self.send(moved, at), None, "only a frame edits");
             self.redraw(at)
         }
 
-        fn redraw(&mut self, at: Vec2) -> Option<(usize, Move)> {
+        fn redraw(&mut self, at: Vec2) -> Option<Vec<(usize, Move)>> {
             let redraw = window::Event::RedrawRequested(std::time::Instant::now());
             self.send(Event::Window(redraw), at)
         }
 
-        fn release(&mut self, at: Vec2) -> Option<(usize, Move)> {
+        fn release(&mut self, at: Vec2) -> Option<Vec<(usize, Move)>> {
             let release = mouse::Event::ButtonReleased(mouse::Button::Left);
             self.send(Event::Mouse(release), at)
         }
@@ -972,6 +1299,141 @@ mod tests {
         assert!(hand.send(escape, start).is_some());
         assert_eq!(hand.numbers("translate"), [0.0; 3]);
         assert_eq!(hand.drag(start), None, "it is not dragged anymore");
+    }
+
+    /// Points on the ground, 1 apart along `x`, and a hand over them.
+    fn points() -> Hand {
+        let mut document = Document::default();
+        let node = document.add_node("value.vec3", [0.0, 0.0]);
+        let at = "-1, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0";
+        assert!(document.set_input(node, "values", at));
+        document.session().lock().unwrap().camera = Some(camera());
+        Hand::over((document, node))
+    }
+
+    impl Hand {
+        fn at(&self, index: usize) -> Vec3 {
+            Vec3::from_slice(&self.numbers("values")[index * 3..])
+        }
+
+        fn seen(&self, index: usize) -> Vec2 {
+            lens().project(self.at(index)).unwrap()
+        }
+
+        fn click(&mut self, at: Vec2) {
+            let press = mouse::Event::ButtonPressed(mouse::Button::Left);
+            self.send(Event::Mouse(press), at);
+            assert_eq!(self.release(at), None, "a click moves nothing");
+        }
+
+        /// The middle of what of the handles around the selected points has `shape`.
+        fn around(&self, shape: Shape, axis: usize) -> Vec2 {
+            let overlay = GizmoOverlay {
+                document: &self.document,
+                node: self.node,
+                gizmo: self.document.gizmo(self.node).unwrap(),
+                place: Similarity::IDENTITY,
+            };
+            let around = overlay.around(&self.state.selected);
+            let mut like = around.iter().filter(|handle| handle.shape == shape);
+            let mut seen = Vec::new();
+            outline(&lens(), like.nth(axis).unwrap(), &mut seen);
+            (seen[seen.len() / 2] + seen[(seen.len() - 1) / 2]) * 0.5
+        }
+    }
+
+    #[test]
+    fn points_are_selected_by_clicks_and_a_rectangle() {
+        let mut hand = points();
+        hand.click(hand.seen(1));
+        assert_eq!(hand.state.selected, [1]);
+        hand.click(hand.seen(3));
+        assert_eq!(hand.state.selected, [3]);
+        hand.hold(keyboard::Modifiers::SHIFT);
+        hand.click(hand.seen(0));
+        assert_eq!(hand.state.selected, [3, 0]);
+        hand.click(hand.seen(3));
+        assert_eq!(hand.state.selected, [0]);
+
+        // Around the two in the middle, to the ones there are.
+        let margin = Vec2::splat(15.0);
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let corners = (
+            hand.seen(1).min(hand.seen(2)),
+            hand.seen(1).max(hand.seen(2)),
+        );
+        hand.send(press.clone(), corners.0 - margin);
+        hand.release(corners.1 + margin);
+        assert_eq!(hand.state.selected, [0, 1, 2]);
+        hand.hold(keyboard::Modifiers::empty());
+        hand.send(press, corners.0 - margin);
+        hand.release(corners.1 + margin);
+        assert_eq!(hand.state.selected, [1, 2]);
+        // One of several, clicked without a drag, is the only one then.
+        hand.click(hand.seen(2));
+        assert_eq!(hand.state.selected, [2]);
+        hand.click(Vec2::new(5.0, 5.0));
+        assert!(hand.state.selected.is_empty());
+    }
+
+    #[test]
+    fn selected_points_are_dragged_together() {
+        let mut hand = points();
+        hand.click(hand.seen(0));
+        hand.hold(keyboard::Modifiers::SHIFT);
+        hand.click(hand.seen(2));
+        hand.hold(keyboard::Modifiers::empty());
+        hand.press(hand.seen(2));
+        hand.drag(hand.seen(2) + Vec2::new(30.0, -70.0));
+        let by = hand.at(2) - Vec3::X;
+        assert!(by.length() > 0.5, "{by}");
+        assert!((hand.at(0) - (Vec3::NEG_X + by)).length() < 1e-5);
+        assert_eq!((hand.at(1), hand.at(3)), (Vec3::ZERO, Vec3::X * 2.0));
+        // All of them go back.
+        let right = mouse::Event::ButtonPressed(mouse::Button::Right);
+        hand.send(Event::Mouse(right), Vec2::ZERO);
+        assert_eq!((hand.at(0), hand.at(2)), (Vec3::NEG_X, Vec3::X));
+        assert_eq!(hand.state.selected, [0, 2]);
+
+        // Those around them move them along an axis, by round numbers.
+        let from = hand.around(Shape::Arrow, 1);
+        hand.press(from);
+        hand.hold(keyboard::Modifiers::CTRL);
+        hand.drag(from + Vec2::new(0.0, -70.0));
+        let (a, b) = (hand.at(0), hand.at(2));
+        assert_eq!((a.x, a.z, b.x, b.z), (-1.0, 0.0, 1.0, 0.0));
+        assert!(a.y == b.y && a.y > 0.5 && a.y == snap(a.y, 0.2), "{a} {b}");
+    }
+
+    #[test]
+    fn selected_points_are_turned_and_scaled_around_their_middle() {
+        let mut hand = points();
+        hand.click(hand.seen(1));
+        hand.hold(keyboard::Modifiers::SHIFT);
+        hand.click(hand.seen(3));
+        hand.hold(keyboard::Modifiers::CTRL);
+        let ring = hand.around(Shape::Ring, 1);
+        hand.press(ring);
+        hand.drag(ring + Vec2::new(40.0, 0.0));
+        // They were at 0 and 2, so they keep 1 away from 1.
+        let (a, b) = (hand.at(1) - Vec3::X, hand.at(3) - Vec3::X);
+        assert!((a + b).length() < 2e-3 && (a.length() - 1.0).abs() < 1e-3);
+        assert!(a.y == 0.0 && a.z != 0.0);
+        let degrees = (-b.z).atan2(b.x).to_degrees();
+        let off = (degrees / 15.0 - (degrees / 15.0).round()).abs();
+        assert!(off < 0.01 && degrees.abs() > 10.0, "{degrees}");
+        hand.release(ring + Vec2::new(40.0, 0.0));
+
+        let mut hand = points();
+        hand.click(hand.seen(1));
+        hand.hold(keyboard::Modifiers::SHIFT);
+        hand.click(hand.seen(3));
+        hand.hold(keyboard::Modifiers::empty());
+        let middle = lens().project(Vec3::X).unwrap();
+        hand.press(middle + Vec2::new(0.0, RIM));
+        hand.drag(middle + Vec2::new(0.0, RIM * 2.0));
+        assert_eq!((hand.at(1), hand.at(3)), (Vec3::NEG_X, Vec3::X * 3.0));
+        assert_eq!((hand.at(0), hand.at(2)), (Vec3::NEG_X, Vec3::X));
     }
 
     #[test]
