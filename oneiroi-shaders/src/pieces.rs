@@ -156,6 +156,7 @@ pub fn draw_pieces(drawable: &Drawable) -> Result<PieceShader, ShaderError> {
     }}
     transform.scale *= source.size;
     let base = source.shape;
+    let shape = {};
     let place = source.copy / rows_each;
     let texel = vec2<u32>(place % PLACES_ACROSS * 4u, place / PLACES_ACROSS);
     let world = place_rows(
@@ -164,7 +165,7 @@ pub fn draw_pieces(drawable: &Drawable) -> Result<PieceShader, ShaderError> {
         textureLoad(places_image, texel + vec2<u32>(2u, 0u), 0),
     );
     let growth = textureLoad(places_image, texel + vec2<u32>(3u, 0u), 0).x;
-    return Placed({}, transform, world, growth, source.copy % rows_each, 0u);",
+    return Placed(shape, transform, world, growth, source.copy % rows_each, 0u);",
         words(read_element(ty, "words", "row")),
         words(read_element(shape, "words", "base")),
     );
