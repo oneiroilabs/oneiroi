@@ -152,6 +152,60 @@ A meadow with 800 trees went from 63 to 20 ms seen from above and from 172 to
 which are thinned out by their own generator already, take 1 to 2% longer: their
 size is read as well, though it is always 1.
 
+## Quads for the smallest copies
+
+A twig of three pixels took 80 triangles, and two thirds of the triangles of a forest
+were twigs. So copies up to **12 pixels** across are a **single quad** each, in a
+colour of their shape.
+- **The quad faces the camera.** It is as long as the shape seen from there, and as
+  wide as it takes to cover as much: the CPU looks at the shape from 81 directions
+  and notes how much of its area is behind another part.
+- **Its colour is the one of a single point.** The shape has 16 points spread over its
+  area, and the number of the copy picks one of those which are seen. So nothing is
+  averaged, no material needs a second shader, and the light is worked out as for any
+  other point. Many copies together have the colours of the shape.
+- **Only points which are seen.** Blossoms in the grass are flat bowls, seen from the
+  side. With the points on the inside of their front petals they were 19% too bright.
+  Now it is 9%, as the directions are 22 degrees apart.
+- **The quads have the list of the coarsest grid,** so the culling knows nothing of
+  them. What is larger starts with the coarsest grid which is fine enough beyond 12
+  pixels.
+- **Quads for the sun are behind the shape.** They face the sun and not the camera, so
+  they would stick out of the quads of the camera and shade half of each.
+- **624 bytes for each shape,** worked out when the shape changes, and uploaded then.
+  That took 2 to 10 ms at first, which is a lot while someone drags a slider. Now
+  it is about 1 ms on a slow machine: 32 pixels each way are enough to see what
+  hides what, and the picture from behind is the one from the front.
+- **Only in values of 8192 copies or more,** like thinning out. Quads take the place of a
+  grid, so what is larger than 12 pixels may get a finer one than before. In the palace,
+  which has few small copies, that was half as many triangles again.
+- **A quad is an ordinary point of its shape, put elsewhere.** The vertex shader finds
+  which point and where, and then goes on as for any patch. The first version worked out
+  the whole vertex on its own, and the same shader needs its registers for every copy:
+  194 instead of 118 in the palace, so half as many threads at once, and 7% more time for
+  its draw.
+- **Not used** for shapes of more than 64 patches or of several groups, and not for
+  values in many places, as in Bevy and Godot, which would each need their own.
+
+**What to compare with matters.** Against the drawing of today, quads made trees 4 to 8%
+darker, and it looked like a mistake of theirs. Against a picture with 16 times as many
+pixels, the quads are right to 1%, and it is the shapes drawn as they are which come out
+4% too bright. While the camera turns by less than a pixel per frame, trees change
+20% less from frame to frame than they did, and grass as much.
+
+On an RX 7800 XT with the clock held, 1440p, in µs:
+
+| Scene | Frame before | After | Triangles before | After |
+|---|---:|---:|---:|---:|
+| Forest of 800 trees, from within | 4145 | 1710 | 10.2 M | 1.7 M |
+| The same from above | 2696 | 1247 | 6.2 M | 1.2 M |
+| Meadow | 1061 | 832 | 1.5 M | 0.7 M |
+
+With quads for few copies as well, the forest from above took 1038. But a fence post or a
+fruit on its own is no part of a crowd, and one flat colour would show. A draw of many tiny
+copies which are no quads takes 2 µs longer, 38 instead of 35: the vertex shader asks for
+each whether it is one, and reads a little more.
+
 ## Many copies at once
 
 Most copies of a forest are left out: beside the picture, or thinned out far away.
@@ -363,6 +417,10 @@ saves about 1 ms per frame in the meadow.
 | Counting the visible copies first and making room for those | The CPU only learns the number by a readback |
 | Each thread of the culling takes its own place in one of the lists | It took up to 0.27 instead of 0.06 ms for a million leaves, as they waited for memory most of the time. An atomic for each list by its own name helped on DX12 only |
 | A single step for small copies, and a look for all which need more | A leaf needs two steps at least, so every leaf was looked at however small it was |
+| The average colour of a material for quads | It needs a second shader for each material, or a readback, and a new average with every change. One point for each copy gives the same average |
+| Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
+| Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
+| Thinning out from 3 or 4 pixels on, now that a copy is cheap | A quad takes 1.4 ns, and there are many: 3.30 and 2.33 instead of 1.46 ms |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
 | Places of a block as a type or an output of their own | Every node which takes copies would have had to take both, and an artist would have seen the difference |
 | Finding tree and leaf by a whole division, and the planes of the camera for each copy | The culling fetched 10 instead of 38 to 54 MB per frame, but 40 more vector instructions per wave made it 8 to 13% slower (RX 7800 XT, held clocks): it no longer waited for memory, but for its own arithmetic |
@@ -380,6 +438,8 @@ with `select` now.
 ## Next
 
 - **[Places](#trees-as-places) in Bevy and Godot.**
+- **Quads for values in many places,** as in Bevy and Godot: a table with what is known
+  of each shape instead of a uniform.
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
   share corners. The two were only compared before that.
 - With a million copies close up, the draw itself is most of the frame.
