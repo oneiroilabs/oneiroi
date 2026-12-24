@@ -225,11 +225,12 @@ On an RX 7800 XT at held clocks, against a row for each copy:
 
 | Scene | Culling before | After | Frame before | After |
 |---|---:|---:|---:|---:|
-| Forest from above | 210 µs | 182 µs | 3.06 ms | 3.04 ms |
-| Forest close by | 226 µs | 188 µs | 4.67 ms | 4.60 ms |
+| Forest from above | 210 µs | 182 µs | 2.70 ms | 2.69 ms |
+| Forest close by | 227 µs | 187 µs | 4.15 ms | 4.10 ms |
 | Meadow | 59 µs | 56 µs | 1.06 ms | 1.06 ms |
 | Palace | 64 µs | 61 µs | 0.225 ms | 0.222 ms |
 
+The draw of the forest from above takes 1% longer, as each corner reads two rows.
 The split and the look of the palace take 0.5 µs longer each. Captures show the same
 waves, but up to 4 more registers. That is most likely the branch for places in the
 shaders which draw, which is there whether copies are places or not. The culling
