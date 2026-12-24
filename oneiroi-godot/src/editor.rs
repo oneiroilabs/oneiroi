@@ -8,9 +8,10 @@ use godot::{
     prelude::*,
 };
 
-use self::graph::OneiroiGraphEditor;
+use self::{curve::OneiroiCurves, graph::OneiroiGraphEditor};
 use crate::{instance::OneiroiInstance, library::OneiroiLibrary};
 
+mod curve;
 mod graph;
 mod node;
 mod palette;
@@ -23,6 +24,7 @@ struct OneiroiEditorPlugin {
     base: Base<EditorPlugin>,
     dock: Option<Gd<EditorDock>>,
     editor: Option<Gd<OneiroiGraphEditor>>,
+    curves: Option<Gd<OneiroiCurves>>,
     /// Whether somebody asked for the graph itself, and did not only pick a node which
     /// shows it.
     asked: bool,
@@ -42,12 +44,18 @@ impl IEditorPlugin for OneiroiEditorPlugin {
         );
         dock.add_child(&editor);
         self.base_mut().add_dock(&dock);
+        let curves = OneiroiCurves::new_gd();
+        self.base_mut().add_inspector_plugin(&curves);
+        self.curves = Some(curves);
         self.dock = Some(dock);
         self.editor = Some(editor);
     }
 
     fn exit_tree(&mut self) {
         self.editor = None;
+        if let Some(curves) = self.curves.take() {
+            self.base_mut().remove_inspector_plugin(&curves);
+        }
         if let Some(mut dock) = self.dock.take() {
             self.base_mut().remove_dock(&dock);
             dock.queue_free();
