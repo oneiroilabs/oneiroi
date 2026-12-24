@@ -24,6 +24,9 @@ pub struct Work {
 /// A backend. It has to leave every output of every piece of work in the
 /// store, under the key the work names.
 pub trait Executor {
+    /// Runs `work`, after everything it was asked for before. Without any it
+    /// still comes between the joins before it and those after, which may
+    /// read what the former make.
     fn execute(&mut self, store: &mut Store, work: &[Work]);
 
     /// Hands everything which was recorded to wherever it runs. The engine
@@ -54,7 +57,9 @@ pub trait Executor {
     /// Every value they are taken of is in the store already.
     ///
     /// This does it on the CPU. A backend which keeps values to itself can
-    /// do it without bringing them over.
+    /// do it without bringing them over, and together with others: nothing
+    /// is made of the output of another one since the last
+    /// [`Executor::execute`].
     fn gather_ranges(&mut self, store: &mut Store, ranges: &[GatherRange], output: ContentKey) {
         let keys: Vec<ContentKey> = ranges.iter().map(|range| range.key).collect();
         self.download(store, &keys);

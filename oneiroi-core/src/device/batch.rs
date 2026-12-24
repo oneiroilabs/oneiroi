@@ -8,7 +8,7 @@ use crate::{
     cost::{self, Place},
     engine::{Executor, Work},
     node::{GpuKernel, Inputs, NodeDef},
-    store::{ContentKey, Handle, Store},
+    store::{ContentKey, Handle, KeySet, Store},
 };
 
 use super::{Device, Dispatch, Limits, Pass, Ready, Runs, passes};
@@ -106,9 +106,7 @@ pub(super) fn run_node(
     items: &[&Work],
 ) {
     let Some(Ready { kernel, call_words }) = device.ready(node) else {
-        for item in items {
-            run_on_cpu(device, store, item);
-        }
+        run_on_cpu(device, store, items);
         return;
     };
     let passes = passes(node, kernel);
@@ -133,14 +131,30 @@ pub(super) fn run_node(
         let work = work(device, store, node, kernel, &passes, items);
         match device.plan().prices.place(&work) {
             Place::Cpu => {
-                for item in items {
-                    run_on_cpu(device, store, item);
-                }
+                run_on_cpu(device, store, items);
                 return;
             }
             Place::Gpu => {}
         }
     }
+
+    // What the kernel does not take goes first and all at once: the CPU may have
+    // to wait for the device, which has the least to do now.
+    let taken: Vec<&Work>;
+    let items = match kernel.accepts {
+        Some(accepts) => {
+            let mut handles = Vec::new();
+            let (takes, refused) = items.iter().partition(|item| {
+                handles.clear();
+                handles.extend(item.inputs.iter().filter_map(|key| store.get(*key)));
+                accepts(&Inputs::new(store, node, &handles))
+            });
+            taken = takes;
+            run_on_cpu(device, store, &refused);
+            &taken
+        }
+        None => items,
+    };
 
     let mut batch = Batch::new(passes.len());
     for item in items {
@@ -151,11 +165,6 @@ pub(super) fn run_node(
                 .expect("planned inputs are stored before they are read")
         }));
         let view = Inputs::new(store, node, &batch.inputs[start..]);
-        if kernel.accepts.is_some_and(|accepts| !accepts(&view)) {
-            batch.drop_last_inputs();
-            run_on_cpu(device, store, item);
-            continue;
-        }
         let first = batch.elements.len();
         batch
             .elements
@@ -172,7 +181,7 @@ pub(super) fn run_node(
                 .all(|handle| device.reachable(handle));
         if !fits {
             batch.drop_last_inputs();
-            run_on_cpu(device, store, item);
+            run_on_cpu(device, store, &[item]);
             continue;
         }
         if batch.len() == max_rows {
@@ -285,9 +294,7 @@ fn dispatch(
         .flatten()
         .all(|target| device.reachable(target));
     if !reachable {
-        for item in &batch.items {
-            run_on_cpu(device, store, item);
-        }
+        run_on_cpu(device, store, &batch.items);
         return;
     }
 
@@ -338,14 +345,26 @@ fn dispatch(
     plan.stats.gpu += batch.len();
 }
 
-fn run_on_cpu(device: &mut impl Device, store: &mut Store, item: &Work) {
-    // A node on the CPU reads all of its inputs.
-    device.bring_back(store, &item.inputs);
+/// Runs `items`, none of which reads another, on the CPU.
+fn run_on_cpu(device: &mut impl Device, store: &mut Store, items: &[&Work]) {
+    // A node on the CPU reads all of its inputs. Those of all items come at
+    // once, as each wait for the device takes about 100 microseconds.
+    let mut seen = KeySet::default();
+    let remote: Vec<ContentKey> = items
+        .iter()
+        .flat_map(|item| item.inputs.iter().copied())
+        .filter(|key| !store.is_resident(*key) && seen.insert(*key))
+        .collect();
+    if !remote.is_empty() {
+        device.bring_back(store, &remote);
+    }
     let plan = device.plan_mut();
     let start = plan.phases.start();
-    plan.cpu.execute(store, std::slice::from_ref(item));
+    for item in items {
+        plan.cpu.execute(store, std::slice::from_ref(*item));
+    }
     plan.phases.since("cpu", start);
-    plan.stats.cpu += 1;
+    plan.stats.cpu += items.len();
 }
 
 #[cfg(test)]

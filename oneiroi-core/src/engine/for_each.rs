@@ -135,6 +135,8 @@ impl<E: Executor> Engine<E> {
             .collect();
         let ran = self.run(steps);
         let count = words.len();
+        // The parts may be made by joins, which are done before they are read.
+        self.executor.execute(&mut self.store, &[]);
         for (index, parts) in parts.iter().enumerate() {
             self.executor.gather(&mut self.store, parts, outputs[index]);
 
