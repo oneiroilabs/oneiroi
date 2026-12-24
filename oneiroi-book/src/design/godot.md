@@ -2,8 +2,8 @@
 
 `oneiroi-godot` is being ported to the new engine, for Godot 4.8. So far it runs
 nodes on Godot's `RenderingDevice`, draws their surfaces with Godot's light and
-shadows, and has a node for scenes. The node editor follows. The plugin for the old engine and Godot 4.4 is in `oneiroi-godot-4.4` until the new one
-can do what its editor does.
+shadows, has a node for scenes, and a node editor inside Godot. The plugin for the old engine and Godot 4.4 is in `oneiroi-godot-4.4` until the new one
+can do all its editor does.
 
 The crate is outside of the workspace, with a lock file of its own: only it needs
 the bindings of Godot, which take long to build.
@@ -171,6 +171,51 @@ Limits:
 - Only numbers, vectors, colors and lists of them can be set. Curves are drawn by hand in
   the old plugin and come with the handles in the viewport.
 - A surface can't be clicked in the viewport, only the node in the tree.
+
+## Editing graphs
+
+Picking a library, or a node which shows one, opens it in the dock "Oneiroi". It is below
+the scene, so what a graph makes is seen in its place while it is edited. As every dock it
+can be moved to the main screen or into a window. Picking a node does not bring the dock
+to the front, only a library does.
+
+- **The rules are those of our own editor.** What fits together, what linking to `+` does,
+  how a pin is called, its color and what it says of itself are in `oneiroi-document`.
+  The plugin only shows a `Document` with the `GraphEdit` of Godot. All pins have the same type
+  there, and whether two go together is asked while a wire is pulled.
+- **The scene is the preview.** Every edit goes into the library at once, and everything
+  which shows it follows in the same frame, with the light it will have.
+- **Undo is Godot's own.** An edit of the graph is a step in the history of the library, with
+  the text of the file before and after it, about 12 KB for the largest graph of the
+  meadow. The history of the `Document` is not used, so there is one order for all steps of the
+  editor.
+- **Values are in the inspector,** as properties of an object which stands for the node. So
+  dragging, undo, reverting to the default and pickers are those of everything else in
+  Godot, and units, limits and choices come from the node. The step of a value names the
+  property. Taking back one in a graph which is not open opens it, as in our editor.
+- **The inspector never asks the document.** It asks for every property a few times each second,
+  also after another graph was opened. When it asked the editor, that opened
+  the graph before again.
+- **Only what changed is made again:** a node of the interface is kept as long as what it
+  says is the same, and so are the wires.
+- **What is seen of a graph from outside** is not worked out again while an edit does not
+  change it. In a drag that was the largest part, about 3 ms for a frame, since it needs a
+  document of its own.
+- **Saving a scene saves the libraries** which were edited, unless undo brought back what is
+  in the file.
+
+`godot --editor --path check -- check-editor` does all this in the editor of Godot, also with
+the mouse, and says what is wrong.
+
+Not there yet: a preview of a single node, notes on pins, renaming and ordering parameters
+and outputs, renaming and deleting graphs, copying nodes, curves drawn at an input, and
+gizmos.
+
+| Idea | Why not |
+|---|---|
+| A step for each value with the whole text | A drag would write the graph twice for each frame, and Godot could not join the frames to one step as it does for a property |
+| The dock in the main screen from the start | It hides the scene, and then needs a preview of its own |
+| Types for pins in `GraphEdit` | They are pairs of numbers. Whether a link fits depends on what comes through the node here |
 
 ## Checking it
 
