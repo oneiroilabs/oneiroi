@@ -35,7 +35,10 @@ pub use draw::{
     draw, draw_with, probe_surface,
 };
 pub use lines::{NO_LINE_ROWS, draw_lines};
-pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
+pub use lod::{
+    LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, QUAD_BINDING, draw_lod, draw_lod_with,
+    draws_quads,
+};
 pub use pieces::{
     PIECE_SIZES, PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, PLACES_ACROSS, PieceRows,
     PieceShader, draw_pieces,

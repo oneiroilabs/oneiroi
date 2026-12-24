@@ -406,6 +406,7 @@ impl Meadow {
                 groups: (&self.offsets, handle(2)),
                 spheres: &self.spheres,
                 detail: self.detail,
+                quad: None,
                 slots: 1,
             },
             budget: BUDGET,
