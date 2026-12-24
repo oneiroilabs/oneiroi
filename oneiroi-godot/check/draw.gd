@@ -83,6 +83,8 @@ void fragment() { ALBEDO = texture(painting, at.xy).rgb; ROUGHNESS = 0.5; }"""
 	await spheres("painted spheres", row, "painted", [painted, painted, painted], [], 0.2)
 	if asked("scattered spheres"):
 		await scattered()
+	if asked("rings"):
+		await rings()
 	for graph in LOOK.keys().filter(asked):
 		var shown := show(graph)
 		var picture := await look(LOOK[graph][0], LOOK[graph][1])
@@ -171,6 +173,47 @@ func scattered() -> void:
 	await process_frame
 
 
+# Lines have to be where lines of Godot are, on their own and as copies, also of a node
+# which moved.
+func rings() -> void:
+	var node_at := Transform3D(Basis(Vector3(1, 0.5, 0).normalized(), 0.4), Vector3(0.2, -0.1, 0))
+	var shown := show("rings")
+	await look(EYE, Vector3.ZERO)
+	shown.transform = node_at
+	var ours := await look(EYE, Vector3.ZERO)
+	shown.queue_free()
+	await process_frame
+	var without := await look(EYE, Vector3.ZERO)
+
+	var circles := [Transform3D.IDENTITY]
+	for x in [-1, 0, 1]:
+		for z in [-0.5, 0.5]:
+			circles.append(Transform3D(Basis.from_scale(Vector3.ONE * 0.3), Vector3(x, 0, z)))
+	var points := PackedVector3Array()
+	for circle in circles:
+		for step in 64:
+			for end in [step, step + 1]:
+				var angle: float = end / 64.0 * TAU
+				points.append(node_at * circle * Vector3(cos(angle), sin(angle), 0))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = points
+	var lines := ArrayMesh.new()
+	lines.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.albedo_color = Color(0.8, 0.7, 0.6).linear_to_srgb()
+	var node := MeshInstance3D.new()
+	node.mesh = lines
+	node.material_override = material
+	view.add_child(node)
+	var expected := await look(EYE, Vector3.ZERO)
+	# A line is only a pixel wide, and may round to the one beside.
+	compare("rings", ours, without, expected, 0.05, 0.01)
+	node.queue_free()
+	await process_frame
+
+
 # Spheres of Godot, gray ones if no materials are given.
 func meshes(places: Array, materials := []) -> Array:
 	var mesh := SphereMesh.new()
@@ -190,12 +233,12 @@ func meshes(places: Array, materials := []) -> Array:
 		return node)
 
 
-func compare(what: String, ours: Image, without: Image, expected: Image, most: float) -> void:
+func compare(what: String, ours: Image, without: Image, expected: Image, most: float, least := 0.05) -> void:
 	var off := apart(ours, expected)
 	var seen := apart(without, expected)
 	print(what, ": ", off, " of the pixels differ, ", seen, " without it")
 	# What differs are pixels along the outlines.
-	if seen < 0.05 or off > most * seen:
+	if seen < least or off > most * seen:
 		ours.save_png("user://ours.png")
 		expected.save_png("user://expected.png")
 		fail(what + " does not look like in Godot")

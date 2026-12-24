@@ -83,7 +83,7 @@ not drawn, never drawn wrong.
 
 Limits:
 
-- Lines are not drawn yet.
+- Lines scattered over a surface are not drawn, which is said as an error.
 - One camera. Another viewport shows what the first one sees.
 - At most 2^18 pieces of a surface with all its copies. A MultiMesh keeps 32 bytes for
   the transform of each, which are never read. With one in three dimensions it were 48.
@@ -140,6 +140,11 @@ other graph uses.
   Where more are wanted, the device leaves out points of the finest levels far away until
   they fit. It takes a few frames to find that, so the passes run for 24 frames after the
   last change, also in the editor, which else would not draw them.
+- **Lines are drawn without any pass.** Curves and circles have no detail to choose, so the
+  vertex shader (`draw_lines`) finds the element, its copy and its group among the values by
+  the number of the instance, and a plain MultiMesh of 64 steps draws them. They are as thick as a pixel,
+  take no light and throw no shadow, as in all hosts. Each value is a draw of its own: a
+  line is what a graph shows while it is made, not what fills a scene.
 - **A node which is alike to no other moves as an instance of Godot**, with the same
   shaders and a table which puts it where it is itself. So Godot knows how it moves, which
   its motion vectors need.
@@ -184,7 +189,8 @@ godot --path check -s instance.gd
 `draw.gd` draws a turned sphere with its shadow and compares the picture with the same
 sphere as a mesh of Godot. This is how the wrong diffuse light was found. Spheres in several
 colors and with an image are compared as well, and have to be drawn as one. Spheres which are
-scattered have to be where the CPU finds the points, none may be missing. It also draws
+scattered have to be where the CPU finds the points, none may be missing, and
+circles have to be on the pixels of lines of Godot. It also draws
 the fence, the palace and the meadow. CI fails when Godot prints an error, since a shader it can't
 compile does not stop it. `instance.gd` saves and loads a library and a scene, sets
 parameters and changes the graph under a node. `shot.gd` saves a picture of a graph from anywhere.
@@ -210,6 +216,7 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | The calls in a uniform set for each dispatch | A binding of Godot is always a whole buffer, without an offset. Each dispatch would need a small buffer and a set of its own |
 | A compute list for each level | Each one ends with a barrier over everything Godot tracks, and needs an upload of its calls first |
 | A draw for every number of steps, 64 for each side | Every draw of an indirect MultiMesh is a surface of the mesh, which costs Godot time on the CPU also when it is empty. 15 sizes waste few triangles |
+| Handing lines over as pieces, like surfaces | Four passes for each view and an image of the pieces, to choose what is always the same 64 steps |
 | Always room for 2^17 scattered copies | As simple as in our editor, but a surface needs about 200 bytes for each. The five things scattered in the meadow took 285 MB, and there are never more than 3400 flowers in it. With room for the points there can be, all of the meadow takes 222 MB instead of 428 |
 | Asking the device how many copies it made, to make room for those | Reading back, for what the recipe says beforehand |
 | Writing the points of all pieces into a mesh | Fills memory with what the vertex shader computes from a few words |

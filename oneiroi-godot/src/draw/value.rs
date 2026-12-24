@@ -26,10 +26,12 @@ pub(super) type Summaries = HashMap<(ContentKey, ContentKey), Arc<ShapeSummary>>
 
 /// Where in the arena a value is, and all it takes to draw it.
 pub(super) struct Ready {
-    /// Its elements, those of its shape if it is copies.
-    elements: u32,
+    /// Where its elements start, those of its shape if it is copies.
+    pub elements: u32,
     /// Where the rows of its copies start and how many there are.
-    rows: Option<(u32, u32)>,
+    pub rows: Option<(u32, u32)>,
+    /// Where the offsets of the groups of its shape start, if it has any.
+    pub groups: Option<u32>,
     /// The copies are made where they are drawn.
     pub scattered: Option<Spread>,
     pub summary: Arc<ShapeSummary>,
@@ -124,10 +126,12 @@ fn ready(
         Some(_) => Vec::new(),
         None => vec![value],
     };
+    let mut groups = None;
     let offsets = match item.shape {
         Some((_, offsets)) => {
             let at = place(offsets)?;
             ranges.extend([elements, at]);
+            groups = (at.1 > 0).then_some(at.0);
             Some((words(offsets), at.1))
         }
         None => None,
@@ -181,6 +185,7 @@ fn ready(
     Some(Ready {
         elements: elements.0,
         rows,
+        groups,
         scattered,
         summary,
         bounds: bounds.unwrap_or((Vec3::ZERO, UNKNOWN)),

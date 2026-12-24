@@ -471,11 +471,7 @@ impl Group {
             return;
         }
         self.copied = true;
-        for (start, len) in &self.ranges {
-            if !words.copy(*start, *len) {
-                godot_error!("oneiroi: no room for the image of a value");
-            }
-        }
+        words.copy_all(&self.ranges);
     }
 
     /// Hands every surface whose pieces have to be found to `seen`.

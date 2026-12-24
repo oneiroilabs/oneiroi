@@ -10,6 +10,7 @@ use oneiroi::{
         self,
         curve::nurbs::MovingFrame,
         distribute::{Domain, Settings, Spacing, Strategy, distribute},
+        instance::Align,
         primitive::dim3::Plane,
     },
     program::{ProgramBuilder, ProgramId, groups_param, prototype_param, total_param},
@@ -30,7 +31,8 @@ struct OneiroiCheck {}
 impl OneiroiCheck {
     /// A library with the graph `name`: an example of ours, a `sphere`, a `colored` one,
     /// a `painted` one, once for each unit of x and y with the image
-    /// `user://painted.res`, or `scattered` ones of a fifth of the size, see `points`.
+    /// `user://painted.res`, `scattered` ones of a fifth of the size, see `points`, or
+    /// `rings`: a circle and three by two smaller ones a meter apart.
     #[func]
     fn example(name: GString) -> Option<Gd<OneiroiLibrary>> {
         let mut library = Library::new();
@@ -84,6 +86,22 @@ impl OneiroiCheck {
                 graph.connect(sphere, "surface", copies, "shape").ok()?;
                 graph.set(copies, "scale", 0.2f32).ok()?;
                 graph.add_output("surface", copies, "instances").ok()?;
+                library.insert(graph);
+            }
+            "rings" => {
+                let mut graph = Graph::new("rings");
+                let circle = graph.add("curve.circle");
+                graph.set(circle, "radius", 1.0f32).ok()?;
+                let points = graph.add("points.grid");
+                graph.set(points, "count_x", 3u32).ok()?;
+                graph.set(points, "count_z", 2u32).ok()?;
+                let copies = graph.add("instance.on_points");
+                graph.connect(points, "points", copies, "points").ok()?;
+                graph.connect(circle, "circle", copies, "shape").ok()?;
+                graph.set(copies, "scale", 0.3f32).ok()?;
+                graph.set(copies, "align", Align::Position as u32).ok()?;
+                graph.add_output("one", circle, "circle").ok()?;
+                graph.add_output("copies", copies, "instances").ok()?;
                 library.insert(graph);
             }
             "fence" => {
