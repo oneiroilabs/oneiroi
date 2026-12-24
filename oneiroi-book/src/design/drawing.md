@@ -244,8 +244,8 @@ saves about 1 ms per frame in the meadow.
 **A trap:** an edge which ends where it starts takes at least 4 steps, or nothing would be
 left of a tube. The tip of a blade of grass is such an edge too, as rounding leaves it a
 length of about a millionth. So blades, petals and leaves had up to four times the
-triangles for a tip nobody can see, on DX12 more of them than on Vulkan. What is shorter than a tenth of the error
-on screen is a point now.
+triangles for a tip nobody can see, on DX12 more of them than on Vulkan. What is shorter than a twentieth of a pixel
+is a point now. It must not follow the error: with a large one, whole tubes were gone.
 
 **Another one:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
 look wrong and drew hidden pieces, where DX12 got it right. The loop is written

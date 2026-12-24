@@ -221,6 +221,10 @@ fn lod_line_step(line: ptr<function, LodLine>, step: u32, point: SurfacePoint, b
 // is a little less than it really is, this makes up for it.
 const LOD_OFF: f32 = 2.4674011;
 
+// An edge shorter than this many pixels is a point, however much what is drawn may be off:
+// where that is a lot, a tube is still there.
+const LOD_POINT: f32 = 0.05;
+
 // How many steps the edge from `first` to `last` gets, `length` long and
 // `pixels` on screen, how many it would like to get so that it is nowhere
 // further off than was asked for, its length, and its `lod_most_steps`.
@@ -228,10 +232,10 @@ const LOD_OFF: f32 = 2.4674011;
 fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, pixels: f32, bend: f32) -> vec4<f32> {
     // An edge which ends where it starts goes around something. With
     // fewer than four steps there would be nothing left of that. The tip of a
-    // blade does as well, if rounding leaves anything of its length: what is so
-    // small on screen is a point.
+    // blade does as well, if rounding leaves anything of its length, see
+    // `LOD_POINT`.
     var least = 1.0;
-    if (pixels > 0.1 * args.error && distance(first, last) < 1e-3 * length) {
+    if (pixels > LOD_POINT && distance(first, last) < 1e-3 * length) {
         least = 4.0;
     }
     let max_steps = f32(1u << args.max_level);
