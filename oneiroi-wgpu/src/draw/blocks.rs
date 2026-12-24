@@ -299,7 +299,7 @@ pub(super) fn room_for(places: u32, rows: u32, most: u32) -> u32 {
     let chunks = BlockChunks::of(rows);
     let units = u64::from(places) * u64::from(chunks.count);
     // As `cs_fit` counts them if none is thinned out, with some room to spare.
-    let all = units * u64::from(chunks.rows + 1) * 20 / 19 + 1;
+    let all = units * u64::from(chunks.rows) * 20 / 19 + 1;
     all.min(u64::from(most)) as u32
 }
 
