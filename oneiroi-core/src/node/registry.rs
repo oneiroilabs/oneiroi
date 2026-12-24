@@ -339,11 +339,29 @@ pub struct NodeRegistry {
     /// What turns a value into one of another type where only that one is
     /// taken, in the order they were added. See [`NodeRegistry::add_conversion`].
     conversions: Vec<&'static GenericNode>,
+    /// See [`NodeRegistry::with_places`].
+    places: bool,
 }
 
 impl NodeRegistry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// One for whoever can draw copies which are kept as places of blocks, see
+    /// [`CopyTotal::places`](crate::types::CopyTotal::places). Without, every copy has a
+    /// row of its own, however many there are.
+    pub fn with_places() -> Self {
+        Self {
+            places: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether nodes may keep copies as places of blocks. Asked while they are
+    /// registered.
+    pub fn has_places(&self) -> bool {
+        self.places
     }
 
     /// Panics when a different node is already registered under the same id.

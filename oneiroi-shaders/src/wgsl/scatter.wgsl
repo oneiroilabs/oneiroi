@@ -315,7 +315,8 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     let frame = distribute_frame(index, candidate.p);
     // Kept where its level is coarse enough, growing in over the last
     // level.
-    let grown = clamp(levels_at(recipe, depth_of(frame.position)) - f32(level), 0.0, 1.0);
+    let depth = depth_of(frame.position);
+    let grown = clamp(levels_at(recipe, depth) - f32(level), 0.0, 1.0);
     if (!(grown > 0.0)) {
         return none;
     }
@@ -326,7 +327,6 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     if (scatter_unseen(frame.position, radius)) {
         return none;
     }
-    let depth = depth_of(frame.position);
     if (depth > radius && pixels(radius * 2.0, depth) < args.min_pixels) {
         return none;
     }
@@ -343,7 +343,7 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
         hash,
     );
     let number = candidate.hash;
-    let list = visible_list(frame.position, radius, abs(scale));
+    let list = visible_list(sight_of(frame.position), radius, abs(scale));
     for (var g = 0u; g < args.groups; g++) {
         write_row(first + g, rotation, frame.position, scale, g, number + g);
     }

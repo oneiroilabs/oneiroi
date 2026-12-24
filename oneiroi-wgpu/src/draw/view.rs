@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{
     bound::Bound,
     clusters::{Clusters, CopiesKey, UsedClusters},
-    copies::CopyBindings,
+    copies::{CopiesAre, CopyBindings},
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
     material::MaterialDraw,
@@ -54,8 +54,7 @@ pub(super) struct CullWork {
     pub(super) clusters: Option<UsedClusters>,
     /// How many copies it goes over.
     pub(super) copies: u32,
-    /// Whether they are [placed](oneiroi_core::node::Drawable::placed).
-    pub(super) placed: bool,
+    pub(super) are: CopiesAre,
 }
 
 /// What a view computes before it is drawn: the culling of copies

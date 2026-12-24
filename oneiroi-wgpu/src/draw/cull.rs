@@ -1,7 +1,7 @@
 //! Finding the copies worth drawing.
 
 use oneiroi_core::wgsl::ShaderError;
-use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, VISIBLE_HEADER};
+use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, Sight, VISIBLE_HEADER, share_of};
 
 use super::{
     DrawStage,
@@ -34,6 +34,9 @@ pub(super) struct CullPipelines {
     pub(super) finish: wgpu::ComputePipeline,
     /// For copies whose clusters are known.
     pub(super) cull_clustered: wgpu::ComputePipeline,
+    /// The same two for copies which are places of a block.
+    pub(super) cull_blocks: wgpu::ComputePipeline,
+    pub(super) cull_clustered_blocks: wgpu::ComputePipeline,
     /// What `cull_clustered` reads besides: the clusters.
     pub(super) clusters_layout: wgpu::BindGroupLayout,
     /// Finds the clusters of copies.
@@ -65,6 +68,8 @@ impl CullPipelines {
         let plain = module(oneiroi_shaders::cull(Culled::Rows));
         let clustered = module(oneiroi_shaders::cull(Culled::Clustered));
         let placed = module(oneiroi_shaders::cull(Culled::Placed));
+        let blocks = module(oneiroi_shaders::cull(Culled::Blocks));
+        let clustered_blocks = module(oneiroi_shaders::cull(Culled::ClusteredBlocks));
         let find = module(oneiroi_shaders::clusters());
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -125,6 +130,12 @@ impl CullPipelines {
             cull_placed: pipeline(&placed, &[Some(&layout)], "cs_cull"),
             cull_clustered: pipeline(
                 &clustered,
+                &[Some(&layout), Some(&clusters_layout)],
+                "cs_cull",
+            ),
+            cull_blocks: pipeline(&blocks, &[Some(&layout)], "cs_cull"),
+            cull_clustered_blocks: pipeline(
+                &clustered_blocks,
                 &[Some(&layout), Some(&clusters_layout)],
                 "cs_cull",
             ),
@@ -231,7 +242,8 @@ impl DrawStage {
             places_offset: copied.places_offset,
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
-            _padding: 0,
+            share: share_of(copied.rows_each),
+            sight: Sight::of(preparing.view.view_projection),
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.cull.as_ref().expect("the view waited for it");
@@ -267,7 +279,7 @@ impl DrawStage {
                 self.use_clusters(preparing.device, copied, clusters, &args, &spheres)
             }),
             copies: copied.count,
-            placed: copied.rows_each != 0,
+            are: copied.are,
         }
     }
 }

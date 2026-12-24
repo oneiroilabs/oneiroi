@@ -98,7 +98,10 @@ impl<H: Host> Document<H> {
             None => first_to_open(&library),
         };
 
-        let mut registry = NodeRegistry::new();
+        let mut registry = match host.draws_places() {
+            true => NodeRegistry::with_places(),
+            false => NodeRegistry::new(),
+        };
         oneiroi_nodes::register(&mut registry);
         let mut meta = MetaRegistry::new();
         oneiroi_nodes::describe(&mut meta);

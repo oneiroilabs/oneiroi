@@ -198,6 +198,7 @@ impl DrawStage {
                 made = self.fit_scattering(preparing, scattered);
                 let copies = Copies {
                     rows: (&made.0, made.1),
+                    blocks: None,
                     shape: scattered.shape,
                     min_pixels: scattered.min_pixels,
                     key: None,

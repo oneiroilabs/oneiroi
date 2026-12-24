@@ -5,21 +5,18 @@
 // each copy is in one list, and four fill two such buffers one behind the other,
 // each with `rows` places. What is drawn finds a list without any gap in it.
 
-// Which list a copy goes to of which `radius` around `center` is a sphere, `size`
+// Which list a copy goes to of which `radius` around its center is a sphere, `size`
 // times as large as its shape: 0 if its patches have to be looked at. Those which
 // reach far beside what the camera sees are, since that leaves out what is there.
-fn visible_list(center: vec3<f32>, radius: f32, size: f32) -> u32 {
-    let m = args.view_projection;
-    let clip = m * vec4<f32>(center, 1.0);
-    let x = length(matrix_row(m, 0u).xyz);
-    let y = length(matrix_row(m, 1u).xyz);
-    let nearest = clip.w - radius * length(matrix_row(m, 3u).xyz);
-    let beside = abs(clip.xy) + radius * vec2<f32>(x, y);
+// `at` is the `sight_of` its center.
+fn visible_list(at: vec3<f32>, radius: f32, size: f32) -> u32 {
+    let nearest = at.z - radius * args.sight.lengths.z;
+    let beside = abs(at.xy) + radius * args.sight.lengths.xy;
     if (nearest <= 1e-4 || any(beside > vec2<f32>(1.5 * nearest))) {
         return 0u;
     }
     // Pixels for a unit of the shape where it is nearest, with room for rounding.
-    let scale = size * y * 0.5 * args.viewport.y / nearest * 1.001;
+    let scale = size * args.sight.lengths.y * 0.5 * args.viewport.y / nearest * 1.001;
     // From few steps to many, so each grid which is not enough counts as one.
     let short = dot(vec3<u32>(vec3<f32>(scale) > args.grid_scales), vec3<u32>(1u));
     return select(short + 1u, 0u, short == 3u);

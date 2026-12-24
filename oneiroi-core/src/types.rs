@@ -359,20 +359,29 @@ pub struct CopyRow {
 /// element of all copies is then found by dividing, and by looking among
 /// the rows of one block only. Without any blocks (`block_rows` of zero)
 /// all rows are a single one.
+///
+/// Many copies of many copies, like the leaves of a forest, are not written out: with
+/// `places` the value holds that many rows which each put a whole block somewhere, and
+/// behind them the rows of a single block. See [`CopyTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CopyTotal {
     pub elements: u32,
     pub block_rows: u32,
     pub block_elements: u32,
+    /// How many rows in front are the places of blocks, 0 if every copy has a row.
+    pub places: u32,
 }
 
 impl CopyTotal {
+    pub const WORDS: usize = 4;
+
     /// Copies which are a single block.
     pub fn single(rows: u32, elements: u32) -> Self {
         Self {
             elements,
             block_rows: rows,
             block_elements: elements,
+            places: 0,
         }
     }
 
@@ -382,11 +391,25 @@ impl CopyTotal {
             elements: count * block.elements,
             block_rows: rows,
             block_elements: block.elements,
+            places: 0,
+        }
+    }
+
+    /// How many copies a value of `rows` rows is.
+    pub fn copies(&self, rows: u32) -> u32 {
+        match self.places {
+            0 => rows,
+            places => places * self.block_rows,
         }
     }
 
     pub fn words(&self) -> Vec<u32> {
-        vec![self.elements, self.block_rows, self.block_elements]
+        vec![
+            self.elements,
+            self.block_rows,
+            self.block_elements,
+            self.places,
+        ]
     }
 
     pub fn of_words(words: &[u32]) -> Self {
@@ -395,6 +418,60 @@ impl CopyTotal {
             elements: word(0),
             block_rows: word(1),
             block_elements: word(2),
+            places: word(3),
+        }
+    }
+}
+
+/// The rows of copies, whichever way they are kept, see [`CopyTotal::places`]: copy
+/// `index` is the one of row `index % block` in place `index / block`.
+#[derive(Debug, Clone, Copy)]
+pub struct CopyTable<'a> {
+    /// Where each block is. The [`first`](CopyRow::first) of a place is the first element
+    /// of its block, its [`group`](CopyRow::group) means nothing.
+    pub places: &'a [CopyRow],
+    /// The rows of one block, or of all copies without any places.
+    pub rows: &'a [CopyRow],
+}
+
+impl<'a> CopyTable<'a> {
+    pub fn new(rows: &'a [CopyRow], total: CopyTotal) -> Self {
+        let (places, rows) = rows.split_at((total.places as usize).min(rows.len()));
+        Self { places, rows }
+    }
+
+    /// How many copies there are.
+    pub fn len(&self) -> usize {
+        match self.places {
+            [] => self.rows.len(),
+            places => places.len() * self.rows.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The row of copy `index` as it would be written out.
+    pub fn copy(&self, index: usize) -> CopyRow {
+        match self.places {
+            [] => self.rows[index],
+            places => places[index / self.rows.len()].put(&self.rows[index % self.rows.len()]),
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = CopyRow> {
+        (0..self.len()).map(|index| self.copy(index))
+    }
+}
+
+impl CopyRow {
+    /// `row` of the block which `self` is the place of, see [`CopyTable`].
+    pub fn put(&self, row: &CopyRow) -> CopyRow {
+        CopyRow {
+            transform: self.transform.then(&row.transform),
+            group: row.group,
+            first: self.first + row.first,
         }
     }
 }

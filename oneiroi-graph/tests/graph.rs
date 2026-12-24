@@ -2142,3 +2142,73 @@ fn a_file_of_a_newer_version_says_so() {
         assert!(matches!(error, FormatError::Version(99)), "{error}");
     }
 }
+
+/// A forest keeps each tree once and where the trees stand. Every leaf is where the same
+/// forest with a row for each leaf has it.
+#[test]
+fn a_forest_keeps_its_trees_once() {
+    use oneiroi_core::types::{CopyRow, CopyTable, CopyTotal};
+
+    let mut library = oneiroi_graph::examples::meadow();
+    let mut meadow = library.get("meadow").unwrap().clone();
+    let grids: Vec<_> = meadow
+        .nodes()
+        .filter(|(_, node)| matches!(&node.kind, NodeKind::Node(id) if id == "points.grid"))
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(grids.len(), 2, "one for each kind of tree");
+    for id in grids {
+        for count in ["count_x", "count_z"] {
+            let inputs = &mut meadow.node_mut(id).unwrap().inputs;
+            inputs.insert(count.into(), Input::Value(Value::U32(vec![6])));
+        }
+    }
+    library.insert(meadow);
+    let forest = |mut registry: NodeRegistry| {
+        oneiroi_nodes::register(&mut registry);
+        let mut engine = Engine::default();
+        let programs = library
+            .lower_into(&registry, engine.programs_mut())
+            .unwrap();
+        let mut instance = engine.instantiate(programs["meadow"]);
+        engine.evaluate([&mut instance]);
+        let outputs = engine.programs().get(instance.program()).outputs.len();
+        let values = (0..outputs).filter_map(|index| {
+            let total = engine.total_key_at(&instance, index)?;
+            let total = CopyTotal::of_words(engine.store().read::<u32>(total)?);
+            let rows = engine.output_key_at(&instance, index)?;
+            // Copies on points have none before they are drawn.
+            let is_rows = total.block_rows > 0;
+            let rows = is_rows.then(|| engine.store().read::<CopyRow>(rows))??;
+            let copies: Vec<CopyRow> = CopyTable::new(rows, total).iter().collect();
+            Some((rows.len(), total, copies))
+        });
+        values.collect::<Vec<_>>()
+    };
+    let (kept, written_out) = (
+        forest(NodeRegistry::with_places()),
+        forest(NodeRegistry::new()),
+    );
+    assert_eq!(kept.len(), written_out.len());
+    let mut in_places = 0;
+    for ((rows, total, copies), (all, plain, expected)) in kept.iter().zip(&written_out) {
+        assert_eq!((plain.places, *all), (0, expected.len()));
+        assert_eq!(copies.len(), expected.len());
+        assert_eq!(total.elements, plain.elements);
+        if total.places == 0 {
+            assert!(*all <= 1 << 16, "{all} rows");
+            assert_eq!(copies, expected);
+            continue;
+        }
+        in_places += 1;
+        assert_eq!(total.places, 36);
+        assert!(rows * 30 < *all, "{rows} rows instead of {all}");
+        for (copy, expected) in copies.iter().zip(expected) {
+            assert_eq!((copy.group, copy.first), (expected.group, expected.first));
+            let (a, b) = (copy.transform, expected.transform);
+            assert!(a.offset.distance(b.offset) < 1e-4);
+            assert!((a.scale - b.scale).abs() < 1e-5);
+        }
+    }
+    assert!(in_places > 0);
+}

@@ -26,6 +26,12 @@ pub trait Host {
         registry: &NodeRegistry,
     );
 
+    /// Whether it can draw copies which are kept as places of a block, see
+    /// [`NodeRegistry::with_places`].
+    fn draws_places(&self) -> bool {
+        false
+    }
+
     /// Something else lights what is shown, a sky if it is `None`.
     fn light(&mut self, _image: Option<&EnvironmentImage>) {}
 
