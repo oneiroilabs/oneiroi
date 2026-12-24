@@ -15,7 +15,8 @@ use oneiroi_core::{
 };
 use oneiroi_shaders::{
     DrawMaterial, IMAGE_SLOTS_BINDING, Images, LodColors, LodMethod, Looks, MATERIAL_BINDING,
-    MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, lod_corners, lod_indices,
+    MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING, QUAD_BINDING, draws_quads, lod_corners,
+    lod_indices,
 };
 
 use super::{
@@ -494,6 +495,15 @@ fn build(
     // What the prepass found, only read.
     if kind.lod().is_some() {
         entries.extend(lod_entries(buffer, true));
+    }
+    if kind
+        .lod()
+        .is_some_and(|method| draws_quads(drawable, method))
+    {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            visibility: shape,
+            ..buffer(QUAD_BINDING, wgpu::BufferBindingType::Uniform)
+        });
     }
     // The constants and images of the material, only for its fragments.
     if let Variant::Material(access, slots) | Variant::MaskDepth(access, slots) = variant {

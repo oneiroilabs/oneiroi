@@ -9,7 +9,7 @@ use oneiroi_core::node::PatchDetail;
 
 use oneiroi_shaders::{LOD_GRID_CELLS, LOD_GRIDS};
 
-use super::{copies::Copied, lod::MOST_LOOKED_AT};
+use super::{copies::Copied, cull::THIN_COPIES, lod::MOST_LOOKED_AT};
 
 pub(super) const GRIDS: usize = LOD_GRIDS as usize;
 
@@ -23,6 +23,13 @@ const MOST_SLOTS: u32 = 1 << 14;
 /// The next grid is not worth a list if it does not hold for copies this much
 /// larger than the one before.
 const LEAST_GAIN: f32 = 2.0;
+
+/// Copies up to so many pixels across are drawn as a single quad each, if there is one
+/// for their shape. From 12 to 24 pixels on hardly any copy is left which costs much,
+/// and quads begin to show: see the design of drawing in the book. Only from
+/// [`THIN_COPIES`] on: quads take the place of a grid, so a few larger copies would get
+/// more triangles than the quads save.
+const QUAD_PIXELS: f32 = 12.0;
 
 /// A grid of steps, and how large a copy it is fine enough for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,6 +48,9 @@ pub(super) struct Grids {
     /// Whether the triangles go around the other way than the grid does. Of no
     /// meaning where both sides are drawn.
     pub(super) mirrored: bool,
+    /// Whether the first grid is a single quad for each copy instead, see
+    /// [`ShapeQuad`](oneiroi_core::node::ShapeQuad).
+    pub(super) quads: bool,
 }
 
 /// How large a copy may be for `steps` to be no more than `error` pixels off:
@@ -95,7 +105,31 @@ impl Grids {
         Some(Self {
             grids: grids.map(|grid| grid.unwrap_or(last)),
             mirrored: detail.mirrored.unwrap_or(false),
+            quads: false,
         })
+    }
+
+    /// The same, but copies of a shape of `radius` up to [`QUAD_PIXELS`] across are
+    /// quads. They take the list of the first grid, so nothing else has to know: what
+    /// is larger gets the coarsest grid which is fine enough beyond them, and the
+    /// last one.
+    fn with_quads(self, radius: f32) -> Self {
+        let scale = QUAD_PIXELS / (2.0 * radius);
+        let last = self.grids[GRIDS - 1];
+        let next = self.grids.into_iter().find(|grid| grid.scale > scale);
+        let beyond = |grid: Grid| Grid {
+            scale: grid.scale.max(scale),
+            ..grid
+        };
+        let quad = Grid {
+            steps: [1, 1],
+            scale,
+        };
+        Self {
+            grids: [quad, beyond(next.unwrap_or(last)), beyond(last)],
+            quads: true,
+            ..self
+        }
     }
 
     /// The grids for `copied`, unless its patches are better looked at one by one.
@@ -118,6 +152,12 @@ impl Grids {
         (one_way && full && numbered && copied.slots <= MOST_SLOTS)
             .then(|| Self::new(detail, error, 1 << max_level))
             .flatten()
+            .map(|grids| match (copied.quad, copied.spheres) {
+                (Some(_), [sphere]) if sphere[3] > 0.0 && copied.together() >= THIN_COPIES => {
+                    grids.with_quads(sphere[3])
+                }
+                _ => grids,
+            })
     }
 
     /// [`CullArgs::grid_scales`](oneiroi_shaders::CullArgs::grid_scales).
@@ -194,6 +234,37 @@ mod tests {
                     };
                     assert!(enough(grid.scale * 0.999), "{detail:?} {grid:?}");
                     assert!(!enough(grid.scale * 1.001), "{detail:?} {grid:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn copies_too_large_for_quads_get_the_coarsest_grid_which_is_fine_enough() {
+        let grids = Grids::new(&LEAF, 0.5, 64).unwrap();
+        // A small shape is still a quad where its second grid would do, a large one
+        // only where the first one would.
+        for radius in [0.01, 0.1, 1.0, 10.0] {
+            let with = grids.with_quads(radius);
+            let quad = with.grids[0];
+            assert!(with.quads);
+            assert_eq!(quad.scale * 2.0 * radius, QUAD_PIXELS);
+            for scale in [0.5, 1.01, 2.0, 8.0, 100.0].map(|times| times * quad.scale) {
+                let picked = |grids: &Grids| {
+                    let mut all = grids.grids.into_iter();
+                    all.find(|grid| scale <= grid.scale).map(|grid| grid.steps)
+                };
+                let (before, now) = (picked(&grids), picked(&with));
+                match scale <= quad.scale {
+                    true => assert_eq!(now, Some(quad.steps)),
+                    // Never coarser than it would be without quads.
+                    false => match (before, now) {
+                        (Some(before), Some(now)) => {
+                            assert!(now[0] >= before[0] && now[1] >= before[1]);
+                        }
+                        (Some(_), None) => panic!("{scale} is looked at for {radius}"),
+                        (None, now) => assert_eq!(now, None),
+                    },
                 }
             }
         }

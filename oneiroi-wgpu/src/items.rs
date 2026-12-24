@@ -59,6 +59,7 @@ impl PlacedShape {
             groups: (&self.groups.0, self.groups.1),
             spheres: &self.summary.spheres,
             detail: self.summary.detail,
+            quad: self.summary.quad.as_deref(),
             slots: self.summary.slots,
         }
     }
