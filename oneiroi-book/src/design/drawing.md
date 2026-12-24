@@ -144,6 +144,32 @@ A meadow with 800 trees went from 63 to 20 ms seen from above and from 172 to
 which are thinned out by their own generator already, take 1 to 2% longer: their
 size is read as well, though it is always 1.
 
+## Many copies at once
+
+Most copies of a forest are left out: beside the picture, or thinned out far away.
+Finding that took a read of 40 bytes for each. But copies which follow each other
+are mostly close together, as the leaves of a twig are made one after the other. So
+64 of them are a **cluster**: a sphere around all of them, and the radius of the
+largest one.
+- **A workgroup looks at its cluster first.** If that is outside of the view it is
+  done. If not, the cluster says how large a copy in it is at most on screen, and
+  the ones which are thinned out even then are left out before their row is read.
+- **The picture is exactly the same.** A cluster only leaves out what the test of
+  the copy would leave out too. A test compares both, pixel by pixel.
+- **The GPU finds the clusters** when a view shows the same copies a second time in
+  a row. While a tree is dragged they would change with every frame, and
+  finding them takes longer than they save. All views share them.
+- **From 65,536 copies on.** With ten thousand the culling waits for memory, but is
+  not busy with it, and a cluster is one more wait: the meadow and the palace took
+  5 to 7 µs longer. Fewer copies have the shader they had before, without a cluster
+  in it.
+- **Not for values in many places,** as in Bevy, whose clusters would have to be
+  moved to each place first, nor for copies on points, which leave out whole cells
+  already.
+
+The RDNA guide asks to read memory next to each other and to end threads early.
+Forest close by, the culling reads 48 instead of 215 MB per frame.
+
 ## Mesh shaders and vertices
 
 Both ways draw the same picture and are about equally fast: 2.59 ms each for a
@@ -196,8 +222,6 @@ with `select` now.
 
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
   share corners. The two were only compared before that.
-- **A box around each 64 copies** could settle most of the culling with one test,
-  as copies which follow each other are often close together.
 - With a million copies close up, the draw itself is most of the frame.
 - Meshes made on the CPU do not cut large patches into pieces, so a patch gets
   a limited number of steps, however large it is.
