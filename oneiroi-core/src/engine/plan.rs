@@ -276,10 +276,9 @@ impl<E: Executor> Engine<E> {
         }
         let mut ran = 0;
         for (work, joins) in batches {
-            if !work.is_empty() {
-                ran += work.len();
-                self.executor.execute(&mut self.store, &work);
-            }
+            // Also without any work, as joins of joins have none between them.
+            ran += work.len();
+            self.executor.execute(&mut self.store, &work);
             for between in joins {
                 match between {
                     Between::Join(join) => self.join(join),

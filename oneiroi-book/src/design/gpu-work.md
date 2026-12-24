@@ -24,12 +24,22 @@ kernel runs:
 
 **Where it still waits:** when a node which only runs on the CPU reads what the
 GPU made, like Mesh, Arc or To Curve. So does Sample Curve with a spacing, whose
-count depends on the length of the curve.
+count depends on the length of the curve. It waits once for all calls of a node in
+a level, not once for each: with 256 fences and as many palaces that was 1024 waits.
 
 ## Levels, passes and submits
 
 - **Levels:** work is sorted by what reads what. All calls of one node in a
-  level share a dispatch.
+  level share a dispatch, whichever graph they are of: everything which is
+  evaluated together is sorted together. The deepest graph says how many levels
+  there are, and the others add none.
+- **Joins:** those between two batches share a dispatch too, unless a long one next
+  to many short ones would start more empty workgroups than another dispatch
+  costs. Each had its own before. 256 fences, palaces and curves which change at
+  once took 2859 dispatches, and 46 since.
+- **A batch without work still counts:** a join of a join has no nodes in between,
+  and a backend may run joins of one batch at the same time. wgpu hid this, as it
+  puts a barrier between all dispatches. Others would read what is not there yet.
 - **Passes:** a level is one compute pass per stage. Kernels have stages where
   one step reads what another wrote, like carrying the frame along a curve.
 - **Submits:** a flush is handed over once, after all of its batches. Joins
@@ -105,6 +115,8 @@ barriers and timestamps. `GpuExecutor` does that with wgpu,
 | Idea | Why not |
 |---|---|
 | Spreading the levels of a graph over frames | The levels take microseconds. The waiting was the cost, and it is gone |
+| Letting nodes wait for a later level which runs the same kind anyway, where it makes no graph deeper | 0 to 13% fewer dispatches in the examples, and no clear gain in time on an RX 7800 XT: copies of a graph are in step already. In a simulation of 16 to 256 random graphs with 20 kinds of nodes it was 23 to 31%, so it is worth another look once scenes have that many different graphs. The [cost model](./cost.md) then sees larger batches, and moved some work to the GPU which was as fast on the CPU |
+| Making every node wait as long as it can | More dispatches than before, 37 instead of 27 for an edit of the palace: what was in step at the start is not at the end |
 | Recording with `wgpu-hal`, to leave out barriers | It takes pipelines and bind groups of our own beside wgpu's. No gain was shown which is worth that |
 | Reading back in the middle of a flush to find a length | Line and Polyline did this once per node: 13 readbacks in one edit of the palace |
 | Polyline as a NURBS curve, instead of a kernel of its own | Never faster on the GPU: 1.4 against 1.8 ms at 4096 points. 25 to 50 times slower on the CPU |
