@@ -865,7 +865,7 @@ fn far_copies_keep_their_mix_of_colours() {
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let view = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1)
         * Mat4::look_at_rh(Vec3::new(90.0, 40.0, 60.0), Vec3::ZERO, Vec3::Y);
-    let (table, _) = forest(100, 700, 1.0);
+    let (table, _) = placed_twice(100, 700, 1.0);
     for (rows, in_places, seed) in [
         (twigs(70_000), 0, 0),
         (twigs(70_000), 0, 1),

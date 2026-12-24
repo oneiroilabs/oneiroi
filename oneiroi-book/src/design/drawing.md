@@ -137,7 +137,7 @@ much as before. This is the stochastic simplification of Cook et al. (2007).
   a pixel and left bare trees. Now they do so at a quarter of the size.
 - **Which ones stay has nothing to do with their colour.** It once followed from the same
   number which Random per Instance gives a material with seed 0, so far away only copies
-  with low numbers were left: a forest had darker leaves and pinker blossoms.
+  with low numbers were left, and with them only some of the colours.
 - **Only in values of 8192 copies or more.** Fewer cost little, and are more
   often things of their own, like the posts of a fence. Of entities which are
   drawn at once in Bevy, it is how many copies each of them has, so that a tree
