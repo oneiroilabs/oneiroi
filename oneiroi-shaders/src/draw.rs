@@ -16,7 +16,7 @@ use oneiroi_core::{
 };
 
 use super::{
-    AROUND, CLUSTER_COPIES, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, TREE_BINS, VISIBLE_HEADER,
+    AROUND, BLOCK_BINS, CLUSTER_COPIES, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER,
     WORKGROUPS_PER_ROW,
 };
 
@@ -50,7 +50,7 @@ const CLUSTER: &str = include_str!("wgsl/cluster.wgsl");
 const CLUSTER_FIND: &str = include_str!("wgsl/cluster_find.wgsl");
 const CLUSTER_SEEN: &str = include_str!("wgsl/cluster_seen.wgsl");
 const CHUNK_FIND: &str = include_str!("wgsl/chunk_find.wgsl");
-const TREES: &str = include_str!("wgsl/trees.wgsl");
+const BLOCKS: &str = include_str!("wgsl/blocks.wgsl");
 /// The lists of visible copies, see [`VISIBLE_HEADER`].
 pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
 const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
@@ -777,11 +777,11 @@ fn row_at(base: u32) -> {name} {{
 }
 
 /// What the shaders of copies which are places of a block read: like [`cull_inputs`].
-fn tree_inputs(out: &mut String, row: &TypeInfo) {
+fn block_inputs(out: &mut String, row: &TypeInfo) {
     let _ = writeln!(
         out,
         "{FRUSTUM}
-struct TreeChunks {{
+struct BlockChunks {{
     count: u32,
     rows: u32,
     share: f32,
@@ -789,7 +789,7 @@ struct TreeChunks {{
     step_back: u32,
 }}
 
-struct TreeArgs {{
+struct BlockArgs {{
     view_projection: mat4x4<f32>,
     sight: Sight,
     grid_scales: vec3<f32>,
@@ -805,10 +805,10 @@ struct TreeArgs {{
     vertices: u32,
     units: u32,
     clusters: u32,
-    chunks: TreeChunks,
+    chunks: BlockChunks,
 }}
 
-@group(0) @binding(1) var<uniform> args: TreeArgs;"
+@group(0) @binding(1) var<uniform> args: BlockArgs;"
     );
     row_inputs(out, row);
 }
@@ -816,51 +816,51 @@ struct TreeArgs {{
 /// The shader which culls copies which are places of a block, see
 /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places), and finds from which
 /// size on they are thinned out so that those which are drawn fit into
-/// [`TreeArgs::room`](super::TreeArgs::room).
+/// [`BlockArgs::room`](super::BlockArgs::room).
 ///
 /// Bound in group 0: bindings 0 and 2 to 4 are those of [`cull`], 1 a uniform
-/// [`TreeArgs`](super::TreeArgs), 5 what it keeps between its steps, of which the first
-/// [`TREE_CLEARED`](super::TREE_CLEARED) words are zero before, and 6 what
-/// [`tree_clusters`] found. In group 1, binding 0 are the arguments of the
+/// [`BlockArgs`](super::BlockArgs), 5 what it keeps between its steps, of which the first
+/// [`BLOCK_CLEARED`](super::BLOCK_CLEARED) words are zero before, and 6 what
+/// [`block_clusters`] found. In group 1, binding 0 are the arguments of the
 /// dispatch of the next step, three words which are zero before.
 ///
 /// Entry points, each in a pass of its own as it reads what the one before wrote:
 /// `cs_units`, `ceil(units / 64)` workgroups, wrapped at [`WORKGROUPS_PER_ROW`], `cs_fit`,
-/// a single one, `cs_spread` and `cs_leaves`, by the arguments of the one before. For a
+/// a single one, `cs_spread` and `cs_copies`, by the arguments of the one before. For a
 /// draw which does not look at patches `cs_finish` writes its arguments, a single one.
-pub fn trees() -> Result<String, ShaderError> {
+pub fn cull_blocks() -> Result<String, ShaderError> {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     declare(&mut wgsl, &mut Vec::new(), row);
-    tree_inputs(&mut wgsl, row);
+    block_inputs(&mut wgsl, row);
     let _ = writeln!(
         wgsl,
         "@group(0) @binding(3) var<storage, read_write> visible: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> indirect: array<u32>;
 
-const BINS: u32 = {TREE_BINS}u;
+const BINS: u32 = {BLOCK_BINS}u;
 {}
 {CLUSTER_SEEN}
-{TREES}",
+{BLOCKS}",
         visible_of(SEEN_FROM_FRONT)
     );
-    validate("trees", &wgsl)?;
+    validate("blocks", &wgsl)?;
     Ok(wgsl)
 }
 
 /// Finds the clusters of a block and then one around each of its chunks, which
-/// [`trees`] looks at.
+/// [`cull_blocks`] looks at.
 ///
-/// Bound in group 0: bindings 0 to 2 are those of [`trees`], and 6 is where they go,
+/// Bound in group 0: bindings 0 to 2 are those of [`cull_blocks`], and 6 is where they go,
 /// [`CLUSTER_WORDS`](super::CLUSTER_WORDS) each, those of the chunks last.
 ///
 /// Entry points: `cs_clusters`, a workgroup for each cluster, wrapped at
 /// [`WORKGROUPS_PER_ROW`], and then `cs_chunks`, `ceil(chunks / 64)`.
-pub fn tree_clusters() -> Result<String, ShaderError> {
+pub fn block_clusters() -> Result<String, ShaderError> {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     declare(&mut wgsl, &mut Vec::new(), row);
-    tree_inputs(&mut wgsl, row);
+    block_inputs(&mut wgsl, row);
     let _ = writeln!(
         wgsl,
         "@group(0) @binding(6) var<storage, read_write> clusters: array<Cluster>;
@@ -868,7 +868,7 @@ pub fn tree_clusters() -> Result<String, ShaderError> {
 {CLUSTER_FIND}
 {CHUNK_FIND}"
     );
-    validate("tree clusters", &wgsl)?;
+    validate("block clusters", &wgsl)?;
     Ok(wgsl)
 }
 

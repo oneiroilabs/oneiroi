@@ -1,5 +1,6 @@
 //! Draws values of the store as they are, without a mesh in between.
 
+mod blocks;
 mod bound;
 mod clusters;
 mod copies;
@@ -14,7 +15,6 @@ mod render;
 mod scatter;
 mod slices;
 mod times;
-mod trees;
 mod uniforms;
 mod view;
 mod work;

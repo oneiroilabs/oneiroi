@@ -198,10 +198,10 @@ pub struct CullArgs {
     pub sight: Sight,
 }
 
-/// The uniform of [`trees`](super::trees).
+/// The uniform of [`cull_blocks`](super::cull_blocks).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct TreeArgs {
+pub struct BlockArgs {
     /// Column-major, as WGSL wants it.
     pub view_projection: [[f32; 4]; 4],
     pub sight: Sight,
@@ -229,15 +229,15 @@ pub struct TreeArgs {
     pub units: u32,
     /// How many clusters the block has: those of the chunks are behind them.
     pub clusters: u32,
-    pub chunks: TreeChunks,
+    pub chunks: BlockChunks,
     pub _padding: [u32; 3],
 }
 
-/// How a block of copies is cut into chunks, which [`trees`](super::trees) looks at first,
-/// and in which order the copies of one are thinned out.
+/// How a block of copies is cut into chunks, which [`cull_blocks`](super::cull_blocks)
+/// looks at first, and in which order the copies of one are thinned out.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct TreeChunks {
+pub struct BlockChunks {
     /// How many there are.
     pub count: u32,
     /// How many rows each has, whole [clusters](CLUSTER_COPIES). The last ones of the last
@@ -251,8 +251,8 @@ pub struct TreeChunks {
     pub step_back: u32,
 }
 
-impl TreeChunks {
-    /// A sixteenth of them is a cluster, and that is the least which stays of far trees
+impl BlockChunks {
+    /// A sixteenth of them is a cluster, and that is the least which stays of far ones
     /// as long as there is room. Smaller chunks are looked at more often, larger ones
     /// say less of where their copies are.
     pub const MOST: u32 = 2048;
@@ -272,7 +272,7 @@ impl TreeChunks {
     }
 }
 
-/// [`TreeChunks::step`] and [`TreeChunks::step_back`] for chunks of 1, 2 and more
+/// [`BlockChunks::step`] and [`BlockChunks::step_back`] for chunks of 1, 2 and more
 /// clusters.
 static STEPS: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
     let steps = |rows: u32| {
@@ -298,22 +298,22 @@ static STEPS: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
             .expect("it shares no factor");
         (step, step_back)
     };
-    let clusters = 1..=TreeChunks::MOST / CLUSTER_COPIES;
+    let clusters = 1..=BlockChunks::MOST / CLUSTER_COPIES;
     clusters
         .map(|clusters| steps(clusters * CLUSTER_COPIES))
         .collect()
 });
 
-/// How many sizes [`trees`](super::trees) tells apart.
-pub const TREE_BINS: u32 = 64;
+/// How many sizes [`cull_blocks`](super::cull_blocks) tells apart.
+pub const BLOCK_BINS: u32 = 64;
 
-/// How many words of what [`trees`](super::trees) keeps between its steps are zero before,
-/// and are there besides its list.
-pub const TREE_CLEARED: u64 = 5 + TREE_BINS as u64;
+/// How many words of what [`cull_blocks`](super::cull_blocks) keeps between its steps are
+/// zero before, and are there besides its list.
+pub const BLOCK_CLEARED: u64 = 5 + BLOCK_BINS as u64;
 
-/// How many words the list of [`trees`](super::trees) takes for `units` units if `room`
-/// copies are drawn at most.
-pub fn tree_list_words(units: u32, room: u32) -> u64 {
+/// How many words the list of [`cull_blocks`](super::cull_blocks) takes for `units` units
+/// if `room` copies are drawn at most.
+pub fn block_list_words(units: u32, room: u32) -> u64 {
     let groups = u64::from(room.div_ceil(CLUSTER_COPIES)) + u64::from(units);
     u64::from(units) * 2 + groups * 3
 }

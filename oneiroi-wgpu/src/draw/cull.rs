@@ -5,12 +5,12 @@ use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, Sight, VISIBLE_HEADER};
 
 use super::{
     DrawStage,
+    blocks::BlockPipelines,
     bound::whole,
     copies::{Copied, CopiesAre},
     grids::{Grids, NO_GRIDS, most_looked_at},
     pipelines::Job,
     prepare::Preparing,
-    trees::TreePipelines,
     uniforms::UniformSlot,
     view::{CullBy, CullKey, CullWork, Draw, EachWork},
 };
@@ -44,7 +44,7 @@ pub(super) struct CullPipelines {
     /// For copies whose clusters are known.
     pub(super) cull_clustered: wgpu::ComputePipeline,
     /// For copies which are places of a block.
-    pub(super) trees: TreePipelines,
+    pub(super) blocks: BlockPipelines,
     /// What `cull_clustered` reads besides: the clusters.
     pub(super) clusters_layout: wgpu::BindGroupLayout,
     /// Finds the clusters of copies.
@@ -142,7 +142,7 @@ impl CullPipelines {
                 &[Some(&layout), Some(&clusters_layout)],
                 "cs_cull",
             ),
-            trees: TreePipelines::new(device, cache),
+            blocks: BlockPipelines::new(device, cache),
             finish: pipeline(&plain, &[Some(&layout)], "cs_finish"),
             find_clusters: pipeline(&find, &[Some(&find_layout)], "cs_clusters"),
             clusters_layout,
@@ -242,7 +242,7 @@ impl DrawStage {
         draw: &Draw,
     ) -> CullWork {
         if copied.are == CopiesAre::Blocks {
-            return CullWork::Trees(self.tree_work(preparing, copied, grids, draw));
+            return CullWork::Blocks(self.block_work(preparing, copied, grids, draw));
         }
         let index = preparing.index;
         let clusters = self.clusters(preparing, copied);
@@ -301,7 +301,7 @@ impl DrawStage {
                 &args,
                 &spheres,
             )),
-            (CopiesAre::Blocks, _) => unreachable!("trees are culled as such"),
+            (CopiesAre::Blocks, _) => unreachable!("blocks have shaders of their own"),
         };
         CullWork::Each(EachWork {
             bind_group,

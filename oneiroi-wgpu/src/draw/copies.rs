@@ -13,6 +13,7 @@ use crate::images::ImageId;
 
 use super::{
     DrawStage,
+    blocks::{MOST_SEEN, room_for},
     bound::{bound, whole},
     clusters::CopiesKey,
     cull::Culling,
@@ -20,7 +21,6 @@ use super::{
     material::ConstantRef,
     prepare::Preparing,
     scatter::reach,
-    trees::{MOST_SEEN, room_for},
     uniforms::{BufferRange, UniformSlot},
 };
 

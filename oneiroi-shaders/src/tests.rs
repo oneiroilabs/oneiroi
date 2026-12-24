@@ -247,7 +247,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             _padding
         }
     );
-    assert_same_layout!(&trees().unwrap(), TreeArgs {
+    assert_same_layout!(&cull_blocks().unwrap(), BlockArgs {
         view_projection, sight, grid_scales, most_looked_at, viewport, min_pixels, thin_pixels, rows_offset, rows,
         places_offset, room, slots, vertices, units, clusters, chunks; _padding
     });
@@ -366,12 +366,12 @@ fn all_copies_can_be_culled() {
         cull(culled).unwrap_or_else(|error| panic!("{culled:?}: {error}"));
     }
     clusters().unwrap();
-    trees().unwrap();
-    tree_clusters().unwrap();
+    cull_blocks().unwrap();
+    block_clusters().unwrap();
 }
 
-/// One copy taken for the neighbour of the block next to it would be a leaf at the wrong
-/// tree, so the places are checked around every place a block starts at.
+/// One copy taken for the neighbour of the block next to it would be a copy in the wrong
+/// place, so the places are checked around every place a block starts at.
 #[test]
 fn shares_find_the_place_of_every_copy() {
     const MOST: u32 = 1 << 22;
@@ -387,13 +387,13 @@ fn shares_find_the_place_of_every_copy() {
     }
 }
 
-/// A row which had no turn would be a leaf no far tree ever has, and one with two would
+/// A row which had no turn would be a copy no far block ever has, and one with two would
 /// be drawn twice.
 #[test]
 fn every_row_of_a_chunk_has_one_turn_to_stay() {
     for rows in [1, 50, 64, 65, 810, 1680, 2048, 2049, 2520, 4681, 100_000] {
-        let chunks = TreeChunks::of(rows);
-        assert!(chunks.rows <= TreeChunks::MOST && chunks.rows.is_multiple_of(CLUSTER_COPIES));
+        let chunks = BlockChunks::of(rows);
+        assert!(chunks.rows <= BlockChunks::MOST && chunks.rows.is_multiple_of(CLUSTER_COPIES));
         assert!(chunks.count * chunks.rows >= rows);
         assert!(
             (chunks.count - 1) * chunks.rows < rows,

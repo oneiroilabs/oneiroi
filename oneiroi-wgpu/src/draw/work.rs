@@ -10,14 +10,14 @@ use oneiroi_shaders::{
 
 use super::{
     DrawStage,
+    blocks::{BlockPipelines, BlockStep},
     counts::COUNTED_WORDS,
     cull::CullPipelines,
     lod::{Prepass, PrepassViews, ViewPrepass},
     pipelines::DrawKey,
     scatter::DISPATCH_WORDS,
     times::PassKind,
-    trees::{TreePipelines, TreeStep},
-    view::{CullBy, CullWork, EachWork, TreeWork, View},
+    view::{BlockWork, CullBy, CullWork, EachWork, View},
 };
 
 /// Workgroups for `count` of something, `per` in each, as many in one
@@ -69,21 +69,21 @@ impl DrawStage {
 
     /// Records the culling of places of blocks, each step of all of them in a pass: they
     /// wait for the step before once, and not each for the one before it.
-    fn record_trees<'a>(
+    fn record_blocks<'a>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        pipelines: &TreePipelines,
-        works: impl Iterator<Item = &'a TreeWork> + Clone,
+        pipelines: &BlockPipelines,
+        works: impl Iterator<Item = &'a BlockWork> + Clone,
     ) {
         for work in works.clone() {
             work.clear(encoder);
         }
-        for step in TreeStep::ALL {
+        for step in BlockStep::ALL {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(step.label()),
                 timestamp_writes: self.compute_times(PassKind::Cull, step.label()),
             });
-            if step == TreeStep::Units {
+            if step == BlockStep::Units {
                 for work in works.clone() {
                     work.record_clusters(&mut pass, pipelines);
                 }
@@ -128,17 +128,17 @@ impl DrawStage {
             }
             let each = culled.clone().filter_map(|(_, cull)| match cull {
                 CullWork::Each(each) => Some(each),
-                CullWork::Trees(_) => None,
+                CullWork::Blocks(_) => None,
             });
-            let trees = culled.filter_map(|(_, cull)| match cull {
-                CullWork::Trees(trees) => Some(trees),
+            let blocks = culled.filter_map(|(_, cull)| match cull {
+                CullWork::Blocks(blocks) => Some(blocks),
                 CullWork::Each(_) => None,
             });
             if each.clone().next().is_some() {
                 self.record_each(encoder, pipelines, each);
             }
-            if trees.clone().next().is_some() {
-                self.record_trees(encoder, &pipelines.trees, trees);
+            if blocks.clone().next().is_some() {
+                self.record_blocks(encoder, &pipelines.blocks, blocks);
             }
         }
 
