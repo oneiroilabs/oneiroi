@@ -90,6 +90,9 @@ only large copies have their patches looked at.
   enough.
 - **No grid has too few steps for the shape to be there.** A leaf which ends in a
   point both ways gets two, a tube four around. With one, nothing of them is left.
+  Patches without any size, which a sweep has where a cap or a joint of its scale
+  is not there, do not count: they looked like points and gave every tube with one
+  of them two steps along, so twice the triangles.
 - **All patches of a copy have the same steps,** so nothing cracks along their
   edges. Where an edge runs along one patch and across the next, both ways get as
   many steps.

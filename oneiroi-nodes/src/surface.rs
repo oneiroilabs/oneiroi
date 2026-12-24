@@ -118,10 +118,15 @@ const MOST_SEARCHED: usize = 64;
 /// See [`Drawable::detail`]: from the same lines and points as
 /// `lod_look` of the shaders, the edges of each patch and through its
 /// middle both ways, and with the same measures, `lod_edge_of` and
-/// `lod_twist`.
+/// `lod_twist`. A patch without any size leaves nothing to draw however few
+/// steps it gets, so it asks for none.
 fn details<S: Surface>(words: &[u32]) -> Option<PatchDetail> {
     let patches: &[S] = bytemuck::try_cast_slice(words).ok()?;
-    let mut details = patches.iter().map(patch_detail);
+    let there = |detail: &PatchDetail| {
+        // What is not a number is found in how it bends.
+        detail.longest_line != [0.0; 2] || detail.bend != [0.0; 2]
+    };
+    let mut details = patches.iter().map(patch_detail).filter(there);
     let first = details.next()?;
     let mut detail = details.fold(first, |all, detail| all.and(&detail));
     detail.crossed = patches.len() > MOST_SEARCHED || crossed(patches);
