@@ -61,9 +61,9 @@ fn quad_facing(index: u32, looking: vec3<f32>) -> f32 {
 // ones of one point of the shape, picked by the number of the copy among those which
 // are seen, more often one which faces the camera: together many copies look like
 // the shape does, and nothing has to be averaged before.
-fn quad_vertex(copy: u32, corner: vec2<u32>) -> VertexOutput {
+fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
     let first = copy * copy_args.slots;
-    var shape = element(first);
+    let shape = element(first);
     let center = placed_position(shape, shape_quad.center.xyz);
     let half_length = shape_quad.center.w;
     let end = placed_position(shape, shape_quad.center.xyz + shape_quad.axis.xyz * half_length);
@@ -94,10 +94,7 @@ fn quad_vertex(copy: u32, corner: vec2<u32>) -> VertexOutput {
         facing_seen += select(0.0, abs(quad_facing(i, local)), (seen >> i & 1u) != 0u);
     }
     if (facing_seen == 0.0) {
-        // All corners of its triangles in the same place.
-        var none: VertexOutput;
-        none.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        return none;
+        return QuadCorner(vec3<f32>(0.0), vec2<f32>(0.0), first, false);
     }
 
     let grown = whole / (half_length * half_length);
@@ -133,16 +130,6 @@ fn quad_vertex(copy: u32, corner: vec2<u32>) -> VertexOutput {
         }
     }
     let at = shape_quad.points[picked].w;
-    shape = element(first + (at >> 16u));
     let uv = vec2<f32>(vec2<u32>(at >> 8u, at) & vec2<u32>(0xffu)) / 256.0;
-    let point = surface_point(shape, uv);
-
-    var out: VertexOutput;
-    out.position = args.view_projection * vec4<f32>(position, 1.0);
-    out.normal = point.normal;
-    out.detail = 0.0;
-    out.meshlet = first;
-    material_vertex(&out, shape, uv, point);
-    material_place(&out, position);
-    return out;
+    return QuadCorner(position, uv, first + (at >> 16u), true);
 }

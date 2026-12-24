@@ -546,17 +546,22 @@ fn look_from_afar<S: Shape>(
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(shape);
     let detail = (drawable.detail)(&shape);
     let (_, radius) = (drawable.bounds)(&shape).unwrap();
-    // From 4 to 11 pixels large from 60 away, all turned about the same way: colours
-    // which belong to another side of the shape would show.
+    // Below 12 pixels large from 60 away, but hardly any so small that it is thinned
+    // out. All turned about the same way: colours which belong to another side of the
+    // shape would show.
     let mut rows = sheets();
     let count = rows.len();
     for (index, row) in rows.iter_mut().enumerate() {
         let transform = &mut row.transform;
-        transform.scale = (0.4 + 0.5 * index as f32 / count as f32) / radius;
+        transform.scale = (0.65 + 0.25 * index as f32 / count as f32) / radius;
         transform.offset *= Vec3::new(4.0, 4.0, 2.0);
         let turn = Vec3::from_slice(&transform.rotation[..3]) * 0.4;
         transform.rotation = Quat::from_scaled_axis(turn).into();
     }
+    // Few copies are never quads: many more are behind the camera.
+    let mut behind = rows[0];
+    behind.transform.offset = Vec3::Z * 1e4;
+    rows.resize(count + (1 << 13), behind);
     let mut scene = Scene::new(device, queue, drawable, &rows, shape);
     let light = |scene: &Scene, view: Mat4| {
         let drawn = scene.draw(view, detail.filter(|_| scene.finer == 1));
@@ -584,9 +589,9 @@ fn look_from_afar<S: Shape>(
              {quads_color:.3} instead of {color:.3}",
         );
         assert!(covered > 0.03, "{name}: little was drawn");
-        // Some are close enough for more.
-        let quads = 2 * count as u32;
-        assert!(drawn.triangles < quads * 5 / 4, "{name}: few are quads");
+        // Some are close enough for more, and a few are thinned out.
+        let each = drawn.triangles as f32 / count as f32;
+        assert!((1.5..3.0).contains(&each), "{name}: {each} triangles each");
         assert!((0.93..1.15).contains(&ratio), "{name}: covers {ratio}");
         let off = (quads_color - color).abs().max_element();
         assert!(off < 0.1, "{name}: {quads_color} instead of {color}");

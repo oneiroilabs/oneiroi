@@ -171,6 +171,14 @@ colour of their shape.
   That took 2 to 10 ms at first, which is a lot while someone drags a slider. Now
   it is about 1 ms on a slow machine: 32 pixels each way are enough to see what
   hides what, and the picture from behind is the one from the front.
+- **Only in values of 8192 copies or more,** like thinning out. Quads take the place of a
+  grid, so what is larger than 12 pixels may get a finer one than before. In the palace,
+  which has few small copies, that was half as many triangles again.
+- **A quad is an ordinary point of its shape, put elsewhere.** The vertex shader finds
+  which point and where, and then goes on as for any patch. The first version worked out
+  the whole vertex on its own, and the same shader needs its registers for every copy:
+  194 instead of 118 in the palace, so half as many threads at once, and 7% more time for
+  its draw.
 - **Not used** for shapes of more than 64 patches or of several groups, and not for
   values in many places, as in Bevy and Godot, which would each need their own.
 
@@ -179,6 +187,14 @@ darker, and it looked like a mistake of theirs. Against a picture with 16 times 
 pixels, the quads are right to 1%, and it is the shapes drawn as they are which come out
 4% too bright. While the camera turns by less than a pixel per frame, trees change
 20% less from frame to frame than they did, and grass as much.
+
+On an RX 7800 XT with the clock held, 1440p, in µs:
+
+| Scene | Frame before | After | Triangles before | After |
+|---|---:|---:|---:|---:|
+| Forest of 800 trees, from within | 4153 | 1670 | 10.2 M | 1.4 M |
+| The same from above | 2703 | 1038 | 6.2 M | 0.5 M |
+| Meadow | 1066 | 853 | 1.5 M | 0.8 M |
 
 ## Many copies at once
 

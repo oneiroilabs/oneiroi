@@ -9,7 +9,7 @@ use oneiroi_core::node::PatchDetail;
 
 use oneiroi_shaders::{LOD_GRID_CELLS, LOD_GRIDS};
 
-use super::{copies::Copied, lod::MOST_LOOKED_AT};
+use super::{copies::Copied, cull::THIN_COPIES, lod::MOST_LOOKED_AT};
 
 pub(super) const GRIDS: usize = LOD_GRIDS as usize;
 
@@ -26,7 +26,9 @@ const LEAST_GAIN: f32 = 2.0;
 
 /// Copies up to so many pixels across are drawn as a single quad each, if there is one
 /// for their shape. From 12 to 24 pixels on hardly any copy is left which costs much,
-/// and quads begin to show: see the design of drawing in the book.
+/// and quads begin to show: see the design of drawing in the book. Only from
+/// [`THIN_COPIES`] on: quads take the place of a grid, so a few larger copies would get
+/// more triangles than the quads save.
 const QUAD_PIXELS: f32 = 12.0;
 
 /// A grid of steps, and how large a copy it is fine enough for.
@@ -151,7 +153,9 @@ impl Grids {
             .then(|| Self::new(detail, error, 1 << max_level))
             .flatten()
             .map(|grids| match (copied.quad, copied.spheres) {
-                (Some(_), [sphere]) if sphere[3] > 0.0 => grids.with_quads(sphere[3]),
+                (Some(_), [sphere]) if sphere[3] > 0.0 && copied.together() >= THIN_COPIES => {
+                    grids.with_quads(sphere[3])
+                }
                 _ => grids,
             })
     }

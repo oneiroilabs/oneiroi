@@ -21,7 +21,7 @@ const THIN_PIXELS: f32 = 6.0;
 
 /// Fewer copies than that are all drawn. They take little time, and are more
 /// often things of their own, like the posts of a fence, than leaves.
-const THIN_COPIES: u32 = 1 << 13;
+pub(super) const THIN_COPIES: u32 = 1 << 13;
 
 /// The pipelines which find the copies worth drawing, see
 /// [`cull`](oneiroi_shaders::cull). The same for every type.

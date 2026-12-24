@@ -178,12 +178,23 @@ const LOD_PREPASS: &str = include_str!("wgsl/lod_prepass.wgsl");
 
 const LOD_VERTEX: &str = include_str!("wgsl/lod_vertex.wgsl");
 
+/// A corner of the quad of a copy: where it is, and the point of the shape it takes
+/// everything else from.
+const QUAD_CORNER: &str = "
+struct QuadCorner {
+    position: vec3<f32>,
+    uv: vec2<f32>,
+    element: u32,
+    // Not if only the back of the shape is seen, which is not drawn.
+    there: bool,
+}
+";
+
 /// Copies which are a single quad, for [`draws_quads`].
 const QUAD: &str = include_str!("wgsl/quad.wgsl");
 const NO_QUAD: &str = "
-fn quad_vertex(copy: u32, corner: vec2<u32>) -> VertexOutput {
-    var none: VertexOutput;
-    return none;
+fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
+    return QuadCorner();
 }
 ";
 
@@ -341,6 +352,7 @@ fn lod_render(
         }
     }
     if method == LodMethod::VertexPulling {
+        let _ = writeln!(out, "{QUAD_CORNER}");
         match draws_quads(drawable, method) {
             true => {
                 let _ = writeln!(
