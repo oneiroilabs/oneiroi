@@ -275,6 +275,33 @@ more are seen it thins them out until they fit. Four passes do that:
 - **The block's clusters are found by each view,** as they are a workgroup for 64 leaves
   of one tree. So a forest has them even while its trees are dragged.
 - **Places are no longer drawn in parts,** as their rows fit into a binding.
+- **The colours of far trees are no longer biased.** The number which said which leaves
+  stay was also the one Random per Instance gives a material with seed 0. So far
+  trees kept the leaves with low numbers: too dark, with blossoms too pink. A rank knows
+  nothing of that number. Leaves are now 7% too light and blossoms 2%, against a picture
+  with nine times the pixels. Before, leaves were 7% and blossoms 13% too dark.
+
+On an RX 7800 XT at held clocks, against room for every copy:
+
+| Scene | Culling before | After | Frame before | After |
+|---|---:|---:|---:|---:|
+| Forest from above | 189 µs | 80 µs | 2.69 ms | 2.59 ms |
+| Forest close by | 195 µs | 93 µs | 4.09 ms | 4.03 ms |
+| 50 by 50 trees of each kind, from above | 895 µs | 209 µs | 8.37 ms | 7.75 ms |
+| Meadow | 56 µs | 5 µs | 1.05 ms | 0.99 ms |
+| Palace | 61 µs | 3 µs | 0.222 ms | 0.161 ms |
+
+The forests count the waits between their passes. The other two win because the dispatch
+for the arguments of an indirect draw is gone.
+
+| GPU memory of the editor's frame | Before | After |
+|---|---:|---:|
+| 20 by 20 trees of each kind | 1.5 GiB | 1.2 GiB |
+| 50 by 50 | 3.5 GiB | 2.3 GiB |
+| 100 by 100 | 9.5 GiB | 2.5 GiB |
+
+100 by 100 trees lost most of the far ones before. Now all of them are there, so
+their draw pass has more to do.
 
 ## Values larger than a binding
 
