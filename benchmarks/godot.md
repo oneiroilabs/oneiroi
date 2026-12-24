@@ -5,6 +5,35 @@ What drawing our surfaces through Godot's own passes costs. Newest first.
 prototype are in `oneiroi-godot-spike/project` on the branch
 `claude/project-thread-ehlzpv`.
 
+## 2026-12-24: materials which only differ in values
+
+RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release. Before is `6223001`, after
+`4293e6d`. Medians of 3 rounds in ms, builds and drivers taking turns.
+
+| Scene, sun with shadows | Driver | Frame | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|---|
+| One sphere, moving | Vulkan | 0.501 → 0.522 | - | 0.030 → 0.031 | - | 0.227 → 0.228 |
+| | D3D12 | 0.563 → 0.560 | 0.038 → 0.038 | 0.033 → 0.033 | - | 0.273 → 0.273 |
+| 500 spheres, moving | Vulkan | 0.586 → 0.586 | 0.032 → 0.032 | 0.058 → 0.059 | 0.081 → 0.081 | 0.178 → 0.178 |
+| | D3D12 | 0.679 → 0.685 | 0.043 → 0.043 | 0.060 → 0.060 | 0.090 → 0.091 | 0.247 → 0.248 |
+| 500 spheres, each its own color, moving | Vulkan | 19.764 → 0.588 | 2.237 → 0.032 | 1.362 → 0.059 | 2.322 → 0.081 | 1.370 → 0.180 |
+| | D3D12 | fails → 0.648 | 0.041 | 0.058 | 0.082 | 0.239 |
+| The same as meshes of Godot | Vulkan | 1.153 → 1.127 | - | 0.230 → 0.228 | 0.273 → 0.270 | 0.385 → 0.382 |
+| | D3D12 | 1.161 → 1.168 | - | 0.229 → 0.231 | 0.266 → 0.268 | 0.434 → 0.438 |
+| Palace, moving | Vulkan | 1.038 → 0.943 | 0.102 → 0.099 | 0.069 → 0.071 | 0.190 → 0.190 | 0.319 → 0.303 |
+| | D3D12 | 1.156 → 1.130 | 0.108 → 0.106 | 0.077 → 0.077 | 0.276 → 0.268 | 0.379 → 0.371 |
+| Meadow, moving | Vulkan | 6.359 → 6.329 | 2.033 → 2.039 | 0.646 → 0.650 | 1.661 → 1.657 | 1.633 → 1.584 |
+| | D3D12 | 6.317 → 6.281 | 2.016 → 2.019 | 0.658 → 0.657 | 1.649 → 1.652 | 1.614 → 1.578 |
+| Meadow, still | Vulkan | 4.406 → 4.365 | - | 0.668 → 0.669 | 1.748 → 1.735 | 1.665 → 1.608 |
+| | D3D12 | 4.366 → 4.318 | - | 0.671 → 0.667 | 1.741 → 1.734 | 1.644 → 1.598 |
+
+- Before, 500 colors did not work at all with D3D12: every node bound its own buffers, for
+  which the descriptor heap of Godot has no room.
+- Draws: 7500 → 15 for the colored spheres, 165 → 120 in the meadow, 225 → 195 in the palace.
+- No pass got more than 3 % slower, so nothing was captured. The frame of one sphere on
+  Vulkan is 0.02 ms longer while its passes are the same, which was not looked into. The
+  frames of the palace before were noisy: go by its passes.
+
 ## 2026-12-24: nodes which look alike are one draw
 
 RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release, sun with shadows, camera
