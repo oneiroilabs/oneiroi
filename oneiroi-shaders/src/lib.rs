@@ -33,7 +33,10 @@ pub use draw::{
     MATERIAL_PAGES_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake, clusters, cull, cull_around,
     draw, draw_with, probe_surface,
 };
-pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
+pub use lod::{
+    LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, QUAD_BINDING, draw_lod, draw_lod_with,
+    draws_quads,
+};
 pub use pieces::{
     PIECE_SIZES, PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, PLACES_ACROSS, PieceShader,
     draw_pieces,

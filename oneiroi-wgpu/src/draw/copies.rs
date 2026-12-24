@@ -1,11 +1,11 @@
 //! Copies: what is drawn of them, and what their shaders bind.
 
 use oneiroi_core::{
-    node::PatchDetail,
+    node::{PatchDetail, ShapeQuad},
     store::{Handle, MOST_BOUND_WORDS},
     types::{CopyRow, DataType},
 };
-use oneiroi_shaders::{CLUSTER_COPIES, CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS};
+use oneiroi_shaders::{CLUSTER_COPIES, CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS, eye_of};
 
 use crate::images::ImageId;
 
@@ -139,6 +139,9 @@ pub struct CopiedShape<'a> {
     /// which lets small copies be drawn without looking at their patches
     /// first. `None` looks at all of them.
     pub detail: Option<PatchDetail>,
+    /// [`Drawable::quad`](oneiroi_core::node::Drawable::quad), which lets the
+    /// smallest copies be drawn as a single quad each. Only for a single group.
+    pub quad: Option<&'a ShapeQuad>,
     /// How many elements its longest group has.
     pub slots: u32,
 }
@@ -160,8 +163,9 @@ pub(super) struct Copied<'a> {
     elements: u32,
     /// How many elements all groups have together.
     pub(super) in_groups: u32,
-    spheres: &'a [[f32; 4]],
+    pub(super) spheres: &'a [[f32; 4]],
     pub(super) detail: Option<PatchDetail>,
+    pub(super) quad: Option<&'a ShapeQuad>,
     pub(super) places_offset: u32,
     pub(super) values_offset: u32,
     /// 0 if nothing is placed.
@@ -195,6 +199,7 @@ impl<'a> Copied<'a> {
             in_groups: shape.elements.1.len / words,
             spheres: shape.spheres,
             detail: shape.detail,
+            quad: shape.quad.filter(|_| shape.spheres.len() == 1),
             places_offset: 0,
             values_offset: 0,
             rows_each: 0,
@@ -219,6 +224,7 @@ impl<'a> Copied<'a> {
             in_groups: places.elements_in_groups,
             spheres: places.spheres,
             detail: places.detail,
+            quad: None,
             places_offset: places.places.offset,
             values_offset,
             rows_each: places.rows_each,
@@ -237,6 +243,8 @@ pub(super) struct CopyBindings {
     args: BufferRange,
     /// Where the culling puts the copies which are seen.
     visible: wgpu::Buffer,
+    /// The [`ShapeQuad`], for a shader which [draws quads](oneiroi_shaders::draws_quads).
+    pub(super) quad: wgpu::Buffer,
 }
 
 impl CopyBindings {
@@ -287,7 +295,9 @@ impl DrawStage {
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
             full: (copied.in_groups == copied.slots * copied.group_count.max(1)) as u32,
-            _padding: [0; 2],
+            quads: grids.is_some_and(|grids| grids.quads) as u32,
+            _padding: 0,
+            eye: eye_of(preparing.view.view_projection),
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let culling = self.views[preparing.index]
@@ -300,11 +310,15 @@ impl DrawStage {
             copied.spheres.len(),
         );
         culling.upload(preparing.queue, copied.spheres);
+        if let Some(quad) = copied.quad {
+            culling.upload_quad(preparing.queue, quad);
+        }
         CopyBindings {
             rows: copied.rows.0.clone(),
             groups: copied.groups.0.clone(),
             args,
             visible: culling.visible.clone(),
+            quad: culling.quad.clone(),
         }
     }
 }

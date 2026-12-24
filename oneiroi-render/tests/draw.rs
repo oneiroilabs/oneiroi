@@ -1913,6 +1913,7 @@ impl Scene {
                 groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
                 spheres: &spheres,
                 detail: (drawable.detail)(&shape),
+                quad: None,
                 slots,
             },
             min_pixels,

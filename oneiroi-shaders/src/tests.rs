@@ -145,6 +145,7 @@ fn surface_at(shape: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
 ",
     bounds: |_| None,
     detail: |_| None,
+    quad: |_| None,
     split: false,
     meters: false,
     scatter: None,
@@ -220,7 +221,9 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             places_offset,
             values_offset,
             rows_each,
-            full;
+            full,
+            quads,
+            eye;
             _padding
         }
     );

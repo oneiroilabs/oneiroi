@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use oneiroi_core::{
-    node::{Drawable, Topology},
+    node::{Drawable, QUAD_POINTS, QUAD_VIEWS, Topology},
     wgsl::{PCG, ShaderError, bindless, validate_with},
 };
 
@@ -178,6 +178,24 @@ const LOD_PREPASS: &str = include_str!("wgsl/lod_prepass.wgsl");
 
 const LOD_VERTEX: &str = include_str!("wgsl/lod_vertex.wgsl");
 
+/// Copies which are a single quad, for [`draws_quads`].
+const QUAD: &str = include_str!("wgsl/quad.wgsl");
+const NO_QUAD: &str = "
+fn quad_vertex(copy: u32, corner: vec2<u32>) -> VertexOutput {
+    var none: VertexOutput;
+    return none;
+}
+";
+
+/// Where a uniform of a [`ShapeQuad`] is bound, for what [`draws_quads`].
+pub const QUAD_BINDING: u32 = 10;
+
+/// Whether the shader which draws `drawable` can draw copies as a single quad each:
+/// not the ones of many values, which would each need a [`ShapeQuad`].
+pub fn draws_quads(drawable: &Drawable, method: LodMethod) -> bool {
+    method == LodMethod::VertexPulling && drawable.ty.prototype.is_some() && !drawable.placed
+}
+
 const LOD_MESH: &str = include_str!("wgsl/lod_mesh.wgsl");
 
 /// What the draw shaders read of the prepass.
@@ -320,6 +338,22 @@ fn lod_render(
         Some(material) => material_fragment(out, material),
         None => {
             let _ = writeln!(out, "{LOD_FRAGMENT}");
+        }
+    }
+    if method == LodMethod::VertexPulling {
+        match draws_quads(drawable, method) {
+            true => {
+                let _ = writeln!(
+                    out,
+                    "const QUAD_POINTS: u32 = {QUAD_POINTS}u;
+const QUAD_VIEWS: u32 = {QUAD_VIEWS}u;
+@group(0) @binding({QUAD_BINDING}) var<uniform> shape_quad: ShapeQuad;
+{QUAD}"
+                );
+            }
+            false => {
+                let _ = writeln!(out, "{NO_QUAD}");
+            }
         }
     }
     let _ = write!(

@@ -79,6 +79,10 @@ struct Scene<'a> {
     error: f32,
     /// See [`Copies::key`]: with it, clusters of the copies are looked at first.
     known: bool,
+    /// Whether the smallest copies are a single quad each.
+    quads: bool,
+    /// How many times as many pixels the picture has each way.
+    finer: u32,
 }
 
 impl<'a> Scene<'a> {
@@ -110,6 +114,8 @@ impl<'a> Scene<'a> {
             places: None,
             error: 1.0,
             known: false,
+            quads: false,
+            finer: 1,
         }
     }
 
@@ -146,6 +152,7 @@ impl<'a> Scene<'a> {
     }
 
     fn draw(&self, view_projection: Mat4, detail: Option<PatchDetail>) -> Drawn {
+        let (width, height) = (WIDTH * self.finer, HEIGHT * self.finer);
         let mut renderer = Renderer::new(self.device, FORMAT);
         let view = DrawView {
             view_projection,
@@ -157,7 +164,7 @@ impl<'a> Scene<'a> {
             auto: Some(AutoDetail {
                 error: self.error,
                 max_level: 6,
-                viewport: (WIDTH as f32, HEIGHT as f32),
+                viewport: (width as f32, height as f32),
                 colors: LodColors::Shaded,
                 count: true,
             }),
@@ -186,8 +193,8 @@ impl<'a> Scene<'a> {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
-                width: WIDTH,
-                height: HEIGHT,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -200,7 +207,7 @@ impl<'a> Scene<'a> {
         let target = texture.create_view(&Default::default());
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: (WIDTH * HEIGHT * 4) as u64,
+            size: (width * height * 4) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -224,15 +231,17 @@ impl<'a> Scene<'a> {
         renderer.look_from(
             self.device,
             self.queue,
-            (WIDTH, HEIGHT),
+            (width, height),
             view.view_projection,
             None,
         );
+        let quad = (self.drawable.quad)(&self.shape).filter(|_| self.quads);
         let shape = CopiedShape {
             elements: (&self.shape_page, handle(self.shape.len() as u32)),
             groups: (&groups_page, handle(self.offsets.len() as u32)),
             spheres: &spheres,
             detail,
+            quad: quad.as_ref(),
             slots: groups().map(|group| group.end - group.start).max().unwrap(),
         };
         let (drawable, source) = match &self.places {
@@ -281,7 +290,7 @@ impl<'a> Scene<'a> {
                 0,
                 self.device,
                 self.queue,
-                (WIDTH, HEIGHT),
+                (width, height),
                 &drawable,
                 source,
                 &view,
@@ -305,7 +314,7 @@ impl<'a> Scene<'a> {
                 buffer: &staging,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(WIDTH * 4),
+                    bytes_per_row: Some(width * 4),
                     rows_per_image: None,
                 },
             },
@@ -490,6 +499,97 @@ fn compare<S: Shape>(
                 "{name}: {off_some} pixels off instead of {off_all} of {covered}"
             );
         }
+    }
+}
+
+/// A bowl as deep as it is wide: from most sides its rim hides a part of its inside.
+fn bowl() -> [NurbsPatch; 4] {
+    let ring = |angle: f32, radius: f32, height: f32| {
+        Vec3::new(angle.cos() * radius, height, angle.sin() * radius)
+    };
+    std::array::from_fn(|side| {
+        let points = std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                let angle = (side as f32 + i as f32 / 3.0) * std::f32::consts::FRAC_PI_2;
+                let (radius, height) = [(0.05, 0.0), (0.7, 0.0), (1.0, 0.5), (1.0, 1.6)][j];
+                ring(angle, radius, height).extend(1.0)
+            })
+        });
+        NurbsPatch::new(points, [0.0, 1.0], [0.0, 1.0])
+    })
+}
+
+/// Together, copies which are a quad each cover as much as the shape and have its
+/// colours, against a picture with 16 times as many pixels.
+#[test]
+fn quads_look_like_the_shape_from_afar() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    look_from_afar(&device, &queue, &registry, "leaf", &leaf());
+    look_from_afar(&device, &queue, &registry, "bowl", &bowl());
+    look_from_afar(&device, &queue, &registry, "rod", &rod());
+    let torus = Torus::at(Frame::IDENTITY, 1.0, 0.4);
+    look_from_afar(&device, &queue, &registry, "torus", &[torus]);
+}
+
+fn look_from_afar<S: Shape>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    registry: &NodeRegistry,
+    name: &str,
+    shape: &[S],
+) {
+    let drawable = registry.drawable(&S::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(shape);
+    let detail = (drawable.detail)(&shape);
+    let (_, radius) = (drawable.bounds)(&shape).unwrap();
+    // From 4 to 11 pixels large from 60 away, all turned about the same way: colours
+    // which belong to another side of the shape would show.
+    let mut rows = sheets();
+    let count = rows.len();
+    for (index, row) in rows.iter_mut().enumerate() {
+        let transform = &mut row.transform;
+        transform.scale = (0.4 + 0.5 * index as f32 / count as f32) / radius;
+        transform.offset *= Vec3::new(4.0, 4.0, 2.0);
+        let turn = Vec3::from_slice(&transform.rotation[..3]) * 0.4;
+        transform.rotation = Quat::from_scaled_axis(turn).into();
+    }
+    let mut scene = Scene::new(device, queue, drawable, &rows, shape);
+    let light = |scene: &Scene, view: Mat4| {
+        let drawn = scene.draw(view, detail.filter(|_| scene.finer == 1));
+        let linear = |byte: u8| ((f32::from(byte) / 255.0 + 0.055) / 1.055).powf(2.4);
+        let colors = drawn.pixels.iter().filter(|pixel| pixel[..3] != [0; 3]);
+        let sum = colors.fold(Vec4::ZERO, |sum, pixel| {
+            sum + Vec4::new(linear(pixel[0]), linear(pixel[1]), linear(pixel[2]), 1.0)
+        });
+        // The part of the picture which is covered, and the colour there.
+        let covered = sum.w / drawn.pixels.len() as f32;
+        (covered, sum.truncate() / sum.w, drawn)
+    };
+    for eye in [Vec3::Z, Vec3::new(1.0, 0.3, 1.0), Vec3::new(0.2, 1.0, 0.3)] {
+        let eye = eye.normalize() * 60.0;
+        let view = Mat4::perspective_infinite_reverse_rh(0.9, WIDTH as f32 / HEIGHT as f32, 0.01)
+            * Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
+        (scene.finer, scene.quads, scene.error) = (4, false, 0.2);
+        let (covered, color, _) = light(&scene, view);
+        (scene.finer, scene.error) = (1, 0.5);
+        scene.quads = true;
+        let (quads, quads_color, drawn) = light(&scene, view);
+        let ratio = quads / covered;
+        eprintln!(
+            "{name} from {eye:.0}: covers {covered:.4}, as quads {ratio:.3} times that, in \
+             {quads_color:.3} instead of {color:.3}",
+        );
+        assert!(covered > 0.03, "{name}: little was drawn");
+        // Some are close enough for more.
+        let quads = 2 * count as u32;
+        assert!(drawn.triangles < quads * 5 / 4, "{name}: few are quads");
+        assert!((0.93..1.15).contains(&ratio), "{name}: covers {ratio}");
+        let off = (quads_color - color).abs().max_element();
+        assert!(off < 0.1, "{name}: {quads_color} instead of {color}");
     }
 }
 

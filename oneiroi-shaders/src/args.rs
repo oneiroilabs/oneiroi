@@ -68,7 +68,12 @@ pub struct CopyArgs {
     pub rows_each: u32,
     /// Not zero if every group has as many elements as the longest.
     pub full: u32,
-    pub _padding: [u32; 2],
+    /// Not zero if the first of the grids is a single quad for each copy instead, see
+    /// [`ShapeQuad`](oneiroi_core::node::ShapeQuad).
+    pub quads: u32,
+    pub _padding: u32,
+    /// Where it is looked at from, see [`eye_of`](crate::eye_of).
+    pub eye: [f32; 4],
 }
 
 /// Where one of the [placed](oneiroi_core::node::Drawable::placed) values is.

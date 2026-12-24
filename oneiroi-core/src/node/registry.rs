@@ -224,6 +224,53 @@ impl PatchDetail {
     }
 }
 
+/// How many points of a shape stand for all of it, see [`ShapeQuad::points`].
+pub const QUAD_POINTS: usize = 16;
+
+/// How many directions there are each way in [`ShapeQuad::seen`].
+pub const QUAD_VIEWS: usize = 9;
+
+/// How many vectors [`ShapeQuad::seen`] is.
+const QUAD_SEEN: usize = (QUAD_VIEWS * QUAD_VIEWS).div_ceil(4);
+
+/// A shape as a single quad, which stands for a copy of a few pixels: `quad.wgsl` of
+/// the shaders reads it as it is. Its length is the one of the shape, its width what
+/// it takes to cover as much, and its colour the one of a point of the shape, another
+/// one for each copy.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ShapeQuad {
+    /// The middle of the shape, and half its length.
+    pub center: [f32; 4],
+    /// The way it is longest, and how much of its area each of `points` stands for.
+    pub axis: [f32; 4],
+    /// Points spread evenly over its area: the bits of the normal, then the number of
+    /// the patch in the upper half, and `u` and `v` on it in 256ths.
+    pub points: [[u32; 4]; QUAD_POINTS],
+    /// What is seen of it from [`QUAD_VIEWS`] by as many directions, a word for each,
+    /// see [`Self::seen_from`].
+    pub seen: [[u32; 4]; QUAD_SEEN],
+}
+
+impl ShapeQuad {
+    /// [`Self::seen`] of what [`Self::seen_from`] says for each direction.
+    pub fn pack(seen: &[(u16, f32); QUAD_VIEWS * QUAD_VIEWS]) -> [[u32; 4]; QUAD_SEEN] {
+        let mut packed = [[0; 4]; QUAD_SEEN];
+        for (node, (points, part)) in seen.iter().enumerate() {
+            let part = (part * f32::from(u16::MAX)).round() as u32;
+            packed[node / 4][node % 4] = u32::from(*points) | part << 16;
+        }
+        packed
+    }
+
+    /// From direction `node`: which of the points are not behind another part of the
+    /// shape, a bit for each. Then how much of the area which faces there is not.
+    pub fn seen_from(&self, node: usize) -> (u16, f32) {
+        let seen = self.seen[node / 4][node % 4];
+        (seen as u16, (seen >> 16) as f32 / f32::from(u16::MAX))
+    }
+}
+
 /// How patches look with a single step both ways, see
 /// [`PatchDetail::single_step`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -257,6 +304,9 @@ pub struct Drawable {
     /// `draw_lod` of oneiroi-shaders finds it for a single one. `None`
     /// where there is nothing to find.
     pub detail: fn(words: &[u32]) -> Option<PatchDetail>,
+    /// How a copy of all of `words` is drawn where it is a few pixels large. `None`
+    /// where it has to be drawn as it is.
+    pub quad: fn(words: &[u32]) -> Option<ShapeQuad>,
     /// Whether a patch of a surface may be drawn as several, as many as
     /// it looks like it needs where it is drawn: one far away, more up
     /// close. Its WGSL then has

@@ -30,6 +30,10 @@ struct CopyArgs {
     rows_each: u32,
     // Whether every group has as many elements as the longest.
     full: u32,
+    // Whether the first of the grids is a single quad for each copy instead, see
+    // `quad.wgsl`, and where all of it is looked at from.
+    quads: u32,
+    eye: vec4<f32>,
 }
 
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;

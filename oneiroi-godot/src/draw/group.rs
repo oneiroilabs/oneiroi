@@ -296,7 +296,9 @@ impl Group {
             values_offset,
             rows_each: shapes.rows_each,
             full: 0,
-            _padding: [0; 2],
+            quads: 0,
+            _padding: 0,
+            eye: [0.0; 4],
         };
         for surface in self.surfaces.iter().flatten() {
             surface.set_copies(rd, &args, &shapes.spheres);

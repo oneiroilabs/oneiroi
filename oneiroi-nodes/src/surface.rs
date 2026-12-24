@@ -16,6 +16,8 @@ use oneiroi_core::{
 
 use crate::{generic::variant, parallel};
 
+mod quad;
+
 describe_trait! {
     /// A surface kept exact instead of as triangles. It gets as fine as it
     /// has to be where it is drawn or turned into a mesh.
@@ -327,6 +329,7 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
         wgsl: <S as Surface>::WGSL,
         bounds: bounds::<S>,
         detail: details::<S>,
+        quad: quad::quad::<S>,
         split: S::SPLIT,
         meters: S::METERS,
         scatter: None,

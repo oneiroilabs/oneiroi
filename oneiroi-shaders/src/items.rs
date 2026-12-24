@@ -6,7 +6,7 @@ use std::{ops::Range, sync::Arc};
 use oneiroi_core::{
     engine::{Engine, Executor, Instance},
     material::{BakePlan, MaterialSettings, TextureDecl},
-    node::{Drawable, NodeRegistry, PatchDetail, Topology},
+    node::{Drawable, NodeRegistry, PatchDetail, ShapeQuad, Topology},
     store::{ContentKey, Handle},
     types::TypeInfo,
 };
@@ -138,6 +138,8 @@ pub struct ShapeSummary {
     pub spheres: Vec<[f32; 4]>,
     /// See [`Drawable::detail`].
     pub detail: Option<PatchDetail>,
+    /// See [`Self::with_quad`].
+    pub quad: Option<Box<ShapeQuad>>,
     /// How many elements the longest group has.
     pub slots: u32,
 }
@@ -179,8 +181,20 @@ impl ShapeSummary {
                 .collect(),
             spheres,
             detail: (drawable.detail)(words),
+            quad: None,
             slots: slots.unwrap_or(0),
         })
+    }
+
+    /// The same with how its smallest copies are drawn as a quad each, for the
+    /// `words` it was made of: see [`Drawable::quad`]. Only for a shape of a single
+    /// group, and only of use where copies are drawn on their own: see
+    /// [`draws_quads`](crate::draws_quads).
+    pub fn with_quad(mut self, drawable: &Drawable, words: &[u32]) -> Self {
+        if self.groups.len() == 1 {
+            self.quad = (drawable.quad)(words).map(Box::new);
+        }
+        self
     }
 }
 
@@ -196,6 +210,7 @@ impl ShapeSummary {
             groups: vec![[0, slots]],
             spheres: vec![[0.0, 0.0, 0.0, EVERYWHERE]],
             detail: None,
+            quad: None,
             slots,
         }
     }
