@@ -26,8 +26,9 @@ less.
 - Triangles which throw shadows: palace 2.3 million before, 0.14 million after. Meadow
   2.5 million before, 1.3 million after. The camera sees 0.14 and 2.0 million. The meadow
   gains more than its triangles say. Why was not looked into with a capture.
-- These times allow shadows an error of one pixel. Since then it is half a pixel, like for
-  what is seen.
+- What throws shadows may be off by a pixel here. With half a pixel, like for what is
+  seen, the shadow maps of the meadow take 2.44 / 2.56 ms with 47 % more triangles
+  (`7dafd4a`).
 
 ## 2026-12-23: the prototype
 

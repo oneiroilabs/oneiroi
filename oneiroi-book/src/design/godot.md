@@ -134,5 +134,5 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | A draw for every number of steps, 64 for each side | Every draw of an indirect MultiMesh is a surface of the mesh, which costs Godot time on the CPU also when it is empty. 15 sizes waste few triangles |
 | Writing the points of all pieces into a mesh | Fills memory with what the vertex shader computes from a few words |
 | Shadows as fine as the closest part of a surface needs | One view without perspective around all of it, which needed no other passes. Fine for a sphere, but the palace had 16 times the triangles in shadow maps it has on screen, and the meadow took 23 ms |
-| Shadows with twice the error of what is seen | Saves a third of their triangles in the palace and nothing in the meadow, and round shadows get corners which can be seen |
+| Shadows as exact as what is seen, half a pixel | It takes 47 % more triangles in the meadow and 0.7 to 0.9 ms (`benchmarks/godot.md`). The edge of a shadow is soft, so at a pixel round ones look the same unless they are magnified |
 | Hiding what the camera does not see in the shadow maps too | Shadows of what is behind the camera would vanish |
