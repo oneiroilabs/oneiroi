@@ -2,7 +2,7 @@
 //! What can be done to it is in the modules below, by what an artist does.
 
 use std::{
-    cell::OnceCell,
+    cell::{OnceCell, RefCell},
     collections::{HashMap, HashSet},
     time::Instant,
 };
@@ -25,6 +25,7 @@ mod links;
 mod nodes;
 mod palette;
 mod pins;
+mod probe;
 mod problems;
 mod steps;
 #[cfg(test)]
@@ -32,6 +33,7 @@ mod tests;
 
 pub use graphs::GraphEntry;
 pub use palette::PaletteEntry;
+use probe::Probe;
 pub use steps::Edit;
 use steps::Step;
 
@@ -70,6 +72,8 @@ pub struct Document<H> {
     palette: OnceCell<Vec<PaletteEntry>>,
     /// Every graph and who uses it, kept like `views`.
     graphs: OnceCell<Vec<GraphEntry>>,
+    /// Finds out where gizmos are shown.
+    probe: RefCell<Probe>,
 }
 
 /// The name of the first graph no other one uses, or of the first of all if they
@@ -117,6 +121,7 @@ impl<H: Host> Document<H> {
             carried: OnceCell::new(),
             palette: OnceCell::new(),
             graphs: OnceCell::new(),
+            probe: RefCell::default(),
         };
         document.refresh();
         document

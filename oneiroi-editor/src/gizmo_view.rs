@@ -14,6 +14,7 @@ use iced::{
     widget::canvas::{self, Event, Frame, Geometry, Path, Stroke, Text},
     window,
 };
+use oneiroi_core::types::Similarity;
 use oneiroi_graph::NodeId;
 use oneiroi_nodes::meta::gizmo::{Constraint, Gizmo, Guide, Handle, Move, Shape};
 
@@ -45,6 +46,8 @@ pub struct GizmoOverlay<'a> {
     pub document: &'a Document,
     pub node: NodeId,
     pub gizmo: Gizmo,
+    /// Where what the node makes is shown.
+    pub place: Similarity,
 }
 
 /// A handle being dragged.
@@ -383,7 +386,7 @@ impl GizmoOverlay<'_> {
     fn lens(&self, bounds: Rectangle) -> Option<Lens> {
         let session = self.document.session();
         let camera = session.lock().unwrap().camera?;
-        Some(Lens::new(&camera, bounds.size()))
+        Some(Lens::new(&camera, bounds.size()).placed(&self.place))
     }
 
     /// The handle under `position`, the closest if there are several.
@@ -607,6 +610,12 @@ fn draw_guide(frame: &mut Frame, lens: &Lens, guide: &Guide, color: Color) {
         draw_lines(frame, &seen, stroke);
     };
     match guide {
+        Guide::Point(at) => {
+            let Some(at) = lens.project(Vec3::from_array(*at)) else {
+                return;
+            };
+            frame.stroke(&Path::circle(on_screen(at), 4.0), stroke);
+        }
         Guide::Polyline(points) => draw(&mut points.iter().map(|point| Vec3::from_array(*point))),
         Guide::Circle {
             center,
@@ -756,6 +765,7 @@ mod tests {
                 document: &self.document,
                 node: self.node,
                 gizmo: gizmo.clone(),
+                place: self.document.placement(self.node),
             };
             let cursor = Point::new(BOUNDS.x + at.x, BOUNDS.y + at.y);
             let cursor = mouse::Cursor::Available(cursor);

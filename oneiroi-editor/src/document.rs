@@ -1640,12 +1640,13 @@ mod tests {
         assert_eq!(document.input_text(circle, "radius").unwrap().0, "0.5");
         assert!(document.gizmo(sweep).is_none());
 
-        // A linked input is not the gizmo's to show.
+        // A linked input is dragged at the node it comes from.
         let points = document.add_node("value.vec3", [0.0, 0.0]);
         let line = document.add_node("curve.polyline", [0.0, 0.0]);
         assert!(document.connect(points, "values", line, "points"));
-        assert!(document.gizmo(line).unwrap().handles.is_empty());
-        assert_eq!(document.gizmo(points).unwrap().handles.len(), 1);
+        let handle = document.gizmo(line).unwrap().handles[0].clone();
+        assert!(document.drag_gizmo(line, &handle, Move::To([1.0, 2.0, 3.0])));
+        assert_eq!(document.input_text(points, "values").unwrap().0, "1, 2, 3");
     }
 
     #[test]
