@@ -20,8 +20,8 @@ pub enum Edit {
     Element(Target, usize),
     /// A curve drawn at an input.
     Curve(NodeId, String),
-    /// A handle of the gizmo of a node.
-    Gizmo(NodeId, usize),
+    /// The gizmo of a node.
+    Gizmo(NodeId),
     Note(NodeId, Side, String),
     About,
     /// What lights the preview.

@@ -67,6 +67,25 @@ A handle which turns or grows is not dragged to a point but to a number, and say
 itself which number of its input that is. So `drag` of a node is only about
 points, and whole turns are not lost: an arc can end at 460°.
 
+## Several points at once
+
+The points of a curve, a drawing, a line or a list of vectors can be selected in the
+viewport:
+
+- **A click** selects a point, Shift adds one or takes it away, and a rectangle
+  dragged over nothing selects what is in it. The camera turns with the middle button,
+  so the left one is free for that.
+- **Dragging a selected point** takes the others along.
+- **Around the middle of the selected points** are the same handles as those of
+  Transform: arrows and squares, and for two points or more rings and a circle to turn
+  and scale them. The value at the cursor says by how much.
+- **Snapping** rounds the place of a single point, and how far several are moved.
+- **One edit:** all points of a drag are changed at once, so the graph runs once a
+  frame, and one step takes all of it back.
+
+What is selected belongs to the overlay and not to the document: it is not saved, not
+undone, and gone when another node is selected or the number of points changes.
+
 ## Moving, turning and scaling
 
 Transform shows all of it at once, as large on the screen however far away it is:

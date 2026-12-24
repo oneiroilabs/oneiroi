@@ -252,10 +252,27 @@ impl<H: Host> Document<H> {
     /// gizmo says, or what they are linked to. Returns whether anything
     /// changed.
     pub fn drag_gizmo(&mut self, node: NodeId, handle: &Handle, to: Move) -> bool {
+        self.drag_handles(node, &[(handle, to)])
+    }
+
+    /// Drags several handles of the gizmo of `node` at once, like points of a
+    /// curve: one edit, for which the graph runs once.
+    pub fn drag_handles(&mut self, node: NodeId, moves: &[(&Handle, Move)]) -> bool {
         let Some((meta, inputs, _)) = self.gizmo_inputs(node) else {
             return false;
         };
-        let edits = meta.moved(&inputs, handle, to);
+        // Each on top of the ones before it, since they can change the same input.
+        let mut now = inputs.clone();
+        let mut edits: Vec<Edit> = Vec::new();
+        for (handle, to) in moves {
+            for edit in meta.moved(&now, handle, *to) {
+                now.set(edit.port, edit.words.clone());
+                match edits.iter_mut().find(|other| other.port == edit.port) {
+                    Some(other) => *other = edit,
+                    None => edits.push(edit),
+                }
+            }
+        }
         let sources = edits.iter().map(|edit| self.sources(node, &inputs, edit));
         let Some(sources) = sources.collect::<Option<Vec<_>>>() else {
             return false;

@@ -137,6 +137,13 @@ impl GizmoInputs {
         self
     }
 
+    /// Makes the words of input `port` `words`, if it is there.
+    pub fn set(&mut self, port: &str, words: Vec<u32>) {
+        if let Some((_, value)) = self.values.iter_mut().find(|(name, _)| name == port) {
+            *value = words;
+        }
+    }
+
     /// The words of input `port`, unless it is linked.
     pub fn get(&self, port: &str) -> Option<&[u32]> {
         self.values

@@ -359,8 +359,8 @@ enum Message {
     Sky,
     /// How bright the image of light is, in stops.
     Brightness(f32),
-    /// A handle of the gizmo of a node was dragged.
-    GizmoDragged(u32, usize, Move),
+    /// Handles of the gizmo of a node were dragged.
+    GizmoDragged(u32, Vec<(usize, Move)>),
     /// A link in documentation was clicked, which leads nowhere yet.
     Link,
     /// A frame of the run `ONEIROI_PROFILE=script` asks for.
@@ -407,7 +407,7 @@ impl Message {
             }
             Self::Color(message) => return message.edit(),
             Self::CurveEdited(node, input, _) => Edit::Curve((*node).into(), input.clone()),
-            Self::GizmoDragged(node, handle, _) => Edit::Gizmo((*node).into(), *handle),
+            Self::GizmoDragged(node, _) => Edit::Gizmo((*node).into()),
             Self::NoteLabel(node, side, port, _) | Self::NoteDoc(node, side, port, _) => {
                 Edit::Note((*node).into(), *side, port.clone())
             }
@@ -1278,7 +1278,7 @@ impl Editor {
                 // Back and forth along x by up to a tenth of a unit.
                 let turned = (step - dragged) as f32 / EDIT as f32 * std::f32::consts::TAU;
                 let to = [at[0] + 0.1 * turned.sin(), at[1], at[2]];
-                self.update(Message::GizmoDragged(node, handle, Move::To(to)))
+                self.update(Message::GizmoDragged(node, vec![(handle, Move::To(to))]))
             }
             step if step == edited => {
                 report("edit with a gizmo");
@@ -1590,14 +1590,14 @@ impl Editor {
                     }));
                 }
             }
-            Message::GizmoDragged(node, index, to) => {
+            Message::GizmoDragged(node, moves) => {
                 let node = NodeId::from(node);
-                if let Some(handle) = self
-                    .document
-                    .gizmo(node)
-                    .and_then(|gizmo| gizmo.handles.get(index).cloned())
-                {
-                    self.document.drag_gizmo(node, &handle, to);
+                if let Some(gizmo) = self.document.gizmo(node) {
+                    let moves: Vec<_> = moves
+                        .into_iter()
+                        .filter_map(|(index, to)| Some((gizmo.handles.get(index)?, to)))
+                        .collect();
+                    self.document.drag_handles(node, &moves);
                 }
             }
             // Handled before, since they make tasks.
@@ -1886,7 +1886,7 @@ impl Editor {
         };
         let preview: Element<'_, Message> = match gizmo {
             Some((node, gizmo)) => {
-                let overlay: Element<'_, (usize, Move)> = canvas(GizmoOverlay {
+                let overlay: Element<'_, Vec<(usize, Move)>> = canvas(GizmoOverlay {
                     document: &self.document,
                     node,
                     gizmo,
@@ -1895,8 +1895,7 @@ impl Editor {
                 .width(Fill)
                 .height(Fill)
                 ._boxed();
-                let overlay =
-                    overlay._map(move |(handle, to)| Message::GizmoDragged(node.raw(), handle, to));
+                let overlay = overlay._map(move |moves| Message::GizmoDragged(node.raw(), moves));
                 stack![preview, overlay]._boxed()
             }
             None => preview,
