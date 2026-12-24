@@ -985,7 +985,7 @@ fn clusters_leave_out_only_what_is_not_drawn() {
 
 /// A block of `rows` twigs in `places` places `apart` from each other, first as a table of
 /// both and then with a row for each copy.
-fn forest(places: usize, rows: usize, apart: f32) -> (Vec<CopyRow>, Vec<CopyRow>) {
+fn placed_twice(places: usize, rows: usize, apart: f32) -> (Vec<CopyRow>, Vec<CopyRow>) {
     let mut table: Vec<CopyRow> = twigs(places * 50).into_iter().step_by(50).collect();
     for place in &mut table {
         place.transform.offset *= Vec3::new(apart, 1.0, apart);
@@ -1029,7 +1029,7 @@ fn places_of_a_block_are_drawn_like_their_copies() {
         (90, 810, true),
         (30, 3000, true),
     ] {
-        let (table, copies) = forest(places, block, 1.0);
+        let (table, copies) = placed_twice(places, block, 1.0);
         let mut rows = Scene::new(&device, &queue, drawable, &copies, shape.clone());
         let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
         scene.in_places = places as u32;
@@ -1093,7 +1093,7 @@ fn a_view_of_more_copies_than_it_has_room_for_is_thinned_out_evenly() {
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(2.0, 2.0)]);
     let detail = (drawable.detail)(&shape);
     let (places, block) = (1000, 2000);
-    let (table, copies) = forest(places, block, 2.0);
+    let (table, copies) = placed_twice(places, block, 2.0);
     let view = Mat4::orthographic_rh(-80.0, 80.0, -60.0, 60.0, 200.0, 0.1)
         * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
     let expected = Scene::new(&device, &queue, drawable, &copies, shape.clone()).draw(view, detail);

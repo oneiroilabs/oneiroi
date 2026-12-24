@@ -18,22 +18,22 @@ mod scatter;
 mod tests;
 
 pub use args::{
-    CLUSTER_COPIES, CLUSTER_WORDS, CULL_WORDS, CopyArgs, CullArgs, DrawArgs, LOD_BASES,
-    LOD_BATCH_WORDS, LOD_BUCKETS, LOD_CLEARED, LOD_CORNER_BITS, LOD_COUNTS, LOD_CURSORS,
-    LOD_DRAW_ARGS, LOD_DRAW_WORDS, LOD_DRAWS, LOD_GRID_CELLS, LOD_GRID_FIRST, LOD_GRID_MAX_LEVEL,
-    LOD_GRIDS, LOD_LOOK_ARGS, LOD_LOOKED, LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST,
-    LOD_PATCHES_TAKEN, LOD_RECORD_WORDS, LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS,
-    LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS,
-    LodArgs, PLACE_WORDS, PLACED_VALUE_WORDS, Place, PlacedValue, ScatterArgs, Sight, TREE_BINS,
-    TREE_CLEARED, TreeArgs, TreeChunks, VISIBLE_HEADER, around_of, eye_of, lod_corners,
-    lod_indices, mirrors, share_of, tree_list_words,
+    BLOCK_BINS, BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, CULL_WORDS,
+    CopyArgs, CullArgs, DrawArgs, LOD_BASES, LOD_BATCH_WORDS, LOD_BUCKETS, LOD_CLEARED,
+    LOD_CORNER_BITS, LOD_COUNTS, LOD_CURSORS, LOD_DRAW_ARGS, LOD_DRAW_WORDS, LOD_DRAWS,
+    LOD_GRID_CELLS, LOD_GRID_FIRST, LOD_GRID_MAX_LEVEL, LOD_GRIDS, LOD_LOOK_ARGS, LOD_LOOKED,
+    LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_PATCHES_TAKEN, LOD_RECORD_WORDS,
+    LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL,
+    LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, PLACE_WORDS, PLACED_VALUE_WORDS,
+    Place, PlacedValue, ScatterArgs, Sight, VISIBLE_HEADER, around_of, block_list_words, eye_of,
+    lod_corners, lod_indices, mirrors, share_of,
 };
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
 pub use draw::{
     Culled, DrawMaterial, DrawShader, HOST_LIGHT_GROUPS, IMAGE_SLOTS_BINDING, IMAGES_BINDING,
     Images, Looks, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING,
-    MATERIAL_PAGES_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake, clusters, cull, cull_around,
-    draw, draw_with, probe_surface, tree_clusters, trees,
+    MATERIAL_PAGES_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake, block_clusters, clusters,
+    cull, cull_around, cull_blocks, draw, draw_with, probe_surface,
 };
 pub use lines::{NO_LINE_ROWS, draw_lines};
 pub use lod::{

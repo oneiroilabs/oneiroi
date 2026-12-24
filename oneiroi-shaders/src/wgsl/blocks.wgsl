@@ -1,34 +1,34 @@
-// Copies which are places of a block, like the leaves of a forest: whole pieces of
-// trees are looked at first, and then only as many leaves as there is room for. A block
-// is cut into chunks of up to a few thousand rows, and a chunk of a place is a unit.
+// Copies which are places of a block, whatever they are of: whole chunks of a block are
+// looked at first, and then only as many copies as there is room for. A chunk has up to
+// a few thousand rows, and a chunk in one of the places is a unit.
 //
 // 1. `cs_units` finds the units which can be seen and counts them by how large their
-//    leaves are.
-// 2. `cs_fit` finds from which size on leaves are thinned out so that the rest fits.
-// 3. `cs_spread` cuts each unit into groups of 64 leaves. Of near ones those are
-//    clusters. Of far ones they are the first leaves in the order they are thinned out
+//    copies are.
+// 2. `cs_fit` finds from which size on copies are thinned out so that the rest fits.
+// 3. `cs_spread` cuts each unit into groups of 64 copies. Of near ones those are
+//    clusters. Of far ones they are the first copies in the order they are thinned out
 //    in, so the others are never read.
-// 4. `cs_leaves` culls the leaves of each group.
+// 4. `cs_copies` culls the copies of each group.
 
 // What the culling keeps between its steps.
 struct Work {
-    // From how many pixels on leaves are thinned out, and to which part at least.
+    // From how many pixels on copies are thinned out, and to which part at least.
     thin_pixels: f32,
     thin_least: f32,
-    // How many units are seen, how many groups and leaves they are.
+    // How many units are seen, how many groups and copies they are.
     units: atomic<u32>,
     groups: atomic<u32>,
-    leaves: atomic<u32>,
-    // How many units have leaves of each size, see `bin_of`.
+    copies: atomic<u32>,
+    // How many units have copies of each size, see `bin_of`.
     bins: array<atomic<u32>, BINS>,
     // Two words for each unit, `args.units` of them, then three for each group.
     list: array<u32>,
 }
 
-// Of a group which is made of the first leaves in the order of `ranks`.
+// Of a group which is made of the first copies in the order of `ranks`.
 const FAR: u32 = 0x80000000u;
 
-// A unit may be thinned out to this part of its leaves where there is no room for more.
+// A unit may be thinned out to this part of its copies where there is no room for more.
 const LEAST_OF_ALL: f32 = 1.0 / 256.0;
 
 @group(0) @binding(5) var<storage, read_write> work: Work;
@@ -49,7 +49,7 @@ fn bin_of(pixels: f32) -> u32 {
     return u32(clamp(floor(log2(max(pixels, 1e-6)) * 4.0) + 20.0, 0.0, f32(BINS - 1u)));
 }
 
-// How large the largest leaves of a bin are.
+// How large the largest copies of a bin are.
 fn bin_pixels(bin: u32) -> f32 {
     return exp2((f32(bin) - 19.0) * 0.25);
 }
@@ -78,11 +78,11 @@ fn cs_units(
     if (unit >= args.units) {
         return;
     }
-    let tree = unit / args.chunks.count;
-    let chunk = unit - tree * args.chunks.count;
-    let place = row_at(args.places_offset + tree * ROW_WORDS);
+    let at_place = unit / args.chunks.count;
+    let chunk = unit - at_place * args.chunks.count;
+    let place = row_at(args.places_offset + at_place * ROW_WORDS);
     let seen = cluster_seen(cluster_at(clusters[args.clusters + chunk], place.transform));
-    // The last leaves which stay are drawn at most so many times as large.
+    // The last copies which stay are drawn at most so many times as large.
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
         return;
     }
@@ -101,7 +101,7 @@ fn ask_for(workgroups: u32) {
 
 var<workgroup> wanted: array<f32, 64>;
 
-// How many times as early the leaves are thinned out for each thread of `cs_fit`.
+// How many times as early the copies are thinned out for each thread of `cs_fit`.
 fn factor_of(lane: u32) -> f32 {
     return exp2(f32(lane) * 0.125);
 }
@@ -163,13 +163,13 @@ fn cs_spread(
     if (pixels < thin_pixels()) {
         part = min(thin_part(pixels), 1.0);
     }
-    let leaves = min(u32(ceil(part * f32(args.chunks.rows))), args.chunks.rows);
+    let copies = min(u32(ceil(part * f32(args.chunks.rows))), args.chunks.rows);
     // What does not fit even so is left out: never more than the lists have room for.
-    if (atomicAdd(&work.leaves, leaves) + leaves > args.room) {
+    if (atomicAdd(&work.copies, copies) + copies > args.room) {
         return;
     }
     let clusters_each = args.chunks.rows / CLUSTER_COPIES;
-    let count = min((leaves + CLUSTER_COPIES - 1u) / CLUSTER_COPIES, clusters_each);
+    let count = min((copies + CLUSTER_COPIES - 1u) / CLUSTER_COPIES, clusters_each);
     let far = count < clusters_each;
     let turn = turn_of(unit);
     let first = atomicAdd(&work.groups, count);
@@ -190,7 +190,7 @@ fn cs_spread(
     ask_for(all);
 }
 
-// Which leaves of a unit stay follows from their rank, `(row * step + turn) % chunk`: that
+// Which copies of a unit stay follows from their rank, `(row * step + turn) % chunk`: that
 // goes over every rank once and leaves out evenly, and each unit starts somewhere else.
 // The other way around it is `(rank - turn) * step_back % chunk`.
 fn turn_of(unit: u32) -> u32 {
@@ -198,7 +198,7 @@ fn turn_of(unit: u32) -> u32 {
 }
 
 @compute @workgroup_size(64)
-fn cs_leaves(
+fn cs_copies(
     @builtin(workgroup_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {
@@ -211,9 +211,9 @@ fn cs_leaves(
     let which = work.list[at + 1u] & ~FAR;
     let far = (work.list[at + 1u] & FAR) != 0u;
     let base = work.list[at + 2u];
-    let tree = unit / args.chunks.count;
-    let chunk = unit - tree * args.chunks.count;
-    let place = row_at(args.places_offset + tree * ROW_WORDS).transform;
+    let at_place = unit / args.chunks.count;
+    let chunk = unit - at_place * args.chunks.count;
+    let place = row_at(args.places_offset + at_place * ROW_WORDS).transform;
     var most = 3e38;
     if (!far) {
         let cluster = clusters[chunk * (args.chunks.rows / CLUSTER_COPIES) + which];
@@ -229,15 +229,15 @@ fn cs_leaves(
     let row = chunk * args.chunks.rows + select(here, other, far);
     var found = Visible(NOT_VISIBLE, 0.0);
     if (row < args.rows && !thinned_out(rank, most)) {
-        found = leaf_seen(place, row, rank);
+        found = copy_seen(place, row, rank);
     }
     let taken = visible_take(lane, found.list, 1u);
     if (found.list != NOT_VISIBLE) {
-        visible_put(tree * args.rows + row, found, taken, args.room);
+        visible_put(at_place * args.rows + row, found, taken, args.room);
     }
 }
 
-fn leaf_seen(place: Similarity, index: u32, rank: f32) -> Visible {
+fn copy_seen(place: Similarity, index: u32, rank: f32) -> Visible {
     let row = row_at(args.rows_offset + index * ROW_WORDS);
     let sphere = spheres[row.group];
     if (sphere.w < 0.0) {

@@ -1,6 +1,6 @@
 // Copies whose rows are next to each other, as many as a workgroup of the culling
 // goes over. What an instance is made of is made one after the other, so they are
-// mostly next to each other in space as well, like the leaves of a twig.
+// mostly next to each other in space as well.
 struct Cluster {
     // Around all of them, less than 0 if there is nothing to draw.
     center: vec3<f32>,

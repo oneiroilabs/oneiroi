@@ -3,6 +3,7 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use super::{
+    blocks::{Blocks, Dispatch},
     bound::Bound,
     clusters::{Clusters, CopiesKey, UsedClusters},
     copies::CopyBindings,
@@ -11,7 +12,6 @@ use super::{
     material::MaterialDraw,
     pipelines::{DrawKey, GridBuffers},
     scatter::Scattering,
-    trees::{Dispatch, Trees},
     uniforms::BufferRange,
 };
 
@@ -67,7 +67,7 @@ pub(super) struct Prepared {
 /// The culling of copies.
 pub(super) enum CullWork {
     Each(EachWork),
-    Trees(TreeWork),
+    Blocks(BlockWork),
 }
 
 /// The culling of copies one by one.
@@ -88,8 +88,8 @@ pub(super) enum CullBy {
 }
 
 /// The culling of copies which are places of a block, see
-/// [`trees`](oneiroi_shaders::trees).
-pub(super) struct TreeWork {
+/// [`cull_blocks`](oneiroi_shaders::cull_blocks).
+pub(super) struct BlockWork {
     pub(super) bind_group: wgpu::BindGroup,
     /// What finds the clusters, if nothing did when the view was prepared, and whether
     /// that was recorded.
@@ -147,8 +147,8 @@ pub(super) struct View {
     pub(super) bound: Bound<BindKey>,
     pub(super) culling: Option<Culling>,
     pub(super) clusters: Option<ViewClusters>,
-    pub(super) trees: Option<Trees>,
-    pub(super) trees_bound: Bound<TreeKey>,
+    pub(super) blocks: Option<Blocks>,
+    pub(super) blocks_bound: Bound<BlockKey>,
     pub(super) lod: Option<LodBuffers>,
     /// What makes copies on points.
     pub(super) scattering: Option<Scattering>,
@@ -195,7 +195,7 @@ pub(super) struct CullKey {
 
 /// What the bind group of the culling of places of a block is made of.
 #[derive(PartialEq)]
-pub(super) struct TreeKey {
+pub(super) struct BlockKey {
     pub(super) rows: BufferRange,
     pub(super) args: BufferRange,
     pub(super) spheres: wgpu::Buffer,
@@ -227,8 +227,8 @@ impl View {
             bound: Bound::default(),
             culling: None,
             clusters: None,
-            trees: None,
-            trees_bound: Bound::default(),
+            blocks: None,
+            blocks_bound: Bound::default(),
             lod: None,
             scattering: None,
             scatter_bound: Bound::default(),

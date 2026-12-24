@@ -1,5 +1,5 @@
-//! Culling copies which are places of a block, like the leaves of a forest: pieces of
-//! trees first, and then only as many leaves as there is room for.
+//! Culling copies which are places of a block, whatever they are of: chunks of a block
+//! first, and then only as many copies as there is room for.
 
 use std::sync::{
     Arc,
@@ -8,7 +8,7 @@ use std::sync::{
 
 use oneiroi_core::wgsl::ShaderError;
 use oneiroi_shaders::{
-    CLUSTER_COPIES, CLUSTER_WORDS, Sight, TREE_CLEARED, TreeArgs, TreeChunks, tree_list_words,
+    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, Sight, block_list_words,
 };
 
 use super::{
@@ -20,19 +20,21 @@ use super::{
     grids::{Grids, NO_GRIDS, most_looked_at},
     prepare::Preparing,
     uniforms::UniformSlot,
-    view::{Draw, TreeKey, TreeWork},
+    view::{BlockKey, BlockWork, Draw},
     work::wrapped,
 };
 use crate::background::PipelineCache;
 
 /// How many copies of one value a view draws at most, if they are places of a block:
-/// where more are seen, they are thinned out earlier. Four words for each and the
-/// header of the lists are 8 MiB.
+/// where more are seen, they are thinned out earlier. The number is what fits into 8 MiB,
+/// with four words for each and the header of the lists. A picture of 2560 by 1440 is
+/// covered more than twice by as many copies of the 6 pixels they are thinned out from
+/// without that.
 pub(super) const MOST_SEEN: u32 = (1 << 19) - 1;
 
-/// See [`trees`](oneiroi_shaders::trees).
+/// See [`cull_blocks`](oneiroi_shaders::cull_blocks).
 #[derive(Clone)]
-pub(super) struct TreePipelines {
+pub(super) struct BlockPipelines {
     layout: wgpu::BindGroupLayout,
     dispatch_layout: wgpu::BindGroupLayout,
     find_layout: wgpu::BindGroupLayout,
@@ -41,21 +43,21 @@ pub(super) struct TreePipelines {
     units: wgpu::ComputePipeline,
     fit: wgpu::ComputePipeline,
     spread: wgpu::ComputePipeline,
-    leaves: wgpu::ComputePipeline,
+    copies: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
 }
 
 /// What a view needs to cull places of a block, besides its
 /// [`Culling`](super::cull::Culling).
-pub(super) struct Trees {
+pub(super) struct Blocks {
     /// The clusters of the block and of its chunks.
     clusters: wgpu::Buffer,
     /// What `clusters` were found of, and whether that was recorded. A view finds its
-    /// own: that is a workgroup for 64 leaves of a single tree.
+    /// own: that is a workgroup for 64 rows of a single block.
     of: Option<CopiesKey>,
     found: Arc<AtomicBool>,
     work: wgpu::Buffer,
-    /// The arguments `cs_fit` writes for `cs_spread`, and that for `cs_leaves`.
+    /// The arguments `cs_fit` writes for `cs_spread`, and that for `cs_copies`.
     dispatches: [Dispatch; 2],
 }
 
@@ -67,9 +69,9 @@ pub(super) struct Dispatch {
 }
 
 impl Dispatch {
-    fn new(device: &wgpu::Device, pipelines: &TreePipelines) -> Self {
+    fn new(device: &wgpu::Device, pipelines: &BlockPipelines) -> Self {
         let args = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Oneiroi Tree Dispatch"),
+            label: Some("Oneiroi Block Dispatch"),
             size: 3 * 4,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::INDIRECT
@@ -77,7 +79,7 @@ impl Dispatch {
             mapped_at_creation: false,
         });
         let write = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Oneiroi Tree Dispatch"),
+            label: Some("Oneiroi Block Dispatch"),
             layout: &pipelines.dispatch_layout,
             entries: &[whole(0, &args)],
         });
@@ -85,13 +87,13 @@ impl Dispatch {
     }
 }
 
-impl Trees {
-    fn new(device: &wgpu::Device, pipelines: &TreePipelines) -> Self {
+impl Blocks {
+    fn new(device: &wgpu::Device, pipelines: &BlockPipelines) -> Self {
         Self {
-            clusters: Self::storage(device, "Oneiroi Tree Clusters", 1),
+            clusters: Self::storage(device, "Oneiroi Block Clusters", 1),
             of: None,
             found: Default::default(),
-            work: Self::storage(device, "Oneiroi Tree Work", 1),
+            work: Self::storage(device, "Oneiroi Block Work", 1),
             dispatches: std::array::from_fn(|_| Dispatch::new(device, pipelines)),
         }
     }
@@ -109,29 +111,29 @@ impl Trees {
         let clusters = u64::from(clusters) * CLUSTER_WORDS;
         if self.clusters.size() < clusters * 4 {
             let words = clusters.next_power_of_two();
-            self.clusters = Self::storage(device, "Oneiroi Tree Clusters", words);
+            self.clusters = Self::storage(device, "Oneiroi Block Clusters", words);
             self.of = None;
         }
-        let work = TREE_CLEARED + tree_list_words(units, room);
+        let work = BLOCK_CLEARED + block_list_words(units, room);
         if self.work.size() < work * 4 {
             // Places are often added a few at a time.
-            self.work = Self::storage(device, "Oneiroi Tree Work", work + work / 4);
+            self.work = Self::storage(device, "Oneiroi Block Work", work + work / 4);
         }
     }
 }
 
-impl TreePipelines {
+impl BlockPipelines {
     pub(super) fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
         let module = |wgsl: Result<String, ShaderError>| {
             let wgsl = wgsl.expect("the shader is valid, a test checks it");
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Oneiroi Trees"),
+                label: Some("Oneiroi Blocks"),
                 source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),
             });
             (wgsl, module)
         };
-        let trees = module(oneiroi_shaders::trees());
-        let find = module(oneiroi_shaders::tree_clusters());
+        let blocks = module(oneiroi_shaders::cull_blocks());
+        let find = module(oneiroi_shaders::block_clusters());
         let layout = |label, entries: &[(u32, wgpu::BufferBindingType)]| {
             let entries: Vec<_> = entries
                 .iter()
@@ -165,11 +167,11 @@ impl TreePipelines {
             (6, READ),
         ];
         let find_layout = layout(
-            "Oneiroi Tree Clusters",
+            "Oneiroi Block Clusters",
             &[(0, READ), (1, UNIFORM), (2, READ), (6, WRITE)],
         );
-        let dispatch_layout = layout("Oneiroi Tree Dispatch", &[(0, WRITE)]);
-        let layout = layout("Oneiroi Trees", &all);
+        let dispatch_layout = layout("Oneiroi Block Dispatch", &[(0, WRITE)]);
+        let layout = layout("Oneiroi Blocks", &all);
         let pipeline = |(wgsl, module): &(String, wgpu::ShaderModule),
                         layouts: &[Option<&wgpu::BindGroupLayout>],
                         entry| {
@@ -191,11 +193,11 @@ impl TreePipelines {
         Self {
             find_clusters: pipeline(&find, &[Some(&find_layout)], "cs_clusters"),
             find_chunks: pipeline(&find, &[Some(&find_layout)], "cs_chunks"),
-            units: pipeline(&trees, &[Some(&layout)], "cs_units"),
-            fit: pipeline(&trees, &with_dispatch, "cs_fit"),
-            spread: pipeline(&trees, &with_dispatch, "cs_spread"),
-            leaves: pipeline(&trees, &[Some(&layout)], "cs_leaves"),
-            finish: pipeline(&trees, &[Some(&layout)], "cs_finish"),
+            units: pipeline(&blocks, &[Some(&layout)], "cs_units"),
+            fit: pipeline(&blocks, &with_dispatch, "cs_fit"),
+            spread: pipeline(&blocks, &with_dispatch, "cs_spread"),
+            copies: pipeline(&blocks, &[Some(&layout)], "cs_copies"),
+            finish: pipeline(&blocks, &[Some(&layout)], "cs_finish"),
             layout,
             dispatch_layout,
             find_layout,
@@ -203,12 +205,12 @@ impl TreePipelines {
     }
 }
 
-impl TreeWork {
+impl BlockWork {
     /// Finds the clusters, if nothing did before.
     pub(super) fn record_clusters(
         &self,
         pass: &mut wgpu::ComputePass<'_>,
-        pipelines: &TreePipelines,
+        pipelines: &BlockPipelines,
     ) {
         let Some((find, found)) = &self.find else {
             return;
@@ -225,7 +227,7 @@ impl TreeWork {
     }
 
     pub(super) fn clear(&self, encoder: &mut wgpu::CommandEncoder) {
-        encoder.clear_buffer(&self.work, 0, Some(TREE_CLEARED * 4));
+        encoder.clear_buffer(&self.work, 0, Some(BLOCK_CLEARED * 4));
         for dispatch in &self.dispatches {
             encoder.clear_buffer(&dispatch.args, 0, None);
         }
@@ -235,31 +237,31 @@ impl TreeWork {
     /// views go through one of them together in a pass.
     pub(super) fn record(
         &self,
-        step: TreeStep,
+        step: BlockStep,
         pass: &mut wgpu::ComputePass<'_>,
-        pipelines: &TreePipelines,
+        pipelines: &BlockPipelines,
     ) {
         pass.set_bind_group(0, &self.bind_group, &[]);
-        let [spread, leaves] = &self.dispatches;
+        let [spread, copies] = &self.dispatches;
         match step {
-            TreeStep::Units => {
+            BlockStep::Units => {
                 pass.set_pipeline(&pipelines.units);
                 let (x, y) = wrapped(self.units, 64);
                 pass.dispatch_workgroups(x, y, 1);
             }
-            TreeStep::Fit => {
+            BlockStep::Fit => {
                 pass.set_bind_group(1, &spread.write, &[]);
                 pass.set_pipeline(&pipelines.fit);
                 pass.dispatch_workgroups(1, 1, 1);
             }
-            TreeStep::Spread => {
-                pass.set_bind_group(1, &leaves.write, &[]);
+            BlockStep::Spread => {
+                pass.set_bind_group(1, &copies.write, &[]);
                 pass.set_pipeline(&pipelines.spread);
                 pass.dispatch_workgroups_indirect(&spread.args, 0);
             }
-            TreeStep::Leaves => {
-                pass.set_pipeline(&pipelines.leaves);
-                pass.dispatch_workgroups_indirect(&leaves.args, 0);
+            BlockStep::Copies => {
+                pass.set_pipeline(&pipelines.copies);
+                pass.dispatch_workgroups_indirect(&copies.args, 0);
                 if self.finishes {
                     pass.set_pipeline(&pipelines.finish);
                     pass.dispatch_workgroups(1, 1, 1);
@@ -271,22 +273,22 @@ impl TreeWork {
 
 /// The steps of culling places of a block, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TreeStep {
+pub(super) enum BlockStep {
     Units,
     Fit,
     Spread,
-    Leaves,
+    Copies,
 }
 
-impl TreeStep {
-    pub(super) const ALL: [Self; 4] = [Self::Units, Self::Fit, Self::Spread, Self::Leaves];
+impl BlockStep {
+    pub(super) const ALL: [Self; 4] = [Self::Units, Self::Fit, Self::Spread, Self::Copies];
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Units => "Oneiroi Cull Trees",
+            Self::Units => "Oneiroi Cull Units",
             Self::Fit => "Oneiroi Cull Fit",
             Self::Spread => "Oneiroi Cull Spread",
-            Self::Leaves => "Oneiroi Cull Leaves",
+            Self::Copies => "Oneiroi Cull Copies",
         }
     }
 }
@@ -294,7 +296,7 @@ impl TreeStep {
 /// How many copies a view keeps room for of a block of `rows` rows in `places` places:
 /// at most `most`, but for all where that is less.
 pub(super) fn room_for(places: u32, rows: u32, most: u32) -> u32 {
-    let chunks = TreeChunks::of(rows);
+    let chunks = BlockChunks::of(rows);
     let units = u64::from(places) * u64::from(chunks.count);
     // As `cs_fit` counts them if none is thinned out, with some room to spare.
     let all = units * u64::from(chunks.rows + 1) * 20 / 19 + 1;
@@ -304,20 +306,20 @@ pub(super) fn room_for(places: u32, rows: u32, most: u32) -> u32 {
 impl DrawStage {
     /// What finds the ones worth drawing among `copied`, which are places of a block, for
     /// `draw`.
-    pub(super) fn tree_work(
+    pub(super) fn block_work(
         &mut self,
         preparing: &Preparing<'_>,
         copied: &Copied<'_>,
         grids: Option<&Grids>,
         draw: &Draw,
-    ) -> TreeWork {
+    ) -> BlockWork {
         let index = preparing.index;
         let device = preparing.device;
         let block = copied.rows_each;
-        let chunks = TreeChunks::of(block);
+        let chunks = BlockChunks::of(block);
         let units = copied.count / block.max(1) * chunks.count;
         let clusters = block.div_ceil(CLUSTER_COPIES);
-        let args = TreeArgs {
+        let args = BlockArgs {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
             sight: Sight::of(preparing.view.view_projection),
             grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
@@ -337,41 +339,41 @@ impl DrawStage {
             _padding: [0; 3],
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
-        let pipelines = &self.cull.as_ref().expect("the view waited for it").trees;
+        let pipelines = &self.cull.as_ref().expect("the view waited for it").blocks;
         let slot = &mut self.views[index];
         let culling = slot.culling.as_ref().expect("made with the copies");
-        let trees = slot
-            .trees
-            .get_or_insert_with(|| Trees::new(device, pipelines));
-        trees.fit(device, clusters + chunks.count, units, copied.room);
-        if copied.key.is_none() || trees.of != copied.key {
-            trees.of = copied.key;
-            trees.found = Default::default();
+        let blocks = slot
+            .blocks
+            .get_or_insert_with(|| Blocks::new(device, pipelines));
+        blocks.fit(device, clusters + chunks.count, units, copied.room);
+        if copied.key.is_none() || blocks.of != copied.key {
+            blocks.of = copied.key;
+            blocks.found = Default::default();
         }
-        let find = (!trees.found.load(Ordering::Relaxed)).then(|| {
+        let find = (!blocks.found.load(Ordering::Relaxed)).then(|| {
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Oneiroi Tree Clusters"),
+                label: Some("Oneiroi Block Clusters"),
                 layout: &pipelines.find_layout,
                 entries: &[
                     copied.rows.0.entry(0),
                     args.entry(1),
                     whole(2, &culling.spheres),
-                    whole(6, &trees.clusters),
+                    whole(6, &blocks.clusters),
                 ],
             });
-            (bind_group, trees.found.clone())
+            (bind_group, blocks.found.clone())
         });
-        let key = TreeKey {
+        let key = BlockKey {
             rows: copied.rows.0.clone(),
             args,
             spheres: culling.spheres.clone(),
             visible: culling.visible.clone(),
-            work: trees.work.clone(),
-            clusters: trees.clusters.clone(),
+            work: blocks.work.clone(),
+            clusters: blocks.clusters.clone(),
         };
-        let bind_group = slot.trees_bound.get(key, &mut self.bind_groups, |key| {
+        let bind_group = slot.blocks_bound.get(key, &mut self.bind_groups, |key| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Oneiroi Trees"),
+                label: Some("Oneiroi Blocks"),
                 layout: &pipelines.layout,
                 entries: &[
                     key.rows.entry(0),
@@ -384,11 +386,11 @@ impl DrawStage {
                 ],
             })
         });
-        TreeWork {
+        BlockWork {
             bind_group,
             find,
-            work: trees.work.clone(),
-            dispatches: trees.dispatches.clone(),
+            work: blocks.work.clone(),
+            dispatches: blocks.dispatches.clone(),
             units,
             clusters,
             chunks: chunks.count,
