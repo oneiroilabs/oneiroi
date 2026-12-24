@@ -53,6 +53,8 @@ pub const ERROR: Color = color!(0xf05252);
 pub const WARNING: Color = color!(0xffbf66);
 /// What went well.
 pub const GOOD: Color = color!(0x59cc73);
+/// What is about `x`, `y` and `z` in the viewport.
+pub const AXES: [Color; 3] = [color!(0xe5484d), color!(0x46a758), color!(0x4c8dff)];
 /// Behind the title of a node, and of the one the preview shows.
 pub const HEADER: Color = color!(0x131417);
 pub const HEADER_SHOWN: Color = color!(0x265999);
