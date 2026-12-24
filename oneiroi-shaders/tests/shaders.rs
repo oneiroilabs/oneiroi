@@ -10,8 +10,8 @@ use oneiroi_core::{
     wgsl::validate,
 };
 use oneiroi_shaders::{
-    DrawMaterial, Images, LodMethod, Looks, bake, draw, draw_lod, draw_lod_with, draw_pieces,
-    draw_with, items::placed_alone, scatter,
+    DrawMaterial, Images, LodMethod, Looks, PieceRows, bake, draw, draw_lod, draw_lod_with,
+    draw_pieces, draw_with, items::placed_alone, scatter, scatter_pieces,
 };
 
 /// Functions of a material which take what a pixel knows: where it is, and
@@ -53,6 +53,9 @@ fn everything_drawable_has_its_shaders() {
         let drawable = registry.drawable(ty);
         assert!(drawable.is_some(), "every surface can be drawn");
         scatter(drawable.unwrap()).unwrap_or_else(|e| panic!("{e}"));
+        for around in [false, true] {
+            scatter_pieces(drawable.unwrap(), around).unwrap_or_else(|e| panic!("{e}"));
+        }
     }
     let placed = placed(&registry);
     let (mut drawn, mut detailed) = (0, 0);
@@ -91,7 +94,10 @@ fn every_surface_can_be_drawn_in_pieces() {
             true => drawable.placed(),
             false => placed_alone(&registry, &drawable.ty).expect("copies of every surface"),
         };
-        draw_pieces(&placed).unwrap_or_else(|error| panic!("{}: {error}", placed.ty.name));
+        for rows in [PieceRows::Values, PieceRows::View] {
+            let shader = draw_pieces(&placed, rows);
+            shader.unwrap_or_else(|error| panic!("{}: {error}", placed.ty.name));
+        }
         drawn[copies as usize] += 1;
     }
     // Each surface on its own, and copies of it.

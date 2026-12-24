@@ -16,7 +16,7 @@ use oneiroi::{
     node::Drawable,
     shaders::{
         CopyArgs, CullArgs, LodArgs, LodShader, MAX_LOD_LEVEL, PLACED_VALUE_WORDS, PLACES_ACROSS,
-        Place, around_of, eye_of,
+        Place, ScatterArgs, around_of, eye_of,
         items::{DrawItem, ItemMaterial, JoinedShapes},
     },
     store::ContentKey,
@@ -27,9 +27,10 @@ use super::{
     images::Images,
     looks::Looks,
     passes::{Passes, Steps},
+    scatter::{self, BUDGETS},
     shader,
     surface::{MOST_PIECES, Room, Surface},
-    value::Value,
+    value::{Spread, Value, reach},
     words::{self, Words},
 };
 use crate::device::pipelines::Pass;
@@ -55,6 +56,8 @@ pub(super) struct Likeness {
     scenario: Rid,
     /// The paths of the images it reads.
     images: Vec<Arc<str>>,
+    /// The type copies are scattered over by the surfaces themselves.
+    pub source: Option<&'static str>,
     /// Every place has room for as many copies and patches as the largest value has, so
     /// large ones stay among themselves: the next power of two of both.
     room: (u32, u32),
@@ -69,10 +72,12 @@ pub(super) struct ShaderKey {
     /// A bit for each image of which the colors are only numbers, which Godot wants to
     /// know in the shader.
     linear: u32,
+    /// Whether it draws copies the view makes itself.
+    scattered: bool,
 }
 
 impl ShaderKey {
-    pub fn of(drawable: &Drawable, material: Option<&ItemMaterial>) -> Self {
+    pub fn of(drawable: &Drawable, material: Option<&ItemMaterial>, scattered: bool) -> Self {
         let textures = material.map_or(&[][..], |material| &material.textures);
         let linear = textures.iter().map(|texture| match texture.color {
             ColorSpace::Srgb => 0,
@@ -82,6 +87,7 @@ impl ShaderKey {
             ty: drawable.ty.name,
             structure: material.map(|material| material.structure),
             linear: linear.rev().fold(0, |bits, bit| bits << 1 | bit),
+            scattered,
         }
     }
 }
@@ -92,18 +98,23 @@ impl Likeness {
         let (rows, slots) = value.ready.as_ref()?.room();
         let material = value.material.as_ref();
         Some(Self {
-            shader: ShaderKey::of(&value.drawable, material),
+            shader: ShaderKey::of(&value.drawable, material, value.item.source.is_some()),
             scenario,
             images: material.map_or(Vec::new(), |material| {
                 let textures = material.textures.iter();
                 textures.map(|texture| texture.path.clone()).collect()
             }),
+            source: value.item.source.map(|source| source.ty.name),
             room: (rows.next_power_of_two(), slots.next_power_of_two()),
         })
     }
 
     /// How many of them one group has at most: there is room for all of their pieces.
     pub fn most(&self) -> usize {
+        // The points of each are found for where it is.
+        if self.source.is_some() {
+            return 1;
+        }
         let each = u64::from(self.room.0) * u64::from(self.room.1);
         (MOST_PIECES / each).max(1) as usize
     }
@@ -159,6 +170,11 @@ pub(super) struct Group {
     copied: bool,
     /// What the pieces were found for. They stay while it is the same.
     looked: Option<[LodArgs; 2]>,
+    /// The elements copies are scattered over, and how many are made at most for the
+    /// camera and for the shadows.
+    scattered: Option<(Spread, [u32; 2])>,
+    /// How many frames copies are still made for, until as many are as there is room for.
+    settling: u32,
 }
 
 impl Group {
@@ -184,6 +200,19 @@ impl Group {
             ranges: Vec::new(),
             copied: false,
             looked: None,
+            scattered: None,
+            settling: 0,
+        }
+    }
+
+    /// Has Godot draw another frame if that may show something else without any change:
+    /// its editor only does when it knows of one.
+    pub fn draw_again(&self) {
+        if self.settling > 0 {
+            let mut server = RenderingServer::singleton();
+            for surface in self.surfaces.iter().flatten() {
+                server.instance_set_transform(surface.instance, self.world);
+            }
         }
     }
 
@@ -221,7 +250,18 @@ impl Group {
         self.copied = false;
         let ty = members[0].value.drawable.ty;
         let words = ty.prototype.map_or(1, |shape| shape.words);
-        let shapes = JoinedShapes::new(all.iter().map(|ready| ready.joined()), words);
+        // Those which are made have as many rows as there is room for: more for the camera.
+        // Never far more than there are points, and the same while a density is dragged.
+        let made = all[0].scattered.map(|spread| {
+            let summary = &all[0].summary;
+            let (groups, slots) = (summary.spheres.len() as u32, summary.slots);
+            let points = spread.most.unwrap_or(u64::MAX).min(u64::from(BUDGETS[0]));
+            let rows = (points as u32 * groups).next_power_of_two();
+            BUDGETS.map(|budget| scatter::rows(budget.min(rows), groups, slots, MOST_PIECES as u32))
+        });
+        self.scattered = all[0].scattered.zip(made);
+        let most = made.map(|[camera, _]| camera);
+        let shapes = JoinedShapes::new(all.iter().map(|ready| ready.joined(most)), words);
 
         // Each look once, however many have it.
         let mut known: HashMap<&[ContentKey], u32> = HashMap::new();
@@ -250,25 +290,41 @@ impl Group {
         let copies = places * shapes.rows_each;
         // Some more than there are, so that not every new one needs new buffers.
         let room = places.next_power_of_two();
-        let room = Room::new(
-            u64::from(room) * u64::from(shapes.rows_each) * u64::from(shapes.slots),
-            self.split,
-            room * shapes.rows_each,
-            shapes.spheres.len().next_power_of_two() as u32,
-        );
-        let kept = self.surfaces.as_ref();
-        if self.likeness.scenario != likeness.scenario
-            || kept.is_none_or(|[surface, _]| !surface.room.fits(&room))
+        let room = |rows: u32| Room {
+            scattered: made.is_some(),
+            ..Room::new(
+                u64::from(room) * u64::from(rows) * u64::from(shapes.slots),
+                self.split,
+                room * rows,
+                shapes.spheres.len().next_power_of_two() as u32,
+            )
+        };
+        let rooms = match made {
+            Some(rows) => rows.map(room),
+            None => [room(shapes.rows_each); 2],
+        };
+        let fits = |surfaces: &[Surface; 2]| {
+            let mut both = surfaces.iter().zip(&rooms);
+            both.all(|(surface, room)| surface.room.fits(room))
+        };
+        if self.likeness.source != likeness.source
+            || self.likeness.scenario != likeness.scenario
+            || !self.surfaces.as_ref().is_some_and(fits)
         {
             self.hide(rd);
-            let casts = [
-                ShadowCastingSetting::OFF,
-                ShadowCastingSetting::SHADOWS_ONLY,
-            ];
             let scenario = likeness.scenario;
-            let surfaces = casts.map(|casts| Surface::new(rd, grids, room, scenario, casts));
+            let [seen, casts] = rooms;
+            let surfaces = [
+                (seen, ShadowCastingSetting::OFF),
+                (casts, ShadowCastingSetting::SHADOWS_ONLY),
+            ];
+            let surfaces =
+                surfaces.map(|(room, casts)| Surface::new(rd, grids, room, scenario, casts));
             for (surface, look) in surfaces.iter().zip(&mut self.materials) {
                 look.set_shader_parameter(shader::PIECES, &surface.texture().to_variant());
+                if let Some(scatter) = &surface.scatter {
+                    look.set_shader_parameter(shader::ROWS, &scatter.texture().to_variant());
+                }
                 surface.set_material(look);
             }
             self.surfaces = Some(surfaces);
@@ -276,8 +332,6 @@ impl Group {
         self.likeness = likeness;
 
         let detail = shapes.detail.and_then(|detail| detail.single_step());
-        let reach = |[x, y, z, radius]: &[f32; 4]| Vec3::new(*x, *y, *z).length() + radius;
-        let present = shapes.spheres.iter().filter(|sphere| sphere[3] >= 0.0);
         let values_offset = places * PLACE_WORDS;
         let args = CopyArgs {
             grids: [0; _],
@@ -288,7 +342,7 @@ impl Group {
             groups: shapes.spheres.len() as u32,
             elements: 0,
             slots: shapes.slots,
-            reach: present.map(reach).fold(0.0, f32::max),
+            reach: reach(&shapes.spheres),
             single_step_error: detail.map_or(-1.0, |step| step.error),
             longest_line: detail.map_or(0.0, |step| step.longest_line),
             numbered: 0,
@@ -431,14 +485,14 @@ impl Group {
         view: &View,
         passes: &'a Passes,
         culls: &'a [Pass; 2],
+        scatters: Option<&'a [scatter::Passes; 2]>,
         arena: Rid,
-        mut seen: impl FnMut(&'a Surface, &'a Steps, &'a Pass),
+        mut seen: impl FnMut(Seen<'a>),
     ) {
         let (Some(table), Some(surfaces)) = (self.buffer.rid, &mut self.surfaces) else {
             return;
         };
         let camera = view.clip_from_world * Mat4::from(affine(self.world));
-        let room = surfaces[0].room;
         let eye = match self.faces == Faces::Front {
             true => eye_of(camera),
             false => [0.0; 4],
@@ -447,7 +501,7 @@ impl Group {
             (camera, eye, ERROR),
             (around_of(camera), [0.0; 4], SHADOW_ERROR),
         ];
-        let args = views.map(|(clip, eye, error)| LodArgs {
+        let mut args = views.map(|(clip, eye, error)| LodArgs {
             view_projection: clip.to_cols_array_2d(),
             light: [0.0; 4],
             color: [0.0; 4],
@@ -458,9 +512,9 @@ impl Group {
             offset: 0,
             max_level: MAX_LOD_LEVEL,
             debug: 0,
-            patches: room.patches,
-            capacity: room.patches,
-            split_capacity: room.split,
+            patches: 0,
+            capacity: 0,
+            split_capacity: 0,
             max_split: match self.split {
                 true => LodShader::MAX_SPLIT,
                 false => 1,
@@ -471,10 +525,22 @@ impl Group {
             mirrored: 0,
             _padding: [0; 3],
         });
+        for (args, surface) in args.iter_mut().zip(surfaces.iter()) {
+            let room = &surface.room;
+            (args.patches, args.capacity) = (room.patches, room.patches);
+            args.split_capacity = room.split;
+        }
         let bound = |surface: &Surface| surface.is_bound(arena, table);
-        if self.looked == Some(args) && surfaces.iter().all(bound) {
+        if self.looked != Some(args) || !surfaces.iter().all(bound) {
+            self.settling = match self.scattered {
+                Some(_) => scatter::SETTLING,
+                None => 1,
+            };
+        }
+        if self.settling == 0 {
             return;
         }
+        self.settling -= 1;
         self.looked = Some(args);
         let steps = [&passes.camera, &passes.shadows];
         let shapes = &self.shapes;
@@ -508,10 +574,40 @@ impl Group {
                     _padding: 0,
                 },
             );
-            surface.bind(rd, steps[at], &culls[at], arena, table);
+            if let (Some(scatter), Some((spread, made))) = (&mut surface.scatter, self.scattered) {
+                let (cells_capacity, tiles_capacity) = scatter.lists;
+                scatter.look(
+                    rd,
+                    &ScatterArgs {
+                        view_projection: args.view_projection,
+                        grid_scales: [-1.0; _],
+                        most_looked_at: u32::MAX,
+                        viewport: args.viewport,
+                        fade: scatter::FADE,
+                        min_pixels: MIN_PIXELS,
+                        offset: spread.start,
+                        elements: spread.elements,
+                        capacity: made[at],
+                        groups: shapes.spheres.len() as u32,
+                        slots: shapes.slots,
+                        vertices: 0,
+                        reach: reach(&shapes.spheres),
+                        cells_capacity,
+                        tiles_capacity,
+                        _padding: [0; 3],
+                    },
+                );
+            }
+            let scatter = scatters.map(|scatters| &scatters[at]);
+            surface.bind(rd, steps[at], &culls[at], arena, table, scatter);
         }
         for (at, surface) in surfaces.iter().enumerate() {
-            seen(surface, steps[at], &culls[at]);
+            seen(Seen {
+                surface,
+                steps: steps[at],
+                cull: &culls[at],
+                scatter: scatters.map(|scatters| &scatters[at]),
+            });
         }
     }
 
@@ -536,6 +632,15 @@ impl Group {
         let surfaces = self.surfaces.iter().flatten();
         surfaces.map(|surface| surface.drawn(rd)).collect()
     }
+}
+
+/// A surface whose pieces have to be found, and what finds them.
+pub(super) struct Seen<'a> {
+    pub surface: &'a Surface,
+    pub steps: &'a Steps,
+    pub cull: &'a Pass,
+    /// Makes its copies, if it does itself.
+    pub scatter: Option<&'a scatter::Passes>,
 }
 
 const PLACE_WORDS: u32 = oneiroi::shaders::PLACE_WORDS as u32;

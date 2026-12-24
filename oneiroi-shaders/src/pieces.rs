@@ -91,8 +91,18 @@ fn piece_unpack(word: u32) -> vec2<f32> {{
     );
 }
 
+/// Where the rows of the copies which are drawn in pieces are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PieceRows {
+    /// Among all values, in the image of their words.
+    Values,
+    /// In an image of the view, `rows_image`, which makes them itself, see
+    /// [`scatter_pieces`](super::scatter_pieces).
+    View,
+}
+
 /// Writes the shaders which hand a surface over and draw it, and checks them.
-pub fn draw_pieces(drawable: &Drawable) -> Result<PieceShader, ShaderError> {
+pub fn draw_pieces(drawable: &Drawable, rows: PieceRows) -> Result<PieceShader, ShaderError> {
     let drawable = &drawable.drawn();
     let ty = &drawable.ty;
     let shape = ty.prototype.filter(|_| drawable.placed);
@@ -146,16 +156,33 @@ pub fn draw_pieces(drawable: &Drawable) -> Result<PieceShader, ShaderError> {
     };
     vertex_output(out, drawable, element, false, Some(material));
     constants(out);
+    let (numbered, rows_image) = match rows {
+        PieceRows::Values => ("", ""),
+        // Its row is another one in every frame.
+        PieceRows::View => (
+            "        number = copy.first;\n",
+            "@group(0) @binding(17) var rows_image: texture_2d<u32>;
+
+fn row_word(at: u32) -> u32 {
+    let texel = at / 2u;
+    let halves = textureLoad(rows_image, vec2<u32>(texel % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
+    let half = select(halves.xy, halves.zw, (at & 1u) == 1u);
+    return half.x | (half.y << 16u);
+}
+",
+        ),
+    };
     let words = |text: String| text.replace("words[", "words_at(").replace(']', ")");
     // The place comes last: before the words of the shape it makes the D3D12 driver of AMD
     // load those in groups of 5 instead of 8, and wait more often (`benchmarks/godot.md`).
     let read = format!(
         "    var transform = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
+    var number = source.copy % rows_each;
     if (source.row != NO_ROWS) {{
         let row = source.row;
         let copy = {};
         transform = copy.transform;
-    }}
+{numbered}    }}
     transform.scale *= source.size;
     let base = source.shape;
     let shape = {};
@@ -167,8 +194,12 @@ pub fn draw_pieces(drawable: &Drawable) -> Result<PieceShader, ShaderError> {
         textureLoad(places_image, texel + vec2<u32>(2u, 0u), 0),
     );
     let rest = textureLoad(places_image, texel + vec2<u32>(3u, 0u), 0);
-    return Placed(shape, transform, world, rest.x, source.copy % rows_each, u32(rest.y));",
-        words(read_element(ty, "words", "row")),
+    return Placed(shape, transform, world, rest.x, number, u32(rest.y));",
+        match rows {
+            PieceRows::Values => words(read_element(ty, "words", "row")),
+            PieceRows::View =>
+                words(read_element(ty, "words", "row")).replace("words_at", "row_word"),
+        },
         words(read_element(shape, "words", "base")),
     );
     let _ = writeln!(
@@ -186,6 +217,7 @@ fn words_at(at: u32) -> u32 {{
     return half.x | (half.y << 16u);
 }}
 
+{rows_image}
 fn piece_texel(texel: u32) -> vec2<u32> {{
     let halves = textureLoad(piece_image, vec2<u32>(texel % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
     return halves.xz | (halves.yw << vec2<u32>(16u));
