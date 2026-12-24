@@ -28,8 +28,9 @@ struct Work {
 // Of a group which is made of the first copies in the order of `ranks`.
 const FAR: u32 = 0x80000000u;
 
-// A unit may be thinned out to this part of its copies where there is no room for more.
-const LEAST_OF_ALL: f32 = 1.0 / 256.0;
+// Copies may be thinned out to this part of them where there is no room for more. Less than
+// one of a unit is one of some units, see `offset_of`.
+const LEAST_OF_ALL: f32 = 1.0 / 65536.0;
 
 @group(0) @binding(5) var<storage, read_write> work: Work;
 @group(0) @binding(6) var<storage, read> clusters: array<Cluster>;
@@ -121,7 +122,7 @@ fn cs_fit(@builtin(local_invocation_index) lane: u32) {
         let units = atomicLoad(&work.bins[bin]);
         if (units > 0u) {
             let part = part_of(bin_pixels(bin), factor_of(lane));
-            sum += f32(units) * (part * f32(args.chunks.rows) + 1.0);
+            sum += f32(units) * part * f32(args.chunks.rows);
         }
     }
     wanted[lane] = sum;
@@ -163,7 +164,11 @@ fn cs_spread(
     if (pixels < thin_pixels()) {
         part = min(thin_part(pixels), 1.0);
     }
-    let copies = min(u32(ceil(part * f32(args.chunks.rows))), args.chunks.rows);
+    let staying = ceil(part * f32(args.chunks.rows) - offset_of(unit));
+    let copies = min(u32(max(staying, 0.0)), args.chunks.rows);
+    if (copies == 0u) {
+        return;
+    }
     // What does not fit even so is left out: never more than the lists have room for.
     if (atomicAdd(&work.copies, copies) + copies > args.room) {
         return;
@@ -197,6 +202,12 @@ fn turn_of(unit: u32) -> u32 {
     return pcg(unit) % args.chunks.rows;
 }
 
+// How far rank 0 of a unit is from staying always, against the next rank: so where less
+// than one copy of each unit stays on average, as many units have one as it takes.
+fn offset_of(unit: u32) -> f32 {
+    return (f32(pcg(unit) >> 16u) + 0.5) / 65536.0;
+}
+
 @compute @workgroup_size(64)
 fn cs_copies(
     @builtin(workgroup_id) id: vec3<u32>,
@@ -225,7 +236,7 @@ fn cs_copies(
     }
     let here = which * CLUSTER_COPIES + lane;
     let other = in_chunk(base + lane * select(args.chunks.step, args.chunks.step_back, far));
-    let rank = (f32(select(other, here, far)) + 0.5) * args.chunks.share;
+    let rank = (f32(select(other, here, far)) + offset_of(unit)) * args.chunks.share;
     let row = chunk * args.chunks.rows + select(here, other, far);
     var found = Visible(NOT_VISIBLE, 0.0);
     if (row < args.rows && !thinned_out(rank, most)) {

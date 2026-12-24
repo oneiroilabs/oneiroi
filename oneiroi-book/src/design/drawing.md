@@ -329,8 +329,11 @@ more are seen it thins them out until they fit. Four passes do that:
 - **The factor is found in the frame it is for.** Nothing is read back, and no frame
   has too many copies or a hole because the last one had fewer.
 - **It counts too many rather than too few:** the largest copy stands for all of a unit,
-  and a unit partly in view for all of it. If it still does not fit with one in 256
-  copies left, whole units are left out.
+  and a unit partly in view for all of it.
+- **Fewer copies than units may stay.** Each unit has its ranks a random part of a step
+  further than whole numbers. Where a tenth of a copy of each stays, one of ten units has
+  one, always the same ones, and it is as large as to stand for the other nine. First at
+  least one of each stayed, and a million walls in view left no room for most of them.
 - **All views go through a step together,** a pass for each. So they wait for the step
   before once, where the RDNA guide asks for few barriers.
 - **A prepass reads the lists themselves,** so the dispatch which wrote the arguments of
