@@ -1907,6 +1907,7 @@ impl Scene {
         );
         let rows_page = executor.page(rows.page).unwrap();
         let copies = Copies {
+            blocks: None,
             rows: (rows_page, rows),
             shape: CopiedShape {
                 elements: (executor.page(elements.page).unwrap(), elements),

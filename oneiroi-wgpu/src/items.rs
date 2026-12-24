@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use oneiroi_core::{
     node::{Drawable, NodeRegistry},
-    store::{ContentKey, Handle, Store},
-    types::{CopyRow, DataType},
+    store::{ContentKey, Handle, MOST_BOUND_WORDS, Store},
+    types::{CopyRow, CopyTotal, DataType},
 };
 pub use oneiroi_shaders::items::{DrawItem, DrawItems, ItemMaterial, ShapeSummary, slices_of};
 use oneiroi_shaders::items::{JoinedShape, JoinedShapes, placed_alone};
 
 use crate::{
-    draw::{CopiedShape, Copies, DrawSource, Places, Scattered},
+    draw::{Blocks, CopiedShape, Copies, DrawSource, Places, Scattered},
     executor::GpuExecutor,
     images::ImageId,
 };
@@ -37,6 +37,8 @@ pub struct Placed {
     /// Of the first slice.
     key: ContentKey,
     elements: (wgpu::Buffer, Handle),
+    /// Of copies which are places of a block.
+    blocks: Option<Blocks>,
     shape: Option<PlacedShape>,
     source: Option<Drawable>,
 }
@@ -81,6 +83,14 @@ impl Placed {
             None => placed(store, gpu, first.key)?.0,
         };
         let last = store.get(slices[slices.len() - 1].key)?;
+        let places = match first.total {
+            Some(total) => CopyTotal::of_words(store.read(total)?).places,
+            None => 0,
+        };
+        // All of it is bound at once, only plain rows are drawn in parts of what is bound.
+        if places > 0 && handle.len > MOST_BOUND_WORDS {
+            return None;
+        }
         let shape = match first.shape {
             None => None,
             Some((elements, groups)) => {
@@ -109,6 +119,11 @@ impl Placed {
                     ..handle
                 },
             ),
+            blocks: (places > 0).then_some(Blocks {
+                places,
+                first: 0,
+                count: places,
+            }),
             shape,
             source: first.source,
         })
@@ -119,13 +134,28 @@ impl Placed {
     pub fn parts(self) -> impl Iterator<Item = Self> {
         let words = Copies::MOST * CopyRow::INFO.words;
         let len = self.elements.1.len;
-        let parts = match self.shape {
-            Some(_) if self.source.is_none() => len.div_ceil(words).max(1),
-            _ => 1,
+        // Whole blocks, of which there are at most as many copies as in a part.
+        let blocks = self.blocks.map(|blocks| {
+            let each = len / CopyRow::INFO.words - blocks.places;
+            (blocks, (Copies::MOST / each.max(1)).max(1))
+        });
+        let parts = match (self.shape.is_some() && self.source.is_none(), blocks) {
+            (true, Some((blocks, most))) => blocks.count.div_ceil(most),
+            (true, None) => len.div_ceil(words).max(1),
+            (false, _) => 1,
         };
         (0..parts).map(move |part| {
             let mut placed = self.clone();
-            if parts > 1 {
+            if let (true, Some((blocks, most))) = (parts > 1, blocks) {
+                let first = part * most;
+                let count = most.min(blocks.count - first);
+                placed.key = ContentKey::derive_slice(first, first + count, &[self.key]);
+                placed.blocks = Some(Blocks {
+                    first,
+                    count,
+                    ..blocks
+                });
+            } else if parts > 1 {
                 let start = part * words;
                 let end = len.min(start + words);
                 placed.key = ContentKey::derive_slice(start, end, &[self.key]);
@@ -162,6 +192,7 @@ impl Placed {
             }),
             None => DrawSource::Copies(Copies {
                 rows: (page, *handle),
+                blocks: self.blocks,
                 shape,
                 min_pixels: MIN_PIXELS,
                 key: Some((self.key, known_by)),
@@ -211,6 +242,13 @@ impl PlaceableValue {
         if item.source.is_some() {
             return None;
         }
+        // Whoever draws values in places of its own asks for a row for each copy, see
+        // `NodeRegistry::with_places`.
+        debug_assert!(item.total.is_none_or(|total| {
+            store
+                .read(total)
+                .is_none_or(|total| CopyTotal::of_words(total).places == 0)
+        }));
         if let Some((elements, _)) = item.shape {
             return Some(Self {
                 drawable: item.drawable.placed(),

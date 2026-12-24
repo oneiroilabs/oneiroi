@@ -14,7 +14,7 @@ use oneiroi_core::{
     material::{Faces, Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry, PatchDetail, SingleStep},
     store::Handle,
-    types::{CopyRow, DataType, Similarity},
+    types::{CopyRow, CopyTable, CopyTotal, DataType, Similarity},
 };
 use oneiroi_nodes::{
     curve::{PatchKind, SweepSpan, TubePatch, nurbs::CurveSegment},
@@ -25,7 +25,9 @@ use oneiroi_nodes::{
 };
 use oneiroi_render::Renderer;
 use oneiroi_shaders::{LodColors, PLACE_WORDS, Place, PlacedValue};
-use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, Places, ViewMaterial};
+use oneiroi_wgpu::{
+    AutoDetail, Blocks, CopiedShape, Copies, DrawSource, DrawView, Places, ViewMaterial,
+};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -83,6 +85,8 @@ struct Scene<'a> {
     quads: bool,
     /// How many times as many pixels the picture has each way.
     finer: u32,
+    /// If the first rows are places of a block which the others are.
+    blocks: Option<Blocks>,
 }
 
 impl<'a> Scene<'a> {
@@ -116,6 +120,7 @@ impl<'a> Scene<'a> {
             known: false,
             quads: false,
             finer: 1,
+            blocks: None,
         }
     }
 
@@ -248,6 +253,7 @@ impl<'a> Scene<'a> {
             None => {
                 let rows = (&self.rows, handle(self.rows_len));
                 let copies = Copies {
+                    blocks: self.blocks,
                     rows,
                     shape,
                     min_pixels: 0.0,
@@ -922,7 +928,95 @@ fn clusters_leave_out_only_what_is_not_drawn() {
         );
         left_out += (each.triangles < 70_005 * 2) as u32;
     }
-    assert!(left_out >= 3, "all were drawn from nearly everywhere");
+    assert!(left_out >= 6, "all were drawn from nearly everywhere");
+}
+
+/// Copies which are kept as places of a block are drawn like a row for each of them:
+/// the same ones are left out, and the others are as fine and where they would be.
+#[test]
+fn places_of_a_block_are_drawn_like_their_copies() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
+    let detail = (drawable.detail)(&shape);
+    // No whole clusters in a block, so most have parts of two of them.
+    const PLACES: usize = 90;
+    const BLOCK: usize = 810;
+    let mut table = twigs(PLACES * 50);
+    table = table.into_iter().step_by(50).collect();
+    let block = twigs(BLOCK).into_iter().map(|mut row| {
+        row.transform.offset *= 0.15;
+        row
+    });
+    table.extend(block);
+    let all = Blocks {
+        places: PLACES as u32,
+        first: 0,
+        count: PLACES as u32,
+    };
+    let total = CopyTotal {
+        places: PLACES as u32,
+        block_rows: BLOCK as u32,
+        ..Default::default()
+    };
+    let copies: Vec<CopyRow> = CopyTable::new(&table, total).iter().collect();
+    let aspect = WIDTH as f32 / HEIGHT as f32;
+    let perspective = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1);
+    let mut left_out = 0;
+    let looks = [
+        (all, Vec3::new(0.0, 1.0, 0.0), Vec3::new(5.0, 0.0, 3.0)),
+        (all, Vec3::new(32.0, 4.0, 30.0), Vec3::ZERO),
+        // So far that they are thinned out.
+        (all, Vec3::new(150.0, 60.0, 90.0), Vec3::ZERO),
+        // Only some of the places.
+        (
+            Blocks {
+                first: 7,
+                count: 83,
+                ..all
+            },
+            Vec3::new(32.0, 4.0, 30.0),
+            Vec3::ZERO,
+        ),
+    ];
+    let quads = [false, true].into_iter();
+    for (quads, (blocks, eye, to)) in quads.flat_map(|quads| looks.map(|look| (quads, look))) {
+        let view = perspective * Mat4::look_at_rh(eye, to, Vec3::Y);
+        let drawn = blocks.first as usize * BLOCK..(blocks.first + blocks.count) as usize * BLOCK;
+        let mut expected = Scene::new(&device, &queue, drawable, &copies[drawn], shape.clone());
+        expected.quads = quads;
+        let expected = expected.draw(view, detail);
+        let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
+        (scene.blocks, scene.quads) = (Some(blocks), quads);
+        let each = scene.draw(view, detail);
+        scene.known = true;
+        let clustered = scene.draw(view, detail);
+        assert_eq!(clustered.triangles, each.triangles, "from {eye}");
+        assert!(clustered.pixels == each.pixels, "from {eye}");
+        // Put together where they are drawn, they are rounded differently.
+        let off = expected.triangles.abs_diff(each.triangles);
+        assert!(
+            off * 1000 <= expected.triangles,
+            "from {eye}: {} triangles, not {}",
+            each.triangles,
+            expected.triangles
+        );
+        let pixels = expected.pixels.iter().zip(&each.pixels);
+        let differ = pixels.filter(|(a, b)| a != b).count();
+        let covered = expected.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
+        eprintln!(
+            "from {eye}, quads {quads}: {differ} of {covered} pixels differ, {} triangles",
+            each.triangles
+        );
+        assert!(covered > 1000, "from {eye}: {covered} pixels");
+        assert!(differ * 200 <= covered, "from {eye}: {differ} of {covered}");
+        left_out += (each.triangles < (blocks.count as usize * BLOCK * 2) as _) as u32;
+    }
+    assert!(left_out >= 6, "all were drawn from nearly everywhere");
 }
 
 /// The workgroups of the culling are wrapped beyond a number of copies.

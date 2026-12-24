@@ -14,10 +14,17 @@ fn cs_clusters(
     }
     var member = vec4<f32>(0.0, 0.0, 0.0, -1.0);
     if (first + lane < args.rows) {
-        let row = row_at(args.rows_offset + (first + lane) * ROW_WORDS);
+        let at = first + lane;
+        // This runs once for as long as the copies stay: a branch for places of a block
+        // is as good as a shader for them.
+        let block = args.rows_each;
+        let row = row_at(args.rows_offset + select(at, at % max(block, 1u), block != 0u) * ROW_WORDS);
         let sphere = spheres[row.group];
-        if (sphere.w >= 0.0) {
+        if (sphere.w >= 0.0 && block == 0u) {
             member = copy_sphere(row.transform, sphere);
+        } else if (sphere.w >= 0.0) {
+            let place = row_at(args.places_offset + at / block * ROW_WORDS);
+            member = copy_sphere(place.transform, sphere_within(row.transform, sphere));
         }
     }
     members[lane] = member;

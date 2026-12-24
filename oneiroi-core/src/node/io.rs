@@ -4,7 +4,7 @@ use crate::{
     node::{NodeDef, PortDecl, hidden_input, hidden_output, hidden_prototype, hidden_total},
     store::{ContentKey, Handle, Store},
     tasks::{Inline, TaskPool},
-    types::{CopyTotal, DataType},
+    types::{CopyTable, CopyTotal, DataType},
 };
 
 /// The inputs handed to a [`CpuKernel`](super::CpuKernel), in the order of
@@ -190,6 +190,17 @@ impl<'a> Inputs<'a> {
         CopyTotal::of_words(self.slice(hidden + 2))
     }
 
+    /// How many copies an input of them has, which may be more than it has rows, see
+    /// [`CopyTotal::places`]. Known on the CPU like [`Inputs::total`].
+    pub fn copies(&self, index: usize) -> usize {
+        self.total(index).copies(self.len(index) as u32) as usize
+    }
+
+    /// The rows of an input of copies.
+    pub fn copy_table(&self, index: usize) -> CopyTable<'a> {
+        CopyTable::new(self.get(index), self.total(index))
+    }
+
     /// How many groups an input has, without looking at its offsets: they
     /// may be on the GPU only. The same as the length of
     /// [`Inputs::groups`].
@@ -284,7 +295,8 @@ impl<'a> Outputs<'a> {
     /// together, see [`Inputs::total`].
     pub fn set_total(&mut self, index: usize, total: CopyTotal) {
         let hidden = hidden_total(self.ports, index).expect("only copies have a total");
-        self.words(hidden, 3).copy_from_slice(&total.words());
+        self.words(hidden, CopyTotal::WORDS)
+            .copy_from_slice(&total.words());
     }
 
     /// Where the groups of a grouped output start, and where the last one

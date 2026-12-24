@@ -682,7 +682,7 @@ impl PreviewPipeline {
         let executor = session.engine_mut().executor_mut();
         executor.attach(device.clone(), queue.clone());
         let gpu = executor.gpu_mut().expect("it was just attached");
-        let mut registry = NodeRegistry::new();
+        let mut registry = NodeRegistry::with_places();
         oneiroi_nodes::register(&mut registry);
         if let Some(cache) = pipeline_cache_dir().and_then(|dir| PipelineCache::open(device, &dir))
         {

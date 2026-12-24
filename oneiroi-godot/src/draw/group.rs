@@ -16,8 +16,9 @@ use oneiroi::{
     node::Drawable,
     shaders::{
         CopyArgs, CullArgs, LodArgs, LodShader, MAX_LOD_LEVEL, PLACED_VALUE_WORDS, PLACES_ACROSS,
-        Place, ScatterArgs, around_of, eye_of,
+        Place, ScatterArgs, Sight, around_of, eye_of,
         items::{DrawItem, ItemMaterial, JoinedShapes},
+        share_of,
     },
     store::ContentKey,
 };
@@ -350,8 +351,8 @@ impl Group {
             values_offset,
             rows_each: shapes.rows_each,
             full: 0,
+            share: share_of(shapes.rows_each),
             quads: 0,
-            _padding: 0,
             eye: [0.0; 4],
         };
         for surface in self.surfaces.iter().flatten() {
@@ -569,7 +570,8 @@ impl Group {
                     places_offset: 0,
                     values_offset: self.values.len() as u32 * PLACE_WORDS,
                     rows_each: shapes.rows_each,
-                    _padding: 0,
+                    share: share_of(shapes.rows_each),
+                    sight: Sight::of(Mat4::from_cols_array_2d(&args.view_projection)),
                 },
             );
             if let (Some(scatter), Some((spread, made))) = (&mut surface.scatter, self.scattered) {
@@ -583,6 +585,7 @@ impl Group {
                         viewport: args.viewport,
                         fade: scatter::FADE,
                         min_pixels: MIN_PIXELS,
+                        sight: Sight::of(Mat4::from_cols_array_2d(&args.view_projection)),
                         offset: spread.start,
                         elements: spread.elements,
                         capacity: made[at],
