@@ -6,13 +6,21 @@ use oneiroi::{
     engine::{Engine, Executor, Instance},
     graph::{Graph, GraphParam, Library, NodeKind, Value, examples},
     node::{Cardinality, NodeDef, NodeRegistry},
-    nodes,
+    nodes::{
+        self,
+        curve::nurbs::MovingFrame,
+        distribute::{Domain, Settings, Spacing, Strategy, distribute},
+        primitive::dim3::Plane,
+    },
     program::{ProgramBuilder, ProgramId, groups_param, prototype_param, total_param},
     store::Store,
     types::Scalar,
 };
 
 use crate::{device::GodotExecutor, library::OneiroiLibrary};
+
+/// How large the plane of the graph `scattered` is, and how dense its points are.
+const SPREAD: (f32, f32) = (2.0, 4.0);
 
 #[derive(GodotClass)]
 #[class(no_init, base=RefCounted)]
@@ -21,8 +29,8 @@ struct OneiroiCheck {}
 #[godot_api]
 impl OneiroiCheck {
     /// A library with the graph `name`: an example of ours, a `sphere`, a `colored` one,
-    /// or a `painted` one, once for each unit of x and y with the image
-    /// `user://painted.res`.
+    /// a `painted` one, once for each unit of x and y with the image
+    /// `user://painted.res`, or `scattered` ones of a fifth of the size, see `points`.
     #[func]
     fn example(name: GString) -> Option<Gd<OneiroiLibrary>> {
         let mut library = Library::new();
@@ -61,6 +69,23 @@ impl OneiroiCheck {
                 graph.add_output("surface", sphere, "surface").ok()?;
                 library.insert(graph);
             }
+            "scattered" => {
+                let mut graph = Graph::new("scattered");
+                let plane = graph.add("surface.plane");
+                graph.set(plane, "width", SPREAD.0).ok()?;
+                graph.set(plane, "depth", SPREAD.0).ok()?;
+                let points = graph.add("distribute.points");
+                graph.connect(plane, "surface", points, "shape").ok()?;
+                graph.set(points, "density", SPREAD.1).ok()?;
+                let sphere = graph.add("surface.sphere");
+                graph.set(sphere, "radius", 1.0f32).ok()?;
+                let copies = graph.add("instance.on_points");
+                graph.connect(points, "points", copies, "points").ok()?;
+                graph.connect(sphere, "surface", copies, "shape").ok()?;
+                graph.set(copies, "scale", 0.2f32).ok()?;
+                graph.add_output("surface", copies, "instances").ok()?;
+                library.insert(graph);
+            }
             "fence" => {
                 library.insert(examples::fence());
             }
@@ -71,6 +96,25 @@ impl OneiroiCheck {
         let mut resource = OneiroiLibrary::new_gd();
         resource.bind_mut().replace(library);
         Some(resource)
+    }
+
+    /// Where the CPU finds the points which the graph `scattered` puts spheres on.
+    #[func]
+    fn points() -> PackedVector3Array {
+        let settings = Settings {
+            density: SPREAD.1,
+            seed: 0,
+            strategy: Strategy::from_choice(0),
+            spacing: Spacing::from_choice(0),
+            jitter: 1.0,
+            domain: Domain::from_choice(0),
+        };
+        let plane = Plane::new(SPREAD.0, SPREAD.0);
+        distribute(&[plane], std::slice::from_ref(&(0..1)), &settings)
+            .iter()
+            .map(|point| MovingFrame::from(point.frame).position.to_array())
+            .map(Vector3::from_array)
+            .collect()
     }
 
     /// Whether every node and graph makes on the device what it makes on the CPU.

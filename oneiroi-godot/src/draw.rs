@@ -5,6 +5,7 @@ mod group;
 mod images;
 mod looks;
 mod passes;
+mod scatter;
 pub mod shader;
 mod surface;
 mod value;
@@ -20,7 +21,10 @@ use oneiroi::{
     engine::{Engine, Instance},
     glam::Mat4,
     node::{Drawable, NodeRegistry, Topology},
-    shaders::items::{DrawItems, ItemMaterial, placed_alone},
+    shaders::{
+        PieceRows,
+        items::{DrawItems, ItemMaterial, placed_alone},
+    },
     wgsl::ShaderError,
 };
 
@@ -28,7 +32,7 @@ use self::{
     group::{Group, Likeness, Member, ShaderKey, View},
     images::Images,
     passes::Passes,
-    surface::STEPS,
+    surface::{ONLY_SCATTERED, STEPS},
     value::{Summaries, Value},
     words::Words,
 };
@@ -54,6 +58,8 @@ pub struct SurfaceStage {
     cull: [Pass; 2],
     /// By the name of the type, `None` where Godot refused them.
     passes: HashMap<&'static str, Option<Passes>>,
+    /// What makes copies on points, by the name of the type those are spread over.
+    scatters: HashMap<&'static str, Option<[scatter::Passes; 2]>>,
     /// Copies the constants of materials.
     gather: Pass,
     /// Whether they cast shadows as well.
@@ -100,6 +106,7 @@ impl SurfaceStage {
             gather: looks::gather(&mut rd)?,
             images: Images::default(),
             passes: HashMap::new(),
+            scatters: HashMap::new(),
             shaders: HashMap::new(),
             shown: BTreeMap::new(),
             summaries: Summaries::new(),
@@ -131,21 +138,21 @@ impl SurfaceStage {
         executor.sync(store);
         let mut values = Vec::new();
         for item in &items.drawn {
-            // Scattered copies and lines are not drawn yet.
-            if item.source.is_some() || item.drawable.topology != Topology::Surface {
+            // Lines are not drawn yet.
+            if item.drawable.topology != Topology::Surface {
                 continue;
             }
             let material = item
                 .material
                 .and_then(|at| items.materials[at as usize].as_ref());
             let drawable = match item.shape {
-                Some(_) => Some(item.drawable.placed()),
+                Some(_) => Some(item.drawable.drawn().placed()),
                 None => placed_alone(registry, &item.drawable.ty),
             };
             let Some(drawable) = drawable else {
                 continue;
             };
-            if !self.can_draw(&drawable, material) {
+            if !self.can_draw(&drawable, item.source.as_ref(), material) {
                 continue;
             }
             for texture in material.iter().flat_map(|material| &material.textures) {
@@ -164,7 +171,26 @@ impl SurfaceStage {
 
     /// Makes the shaders of `drawable` with `material` unless they are there. Whether
     /// Godot took them, which is said once if not.
-    fn can_draw(&mut self, drawable: &Drawable, material: Option<&ItemMaterial>) -> bool {
+    fn can_draw(
+        &mut self,
+        drawable: &Drawable,
+        source: Option<&Drawable>,
+        material: Option<&ItemMaterial>,
+    ) -> bool {
+        if let Some(source) = source {
+            let scatter = self.scatters.entry(source.ty.name).or_insert_with(|| {
+                scatter::passes(&mut self.rd, source)
+                    .inspect_err(|error| godot_error!("oneiroi: {error}"))
+                    .ok()
+            });
+            if scatter.is_none() {
+                return false;
+            }
+        }
+        let rows = match source {
+            Some(_) => PieceRows::View,
+            None => PieceRows::Values,
+        };
         let ty = drawable.ty.name;
         if let Entry::Vacant(entry) = self.passes.entry(ty) {
             let made = Passes::new(&mut self.rd, drawable)
@@ -174,19 +200,23 @@ impl SurfaceStage {
         self.passes[ty].is_some()
             && [false, true]
                 .into_iter()
-                .all(|shadows| self.shader(drawable, material, shadows).is_some())
+                .all(|shadows| self.shader(drawable, rows, material, shadows).is_some())
     }
 
     /// `None` for one which can't be written, which is said once.
     fn shader(
         &mut self,
         drawable: &Drawable,
+        rows: PieceRows,
         material: Option<&ItemMaterial>,
         shadows: bool,
     ) -> Option<Gd<Shader>> {
-        let key = (ShaderKey::of(drawable, material), shadows);
+        let key = (
+            ShaderKey::of(drawable, material, rows == PieceRows::View),
+            shadows,
+        );
         let shader = self.shaders.entry(key).or_insert_with(|| {
-            let code = shader::of(drawable, material, shadows)
+            let code = shader::of(drawable, rows, material, shadows)
                 .inspect_err(|error| godot_error!("oneiroi: {error}"))
                 .ok()?;
             let mut shader = Shader::new_gd();
@@ -360,30 +390,31 @@ impl SurfaceStage {
             let Some(passes) = &self.passes[group.likeness.shader.ty] else {
                 continue;
             };
-            group.look(
-                rd,
-                &view,
-                passes,
-                &self.cull,
-                arena,
-                |surface, passes, cull| {
-                    seen.push((surface, passes, cull));
-                },
-            );
+            let scatter = group
+                .likeness
+                .source
+                .and_then(|source| self.scatters[source].as_ref());
+            group.look(rd, &view, passes, &self.cull, scatter, arena, |surface| {
+                seen.push(surface)
+            });
         }
         if seen.is_empty() && self.words.is_empty() {
             return;
         }
         // As the visual profiler of Godot shows it.
         rd.capture_timestamp("Oneiroi Detail");
-        for (at, steps) in STEPS.into_iter().enumerate() {
-            if at > 0 {
-                for (surface, ..) in &seen {
-                    surface.copy_dispatches(rd, steps[0]);
+        let first = match seen.iter().any(|seen| seen.scatter.is_some()) {
+            true => 0,
+            false => ONLY_SCATTERED,
+        };
+        for (at, steps) in STEPS.into_iter().enumerate().skip(first) {
+            if at > first {
+                for seen in &seen {
+                    seen.surface.copy_dispatches(rd, steps[0]);
                 }
             }
             let list = rd.compute_list_begin();
-            if at == 0 {
+            if at == first {
                 self.words.record(rd, list);
             }
             for (index, step) in steps.iter().enumerate() {
@@ -391,13 +422,17 @@ impl SurfaceStage {
                     // RDNA Performance Guide: one for all surfaces together.
                     rd.compute_list_add_barrier(list);
                 }
-                for (surface, passes, cull) in &seen {
-                    surface.record(rd, list, passes, cull, *step);
+                for seen in &seen {
+                    seen.surface
+                        .record(rd, list, seen.steps, seen.cull, seen.scatter, *step);
                 }
             }
             rd.compute_list_end();
         }
         rd.capture_timestamp("Oneiroi End");
+        for group in &self.groups {
+            group.draw_again();
+        }
     }
 
     /// How many pieces the camera sees of everything `id` shows and what is drawn with it, how many triangles
@@ -426,7 +461,14 @@ impl Drop for SurfaceStage {
         }
         self.words.free(&mut self.rd);
         let passes = self.passes.values().flatten().flat_map(Passes::each);
-        for pass in passes.chain(self.cull).chain([self.gather]) {
+        let scatters = self
+            .scatters
+            .values()
+            .flatten()
+            .flatten()
+            .flatten()
+            .copied();
+        for pass in passes.chain(scatters).chain(self.cull).chain([self.gather]) {
             self.rd.free_rid(pass.shader);
         }
     }

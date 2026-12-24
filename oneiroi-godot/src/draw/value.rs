@@ -7,9 +7,13 @@ use oneiroi::{
     glam::{Quat, Vec3},
     material::Faces,
     node::Drawable,
-    shaders::items::{DrawItem, ItemMaterial, JoinedShape, ShapeSummary},
+    shaders::{
+        SCATTER_COPY_WORDS,
+        items::{DrawItem, ItemMaterial, JoinedShape, ShapeSummary},
+        scatter_words,
+    },
     store::{ContentKey, Store},
-    types::{CopyRow, DataType},
+    types::{CopyRow, DataType, DistributeRecipe},
 };
 
 use crate::device::GodotExecutor;
@@ -26,7 +30,9 @@ pub(super) struct Ready {
     elements: u32,
     /// Where the rows of its copies start and how many there are.
     rows: Option<(u32, u32)>,
-    summary: Arc<ShapeSummary>,
+    /// The copies are made where they are drawn.
+    pub scattered: Option<Spread>,
+    pub summary: Arc<ShapeSummary>,
     /// Center and radius.
     pub bounds: (Vec3, f32),
     /// The words each constant of its material starts at.
@@ -36,10 +42,14 @@ pub(super) struct Ready {
 }
 
 impl Ready {
-    pub fn joined(&self) -> JoinedShape<'_> {
+    /// `made` is how many rows a surface makes itself, if it does.
+    pub fn joined(&self, made: Option<u32>) -> JoinedShape<'_> {
         JoinedShape {
             elements: self.elements,
-            rows: self.rows,
+            rows: match made {
+                Some(rows) => Some((0, rows)),
+                None => self.rows,
+            },
             summary: &self.summary,
         }
     }
@@ -110,7 +120,10 @@ fn ready(
     let stride = drawable.ty.prototype?.words;
     let key = item.shape.unwrap_or((item.key, item.key));
     let elements = place(key.0)?;
-    let mut ranges = vec![value];
+    let mut ranges = match item.source {
+        Some(_) => Vec::new(),
+        None => vec![value],
+    };
     let offsets = match item.shape {
         Some((_, offsets)) => {
             let at = place(offsets)?;
@@ -138,11 +151,26 @@ fn ready(
             summary
         }
     };
-    let rows = item.shape.map(|_| (value.0, value.1 / drawable.ty.words));
-    if summary.slots == 0 || rows.is_some_and(|(_, count)| count == 0) {
+    let scattered = item.source.map(|source| Spread {
+        start: value.0,
+        elements: value.1 / scatter_words(&source.ty),
+        most: words(item.key).map(|words| most_points(&source, words)),
+    });
+    let rows = match scattered {
+        Some(_) => None,
+        None => item.shape.map(|_| (value.0, value.1 / drawable.ty.words)),
+    };
+    let count = match scattered {
+        Some(spread) => Some(spread.elements),
+        None => rows.map(|(_, count)| count),
+    };
+    if summary.slots == 0 || count == Some(0) {
         return None;
     }
     let bounds = match rows {
+        _ if let Some(source) = &item.source => {
+            words(item.key).and_then(|words| beyond(source, words, &summary.spheres))
+        }
         Some(_) => words(item.key).and_then(|rows| around(rows, &summary.spheres)),
         None => words(item.key).and_then(|words| (item.drawable.bounds)(words)),
     };
@@ -153,6 +181,7 @@ fn ready(
     Some(Ready {
         elements: elements.0,
         rows,
+        scattered,
         summary,
         bounds: bounds.unwrap_or((Vec3::ZERO, UNKNOWN)),
         constants: constants.iter().map(|(start, _)| *start).collect(),
@@ -175,6 +204,51 @@ fn unknown_in(key: (ContentKey, ContentKey), len: u32, offsets: &[u32]) -> Shape
         groups,
         ..all
     }
+}
+
+/// Points spread over elements, which only say how.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Spread {
+    pub start: u32,
+    pub elements: u32,
+    /// How many points there may be, if the CPU knows.
+    pub most: Option<u64>,
+}
+
+/// How many points may be on `source`, whose elements are in `words`.
+fn most_points(source: &Drawable, words: &[u32]) -> u64 {
+    // Only surfaces are drawn, which have two parameters.
+    let recipe = |element: &[u32]| {
+        let recipe = &element[source.ty.words as usize..][..DistributeRecipe::INFO.words as usize];
+        bytemuck::pod_read_unaligned::<DistributeRecipe>(bytemuck::cast_slice(recipe))
+            .most_points(2)
+    };
+    words
+        .chunks_exact(scatter_words(&source.ty) as usize)
+        .map(recipe)
+        .sum()
+}
+
+/// A sphere around all copies of what is in `spheres` on points of `source`, whose
+/// elements are in `words` with how they are spread and copied.
+fn beyond(source: &Drawable, words: &[u32], spheres: &[[f32; 4]]) -> Option<(Vec3, f32)> {
+    let each = scatter_words(&source.ty) as usize;
+    let elements = words.chunks_exact(each);
+    let scale = |element: &[u32]| f32::from_bits(element[each - SCATTER_COPY_WORDS as usize]).abs();
+    let largest = elements.clone().map(scale).fold(0.0, f32::max);
+    let all: Vec<u32> = elements
+        .flat_map(|element| &element[..source.ty.words as usize])
+        .copied()
+        .collect();
+    let (center, radius) = (source.bounds)(&all)?;
+    Some((center, radius + reach(spheres) * largest))
+}
+
+/// How far what is in `spheres` is from its origin at most.
+pub(super) fn reach(spheres: &[[f32; 4]]) -> f32 {
+    let present = spheres.iter().filter(|sphere| sphere[3] >= 0.0);
+    let reach = |[x, y, z, radius]: &[f32; 4]| Vec3::new(*x, *y, *z).length() + radius;
+    present.map(reach).fold(0.0, f32::max)
 }
 
 /// A sphere around all copies `rows` make of groups within `spheres`.

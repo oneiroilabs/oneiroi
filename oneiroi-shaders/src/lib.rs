@@ -35,13 +35,13 @@ pub use draw::{
 };
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};
 pub use pieces::{
-    PIECE_SIZES, PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, PLACES_ACROSS, PieceShader,
-    draw_pieces,
+    PIECE_SIZES, PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, PLACES_ACROSS, PieceRows,
+    PieceShader, draw_pieces,
 };
 pub use scatter::{
     SCATTER_CELLS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_COPY_WORDS, SCATTER_FADE,
     SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS, SCATTER_ROWS, SCATTER_TILE, SCATTER_TILES,
-    SCATTER_TILES_ARGS, SCATTER_WANTED, scatter, scatter_words,
+    SCATTER_TILES_ARGS, SCATTER_WANTED, scatter, scatter_pieces, scatter_words,
 };
 
 use std::fmt::Write;
