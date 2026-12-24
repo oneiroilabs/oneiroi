@@ -112,6 +112,16 @@ other graph uses.
   frame and not while Godot draws it, as its editor draws only when something it
   knows of has changed. What the camera sees is found right before Godot draws, at
   `frame_pre_draw`.
+- **What looks alike is drawn as one.** Surfaces of all nodes with the same type and the
+  same material are one MultiMesh, whatever their shapes are, as entities are in Bevy
+  (Design > Bevy > Many entities). A table says where each is and which surface it
+  shows, the passes read it as a buffer and the vertex shader as an image. Moving nodes
+  only writes the table. A group has room for as many pieces as one surface may have, and
+  values of very different sizes are not put together, since each place has room for the
+  largest.
+- **A node which is alike to no other moves as an instance of Godot**, with the same
+  shaders and a table which puts it where it is itself. So Godot knows how it moves, which
+  its motion vectors need.
 - **A graph which is broken** says so in the tree of the scene, and what was there before
   stays.
 
@@ -121,8 +131,13 @@ Limits:
 - Not with rendering on a separate thread, as everything on the device has to be called
   from the thread which draws. Not with the Compatibility renderer, which has no
   `RenderingDevice`. Both are said once as an error.
-- Two nodes which show the same are drawn on their own, each with two instances of
-  Godot.
+- Nodes which are drawn as one have no motion vectors of their own: with TAA or motion
+  blur, those which move leave a trail. A shader of Godot can't say where a point was.
+- Nodes whose materials have other constants, like a color, are not drawn as one yet.
+- Godot culls what is drawn as one as a whole. The passes cull every node on its own for the
+  camera, but in the shadows of the sun each split gets all of them.
+- Copies of which only the device knows how many patches each shape has are not drawn,
+  which is said as an error. No node makes them.
 - Only numbers, vectors, colors and lists of them can be set. Curves are drawn by hand in
   the old plugin and come with the handles in the viewport.
 - A surface can't be clicked in the viewport, only the node in the tree.
@@ -174,5 +189,7 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | Shadows as fine as the closest part of a surface needs | One view without perspective around all of it, which needed no other passes. Fine for a sphere, but the palace had 16 times the triangles in shadow maps it has on screen, and the meadow took 23 ms |
 | Shadows with twice the error of what is seen | Saves a third of their triangles in the palace and nothing in the meadow, and round shadows get corners which can be seen |
 | Hiding what the camera does not see in the shadow maps too | Shadows of what is behind the camera would vanish |
+| Two instances of Godot for each node | 500 spheres took 17 ms, and 1.2 ms as meshes of Godot: 7500 draws, and 5 ms on the CPU |
+| The place of a node in the transform of its piece in the MultiMesh | A pass could write them there, but that is 48 bytes for each piece instead of 56 for each node. It would not help motion vectors either: which piece is at which index changes with the camera |
 | Saving every parameter, also one which was not set | A default which changes in the graph would never reach a scene. Godot does this for properties it has no default of, so those which are not set are only shown and not saved |
 | Libraries imported by Godot, like images | An import is a copy in a format of Godot, made for what is slow to read. Reading a graph is not, and the editor has to write the same file |
