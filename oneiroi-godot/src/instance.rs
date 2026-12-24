@@ -179,6 +179,40 @@ impl OneiroiInstance {
         Some((library.clone(), face.graph.clone()))
     }
 
+    /// The graph `from` of `library` is called `to` now. Returns whether this names it.
+    pub fn follow_graph(
+        &mut self,
+        library: &Gd<OneiroiLibrary>,
+        from: &GString,
+        to: &GString,
+    ) -> bool {
+        let names = self.library.as_ref() == Some(library) && self.graph == *from;
+        if names {
+            self.set_graph(to.clone());
+        }
+        names
+    }
+
+    /// The parameter `from` of `graph` is called `to` now. Returns whether it is set here.
+    pub fn follow_param(
+        &mut self,
+        library: &Gd<OneiroiLibrary>,
+        graph: &GString,
+        from: &GString,
+        to: &GString,
+    ) -> bool {
+        let shown = self.shown();
+        if !shown.is_some_and(|(own, name)| own == *library && name == graph.to_string()) {
+            return false;
+        }
+        let Some(value) = self.set.remove(&from.to_string()) else {
+            return false;
+        };
+        // The library says so later, and this shows it with the new name then.
+        self.set.insert(to.to_string(), value);
+        true
+    }
+
     fn has(&self, name: &str) -> bool {
         let mut params = self.face.iter().flat_map(|face| &face.params);
         params.any(|param| param.name == name)

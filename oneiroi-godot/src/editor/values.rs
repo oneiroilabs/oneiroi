@@ -141,6 +141,13 @@ impl OneiroiNodeValues {
         }
     }
 
+    /// The graph `from` is called `to` now.
+    pub fn rename_graph(&mut self, from: &GString, to: &GString) {
+        if self.graph == from.to_string() {
+            self.graph = to.to_string();
+        }
+    }
+
     /// Which entry it is.
     fn at(&self, property: &StringName) -> Option<usize> {
         let mut entries = self.entries.iter();
@@ -219,7 +226,9 @@ impl IRefCounted for OneiroiNodeValues {
         let mut editor = editor;
         let mut editor = editor.bind_mut();
         // It may not be: Godot still takes back what was changed in another graph.
-        editor.open(self.library.clone(), &self.graph);
+        if !editor.open(self.library.clone(), &self.graph) {
+            return false;
+        }
         let set = match (&entry.field, &held) {
             // An input set to its default is not set, so it follows the node.
             (Field::Numbers(param), Held::Words(words))

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use godot::{
     classes::{
         Button, EditorInterface, Engine, FileAccess, GraphEdit, GraphNode, IGraphEdit, Label,
-        OptionButton, ResourceSaver, control::SizeFlags, graph_edit::GridPattern,
+        MenuButton, OptionButton, ResourceSaver, control::SizeFlags, graph_edit::GridPattern,
         object::ConnectFlags, text_server::OverrunBehavior,
     },
     prelude::*,
@@ -13,12 +13,19 @@ use godot::{
 use oneiroi::graph::NodeId;
 use oneiroi_document::{Document, Link, NodeView, Side, Target};
 
+use self::names::{Names, Renamed, Subject};
 use super::{node, palette::Palette, values::OneiroiNodeValues};
 use crate::library::{Nobody, OneiroiLibrary};
+
+mod copies;
+mod names;
+mod preview;
 
 /// A node as it is shown.
 struct Shown {
     node: Gd<GraphNode>,
+    /// The button which shows only this node in the scene.
+    eye: Option<Gd<Button>>,
     view: NodeView,
     /// The inputs which have to be linked and are not.
     missing: Vec<usize>,
@@ -47,6 +54,15 @@ pub struct OneiroiGraphEditor {
     values: Option<Gd<OneiroiNodeValues>>,
     palette: Option<Palette>,
     wanted: Wanted,
+    names: Option<Names>,
+    /// What the menu which was opened last is for.
+    subject: Subject,
+    /// The only node of the open graph which is shown in the scene.
+    preview: Option<NodeId>,
+    /// Shows all of the graph again.
+    whole: Option<Gd<Button>>,
+    /// What a graph was called and is called now, for when the library is followed.
+    renamed_open: Option<(String, String)>,
     graphs: Option<Gd<OptionButton>>,
     problem: Option<Gd<Label>>,
     /// The libraries which were edited and not saved since.
@@ -106,12 +122,25 @@ impl IGraphEdit for OneiroiGraphEditor {
             let mut add = Button::new_alloc();
             add.set_text("Add node");
             add.signals().pressed().connect_other(self, Self::on_add);
-            let mut graph = Button::new_alloc();
-            graph.set_text("New graph");
-            graph
+            let mut graph = MenuButton::new_alloc();
+            graph.set_text("Graph");
+            graph.set_flat(false);
+            if let Some(menu) = graph.get_popup() {
+                menu.signals()
+                    .id_pressed()
+                    .connect_other(self, Self::on_action);
+                let filled = menu.clone();
+                menu.signals()
+                    .about_to_popup()
+                    .connect_other(self, move |this| this.on_graph_menu(filled.clone()));
+            }
+            let mut whole = Button::new_alloc();
+            whole.set_text("Show the whole graph");
+            whole.set_visible(false);
+            whole
                 .signals()
                 .pressed()
-                .connect_other(self, Self::on_new_graph);
+                .connect_other(self, |this| this.show_only(None));
             let mut problem = Label::new_alloc();
             problem.set_text_overrun_behavior(OverrunBehavior::TRIM_ELLIPSIS);
             problem.set_custom_minimum_size(Vector2::new(360.0, 0.0) * scale);
@@ -119,7 +148,9 @@ impl IGraphEdit for OneiroiGraphEditor {
             menu.add_child(&graphs);
             menu.add_child(&graph);
             menu.add_child(&add);
+            menu.add_child(&whole);
             menu.add_child(&problem);
+            self.whole = Some(whole);
             self.graphs = Some(graphs);
             self.problem = Some(problem);
         }
@@ -136,6 +167,8 @@ impl IGraphEdit for OneiroiGraphEditor {
         let popup = palette.popup.clone();
         self.base_mut().add_child(&popup);
         self.palette = Some(palette);
+        self.make_names();
+        self.connect_copies();
 
         let mut signals = self.signals();
         signals.connection_request().connect_self(Self::on_connect);
@@ -211,10 +244,20 @@ impl OneiroiGraphEditor {
             let changed = library.library() != document.library();
             changed.then(|| library.library().clone())
         };
+        let renamed = self.renamed_open.take();
         if let Some(changed) = changed {
+            let open = document.current().to_string();
             document.replace(changed);
+            // Undo took back its name, or gave it again.
+            let to = renamed.filter(|(from, _)| *from == open).map(|(_, to)| to);
+            let same = to.is_some_and(|to| document.open(&to));
+            let other = !same && document.current() != open;
             let library = library.clone();
             self.mark_unsaved(library);
+            if other {
+                self.leave();
+                self.look();
+            }
             self.sync();
         }
     }
@@ -274,13 +317,23 @@ impl OneiroiGraphEditor {
         self.opened.as_ref().map(|(_, document)| document)
     }
 
-    /// Edits `graph` of `library`. Nothing happens if it is open already.
-    pub fn open(&mut self, library: Gd<OneiroiLibrary>, graph: &str) {
+    /// Edits `graph` of `library` and returns whether it can. Nothing happens if it is
+    /// open already.
+    pub fn open(&mut self, library: Gd<OneiroiLibrary>, graph: &str) -> bool {
+        let other = self
+            .document()
+            .is_some_and(|open| open.current() != graph && !graph.is_empty());
+        if other || !matches!(&self.opened, Some((opened, _)) if *opened == library) {
+            self.show_only(None);
+        }
         let follow = self.base().callable("follow");
         match &mut self.opened {
             Some((opened, document)) if *opened == library => {
-                if graph.is_empty() || document.current() == graph || !document.open(graph) {
-                    return;
+                if graph.is_empty() || document.current() == graph {
+                    return true;
+                }
+                if !document.open(graph) {
+                    return false;
                 }
             }
             opened => {
@@ -297,6 +350,12 @@ impl OneiroiGraphEditor {
         }
         self.clear();
         self.sync();
+        self.look();
+        graph.is_empty() || self.document().is_some_and(|open| open.current() == graph)
+    }
+
+    /// Looks at the graph once it is laid out.
+    fn look(&mut self) {
         self.look_in = 3;
         self.base_mut().set_process(true);
     }
@@ -307,8 +366,21 @@ impl OneiroiGraphEditor {
         name: &str,
         edit: impl FnOnce(&mut Document<Nobody>) -> R,
     ) -> Option<R> {
+        self.change_named(name, None, edit)
+    }
+
+    /// [`OneiroiGraphEditor::change`] for an edit which gives something another name that
+    /// the scene knows.
+    fn change_named<R>(
+        &mut self,
+        name: &str,
+        renamed: Option<Renamed>,
+        edit: impl FnOnce(&mut Document<Nobody>) -> R,
+    ) -> Option<R> {
+        let editor = self.to_gd();
         let (library, document) = self.opened.as_mut()?;
         let before = in_editor().then(|| library.bind().library().to_json());
+        let open = document.current().to_string();
         let done = edit(document);
         let changed = library.bind().library() != document.library();
         if changed {
@@ -325,9 +397,24 @@ impl OneiroiGraphEditor {
                     "set_json",
                     &[GString::from(&before).to_variant()],
                 );
+                if let Some(renamed) = &renamed {
+                    let [there, back] = [renamed, &renamed.back()].map(|it| it.arguments(&library));
+                    history.add_do_method(&editor, "follow_names", &there);
+                    history.add_undo_method(&editor, "follow_names", &back);
+                }
                 history.commit_action_ex().execute(false).done();
             }
+            let other = document.current() != open;
             self.publish();
+            if other {
+                self.leave();
+            }
+            if let Some(Renamed { graph, param, to }) = renamed {
+                let param = GString::from(&param.unwrap_or_default());
+                let [graph, to] = [graph, to].map(|name| GString::from(&name));
+                self.follow_names(library, graph, param, to);
+                self.renamed_open = None;
+            }
         }
         // Also if nothing changed: a node which was dragged goes back.
         self.sync();
@@ -418,6 +505,13 @@ impl OneiroiGraphEditor {
         }
     }
 
+    /// Another graph is open now. Its nodes can have the same numbers as the ones which
+    /// are shown.
+    fn leave(&mut self) {
+        self.show_only(None);
+        self.clear();
+    }
+
     fn clear(&mut self) {
         self.base_mut().clear_connections();
         self.links.clear();
@@ -452,14 +546,19 @@ impl OneiroiGraphEditor {
             let known = self.shown.get(&id);
             let missing = node::missing(&document, id, view);
             let same = known.is_some_and(|known| known.view == *view && known.missing == missing);
-            let known = known.map(|known| known.node.clone());
-            let mut shown = match known {
-                Some(node) => node,
+            let known = known.map(|known| (known.node.clone(), known.eye.clone()));
+            let (mut shown, eye) = match known {
+                Some(known) => known,
                 None => {
                     let mut shown = GraphNode::new_alloc();
                     shown.set_name(&name_of(id).to_string());
                     self.base_mut().add_child(&shown);
-                    shown
+                    let eye = self.add_eye(&shown, id, &node.kind);
+                    let mut signals = shown.signals();
+                    signals
+                        .gui_input()
+                        .connect_other(self, move |this, event| this.on_node_input(id, event));
+                    (shown, eye)
                 }
             };
             if !same {
@@ -470,6 +569,7 @@ impl OneiroiGraphEditor {
                     id,
                     Shown {
                         node,
+                        eye,
                         view,
                         missing,
                     },
@@ -491,6 +591,7 @@ impl OneiroiGraphEditor {
         }
         self.show_menu(&document);
         self.opened = Some((library, document));
+        self.show_eyes();
     }
 
     fn connect_all(&mut self, links: &[Link]) {
@@ -711,12 +812,6 @@ impl OneiroiGraphEditor {
             let library = library.clone();
             self.open(library, name);
         }
-    }
-
-    fn on_new_graph(&mut self) {
-        self.change("New graph", |document| {
-            document.new_graph();
-        });
     }
 }
 

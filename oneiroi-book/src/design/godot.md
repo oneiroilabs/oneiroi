@@ -204,6 +204,19 @@ to the front, only a library does.
 - **Nodes are further apart than the file says,** 1.6 times, as the nodes of Godot are larger
   than those of our own editor, whose places are in the file. The first view shows all nodes,
   or the middle of them where that would be too small to read.
+- **One node alone** is shown in the scene with the eye in its title. That is only in the
+  editor: it is in no file, no step to take back, and a game never has it. The other
+  hosts keep it in the file as `display`, which the plugin leaves as it is. It shows in
+  instances of the open graph, not in those of graphs which use it.
+- **The right mouse button** on a pin or a title opens a menu: name and description, order,
+  making a parameter or an output of a pin. "Graph" above has the same for the whole graph.
+- **A name the scene knows is followed.** Instances name their graph and its parameters.
+  When either gets another name, those in the open scene get it in the same step, also with
+  undo. Scenes which are not open do not: their instances say that the graph is missing, and
+  keep the value of a parameter in case it comes back.
+- **Copied nodes are text** in the clipboard: a small graph with the parameters it takes. So
+  they go to other graphs, files and windows of Godot. A duplicate stays linked to what the
+  original is, pasted nodes are only linked to each other.
 - **What is seen of a graph from outside** is not worked out again while an edit does not
   change it. In a drag that was the largest part, about 3 ms for a frame, since it needs a
   document of its own.
@@ -213,13 +226,13 @@ to the front, only a library does.
 `godot --editor --path check -- check-editor` does all this in the editor of Godot, also with
 the mouse, and says what is wrong.
 
-Not there yet: a preview of a single node, notes on pins, renaming and ordering parameters
-and outputs, renaming and deleting graphs, copying nodes, curves drawn at an input, and
-gizmos.
+Not there yet: curves drawn at an input, and gizmos.
 
 | Idea | Why not |
 |---|---|
 | A step for each value with the whole text | A drag would write the graph twice for each frame, and Godot could not join the frames to one step as it does for a property |
+| Showing one node through `display` in the file | Every look at a node would be a change to save, and a game would show what somebody looked at last |
+| Renaming in all scenes of the project | It would load and write files nobody has open, and undo could not take that back |
 | The dock in the main screen from the start | It hides the scene, and then needs a preview of its own |
 | Types for pins in `GraphEdit` | They are pairs of numbers. Whether a link fits depends on what comes through the node here |
 
