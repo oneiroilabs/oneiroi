@@ -466,6 +466,17 @@ fn surface_point(element: &str) -> String {
     )
 }
 
+/// Which copies [`cull`] goes over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Culled {
+    /// Rows, one by one.
+    Rows,
+    /// Rows whose [`clusters`] were found: whole ones are left out at once.
+    Clustered,
+    /// Values in many places, see [`Place`].
+    Placed,
+}
+
 /// The shader which finds the copies which are worth drawing, before
 /// they are drawn. Copies are left out which are entirely beside what
 /// the camera sees, or smaller on screen than `min_pixels`. The sphere
@@ -477,24 +488,44 @@ fn surface_point(element: &str) -> String {
 /// 3 where the visible ones go (`array<atomic<u32>>`, see [`VISIBLE_HEADER`],
 /// whose words are zero before), 4 the indirect buffer, 5 the
 /// table of values in many places, see [`Place`], which only the shader of
-/// `placed` copies reads. That is one of its own, so that other copies are
-/// culled with fewer registers. For the others 6 are the clusters, which
-/// [`clusters`] finds, if [`CullArgs::clusters`](super::CullArgs::clusters) says so.
+/// [`Culled::Placed`] copies reads. In group 1, binding 0 are the clusters which
+/// [`clusters`] finds, for [`Culled::Clustered`] ones. Each has a shader of its own, so that
+/// others are culled with fewer registers and no wait for what they have not.
 ///
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, wrapped at
 /// [`WORKGROUPS_PER_ROW`], and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
-pub fn cull(placed: bool) -> Result<String, ShaderError> {
+pub fn cull(culled: Culled) -> Result<String, ShaderError> {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     let out = &mut wgsl;
     declare(out, &mut Vec::new(), row);
-    if placed {
+    if culled == Culled::Placed {
         out.push_str("@group(0) @binding(5) var<storage, read> table: array<u32>;\n");
         declare_places(out, "table");
     }
-    let (find, center) = if placed {
-        (
+    // The cluster of a workgroup is found with nothing but its number, so it is
+    // read and looked at once for all of its threads.
+    let (binding, seen, cluster, parameter, argument, leave_out) = match culled {
+        Culled::Rows | Culled::Placed => ("", "", "", "", "", ""),
+        Culled::Clustered => (
+            "@group(1) @binding(0) var<storage, read> clusters: array<Cluster>;",
+            CLUSTER_SEEN,
+            "    let cluster = cluster_seen(workgroup);
+    if (!cluster.any) {
+        return;
+    }
+",
+            ", cluster: ClusterSeen",
+            ", cluster",
+            "    if (thinned_out(at, cluster.pixels)) {
+        return none;
+    }
+",
+        ),
+    };
+    let (find, center) = match culled {
+        Culled::Placed => (
             format!(
                 "    let place = place_at(args.places_offset, index / args.rows_each);
     let value = placed_value(args.values_offset, place.value);
@@ -514,44 +545,16 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
             "    center = vec4<f32>(center, 1.0) * place.world;
     radius *= place.growth;
     scale *= place.growth;",
-        )
-    } else {
-        (
+        ),
+        Culled::Rows | Culled::Clustered => (
             format!(
                 "    let at = index;
-    if (thinned_out(at, cluster.pixels)) {{
-        return none;
-    }}
-    let row = row_at(args.rows_offset + at * {}u);
+{leave_out}    let row = row_at(args.rows_offset + at * {}u);
     let t = row.transform;
     let group = row.group;",
                 row.words
             ),
             "",
-        )
-    };
-    let seen = match placed {
-        true => "",
-        false => CLUSTER_SEEN,
-    };
-    // The cluster of a workgroup is found with nothing but its number, so it is
-    // read and looked at once for all of its threads.
-    let cluster = match placed {
-        true => "",
-        false => {
-            "    let cluster = cluster_seen(workgroup);
-    if (!cluster.any) {
-        return;
-    }
-"
-        }
-    };
-    let (parameter, argument, binding) = match placed {
-        true => ("", "", ""),
-        false => (
-            ", cluster: ClusterSeen",
-            ", cluster",
-            "@group(0) @binding(6) var<storage, read> clusters: array<Cluster>;",
         ),
     };
     cull_inputs(out, row);
@@ -654,8 +657,6 @@ fn cull_inputs(out: &mut String, row: &TypeInfo) {
     places_offset: u32,
     values_offset: u32,
     rows_each: u32,
-    // Whether the clusters of the copies are known.
-    clusters: u32,
 }}
 
 @group(0) @binding(0) var<storage, read> page: array<u32>;

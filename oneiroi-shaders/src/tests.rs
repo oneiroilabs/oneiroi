@@ -225,7 +225,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
         }
     );
     assert_same_layout!(
-        &cull(true).unwrap(),
+        &cull(Culled::Placed).unwrap(),
         CullArgs {
             view_projection,
             grid_scales,
@@ -239,8 +239,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             thin_pixels,
             places_offset,
             values_offset,
-            rows_each,
-            clusters
+            rows_each;
+            _padding
         }
     );
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {

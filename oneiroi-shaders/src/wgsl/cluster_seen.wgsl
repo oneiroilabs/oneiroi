@@ -9,7 +9,7 @@ struct ClusterSeen {
 const NOT_IN_A_CLUSTER: ClusterSeen = ClusterSeen(true, 3e38);
 
 fn cluster_seen(index: u32) -> ClusterSeen {
-    if (args.clusters == 0u || index * CLUSTER_COPIES >= args.rows) {
+    if (index * CLUSTER_COPIES >= args.rows) {
         return NOT_IN_A_CLUSTER;
     }
     let cluster = clusters[index];

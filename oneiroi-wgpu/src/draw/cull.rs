@@ -1,7 +1,7 @@
 //! Finding the copies worth drawing.
 
 use oneiroi_core::wgsl::ShaderError;
-use oneiroi_shaders::{CLUSTER_WORDS, CULL_WORDS, CullArgs, VISIBLE_HEADER};
+use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, VISIBLE_HEADER};
 
 use super::{
     DrawStage,
@@ -32,11 +32,13 @@ pub(super) struct CullPipelines {
     /// For [placed](oneiroi_core::node::Drawable::placed) copies.
     pub(super) cull_placed: wgpu::ComputePipeline,
     pub(super) finish: wgpu::ComputePipeline,
+    /// For copies whose clusters are known.
+    pub(super) cull_clustered: wgpu::ComputePipeline,
+    /// What `cull_clustered` reads besides: the clusters.
     pub(super) clusters_layout: wgpu::BindGroupLayout,
     /// Finds the clusters of copies.
-    pub(super) clusters: wgpu::ComputePipeline,
-    /// Bound where there are none.
-    no_clusters: wgpu::Buffer,
+    pub(super) find_clusters: wgpu::ComputePipeline,
+    pub(super) find_layout: wgpu::BindGroupLayout,
 }
 
 /// What a view needs to cull copies: where the visible ones go, the
@@ -60,9 +62,10 @@ impl CullPipelines {
             });
             (wgsl, module)
         };
-        let plain = module(oneiroi_shaders::cull(false));
-        let placed = module(oneiroi_shaders::cull(true));
-        let clusters = module(oneiroi_shaders::clusters());
+        let plain = module(oneiroi_shaders::cull(Culled::Rows));
+        let clustered = module(oneiroi_shaders::cull(Culled::Clustered));
+        let placed = module(oneiroi_shaders::cull(Culled::Placed));
+        let find = module(oneiroi_shaders::clusters());
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -82,11 +85,17 @@ impl CullPipelines {
                 buffer(3, wgpu::BufferBindingType::Storage { read_only: false }),
                 buffer(4, wgpu::BufferBindingType::Storage { read_only: false }),
                 buffer(5, wgpu::BufferBindingType::Storage { read_only: true }),
-                buffer(6, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
         let clusters_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Oneiroi Clusters"),
+            entries: &[buffer(
+                0,
+                wgpu::BufferBindingType::Storage { read_only: true },
+            )],
+        });
+        let find_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Oneiroi Find Clusters"),
             entries: &[
                 buffer(0, wgpu::BufferBindingType::Storage { read_only: true }),
                 buffer(1, wgpu::BufferBindingType::Uniform),
@@ -94,10 +103,12 @@ impl CullPipelines {
                 buffer(6, wgpu::BufferBindingType::Storage { read_only: false }),
             ],
         });
-        let pipeline = |(wgsl, module): &(String, wgpu::ShaderModule), layout, entry| {
+        let pipeline = |(wgsl, module): &(String, wgpu::ShaderModule),
+                        layouts: &[Option<&wgpu::BindGroupLayout>],
+                        entry| {
             let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(entry),
-                bind_group_layouts: &[Some(layout)],
+                bind_group_layouts: layouts,
                 immediate_size: 0,
             });
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -110,12 +121,17 @@ impl CullPipelines {
             })
         };
         Self {
-            cull: pipeline(&plain, &layout, "cs_cull"),
-            cull_placed: pipeline(&placed, &layout, "cs_cull"),
-            finish: pipeline(&plain, &layout, "cs_finish"),
-            clusters: pipeline(&clusters, &clusters_layout, "cs_clusters"),
-            no_clusters: Culling::storage(device, "Oneiroi No Clusters", 4 * CLUSTER_WORDS),
+            cull: pipeline(&plain, &[Some(&layout)], "cs_cull"),
+            cull_placed: pipeline(&placed, &[Some(&layout)], "cs_cull"),
+            cull_clustered: pipeline(
+                &clustered,
+                &[Some(&layout), Some(&clusters_layout)],
+                "cs_cull",
+            ),
+            finish: pipeline(&plain, &[Some(&layout)], "cs_finish"),
+            find_clusters: pipeline(&find, &[Some(&find_layout)], "cs_clusters"),
             clusters_layout,
+            find_layout,
             layout,
         }
     }
@@ -215,7 +231,7 @@ impl DrawStage {
             places_offset: copied.places_offset,
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
-            clusters: clusters.is_some() as u32,
+            _padding: 0,
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.cull.as_ref().expect("the view waited for it");
@@ -227,10 +243,6 @@ impl DrawStage {
             args,
             spheres: culling.spheres.clone(),
             visible: culling.visible.clone(),
-            clusters: match &clusters {
-                Some(clusters) => clusters.buffer.clone(),
-                None => pipelines.no_clusters.clone(),
-            },
         };
         let (args, spheres) = (key.args.clone(), key.spheres.clone());
         let bind_group = slot.cull_bound.get(key, &mut self.bind_groups, |key| {
@@ -246,7 +258,6 @@ impl DrawStage {
                         whole(3, &key.visible),
                         whole(4, &culling.indirect),
                         whole(5, &key.table),
-                        whole(6, &key.clusters),
                     ],
                 })
         });

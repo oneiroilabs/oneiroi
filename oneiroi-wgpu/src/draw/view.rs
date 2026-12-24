@@ -143,8 +143,6 @@ pub(super) struct CullKey {
     /// Where the copies which are seen go. The arguments of the draw are
     /// made anew together with it.
     pub(super) visible: wgpu::Buffer,
-    /// A stand-in if there are none.
-    pub(super) clusters: wgpu::Buffer,
 }
 
 /// What the bind group of the generator of copies on points is made of.

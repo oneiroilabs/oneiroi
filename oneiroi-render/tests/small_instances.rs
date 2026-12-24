@@ -765,7 +765,7 @@ fn clusters_leave_out_only_what_is_not_drawn() {
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.2, 0.3)]);
     let detail = (drawable.detail)(&shape);
     // The last cluster is not full.
-    let mut scene = Scene::new(&device, &queue, drawable, &twigs(20_005), shape);
+    let mut scene = Scene::new(&device, &queue, drawable, &twigs(70_005), shape);
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let perspective = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1);
     let from_above = Mat4::orthographic_rh(-20.0, 20.0, -15.0, 15.0, 100.0, 0.1);
@@ -799,7 +799,7 @@ fn clusters_leave_out_only_what_is_not_drawn() {
             "from {eye}: {} triangles",
             each.triangles
         );
-        left_out += (each.triangles < 20_005 * 2) as u32;
+        left_out += (each.triangles < 70_005 * 2) as u32;
     }
     assert!(left_out >= 3, "all were drawn from nearly everywhere");
 }

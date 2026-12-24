@@ -72,9 +72,13 @@ impl DrawStage {
             }
             for (_, cull) in culled {
                 pass.set_bind_group(0, &cull.bind_group, &[]);
-                pass.set_pipeline(match cull.placed {
-                    true => &pipelines.cull_placed,
-                    false => &pipelines.cull,
+                if let Some(clusters) = &cull.clusters {
+                    pass.set_bind_group(1, clusters.bind_group(), &[]);
+                }
+                pass.set_pipeline(match &cull.clusters {
+                    Some(_) => &pipelines.cull_clustered,
+                    None if cull.placed => &pipelines.cull_placed,
+                    None => &pipelines.cull,
                 });
                 let (x, y) = wrapped(cull.copies, 64);
                 pass.dispatch_workgroups(x, y, 1);

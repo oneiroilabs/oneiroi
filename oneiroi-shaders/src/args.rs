@@ -147,8 +147,7 @@ pub struct CullArgs {
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
-    /// Not zero if the [clusters](super::clusters) of the copies are bound.
-    pub clusters: u32,
+    pub _padding: u32,
 }
 
 /// The uniform of [`scatter`](fn@super::scatter).
