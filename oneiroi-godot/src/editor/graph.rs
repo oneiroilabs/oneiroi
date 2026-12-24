@@ -11,7 +11,7 @@ use godot::{
     prelude::*,
 };
 use oneiroi::graph::NodeId;
-use oneiroi_document::{Document, Link, NodeView, Side, Target};
+use oneiroi_document::{CurveDrawing, Document, Link, NodeView, Side, Target};
 
 use self::names::{Names, Renamed, Subject};
 use super::{node, palette::Palette, values::OneiroiNodeValues};
@@ -455,6 +455,17 @@ impl OneiroiGraphEditor {
             Target::Input(node, input) => document.set_input(*node, input, path),
             Target::Param(_) => false,
         })
+    }
+
+    /// Sets the curve drawn at an input, or takes it away if there are no points.
+    pub fn set_curve(&mut self, target: &Target, drawing: &CurveDrawing) -> bool {
+        match (target, drawing.points.is_empty()) {
+            (Target::Input(..), true) => self.reset(target),
+            (Target::Input(node, input), false) => self.change_value(|document| {
+                document.set_curve(*node, input, &drawing.points, drawing.interpolation)
+            }),
+            (Target::Param(_), _) => false,
+        }
     }
 
     /// `values` follows what is edited here from now on.

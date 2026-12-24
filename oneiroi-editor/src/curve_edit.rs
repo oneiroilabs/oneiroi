@@ -9,14 +9,9 @@ use iced::{
     window,
 };
 
-use crate::document::CurveDrawing;
+use oneiroi_document::{CurveView, remove_point};
 
-/// How far in from the edges the graph is, in pixels.
-const MARGIN: f32 = 10.0;
-/// How close to a point a click picks it, in pixels.
-const PICK: f32 = 7.0;
-/// A curve keeps at least this many points.
-const FEWEST: usize = 2;
+use crate::document::CurveDrawing;
 
 /// The editor of `drawing`. It publishes the points whenever they change,
 /// once a frame at most while one is dragged: every edit runs the graph
@@ -33,55 +28,17 @@ pub struct State {
     moved: bool,
 }
 
-/// Where the graph is drawn: the part of the plane it shows, and the
-/// pixels it shows it in.
-struct View {
-    /// The lowest and highest `x` and `y` it shows.
-    min: Vec2,
-    max: Vec2,
-    bounds: Rectangle,
+/// Which part of the plane is shown in `bounds`.
+fn view_of(points: &[Vec2], bounds: Rectangle) -> CurveView {
+    CurveView::new(points, Vec2::new(bounds.width, bounds.height), 1.0)
 }
 
-impl View {
-    /// `x` from `0` to `1` and `y` from `0` to `1`, and more where a point
-    /// lies beyond them.
-    fn of(points: &[Vec2], bounds: Rectangle) -> Self {
-        let (min, max) = points
-            .iter()
-            .fold((Vec2::ZERO, Vec2::ONE), |(min, max), point| {
-                (min.min(*point), max.max(*point))
-            });
-        Self { min, max, bounds }
-    }
+fn vec2(point: Point) -> Vec2 {
+    Vec2::new(point.x, point.y)
+}
 
-    fn inner(&self) -> Rectangle {
-        Rectangle {
-            x: MARGIN,
-            y: MARGIN,
-            width: (self.bounds.width - 2.0 * MARGIN).max(1.0),
-            height: (self.bounds.height - 2.0 * MARGIN).max(1.0),
-        }
-    }
-
-    /// Where `point` is drawn, in the pixels of the canvas.
-    fn to_screen(&self, point: Vec2) -> Point {
-        let inner = self.inner();
-        let at = (point - self.min) / (self.max - self.min).max(Vec2::splat(1e-6));
-        Point::new(
-            inner.x + at.x * inner.width,
-            inner.y + (1.0 - at.y) * inner.height,
-        )
-    }
-
-    /// The point drawn at `position`, in the pixels of the canvas.
-    fn to_plane(&self, position: Point) -> Vec2 {
-        let inner = self.inner();
-        let at = Vec2::new(
-            (position.x - inner.x) / inner.width,
-            1.0 - (position.y - inner.y) / inner.height,
-        );
-        self.min + at * (self.max - self.min)
-    }
+fn point(at: Vec2) -> Point {
+    Point::new(at.x, at.y)
 }
 
 impl CurveEdit {
@@ -90,7 +47,7 @@ impl CurveEdit {
     fn take_move(
         &self,
         state: &mut State,
-        view: &View,
+        bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Vec<Vec2>> {
         let index = state.dragged?;
@@ -100,29 +57,16 @@ impl CurveEdit {
         // Also outside of the canvas, so a point can be dragged beyond what
         // it shows, which then shows more.
         let position = cursor.position()?;
-        let position = Point::new(position.x - view.bounds.x, position.y - view.bounds.y);
+        let position = vec2(position) - Vec2::new(bounds.x, bounds.y);
         let mut points = self.drawing.points.clone();
-        *points.get_mut(index)? = kept_in(view.to_plane(position));
+        *points.get_mut(index)? = view_of(&points, bounds).dragged(position);
         Some(points)
     }
 
     /// The point under `position`, if there is one close enough.
-    fn picked(&self, view: &View, position: Point) -> Option<usize> {
-        self.drawing
-            .points
-            .iter()
-            .enumerate()
-            .map(|(index, point)| (index, view.to_screen(*point).distance(position)))
-            .filter(|(_, distance)| *distance <= PICK)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(index, _)| index)
+    fn picked(&self, view: &CurveView, position: Point) -> Option<usize> {
+        view.picked(&self.drawing.points, vec2(position))
     }
-}
-
-/// A point dragged or added to `x` stays in `0..=1`, where the curve is
-/// read: further along a sweep than its end is nothing.
-fn kept_in(point: Vec2) -> Vec2 {
-    Vec2::new(point.x.clamp(0.0, 1.0), point.y)
 }
 
 impl canvas::Program<Vec<Vec2>> for CurveEdit {
@@ -135,7 +79,7 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Vec<Vec2>>> {
-        let view = View::of(&self.drawing.points, bounds);
+        let view = view_of(&self.drawing.points, bounds);
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
@@ -145,23 +89,19 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
                     return Some(canvas::Action::request_redraw().and_capture());
                 }
                 // A new point, among the others by its `x`.
-                let point = kept_in(view.to_plane(position));
                 let mut points = self.drawing.points.clone();
-                let index = points.partition_point(|other| other.x <= point.x);
-                points.insert(index, point);
-                state.dragged = Some(index);
+                state.dragged = Some(view.add(&mut points, vec2(position)));
                 state.moved = false;
                 Some(canvas::Action::publish(points).and_capture())
             }
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) => {
                 let position = cursor.position_in(bounds)?;
                 let index = self.picked(&view, position)?;
-                if self.drawing.points.len() <= FEWEST {
-                    return Some(canvas::Action::capture());
-                }
                 let mut points = self.drawing.points.clone();
-                points.remove(index);
-                Some(canvas::Action::publish(points).and_capture())
+                Some(match remove_point(&mut points, index) {
+                    true => canvas::Action::publish(points).and_capture(),
+                    false => canvas::Action::capture(),
+                })
             }
             Event::Mouse(mouse::Event::CursorMoved { .. }) => {
                 state.dragged?;
@@ -170,12 +110,12 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
             }
             // Still part of the frame about to be drawn.
             Event::Window(window::Event::RedrawRequested(_)) => self
-                .take_move(state, &view, cursor)
+                .take_move(state, bounds, cursor)
                 .map(canvas::Action::publish),
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 state.dragged?;
                 // Where it was let go, if no frame came after it moved there.
-                let last = self.take_move(state, &view, cursor);
+                let last = self.take_move(state, bounds, cursor);
                 state.dragged = None;
                 Some(match last {
                     Some(points) => canvas::Action::publish(points),
@@ -195,7 +135,7 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let palette = theme.palette();
-        let view = View::of(&self.drawing.points, bounds);
+        let view = view_of(&self.drawing.points, bounds);
         let mut frame = Frame::new(renderer, bounds.size());
         frame.fill_rectangle(Point::ORIGIN, bounds.size(), palette.background.weak.color);
 
@@ -205,7 +145,9 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
             ..palette.background.base.text
         };
         let grid = Stroke::default().with_width(1.0).with_color(faint);
-        let line = |from: Vec2, to: Vec2| Path::line(view.to_screen(from), view.to_screen(to));
+        let line = |from: Vec2, to: Vec2| {
+            Path::line(point(view.to_screen(from)), point(view.to_screen(to)))
+        };
         for quarter in 0..=4 {
             let x = quarter as f32 / 4.0;
             frame.stroke(
@@ -221,7 +163,8 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
             );
             frame.fill_text(Text {
                 content: format!("{y}"),
-                position: view.to_screen(Vec2::new(view.min.x, y)) + iced::Vector::new(3.0, below),
+                position: point(view.to_screen(Vec2::new(view.min.x, y)))
+                    + iced::Vector::new(3.0, below),
                 color: faint,
                 size: 10.0.into(),
                 ..Text::default()
@@ -231,9 +174,9 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
         let curve = self.drawing.line();
         if curve.len() > 1 {
             let path = Path::new(|builder| {
-                builder.move_to(view.to_screen(curve[0]));
-                for point in &curve[1..] {
-                    builder.line_to(view.to_screen(*point));
+                builder.move_to(point(view.to_screen(curve[0])));
+                for next in &curve[1..] {
+                    builder.line_to(point(view.to_screen(*next)));
                 }
             });
             frame.stroke(
@@ -247,10 +190,10 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
         let hovered = cursor
             .position_in(bounds)
             .and_then(|position| self.picked(&view, position));
-        for (index, point) in self.drawing.points.iter().enumerate() {
+        for (index, at) in self.drawing.points.iter().enumerate() {
             let active = state.dragged == Some(index) || hovered == Some(index);
             let size = if active { 9.0 } else { 7.0 };
-            let center = view.to_screen(*point);
+            let center = point(view.to_screen(*at));
             let color = match active {
                 true => palette.primary.strong.color,
                 false => palette.background.base.text,
@@ -270,7 +213,7 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        let view = View::of(&self.drawing.points, bounds);
+        let view = view_of(&self.drawing.points, bounds);
         match (state.dragged, cursor.position_in(bounds)) {
             (Some(_), _) => mouse::Interaction::Grabbing,
             (None, Some(position)) if self.picked(&view, position).is_some() => {
@@ -287,27 +230,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_point_is_drawn_where_it_is_picked() {
-        let bounds = Rectangle::new(Point::ORIGIN, Size::new(220.0, 120.0));
-        let view = View::of(&[Vec2::new(0.0, -1.0), Vec2::new(1.0, 2.0)], bounds);
-        // Beyond `0..=1` it shows more.
-        assert_eq!(
-            (view.min, view.max),
-            (Vec2::new(0.0, -1.0), Vec2::new(1.0, 2.0))
-        );
-        for point in [Vec2::ZERO, Vec2::new(0.25, 1.5), Vec2::new(1.0, -1.0)] {
-            assert!(view.to_plane(view.to_screen(point)).distance(point) < 1e-5);
-        }
-        // Up is up.
-        assert!(view.to_screen(Vec2::Y).y < view.to_screen(Vec2::ZERO).y);
-    }
-
-    #[test]
     fn a_dragged_point_is_published_once_a_frame() {
         use canvas::Program;
         let bounds = Rectangle::new(Point::new(10.0, 40.0), Size::new(220.0, 120.0));
         let points = vec![Vec2::new(0.0, 0.5), Vec2::new(1.0, 0.5)];
-        let view = View::of(&points, bounds);
+        let view = view_of(&points, bounds);
         let edit = CurveEdit {
             drawing: CurveDrawing {
                 points: points.clone(),

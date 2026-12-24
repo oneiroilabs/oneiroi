@@ -196,6 +196,10 @@ to the front, only a library does.
   dragging, undo, reverting to the default and pickers are those of everything else in
   Godot, and units, limits and choices come from the node. The step of a value names the
   property. Taking back one in a graph which is not open opens it, as in our editor.
+- **Curves are drawn in the inspector,** where an input takes one: a property which is a list of
+  points, with an editor of its own. A drag is one edit a frame and one step to take back.
+  Where its points are and what a click does is in `oneiroi-document` (`CurveView`), so it is
+  the same as in our own editor. Reverting takes the curve away.
 - **The inspector never asks the document.** It asks for every property a few times each second,
   also after another graph was opened. When it asked the editor, that opened
   the graph before again.
@@ -226,11 +230,12 @@ to the front, only a library does.
 `godot --editor --path check -- check-editor` does all this in the editor of Godot, also with
 the mouse, and says what is wrong.
 
-Not there yet: curves drawn at an input, and gizmos.
+Not there yet: gizmos.
 
 | Idea | Why not |
 |---|---|
 | A step for each value with the whole text | A drag would write the graph twice for each frame, and Godot could not join the frames to one step as it does for a property |
+| The `Curve` of Godot for drawn curves | It keeps tangents for each point and is always read as its own kind of cubic, which our interpolations are not |
 | Showing one node through `display` in the file | Every look at a node would be a change to save, and a game would show what somebody looked at last |
 | Renaming in all scenes of the project | It would load and write files nobody has open, and undo could not take that back |
 | The dock in the main screen from the start | It hides the scene, and then needs a preview of its own |
