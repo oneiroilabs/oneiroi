@@ -142,6 +142,15 @@ impl Words {
         fits
     }
 
+    /// [Copies](Self::copy) all of `ranges`, or says that there is no room.
+    pub fn copy_all(&mut self, ranges: &[(u32, u32)]) {
+        for (start, len) in ranges {
+            if !self.copy(*start, *len) {
+                godot_error!("oneiroi: no room for the image of a value");
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
     }

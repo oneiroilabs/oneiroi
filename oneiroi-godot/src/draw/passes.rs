@@ -3,7 +3,7 @@
 use godot::{classes::RenderingDevice, prelude::*};
 use oneiroi::{
     node::Drawable,
-    shaders::{Culled, LodMethod, cull, cull_around, draw_lod, draw_pieces},
+    shaders::{Culled, LodMethod, PieceRows, cull, cull_around, draw_lod, draw_pieces},
     wgsl::ShaderError,
 };
 
@@ -34,7 +34,7 @@ impl Passes {
         let name = drawable.ty.name;
         let shader = draw_lod(drawable, LodMethod::VertexPulling)?;
         let around = shader.prepass_around()?;
-        let hand_over = draw_pieces(drawable)?.hand_over;
+        let hand_over = draw_pieces(drawable, PieceRows::Values)?.hand_over;
         let [split_args, split, split_done, look, buckets, sort] = pipelines::entries(
             rd,
             name,

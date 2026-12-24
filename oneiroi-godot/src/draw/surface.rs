@@ -16,14 +16,18 @@ use oneiroi::shaders::{
     PIECE_WIDTH, PIECE_WORK_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
-use super::{passes::Steps, words};
+use super::{
+    passes::Steps,
+    scatter::{self, Scatter},
+    words,
+};
 use crate::device::{pipelines::Pass, uniform};
 
 /// How many pieces of patches which are cut there is room for at most.
 const MOST_SPLIT: u64 = 1 << 16;
 
-/// How many pieces are drawn at most. Godot reserves a transform for each, 48 bytes
-/// nothing reads, and there is no way around that.
+/// How many pieces are drawn at most. Godot reserves a transform for each, 32 bytes
+/// nothing reads, and there is no way around that. One in three dimensions has 48.
 pub(super) const MOST_PIECES: u64 = 1 << 18;
 
 /// How much a surface has room for.
@@ -35,6 +39,8 @@ pub(super) struct Room {
     /// How many copies there are.
     pub copies: u32,
     pub groups: u32,
+    /// Whether it makes the copies itself, on points.
+    pub scattered: bool,
 }
 
 impl Room {
@@ -50,6 +56,7 @@ impl Room {
             split: split as u32,
             copies,
             groups,
+            scattered: false,
         }
     }
 
@@ -62,8 +69,10 @@ impl Room {
             (self.copies, room.copies),
             (self.groups, room.groups),
         ];
-        each.iter()
-            .all(|(has, needs)| (*needs..=needs.saturating_mul(4)).contains(has))
+        self.scattered == room.scattered
+            && each
+                .iter()
+                .all(|(has, needs)| (*needs..=needs.saturating_mul(4)).contains(has))
     }
 
     fn pieces(&self) -> u32 {
@@ -106,13 +115,14 @@ pub(super) struct Surface {
     /// Its place in the world.
     pub instance: Rid,
     commands: Rid,
+    pub scatter: Option<Scatter>,
 }
 
-fn storage(rd: &mut Gd<RenderingDevice>, words: u64) -> Rid {
+pub(super) fn storage(rd: &mut Gd<RenderingDevice>, words: u64) -> Rid {
     rd.storage_buffer_create((words.max(4) * 4) as u32)
 }
 
-fn indirect(rd: &mut Gd<RenderingDevice>, words: u64) -> Rid {
+pub(super) fn indirect(rd: &mut Gd<RenderingDevice>, words: u64) -> Rid {
     rd.storage_buffer_create_ex((words * 4) as u32)
         .usage(StorageBufferUsage::DISPATCH_INDIRECT)
         .done()
@@ -122,7 +132,7 @@ fn bytes_of<T: Pod>(values: &[T]) -> PackedByteArray {
     PackedByteArray::from(bytemuck::cast_slice::<T, u8>(values))
 }
 
-fn write<T: Pod>(rd: &mut Gd<RenderingDevice>, buffer: Rid, values: &[T]) {
+pub(super) fn write<T: Pod>(rd: &mut Gd<RenderingDevice>, buffer: Rid, values: &[T]) {
     let bytes = bytes_of(values);
     rd.buffer_update(buffer, 0, bytes.len() as u32, &bytes);
 }
@@ -161,13 +171,13 @@ impl Surface {
             .multimesh_allocate_data_ex(
                 multimesh,
                 pieces as i32,
-                MultimeshTransformFormat::TRANSFORM_3D,
+                MultimeshTransformFormat::TRANSFORM_2D,
             )
             .use_indirect(true)
             .done();
         server.multimesh_set_mesh(multimesh, grids.get_rid());
-        let identity = [1f32, 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.];
-        let transforms = identity.iter().copied().cycle().take(12 * pieces as usize);
+        let identity = [1f32, 0., 0., 0., 0., 1., 0., 0.];
+        let transforms = identity.iter().copied().cycle().take(8 * pieces as usize);
         server.multimesh_set_buffer(multimesh, &transforms.collect());
         let instance = server.instance_create2(multimesh, scenario);
         server.instance_geometry_set_cast_shadows_setting(instance, shadows);
@@ -180,6 +190,7 @@ impl Surface {
             multimesh,
             instance,
             commands: server.multimesh_get_command_buffer_rd_rid(multimesh),
+            scatter: room.scattered.then(|| Scatter::new(rd, room.copies)),
         }
     }
 
@@ -230,6 +241,7 @@ impl Surface {
         cull: &Pass,
         arena: Rid,
         table: Rid,
+        scatter: Option<&scatter::Passes>,
     ) {
         if self.is_bound(arena, table) {
             return;
@@ -240,7 +252,10 @@ impl Surface {
         let all: Array<Gd<RdUniform>> = [
             storage(0, arena),
             constant(1, buffers.args),
-            storage(3, arena),
+            storage(
+                3,
+                self.scatter.as_ref().map_or(arena, |scatter| scatter.rows),
+            ),
             storage(4, table),
             constant(5, buffers.copy_args),
             storage(6, buffers.visible),
@@ -264,6 +279,15 @@ impl Surface {
             &storage(5, table),
         ];
         let culled = rd.uniform_set_create(&culling, cull.shader, 0);
+        if let (Some(scatter), Some(passes)) = (&mut self.scatter, scatter) {
+            let shared = scatter::Shared {
+                arena,
+                spheres: buffers.spheres,
+                visible: buffers.visible,
+                indirect: buffers.work,
+            };
+            scatter.bind(rd, passes, &shared);
+        }
         self.bound = Some(Bound {
             arena,
             table,
@@ -288,6 +312,7 @@ impl Surface {
         list: i64,
         passes: &Steps,
         cull: &Pass,
+        scatter: Option<&scatter::Passes>,
         step: Step,
     ) {
         let buffers = &self.buffers;
@@ -299,7 +324,18 @@ impl Surface {
             self.run(rd, list, passes, at);
             rd.compute_list_dispatch_indirect(list, buffers.dispatch, (words * 4) as u32);
         };
+        let made = self.scatter.as_ref().zip(scatter);
+        let make = |rd: &mut Gd<RenderingDevice>, at| {
+            if let Some((scatter, passes)) = made {
+                scatter.record(rd, list, passes, at);
+            }
+        };
         match step {
+            Step::Elements => make(rd, 0),
+            Step::CellsArgs => make(rd, 1),
+            Step::Cells => make(rd, 2),
+            Step::TilesArgs => make(rd, 3),
+            Step::Cull if made.is_some() => make(rd, 4),
             Step::Cull => {
                 let bound = self.bound.as_ref().expect("bound before");
                 rd.compute_list_bind_compute_pipeline(list, cull.pipeline);
@@ -312,7 +348,11 @@ impl Surface {
                     1,
                 );
             }
-            Step::SplitArgs => one(rd, 0),
+            Step::SplitArgs => {
+                one(rd, 0);
+                // Reads the same.
+                make(rd, 5);
+            }
             Step::Split => views(rd, 1, LOD_SPLIT_ARGS),
             Step::SplitDone => one(rd, 2),
             Step::Look => views(rd, 3, LOD_LOOK_ARGS),
@@ -334,6 +374,12 @@ impl Surface {
     pub fn copy_dispatches(&self, rd: &mut Gd<RenderingDevice>, before: Step) {
         let buffers = &self.buffers;
         let (from, to, at, words) = match before {
+            Step::Cells | Step::Cull => {
+                if let Some(scatter) = &self.scatter {
+                    scatter.copy_dispatch(rd);
+                }
+                return;
+            }
             Step::Pieces => (buffers.work, buffers.work_dispatch, LOD_BUCKETS, 3),
             _ => (buffers.views, buffers.dispatch, 0, LOD_VIEWS_WORDS),
         };
@@ -353,6 +399,9 @@ impl Surface {
         server.free_rid(self.instance);
         server.free_rid(self.multimesh);
         self.texture.set_texture_rd_rid(Rid::Invalid);
+        if let Some(scatter) = &mut self.scatter {
+            scatter.free(rd);
+        }
         let buffers = &self.buffers;
         let all = [
             self.pieces,
@@ -378,6 +427,11 @@ impl Surface {
 /// What finds the pieces of surfaces, one after the other.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {
+    /// Makes copies on points, up to `Cull`, which it does as well.
+    Elements,
+    CellsArgs,
+    Cells,
+    TilesArgs,
     Cull,
     SplitArgs,
     Split,
@@ -389,10 +443,15 @@ pub(super) enum Step {
 }
 
 /// The steps which go into one compute list each: what is dispatched from a buffer
-/// has to wait for the copy into it, which is no part of a list.
-pub(super) const STEPS: [&[Step]; 4] = [
+/// has to wait for the copy into it, which is no part of a list. The first
+/// [`ONLY_SCATTERED`] are for copies on points only.
+pub(super) const STEPS: [&[Step]; 6] = [
+    &[Step::Elements, Step::CellsArgs],
+    &[Step::Cells, Step::TilesArgs],
     &[Step::Cull, Step::SplitArgs],
     &[Step::Split, Step::SplitDone],
     &[Step::Look, Step::Buckets, Step::Sort],
     &[Step::Pieces],
 ];
+
+pub(super) const ONLY_SCATTERED: usize = 2;
