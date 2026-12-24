@@ -1525,6 +1525,47 @@ mod tests {
         );
     }
 
+    /// Every segment of a spine has room for as many pieces, and those which
+    /// are not there ask for no steps: they once made every tube with one of
+    /// them take twice as many as it needs.
+    #[test]
+    fn patches_which_are_not_there_ask_for_no_steps() {
+        use crate::{curve::polyline, primitive::Circle};
+        let registry = registry();
+        let detail = |patches: &[TubePatch]| {
+            let drawable = registry.drawable(&TubePatch::INFO).unwrap();
+            (drawable.detail)(bytemuck::cast_slice(patches))
+        };
+        let points: Vec<_> = BENT.map(Vec4::from).to_vec();
+        let open = crate::curve::nurbs::extract_segments(&points, &clamped_uniform_knots(5));
+        // A joint in the scale cuts one of the segments, and at the start there
+        // is nothing to close.
+        let joint = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.3, 1.0, 0.0),
+            Vec3::new(1.0, 0.5, 0.0),
+        ];
+        let scale = polyline(&joint, false);
+        let corners = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let closed = polyline(&corners, true);
+        for (name, spine, scale) in [("open", &open, &scale[..]), ("closed", &closed, &[])] {
+            let slots = scale.len().max(1);
+            let patches = sweep_curve(spine, &[Circle::new(0.1)], true, scale, slots);
+            let there = |patch: &&TubePatch| {
+                let corner = patch.point(0.0, 0.0).0;
+                [(0.5, 0.0), (1.0, 0.5), (0.5, 0.5), (0.0, 0.25)]
+                    .iter()
+                    .any(|&(u, v)| patch.point(u, v).0 != corner)
+            };
+            let drawn: Vec<TubePatch> = patches.iter().filter(there).copied().collect();
+            assert!(!drawn.is_empty() && drawn.len() < patches.len(), "{name}");
+            let found = detail(&patches).unwrap();
+            assert_eq!(found, detail(&drawn).unwrap(), "{name}");
+            // One step along, and enough around it to stay a tube.
+            assert_eq!(found.least, [1, 4], "{name}");
+        }
+    }
+
     /// A line along `x`, `length` long, swept by a circle of `radius`
     /// scaled along it through `scale` as a polyline.
     fn scaled_tube(length: f32, radius: f32, scale: &[Vec3]) -> Vec<TubePatch> {
