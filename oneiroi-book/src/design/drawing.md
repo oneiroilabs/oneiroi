@@ -312,8 +312,8 @@ more are seen it thins them out until they fit. Four passes do that:
 4. **Copies.** Each group is culled copy by copy as before.
 
 - **It is for any copies in places,** and nothing in it asks for more than that. Chunks
-  leave out most where rows next to each other are close in space as well, which is how
-  Instance on Points writes them. Where they are not, more units are looked at, and the
+  leave out most where rows next to each other are close in space as well, as they mostly
+  are after Instance on Points. Where they are not, more units are looked at, and the
   picture is the same.
 - **The room follows from memory and pixels,** not from a scene: as many copies of 6
   pixels cover a picture of 2560 by 1440 more than twice. It was only tried with
