@@ -626,3 +626,77 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
     assert!(seen.close > seen.drawn / 4, "finer than needed: {seen:?}");
     assert!(seen.drawn > seen.pieces / 4, "little was drawn: {seen:?}");
 }
+
+/// Appended to the prepass: the level of a grid for each of the numbers of steps in
+/// `levels`, in their place.
+const LEVELS: &str = "
+@group(0) @binding(11) var<storage, read_write> levels: array<u32>;
+
+@compute @workgroup_size(1)
+fn cs_levels() {
+    for (var at = 0u; at < arrayLength(&levels); at++) {
+        levels[at] = lod_level(bitcast<f32>(levels[at]));
+    }
+}
+";
+
+/// A whole power of two gets a grid of just as many steps, on every driver: `log2` of some
+/// says a little more, which doubled the grid of everything that goes around something.
+#[test]
+fn whole_powers_of_two_get_no_finer_grid() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&<Plane as oneiroi_core::types::DataType>::INFO);
+    let LodShader { prepass_alone, .. } =
+        draw_lod(drawable.unwrap(), LodMethod::VertexPulling).unwrap();
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("levels"),
+        source: wgpu::ShaderSource::Wgsl(format!("{prepass_alone}\n{LEVELS}").into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("levels"),
+        layout: None,
+        module: &module,
+        entry_point: Some("cs_levels"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+
+    let mut cases = vec![(0.0f32, 0), (0.3, 0)];
+    for level in 0..=15u32 {
+        let whole = (1u32 << level) as f32;
+        cases.extend([
+            (whole, level),
+            // What rounding may add is no reason for twice the triangles, more is.
+            (whole * (1.0 + 1.0 / 8192.0), level),
+            (whole * (1.0 + 1.0 / 2048.0), level + 1),
+            (whole * 1.5, level + 1),
+            (whole * 1.9999, level + 1),
+        ]);
+    }
+    let steps: Vec<u32> = cases.iter().map(|(steps, _)| steps.to_bits()).collect();
+    let buffer = storage(&device, "levels", &steps);
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("levels"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 11,
+            resource: buffer.as_entire_binding(),
+        }],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    queue.submit([encoder.finish()]);
+    let levels = read(&device, &queue, &buffer);
+    for ((steps, expected), level) in cases.iter().zip(levels) {
+        assert_eq!(level, *expected, "{steps} steps");
+    }
+}

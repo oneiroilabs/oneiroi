@@ -79,8 +79,7 @@ fn lod_write_sub(record: u32, element: u32, sub: u32) {
 // few as hold that many, a power of two.
 fn lod_cuts(wanted: f32) -> u32 {
     let max_steps = f32(1u << args.max_level);
-    let level = u32(ceil(log2(max(wanted / max_steps, 1.0))));
-    return min(1u << min(level, 15u), args.max_split);
+    return min(1u << min(lod_level(wanted / max_steps), 15u), args.max_split);
 }
 
 fn lod_log2(value: u32) -> u32 {

@@ -240,7 +240,13 @@ saves about 1 ms per frame in the meadow.
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
-**A trap:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
+**A trap:** `ceil(log2(steps))` is no way to find the power of two which holds that many
+steps, as `log2` is not exact. What goes around something gets exactly 4 steps, and 8
+where it is rounded up. The picture is the same, since the additional points fall onto
+the others. So the level comes out of the bits of the number, and what is above a power of
+two by less than a 4096th counts as that.
+
+**Another one:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
 look wrong and drew hidden pieces, where DX12 got it right. The loop is written
 with `select` now.
 
