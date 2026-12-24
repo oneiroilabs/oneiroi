@@ -7,6 +7,7 @@
 
 mod batch;
 mod gather;
+pub mod levels;
 #[cfg(test)]
 mod tests;
 
@@ -22,7 +23,7 @@ use crate::{
     cost::Prices,
     engine::{CpuExecutor, Metrics, Phases, Work},
     node::{GpuKernel, Inputs, NodeDef},
-    store::{ContentKey, Handle, KeyMap, Store},
+    store::{ContentKey, Handle, Store},
     tasks::TaskPool,
 };
 
@@ -315,25 +316,12 @@ pub fn execute(device: &mut impl Device, store: &mut Store, work: &[Work]) {
     // The joins before this batch, which it may read, in a pass of
     // their own.
     device.record();
-    // Work which reads nothing of this batch is level 0, work which reads from
-    // level 0 is level 1 and so on. Work of one level can run together.
-    let mut produced: KeyMap<usize> = KeyMap::default();
-    let mut levels: Vec<Vec<&Work>> = Vec::new();
-    for item in work {
-        let level = item
-            .inputs
-            .iter()
-            .filter_map(|key| produced.get(key))
-            .max()
-            .map_or(0, |level| level + 1);
-        for output in &item.outputs {
-            produced.insert(*output, level);
-        }
-        if levels.len() <= level {
-            levels.resize_with(level + 1, Vec::new);
-        }
-        levels[level].push(item);
+    let (at, depth) = levels::levels(work, levels::packing());
+    let mut levels: Vec<Vec<&Work>> = vec![Vec::new(); depth];
+    for (item, level) in work.iter().zip(at) {
+        levels[level as usize].push(item);
     }
+    levels.retain(|level| !level.is_empty());
 
     let measured = device.plan().metrics.cpu();
     for level in levels {

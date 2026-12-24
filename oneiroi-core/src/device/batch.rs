@@ -106,6 +106,13 @@ pub(super) fn run_node(
     items: &[&Work],
 ) {
     let Some(Ready { kernel, call_words }) = device.ready(node) else {
+        if super::levels::bring_together() {
+            let all: Vec<_> = items
+                .iter()
+                .flat_map(|item| item.inputs.iter().copied())
+                .collect();
+            device.bring_back(store, &all);
+        }
         for item in items {
             run_on_cpu(device, store, item);
         }
@@ -125,6 +132,12 @@ pub(super) fn run_node(
             .iter()
             .flat_map(|item| kernel.reads.iter().map(|index| item.inputs[*index]))
             .collect();
+        if super::levels::log() {
+            for k in reads.iter().filter(|k| !store.is_resident(**k)) {
+                let _ = k;
+                eprintln!("READS {}", node.id);
+            }
+        }
         device.bring_back(store, &reads);
     }
 
@@ -142,6 +155,20 @@ pub(super) fn run_node(
         }
     }
 
+    if super::levels::bring_together() {
+        // PROBE: one wait for all calls the CPU has to take.
+        let mut handles = Vec::new();
+        let mut refused = Vec::new();
+        for item in items {
+            handles.clear();
+            handles.extend(item.inputs.iter().filter_map(|key| store.get(*key)));
+            let view = Inputs::new(store, node, &handles);
+            if kernel.accepts.is_some_and(|accepts| !accepts(&view)) {
+                refused.extend(item.inputs.iter().copied());
+            }
+        }
+        device.bring_back(store, &refused);
+    }
     let mut batch = Batch::new(passes.len());
     for item in items {
         let start = batch.inputs.len();
@@ -327,6 +354,9 @@ fn dispatch(
                 level.calls.extend([target.page, target.offset, elements]);
             }
             let largest = calls.iter().map(|call| call.0).max().unwrap_or(0);
+            if super::levels::log() {
+                eprintln!("DISPATCH {} {index}", node.id);
+            }
             level.dispatches.push(Dispatch {
                 step: index.min(stages) as u32,
                 runs: Runs::Kernel { node, pass: index },
@@ -339,6 +369,9 @@ fn dispatch(
 }
 
 fn run_on_cpu(device: &mut impl Device, store: &mut Store, item: &Work) {
+    if super::levels::log() && item.inputs.iter().any(|k| !store.is_resident(*k)) {
+        eprintln!("DOWN {}", item.node.id);
+    }
     // A node on the CPU reads all of its inputs.
     device.bring_back(store, &item.inputs);
     let plan = device.plan_mut();

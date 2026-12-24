@@ -652,6 +652,31 @@ pub const SCENARIOS: &[Scenario] = &[
         },
     },
     Scenario {
+        name: "town",
+        about: "Fences, palaces and the graphs of `scene`, each of its own size, which all change",
+        sizes: TOWNS,
+        quick: TOWNS,
+        work: Work::Scene {
+            build: town,
+            edit: |size, n| {
+                let copies = size.curves as usize;
+                let mut edits = Vec::new();
+                for i in 0..copies {
+                    edits.push((i, vec![("length", words(&[longer(4.0 + i as f32, n)]))]));
+                    edits.push((
+                        copies + i,
+                        vec![(
+                            "height",
+                            words(&[longer(PALACE_HEIGHT + i as f32 * 0.1, n)]),
+                        )],
+                    ));
+                    edits.push((2 * copies + i, offset(i as u32, n)));
+                }
+                edits
+            },
+        },
+    },
+    Scenario {
         name: "scene, linked",
         about: "Rails of the curves of `scene, a few move`, each followed by a tube along it, of which 4 rails move with every edit. A size is the rails × the graphs of tubes",
         sizes: SCENES,
@@ -670,6 +695,53 @@ pub const SCENARIOS: &[Scenario] = &[
         },
     },
 ];
+
+const TOWNS: &[Size] = &[
+    Size::new(4, 4),
+    Size::new(16, 4),
+    Size::new(64, 4),
+    Size::new(256, 4),
+];
+
+fn town(registry: &NodeRegistry, programs: &mut ProgramSet, size: Size) -> Scene {
+    let mut own = scene(registry, programs, size);
+    let library = oneiroi_graph::examples::palace();
+    let graphs = library.lower_into(registry, programs).unwrap();
+    let none = std::collections::HashMap::new();
+    let fence = oneiroi_graph::examples::fence()
+        .lower(oneiroi_graph::Context {
+            registry,
+            programs,
+            graphs: &none,
+        })
+        .unwrap();
+    let palace = library
+        .get("palace")
+        .unwrap()
+        .lower(oneiroi_graph::Context {
+            registry,
+            programs,
+            graphs: &graphs,
+        })
+        .unwrap();
+    let first = own.graphs.len();
+    own.graphs.push(fence);
+    own.graphs.push(palace);
+    let copies = size.curves as usize;
+    let fences = (0..copies).map(|i| (first, vec![("length", words(&[4.0 + i as f32]))]));
+    let palaces = (0..copies).map(|i| {
+        (
+            first + 1,
+            vec![("height", words(&[PALACE_HEIGHT + i as f32 * 0.1]))],
+        )
+    });
+    let instances = fences.chain(palaces).chain(own.instances).collect();
+    Scene {
+        graphs: own.graphs,
+        instances,
+        links: Vec::new(),
+    }
+}
 
 /// `size.curves` rails, the first instances, each followed by a tube of
 /// one of `size.points` graphs.

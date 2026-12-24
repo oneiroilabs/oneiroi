@@ -259,3 +259,22 @@ fn no_dispatch_is_larger_than_the_device_takes() {
     }
     assert_eq!(device.steps, [3]);
 }
+
+#[test]
+fn a_join_of_a_join_reads_what_the_first_made() {
+    let mut b = ProgramBuilder::new("joins");
+    let numbers = b.param::<u32>("numbers", &[]);
+    let next = b.node(&NEXT, &[numbers]).unwrap()[0];
+    let first = b.join(&[next, next]).unwrap();
+    let second = b.join(&[first, next]).unwrap();
+    b.output("numbers", second);
+    let mut engine = Engine::new(Tiny::new(1024));
+    let program = engine.add_program(b.finish());
+    let mut instance = engine.instantiate(program);
+    engine.set_param(&mut instance, "numbers", &[1u32]).unwrap();
+    engine.evaluate([&mut instance]);
+    assert_eq!(
+        engine.fetch::<u32>(&instance, "numbers").unwrap(),
+        [2, 2, 2]
+    );
+}

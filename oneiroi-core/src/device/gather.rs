@@ -81,7 +81,33 @@ pub fn gather(
     }
     let max_rows = (CALL_WINDOW as usize / GATHER_CALL_WORDS).min(max_groups as usize);
     let level = &mut device.plan_mut().level;
+    // PROBE: joins share a dispatch where little room is started for nothing.
+    if super::levels::merge_gathers() && calls.len() <= max_rows {
+        let longest = calls
+            .iter()
+            .map(|call| call[2])
+            .max()
+            .unwrap_or(0)
+            .div_ceil(64);
+        if let Some(last) = level.dispatches.last_mut()
+            && matches!(last.runs, Runs::Gather)
+            && last.calls.end as usize == level.calls.len()
+            && last.groups.1 as usize + calls.len() <= max_rows
+            && u64::from(last.groups.0.abs_diff(longest)) * u64::from(last.groups.1) <= 16384
+        {
+            level.calls.extend(calls.iter().flatten());
+            last.calls.end = level.calls.len() as u32;
+            last.groups = (
+                last.groups.0.max(longest),
+                last.groups.1 + calls.len() as u32,
+            );
+            return;
+        }
+    }
     for chunk in calls.chunks(max_rows) {
+        if super::levels::log() {
+            eprintln!("DISPATCH gather {}", chunk.len());
+        }
         let longest = chunk.iter().map(|call| call[2]).max().unwrap_or(0);
         let start = level.calls.len() as u32;
         level.calls.extend(chunk.iter().flatten());
