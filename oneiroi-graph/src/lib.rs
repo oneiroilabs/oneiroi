@@ -22,6 +22,7 @@ use std::{
 use oneiroi_core::node::Cardinality;
 use serde::{Deserialize, Serialize};
 
+mod copy;
 pub mod examples;
 mod file;
 pub mod history;

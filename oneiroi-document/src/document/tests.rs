@@ -1249,3 +1249,63 @@ fn every_wire_is_a_link() {
     assert_eq!(document.links().len(), links.len() - 1);
     assert!(!document.links().contains(&first));
 }
+
+#[test]
+fn copied_nodes_are_pasted_into_another_graph() {
+    let mut document = Document::example();
+    let output = document.graph().output_node().unwrap();
+    assert_eq!(document.copy(&[output]), None);
+    let all: Vec<_> = document.graph().nodes().map(|(id, _)| id).collect();
+    let text = document.copy(&all).unwrap();
+    let links = document.links();
+    let inside = links.iter().filter(|link| link.to != output).count();
+
+    document.new_graph();
+    let before = document.graph().nodes().count();
+    let pasted = document.paste(&text, [1000.0, 500.0]);
+    assert_eq!(pasted.len(), all.len() - 1);
+    assert_eq!(document.graph().nodes().count(), before + pasted.len());
+    assert_eq!(document.links().len(), inside);
+    // They are around the point, as far from each other as before.
+    let places = pasted.iter().map(|id| document.graph().node(*id).unwrap());
+    let places: Vec<_> = places.map(|node| node.meta.position).collect();
+    for axis in [0, 1] {
+        let place = places.iter().map(|place| place[axis]);
+        let ends = place.clone().fold(f32::MAX, f32::min) + place.fold(f32::MIN, f32::max);
+        assert!((ends * 0.5 - [1000.0, 500.0][axis]).abs() < 1e-2);
+    }
+    assert!(document.paste("no graph", [0.0; 2]).is_empty());
+    assert_like_new(&document, "paste");
+}
+
+#[test]
+fn a_graph_is_not_pasted_into_itself() {
+    let mut document = Document::example();
+    let tube = document.current().to_string();
+    let user = document.new_graph();
+    let node = document.add(NodeKind::Graph(tube.clone()), [0.0; 2]);
+    let circle = document.add_node("curve.circle", [0.0; 2]);
+    let text = document.copy(&[node, circle]).unwrap();
+    assert_eq!(document.paste(&text, [0.0; 2]).len(), 2);
+    assert!(document.open(&tube));
+    let pasted = document.paste(&text, [0.0; 2]);
+    assert_eq!(pasted.len(), 1);
+    assert_eq!(document.view(pasted[0]).unwrap().title, "Circle");
+    assert!(document.open(&user));
+}
+
+#[test]
+fn a_duplicated_node_is_next_to_the_original() {
+    let mut document = Document::example();
+    let link = document.links().into_iter().next().unwrap();
+    let place = |document: &Document, id| document.graph().node(id).unwrap().meta.position;
+    let at = place(&document, link.to);
+    let copy = document.duplicate_nodes(&[link.to], [30.0, 20.0]);
+    assert_eq!(copy.len(), 1);
+    assert_eq!(place(&document, copy[0]), [at[0] + 30.0, at[1] + 20.0]);
+    let same = document.links().into_iter().filter(|other| {
+        other.to == copy[0] && other.from == link.from && other.input == link.input
+    });
+    assert_eq!(same.count(), 1);
+    assert_like_new(&document, "duplicate");
+}

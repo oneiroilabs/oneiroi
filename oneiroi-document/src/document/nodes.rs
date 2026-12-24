@@ -1,6 +1,6 @@
 //! Nodes: adding, moving, and the notes on them.
 
-use oneiroi_graph::{About, NodeId, NodeKind, Note};
+use oneiroi_graph::{About, Graph, NodeId, NodeKind, Note};
 
 use crate::{Host, Side};
 
@@ -29,6 +29,62 @@ impl<H: Host> Document<H> {
             self.graph_mut().remove_node(*node);
         }
         self.refresh();
+    }
+
+    /// Nodes as text, to [paste](Document::paste) them into this graph or any other,
+    /// also in another program. Nothing if there are none to copy: the output node can't be.
+    pub fn copy(&self, nodes: &[NodeId]) -> Option<String> {
+        let part = self.graph().part(nodes);
+        part.nodes().next()?;
+        Some(part.to_json())
+    }
+
+    /// Adds nodes which were [copied](Document::copy) around `position` and returns
+    /// them. Graphs which are not in this document are left out, and those which use the
+    /// open one. Nothing happens if the text is something else.
+    pub fn paste(&mut self, text: &str, position: [f32; 2]) -> Vec<NodeId> {
+        let Ok(mut part) = Graph::from_json(text) else {
+            return Vec::new();
+        };
+        let fits = |kind: &NodeKind| match kind {
+            NodeKind::Graph(name) => {
+                self.library.get(name).is_some() && !self.library.uses(name, &self.current)
+            }
+            NodeKind::Node(_) | NodeKind::Input | NodeKind::Join => true,
+            NodeKind::Output => false,
+        };
+        let nodes = part.nodes().filter(|(_, node)| fits(&node.kind));
+        let nodes: Vec<_> = nodes.map(|(id, _)| id).collect();
+        if nodes.is_empty() {
+            return Vec::new();
+        }
+        part = part.part(&nodes);
+        let places = part.nodes().map(|(_, node)| node.meta.position);
+        let (low, high) = places.fold(([f32::MAX; 2], [f32::MIN; 2]), |(low, high), at| {
+            (
+                [low[0].min(at[0]), low[1].min(at[1])],
+                [high[0].max(at[0]), high[1].max(at[1])],
+            )
+        });
+        let delta = [0, 1].map(|axis| position[axis] - (low[axis] + high[axis]) * 0.5);
+        let copies = self.graph_mut().insert(&part);
+        self.place_copies(copies.into_values().collect(), delta)
+    }
+
+    /// Adds copies of nodes, `delta` away, which are linked to what the originals are, and
+    /// returns them.
+    pub fn duplicate_nodes(&mut self, nodes: &[NodeId], delta: [f32; 2]) -> Vec<NodeId> {
+        if self.copy(nodes).is_none() {
+            return Vec::new();
+        }
+        let copies = self.graph_mut().duplicate(nodes);
+        self.place_copies(copies.into_values().collect(), delta)
+    }
+
+    fn place_copies(&mut self, copies: Vec<NodeId>, delta: [f32; 2]) -> Vec<NodeId> {
+        self.move_nodes(&copies, delta);
+        self.refresh();
+        copies
     }
 
     pub fn move_nodes(&mut self, nodes: &[NodeId], delta: [f32; 2]) {
