@@ -1,0 +1,405 @@
+# The node editor within the editor of Godot, see Design > Godot in the book:
+# godot --editor --path check -- check-editor [picture.png]
+@tool
+extends EditorPlugin
+
+const FILE := "res://check_editor.oni"
+
+var failed := 0
+
+
+func _enter_tree() -> void:
+	if "check-editor" in OS.get_cmdline_user_args():
+		run.call_deferred()
+
+
+func run() -> void:
+	await frames(20)
+	same(ResourceSaver.save(ClassDB.class_call_static("OneiroiCheck", "example", "fence"), FILE), OK, "saving")
+	var library: Resource = load(FILE)
+	var saved: String = library.json
+
+	# A scene which shows the graph.
+	var scene := Node3D.new()
+	scene.name = "Scene"
+	var instance: Node3D = ClassDB.instantiate("OneiroiInstance")
+	instance.name = "Fence"
+	scene.add_child(instance)
+	instance.owner = scene
+	instance.library = library
+	var packed := PackedScene.new()
+	packed.pack(scene)
+	scene.free()
+	ResourceSaver.save(packed, "res://check_editor.tscn")
+	EditorInterface.open_scene_from_path("res://check_editor.tscn")
+	await frames(5)
+	instance = EditorInterface.get_edited_scene_root().get_node("Fence")
+
+	# Picking the file opens the first graph.
+	EditorInterface.edit_resource(library)
+	await frames(5)
+	var editors := EditorInterface.get_base_control().find_children("*", "OneiroiGraphEditor", true, false)
+	same(editors.size(), 1, "one editor")
+	var editor: GraphEdit = editors[0]
+	check(editor.is_visible_in_tree(), "the dock is shown")
+	var before := nodes(editor)
+	var wires := editor.get_connection_list().size()
+	check(before.size() > 5 and wires > 5, "nodes and wires are shown")
+	var all: Rect2 = editor.get_node(str(before[0])).get_global_rect()
+	for name in before:
+		var shown: GraphNode = editor.get_node(str(name))
+		all = all.merge(Rect2(shown.global_position, shown.size * editor.zoom))
+	var middle := all.get_center() - editor.get_global_rect().get_center()
+	check(middle.length() < 60, "the view is on the middle of them, %s away" % middle)
+	same(library.json, saved, "opening changes nothing")
+
+	# A node is added and linked, and every step is taken back by Godot.
+	var history := EditorInterface.get_editor_undo_redo()
+	var undo := history.get_history_undo_redo(history.get_object_history_id(library))
+	var circle: int = editor.add("Circle", Vector2(-300, 400))
+	var sweep: int = editor.add("Sweep", Vector2(0, 400))
+	check(circle >= 0 and sweep >= 0, "nodes are added")
+	same(nodes(editor).size(), before.size() + 2, "they are shown")
+	check(editor.link(circle, "circle", sweep, "profile"), "a circle is a profile")
+	same(editor.get_connection_list().size(), wires + 1, "the wire is shown")
+	check(not editor.link(sweep, "surface", sweep, "profile"), "a surface is no profile")
+	var linked: String = library.json
+	undo.undo()
+	await frames(2)
+	same(editor.get_connection_list().size(), wires, "the wire is taken back")
+	undo.undo()
+	undo.undo()
+	await frames(2)
+	same(nodes(editor), before, "the nodes are taken back")
+	same(library.json, saved, "the library is as it was")
+	for _step in 3:
+		undo.redo()
+	await frames(2)
+	same(library.json, linked, "all of it is made again")
+	same(editor.get_connection_list().size(), wires + 1, "with its wire")
+
+	# What the interface of Godot asks for: moving and deleting.
+	var moved: GraphNode = editor.get_node(str(circle))
+	moved.position_offset += Vector2(40, 20)
+	editor.end_node_move.emit()
+	check(library.json != linked, "moving a node is an edit")
+	undo.undo()
+	await frames(2)
+	same(library.json, linked, "which is taken back")
+	editor.delete_nodes_request.emit([StringName(str(circle)), StringName(str(sweep))] as Array[StringName])
+	await frames(2)
+	same(nodes(editor), before, "deleting leaves what was there before")
+	same(editor.get_connection_list().size(), wires, "and takes its wires along")
+	# The next node gets a number of its own, also after one was deleted.
+	saved = library.json
+
+	# A value set in the inspector is seen in the scene, and is a step of its own.
+	var node := by_title(editor, "Circle")
+	editor.node_selected.emit(node)
+	await frames(5)
+	var values := EditorInterface.get_inspector().get_edited_object()
+	same(values.get_class(), "OneiroiNodeValues", "the inspector has the node")
+	var property := first_number(values)
+	check(property != "", "it has a number")
+	var was: Variant = values.get(property)
+	history.create_action("Set " + property)
+	history.add_do_property(values, property, was * 2.0)
+	history.add_undo_property(values, property, was)
+	history.commit_action()
+	same(values.get(property), was * 2.0, "the number is set")
+	check(library.json != saved, "in the library as well")
+	await frames(5)
+	check(instance.drawn().x > 0, "the scene still shows it")
+	if OS.get_cmdline_user_args().size() > 1:
+		await frames(60)
+		get_viewport().get_texture().get_image().save_png(OS.get_cmdline_user_args()[1])
+	undo.undo()
+	same(values.get(property), was, "and taken back")
+	same(library.json, saved, "in the library as well")
+
+	values.set(property, was * 1.5)
+	var edited: String = library.json
+
+	# It is saved along with the scene.
+	EditorInterface.save_scene()
+	await frames(5)
+	same(FileAccess.get_file_as_string(FILE), edited, "the file has the edit")
+
+	# The inspector still has a node of the graph which was open before.
+	instance.visible = false
+	instance.library = ClassDB.class_call_static("OneiroiCheck", "example", "palace")
+	editor.edit(instance.library, "")
+	await frames(30)
+	check(nodes(editor) != before, "another graph stays open")
+	values.set(property, was)
+	await frames(2)
+	same(library.json, saved, "a value of the graph before is taken back")
+	same(nodes(editor), before, "which opens that graph again")
+
+	# With the mouse: a wire from pin to pin, and one to where nothing is.
+	circle = editor.add("Circle", Vector2(3000, 3000))
+	sweep = editor.add("Sweep", Vector2(3300, 3000))
+	# It only scrolls to where nodes are, once it knows them.
+	await frames(5)
+	editor.zoom = 1.0
+	editor.scroll_offset = editor.get_node(str(circle)).position_offset - Vector2(100, 70)
+	await frames(5)
+	var from: Vector2 = pin(editor, circle, false, 0)
+	await drag(from, pin(editor, sweep, true, 1))
+	same(editor.get_connection_list().size(), wires + 1, "a wire is pulled from pin to pin")
+	var count := nodes(editor).size()
+	await drag(from, from + Vector2(120, 150))
+	var popup: PopupPanel = editor.find_children("*", "PopupPanel", false, false)[0]
+	check(popup.visible, "a wire to nowhere asks what goes there")
+	var search: LineEdit = popup.find_children("*", "LineEdit", true, false)[0]
+	search.text = "curve sweep"
+	search.text_changed.emit(search.text)
+	search.text_submitted.emit(search.text)
+	await frames(2)
+	same(nodes(editor).size(), count + 1, "what was searched for is added")
+	same(editor.get_connection_list().size(), wires + 2, "with the wire")
+	check(not popup.visible, "nothing is asked anymore")
+
+	await names_and_copies(editor)
+
+	DirAccess.remove_absolute(FILE)
+	DirAccess.remove_absolute("res://check_editor.tscn")
+	print("%d failed" % failed)
+	get_tree().quit(mini(failed, 1))
+
+
+# Copies of nodes, a preview of one, and names which the scene knows.
+func names_and_copies(editor: GraphEdit) -> void:
+	var library: Resource = ClassDB.class_call_static("OneiroiCheck", "example", "palace")
+	var root := EditorInterface.get_edited_scene_root()
+	var instance: Node3D = root.get_node("Fence")
+	instance.visible = true
+	instance.library = library
+	instance.graph = "palace"
+	editor.edit(library, "palace")
+	await frames(20)
+	var history := EditorInterface.get_editor_undo_redo()
+	var undo := history.get_history_undo_redo(history.get_object_history_id(library))
+	var saved: String = library.json
+	var drawn: Vector4i = instance.drawn()
+
+	# Two nodes, of which one is linked to the other.
+	var wire: Dictionary = editor.get_connection_list()[0]
+	var picked := [str(wire.from_node), str(wire.to_node)]
+	pick(editor, picked)
+	var count := nodes(editor).size()
+	editor.duplicate_nodes_request.emit()
+	await frames(2)
+	var copies: Array = nodes(editor).filter(func(name: String) -> bool: return editor.get_node(name).selected)
+	check(copies.size() in [1, 2] and not picked.any(func(name: String) -> bool: return name in copies), "the copies are selected")
+	same(nodes(editor).size(), count + copies.size(), "and are there")
+	undo.undo()
+	await frames(2)
+	same(library.json, saved, "duplicating is one step")
+	# Only text can be put back, so somebody's image stays where it is.
+	if DisplayServer.clipboard_has_image():
+		print("copying was not checked: there is an image in the clipboard")
+	else:
+		pick(editor, picked)
+		var clipboard := DisplayServer.clipboard_get()
+		editor.copy_nodes_request.emit()
+		same(library.json, saved, "copying changes nothing")
+		editor.paste_nodes_request.emit()
+		await frames(2)
+		DisplayServer.clipboard_set(clipboard)
+		same(nodes(editor).size(), count + copies.size(), "pasting adds the same")
+		check(EditorInterface.get_inspector().get_edited_object() != null, "the inspector has a pasted node")
+		undo.undo()
+		await frames(5)
+		same(EditorInterface.get_inspector().get_edited_object(), null, "and none once it is gone")
+		same(library.json, saved, "and is one step")
+
+	# Only one node is shown, which no file knows.
+	var part := by_kind(editor)
+	eye(part).pressed.emit()
+	await frames(10)
+	var alone: Vector4i = instance.drawn()
+	check(alone.x > 0 and alone.y < drawn.y, "one node is shown: %s of %s" % [alone, drawn])
+	same(library.json, saved, "which is no edit")
+	if OS.get_cmdline_user_args().size() > 1:
+		editor.zoom = 1.0
+		editor.scroll_offset = part.position_offset - Vector2(700, 60)
+		await frames(60)
+		get_viewport().get_texture().get_image().save_png(OS.get_cmdline_user_args()[1].replace(".png", "-node.png"))
+	eye(part).pressed.emit()
+	await frames(10)
+	same(instance.drawn(), drawn, "the whole graph is shown again")
+
+	# The menu of the graph.
+	var menus := editor.get_menu_hbox().find_children("*", "MenuButton", true, false)
+	var menu: PopupMenu = menus[0].get_popup()
+	menu.about_to_popup.emit()
+	press(menu, "Name and description...")
+	var dialog: ConfirmationDialog = editor.find_children("*", "ConfirmationDialog", false, false)[0]
+	check(dialog.visible, "it asks for a name")
+	var field: LineEdit = dialog.find_children("*", "LineEdit", true, false)[0]
+	same(field.text, "palace", "and has the one of now")
+	field.text = "window" if "window" in library.graphs() else library.graphs()[0]
+	field.text_changed.emit(field.text)
+	check(dialog.get_ok_button().disabled, "a name which is taken is refused")
+	field.text = "castle"
+	field.text_changed.emit(field.text)
+	dialog.confirmed.emit()
+	dialog.hide()
+	await frames(5)
+	check("castle" in library.graphs() and not "palace" in library.graphs(), "the graph has another name")
+	same(instance.graph, "castle", "which the scene follows")
+	same(instance.drawn(), drawn, "and still shows")
+	undo.undo()
+	await frames(5)
+	same(library.json, saved, "the name is taken back")
+	same(instance.graph, "palace", "in the scene too")
+	same(nodes(editor).size(), count, "the same graph is open")
+
+	# A new graph, with a parameter made from a pin.
+	menu.about_to_popup.emit()
+	press(menu, "New graph")
+	await frames(5)
+	check(not by_title(editor, "Output").get_titlebar_hbox().has_node("Show"), "nothing is left of the graph before")
+	var made: int = editor.add("Circle", Vector2(300, 100))
+	await frames(5)
+	var circle: GraphNode = editor.get_node(str(made))
+	right_click(circle, circle.get_input_port_position(0))
+	await frames(2)
+	var pins: PopupMenu = editor.find_children("*", "PopupMenu", false, false)[0]
+	check(pins.visible, "a pin has a menu")
+	# Menus are windows, whose places are on the screen.
+	var at := Vector2(get_window().position) + pin(editor, made, true, 0)
+	check(Rect2(at - Vector2(100, 100), Vector2(200, 200)).has_point(pins.position), "next to the mouse: %s, %s" % [pins.position, at])
+	press(pins, "Make a parameter of it")
+	pins.hide()
+	await frames(5)
+	instance.graph = library.graphs()[-1]
+	for name in library.graphs():
+		if name.begins_with("graph"):
+			instance.graph = name
+	await frames(5)
+	check("parameters/radius" in properties(instance), "the scene has the parameter")
+	instance.set("parameters/radius", 3.0)
+	var input := by_title(editor, "Input")
+	right_click(input, input.get_output_port_position(0))
+	await frames(2)
+	press(pins, "Name and description...")
+	field.text = "width"
+	field.text_changed.emit(field.text)
+	dialog.confirmed.emit()
+	dialog.hide()
+	pins.hide()
+	await frames(5)
+	same(instance.get("parameters/width"), 3.0, "its value has the new name")
+	check(not "parameters/radius" in properties(instance), "and not the one before")
+	undo.undo()
+	await frames(5)
+	same(instance.get("parameters/radius"), 3.0, "until it is taken back")
+	var gone: String = instance.graph
+	instance.graph = "palace"
+	menu.about_to_popup.emit()
+	press(menu, "Delete graph")
+	await frames(5)
+	check(not gone in library.graphs(), "a graph is deleted")
+
+
+func pick(editor: GraphEdit, picked: Array) -> void:
+	for name in nodes(editor):
+		editor.get_node(str(name)).selected = name in picked
+
+
+func eye(node: GraphNode) -> Button:
+	return node.get_titlebar_hbox().find_children("*", "Button", false, false)[0]
+
+
+# A node which is one shape of several.
+func by_kind(editor: GraphEdit) -> GraphNode:
+	for wire in editor.get_connection_list():
+		if editor.get_node(str(wire.to_node)).title == "Output":
+			return editor.get_node(str(wire.from_node))
+	return null
+
+
+func press(menu: PopupMenu, text: String) -> void:
+	for at in menu.item_count:
+		if menu.get_item_text(at) == text:
+			check(not menu.is_item_disabled(at), "`%s` can be pressed" % text)
+			menu.id_pressed.emit(menu.get_item_id(at))
+			return
+	check(false, "there is `%s`" % text)
+
+
+func right_click(node: GraphNode, at: Vector2) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_RIGHT
+	event.pressed = true
+	event.position = node.get_global_transform() * (at + Vector2(20 if at.x < 5 else -20, 0))
+	event.global_position = event.position
+	get_viewport().push_input(event)
+
+
+func properties(object: Object) -> Array:
+	return object.get_property_list().map(func(property: Dictionary) -> String: return property.name)
+
+
+# Where a pin is in the window.
+func pin(editor: GraphEdit, id: int, input: bool, port: int) -> Vector2:
+	var node: GraphNode = editor.get_node(str(id))
+	var at := node.get_input_port_position(port) if input else node.get_output_port_position(port)
+	return node.get_global_transform() * at
+
+
+func drag(from: Vector2, to: Vector2) -> void:
+	for step in 6:
+		var event: InputEventMouse
+		if step == 0 or step == 5:
+			event = InputEventMouseButton.new()
+			event.button_index = MOUSE_BUTTON_LEFT
+			event.pressed = step == 0
+		else:
+			event = InputEventMouseMotion.new()
+			event.relative = (to - from) / 4
+		event.button_mask = MOUSE_BUTTON_MASK_LEFT if step < 5 else 0
+		event.position = from.lerp(to, step / 4.0) if step < 5 else to
+		event.global_position = event.position
+		get_viewport().push_input(event)
+		await frames(1)
+
+
+func nodes(editor: GraphEdit) -> Array:
+	var names := editor.get_children().filter(func(child: Node) -> bool: return child is GraphNode)
+	names = names.map(func(child: Node) -> String: return child.name)
+	names.sort()
+	return names
+
+
+func by_title(editor: GraphEdit, title: String) -> GraphNode:
+	for child in editor.get_children():
+		if child is GraphNode and child.title == title:
+			return child
+	return null
+
+
+func first_number(values: Object) -> String:
+	for property in values.get_property_list():
+		if property.type == TYPE_FLOAT:
+			return property.name
+	return ""
+
+
+func frames(count: int) -> void:
+	for _frame in count:
+		await get_tree().process_frame
+
+
+func same(found: Variant, expected: Variant, what: String) -> void:
+	check(found == expected, "%s: %s and not %s" % [what, str(found).left(300), str(expected).left(300)] if found != expected else what)
+
+
+func check(good: bool, what: String) -> void:
+	if good:
+		print("ok: ", what)
+	else:
+		failed += 1
+		printerr("FAILED: ", what)
