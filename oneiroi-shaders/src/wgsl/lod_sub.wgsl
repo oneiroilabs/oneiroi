@@ -227,9 +227,11 @@ const LOD_OFF: f32 = 2.4674011;
 // `bend` is the most it bends, see `lod_bend`.
 fn lod_edge_of(first: vec3<f32>, last: vec3<f32>, length: f32, pixels: f32, bend: f32) -> vec4<f32> {
     // An edge which ends where it starts goes around something. With
-    // fewer than four steps there would be nothing left of that.
+    // fewer than four steps there would be nothing left of that. The tip of a
+    // blade does as well, if rounding leaves anything of its length: what is so
+    // small on screen is a point.
     var least = 1.0;
-    if (distance(first, last) < 1e-3 * length) {
+    if (pixels > 0.1 * args.error && distance(first, last) < 1e-3 * length) {
         least = 4.0;
     }
     let max_steps = f32(1u << args.max_level);

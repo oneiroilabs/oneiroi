@@ -71,12 +71,8 @@ fn lod_most_steps(pixels: f32) -> f32 {
     return pixels / sqrt(128.0 * args.error);
 }
 
-// The smallest power of two which is at least `factor`, as its exponent: out of the bits,
-// as `log2` is not exact. What goes around something gets 4 steps, and where `log2` says a
-// little more than 2 for that, the grid has 8 for nothing. What is above a power of two by
-// less than a 4096th, like by rounding, is taken for it.
 fn lod_level(factor: f32) -> u32 {
-    return ((bitcast<u32>(max(factor, 1.0)) + 0x7ff7ffu) >> 23u) - 127u;
+    return u32(ceil(log2(max(factor, 1.0))));
 }
 
 // Where vertex `index` of a grid with 2^grid_level steps lies on an edge

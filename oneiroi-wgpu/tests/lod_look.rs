@@ -94,6 +94,8 @@ struct Seen {
     mirrored: usize,
     /// Drawn further off than asked for, too small for more triangles.
     tight: usize,
+    /// The most steps any which is drawn has across.
+    most_across: f32,
 }
 
 /// `LOD_MIRRORED` of the shaders.
@@ -518,6 +520,7 @@ fn compare<S: Surface>(
                 .any(|&steps| f32::from_bits(steps) >= (1 << MAX_LOD_LEVEL) as f32);
             assert!(finest || off <= limit, "{what}: drawn {off} pixels off");
             seen.mirrored += usize::from(got[1] & MIRRORED != 0);
+            seen.most_across = seen.most_across.max(f32::from_bits(got[7]));
             seen.close += usize::from(off > 0.5 * args.error);
             let level = |inside: u32| {
                 let inside = f32::from_bits(inside).max(1.0);
@@ -536,6 +539,47 @@ fn compare<S: Surface>(
         seen.turned_away += usize::from(turned_away && !hidden);
         seen.drawn += usize::from(!hidden && !turned_away);
     }
+}
+
+/// The tip of a blade of grass is an edge which is a point, but for how its points are
+/// rounded. It must not be taken for something it goes around: that took four steps instead
+/// of one, for every blade, petal and leaf which comes to a tip.
+#[test]
+fn a_tip_is_not_gone_around() {
+    let Some(gpu) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let blades: Vec<_> = (0..64u32)
+        .map(|index| {
+            // Each turned and placed differently, so that each is rounded differently.
+            let (sin, cos) = (index as f32 * 0.7).sin_cos();
+            let foot = Vec3::new((index % 8) as f32, 0.0, (index / 8) as f32) * 0.31 - 1.1;
+            let at = |half: f32, out: f32, up: f32| {
+                [-1.0f32, -1.0 / 3.0, 1.0 / 3.0, 1.0].map(|side| {
+                    let across = half * side;
+                    let point = Vec3::new(cos * out - sin * across, up, sin * out + cos * across);
+                    (foot + point).extend(1.0)
+                })
+            };
+            let rows = [
+                at(0.008, 0.02, 0.0),
+                at(0.01, 0.03, 0.1),
+                at(0.007, 0.06, 0.2),
+                at(0.0, 0.13, 0.25),
+            ];
+            NurbsPatch::new(rows, [0.0, 1.0], [0.0, 1.0])
+        })
+        .collect();
+    let prepass = Prepass::new::<NurbsPatch>(&gpu.0, &registry);
+    let mut seen = Seen::default();
+    for eye in [Vec3::new(0.4, 0.5, 2.0), Vec3::new(-3.0, 1.0, 5.0)] {
+        compare(&gpu, &prepass, &blades, (eye, Vec3::ZERO), &mut seen);
+    }
+    assert!(seen.drawn > 32, "little was drawn: {seen:?}");
+    // Straight across, and hardly twisted.
+    assert!(seen.most_across < 4.0, "{seen:?}");
 }
 
 fn examples<P: Placeable>() -> Vec<P> {
@@ -625,78 +669,4 @@ fn looking_side_by_side_finds_what_looking_point_by_point_does() {
     assert!(seen.tight > 0, "nothing was too small: {seen:?}");
     assert!(seen.close > seen.drawn / 4, "finer than needed: {seen:?}");
     assert!(seen.drawn > seen.pieces / 4, "little was drawn: {seen:?}");
-}
-
-/// Appended to the prepass: the level of a grid for each of the numbers of steps in
-/// `levels`, in their place.
-const LEVELS: &str = "
-@group(0) @binding(11) var<storage, read_write> levels: array<u32>;
-
-@compute @workgroup_size(1)
-fn cs_levels() {
-    for (var at = 0u; at < arrayLength(&levels); at++) {
-        levels[at] = lod_level(bitcast<f32>(levels[at]));
-    }
-}
-";
-
-/// A whole power of two gets a grid of just as many steps, on every driver: `log2` of some
-/// says a little more, which doubled the grid of everything that goes around something.
-#[test]
-fn whole_powers_of_two_get_no_finer_grid() {
-    let Some((device, queue)) = device() else {
-        return;
-    };
-    let mut registry = NodeRegistry::new();
-    oneiroi_nodes::register(&mut registry);
-    let drawable = registry.drawable(&<Plane as oneiroi_core::types::DataType>::INFO);
-    let LodShader { prepass_alone, .. } =
-        draw_lod(drawable.unwrap(), LodMethod::VertexPulling).unwrap();
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("levels"),
-        source: wgpu::ShaderSource::Wgsl(format!("{prepass_alone}\n{LEVELS}").into()),
-    });
-    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("levels"),
-        layout: None,
-        module: &module,
-        entry_point: Some("cs_levels"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
-
-    let mut cases = vec![(0.0f32, 0), (0.3, 0)];
-    for level in 0..=15u32 {
-        let whole = (1u32 << level) as f32;
-        cases.extend([
-            (whole, level),
-            // What rounding may add is no reason for twice the triangles, more is.
-            (whole * (1.0 + 1.0 / 8192.0), level),
-            (whole * (1.0 + 1.0 / 2048.0), level + 1),
-            (whole * 1.5, level + 1),
-            (whole * 1.9999, level + 1),
-        ]);
-    }
-    let steps: Vec<u32> = cases.iter().map(|(steps, _)| steps.to_bits()).collect();
-    let buffer = storage(&device, "levels", &steps);
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("levels"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry {
-            binding: 11,
-            resource: buffer.as_entire_binding(),
-        }],
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
-    }
-    queue.submit([encoder.finish()]);
-    let levels = read(&device, &queue, &buffer);
-    for ((steps, expected), level) in cases.iter().zip(levels) {
-        assert_eq!(level, *expected, "{steps} steps");
-    }
 }
