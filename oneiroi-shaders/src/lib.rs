@@ -10,6 +10,7 @@ mod args;
 mod distribute;
 mod draw;
 pub mod items;
+mod lines;
 mod lod;
 mod pieces;
 mod scatter;
@@ -33,18 +34,19 @@ pub use draw::{
     MATERIAL_PAGES_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake, clusters, cull, cull_around,
     draw, draw_with, probe_surface,
 };
+pub use lines::{NO_LINE_ROWS, draw_lines};
 pub use lod::{
     LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, QUAD_BINDING, draw_lod, draw_lod_with,
     draws_quads,
 };
 pub use pieces::{
-    PIECE_SIZES, PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, PLACES_ACROSS, PieceShader,
-    draw_pieces,
+    PIECE_SIZES, PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, PLACES_ACROSS, PieceRows,
+    PieceShader, draw_pieces,
 };
 pub use scatter::{
     SCATTER_CELLS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_COPY_WORDS, SCATTER_FADE,
     SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS, SCATTER_ROWS, SCATTER_TILE, SCATTER_TILES,
-    SCATTER_TILES_ARGS, SCATTER_WANTED, scatter, scatter_words,
+    SCATTER_TILES_ARGS, SCATTER_WANTED, scatter, scatter_pieces, scatter_words,
 };
 
 use std::fmt::Write;

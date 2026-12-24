@@ -152,6 +152,21 @@ impl DistributeRecipe {
     pub fn cells(&self, dims: u32) -> u32 {
         self.base[..dims as usize].iter().product()
     }
+
+    /// How many points there may be, of `dims` parameters: hardly ever more, as each of
+    /// the deepest level is there by chance.
+    pub fn most_points(&self, dims: u32) -> u64 {
+        // A level has all places of the one above and as many again for each other child.
+        let above = match self.deepest {
+            0 => 0.0,
+            level => 2f64.powi((dims * (level - 1)) as i32),
+        };
+        let deepest = 2f64.powi((dims * self.deepest) as i32) - above;
+        let cells = f64::from(self.cells(dims));
+        let by_chance = cells * deepest * f64::from(self.fraction);
+        // Six standard deviations of so many throws, and some for very few.
+        (cells * above + by_chance + 6.0 * by_chance.sqrt()).ceil() as u64 + 8
+    }
 }
 
 impl DataType for DistributeRecipe {

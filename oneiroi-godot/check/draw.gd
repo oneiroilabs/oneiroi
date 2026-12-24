@@ -1,5 +1,5 @@
 # Draws surfaces in Godot and compares them with a mesh of Godot, see Design > Godot in
-# the book: -s draw.gd
+# the book: -s draw.gd [-- what is drawn, all if none is named]
 extends SceneTree
 
 const SIZE := Vector2i(480, 270)
@@ -81,7 +81,11 @@ void fragment() { ALBEDO = texture(painting, at.xy).rgb; ROUGHNESS = 0.5; }"""
 	# Its colors change so quickly that the pieces, which are coarser than the mesh of Godot,
 	# move them a bit.
 	await spheres("painted spheres", row, "painted", [painted, painted, painted], [], 0.2)
-	for graph in LOOK:
+	if asked("scattered spheres"):
+		await scattered()
+	if asked("rings"):
+		await rings()
+	for graph in LOOK.keys().filter(asked):
 		var shown := show(graph)
 		var picture := await look(LOOK[graph][0], LOOK[graph][1])
 		var part := covered(picture)
@@ -99,9 +103,16 @@ void fragment() { ALBEDO = texture(painting, at.xy).rgb; ROUGHNESS = 0.5; }"""
 	quit(1 if failed else 0)
 
 
+func asked(what: String) -> bool:
+	var named := OS.get_cmdline_user_args()
+	return named.is_empty() or what in named
+
+
 # Have to look like the spheres of Godot: where they are, which way they face, and the
 # shadows they throw on a floor. Moved and turned, as their nodes are.
 func spheres(what: String, places: Array, graph := "sphere", materials := [], colors := [], most := 0.08) -> void:
+	if not asked(what):
+		return
 	var floor_mesh := PlaneMesh.new()
 	floor_mesh.size = Vector2(6, 6)
 	var ground := MeshInstance3D.new()
@@ -124,6 +135,87 @@ func spheres(what: String, places: Array, graph := "sphere", materials := [], co
 	await process_frame
 	var without := await look(EYE, Vector3.ZERO)
 
+	var theirs := meshes(places, materials)
+	var expected := await look(EYE, Vector3.ZERO)
+	compare(what, ours, without, expected, most)
+	for node in theirs:
+		node.queue_free()
+	ground.queue_free()
+	await process_frame
+
+
+# Copies on points which only the view makes have to be where the CPU finds the points, also
+# of a node which is moved, turned and scaled, with their shadows.
+func scattered() -> void:
+	var ground := MeshInstance3D.new()
+	var floor_mesh := PlaneMesh.new()
+	floor_mesh.size = Vector2(6, 6)
+	ground.mesh = floor_mesh
+	ground.position.y = -0.6
+	view.add_child(ground)
+	var points: PackedVector3Array = ClassDB.class_call_static("OneiroiCheck", "points")
+	var node_at := Transform3D(Basis(Vector3(1, 0.5, 0).normalized(), 0.4).scaled(Vector3.ONE * 1.2), Vector3(0.2, -0.1, 0))
+
+	var shown := show("scattered", node_at)
+	var ours := await look(EYE, Vector3.ZERO)
+	shown.queue_free()
+	await process_frame
+	var without := await look(EYE, Vector3.ZERO)
+	var theirs := meshes(Array(points).map(func(point):
+		return node_at * Transform3D(Basis.from_scale(Vector3.ONE * 0.2), point)))
+	var expected := await look(EYE, Vector3.ZERO)
+	print(points.size(), " points")
+	# Of 15 copies not one may be missing.
+	compare("scattered spheres", ours, without, expected, 0.12)
+	for node in theirs:
+		node.queue_free()
+	ground.queue_free()
+	await process_frame
+
+
+# Lines have to be where lines of Godot are, on their own and as copies, also of a node
+# which moved.
+func rings() -> void:
+	var node_at := Transform3D(Basis(Vector3(1, 0.5, 0).normalized(), 0.4), Vector3(0.2, -0.1, 0))
+	var shown := show("rings")
+	await look(EYE, Vector3.ZERO)
+	shown.transform = node_at
+	var ours := await look(EYE, Vector3.ZERO)
+	shown.queue_free()
+	await process_frame
+	var without := await look(EYE, Vector3.ZERO)
+
+	var circles := [Transform3D.IDENTITY]
+	for x in [-1, 0, 1]:
+		for z in [-0.5, 0.5]:
+			circles.append(Transform3D(Basis.from_scale(Vector3.ONE * 0.3), Vector3(x, 0, z)))
+	var points := PackedVector3Array()
+	for circle in circles:
+		for step in 64:
+			for end in [step, step + 1]:
+				var angle: float = end / 64.0 * TAU
+				points.append(node_at * circle * Vector3(cos(angle), sin(angle), 0))
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = points
+	var lines := ArrayMesh.new()
+	lines.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
+	var material := StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.albedo_color = Color(0.8, 0.7, 0.6).linear_to_srgb()
+	var node := MeshInstance3D.new()
+	node.mesh = lines
+	node.material_override = material
+	view.add_child(node)
+	var expected := await look(EYE, Vector3.ZERO)
+	# A line is only a pixel wide, and may round to the one beside.
+	compare("rings", ours, without, expected, 0.05, 0.01)
+	node.queue_free()
+	await process_frame
+
+
+# Spheres of Godot, gray ones if no materials are given.
+func meshes(places: Array, materials := []) -> Array:
 	var mesh := SphereMesh.new()
 	mesh.radius = 1
 	mesh.height = 2
@@ -132,30 +224,24 @@ func spheres(what: String, places: Array, graph := "sphere", materials := [], co
 	var material := StandardMaterial3D.new()
 	material.albedo_color = Color(GRAY, GRAY, GRAY).linear_to_srgb()
 	material.roughness = 0.5
-	if materials.is_empty():
-		materials = places.map(func(_at): return material)
-	var theirs := range(places.size()).map(func(i):
-		var at: Transform3D = places[i]
+	return range(places.size()).map(func(i):
 		var node := MeshInstance3D.new()
 		node.mesh = mesh
-		node.material_override = materials[i]
-		node.transform = at
+		node.material_override = material if materials.is_empty() else materials[i]
+		node.transform = places[i]
 		view.add_child(node)
 		return node)
-	var expected := await look(EYE, Vector3.ZERO)
 
+
+func compare(what: String, ours: Image, without: Image, expected: Image, most: float, least := 0.05) -> void:
 	var off := apart(ours, expected)
 	var seen := apart(without, expected)
 	print(what, ": ", off, " of the pixels differ, ", seen, " without it")
 	# What differs are pixels along the outlines.
-	if seen < 0.05 or off > most * seen:
+	if seen < least or off > most * seen:
 		ours.save_png("user://ours.png")
 		expected.save_png("user://expected.png")
 		fail(what + " does not look like in Godot")
-	for node in theirs:
-		node.queue_free()
-	ground.queue_free()
-	await process_frame
 
 
 func show(graph: String, at := Transform3D.IDENTITY) -> Node3D:

@@ -5,6 +5,39 @@ What drawing our surfaces through Godot's own passes costs. Newest first.
 prototype are in `oneiroi-godot-spike/project` on the branch
 `claude/project-thread-ehlzpv`.
 
+## 2026-12-24: scattered copies
+
+RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release. Before is `4293e6d`, which
+leaves out what is scattered, after `f8baa38`. Medians of 3 rounds in ms, builds and drivers
+taking turns. So the difference in the meadow is what its grass and flowers cost.
+
+| Meadow | Moving, Vulkan | Moving, D3D12 | Still, Vulkan | Still, D3D12 |
+|---|---|---|---|---|
+| Detail | 2.035 → 3.330 | 2.013 → 3.401 | - | - |
+| Depth | 0.647 → 1.122 | 0.655 → 1.244 | 0.669 → 1.154 | 0.666 → 1.279 |
+| Shadow maps | 1.653 → 2.824 | 1.642 → 3.127 | 1.735 → 2.896 | 1.734 → 3.230 |
+| Opaque | 1.581 → 2.447 | 1.569 → 2.670 | 1.609 → 2.523 | 1.595 → 2.765 |
+| GPU viewport | 3.965 → 6.479 | 3.961 → 7.146 | 4.096 → 6.660 | 4.097 → 7.381 |
+| CPU viewport | 0.175 → 0.250 | 0.175 → 0.250 | 0.175 → 0.253 | 0.175 → 0.247 |
+| Frame | 6.309 → 10.145 | 6.245 → 10.891 | 4.371 → 6.943 | 4.318 → 7.610 |
+
+| Nothing scattered, moving | Driver | Frame | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|---|
+| Palace | Vulkan | 0.940 → 0.936 | 0.098 → 0.099 | 0.070 → 0.070 | 0.189 → 0.189 | 0.302 → 0.303 |
+| | D3D12 | 1.128 → 1.132 | 0.105 → 0.107 | 0.077 → 0.077 | 0.268 → 0.268 | 0.370 → 0.372 |
+| 500 spheres | Vulkan | 0.589 → 0.619 | 0.032 → 0.033 | 0.059 → 0.059 | 0.081 → 0.083 | 0.179 → 0.199 |
+| | D3D12 | 0.682 → 0.684 | 0.043 → 0.043 | 0.060 → 0.060 | 0.090 → 0.091 | 0.246 → 0.247 |
+
+- "Detail" is all of our passes, also those which make the copies.
+- Opaque of the 500 spheres takes 11 % longer with Vulkan. This is the MultiMesh with
+  transforms in two dimensions: with those in three it is 0.179 ms again. Captures show
+  that the vertex shader reads one vector less, but the driver gives it 100 instead of 67
+  vector registers, so 16 % fewer waves run at once. They stay, as three dimensions make
+  Depth, Shadow maps and Opaque of the meadow 1 to 2 % slower on both drivers, about 0.09 ms in all, and
+  need 48 instead of 32 bytes for each piece.
+- D3D12 draws 3.81 million triangles in the meadow and Vulkan 3.29 million, with the same
+  pieces and the same picture. Without grass both draw as many.
+
 ## 2026-12-24: materials which only differ in values
 
 RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release. Before is `6223001`, after
