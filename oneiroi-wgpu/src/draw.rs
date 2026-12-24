@@ -14,12 +14,13 @@ mod render;
 mod scatter;
 mod slices;
 mod times;
+mod trees;
 mod uniforms;
 mod view;
 mod work;
 
 pub use clusters::CopiesKey;
-pub use copies::{Blocks, CopiedShape, Copies, Places};
+pub use copies::{CopiedShape, Copies, Places};
 pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::{HostLight, SharedPipelines};
 pub use prepare::DrawSource;

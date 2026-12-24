@@ -24,15 +24,16 @@ pub use args::{
     LOD_GRIDS, LOD_LOOK_ARGS, LOD_LOOKED, LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST,
     LOD_PATCHES_TAKEN, LOD_RECORD_WORDS, LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS,
     LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL, LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS,
-    LodArgs, PLACE_WORDS, PLACED_VALUE_WORDS, Place, PlacedValue, ScatterArgs, Sight,
-    VISIBLE_HEADER, around_of, eye_of, lod_corners, lod_indices, mirrors, share_of,
+    LodArgs, PLACE_WORDS, PLACED_VALUE_WORDS, Place, PlacedValue, ScatterArgs, Sight, TREE_BINS,
+    TREE_CLEARED, TreeArgs, TreeChunks, VISIBLE_HEADER, around_of, eye_of, lod_corners,
+    lod_indices, mirrors, share_of, tree_list_words,
 };
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
 pub use draw::{
     Culled, DrawMaterial, DrawShader, HOST_LIGHT_GROUPS, IMAGE_SLOTS_BINDING, IMAGES_BINDING,
     Images, Looks, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING,
     MATERIAL_PAGES_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake, clusters, cull, cull_around,
-    draw, draw_with, probe_surface,
+    draw, draw_with, probe_surface, tree_clusters, trees,
 };
 pub use lines::{NO_LINE_ROWS, draw_lines};
 pub use lod::{LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, draw_lod, draw_lod_with};

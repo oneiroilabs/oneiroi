@@ -142,6 +142,8 @@ much as before. This is the stochastic simplification of Cook et al. (2007).
   often things of their own, like the posts of a fence. Of entities which are
   drawn at once in Bevy, it is how many copies each of them has, so that a tree
   looks the same however many others there are.
+- **Without perspective** a copy can be thinned out however large it is, as nothing is
+  too near for it: the test for that took a distance which is always 1 there.
 - The culling decides it, for each view on its own, so the shadow map has its own
   selection. What it decides goes next to the row in the list of visible copies.
 
@@ -239,7 +241,70 @@ waves, but up to 4 more registers. That is most likely the branch for places in 
 shaders which draw, which is there whether copies are places or not. The culling
 saves three times as much in the palace.
 
-The lists of visible copies still have room for all of them, 16 bytes for each and view.
+## Fixed room for what is seen
+
+The lists of visible copies had room for all of them, 16 bytes for each and view: more
+than the rows once took, for the camera and the shadow map each. Most copies of a
+forest are never drawn, but which ones only the GPU knows. So a view of
+[places](#trees-as-places) has **room for 2^19 copies of a value, 8 MiB**, and where
+more are seen it thins them out until they fit. Four passes do that:
+1. **Units.** The block is cut into chunks of up to 2048 rows. A chunk of a place is a
+   unit, a branch or a tree. Those which can be seen are counted by how large their
+   largest leaf is on screen, four steps for each doubling.
+2. **Fit.** From these counts follows how many leaves stay for any size
+   they are thinned out from. 64 threads try 64 of them, and the picture takes the
+   smallest which fits, in between two of them so that nothing jumps. It is 6 pixels as
+   ever while all fits.
+3. **Spread.** Units are cut into groups of 64 leaves. A near one has all its clusters. A
+   far one has as many groups as leaves of it stay, and **the others are never read**.
+4. **Leaves.** Each group is culled leaf by leaf as before.
+
+- **Which leaves stay follows from their rank,** `(row * step + turn) % rows`, and that
+  can be turned around: the row of rank `i` is `(i - turn) * step_back % rows`. So the
+  leaves which stay are found without looking at the others, and no order is stored.
+  `step_back` is near the golden ratio of the chunk, so any number of first ones is
+  spread evenly along it. `turn` is another for each unit, so two trees do not
+  keep the same leaves.
+- **Near and far use the same rank,** so a tree which comes closer only gets more.
+- **The factor is found in the frame it is for.** Nothing is read back, and no frame
+  has too many leaves or a hole because the last one had fewer.
+- **It counts too many rather than too few:** the largest leaf stands for all of a unit,
+  and a unit partly in view for all of it. If it still does not fit with one in 256
+  leaves left, whole units are left out.
+- **All views go through a step together,** a pass for each. So they wait for the step
+  before once, where the RDNA guide asks for few barriers.
+- **A prepass reads the lists themselves,** so the dispatch which wrote the arguments of
+  an indirect draw is only there for draws without one, for all copies.
+- **The block's clusters are found by each view,** as they are a workgroup for 64 leaves
+  of one tree. So a forest has them even while its trees are dragged.
+- **Places are no longer drawn in parts,** as their rows fit into a binding.
+- **The colours of far trees are no longer biased.** The number which said which leaves
+  stay was also the one Random per Instance gives a material with seed 0. So far
+  trees kept the leaves with low numbers: too dark, with blossoms too pink. A rank knows
+  nothing of that number. Leaves are now 7% too light and blossoms 2%, against a picture
+  with nine times the pixels. Before, leaves were 7% and blossoms 13% too dark.
+
+On an RX 7800 XT at held clocks, against room for every copy:
+
+| Scene | Culling before | After | Frame before | After |
+|---|---:|---:|---:|---:|
+| Forest from above | 189 µs | 80 µs | 2.69 ms | 2.59 ms |
+| Forest close by | 195 µs | 93 µs | 4.09 ms | 4.03 ms |
+| 50 by 50 trees of each kind, from above | 895 µs | 209 µs | 8.37 ms | 7.75 ms |
+| Meadow | 56 µs | 5 µs | 1.05 ms | 0.99 ms |
+| Palace | 61 µs | 3 µs | 0.222 ms | 0.161 ms |
+
+The forests count the waits between their passes. The other two win because the dispatch
+for the arguments of an indirect draw is gone.
+
+| GPU memory of the editor's frame | Before | After |
+|---|---:|---:|
+| 20 by 20 trees of each kind | 1.5 GiB | 1.2 GiB |
+| 50 by 50 | 3.5 GiB | 2.3 GiB |
+| 100 by 100 | 9.5 GiB | 2.5 GiB |
+
+100 by 100 trees lost most of the far ones before. Now all of them are there, so
+their draw pass has more to do.
 
 ## Values larger than a binding
 
@@ -247,8 +312,8 @@ A shader reads at most 128 MiB through one binding on the devices of the editor,
 and a buffer has at most 256 MiB there. A copy takes 40 bytes, so 1330 apple trees
 have more leaves than fit into a binding. That crashed the editor.
 - **More than 3.3 million copies are drawn in parts,** each a view of its own which
-  binds only its rows. Parts are whole clusters, or whole blocks of
-  [places](#trees-as-places).
+  binds only its rows. Parts are whole clusters. [Places](#trees-as-places) are few
+  rows and drawn at once.
 - **Kernels do not reach such a value,** so the node which makes it runs on the CPU,
   as do those which read it. It is slower to edit, but it works.
 - **Smaller values stay out of its page,** even once it is free. They are bound with
@@ -302,6 +367,9 @@ saves about 1 ms per frame in the meadow.
 | Places of a block as a type or an output of their own | Every node which takes copies would have had to take both, and an artist would have seen the difference |
 | Finding tree and leaf by a whole division, and the planes of the camera for each copy | The culling fetched 10 instead of 38 to 54 MB per frame, but 40 more vector instructions per wave made it 8 to 13% slower (RX 7800 XT, held clocks): it no longer waited for memory, but for its own arithmetic |
 | Dividing once for a workgroup | A block may end inside of one, and telling its two trees apart took more instructions than it saved |
+| The random number of each leaf for which ones stay of far trees | It can not be turned around, so every leaf of every far tree has to be looked at |
+| Room for the count of the last frame | It takes a readback, and the first frame after a cut would have holes |
+| Dispatches of all steps one after the other in one pass | Each view would wait for the one before it at every step |
 | Any number of levels of places | A leaf would read a row for each level, and the shader would loop. Two levels are at most a few rows more for what artists nest |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
@@ -311,8 +379,6 @@ with `select` now.
 
 ## Next
 
-- **Fixed room for what is seen.** The lists of visible copies have room for every copy
-  there is. Whole trees could be culled first, and thinned out until what is left fits.
 - **[Places](#trees-as-places) in Bevy and Godot.**
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
   share corners. The two were only compared before that.

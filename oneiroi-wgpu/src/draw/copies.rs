@@ -18,6 +18,7 @@ use super::{
     material::ConstantRef,
     prepare::Preparing,
     scatter::reach,
+    trees::{MOST_SEEN, room_for},
     uniforms::{BufferRange, UniformSlot},
 };
 
@@ -26,25 +27,16 @@ use super::{
 #[derive(Debug, Clone, Copy)]
 pub struct Copies<'a> {
     pub rows: (&'a wgpu::Buffer, Handle),
-    /// If the first rows are places of a block which the others are.
-    pub blocks: Option<Blocks>,
+    /// How many of them are places of a block, which the rows behind them are, see
+    /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places). 0 if each is a
+    /// copy of its own.
+    pub places: u32,
     pub shape: CopiedShape<'a>,
     /// Copies smaller than this many pixels across are left out.
     pub min_pixels: f32,
     /// What they are known by, if it is the same exactly while the rows and the
     /// shape are. Many copies are culled faster with it.
     pub key: Option<CopiesKey>,
-}
-
-/// Copies which are places of a block, see
-/// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Blocks {
-    /// How many of the rows are places.
-    pub places: u32,
-    /// The first of them which is drawn, and how many are.
-    pub first: u32,
-    pub count: u32,
 }
 
 impl Copies<'_> {
@@ -161,7 +153,7 @@ pub struct CopiedShape<'a> {
 pub(super) enum CopiesAre {
     /// A row each.
     Rows,
-    /// Places of a block, see [`Blocks`].
+    /// Places of a block, see [`Copies::places`].
     Blocks,
     /// Those of many values, see [`Places`].
     Placed,
@@ -173,6 +165,8 @@ pub(super) struct Copied<'a> {
     pub(super) are: CopiesAre,
     /// How many copies there can be.
     pub(super) count: u32,
+    /// How many of them are drawn at most: the lists have as much room.
+    pub(super) room: u32,
     pub(super) slots: u32,
     pub(super) min_pixels: f32,
     /// Whether the number materials know a copy by is the
@@ -205,28 +199,35 @@ impl<'a> Copied<'a> {
     }
 
     /// `words` are those of an element. The rows are `numbered` if the view made
-    /// them: they are in another order every frame.
-    pub(super) fn of(copies: &Copies<'a>, words: u32, numbered: bool) -> Self {
+    /// them: they are in another order every frame. `auto` if it picks its own detail.
+    pub(super) fn of(copies: &Copies<'a>, words: u32, numbered: bool, auto: bool) -> Self {
         let shape = &copies.shape;
         let row_words = CopyRow::INFO.words;
         let rows = copies.rows.1.len / row_words;
         let (page, start) = bound(copies.rows.0, copies.rows.1);
-        let (are, count, rows_offset, places_offset, rows_each) = match copies.blocks {
-            None => (CopiesAre::Rows, rows, start, 0, 0),
-            Some(blocks) => {
-                let each = rows - blocks.places;
+        let (are, count, room, rows_offset, places_offset, rows_each) = match copies.places {
+            0 => (CopiesAre::Rows, rows, rows, start, 0, 0),
+            places => {
+                let block = rows - places;
+                // Without a detail of their own, they are not thinned out either.
+                let most = match auto {
+                    true => MOST_SEEN,
+                    false => Copies::MOST,
+                };
                 (
                     CopiesAre::Blocks,
-                    blocks.count * each,
-                    start + blocks.places * row_words,
-                    start + blocks.first * row_words,
-                    each,
+                    places.saturating_mul(block),
+                    room_for(places, block, most),
+                    start + places * row_words,
+                    start,
+                    block,
                 )
             }
         };
         Self {
             are,
             count,
+            room,
             slots: shape.slots,
             min_pixels: copies.min_pixels,
             numbered,
@@ -246,9 +247,11 @@ impl<'a> Copied<'a> {
 
     pub(super) fn placed(places: &Places<'a>) -> Self {
         let values_offset = places.values.offset;
+        let count = places.places.len / PLACE_WORDS as u32 * places.rows_each;
         Self {
             are: CopiesAre::Placed,
-            count: places.places.len / PLACE_WORDS as u32 * places.rows_each,
+            count,
+            room: count,
             slots: places.slots,
             min_pixels: places.min_pixels,
             numbered: false,
@@ -317,7 +320,7 @@ impl DrawStage {
             grids: grids.map_or([0; GRIDS], Grids::steps),
             grids_mirrored: grids.is_some_and(|grids| grids.mirrored) as u32,
             rows_offset: copied.rows.1,
-            rows: copied.count,
+            rows: copied.room,
             groups_offset: copied.groups.1,
             groups: copied.group_count,
             elements: copied.elements,
@@ -339,7 +342,7 @@ impl DrawStage {
             .get_or_insert_with(|| Culling::new(preparing.device));
         culling.fit(
             preparing.device,
-            copied.count,
+            copied.room,
             grids.is_some(),
             copied.spheres.len(),
         );

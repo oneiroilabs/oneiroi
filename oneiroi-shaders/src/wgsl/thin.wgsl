@@ -3,22 +3,21 @@
 // follows from a number of each copy, so coming closer only adds some, and
 // none ever jumps.
 
-// The least part of the copies which stay: the others are drawn four times
+// The least part of the copies which stay if there is room for them: the others are drawn four times
 // as large then, and get smaller again from there on.
 const THIN_LEAST: f32 = 0.0625;
 
 // How much of the copies grows in at a time, against those which are there.
 const THIN_GROWING: f32 = 0.25;
 
-// How many times its size copy `index` is drawn at, which is `pixels` across: 0
+// How many times its size the copy at `place` is drawn at, which is `pixels` across: 0
 // if it is left out. On average all copies cover as much as they would
-// without it.
-fn thinned_size(index: u32, pixels: f32) -> f32 {
-    if (pixels >= args.thin_pixels) {
+// without it. Places are from 0 for the first copy to stay to 1 for the last.
+fn thinned_size(place: f32, pixels: f32) -> f32 {
+    if (pixels >= thin_pixels()) {
         return 1.0;
     }
     let part = thin_part(pixels);
-    let place = thin_place(index);
     let grown = clamp((part / place - 1.0) / THIN_GROWING, 0.0, 1.0);
     // The area of all of them together, with 1 for each at its own size: those
     // before `full` are grown, the others partly.
@@ -28,22 +27,26 @@ fn thinned_size(index: u32, pixels: f32) -> f32 {
     return grown / sqrt(full + partly);
 }
 
-// Whether copy `index` is left out if it is `pixels` across, and so is it if it is
+// Whether the copy at `place` is left out if it is `pixels` across, and so is it if it is
 // smaller.
-fn thinned_out(index: u32, pixels: f32) -> bool {
-    return pixels < args.thin_pixels && thin_part(pixels) <= thin_place(index);
+fn thinned_out(place: f32, pixels: f32) -> bool {
+    return pixels < thin_pixels() && thin_part(pixels) <= place;
 }
 
 // The part of the copies `pixels` across which stay: those are about
 // `thin_pixels` across. A bit more than all where it starts, so that the last
 // ones are grown in by then.
 fn thin_part(pixels: f32) -> f32 {
-    let side = pixels / args.thin_pixels;
-    return max((1.0 + THIN_GROWING) * side * side, THIN_LEAST);
+    return thin_part_of(pixels, thin_pixels(), thin_least());
 }
 
-// From 0 for the first copy to stay to 1 for the last. Not `pcg(index)`: a material colours
-// copies by that number, and only those of some colours would stay.
+fn thin_part_of(pixels: f32, from_pixels: f32, least: f32) -> f32 {
+    let side = pixels / from_pixels;
+    return max((1.0 + THIN_GROWING) * side * side, least);
+}
+
+// The place of copy `index` of those which have no order of their own. Not `pcg(index)`: a
+// material colours copies by that number, and only those of some colours would stay.
 fn thin_place(index: u32) -> f32 {
     return (f32(pcg(~index) >> 8u) + 0.5) / 16777216.0;
 }

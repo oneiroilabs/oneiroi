@@ -1,16 +1,17 @@
 //! What is drawn into one view.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicBool};
 
 use super::{
     bound::Bound,
     clusters::{Clusters, CopiesKey, UsedClusters},
-    copies::{CopiesAre, CopyBindings},
+    copies::CopyBindings,
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
     material::MaterialDraw,
     pipelines::{DrawKey, GridBuffers},
     scatter::Scattering,
+    trees::{Dispatch, Trees},
     uniforms::BufferRange,
 };
 
@@ -34,6 +35,21 @@ pub(super) enum Draw {
     },
 }
 
+impl Draw {
+    /// How many of each copy it draws, if its detail is fixed.
+    pub(super) fn vertices(&self) -> u32 {
+        match self {
+            Self::Vertices { vertices, .. } => *vertices,
+            Self::Indirect { .. } | Self::Tasks { .. } | Self::Buckets { .. } => 0,
+        }
+    }
+
+    /// Whether it reads its arguments from what the culling wrote.
+    pub(super) fn is_fixed(&self) -> bool {
+        matches!(self, Self::Vertices { .. } | Self::Indirect { .. })
+    }
+}
+
 pub(super) struct Prepared {
     pub(super) key: DrawKey,
     pub(super) bind_group: wgpu::BindGroup,
@@ -49,12 +65,43 @@ pub(super) struct Prepared {
 }
 
 /// The culling of copies.
-pub(super) struct CullWork {
+pub(super) enum CullWork {
+    Each(EachWork),
+    Trees(TreeWork),
+}
+
+/// The culling of copies one by one.
+pub(super) struct EachWork {
     pub(super) bind_group: wgpu::BindGroup,
-    pub(super) clusters: Option<UsedClusters>,
+    pub(super) by: CullBy,
     /// How many copies it goes over.
     pub(super) copies: u32,
-    pub(super) are: CopiesAre,
+    /// Whether the draw reads its arguments from what it finds.
+    pub(super) finishes: bool,
+}
+
+/// How copies are culled one by one.
+pub(super) enum CullBy {
+    Rows,
+    Clusters(UsedClusters),
+    Places,
+}
+
+/// The culling of copies which are places of a block, see
+/// [`trees`](oneiroi_shaders::trees).
+pub(super) struct TreeWork {
+    pub(super) bind_group: wgpu::BindGroup,
+    /// What finds the clusters, if nothing did when the view was prepared, and whether
+    /// that was recorded.
+    pub(super) find: Option<(wgpu::BindGroup, Arc<AtomicBool>)>,
+    pub(super) work: wgpu::Buffer,
+    pub(super) dispatches: [Dispatch; 2],
+    pub(super) units: u32,
+    /// Of the block.
+    pub(super) clusters: u32,
+    pub(super) chunks: u32,
+    /// See [`EachWork::finishes`].
+    pub(super) finishes: bool,
 }
 
 /// What a view computes before it is drawn: the culling of copies
@@ -100,6 +147,8 @@ pub(super) struct View {
     pub(super) bound: Bound<BindKey>,
     pub(super) culling: Option<Culling>,
     pub(super) clusters: Option<ViewClusters>,
+    pub(super) trees: Option<Trees>,
+    pub(super) trees_bound: Bound<TreeKey>,
     pub(super) lod: Option<LodBuffers>,
     /// What makes copies on points.
     pub(super) scattering: Option<Scattering>,
@@ -144,6 +193,18 @@ pub(super) struct CullKey {
     pub(super) visible: wgpu::Buffer,
 }
 
+/// What the bind group of the culling of places of a block is made of.
+#[derive(PartialEq)]
+pub(super) struct TreeKey {
+    pub(super) rows: BufferRange,
+    pub(super) args: BufferRange,
+    pub(super) spheres: wgpu::Buffer,
+    /// See [`CullKey::visible`].
+    pub(super) visible: wgpu::Buffer,
+    pub(super) work: wgpu::Buffer,
+    pub(super) clusters: wgpu::Buffer,
+}
+
 /// What the bind group of the generator of copies on points is made of.
 #[derive(PartialEq)]
 pub(super) struct ScatterKey {
@@ -166,6 +227,8 @@ impl View {
             bound: Bound::default(),
             culling: None,
             clusters: None,
+            trees: None,
+            trees_bound: Bound::default(),
             lod: None,
             scattering: None,
             scatter_bound: Bound::default(),
