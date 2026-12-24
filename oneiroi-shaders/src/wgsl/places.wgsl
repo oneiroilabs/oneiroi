@@ -1,7 +1,6 @@
 // Where one of many values which are drawn at once is.
 struct Place {
-    // From where the value is itself into the world, as rows.
-    world: mat3x4<f32>,
+    world: PlaceRows,
     // How much longer that makes anything at most.
     growth: f32,
     // Which value it is.
@@ -27,7 +26,7 @@ fn place_float(at: u32) -> f32 {
 fn place_at(offset: u32, index: u32) -> Place {
     let at = offset + index * PLACE_WORDS;
     return Place(
-        mat3x4<f32>(
+        place_rows(
             vec4<f32>(place_float(at), place_float(at + 1u), place_float(at + 2u), place_float(at + 3u)),
             vec4<f32>(place_float(at + 4u), place_float(at + 5u), place_float(at + 6u), place_float(at + 7u)),
             vec4<f32>(place_float(at + 8u), place_float(at + 9u), place_float(at + 10u), place_float(at + 11u)),

@@ -19,7 +19,7 @@ var failed := 0
 
 
 func _init() -> void:
-	if not ClassDB.class_exists("OneiroiShow"):
+	if not ClassDB.class_exists("OneiroiCheck"):
 		printerr("Build the plugin with --features check first")
 		quit(1)
 		return
@@ -44,7 +44,15 @@ func _init() -> void:
 	camera.fov = 45
 	view.add_child(camera)
 
-	await sphere()
+	var turned := Basis(Vector3(1, 1, 0).normalized(), 0.7)
+	var small := Transform3D(turned.scaled(Vector3(0.5, 0.5, 0.5)), Vector3(0.3, 0, 0))
+	await spheres("a sphere", [small])
+	# Several are drawn as one, wherever and however stretched or mirrored they are.
+	await spheres("spheres", [
+		small.scaled_local(Vector3(0.6, 0.6, 0.6)),
+		Transform3D(turned.scaled(Vector3(0.2, 0.5, 0.3)), Vector3(-0.7, 0, 0.3)),
+		Transform3D(turned.scaled(Vector3(-0.3, 0.3, 0.3)), Vector3(1, 0.2, -0.4)),
+	])
 	for graph in LOOK:
 		var shown := show(graph)
 		var picture := await look(LOOK[graph][0], LOOK[graph][1])
@@ -63,20 +71,24 @@ func _init() -> void:
 	quit(1 if failed else 0)
 
 
-# Has to look like the sphere of Godot: where it is, which way it faces, and the shadow
-# it throws on a floor. Moved and turned, as its node is.
-func sphere() -> void:
+# Have to look like the spheres of Godot: where they are, which way they face, and the
+# shadows they throw on a floor. Moved and turned, as their nodes are.
+func spheres(what: String, places: Array) -> void:
 	var floor_mesh := PlaneMesh.new()
 	floor_mesh.size = Vector2(6, 6)
 	var ground := MeshInstance3D.new()
 	ground.mesh = floor_mesh
 	ground.position.y = -0.6
 	view.add_child(ground)
-	var at := Transform3D(Basis(Vector3(1, 1, 0).normalized(), 0.7).scaled(Vector3(0.5, 0.5, 0.5)), Vector3(0.3, 0, 0))
 
-	var shown := show("sphere", at)
+	# Shown somewhere else first, so they have to follow their nodes.
+	var shown := places.map(func(_at): return show("sphere"))
+	await look(EYE, Vector3.ZERO)
+	for i in places.size():
+		shown[i].transform = places[i]
 	var ours := await look(EYE, Vector3.ZERO)
-	shown.queue_free()
+	for node in shown:
+		node.queue_free()
 	await process_frame
 	var without := await look(EYE, Vector3.ZERO)
 
@@ -89,27 +101,31 @@ func sphere() -> void:
 	material.albedo_color = Color(GRAY, GRAY, GRAY).linear_to_srgb()
 	material.roughness = 0.5
 	mesh.material = material
-	var theirs := MeshInstance3D.new()
-	theirs.mesh = mesh
-	theirs.transform = at
-	view.add_child(theirs)
+	var theirs := places.map(func(at):
+		var node := MeshInstance3D.new()
+		node.mesh = mesh
+		node.transform = at
+		view.add_child(node)
+		return node)
 	var expected := await look(EYE, Vector3.ZERO)
 
 	var off := apart(ours, expected)
 	var seen := apart(without, expected)
-	print("sphere: ", off, " of the pixels differ, ", seen, " without it")
-	if seen < 0.05 or off > 0.005:
+	print(what, ": ", off, " of the pixels differ, ", seen, " without it")
+	# What differs are pixels along the outlines.
+	if seen < 0.05 or off > 0.08 * seen:
 		ours.save_png("user://ours.png")
 		expected.save_png("user://expected.png")
-		fail("the sphere does not look like the one of Godot")
-	theirs.queue_free()
+		fail(what + " does not look like in Godot")
+	for node in theirs:
+		node.queue_free()
 	ground.queue_free()
 	await process_frame
 
 
 func show(graph: String, at := Transform3D.IDENTITY) -> Node3D:
-	var shown: Node3D = ClassDB.instantiate("OneiroiShow")
-	shown.graph = graph
+	var shown: Node3D = ClassDB.instantiate("OneiroiInstance")
+	shown.library = ClassDB.class_call_static("OneiroiCheck", "example", graph)
 	shown.transform = at
 	view.add_child(shown)
 	return shown

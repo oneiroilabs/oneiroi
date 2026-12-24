@@ -25,7 +25,8 @@ fn piece_room() -> u32 {
 }
 
 // A single one: pieces whose grids have as many cells are drawn at once, whatever
-// their shape. Where those of each size start is in the first row of the image.
+// their shape. Where those of each size start is in the first row of the image, and how
+// many copies each place has room for.
 @compute @workgroup_size(1)
 fn cs_piece_draws() {
     var first = 0u;
@@ -42,7 +43,7 @@ fn cs_piece_draws() {
             first += lod_state[LOD_COUNTS + bucket];
         }
         piece_draws[size * 5u + 1u] = min(first, room) - start;
-        piece_store(size, vec2<u32>(start, 0u));
+        piece_store(size, vec2<u32>(start, copy_args.rows_each));
     }
     let workgroups = (first + 63u) / 64u;
     piece_work[LOD_BUCKETS] = min(workgroups, WORKGROUPS_PER_ROW);
@@ -93,7 +94,7 @@ fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     let source = piece_source(index);
     let texel = PIECE_WIDTH + piece * PIECE_TEXELS;
     piece_store(texel, vec2<u32>(source.shape, source.row));
-    piece_store(texel + 1u, vec2<u32>(bitcast<u32>(source.size), source.number));
+    piece_store(texel + 1u, vec2<u32>(bitcast<u32>(source.size), source.copy));
     piece_store(texel + 2u, vec2<u32>(sub, piece_pack(lod.along)));
     piece_store(texel + 3u, vec2<u32>(piece_pack(lod.across), piece_pack(lod.inside)));
 }

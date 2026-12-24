@@ -10,7 +10,7 @@ use oneiroi_core::{
 
 use super::{
     LOD_BUCKETS, MAX_LOD_LEVEL,
-    draw::{DrawMaterial, Images, Looks, vertex_output},
+    draw::{DrawMaterial, Images, Looks, PLACE_ROWS, PLACE_ROWS_SQUARE, vertex_output},
     lod::{LOD_DRAW_BINDINGS, declare_subs},
 };
 
@@ -22,6 +22,9 @@ pub const PIECE_TEXELS: u32 = 4;
 
 /// How many sizes of grids there are: `1 << size` cells each.
 pub const PIECE_SIZES: u32 = 2 * MAX_LOD_LEVEL + 1;
+
+/// How many places are next to each other in their image.
+pub const PLACES_ACROSS: u32 = PIECE_WIDTH / 4;
 
 /// The words `cs_piece_draws` leaves for `cs_pieces`: where each bucket goes, then
 /// its workgroups, from [`LOD_BUCKETS`] on.
@@ -37,13 +40,18 @@ pub const PIECE_WORK_WORDS: u64 = LOD_BUCKETS + 3;
 /// `cs_piece_draws`, a single invocation, and `cs_pieces`, indirect from the end of
 /// binding 13.
 ///
+/// The drawable is a [placed](Drawable::placed) one, whose table of values is bound at
+/// binding 4 of the prepass as ever.
+///
 /// The image has a first row and then [`PIECE_TEXELS`] for each piece. All images
 /// are `rgba16uint`, [`PIECE_WIDTH`] wide, with two words in a texel.
 ///
 /// `vertex` has functions only:
 /// `piece_vertex(size, piece, cell, corner) -> VertexOutput`, and what it calls.
-/// They read `words_image`, an image of the words the elements are in, and
-/// `piece_image`.
+/// They read `words_image`, an image of the words the elements are in, `piece_image`, and
+/// `places_image`, `rgba32float` and as wide: four texels for each
+/// [`Place`](super::Place), [`PLACES_ACROSS`] in a row, with the three rows of its world
+/// and then its growth.
 #[derive(Debug, Clone)]
 pub struct PieceShader {
     pub hand_over: String,
@@ -59,13 +67,14 @@ const PIECE_SIZES: u32 = {PIECE_SIZES}u;
 // Behind the bits of which piece it is, and `LOD_MIRRORED`.
 const PIECE_ACROSS_SHIFT: u32 = 25u;
 
-// Where the element of a piece is: the word its shape starts at, for a copy the one
-// of its row and how many times its size it is drawn at, and the number of the copy.
+// Where the element of a piece is: the word its shape starts at, the one of the row of
+// its copy or `NO_ROWS`, how many times its size that is drawn at, and which copy it is
+// of those in all places.
 struct PieceSource {{
     shape: u32,
     row: u32,
     size: f32,
-    number: u32,
+    copy: u32,
 }}
 
 // Two numbers of steps in a word. Whole ones stay as they are, so an edge which needs
@@ -86,12 +95,13 @@ fn piece_unpack(word: u32) -> vec2<f32> {{
 pub fn draw_pieces(drawable: &Drawable) -> Result<PieceShader, ShaderError> {
     let drawable = &drawable.drawn();
     let ty = &drawable.ty;
-    if drawable.topology != Topology::Surface || drawable.placed {
+    let shape = ty.prototype.filter(|_| drawable.placed);
+    let Some(shape) = shape.filter(|_| drawable.topology == Topology::Surface) else {
         return Err(ShaderError::Invalid {
             node: ty.name,
-            message: "only surfaces and their copies are drawn in pieces".into(),
+            message: "only placed surfaces are drawn in pieces".into(),
         });
-    }
+    };
 
     let mut hand_over = String::new();
     let out = &mut hand_over;
@@ -99,20 +109,20 @@ pub fn draw_pieces(drawable: &Drawable) -> Result<PieceShader, ShaderError> {
     declare_subs(out, drawable);
     let _ = writeln!(out, "{LOD_DRAW_BINDINGS}");
     constants(out);
-    let source = match ty.prototype {
-        None => format!(
-            "    return PieceSource(args.offset + index * {}u, 0u, 1.0, 0u);",
-            ty.words
-        ),
-        Some(shape) => format!(
-            "    let at = copy_at(index);
-    let row = copy_row(at);
-    let element = copy_group_start(row.group) + index % copy_args.slots;
-    let number = select(at, row.first, copy_args.numbered != 0u);
-    return PieceSource(args.offset + element * {}u, copy_args.rows_offset + at * {}u, copy_size(index), number);",
-            shape.words, ty.words
-        ),
-    };
+    let source = format!(
+        "    let at = copy_at(index);
+    let place = place_at(copy_args.places_offset, at / copy_args.rows_each);
+    let value = placed_value(copy_args.values_offset, place.value);
+    let first = placed_copy(at).start;
+    let row = value.rows + at % copy_args.rows_each * {}u;
+    return PieceSource(
+        first + index % copy_args.slots * {}u,
+        select(row, NO_ROWS, value.rows == NO_ROWS),
+        copy_size(index),
+        at,
+    );",
+        ty.words, shape.words,
+    );
     let _ = writeln!(
         out,
         "fn piece_source(index: u32) -> PieceSource {{\n{source}\n}}\n\n{}",
@@ -137,25 +147,37 @@ pub fn draw_pieces(drawable: &Drawable) -> Result<PieceShader, ShaderError> {
     vertex_output(out, drawable, element, false, Some(material));
     constants(out);
     let words = |text: String| text.replace("words[", "words_at(").replace(']', ")");
-    let read = match ty.prototype {
-        None => format!(
-            "    let base = source.shape;\n    return {};",
-            words(read_element(ty, "words", "base"))
-        ),
-        Some(shape) => format!(
-            "    let row = source.row;
-    var transform = {};
+    // The place comes last: before the words of the shape it makes the D3D12 driver of AMD
+    // load those in groups of 5 instead of 8, and wait more often (`benchmarks/godot.md`).
+    let read = format!(
+        "    var transform = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
+    if (source.row != NO_ROWS) {{
+        let row = source.row;
+        let copy = {};
+        transform = copy.transform;
+    }}
+    transform.scale *= source.size;
     let base = source.shape;
-    transform.transform.scale *= source.size;
-    return Placed({}, transform.transform, source.number);",
-            words(read_element(ty, "words", "row")),
-            words(read_element(shape, "words", "base")),
-        ),
-    };
+    let shape = {};
+    let place = source.copy / rows_each;
+    let texel = vec2<u32>(place % PLACES_ACROSS * 4u, place / PLACES_ACROSS);
+    let world = place_rows(
+        textureLoad(places_image, texel, 0),
+        textureLoad(places_image, texel + vec2<u32>(1u, 0u), 0),
+        textureLoad(places_image, texel + vec2<u32>(2u, 0u), 0),
+    );
+    let growth = textureLoad(places_image, texel + vec2<u32>(3u, 0u), 0).x;
+    return Placed(shape, transform, world, growth, source.copy % rows_each, 0u);",
+        words(read_element(ty, "words", "row")),
+        words(read_element(shape, "words", "base")),
+    );
     let _ = writeln!(
         out,
         "@group(0) @binding(14) var words_image: texture_2d<u32>;
 @group(0) @binding(11) var piece_image: texture_2d<u32>;
+@group(0) @binding(15) var places_image: texture_2d<f32>;
+
+const PLACES_ACROSS: u32 = {PLACES_ACROSS}u;
 
 fn words_at(at: u32) -> u32 {{
     let texel = at / 2u;
@@ -169,12 +191,16 @@ fn piece_texel(texel: u32) -> vec2<u32> {{
     return halves.xz | (halves.yw << vec2<u32>(16u));
 }}
 
-fn piece_element(source: PieceSource) -> {element} {{
+fn piece_element(source: PieceSource, rows_each: u32) -> {element} {{
 {read}
 }}
 
 {}",
         include_str!("wgsl/piece_vertex.wgsl")
+    );
+    let vertex = vertex.replace(PLACE_ROWS, PLACE_ROWS_SQUARE).replace(
+        "fn world_normal(world: mat3x4<f32>",
+        "fn world_normal(world: PlaceRows",
     );
     validate(ty.name, &vertex)?;
     Ok(PieceShader { hand_over, vertex })

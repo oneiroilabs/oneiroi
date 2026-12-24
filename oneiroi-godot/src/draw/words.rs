@@ -49,11 +49,22 @@ fn cs_copy(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id
 
 /// An image of words, two in a texel, see [`PieceShader`](oneiroi::shaders::PieceShader).
 pub(super) fn image(rd: &mut Gd<RenderingDevice>, rows: u32) -> Rid {
+    let usage = TextureUsageBits::STORAGE_BIT;
+    texture(rd, DataFormat::R16G16B16A16_UINT, rows, usage)
+}
+
+/// An image of [`PIECE_WIDTH`] a material reads.
+pub(super) fn texture(
+    rd: &mut Gd<RenderingDevice>,
+    data: DataFormat,
+    rows: u32,
+    usage: TextureUsageBits,
+) -> Rid {
     let mut format = RdTextureFormat::new_gd();
-    format.set_format(DataFormat::R16G16B16A16_UINT);
+    format.set_format(data);
     format.set_width(PIECE_WIDTH);
     format.set_height(rows);
-    format.set_usage_bits(TextureUsageBits::SAMPLING_BIT | TextureUsageBits::STORAGE_BIT);
+    format.set_usage_bits(TextureUsageBits::SAMPLING_BIT | usage);
     rd.texture_create(&format, &RdTextureView::new_gd())
 }
 

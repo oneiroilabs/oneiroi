@@ -1,13 +1,14 @@
 //! Draws what graphs make with the light, the shadows and the passes of Godot.
 
 mod grid;
+mod group;
 mod passes;
 pub mod shader;
 mod surface;
 mod value;
 mod words;
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{BTreeMap, HashMap, hash_map::Entry};
 
 use godot::{
     classes::{ArrayMesh, Camera3D, RenderingDevice, Shader, ShaderMaterial},
@@ -17,14 +18,15 @@ use oneiroi::{
     engine::{Engine, Instance},
     glam::Mat4,
     node::{Drawable, NodeRegistry, Topology},
-    shaders::items::{DrawItems, ItemMaterial},
+    shaders::items::{DrawItems, ItemMaterial, placed_alone},
     wgsl::ShaderError,
 };
 
 use self::{
+    group::{Group, Likeness, Member, ShaderKey, View},
     passes::Passes,
     surface::STEPS,
-    value::{Value, View},
+    value::{Summaries, Value},
     words::Words,
 };
 use crate::device::{GodotExecutor, pipelines::Pass};
@@ -51,12 +53,35 @@ pub struct SurfaceStage {
     passes: HashMap<&'static str, Option<Passes>>,
     /// By the type, the structure of the material, and whether they cast shadows.
     shaders: HashMap<(&'static str, Option<u64>, bool), Option<Gd<Shader>>>,
-    values: HashMap<ShownId, Vec<Value>>,
+    /// In the order they were added, so that the same are drawn together again.
+    shown: BTreeMap<ShownId, Shown>,
+    summaries: Summaries,
+    groups: Vec<Group>,
+    /// What changed since [`SurfaceStage::settle`].
+    changed: Changed,
     next: u32,
 }
 
+/// What an instance shows, and where.
+#[derive(Default)]
+struct Shown {
+    values: Vec<Value>,
+    scenario: Option<Rid>,
+    world: Transform3D,
+    visible: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Changed {
+    Nothing,
+    /// Only where some of it is.
+    Places,
+    /// What is drawn.
+    Values,
+}
+
 /// What [`SurfaceStage::show`] shows, to change it or to take it away.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ShownId(u32);
 
 impl SurfaceStage {
@@ -68,7 +93,10 @@ impl SurfaceStage {
             cull: passes::culling(&mut rd)?,
             passes: HashMap::new(),
             shaders: HashMap::new(),
-            values: HashMap::new(),
+            shown: BTreeMap::new(),
+            summaries: Summaries::new(),
+            groups: Vec::new(),
+            changed: Changed::Nothing,
             next: 0,
             rd,
         })
@@ -81,7 +109,7 @@ impl SurfaceStage {
     }
 
     /// Shows the surfaces among the outputs of `instance`, which was evaluated, in
-    /// place of what `id` showed before. What stayed the same is kept.
+    /// place of what `id` showed before, once the stage is [settled](Self::settle).
     pub fn show(
         &mut self,
         id: ShownId,
@@ -89,12 +117,10 @@ impl SurfaceStage {
         registry: &NodeRegistry,
         instance: &Instance,
         scenario: Rid,
-        world: Transform3D,
     ) {
         let items = DrawItems::of(engine, registry, instance);
         let (store, executor) = engine.parts_mut();
         executor.sync(store);
-        let mut before = self.values.remove(&id).unwrap_or_default();
         let mut values = Vec::new();
         for item in &items.drawn {
             // Scattered copies and lines are not drawn yet.
@@ -104,48 +130,40 @@ impl SurfaceStage {
             let material = item
                 .material
                 .and_then(|at| items.materials[at as usize].as_ref());
-            let kept = before
-                .iter_mut()
-                .position(|value| value.fits(item, material));
-            let value = kept.map(|at| before.swap_remove(at));
-            let ty = item.drawable.ty.name;
-            if let Entry::Vacant(entry) = self.passes.entry(ty) {
-                let made = Passes::new(&mut self.rd, &item.drawable)
-                    .inspect_err(|error| godot_error!("oneiroi: {error}"));
-                entry.insert(made.ok());
-            }
-            if self.passes[ty].is_none() {
+            let drawable = match item.shape {
+                Some(_) => Some(item.drawable.placed()),
+                None => placed_alone(registry, &item.drawable.ty),
+            };
+            let Some(drawable) = drawable else {
+                continue;
+            };
+            if !self.can_draw(&drawable, material) {
                 continue;
             }
-            let value = match value {
-                Some(value) => value,
-                None => {
-                    let looks = [false, true].map(|shadows| {
-                        let shader = self.shader(&item.drawable, material, shadows)?;
-                        let mut look = ShaderMaterial::new_gd();
-                        look.set_shader(&shader);
-                        look.set_shader_parameter(
-                            shader::WORDS,
-                            &self.words.texture().to_variant(),
-                        );
-                        Some(look)
-                    });
-                    let [Some(seen), Some(shadow)] = looks else {
-                        continue;
-                    };
-                    Value::new(item, material, [seen, shadow])
-                }
-            };
-            values.push(value);
+            let summaries = &mut self.summaries;
+            values.push(Value::new(
+                item, drawable, material, store, executor, summaries,
+            ));
         }
-        for mut value in before {
-            value.free(&mut self.rd);
+        let shown = self.shown.entry(id).or_default();
+        shown.values = values;
+        shown.scenario = Some(scenario);
+        self.changed = Changed::Values;
+    }
+
+    /// Makes the shaders of `drawable` with `material` unless they are there. Whether
+    /// Godot took them, which is said once if not.
+    fn can_draw(&mut self, drawable: &Drawable, material: Option<&ItemMaterial>) -> bool {
+        let ty = drawable.ty.name;
+        if let Entry::Vacant(entry) = self.passes.entry(ty) {
+            let made = Passes::new(&mut self.rd, drawable)
+                .inspect_err(|error| godot_error!("oneiroi: {error}"));
+            entry.insert(made.ok());
         }
-        for value in &mut values {
-            value.place(&mut self.rd, store, executor, &self.grids, scenario);
-            value.set_world(world);
-        }
-        self.values.insert(id, values);
+        self.passes[ty].is_some()
+            && [false, true]
+                .into_iter()
+                .all(|shadows| self.shader(drawable, material, shadows).is_some())
     }
 
     /// `None` for one which can't be written, which is said once.
@@ -168,22 +186,127 @@ impl SurfaceStage {
         shader.clone()
     }
 
-    /// Moves everything `id` shows.
-    pub fn set_world(&mut self, id: ShownId, world: Transform3D) {
-        for value in self.values.get_mut(&id).into_iter().flatten() {
-            value.set_world(world);
-        }
+    /// Moves everything `id` shows, and hides it unless it is `visible`. Nothing is
+    /// computed for what is hidden.
+    pub fn place(&mut self, id: ShownId, world: Transform3D, visible: bool) {
+        let Some(shown) = self.shown.get_mut(&id) else {
+            return;
+        };
+        let changed = match (shown.visible != visible, shown.world != world) {
+            (true, _) => Changed::Values,
+            (false, true) if visible => Changed::Places,
+            (false, _) => Changed::Nothing,
+        };
+        self.changed = self.changed.max(changed);
+        (shown.world, shown.visible) = (world, visible);
     }
 
     /// Takes away what `id` shows.
     pub fn remove(&mut self, id: ShownId) {
-        for mut value in self.values.remove(&id).into_iter().flatten() {
-            value.free(&mut self.rd);
+        if self.shown.remove(&id).is_some() {
+            self.changed = Changed::Values;
         }
+    }
+
+    /// Follows all changes since the last time: what looks alike is drawn as one.
+    pub fn settle(&mut self) {
+        match std::mem::replace(&mut self.changed, Changed::Nothing) {
+            Changed::Nothing => {}
+            Changed::Places => {
+                for group in &mut self.groups {
+                    let shown = group.shown.iter();
+                    let worlds: Vec<_> = shown.map(|(id, _)| self.shown[id].world).collect();
+                    group.place(&mut self.rd, &worlds, false);
+                }
+            }
+            Changed::Values => self.group(),
+        }
+    }
+
+    fn group(&mut self) {
+        let mut alike: Vec<(Likeness, Vec<Member<'_>>)> = Vec::new();
+        let mut known: HashMap<Likeness, usize> = HashMap::new();
+        for (id, shown) in self.shown.iter().filter(|(_, shown)| shown.visible) {
+            let Some(scenario) = shown.scenario else {
+                continue;
+            };
+            for (at, value) in shown.values.iter().enumerate() {
+                let Some(likeness) = Likeness::of(value, scenario) else {
+                    continue;
+                };
+                let member = Member {
+                    shown: (*id, at),
+                    value,
+                    world: shown.world,
+                };
+                let next = alike.len();
+                let at = known.entry(likeness).or_insert(next);
+                match alike.get_mut(*at) {
+                    Some((likeness, members)) if members.len() < likeness.most() => {
+                        members.push(member);
+                    }
+                    full => {
+                        let likeness = match full {
+                            Some((likeness, _)) => likeness.clone(),
+                            None => Likeness::of(value, scenario).expect("there was one"),
+                        };
+                        *at = next;
+                        alike.push((likeness, vec![member]));
+                    }
+                }
+            }
+        }
+        // Whoever drew the same goes on with it, and what is left can become another one
+        // with the same shader: like that a value which changes keeps its buffers.
+        let mut before: Vec<_> = std::mem::take(&mut self.groups)
+            .into_iter()
+            .map(Some)
+            .collect();
+        let mut kept: Vec<Option<Group>> = alike
+            .iter()
+            .map(|(likeness, members)| {
+                let same = |group: &&mut Option<Group>| {
+                    group.as_ref().is_some_and(|group| {
+                        group.likeness == *likeness && group.shown[0] == members[0].shown
+                    })
+                };
+                before.iter_mut().find(same)?.take()
+            })
+            .collect();
+        for ((likeness, members), kept) in alike.into_iter().zip(&mut kept) {
+            let kept = kept.take().or_else(|| {
+                let same = |group: &&mut Option<Group>| {
+                    let group = group.as_ref();
+                    group.is_some_and(|group| group.likeness.shader == likeness.shader)
+                };
+                before.iter_mut().find(same)?.take()
+            });
+            let mut group = kept.unwrap_or_else(|| {
+                let looks = [false, true].map(|shadows| {
+                    let ShaderKey { ty, structure, .. } = likeness.shader;
+                    let shader = self.shaders[&(ty, structure, shadows)].as_ref();
+                    let mut look = ShaderMaterial::new_gd();
+                    look.set_shader(shader.expect("checked before"));
+                    look.set_shader_parameter(shader::WORDS, &self.words.texture().to_variant());
+                    look
+                });
+                Group::new(likeness.clone(), looks)
+            });
+            group.show(&mut self.rd, &self.grids, likeness, &members);
+            self.groups.push(group);
+        }
+        for mut group in before.into_iter().flatten() {
+            group.free(&mut self.rd);
+        }
+        // Those which are left are of the values.
+        self.summaries
+            .retain(|_, summary| std::sync::Arc::strong_count(summary) > 1);
     }
 
     /// Finds what `camera` sees, before Godot draws the frame.
     pub fn prepare(&mut self, executor: &GodotExecutor, camera: &Gd<Camera3D>, viewport: Vector2) {
+        // What moved since the last change was followed, like in a signal of this frame.
+        self.settle();
         let arena = executor.arena();
         if arena.is_invalid() {
             return;
@@ -195,12 +318,12 @@ impl SurfaceStage {
             viewport: [viewport.x, viewport.y],
         };
         let mut seen = Vec::new();
-        for value in self.values.values_mut().flatten() {
-            value.copy_words(&mut self.words, anew);
-            let Some(passes) = &self.passes[value.ty()] else {
+        for group in &mut self.groups {
+            group.copy_words(&mut self.words, anew);
+            let Some(passes) = &self.passes[group.likeness.shader.ty] else {
                 continue;
             };
-            value.look(
+            group.look(
                 rd,
                 &view,
                 passes,
@@ -214,6 +337,8 @@ impl SurfaceStage {
         if seen.is_empty() && self.words.is_empty() {
             return;
         }
+        // As the visual profiler of Godot shows it.
+        rd.capture_timestamp("Oneiroi Detail");
         for (at, steps) in STEPS.into_iter().enumerate() {
             if at > 0 {
                 for (surface, ..) in &seen {
@@ -235,15 +360,18 @@ impl SurfaceStage {
             }
             rd.compute_list_end();
         }
+        rd.capture_timestamp("Oneiroi End");
     }
 
-    /// How many pieces the camera sees of everything `id` shows, how many triangles
+    /// How many pieces the camera sees of everything `id` shows and what is drawn with it, how many triangles
     /// they are, and then both for the shadows. Waits for the device: for checks only.
     #[cfg(feature = "check")]
     pub fn drawn(&mut self, id: ShownId) -> [u32; 4] {
+        self.settle();
         let mut sum = [0; 4];
-        for value in &self.values[&id] {
-            for (sums, drawn) in sum.chunks_mut(2).zip(value.drawn(&mut self.rd)) {
+        let shows = |group: &&Group| group.shown.iter().any(|(shown, _)| *shown == id);
+        for group in self.groups.iter().filter(shows) {
+            for (sums, drawn) in sum.chunks_mut(2).zip(group.drawn(&mut self.rd)) {
                 for (size, count) in drawn.into_iter().enumerate() {
                     sums[0] += count;
                     sums[1] += count * (2 << size);
@@ -256,8 +384,8 @@ impl SurfaceStage {
 
 impl Drop for SurfaceStage {
     fn drop(&mut self) {
-        for mut value in std::mem::take(&mut self.values).into_values().flatten() {
-            value.free(&mut self.rd);
+        for mut group in std::mem::take(&mut self.groups) {
+            group.free(&mut self.rd);
         }
         self.words.free(&mut self.rd);
         let passes = self.passes.values().flatten().flat_map(Passes::each);

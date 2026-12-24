@@ -84,6 +84,40 @@ pub struct Place {
     pub value: u32,
 }
 
+impl Place {
+    /// How far the axes of a transform may be off right angles, for its size, to
+    /// still say how much it stretches.
+    const SKEW: f32 = 1e-4;
+
+    /// Of value `value`, which is `world`.
+    pub fn new(world: &glam::Affine3A, value: u32) -> Self {
+        let matrix = world.matrix3;
+        let (x, y, z) = (matrix.x_axis, matrix.y_axis, matrix.z_axis);
+        let squared = [x, y, z].map(|axis| axis.length_squared());
+        let longest = squared.into_iter().fold(0.0, f32::max);
+        let skew = [x.dot(y), y.dot(z), z.dot(x)];
+        // Along the axes if they are at right angles, and never more than all of
+        // them together.
+        let straight = |dot: &f32| dot.abs() <= Self::SKEW * longest;
+        let growth = match skew.iter().all(straight) {
+            true => longest.sqrt() * (1.0 + Self::SKEW),
+            false => squared.iter().sum::<f32>().sqrt(),
+        };
+        let rows = matrix.transpose();
+        let row = |axis: glam::Vec3A, at: f32| [axis.x, axis.y, axis.z, at];
+        let at = world.translation;
+        Self {
+            world: [
+                row(rows.x_axis, at.x),
+                row(rows.y_axis, at.y),
+                row(rows.z_axis, at.z),
+            ],
+            growth,
+            value,
+        }
+    }
+}
+
 /// The words of a [`Place`].
 pub const PLACE_WORDS: usize = size_of::<Place>() / 4;
 

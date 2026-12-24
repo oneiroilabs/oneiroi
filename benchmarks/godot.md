@@ -5,6 +5,65 @@ What drawing our surfaces through Godot's own passes costs. Newest first.
 prototype are in `oneiroi-godot-spike/project` on the branch
 `claude/project-thread-ehlzpv`.
 
+## 2026-12-24: nodes which look alike are one draw
+
+RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release, sun with shadows, camera
+moving. `7dafd4a`, medians of 3 starts, in ms, Vulkan / D3D12. Before is `fc865a6`, where
+each node had draws of its own. A dash is 0.03 ms or less.
+
+| Scene | Frame | CPU viewport | GPU viewport | Detail | Depth | Shadow maps | Opaque | Draws |
+|---|---|---|---|---|---|---|---|---|
+| Nothing | 0.334 / 0.248 | 0.052 / 0.052 | 0.080 / 0.092 | - | - | - | - | |
+| 500 nodes with a sphere, before | 16.827 / 22.751 | 4.786 / 4.991 | 5.168 / 5.646 | 1.548 / 1.695 | 1.367 / 1.479 | 2.310 / 2.501 | 1.364 / 1.495 | 7500 |
+| 500 nodes with a sphere | 0.637 / 0.687 | 0.066 / 0.068 | 0.419 / 0.496 | 0.032 / 0.041 | 0.059 / 0.058 | 0.130 / 0.125 | 0.179 / 0.232 | 15 |
+| The same, all nodes moving | 0.752 / 0.769 | 0.066 / 0.071 | 0.418 / 0.495 | 0.032 / 0.040 | 0.058 / 0.058 | 0.129 / 0.124 | 0.177 / 0.231 | 15 |
+| 500 meshes of Godot | 1.146 / 1.181 | 0.134 / 0.142 | 0.961 / 1.031 | - | 0.234 / 0.231 | 0.273 / 0.265 | 0.397 / 0.446 | 2 |
+| The same, all nodes moving | 1.147 / 1.177 | 0.136 / 0.134 | 0.964 / 1.028 | - | 0.234 / 0.231 | 0.274 / 0.264 | 0.398 / 0.444 | 2 |
+| 2000 nodes with a sphere | 0.665 / 0.726 | 0.063 / 0.063 | 0.427 / 0.518 | 0.050 / 0.058 | 0.071 / 0.068 | 0.103 / 0.101 | 0.201 / 0.267 | 15 |
+| 2000 meshes of Godot | 2.772 / 2.766 | 0.264 / 0.271 | 2.546 / 2.596 | - | 0.744 / 0.752 | 0.378 / 0.377 | 1.352 / 1.367 | 2 |
+| One sphere which fills the picture, no shadows | 0.517 / 0.561 | 0.043 / 0.042 | 0.299 / 0.373 | - / 0.038 | 0.030 / 0.033 | - | 0.225 / 0.272 | 15 |
+| The same as a mesh of Godot | 0.416 / 0.457 | 0.039 / 0.039 | 0.235 / 0.311 | - | - | - | 0.183 / 0.233 | 1 |
+
+- A mesh of Godot has 4224 triangles at any distance, it has no levels of detail here.
+
+A single node reads its place from the table as well. What that costs, `76d419d` without
+and `3d8f3fb` with the table, medians of 3 starts taking turns, the same triangles:
+
+| Scene | | Frame | CPU viewport | GPU viewport | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|---|---|---|
+| Palace, camera moving | without | 1.059 / 1.201 | 0.298 / 0.298 | 0.631 / 0.798 | 0.105 / 0.113 | 0.069 / 0.065 | 0.188 / 0.266 | 0.318 / 0.382 |
+| | with | 0.938 / 1.166 | 0.249 / 0.246 | 0.666 / 0.807 | 0.102 / 0.108 | 0.069 / 0.077 | 0.222 / 0.274 | 0.320 / 0.378 |
+| Palace, still | without | 0.788 / 0.964 | 0.294 / 0.291 | 0.660 / 0.812 | - | 0.069 / 0.113 | 0.185 / 0.237 | 0.356 / 0.381 |
+| | with | 0.782 / 0.912 | 0.247 / 0.243 | 0.661 / 0.761 | - | 0.069 / 0.091 | 0.189 / 0.218 | 0.351 / 0.376 |
+| Meadow, camera moving | without | 6.202 / 6.160 | 0.322 / 0.304 | 4.030 / 3.954 | 1.978 / 1.927 | 0.642 / 0.666 | 1.711 / 1.592 | 1.602 / 1.591 |
+| | with | 6.342 / 6.500 | 0.224 / 0.224 | 4.100 / 4.211 | 2.069 / 2.040 | 0.651 / 0.730 | 1.720 / 1.749 | 1.652 / 1.625 |
+| Meadow, still | without | 4.350 / 4.201 | 0.303 / 0.303 | 4.190 / 4.033 | - | 0.659 / 0.638 | 1.771 / 1.630 | 1.638 / 1.616 |
+| | with | 4.341 / 4.449 | 0.220 / 0.220 | 4.192 / 4.283 | - | 0.661 / 0.689 | 1.754 / 1.780 | 1.672 / 1.656 |
+
+- The meadow loses 5 % of Detail, and with D3D12 about 10 % of Depth and Shadow maps.
+- Captures show why: with the place read before the words of the shape, the D3D12 driver
+  loads those words in groups of 5 instead of 8, so a wave waits 20 times for more than
+  70 clocks instead of 14 times. With Vulkan the groups stay as they were.
+- `17b6161` reads the place last, which brings the groups of 8 back. What is left are the
+  instructions for the place, about 50 of 1050 in a vertex, with both drivers.
+
+Meadow, medians of 3 starts, all taking turns:
+
+| Order | | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|
+| No table (`76d419d`) | moving | 1.958 / 1.909 | 0.647 / 0.640 | 1.650 / 1.589 | 1.599 / 1.579 |
+| | still | - | 0.655 / 0.636 | 1.743 / 1.634 | 1.633 / 1.611 |
+| Place before the shape (`3d8f3fb`) | moving | 2.071 / 2.013 | 0.653 / 0.697 | 1.679 / 1.756 | 1.651 / 1.617 |
+| | still | - | 0.669 / 0.698 | 1.793 / 1.840 | 1.677 / 1.648 |
+| Place last (`17b6161`) | moving | 2.069 / 2.022 | 0.652 / 0.665 | 1.682 / 1.660 | 1.650 / 1.624 |
+| | still | - | 0.654 / 0.659 | 1.752 / 1.705 | 1.677 / 1.665 |
+| Place first of all | moving | 2.071 / 2.028 | 0.654 / 0.674 | 1.705 / 1.677 | 1.650 / 1.632 |
+| | still | - | 0.652 / 0.664 | 1.754 / 1.719 | 1.680 / 1.667 |
+
+Our own renderer shares these shaders and did not change: `7dafd4a` against main
+(`be3ead0`), 8 frames of `oneiroi-perf check` with held clocks within 0.3 %, and none of
+the 116 edits of `oneiroi-bench`.
+
 ## 2026-12-24: shadows as coarse as what the camera sees
 
 RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release, a node for each graph, sun

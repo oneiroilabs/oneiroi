@@ -11,7 +11,7 @@ use oneiroi_core::{
 };
 use oneiroi_shaders::{
     DrawMaterial, Images, LodMethod, Looks, bake, draw, draw_lod, draw_lod_with, draw_pieces,
-    draw_with, scatter,
+    draw_with, items::placed_alone, scatter,
 };
 
 /// Functions of a material which take what a pixel knows: where it is, and
@@ -83,13 +83,19 @@ fn every_surface_can_be_drawn_in_pieces() {
     let registry = registry();
     let surfaces = registry
         .drawables()
-        .filter(|drawable| drawable.topology == Topology::Surface);
-    let mut copies = 0;
+        .filter(|drawable| drawable.topology == Topology::Surface && drawable.scatter.is_none());
+    let mut drawn = [0; 2];
     for drawable in surfaces {
-        draw_pieces(drawable).unwrap_or_else(|error| panic!("{}: {error}", drawable.ty.name));
-        copies += drawable.drawn().ty.prototype.is_some() as u32;
+        let copies = drawable.ty.prototype.is_some();
+        let placed = match copies {
+            true => drawable.placed(),
+            false => placed_alone(&registry, &drawable.ty).expect("copies of every surface"),
+        };
+        draw_pieces(&placed).unwrap_or_else(|error| panic!("{}: {error}", placed.ty.name));
+        drawn[copies as usize] += 1;
     }
-    assert!(copies > 0);
+    // Each surface on its own, and copies of it.
+    assert!(drawn[0] > 0 && drawn[0] == drawn[1]);
 }
 
 #[test]

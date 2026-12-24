@@ -1,8 +1,8 @@
 # Godot
 
 `oneiroi-godot` is being ported to the new engine, for Godot 4.8. So far it runs
-nodes on Godot's `RenderingDevice` and draws their surfaces with Godot's light and
-shadows. A node for scenes and the node editor follow. The plugin for the old engine and Godot 4.4 is in `oneiroi-godot-4.4` until the new one
+nodes on Godot's `RenderingDevice`, draws their surfaces with Godot's light and
+shadows, and has a node for scenes. The node editor follows. The plugin for the old engine and Godot 4.4 is in `oneiroi-godot-4.4` until the new one
 can do what its editor does.
 
 The crate is outside of the workspace, with a lock file of its own: only it needs
@@ -91,6 +91,57 @@ Limits:
   does not cull it.
 - What is drawn is in memory twice, in the arena and in its image.
 
+## Graphs in scenes
+
+A file of our editor whose name ends with `.oni` is a resource of Godot, an
+`OneiroiLibrary`. What is in it is the same as in the files every other host reads: Godot
+only finds what loads a file by its ending, and `.json` is its own. A node
+`OneiroiInstance` shows a graph of a library, or without a name the first which no
+other graph uses.
+
+- **Parameters are properties** of the node, `parameters/height`, so the inspector,
+  animations, undo and scripts work with them as with everything else. What the node
+  editor knows of an input is shown there too: its unit, its limits, its choices, and
+  colors as colors. `oneiroi-document` says so, which is what every editor of ours is
+  built on.
+- **Only what was set is saved** in the scene, so everything else follows the graph when
+  its file changes. A parameter which the graph does not have anymore stays in the scene,
+  in case it comes back.
+- **One runtime for everything shown.** Instances share an engine, a store and
+  shaders. All changes until the next frame are run together. That is done before the
+  frame and not while Godot draws it, as its editor draws only when something it
+  knows of has changed. What the camera sees is found right before Godot draws, at
+  `frame_pre_draw`.
+- **What looks alike is drawn as one.** Surfaces of all nodes with the same type and the
+  same material are one MultiMesh, whatever their shapes are, as entities are in Bevy
+  (Design > Bevy > Many entities). A table says where each is and which surface it
+  shows, the passes read it as a buffer and the vertex shader as an image. Moving nodes
+  only writes the table. A group has room for as many pieces as one surface may have, and
+  values of very different sizes are not put together, since each place has room for the
+  largest.
+- **A node which is alike to no other moves as an instance of Godot**, with the same
+  shaders and a table which puts it where it is itself. So Godot knows how it moves, which
+  its motion vectors need.
+- **A graph which is broken** says so in the tree of the scene, and what was there before
+  stays.
+
+Limits:
+
+- In the editor, only the first of its four 3D viewports has the right detail.
+- Not with rendering on a separate thread, as everything on the device has to be called
+  from the thread which draws. Not with the Compatibility renderer, which has no
+  `RenderingDevice`. Both are said once as an error.
+- Nodes which are drawn as one have no motion vectors of their own: with TAA or motion
+  blur, those which move leave a trail. A shader of Godot can't say where a point was.
+- Nodes whose materials have other constants, like a color, are not drawn as one yet.
+- Godot culls what is drawn as one as a whole. The passes cull every node on its own for the
+  camera, but in the shadows of the sun each split gets all of them.
+- Copies of which only the device knows how many patches each shape has are not drawn,
+  which is said as an error. No node makes them.
+- Only numbers, vectors, colors and lists of them can be set. Curves are drawn by hand in
+  the old plugin and come with the handles in the viewport.
+- A surface can't be clicked in the viewport, only the node in the tree.
+
 ## Checking it
 
 `oneiroi-godot/check` is a project which runs the examples of every kernel, the
@@ -104,12 +155,14 @@ cargo build --features check
 godot --path check --import
 godot --path check -s check.gd
 godot --path check -s draw.gd
+godot --path check -s instance.gd
 ```
 
 `draw.gd` draws a turned sphere with its shadow and compares the picture with the same
 sphere as a mesh of Godot. This is how the wrong diffuse light was found. It also draws
 the fence, the palace and the meadow. CI fails when Godot prints an error, since a shader it can't
-compile does not stop it. `shot.gd` saves a picture of a graph from anywhere.
+compile does not stop it. `instance.gd` saves and loads a library and a scene, sets
+parameters and changes the graph under a node. `shot.gd` saves a picture of a graph from anywhere.
 
 From the same camera, the fence and the palace have the same outlines as in our editor:
 of 19000 pixels of the palace, one lies outside. This was compared once by hand, with
@@ -136,3 +189,9 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | Shadows as fine as the closest part of a surface needs | One view without perspective around all of it, which needed no other passes. Fine for a sphere, but the palace had 16 times the triangles in shadow maps it has on screen, and the meadow took 23 ms |
 | Shadows as exact as what is seen, half a pixel | It takes 47 % more triangles in the meadow and 0.7 to 0.9 ms (`benchmarks/godot.md`). At a pixel the shadow of a sphere on a flat floor has faint corners (0.44 % of the pixels differ from Godot's sphere, 0.34 % at half a pixel). The fence looks the same, in the palace 0.06 % of the pixels change. `SHADOW_ERROR` in `draw.rs` sets it |
 | Hiding what the camera does not see in the shadow maps too | Shadows of what is behind the camera would vanish |
+| Two instances of Godot for each node | 500 spheres took 17 ms, and 1.2 ms as meshes of Godot: 7500 draws, and 5 ms on the CPU |
+| The place of a node in the transform of its piece in the MultiMesh | A pass could write them there, but that is 48 bytes for each piece instead of 56 for each node. It would not help motion vectors either: which piece is at which index changes with the camera |
+| Reading the place of a piece before its shape | The D3D12 driver of AMD then loads the words of the shape in groups of 5 instead of 8, and Depth and the shadow maps of the meadow take 10 % longer. Read last it is 4 %, which are the instructions for the place |
+| A shader without the table for a node which is alone | It would save the meadow these 4 % and 5 % of Detail. But a second node which looks the same would need another shader, compiled while someone places it |
+| Saving every parameter, also one which was not set | A default which changes in the graph would never reach a scene. Godot does this for properties it has no default of, so those which are not set are only shown and not saved |
+| Libraries imported by Godot, like images | An import is a copy in a format of Godot, made for what is slow to read. Reading a graph is not, and the editor has to write the same file |

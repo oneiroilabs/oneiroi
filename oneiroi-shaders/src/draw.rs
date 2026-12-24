@@ -63,7 +63,11 @@ const COPY_GROUPS_WGSL: &str = include_str!("wgsl/copy_groups.wgsl");
 
 /// What a shader has besides which goes over values in many places: a
 /// [`Place`] for each, and a [`PlacedValue`] for each of the values.
-const PLACES_WGSL: &str = include_str!("wgsl/places.wgsl");
+const PLACES_WGSL: &str = oneiroi_core::wgsl!(PLACE_ROWS, include_str!("wgsl/places.wgsl"));
+
+/// The matrix of a place, and the same for a language with square ones only.
+pub(super) const PLACE_ROWS: &str = include_str!("wgsl/place_rows.wgsl");
+pub(super) const PLACE_ROWS_SQUARE: &str = include_str!("wgsl/place_rows_square.wgsl");
 
 /// Writes [`PLACES_WGSL`], which reads the words of its table with `word`.
 fn declare_places(out: &mut String, word: &str) {
@@ -363,7 +367,7 @@ fn declare_placed(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
     shape: {shape},
     // Of its copy on the value which is placed.
     transform: Similarity,
-    world: mat3x4<f32>,
+    world: PlaceRows,
     growth: f32,
     // Which copy of the value it is.
     number: u32,
@@ -412,7 +416,7 @@ fn element(index: u32) -> Placed {{
 // Where the copy of an element is, and how much larger than its shape.
 fn copy_sphere(index: u32) -> vec4<f32> {{
     let copy = placed_copy(copy_at(index));
-    let center = vec4<f32>(copy.transform.offset, 1.0) * copy.place.world;
+    let center = place_point(copy.place.world, copy.transform.offset);
     return vec4<f32>(center, abs(copy.transform.scale) * copy_size(index) * copy.place.growth);
 }}
 
@@ -423,7 +427,7 @@ fn element_mirrored(placed: Placed) -> bool {{
 }}
 
 fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
-    return vec4<f32>(copy_place(placed.transform, position), 1.0) * placed.world;
+    return place_point(placed.world, copy_place(placed.transform, position));
 }}
 
 // About as long as `normal`, or it would be taken for none at all on what is
@@ -502,13 +506,13 @@ pub fn cull(culled: Culled) -> Result<String, ShaderError> {
     Ok(wgsl)
 }
 
-/// [`cull`] for copies which cast shadows into what the camera sees: only those too
-/// small to see are left out, as `view_projection` is
+/// [`cull`] for [`Culled::Placed`] copies which cast shadows into what the camera sees:
+/// only those too small to see are left out, as `view_projection` is
 /// [`around_of`](super::around_of) the camera. Those thinned out are the same the
 /// camera sees fewer of, so that their shadows fit them.
 pub fn cull_around() -> Result<String, ShaderError> {
     let wgsl = cull_with(
-        Culled::Rows,
+        Culled::Placed,
         &format!("{FRUSTUM}{AROUND}"),
         SEEN_FROM_ALL_SIDES,
     );
@@ -576,7 +580,7 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
     }}",
                 row.words
             ),
-            "    center = vec4<f32>(center, 1.0) * place.world;
+            "    center = place_point(place.world, center);
     radius *= place.growth;
     scale *= place.growth;",
         ),
@@ -1000,7 +1004,7 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
     let normal = point.normal * mat3x3<f32>(
         vec3<f32>(x.x, y.x, z.x), vec3<f32>(x.y, y.y, z.y), vec3<f32>(x.z, y.z, z.z),
     );
-    (*out).origin = vec4<f32>(shape.transform.offset, 1.0) * shape.world;",
+    (*out).origin = place_point(shape.world, shape.transform.offset);",
                 }
             ),
             None => "    (*out).rest = point.position;
