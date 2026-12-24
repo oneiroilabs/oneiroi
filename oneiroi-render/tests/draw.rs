@@ -1916,6 +1916,7 @@ impl Scene {
                 slots,
             },
             min_pixels,
+            key: None,
         };
         renderer.look_from(
             &self.device,

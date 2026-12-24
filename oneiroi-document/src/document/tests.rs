@@ -7,13 +7,19 @@ use oneiroi_core::{
 use oneiroi_graph::{
     EnvironmentImage, Input, Library, LowerErrorKind, NodeId, NodeKind, Note, Value,
 };
-use oneiroi_nodes::meta::{Kind, Quantity};
+use oneiroi_nodes::meta::{
+    Kind, Quantity,
+    gizmo::{Constraint, Guide, Move},
+};
 
 use crate::{
     Host, NEW_PORT, PortView, Side, Target, components, format_value, parse_value, view::new_port,
 };
 use glam::Vec3;
-use oneiroi_core::{program::ProgramSet, types::Scalar};
+use oneiroi_core::{
+    program::ProgramSet,
+    types::{Scalar, Similarity},
+};
 
 use super::*;
 use crate::examples;
@@ -619,7 +625,7 @@ fn what_is_kept_between_edits_is_what_a_new_document_makes() {
     assert_like_new(&document, "nothing");
 
     let handle = document.gizmo(curve).unwrap().handles[2].clone();
-    assert!(document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+    assert!(document.drag_gizmo(curve, &handle, Move::To([1.0, 2.0, 3.0])));
     assert!(document.views.get().is_some(), "a drag keeps the views");
     assert_like_new(&document, "a gizmo");
     document.move_nodes(&[curve], [5.0, 5.0]);
@@ -669,7 +675,7 @@ fn every_edit_is_taken_back_and_made_again() {
         ("move", &|d| d.move_nodes(&[circle, sweep], [5.0, 5.0])),
         ("value", &|d| assert!(d.set_input(circle, "radius", "0.4"))),
         ("gizmo", &|d| {
-            assert!(d.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+            assert!(d.drag_gizmo(curve, &handle, Move::To([1.0, 2.0, 3.0])));
         }),
         ("expose", &|d| assert!(d.toggle_exposed(circle, "radius"))),
         ("parameter", &|d| assert!(d.set_param("radius", "0.6"))),
@@ -1014,4 +1020,169 @@ fn the_limits_allow_every_value_of_the_examples() {
         }
     }
     assert!(checked > 100, "{checked}");
+}
+
+#[test]
+fn a_handle_says_what_it_changes() {
+    let mut document = Document::new(Library::new(), "", Shown::default());
+    let transform = document.add_node("instance.transform", [0.0, 0.0]);
+    assert!(document.set_input(transform, "rotate", "0, 30.12345, 0"));
+    let texts = |document: &Document| -> Vec<Vec<String>> {
+        let handles = document.gizmo(transform).unwrap().handles;
+        let text = |handle| document.handle_text(transform, handle);
+        handles.iter().map(text).collect()
+    };
+    let shown = texts(&document);
+    assert_eq!(shown[0], ["Translate x 0 y 0 z 0 m"]);
+    // A ring says only the angle it turns.
+    assert!(
+        shown.contains(&vec!["Rotate y 30.123°".into()]),
+        "{shown:?}"
+    );
+    assert_eq!(shown.last().unwrap(), &["Scale 1"]);
+
+    let handles = document.gizmo(transform).unwrap().handles;
+    let scale = handles.last().unwrap().clone();
+    assert!(document.drag_gizmo(transform, &scale, Move::Value(2.5)));
+    assert_eq!(texts(&document).last().unwrap(), &["Scale 2.5"]);
+    // A corner changes both sides at once.
+    let rectangle = document.add_node("curve.rectangle", [0.0, 0.0]);
+    let corner = document.gizmo(rectangle).unwrap().handles[0].clone();
+    assert_eq!(document.handle_text(rectangle, &corner).len(), 2);
+}
+
+/// A document of `ids` alone, which shows the last of them.
+fn with_nodes<const N: usize>(ids: [&str; N]) -> (Document, [NodeId; N]) {
+    let mut document = Document::new(Library::new(), "", Shown::default());
+    let nodes = ids.map(|id| document.add_node(id, [0.0, 0.0]));
+    document.set_display(nodes.last().copied());
+    (document, nodes)
+}
+
+#[test]
+fn a_gizmo_is_shown_where_the_nodes_after_it_put_the_shape() {
+    let (mut document, [circle, moved, turned, points, copies]) = with_nodes([
+        "curve.circle",
+        "curve.translate",
+        "instance.transform",
+        "points.line",
+        "instance.on_points",
+    ]);
+    assert!(document.connect(circle, "circle", moved, "segments"));
+    assert!(document.connect(moved, "segments", turned, "shape"));
+    assert!(document.connect(turned, "instances", copies, "shape"));
+    assert!(document.connect(points, "points", copies, "points"));
+    assert!(document.set_input(moved, "offset", "0, 0, 3"));
+    assert!(document.set_input(turned, "rotate", "0, 90, 0"));
+    assert!(document.set_input(turned, "scale", "2"));
+    assert!(document.set_input(points, "from", "5, 0, 0"));
+    assert!(document.set_input(points, "to", "50, 0, 0"));
+    assert!(document.choose(copies, "align", "position"));
+
+    let at = |document: &Document, node, point| document.placement(node).point(point);
+    let near = |a: Vec3, b: Vec3| assert!(a.distance(b) < 1e-4, "{a} is not {b}");
+    // The point goes to (1, 0, 3), turned to (3, 0, -1), twice as far away and
+    // then to the first of the points.
+    near(at(&document, circle, Vec3::X), Vec3::new(11.0, 0.0, -2.0));
+    near(at(&document, moved, Vec3::X), Vec3::new(5.0, 0.0, -2.0));
+    // The last one puts the others, and is not put anywhere itself.
+    near(at(&document, turned, Vec3::X), Vec3::new(6.0, 0.0, 0.0));
+    near(at(&document, points, Vec3::X), Vec3::X);
+    near(at(&document, copies, Vec3::X), Vec3::X);
+
+    // What is shown before all of it is not put anywhere either.
+    document.set_display(Some(moved));
+    near(at(&document, circle, Vec3::X), Vec3::new(1.0, 0.0, 3.0));
+}
+
+#[test]
+fn a_linked_input_is_dragged_where_its_value_comes_from() {
+    let (mut document, [height, combine, transform]) =
+        with_nodes(["value.math", "value.combine_xyz", "instance.transform"]);
+    assert!(document.set_input(height, "a", "2"));
+    assert!(document.set_input(height, "b", "0.5"));
+    assert!(document.connect(height, "values", combine, "y"));
+    assert!(document.connect(combine, "vectors", transform, "translate"));
+    assert!(document.set_input(combine, "x", "1"));
+
+    let gizmo = document.gizmo(transform).unwrap();
+    let y = 2.5;
+    // Where it is by now is calculated, so only what is typed in moves: `x` and
+    // `z`, and the plane of both.
+    assert!(
+        gizmo
+            .handles
+            .iter()
+            .all(|handle| handle.at == [1.0, y, 0.0])
+    );
+    let moves: Vec<_> = gizmo
+        .handles
+        .iter()
+        .filter(|handle| handle.port == "translate")
+        .map(|handle| handle.constraint)
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            Constraint::Axis([1.0, 0.0, 0.0]),
+            Constraint::Axis([0.0, 0.0, 1.0]),
+            Constraint::Plane([0.0, 1.0, 0.0])
+        ]
+    );
+    assert_eq!(gizmo.guides, [Guide::Point([1.0, y, 0.0])]);
+
+    assert!(document.drag_gizmo(transform, &gizmo.handles[0], Move::To([4.0, y, 0.0])));
+    assert_eq!(document.input_text(combine, "x").unwrap().0, "4");
+    assert_eq!(
+        document.gizmo(transform).unwrap().handles[0].at,
+        [4.0, y, 0.0]
+    );
+    assert_like_new(&document, "a linked gizmo");
+    // It can not be dragged where it can not go.
+    assert!(!document.drag_gizmo(transform, &gizmo.handles[0], Move::To([4.0, 9.0, 0.0])));
+
+    // A parameter is dragged as what it is while the graph is edited.
+    assert!(document.toggle_exposed(transform, "scale"));
+    let scale = document.gizmo(transform).unwrap().handles.pop().unwrap();
+    assert!(document.drag_gizmo(transform, &scale, Move::Value(3.0)));
+    assert_eq!(document.param_text("scale").unwrap(), "3");
+}
+
+#[test]
+fn the_gizmos_of_real_graphs_are_placed() {
+    let names: Vec<String> = examples::library()
+        .iter()
+        .map(|graph| graph.name.clone())
+        .collect();
+    let mut placed = 0;
+    for name in names {
+        let document = Document::new(examples::library(), &name, Shown::default());
+        for (id, _) in document.graph().nodes() {
+            let Some(gizmo) = document.gizmo(id) else {
+                continue;
+            };
+            let place = document.placement(id);
+            assert!(place.offset.is_finite() && place.rotation().is_normalized());
+            placed += usize::from(place != Similarity::IDENTITY);
+            let finite = |at: &[f32; 3]| at.iter().all(|value| value.is_finite());
+            assert!(gizmo.handles.iter().all(|handle| finite(&handle.at)));
+        }
+    }
+    assert!(placed > 20, "only {placed} are put anywhere");
+}
+
+#[test]
+fn several_handles_are_one_edit() {
+    let (mut document, [points]) = with_nodes(["value.vec3"]);
+    assert!(document.set_input(points, "values", "0, 0, 0, 1, 1, 1, 2, 2, 2"));
+    let edits = document.edits();
+    let handles = document.gizmo(points).unwrap().handles;
+    let moves = [
+        (&handles[0], Move::To([5.0, 0.0, 0.0])),
+        (&handles[2], Move::To([2.0, 7.0, 2.0])),
+    ];
+    assert!(document.drag_handles(points, &moves));
+    let text = document.input_text(points, "values").unwrap().0;
+    assert_eq!(text, "5, 0, 0, 1, 1, 1, 2, 7, 2");
+    assert_eq!(document.edits(), edits + 1);
 }
