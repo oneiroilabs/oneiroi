@@ -302,7 +302,7 @@ fn fs_main(@location(0) @interpolate(flat) at: vec4<u32>) -> @location(0) vec4<f
 }
 
 /// The functions and types of `wgsl` which its entry point needs.
-fn translate(wgsl: &str, sample: &str) -> Result<String, String> {
+pub(super) fn translate(wgsl: &str, sample: &str) -> Result<String, String> {
     let mut module =
         naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
     // The draws of others need more of what the WGSL has.

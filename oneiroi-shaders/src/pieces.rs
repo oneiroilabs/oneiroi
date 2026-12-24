@@ -30,6 +30,15 @@ pub const PLACES_ACROSS: u32 = PIECE_WIDTH / 4;
 /// its workgroups, from [`LOD_BUCKETS`] on.
 pub const PIECE_WORK_WORDS: u64 = LOD_BUCKETS + 3;
 
+/// Reads a word of `words_image`.
+pub(super) const WORDS_AT: &str = "fn words_at(at: u32) -> u32 {
+    let texel = at / 2u;
+    let halves = textureLoad(words_image, vec2<u32>(texel % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
+    let half = select(halves.xy, halves.zw, (at & 1u) == 1u);
+    return half.x | (half.y << 16u);
+}
+";
+
 /// What draws a surface as fine as it appears where a draw reads neither buffers
 /// nor what the prepass of a [`LodShader`](super::LodShader) leaves in them.
 ///
@@ -210,13 +219,7 @@ fn row_word(at: u32) -> u32 {
 
 const PLACES_ACROSS: u32 = {PLACES_ACROSS}u;
 
-fn words_at(at: u32) -> u32 {{
-    let texel = at / 2u;
-    let halves = textureLoad(words_image, vec2<u32>(texel % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
-    let half = select(halves.xy, halves.zw, (at & 1u) == 1u);
-    return half.x | (half.y << 16u);
-}}
-
+{WORDS_AT}
 {rows_image}
 fn piece_texel(texel: u32) -> vec2<u32> {{
     let halves = textureLoad(piece_image, vec2<u32>(texel % PIECE_WIDTH, texel / PIECE_WIDTH), 0);

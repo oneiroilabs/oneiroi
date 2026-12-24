@@ -10,8 +10,8 @@ use oneiroi_core::{
     wgsl::validate,
 };
 use oneiroi_shaders::{
-    DrawMaterial, Images, LodMethod, Looks, PieceRows, bake, draw, draw_lod, draw_lod_with,
-    draw_pieces, draw_with, items::placed_alone, scatter, scatter_pieces,
+    DrawMaterial, Images, LodMethod, Looks, PieceRows, bake, draw, draw_lines, draw_lod,
+    draw_lod_with, draw_pieces, draw_with, items::placed_alone, scatter, scatter_pieces,
 };
 
 /// Functions of a material which take what a pixel knows: where it is, and
@@ -76,6 +76,28 @@ fn everything_drawable_has_its_shaders() {
     // which are placed.
     let expected = (11 + 11 + 9 * 11 + 11, (9 + 9 + 9 * 9 + 9) * 2);
     assert_eq!((drawn, detailed), expected);
+}
+
+/// The generator checks what it writes, so this is about every line having a shader, and
+/// nothing else.
+#[test]
+fn every_line_can_be_drawn_without_buffers() {
+    let registry = registry();
+    let mut drawn = 0;
+    for drawable in registry.drawables() {
+        let copies = match drawable.ty.prototype {
+            Some(_) => Some(*drawable),
+            None => placed_alone(&registry, &drawable.ty),
+        };
+        let copies = copies.expect("copies of everything");
+        let is_made = drawable.scatter.is_none();
+        let is_line = drawable.topology == Topology::Line && is_made;
+        let shader = draw_lines(&copies);
+        assert_eq!(shader.is_ok(), is_line, "{}: {shader:?}", drawable.ty.name);
+        drawn += is_line as u32;
+    }
+    // A curve and a circle, and copies of both.
+    assert_eq!(drawn, 4);
 }
 
 /// What a material is baked with is valid WGSL around it, with an entry
