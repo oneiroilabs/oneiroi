@@ -12,6 +12,7 @@ use crate::images::ImageId;
 use super::{
     DrawStage,
     bound::whole,
+    clusters::CopiesKey,
     cull::Culling,
     grids::{GRIDS, Grids},
     material::ConstantRef,
@@ -27,6 +28,9 @@ pub struct Copies<'a> {
     pub shape: CopiedShape<'a>,
     /// Copies smaller than this many pixels across are left out.
     pub min_pixels: f32,
+    /// What they are known by, if it is the same exactly while the rows and the
+    /// shape are. Many copies are culled faster with it.
+    pub key: Option<CopiesKey>,
 }
 
 /// Many values, each in places of its own a host has for it, like the entities of
@@ -154,6 +158,8 @@ pub(super) struct Copied<'a> {
     pub(super) values_offset: u32,
     /// 0 if nothing is placed.
     pub(super) rows_each: u32,
+    /// See [`Copies::key`].
+    pub(super) key: Option<CopiesKey>,
 }
 
 impl<'a> Copied<'a> {
@@ -184,6 +190,7 @@ impl<'a> Copied<'a> {
             places_offset: 0,
             values_offset: 0,
             rows_each: 0,
+            key: copies.key,
         }
     }
 
@@ -207,6 +214,7 @@ impl<'a> Copied<'a> {
             places_offset: places.places.offset,
             values_offset,
             rows_each: places.rows_each,
+            key: None,
         }
     }
 }

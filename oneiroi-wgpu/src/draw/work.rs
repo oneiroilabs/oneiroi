@@ -20,7 +20,7 @@ use super::{
 
 /// Workgroups for `count` of something, `per` in each, as many in one
 /// dimension as fit and the rest in the next: see [`WORKGROUPS_PER_ROW`].
-fn wrapped(count: u32, per: u32) -> (u32, u32) {
+pub(super) fn wrapped(count: u32, per: u32) -> (u32, u32) {
     let workgroups = count.div_ceil(per);
     (
         workgroups.min(WORKGROUPS_PER_ROW),
@@ -65,6 +65,11 @@ impl DrawStage {
                 label: Some("Oneiroi Cull"),
                 timestamp_writes: self.compute_times(PassKind::Cull, "Oneiroi Cull"),
             });
+            for (_, cull) in culled.clone() {
+                if let Some(clusters) = &cull.clusters {
+                    clusters.record(&mut pass, pipelines);
+                }
+            }
             for (_, cull) in culled {
                 pass.set_bind_group(0, &cull.bind_group, &[]);
                 pass.set_pipeline(match cull.placed {

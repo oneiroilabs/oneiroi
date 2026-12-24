@@ -1,0 +1,17 @@
+// Copies whose rows are next to each other, as many as a workgroup of the culling
+// goes over. What an instance is made of is made one after the other, so they are
+// mostly next to each other in space as well, like the leaves of a twig.
+struct Cluster {
+    // Around all of them, less than 0 if there is nothing to draw.
+    center: vec3<f32>,
+    radius: f32,
+    // The radius of the largest one.
+    largest: f32,
+}
+
+// The sphere around the copy `t` makes of what is in `sphere`, with some room for
+// what bulges out between the points that was found with.
+fn copy_sphere(t: Similarity, sphere: vec4<f32>) -> vec4<f32> {
+    let center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
+    return vec4<f32>(center, sphere.w * abs(t.scale) * 1.1 + 1e-4);
+}

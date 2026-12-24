@@ -243,6 +243,8 @@ pub struct Placed {
     pub drawable: Drawable,
     /// The first element of each slice, counted from the first of all.
     pub slices: Vec<u32>,
+    /// Of the first slice.
+    key: ContentKey,
     elements: (wgpu::Buffer, Handle),
     shape: Option<PlacedShape>,
     source: Option<Drawable>,
@@ -301,6 +303,7 @@ impl Placed {
         };
         Some(Self {
             drawable: first.drawable,
+            key: first.key,
             slices: slices.iter().map(start).collect::<Option<_>>()?,
             elements: (
                 page,
@@ -327,6 +330,7 @@ impl Placed {
         let Some(shape) = &self.shape else {
             return DrawSource::Elements(page, *handle);
         };
+        let known_by = shape.summary.key;
         let shape = shape.copied();
         match &self.source {
             Some(source) => DrawSource::Scattered(Scattered {
@@ -341,6 +345,7 @@ impl Placed {
                 rows: (page, *handle),
                 shape,
                 min_pixels: MIN_PIXELS,
+                key: Some((self.key, known_by)),
             }),
         }
     }

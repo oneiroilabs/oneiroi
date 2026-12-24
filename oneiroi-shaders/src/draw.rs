@@ -15,7 +15,9 @@ use oneiroi_core::{
     },
 };
 
-use super::{FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER};
+use super::{
+    CLUSTER_COPIES, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
+};
 
 /// A shader which draws the elements of a [`Drawable`] type straight out
 /// of a page of the store. No vertices are stored anywhere: every one is
@@ -42,6 +44,10 @@ const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
 const SEEN: &str = include_str!("wgsl/seen.wgsl");
 /// Fewer but larger copies far away.
 const THIN: &str = include_str!("wgsl/thin.wgsl");
+/// Copies next to each other, see [`CLUSTER_COPIES`].
+const CLUSTER: &str = include_str!("wgsl/cluster.wgsl");
+const CLUSTER_FIND: &str = include_str!("wgsl/cluster_find.wgsl");
+const CLUSTER_SEEN: &str = include_str!("wgsl/cluster_seen.wgsl");
 /// The lists of visible copies, see [`VISIBLE_HEADER`].
 pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
 const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
@@ -472,9 +478,11 @@ fn surface_point(element: &str) -> String {
 /// whose words are zero before), 4 the indirect buffer, 5 the
 /// table of values in many places, see [`Place`], which only the shader of
 /// `placed` copies reads. That is one of its own, so that other copies are
-/// culled with fewer registers.
+/// culled with fewer registers. For the others 6 are the clusters, which
+/// [`clusters`] finds, if [`CullArgs::clusters`](super::CullArgs::clusters) says so.
 ///
-/// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, and then
+/// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, wrapped at
+/// [`WORKGROUPS_PER_ROW`], and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
 pub fn cull(placed: bool) -> Result<String, ShaderError> {
     let row = &CopyRow::INFO;
@@ -488,9 +496,9 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
     let (find, center) = if placed {
         (
             format!(
-                "    let place = place_at(args.places_offset, id.x / args.rows_each);
+                "    let place = place_at(args.places_offset, index / args.rows_each);
     let value = placed_value(args.values_offset, place.value);
-    let at = id.x % args.rows_each;
+    let at = index % args.rows_each;
     if (at >= value.count) {{
         return none;
     }}
@@ -510,7 +518,10 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
     } else {
         (
             format!(
-                "    let at = id.x;
+                "    let at = index;
+    if (thinned_out(at, cluster.pixels)) {{
+        return none;
+    }}
     let row = row_at(args.rows_offset + at * {}u);
     let t = row.transform;
     let group = row.group;",
@@ -519,45 +530,47 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
             "",
         )
     };
+    let seen = match placed {
+        true => "",
+        false => CLUSTER_SEEN,
+    };
+    // The cluster of a workgroup is found with nothing but its number, so it is
+    // read and looked at once for all of its threads.
+    let cluster = match placed {
+        true => "",
+        false => {
+            "    let cluster = cluster_seen(workgroup);
+    if (!cluster.any) {
+        return;
+    }
+"
+        }
+    };
+    let (parameter, argument, binding) = match placed {
+        true => ("", "", ""),
+        false => (
+            ", cluster: ClusterSeen",
+            ", cluster",
+            "@group(0) @binding(6) var<storage, read> clusters: array<Cluster>;",
+        ),
+    };
+    cull_inputs(out, row);
     let _ = writeln!(
         out,
-        "struct CullArgs {{
-    view_projection: mat4x4<f32>,
-    grid_scales: vec3<f32>,
-    most_looked_at: u32,
-    viewport: vec2<f32>,
-    min_pixels: f32,
-    rows_offset: u32,
-    rows: u32,
-    slots: u32,
-    vertices: u32,
-    thin_pixels: f32,
-    // Of values in many places.
-    places_offset: u32,
-    values_offset: u32,
-    rows_each: u32,
-}}
-
-@group(0) @binding(0) var<storage, read> page: array<u32>;
-@group(0) @binding(1) var<uniform> args: CullArgs;
-@group(0) @binding(2) var<storage, read> spheres: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read_write> visible: array<atomic<u32>>;
+        "@group(0) @binding(3) var<storage, read_write> visible: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> indirect: array<u32>;
+{binding}
 
-fn row_at(base: u32) -> {name} {{
-    return {read};
-}}
-
-{ROTATE_WGSL}
 {PCG}
 {FRUSTUM}
 {THIN}
 const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
 {VISIBLE}
-// Whether the copy of row `id.x` is drawn, and how.
-fn look_for(id: vec3<u32>) -> Visible {{
+{seen}
+// Whether copy `index` is drawn, and how.
+fn look_for(index: u32{parameter}) -> Visible {{
     let none = Visible(NOT_VISIBLE, 0.0);
-    if (id.x >= args.rows) {{
+    if (index >= args.rows) {{
         return none;
     }}
 {find}
@@ -566,10 +579,9 @@ fn look_for(id: vec3<u32>) -> Visible {{
         // An empty group: there is nothing to draw.
         return none;
     }}
-    var center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
-    // Some room for what bulges out between the points the sphere was
-    // found with.
-    var radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
+    let around = copy_sphere(t, sphere);
+    var center = around.xyz;
+    var radius = around.w;
     // How much larger it is than its shape.
     var scale = abs(t.scale);
 {center}
@@ -595,13 +607,16 @@ fn look_for(id: vec3<u32>) -> Visible {{
 
 @compute @workgroup_size(64)
 fn cs_cull(
-    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(workgroup_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {{
-    let found = look_for(id);
+    // The workgroups are wrapped.
+    let workgroup = id.x + id.y * WORKGROUPS_PER_ROW;
+    let index = workgroup * 64u + lane;
+{cluster}    let found = look_for(index{argument});
     let taken = visible_take(lane, found.list, 1u);
     if (found.list != NOT_VISIBLE) {{
-        visible_put(id.x, found, taken, args.rows);
+        visible_put(index, found, taken, args.rows);
     }}
 }}
 
@@ -614,10 +629,75 @@ fn cs_finish() {{
     indirect[3] = 0u;
 }}
 ",
+    );
+    validate("cull", &wgsl)?;
+    Ok(wgsl)
+}
+
+/// What the shaders which go over the rows of copies read: bindings 0 to 2 of
+/// [`cull`].
+fn cull_inputs(out: &mut String, row: &TypeInfo) {
+    let _ = writeln!(
+        out,
+        "struct CullArgs {{
+    view_projection: mat4x4<f32>,
+    grid_scales: vec3<f32>,
+    most_looked_at: u32,
+    viewport: vec2<f32>,
+    min_pixels: f32,
+    rows_offset: u32,
+    rows: u32,
+    slots: u32,
+    vertices: u32,
+    thin_pixels: f32,
+    // Of values in many places.
+    places_offset: u32,
+    values_offset: u32,
+    rows_each: u32,
+    // Whether the clusters of the copies are known.
+    clusters: u32,
+}}
+
+@group(0) @binding(0) var<storage, read> page: array<u32>;
+@group(0) @binding(1) var<uniform> args: CullArgs;
+@group(0) @binding(2) var<storage, read> spheres: array<vec4<f32>>;
+
+const WORKGROUPS_PER_ROW: u32 = {WORKGROUPS_PER_ROW}u;
+const CLUSTER_COPIES: u32 = {CLUSTER_COPIES}u;
+const ROW_WORDS: u32 = {words}u;
+
+fn row_at(base: u32) -> {name} {{
+    return {read};
+}}
+
+{ROTATE_WGSL}
+{CLUSTER}",
+        words = row.words,
         name = row.wgsl,
         read = read_element(row, "page", "base"),
     );
-    validate("cull", &wgsl)?;
+}
+
+/// Finds the clusters of copies, see [`CLUSTER_COPIES`], which [`cull`] looks at
+/// before it reads a row: they hold for as long as the rows and the shape stay.
+///
+/// Bound in group 0: bindings 0 to 2 are those of [`cull`], and 6 is where the
+/// clusters go, [`CLUSTER_WORDS`](super::CLUSTER_WORDS) each.
+///
+/// Entry point: `cs_clusters`, a workgroup for each cluster, wrapped at
+/// [`WORKGROUPS_PER_ROW`].
+pub fn clusters() -> Result<String, ShaderError> {
+    let row = &CopyRow::INFO;
+    let mut wgsl = String::new();
+    declare(&mut wgsl, &mut Vec::new(), row);
+    cull_inputs(&mut wgsl, row);
+    let _ = writeln!(
+        wgsl,
+        "@group(0) @binding(6) var<storage, read_write> clusters: array<Cluster>;
+
+{CLUSTER_FIND}"
+    );
+    validate("clusters", &wgsl)?;
     Ok(wgsl)
 }
 

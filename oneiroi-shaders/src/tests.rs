@@ -224,10 +224,25 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             _padding
         }
     );
-    assert_same_layout!(&cull(true).unwrap(), CullArgs {
-        view_projection, grid_scales, most_looked_at, viewport, min_pixels, rows_offset, rows, slots, vertices, thin_pixels,
-        places_offset, values_offset, rows_each; _padding
-    });
+    assert_same_layout!(
+        &cull(true).unwrap(),
+        CullArgs {
+            view_projection,
+            grid_scales,
+            most_looked_at,
+            viewport,
+            min_pixels,
+            rows_offset,
+            rows,
+            slots,
+            vertices,
+            thin_pixels,
+            places_offset,
+            values_offset,
+            rows_each,
+            clusters
+        }
+    );
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
         view_projection, grid_scales, most_looked_at, viewport, fade, min_pixels, offset, elements, capacity, groups, slots,
         vertices, reach, cells_capacity, tiles_capacity; _padding

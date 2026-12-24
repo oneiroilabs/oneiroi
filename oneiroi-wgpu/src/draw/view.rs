@@ -1,7 +1,10 @@
 //! What is drawn into one view.
 
+use std::sync::Arc;
+
 use super::{
     bound::Bound,
+    clusters::{Clusters, CopiesKey, UsedClusters},
     copies::CopyBindings,
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
@@ -48,6 +51,7 @@ pub(super) struct Prepared {
 /// The culling of copies.
 pub(super) struct CullWork {
     pub(super) bind_group: wgpu::BindGroup,
+    pub(super) clusters: Option<UsedClusters>,
     /// How many copies it goes over.
     pub(super) copies: u32,
     /// Whether they are [placed](oneiroi_core::node::Drawable::placed).
@@ -81,6 +85,12 @@ pub(super) struct ScatterWork {
     pub(super) visible: wgpu::Buffer,
 }
 
+/// The copies a view showed last, and their clusters once it has any.
+pub(super) struct ViewClusters {
+    pub(super) key: CopiesKey,
+    pub(super) clusters: Option<Arc<Clusters>>,
+}
+
 /// What is drawn into one view.
 pub(super) struct View {
     pub(super) prepared: Option<Prepared>,
@@ -90,6 +100,7 @@ pub(super) struct View {
     /// What it is drawn with without a material.
     pub(super) bound: Bound<BindKey>,
     pub(super) culling: Option<Culling>,
+    pub(super) clusters: Option<ViewClusters>,
     pub(super) lod: Option<LodBuffers>,
     /// What makes copies on points.
     pub(super) scattering: Option<Scattering>,
@@ -132,6 +143,8 @@ pub(super) struct CullKey {
     /// Where the copies which are seen go. The arguments of the draw are
     /// made anew together with it.
     pub(super) visible: wgpu::Buffer,
+    /// A stand-in if there are none.
+    pub(super) clusters: wgpu::Buffer,
 }
 
 /// What the bind group of the generator of copies on points is made of.
@@ -155,6 +168,7 @@ impl View {
             cull_bound: Bound::default(),
             bound: Bound::default(),
             culling: None,
+            clusters: None,
             lod: None,
             scattering: None,
             scatter_bound: Bound::default(),

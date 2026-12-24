@@ -107,6 +107,14 @@ impl PlacedValue {
 /// The words of a [`PlacedValue`].
 pub const PLACED_VALUE_WORDS: usize = size_of::<PlacedValue>() / 4;
 
+/// How many copies with rows next to each other are a cluster: as many as a
+/// workgroup of the [culling](super::cull) goes over.
+pub const CLUSTER_COPIES: u32 = 64;
+
+/// The words the shaders take for a cluster: a sphere around all of its copies, the
+/// radius of the largest one, and what aligns it.
+pub const CLUSTER_WORDS: u64 = 8;
+
 /// The uniform of [`cull`](super::cull).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -139,7 +147,8 @@ pub struct CullArgs {
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
-    pub _padding: u32,
+    /// Not zero if the [clusters](super::clusters) of the copies are bound.
+    pub clusters: u32,
 }
 
 /// The uniform of [`scatter`](fn@super::scatter).
