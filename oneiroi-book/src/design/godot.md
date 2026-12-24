@@ -86,7 +86,9 @@ Limits:
 - Lines scattered over a surface are not drawn, which is said as an error.
 - One camera. Another viewport shows what the first one sees.
 - At most 2^18 pieces of a surface with all its copies. A MultiMesh keeps 32 bytes for
-  the transform of each, which are never read. With one in three dimensions it were 48.
+  the transform of each, which are never read. In three
+  dimensions it would be 48. That is faster for 500 spheres with Vulkan (0.02 ms), whose driver takes more
+  registers for two, and slower for the meadow (0.09 ms).
 - The bounds of a surface which only the device has are 1000 m to each side, so Godot
   does not cull it.
 - What is drawn is in memory twice, in the arena and in its image.
