@@ -6,7 +6,7 @@ use oneiroi_core::{
     store::Handle,
 };
 
-use oneiroi_shaders::{DrawArgs, LodColors, LodMethod};
+use oneiroi_shaders::{DrawArgs, LodColors, LodMethod, QUAD_BINDING, draws_quads};
 
 use super::{
     AutoDetail, DrawStage, DrawView,
@@ -464,6 +464,13 @@ impl DrawStage {
         }
         if let Some(buffers) = &lod_buffers {
             entries.extend(buffers.entries());
+        }
+        let quads = key
+            .kind
+            .lod()
+            .is_some_and(|method| draws_quads(&preparing.drawable, method));
+        if let Some(copy_bindings) = copy_bindings.as_ref().filter(|_| quads) {
+            entries.push(whole(QUAD_BINDING, &copy_bindings.quad));
         }
         let made = &mut self.bind_groups;
         let bind_group = slot.bound.get(bind_key.clone(), made, |_| {

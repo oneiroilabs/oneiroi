@@ -75,7 +75,11 @@ pub struct CopyArgs {
     pub full: u32,
     /// [`share_of`] `rows_each`.
     pub share: f32,
-    pub _padding: u32,
+    /// Not zero if the first of the grids is a single quad for each copy instead, see
+    /// [`ShapeQuad`](oneiroi_core::node::ShapeQuad).
+    pub quads: u32,
+    /// Where it is looked at from, see [`eye_of`](crate::eye_of).
+    pub eye: [f32; 4],
 }
 
 /// Where one of the [placed](oneiroi_core::node::Drawable::placed) values is.

@@ -288,6 +288,7 @@ impl Scene {
                 spheres: &self.spheres,
                 // Spheres go from pole to pole, which takes two steps.
                 detail: None,
+                quad: None,
                 slots: self.slots,
             },
             budget,
