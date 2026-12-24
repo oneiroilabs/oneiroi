@@ -22,7 +22,7 @@ use oneiroi::{
 };
 
 use super::{
-    ERROR, ShownId,
+    ERROR, SHADOW_ERROR, ShownId,
     passes::{Passes, Steps},
     shader,
     surface::{MOST_PIECES, Room, Surface},
@@ -384,15 +384,18 @@ impl Group {
             true => eye_of(camera),
             false => [0.0; 4],
         };
-        let views = [(camera, eye), (around_of(camera), [0.0; 4])];
-        let args = views.map(|(clip, eye)| LodArgs {
+        let views = [
+            (camera, eye, ERROR),
+            (around_of(camera), [0.0; 4], SHADOW_ERROR),
+        ];
+        let args = views.map(|(clip, eye, error)| LodArgs {
             view_projection: clip.to_cols_array_2d(),
             light: [0.0; 4],
             color: [0.0; 4],
             eye,
             world: [[0.0; 4]; 3],
             viewport: view.viewport,
-            error: ERROR,
+            error,
             offset: 0,
             max_level: MAX_LOD_LEVEL,
             debug: 0,

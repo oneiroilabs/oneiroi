@@ -5,6 +5,29 @@ What drawing our surfaces through Godot's own passes costs. Newest first.
 prototype are in `oneiroi-godot-spike/project` on the branch
 `claude/project-thread-ehlzpv`.
 
+## 2026-12-24: nodes which look alike are one draw
+
+RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release, sun with shadows, camera
+moving. `7dafd4a`, medians of 3 starts, in ms, Vulkan / D3D12. Before is `fc865a6`, where
+each node had draws of its own. A dash is 0.03 ms or less.
+
+| Scene | Frame | CPU viewport | GPU viewport | Detail | Depth | Shadow maps | Opaque | Draws |
+|---|---|---|---|---|---|---|---|---|
+| Nothing | 0.334 / 0.248 | 0.052 / 0.052 | 0.080 / 0.092 | - | - | - | - | |
+| 500 nodes with a sphere, before | 16.827 / 22.751 | 4.786 / 4.991 | 5.168 / 5.646 | 1.548 / 1.695 | 1.367 / 1.479 | 2.310 / 2.501 | 1.364 / 1.495 | 7500 |
+| 500 nodes with a sphere | 0.637 / 0.687 | 0.066 / 0.068 | 0.419 / 0.496 | 0.032 / 0.041 | 0.059 / 0.058 | 0.130 / 0.125 | 0.179 / 0.232 | 15 |
+| The same, all nodes moving | 0.752 / 0.769 | 0.066 / 0.071 | 0.418 / 0.495 | 0.032 / 0.040 | 0.058 / 0.058 | 0.129 / 0.124 | 0.177 / 0.231 | 15 |
+| 500 meshes of Godot | 1.146 / 1.181 | 0.134 / 0.142 | 0.961 / 1.031 | - | 0.234 / 0.231 | 0.273 / 0.265 | 0.397 / 0.446 | 2 |
+| The same, all nodes moving | 1.147 / 1.177 | 0.136 / 0.134 | 0.964 / 1.028 | - | 0.234 / 0.231 | 0.274 / 0.264 | 0.398 / 0.444 | 2 |
+| 2000 nodes with a sphere | 0.665 / 0.726 | 0.063 / 0.063 | 0.427 / 0.518 | 0.050 / 0.058 | 0.071 / 0.068 | 0.103 / 0.101 | 0.201 / 0.267 | 15 |
+| 2000 meshes of Godot | 2.772 / 2.766 | 0.264 / 0.271 | 2.546 / 2.596 | - | 0.744 / 0.752 | 0.378 / 0.377 | 1.352 / 1.367 | 2 |
+| One sphere which fills the picture, no shadows | 0.517 / 0.561 | 0.043 / 0.042 | 0.299 / 0.373 | - / 0.038 | 0.030 / 0.033 | - | 0.225 / 0.272 | 15 |
+| The same as a mesh of Godot | 0.416 / 0.457 | 0.039 / 0.039 | 0.235 / 0.311 | - | - | - | 0.183 / 0.233 | 1 |
+
+- A mesh of Godot has 4224 triangles at any distance, it has no levels of detail here.
+- A single node reads its place from the table as well. In the meadow the depth and opaque
+  passes take at most 2 % longer for it with Vulkan.
+
 ## 2026-12-24: shadows as coarse as what the camera sees
 
 RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release, a node for each graph, sun
@@ -26,8 +49,9 @@ less.
 - Triangles which throw shadows: palace 2.3 million before, 0.14 million after. Meadow
   2.5 million before, 1.3 million after. The camera sees 0.14 and 2.0 million. The meadow
   gains more than its triangles say. Why was not looked into with a capture.
-- These times allow shadows an error of one pixel. Since then it is half a pixel, like for
-  what is seen.
+- What throws shadows may be off by a pixel here. With half a pixel, like for what is
+  seen, the shadow maps of the meadow take 2.44 / 2.56 ms with 47 % more triangles
+  (`7dafd4a`).
 
 ## 2026-12-23: the prototype
 
