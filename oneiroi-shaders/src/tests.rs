@@ -315,3 +315,37 @@ fn host_light(base_color: vec3<f32>, metallic: f32, perceptual_roughness: f32,
         assert!(fragment.contains("host_light("));
     }
 }
+
+/// What casts shadows is as fine as the camera sees it at the same distance, whichever
+/// way it looks, also where the camera is scaled as in the space of a scaled node.
+#[test]
+fn shadows_are_as_fine_as_what_the_camera_sees() {
+    use glam::{Mat4, Vec3, Vec4};
+    let eye = Vec3::new(1.0, 2.0, 3.0);
+    let ahead = Vec3::new(-2.0, 1.0, 0.5).normalize();
+    let view = Mat4::look_at_rh(eye, eye + ahead, Vec3::Y);
+    let world = Mat4::from_scale(Vec3::splat(3.0));
+    let sees = Mat4::perspective_infinite_reverse_rh(0.8, 1.5, 0.1) * view * world;
+    let around = super::around_of(sees);
+    // As `lod_scale` and `around_away` have it.
+    let pixels = |position: Vec3| {
+        let away = (position + around.w_axis.truncate()).length();
+        around.y_axis.y / if around.w_axis.w > 0.0 { 1.0 } else { away }
+    };
+    let camera = |clip: Mat4, position: Vec3| {
+        let depth = clip * position.extend(1.0);
+        clip.row(1).truncate().length() / depth.w
+    };
+    for distance in [0.5, 4.0, 90.0] {
+        let there = (eye + ahead * distance) / 3.0;
+        let behind = (eye - ahead * distance) / 3.0;
+        let expected = camera(sees, there);
+        assert!((pixels(there) / expected - 1.0).abs() < 1e-3);
+        assert!((pixels(behind) / expected - 1.0).abs() < 1e-3);
+    }
+
+    let flat = Mat4::orthographic_rh(-2.0, 2.0, -1.0, 1.0, 10.0, 0.1) * view;
+    let around = super::around_of(flat);
+    assert_eq!(around.w_axis, Vec4::W);
+    assert!((around.y_axis.y - 1.0).abs() < 1e-6);
+}

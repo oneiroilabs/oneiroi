@@ -16,7 +16,8 @@ use oneiroi_core::{
 };
 
 use super::{
-    CLUSTER_COPIES, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
+    AROUND, CLUSTER_COPIES, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER,
+    WORKGROUPS_PER_ROW,
 };
 
 /// A shader which draws the elements of a [`Drawable`] type straight out
@@ -496,6 +497,39 @@ pub enum Culled {
 /// [`WORKGROUPS_PER_ROW`], and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
 pub fn cull(culled: Culled) -> Result<String, ShaderError> {
+    let wgsl = cull_with(culled, FRUSTUM, SEEN_FROM_FRONT);
+    validate("cull", &wgsl)?;
+    Ok(wgsl)
+}
+
+/// [`cull`] for copies which cast shadows into what the camera sees: only those too
+/// small to see are left out, as `view_projection` is
+/// [`around_of`](super::around_of) the camera. Those thinned out are the same the
+/// camera sees fewer of, so that their shadows fit them.
+pub fn cull_around() -> Result<String, ShaderError> {
+    let wgsl = cull_with(
+        Culled::Rows,
+        &format!("{FRUSTUM}{AROUND}"),
+        SEEN_FROM_ALL_SIDES,
+    );
+    validate("cull around", &wgsl)?;
+    Ok(wgsl)
+}
+
+/// How `cs_cull` finds how far away a copy is, `depth`, and `across`, how much of half
+/// the height of the screen something of length 1 takes at a depth of 1.
+const SEEN_FROM_FRONT: &str = "    if (outside(m, center, radius)) {
+        return none;
+    }
+    // How large it is on screen, where its center is in front.
+    let y = matrix_row(m, 1u);
+    let w = matrix_row(m, 3u);
+    let depth = dot(w.xyz, center) + w.w;
+    let across = length(y.xyz);";
+const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(m, center);
+    let across = m[1].y;";
+
+fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     let out = &mut wgsl;
@@ -565,7 +599,7 @@ pub fn cull(culled: Culled) -> Result<String, ShaderError> {
 {binding}
 
 {PCG}
-{FRUSTUM}
+{view}
 {THIN}
 const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
 {VISIBLE}
@@ -589,16 +623,10 @@ fn look_for(index: u32{parameter}) -> Visible {{
     var scale = abs(t.scale);
 {center}
     let m = args.view_projection;
-    if (outside(m, center, radius)) {{
-        return none;
-    }}
-    // How large it is on screen, where its center is in front.
-    let y = matrix_row(m, 1u);
-    let w = matrix_row(m, 3u);
-    let depth = dot(w.xyz, center) + w.w;
+{sight}
     var size = 1.0;
     if (depth > radius) {{
-        let pixels = radius * length(y.xyz) / depth * args.viewport.y;
+        let pixels = radius * across / depth * args.viewport.y;
         size = thinned_size(at, pixels);
         if (size <= 0.0 || pixels * size < args.min_pixels) {{
             return none;
@@ -633,8 +661,7 @@ fn cs_finish() {{
 }}
 ",
     );
-    validate("cull", &wgsl)?;
-    Ok(wgsl)
+    wgsl
 }
 
 /// What the shaders which go over the rows of copies read: bindings 0 to 2 of

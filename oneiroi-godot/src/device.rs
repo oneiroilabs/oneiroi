@@ -1,13 +1,16 @@
 //! Runs nodes on a `RenderingDevice` of Godot.
 
 mod arena;
-mod pipelines;
+pub(crate) mod pipelines;
 mod record;
 
 use std::{collections::HashMap, sync::Arc};
 
 use godot::{
-    classes::{RenderingDevice, rendering_device::Limit},
+    classes::{
+        RdUniform, RenderingDevice,
+        rendering_device::{Limit, UniformType},
+    },
     prelude::*,
 };
 use oneiroi::{
@@ -138,6 +141,15 @@ impl GodotExecutor {
         self.hand_over();
     }
 
+    pub(crate) fn rendering_device(&self) -> Gd<RenderingDevice> {
+        self.rd.clone()
+    }
+
+    /// How many words the arena has room for.
+    pub(crate) fn arena_words(&self) -> u64 {
+        self.arena.words()
+    }
+
     /// The buffer with all pages of the store. Another one once it had to
     /// grow, so it has to be asked for each time.
     pub fn arena(&self) -> Rid {
@@ -148,6 +160,15 @@ impl GodotExecutor {
     pub fn place(&self, handle: &Handle) -> Option<u32> {
         Some(self.arena.start(handle.page)? + handle.offset)
     }
+}
+
+/// What binds `resource` to `binding`.
+pub(crate) fn uniform(kind: UniformType, binding: u32, resource: Rid) -> Gd<RdUniform> {
+    let mut uniform = RdUniform::new_gd();
+    uniform.set_uniform_type(kind);
+    uniform.set_binding(binding as i32);
+    uniform.add_id(resource);
+    uniform
 }
 
 impl Device for GodotExecutor {

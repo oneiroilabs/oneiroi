@@ -25,6 +25,10 @@ impl Arena {
         self.buffer.unwrap_or(Rid::Invalid)
     }
 
+    pub fn words(&self) -> u64 {
+        self.words
+    }
+
     pub fn start(&self, page: u32) -> Option<u32> {
         self.starts.get(page as usize).copied().flatten()
     }

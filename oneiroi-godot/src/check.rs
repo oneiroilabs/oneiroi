@@ -1,5 +1,7 @@
 //! Checks what the nodes make on a device of Godot against the CPU.
 
+mod show;
+
 use godot::{classes::RenderingServer, prelude::*};
 use oneiroi::{
     device::Placing,

@@ -289,6 +289,24 @@ pub fn eye_of(view_projection: glam::Mat4) -> [f32; 4] {
     }
 }
 
+/// What the shaders for what casts shadows want as `view_projection`, see
+/// [`prepass_around`](super::LodShader::prepass_around) and
+/// [`cull_around`](super::cull_around), for a camera which sees `view_projection`: the
+/// way from it in the last column, whether it has no perspective behind that, and how
+/// large something is on its screen at a distance of 1.
+pub fn around_of(view_projection: glam::Mat4) -> glam::Mat4 {
+    let height = view_projection.row(1).truncate().length();
+    let depth = view_projection.row(3).truncate().length();
+    let [x, y, z, perspective] = eye_of(view_projection);
+    let (scale, from) = match perspective > 0.0 {
+        true => (height / depth, glam::Vec4::new(-x, -y, -z, 0.0)),
+        false => (height, glam::Vec4::W),
+    };
+    let mut around = glam::Mat4::from_scale(glam::Vec3::splat(scale));
+    around.w_axis = from;
+    around
+}
+
 /// How many words a record of the LOD prepass has: the patch, which piece
 /// of it, how fine it is drawn (its [`Lod`](super::draw_lod)), and the
 /// bucket it is drawn in, `batch * LOD_BUCKETS + bucket`.

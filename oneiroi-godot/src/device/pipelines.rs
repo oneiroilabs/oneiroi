@@ -19,7 +19,7 @@ use super::GodotExecutor;
 /// A shader with one entry point and its pipeline: a shader of Godot has only one
 /// for each stage.
 #[derive(Clone, Copy)]
-pub(super) struct Pass {
+pub(crate) struct Pass {
     pub shader: Rid,
     pub pipeline: Rid,
 }
@@ -104,6 +104,23 @@ fn passes(
         }
     }
     Ok(passes)
+}
+
+/// A pass for each of `names`, the entry points of `wgsl`.
+pub(crate) fn entries<const N: usize>(
+    rd: &mut Gd<RenderingDevice>,
+    name: &'static str,
+    wgsl: &str,
+    names: [&str; N],
+) -> Result<[Pass; N], ShaderError> {
+    let passes = passes(
+        rd,
+        name,
+        wgsl,
+        names.iter().map(|name| Some((*name).into())),
+    )?;
+    let passes: Vec<Pass> = passes.into_iter().flatten().collect();
+    Ok(passes.try_into().ok().expect("one for each"))
 }
 
 fn build(rd: &mut Gd<RenderingDevice>, node: &'static NodeDef) -> Built {
