@@ -430,3 +430,38 @@ fn a_slice_stays_while_its_instance_holds_it() {
         }
     }
 }
+
+/// A graph whose output is a slice may be used by another one, whose nodes read it.
+#[test]
+fn a_node_reads_a_slice() {
+    // Of a join itself, and of what a node made of one.
+    for (through_a_node, batches) in [(false, 1), (true, 2)] {
+        let mut b = ProgramBuilder::new("slices");
+        let one = b.param::<f32>("one", &[1., 2.]);
+        let two = b.param::<f32>("two", &[3., 4., 5.]);
+        let by = b.constant::<f32>(&[10.]);
+        let (mut value, starts) = b.join_starts(&[one, two]).unwrap();
+        if through_a_node {
+            value = b.node(&OFFSET, &[value, by]).unwrap()[0];
+        }
+        let slice = b.slice(value, starts, 1..2);
+        let read = b.node(&SCALE, &[slice, by]).unwrap()[0];
+        b.output("read", read);
+        // A join of a slice as well.
+        let joined = b.join(&[slice, read]).unwrap();
+        let shifted = b.node(&OFFSET, &[joined, by]).unwrap()[0];
+        b.output("shifted", shifted);
+
+        let mut engine = Engine::new(Batches::default());
+        let id = engine.add_program(b.finish());
+        let mut instance = engine.instantiate(id);
+        engine.evaluate([&mut instance]);
+        let two = [3., 4., 5.].map(|value| value + if through_a_node { 10. } else { 0. });
+        let scaled = two.map(|value| value * 10.);
+        assert_eq!(engine.read::<f32>(&instance, "read"), Some(&scaled[..]));
+        let shifted: Vec<f32> = two.iter().chain(&scaled).map(|v| v + 10.).collect();
+        assert_eq!(engine.read::<f32>(&instance, "shifted"), Some(&shifted[..]));
+        // The slice does not wait for a batch of its own.
+        assert_eq!(engine.executor().batches, batches + 1);
+    }
+}

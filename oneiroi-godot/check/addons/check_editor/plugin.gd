@@ -161,6 +161,7 @@ func run() -> void:
 	check(not popup.visible, "nothing is asked anymore")
 
 	await names_and_copies(editor)
+	await curves(editor)
 
 	DirAccess.remove_absolute(FILE)
 	DirAccess.remove_absolute("res://check_editor.tscn")
@@ -304,6 +305,85 @@ func names_and_copies(editor: GraphEdit) -> void:
 	check(not gone in library.graphs(), "a graph is deleted")
 
 
+# A curve drawn at an input, in the inspector.
+func curves(editor: GraphEdit) -> void:
+	var library: Resource = EditorInterface.get_edited_scene_root().get_node("Fence").library
+	var sweep: int = editor.add("Sweep", Vector2(0, -400))
+	var saved: String = library.json
+	editor.node_selected.emit(editor.get_node(str(sweep)))
+	await frames(10)
+	var inspector := EditorInterface.get_inspector()
+	var values := inspector.get_edited_object()
+	var history := EditorInterface.get_editor_undo_redo()
+	var undo := history.get_history_undo_redo(history.get_object_history_id(values))
+	same(values.get("Scale"), PackedVector2Array(), "no curve is drawn yet")
+	row_of(inspector, "Scale").find_children("*", "Button", true, false).filter(func(button: Button) -> bool: return button.text == "Draw a curve")[0].pressed.emit()
+	await frames(10)
+	same(values.get("Scale"), PackedVector2Array([Vector2(0, 1), Vector2(1, 1)]), "it starts flat")
+	check("Scale interpolation" in properties(values), "how it goes from point to point can be picked")
+	var flat: String = library.json
+	check(flat != saved, "it is in the library")
+
+	# With the mouse: a new point in the middle, pulled down in the same drag.
+	var curve: Control = row_of(inspector, "Scale").find_children("*", "OneiroiCurve", true, false)[0]
+	inspector.ensure_control_visible(curve)
+	await frames(5)
+	var middle := curve.get_global_rect().get_center()
+	await drag(middle, middle + Vector2(0, 20), 1.0)
+	await frames(5)
+	var points: PackedVector2Array = values.get("Scale")
+	same(points.size(), 3, "a click adds a point")
+	check(points.size() == 3 and points[1].x > 0.45 and points[1].x < 0.55 and points[1].y < 0.4, "which is dragged down: %s" % points)
+	if OS.get_cmdline_user_args().size() > 1:
+		await frames(60)
+		get_viewport().get_texture().get_image().save_png(OS.get_cmdline_user_args()[1].replace(".png", "-curve.png"))
+	undo.undo()
+	await frames(5)
+	same(library.json, flat, "the whole drag is one step")
+	undo.redo()
+	await frames(5)
+	values.set("Scale interpolation", 1)
+	# The inspector only looks for what changed a few times each second.
+	await get_tree().create_timer(1.0).timeout
+	same(values.get("Scale"), points, "another interpolation keeps the points")
+	# The point in the middle is lower than the click which made it.
+	await click(middle + Vector2(0, 20), MOUSE_BUTTON_RIGHT)
+	await frames(5)
+	same(values.get("Scale").size(), 2, "the right button takes a point out")
+	# Beyond the graph, where the point stays as far as the mouse went.
+	var height := curve.size.y - 20 * EditorInterface.get_editor_scale()
+	await drag(middle, middle - Vector2(0, 2 * height), 1.0)
+	await frames(5)
+	var far: PackedVector2Array = values.get("Scale")
+	check(far.size() == 3 and absf(far[1].y - 2.5) < 0.05, "a point is dragged out of the graph: %s" % far)
+	undo.undo()
+	await frames(5)
+	values.set("Scale", PackedVector2Array())
+	await frames(5)
+	same(library.json, saved, "without points there is no curve")
+	undo.undo()
+	await frames(5)
+	same(values.get("Scale"), points, "taking a point out is a step of its own")
+
+
+func row_of(inspector: EditorInspector, property: String) -> EditorProperty:
+	for row: EditorProperty in inspector.find_children("*", "OneiroiCurveProperty", true, false):
+		if row.get_edited_property() == property:
+			return row
+	return null
+
+
+func click(at: Vector2, button: MouseButton) -> void:
+	for pressed in [true, false]:
+		var event := InputEventMouseButton.new()
+		event.button_index = button
+		event.pressed = pressed
+		event.position = at
+		event.global_position = at
+		get_viewport().push_input(event)
+		await frames(1)
+
+
 func pick(editor: GraphEdit, picked: Array) -> void:
 	for name in nodes(editor):
 		editor.get_node(str(name)).selected = name in picked
@@ -350,7 +430,8 @@ func pin(editor: GraphEdit, id: int, input: bool, port: int) -> Vector2:
 	return node.get_global_transform() * at
 
 
-func drag(from: Vector2, to: Vector2) -> void:
+# With a `rest` in seconds on the way.
+func drag(from: Vector2, to: Vector2, rest := 0.0) -> void:
 	for step in 6:
 		var event: InputEventMouse
 		if step == 0 or step == 5:
@@ -365,6 +446,8 @@ func drag(from: Vector2, to: Vector2) -> void:
 		event.global_position = event.position
 		get_viewport().push_input(event)
 		await frames(1)
+		if step == 2 and rest > 0:
+			await get_tree().create_timer(rest).timeout
 
 
 func nodes(editor: GraphEdit) -> Array:

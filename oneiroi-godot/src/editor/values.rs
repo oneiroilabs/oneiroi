@@ -6,10 +6,13 @@ use godot::{
     prelude::*,
     register::info::{PropertyHint, PropertyHintInfo, PropertyInfo, PropertyUsageFlags},
 };
-use oneiroi::{graph::NodeId, material::IMAGE};
-use oneiroi_document::{Document, Host, PortView, Target};
+use oneiroi::{graph::NodeId, material::IMAGE, nodes::curve::curve2d::INTERPOLATIONS};
+use oneiroi_document::{CurveDrawing, Document, Host, PortView, Target};
 
-use super::graph::OneiroiGraphEditor;
+use super::{
+    curve::{array_of, points_of},
+    graph::OneiroiGraphEditor,
+};
 use crate::{library::OneiroiLibrary, param::Param};
 
 const RES: &str = "res://";
@@ -20,6 +23,10 @@ enum Field {
     Numbers(Param),
     /// The path of an image, relative to the project.
     Image,
+    /// The points of a curve, none while none is drawn.
+    Curve,
+    /// How the curve right at an input gets from point to point.
+    Bend,
 }
 
 #[derive(Clone, PartialEq)]
@@ -36,6 +43,7 @@ enum Held {
     Words(Vec<u32>),
     /// Of a file, relative to the project.
     Path(String),
+    Drawing(CurveDrawing),
 }
 
 /// A node of a graph for the inspector of Godot, which also takes back what is changed
@@ -56,6 +64,12 @@ pub struct OneiroiNodeValues {
     held: Vec<Held>,
 }
 
+const NO_CURVE: CurveDrawing = CurveDrawing {
+    points: Vec::new(),
+    interpolation: 0,
+    inline: true,
+};
+
 /// What nothing is linked to and somebody can type in.
 fn entries<H: Host>(document: &Document<H>, node: NodeId) -> (Vec<Entry>, Vec<Held>) {
     let Some(view) = document.view(node) else {
@@ -71,7 +85,38 @@ fn entries<H: Host>(document: &Document<H>, node: NodeId) -> (Vec<Entry>, Vec<He
     for port in ports {
         *labels.entry(&port.label).or_default() += 1;
     }
+    // Two inputs with the same label can still be told apart.
+    let name = |port: &PortView| match !port.label.is_empty() && labels[&*port.label] == 1 {
+        true => port.label.replace('/', " "),
+        false => port.name.clone(),
+    };
+    let curve = |port: &PortView| {
+        let drawing = document.curve_drawing(node, &port.name);
+        if input || (drawing.is_none() && !document.can_draw_curve(node, &port.name)) {
+            return None;
+        }
+        let entry = |name: String, field| Entry {
+            name,
+            section: port.section,
+            target: target(node, port.name.clone()),
+            field,
+        };
+        let points = entry(name(port), Field::Curve);
+        // A node which is a curve has an input for it.
+        let bend = drawing.as_ref().filter(|drawing| drawing.inline);
+        let bend = bend.map(|_| entry(format!("{} interpolation", name(port)), Field::Bend));
+        let drawing = drawing.unwrap_or(NO_CURVE);
+        let entries = [Some(points), bend].into_iter().flatten();
+        Some(
+            entries
+                .map(|entry| (entry, Held::Drawing(drawing.clone())))
+                .collect::<Vec<_>>(),
+        )
+    };
     let entry = |port: &PortView| {
+        if let Some(curve) = curve(port) {
+            return Some(curve);
+        }
         let target = target(node, port.name.clone());
         let (field, held) = match port.typed() {
             Some(ty) if ty == IMAGE && !input => {
@@ -91,18 +136,14 @@ fn entries<H: Host>(document: &Document<H>, node: NodeId) -> (Vec<Entry>, Vec<He
             }
         };
         let entry = Entry {
-            // Two inputs with the same label can still be told apart.
-            name: match !port.label.is_empty() && labels[&*port.label] == 1 {
-                true => port.label.replace('/', " "),
-                false => port.name.clone(),
-            },
+            name: name(port),
             section: port.section,
             target,
             field,
         };
-        Some((entry, held))
+        Some(vec![(entry, held)])
     };
-    ports.iter().filter_map(entry).unzip()
+    ports.iter().filter_map(entry).flatten().unzip()
 }
 
 impl OneiroiNodeValues {
@@ -152,6 +193,19 @@ impl OneiroiNodeValues {
         }
     }
 
+    pub fn is_curve(&self, property: &StringName) -> bool {
+        let at = self.at(property);
+        at.is_some_and(|at| self.entries[at].field == Field::Curve)
+    }
+
+    /// The curve drawn there, if there is one.
+    pub fn drawing(&self, property: &StringName) -> Option<CurveDrawing> {
+        match &self.held[self.at(property)?] {
+            Held::Drawing(drawing) if !drawing.points.is_empty() => Some(drawing.clone()),
+            Held::Drawing(_) | Held::Words(_) | Held::Path(_) => None,
+        }
+    }
+
     /// Which entry it is.
     fn at(&self, property: &StringName) -> Option<usize> {
         let mut entries = self.entries.iter();
@@ -179,6 +233,23 @@ impl IRefCounted for OneiroiNodeValues {
             let name = &entry.name;
             properties.push(match &entry.field {
                 Field::Numbers(param) => param.info(name, false),
+                Field::Curve => PropertyInfo {
+                    variant_type: VariantType::PACKED_VECTOR2_ARRAY,
+                    class_name: StringName::default(),
+                    property_name: StringName::from(name),
+                    hint_info: PropertyHintInfo::none(),
+                    usage: PropertyUsageFlags::EDITOR,
+                },
+                Field::Bend => PropertyInfo {
+                    variant_type: VariantType::INT,
+                    class_name: StringName::default(),
+                    property_name: StringName::from(name),
+                    hint_info: PropertyHintInfo {
+                        hint: PropertyHint::ENUM,
+                        hint_string: GString::from(&INTERPOLATIONS.join(",")),
+                    },
+                    usage: PropertyUsageFlags::EDITOR,
+                },
                 Field::Image => PropertyInfo {
                     variant_type: VariantType::STRING,
                     class_name: StringName::default(),
@@ -204,7 +275,12 @@ impl IRefCounted for OneiroiNodeValues {
                 true => GString::new().to_variant(),
                 false => format!("{RES}{path}").to_variant(),
             }),
-            (Field::Numbers(_), Held::Path(_)) | (Field::Image, Held::Words(_)) => None,
+            (Field::Curve, Held::Drawing(drawing)) => Some(array_of(&drawing.points).to_variant()),
+            (Field::Bend, Held::Drawing(drawing)) => {
+                Some((drawing.interpolation as i64).to_variant())
+            }
+            // Each is held as its field says.
+            (Field::Numbers(_) | Field::Image | Field::Curve | Field::Bend, _) => None,
         }
     }
 
@@ -213,7 +289,23 @@ impl IRefCounted for OneiroiNodeValues {
             return false;
         };
         let entry = &self.entries[at];
+        let drawn = || match &self.held[at] {
+            Held::Drawing(drawing) => Some(drawing.clone()),
+            Held::Words(_) | Held::Path(_) => None,
+        };
         let held = match &entry.field {
+            Field::Curve => drawn().and_then(|drawing| {
+                let points = value.try_to::<PackedVector2Array>().ok()?;
+                let points = points_of(&points);
+                Some(Held::Drawing(CurveDrawing { points, ..drawing }))
+            }),
+            Field::Bend => drawn().and_then(|drawing| {
+                let interpolation = usize::try_from(value.try_to::<i64>().ok()?).ok()?;
+                Some(Held::Drawing(CurveDrawing {
+                    interpolation,
+                    ..drawing
+                }))
+            }),
             Field::Numbers(param) => param.words(&value).map(Held::Words),
             Field::Image => value.try_to::<GString>().ok().map(|path| {
                 let path = path.to_string();
@@ -242,6 +334,7 @@ impl IRefCounted for OneiroiNodeValues {
             }
             (_, Held::Words(words)) => editor.set_words(&entry.target, words),
             (_, Held::Path(path)) => editor.set_image(&entry.target, path),
+            (_, Held::Drawing(drawing)) => editor.set_curve(&entry.target, drawing),
         };
         editor.inspect(self.to_gd());
         drop(editor);
@@ -252,11 +345,16 @@ impl IRefCounted for OneiroiNodeValues {
     }
 
     fn on_property_get_revert(&self, property: StringName) -> Option<Variant> {
-        let entry = &self.entries[self.at(&property)?];
+        let at = self.at(&property)?;
+        let entry = &self.entries[at];
+        // One right at an input can be taken away.
+        let inline = matches!(&self.held[at], Held::Drawing(drawing) if drawing.inline);
         match (&entry.field, &entry.target) {
             (Field::Numbers(param), Target::Input(..)) => Some(param.default()),
             (Field::Image, _) => Some(GString::new().to_variant()),
-            (Field::Numbers(_), Target::Param(_)) => None,
+            (Field::Curve, _) if inline => Some(PackedVector2Array::new().to_variant()),
+            (Field::Bend, _) => Some(0i64.to_variant()),
+            (Field::Numbers(_) | Field::Curve, _) => None,
         }
     }
 }
