@@ -218,6 +218,20 @@ rows of one tree and a row for where each tree stands**.
 Values just below the limit keep their rows, which is why the first forest takes more
 than the second.
 
+On an RX 7800 XT at held clocks, against a row for each copy:
+
+| Scene | Culling before | After | Frame before | After |
+|---|---:|---:|---:|---:|
+| Forest from above | 210 µs | 182 µs | 3.06 ms | 3.04 ms |
+| Forest close by | 226 µs | 188 µs | 4.67 ms | 4.60 ms |
+| Meadow | 59 µs | 56 µs | 1.06 ms | 1.06 ms |
+| Palace | 64 µs | 61 µs | 0.225 ms | 0.222 ms |
+
+The split and the look of the palace take 0.5 µs longer each. Captures show the same
+waves, but up to 4 more registers. That is most likely the branch for places in the
+shaders which draw, which is there whether copies are places or not. The culling
+saves three times as much in the palace.
+
 The lists of visible copies still have room for all of them, 16 bytes for each and view.
 
 ## Values larger than a binding
