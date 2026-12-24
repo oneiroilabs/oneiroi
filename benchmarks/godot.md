@@ -25,8 +25,25 @@ each node had draws of its own. A dash is 0.03 ms or less.
 | The same as a mesh of Godot | 0.416 / 0.457 | 0.039 / 0.039 | 0.235 / 0.311 | - | - | - | 0.183 / 0.233 | 1 |
 
 - A mesh of Godot has 4224 triangles at any distance, it has no levels of detail here.
-- A single node reads its place from the table as well. In the meadow the depth and opaque
-  passes take at most 2 % longer for it with Vulkan.
+
+A single node reads its place from the table as well. What that costs, `76d419d` without
+and `3d8f3fb` with the table, medians of 3 starts taking turns, the same triangles:
+
+| Scene | | Frame | CPU viewport | GPU viewport | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|---|---|---|
+| Palace, camera moving | without | 1.059 / 1.201 | 0.298 / 0.298 | 0.631 / 0.798 | 0.105 / 0.113 | 0.069 / 0.065 | 0.188 / 0.266 | 0.318 / 0.382 |
+| | with | 0.938 / 1.166 | 0.249 / 0.246 | 0.666 / 0.807 | 0.102 / 0.108 | 0.069 / 0.077 | 0.222 / 0.274 | 0.320 / 0.378 |
+| Palace, still | without | 0.788 / 0.964 | 0.294 / 0.291 | 0.660 / 0.812 | - | 0.069 / 0.113 | 0.185 / 0.237 | 0.356 / 0.381 |
+| | with | 0.782 / 0.912 | 0.247 / 0.243 | 0.661 / 0.761 | - | 0.069 / 0.091 | 0.189 / 0.218 | 0.351 / 0.376 |
+| Meadow, camera moving | without | 6.202 / 6.160 | 0.322 / 0.304 | 4.030 / 3.954 | 1.978 / 1.927 | 0.642 / 0.666 | 1.711 / 1.592 | 1.602 / 1.591 |
+| | with | 6.342 / 6.500 | 0.224 / 0.224 | 4.100 / 4.211 | 2.069 / 2.040 | 0.651 / 0.730 | 1.720 / 1.749 | 1.652 / 1.625 |
+| Meadow, still | without | 4.350 / 4.201 | 0.303 / 0.303 | 4.190 / 4.033 | - | 0.659 / 0.638 | 1.771 / 1.630 | 1.638 / 1.616 |
+| | with | 4.341 / 4.449 | 0.220 / 0.220 | 4.192 / 4.283 | - | 0.661 / 0.689 | 1.754 / 1.780 | 1.672 / 1.656 |
+
+- The meadow loses 5 % of Detail, and with D3D12 about 10 % of Depth and Shadow maps.
+- Our own renderer shares these shaders and did not change: `7dafd4a` against main
+  (`be3ead0`), 8 frames of `oneiroi-perf check` with held clocks within 0.3 %, and none of
+  the 116 edits of `oneiroi-bench`.
 
 ## 2026-12-24: shadows as coarse as what the camera sees
 
