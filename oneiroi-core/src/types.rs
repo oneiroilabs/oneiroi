@@ -365,6 +365,8 @@ pub struct CopyRow {
 /// behind them the rows of a single block. See [`CopyTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CopyTotal {
+    /// Of all copies. `u32::MAX` if there are more: a billion bricks of a dozen elements
+    /// are drawn all the same, only nothing can repeat the brick for each of them.
     pub elements: u32,
     pub block_rows: u32,
     pub block_elements: u32,
@@ -388,7 +390,7 @@ impl CopyTotal {
     /// `count` times the copies of `block`, one after the other.
     pub fn repeated(count: u32, block: CopyTotal, rows: u32) -> Self {
         Self {
-            elements: count * block.elements,
+            elements: count.saturating_mul(block.elements),
             block_rows: rows,
             block_elements: block.elements,
             places: 0,
@@ -399,7 +401,7 @@ impl CopyTotal {
     pub fn copies(&self, rows: u32) -> u32 {
         match self.places {
             0 => rows,
-            places => places * self.block_rows,
+            places => places.saturating_mul(self.block_rows),
         }
     }
 
@@ -471,7 +473,8 @@ impl CopyRow {
         CopyRow {
             transform: self.transform.then(&row.transform),
             group: row.group,
-            first: self.first + row.first,
+            // Goes around for more elements than can be counted, as on the GPU.
+            first: self.first.wrapping_add(row.first),
         }
     }
 }
