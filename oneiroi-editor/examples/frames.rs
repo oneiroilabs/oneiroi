@@ -300,8 +300,9 @@ fn main() {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    let edits = std::env::var_os("EDITS").is_some();
     let hold = Hold::asked();
-    let Some(document) = open(&graph) else {
+    let Some(mut document) = open(&graph) else {
         let graphs = Document::example().graphs();
         eprintln!("there is no graph `{graph}`: {FOREST:?}, {graphs:?}");
         std::process::exit(2);
@@ -341,6 +342,10 @@ fn main() {
         queue,
     };
     bench.settle(view);
+    if edits {
+        edit(&mut bench, &mut document);
+        return;
+    }
     if let Some(hold) = hold {
         hold.draw(|| bench.frame());
         return;
@@ -358,5 +363,58 @@ fn main() {
     println!("{:?} triangles", session.triangles);
     if let Some(file) = std::env::var_os(TIMES) {
         times.save(file.as_ref()).expect("the times can be written");
+    }
+}
+
+/// Drags a number, and waits after each step until the picture is of it and its shadow
+/// map and camera fit.
+fn edit(bench: &mut Bench, document: &mut Document) {
+    let nodes: Vec<_> = document.graph().nodes().map(|(id, _)| id).collect();
+    let ports = ["spacing", "radius", "height", "width"];
+    let mut all = ports.iter().flat_map(|port| nodes.iter().map(move |node| (*node, *port)));
+    let (node, port) = all
+        .find(|(node, port)| document.set_input(*node, port, "1.01"))
+        .expect("there is a number");
+    let (mut firsts, mut wholes, mut frames, mut read) = (vec![], vec![], vec![], vec![]);
+    for step in 0..80 {
+        let start = Instant::now();
+        assert!(document.set_input(node, port, &format!("{}", 1.0 + 0.001 * step as f32)));
+        bench.frame();
+        firsts.push(start.elapsed().as_secs_f64() * 1e3);
+        let mut count = 1;
+        {
+            let mut session = bench.preview.session.lock().unwrap();
+            session.bounds();
+            let oneiroi_editor::session::PreviewContent::Items(drawn) = session.scene().shown.clone()
+            else {
+                panic!("it can be drawn");
+            };
+            let store = session.engine_mut().store();
+            let away = drawn.iter().filter(|drawn| !store.is_resident(drawn.key));
+            let words = away.filter_map(|drawn| store.get(drawn.key)).map(|at| at.len as u64);
+            read.push(words.sum::<u64>() as f64 * 4.0 / 1e6);
+        }
+        loop {
+            let mut session = bench.preview.session.lock().unwrap();
+            if session.bounds().is_some() && !session.awaiting() {
+                break;
+            }
+            drop(session);
+            bench.frame();
+            count += 1;
+        }
+        wholes.push(start.elapsed().as_secs_f64() * 1e3);
+        frames.push(count as f64);
+    }
+    let port = format!("{port} of {:?}", document.graph().node(node).unwrap().kind);
+    println!("dragging {port}");
+    for (what, mut values) in [
+        ("first frame ms", firsts),
+        ("until all fits ms", wholes),
+        ("frames until all fits", frames),
+        ("MB only the GPU has", read),
+    ] {
+        values.sort_by(f64::total_cmp);
+        println!("  {what}: {:.3} (p95 {:.3})", values[40], values[76]);
     }
 }
