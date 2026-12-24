@@ -101,6 +101,7 @@ pub fn scatter(source: &Drawable) -> Result<String, ShaderError> {
     viewport: vec2<f32>,
     fade: f32,
     min_pixels: f32,
+    sight: Sight,
     offset: u32,
     elements: u32,
     capacity: u32,

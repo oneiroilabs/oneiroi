@@ -1,7 +1,7 @@
 //! Finding the copies worth drawing.
 
 use oneiroi_core::wgsl::ShaderError;
-use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, VISIBLE_HEADER};
+use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, Sight, VISIBLE_HEADER, share_of};
 
 use super::{
     DrawStage,
@@ -242,7 +242,8 @@ impl DrawStage {
             places_offset: copied.places_offset,
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
-            _padding: 0,
+            share: share_of(copied.rows_each),
+            sight: Sight::of(preparing.view.view_projection),
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.cull.as_ref().expect("the view waited for it");

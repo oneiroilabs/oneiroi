@@ -1,18 +1,19 @@
-fn matrix_row(m: mat4x4<f32>, i: u32) -> vec4<f32> {
-    return vec4<f32>(m[0][i], m[1][i], m[2][i], m[3][i]);
+// How far the planes beside, above and below what the camera sees reach for each unit of
+// space, and how long the rows for x, y and w of its matrix are.
+struct Sight {
+    sides: vec4<f32>,
+    lengths: vec3<f32>,
 }
 
-// Whether a sphere is entirely beyond a plane of what the camera sees.
-fn beyond(plane: vec4<f32>, center: vec3<f32>, radius: f32) -> bool {
-    return dot(plane.xyz, center) + plane.w < -radius * length(plane.xyz);
+// Where something is on screen: x, y and w of `view_projection * center`. All of what
+// is asked about a sphere starts from it, and from how long the rows of the matrix are:
+// those are the same for every copy, so they come with the arguments.
+fn sight_of(center: vec3<f32>) -> vec3<f32> {
+    return (args.view_projection * vec4<f32>(center, 1.0)).xyw;
 }
 
-// Whether a sphere is entirely beside what is seen through `m`.
-fn outside(m: mat4x4<f32>, center: vec3<f32>, radius: f32) -> bool {
-    let x = matrix_row(m, 0u);
-    let y = matrix_row(m, 1u);
-    let w = matrix_row(m, 3u);
-    return beyond(w + x, center, radius) || beyond(w - x, center, radius)
-        || beyond(w + y, center, radius) || beyond(w - y, center, radius)
-        || beyond(w, center, radius);
+// Whether a sphere around what is at `at` is entirely beside what the camera sees.
+fn outside(at: vec3<f32>, radius: f32) -> bool {
+    let sides = vec4<f32>(at.z + at.x, at.z - at.x, at.z + at.y, at.z - at.y);
+    return any(sides < -radius * args.sight.sides) || at.z < -radius * args.sight.lengths.z;
 }

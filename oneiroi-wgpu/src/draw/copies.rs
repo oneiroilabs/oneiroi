@@ -5,7 +5,7 @@ use oneiroi_core::{
     store::{Handle, MOST_BOUND_WORDS},
     types::{CopyRow, DataType},
 };
-use oneiroi_shaders::{CLUSTER_COPIES, CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS};
+use oneiroi_shaders::{CLUSTER_COPIES, CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS, share_of};
 
 use crate::images::ImageId;
 
@@ -330,7 +330,8 @@ impl DrawStage {
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
             full: (copied.in_groups == copied.slots * copied.group_count.max(1)) as u32,
-            _padding: [0; 2],
+            share: share_of(copied.rows_each),
+            _padding: 0,
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let culling = self.views[preparing.index]

@@ -9,7 +9,7 @@ use oneiroi_core::{
 };
 use oneiroi_shaders::{
     SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
-    SCATTER_TILES_ARGS, ScatterArgs, scatter_words,
+    SCATTER_TILES_ARGS, ScatterArgs, Sight, scatter_words,
 };
 
 use super::{
@@ -263,6 +263,7 @@ impl DrawStage {
             viewport: preparing.viewport(),
             fade: scattered.fade,
             min_pixels: scattered.min_pixels,
+            sight: Sight::of(preparing.view.view_projection),
             offset: scattered.elements.1.offset,
             elements,
             capacity: scattering.capacity,

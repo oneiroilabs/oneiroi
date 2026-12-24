@@ -31,6 +31,8 @@ struct CopyArgs {
     rows_each: u32,
     // Whether every group has as many elements as the longest.
     full: u32,
+    // One divided by `rows_each`, see `share_of`.
+    share: f32,
 }
 
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;

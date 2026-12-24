@@ -9,16 +9,9 @@
 // `fade` is scaled up for the next frame, and slowly down again when
 // there is room to spare: the GPU keeps to its budget on its own.
 
-// How far in front of the camera a point is, along what it looks at.
-fn depth_of(p: vec3<f32>) -> f32 {
-    let w = matrix_row(args.view_projection, 3u);
-    return dot(w.xyz, p) + w.w;
-}
-
 // How many pixels `size` is across at `depth`.
 fn pixels(size: f32, depth: f32) -> f32 {
-    let y = matrix_row(args.view_projection, 1u);
-    return size * length(y.xyz) / max(depth, 1e-6) * args.viewport.y * 0.5;
+    return size * args.sight.lengths.y / max(depth, 1e-6) * args.viewport.y * 0.5;
 }
 
 // How far apart, in the world, the points of level 0 of a cell are.
@@ -111,10 +104,11 @@ fn cs_elements(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_in
             radius = max(radius, distance(p, center));
         }
         radius = radius * 1.25 + reach;
-        if (outside(args.view_projection, center, radius)) {
+        let seen = sight_of(center);
+        if (outside(seen, radius)) {
             continue;
         }
-        let top = levels_at(recipe, depth_of(center) - radius);
+        let top = levels_at(recipe, seen.z - radius);
         if (!(top > 0.0)) {
             continue;
         }
@@ -236,8 +230,9 @@ fn cs_cells(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoc
             radius = max(radius, distance(p, center));
         }
         radius = radius * 1.25 + args.reach * abs(scale_of(index));
-        if (!outside(args.view_projection, center, radius)) {
-            let levels = levels_at(recipe, depth_of(center) - radius);
+        let seen = sight_of(center);
+        if (!outside(seen, radius)) {
+            let levels = levels_at(recipe, seen.z - radius);
             if (levels > f32(split)) {
                 below = min(top, u32(ceil(min(levels, 64.0)))) - split + 1u;
             }
@@ -326,7 +321,8 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     let frame = distribute_frame(index, candidate.p);
     // Kept where its level is coarse enough, growing in over the last
     // level.
-    let grown = clamp(levels_at(recipe, depth_of(frame.position)) - f32(level), 0.0, 1.0);
+    let seen = sight_of(frame.position);
+    let grown = clamp(levels_at(recipe, seen.z) - f32(level), 0.0, 1.0);
     if (!(grown > 0.0)) {
         return none;
     }
@@ -334,11 +330,10 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     let hash = pcg(candidate.hash ^ random.seed);
     let scale = varied_scale(scale_of(index), random.scale, hash) * smoothstep(0.0, 1.0, grown);
     let radius = args.reach * abs(scale) * 1.1 + 1e-4;
-    if (outside(args.view_projection, frame.position, radius)) {
+    if (outside(seen, radius)) {
         return none;
     }
-    let depth = depth_of(frame.position);
-    if (depth > radius && pixels(radius * 2.0, depth) < args.min_pixels) {
+    if (seen.z > radius && pixels(radius * 2.0, seen.z) < args.min_pixels) {
         return none;
     }
     atomicAdd(&work[WANTED], 1u);
@@ -354,7 +349,7 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
         hash,
     );
     let number = candidate.hash;
-    let list = visible_list(frame.position, radius, abs(scale));
+    let list = visible_list(seen, radius, abs(scale));
     for (var g = 0u; g < args.groups; g++) {
         write_row(first + g, rotation, frame.position, scale, g, number + g);
     }

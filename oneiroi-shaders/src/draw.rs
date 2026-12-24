@@ -317,8 +317,9 @@ fn copy_row(index: u32) -> {row} {{
     if (block == 0u) {{
         return copy_row_at(copy_args.rows_offset + index * {row_words}u);
     }}
-    let place = copy_row_at(copy_args.places_offset + index / block * {row_words}u);
-    let row = copy_row_at(copy_args.rows_offset + index % block * {row_words}u);
+    let at = u32((f32(index) + 0.5) * copy_args.share);
+    let place = copy_row_at(copy_args.places_offset + at * {row_words}u);
+    let row = copy_row_at(copy_args.rows_offset + (index - at * block) * {row_words}u);
     return {row}(similarity_then(place.transform, row.transform), row.group, 0u);
 }}
 
@@ -518,7 +519,7 @@ pub enum Culled {
 /// [`WORKGROUPS_PER_ROW`], and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
 pub fn cull(culled: Culled) -> Result<String, ShaderError> {
-    let wgsl = cull_with(culled, FRUSTUM, SEEN_FROM_FRONT);
+    let wgsl = cull_with(culled, "", SEEN_FROM_FRONT);
     validate("cull", &wgsl)?;
     Ok(wgsl)
 }
@@ -528,27 +529,21 @@ pub fn cull(culled: Culled) -> Result<String, ShaderError> {
 /// [`around_of`](super::around_of) the camera. Those thinned out are the same the
 /// camera sees fewer of, so that their shadows fit them.
 pub fn cull_around() -> Result<String, ShaderError> {
-    let wgsl = cull_with(
-        Culled::Placed,
-        &format!("{FRUSTUM}{AROUND}"),
-        SEEN_FROM_ALL_SIDES,
-    );
+    let wgsl = cull_with(Culled::Placed, AROUND, SEEN_FROM_ALL_SIDES);
     validate("cull around", &wgsl)?;
     Ok(wgsl)
 }
 
 /// How `cs_cull` finds how far away a copy is, `depth`, and `across`, how much of half
 /// the height of the screen something of length 1 takes at a depth of 1.
-const SEEN_FROM_FRONT: &str = "    if (outside(m, center, radius)) {
+const SEEN_FROM_FRONT: &str = "    if (outside(seen_at, radius)) {
         return none;
     }
     // How large it is on screen, where its center is in front.
-    let y = matrix_row(m, 1u);
-    let w = matrix_row(m, 3u);
-    let depth = dot(w.xyz, center) + w.w;
-    let across = length(y.xyz);";
-const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(m, center);
-    let across = m[1].y;";
+    let depth = seen_at.z;
+    let across = args.sight.lengths.y;";
+const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(args.view_projection, center);
+    let across = args.sight.lengths.y;";
 
 fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
     let row = &CopyRow::INFO;
@@ -604,9 +599,10 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
         Culled::Blocks | Culled::ClusteredBlocks => (
             format!(
                 "    let at = index;
-{leave_out}    let block = args.rows_each;
-    let place = row_at(args.places_offset + at / block * {0}u);
-    let row = row_at(args.rows_offset + at % block * {0}u);
+{leave_out}    // See `share_of`: a whole division takes a fifth of what is left to do.
+    let tree = u32((f32(at) + 0.5) * args.share);
+    let place = row_at(args.places_offset + tree * {0}u);
+    let row = row_at(args.rows_offset + (at - tree * args.rows_each) * {0}u);
     let t = place.transform;
     let group = row.group;",
                 row.words
@@ -666,7 +662,7 @@ fn look_for(index: u32{parameter}) -> Visible {{
     // How much larger it is than its shape.
     var scale = abs(t.scale);
 {center}
-    let m = args.view_projection;
+    let seen_at = sight_of(center);
 {sight}
     var size = 1.0;
     if (depth > radius) {{
@@ -676,7 +672,7 @@ fn look_for(index: u32{parameter}) -> Visible {{
             return none;
         }}
     }}
-    let list = visible_list(center, radius * size, scale * size);
+    let list = visible_list(seen_at, radius * size, scale * size);
     return Visible(list, size);
 }}
 
@@ -713,7 +709,8 @@ fn cs_finish() {{
 fn cull_inputs(out: &mut String, row: &TypeInfo) {
     let _ = writeln!(
         out,
-        "struct CullArgs {{
+        "{FRUSTUM}
+struct CullArgs {{
     view_projection: mat4x4<f32>,
     grid_scales: vec3<f32>,
     most_looked_at: u32,
@@ -728,6 +725,8 @@ fn cull_inputs(out: &mut String, row: &TypeInfo) {
     places_offset: u32,
     values_offset: u32,
     rows_each: u32,
+    share: f32,
+    sight: Sight,
 }}
 
 @group(0) @binding(0) var<storage, read> page: array<u32>;
