@@ -41,9 +41,28 @@ and `3d8f3fb` with the table, medians of 3 starts taking turns, the same triangl
 | | with | 4.341 / 4.449 | 0.220 / 0.220 | 4.192 / 4.283 | - | 0.661 / 0.689 | 1.754 / 1.780 | 1.672 / 1.656 |
 
 - The meadow loses 5 % of Detail, and with D3D12 about 10 % of Depth and Shadow maps.
-- Our own renderer shares these shaders and did not change: `7dafd4a` against main
-  (`be3ead0`), 8 frames of `oneiroi-perf check` with held clocks within 0.3 %, and none of
-  the 116 edits of `oneiroi-bench`.
+- Captures show why: with the place read before the words of the shape, the D3D12 driver
+  loads those words in groups of 5 instead of 8, so a wave waits 20 times for more than
+  70 clocks instead of 14 times. With Vulkan the groups stay as they were.
+- `17b6161` reads the place last, which brings the groups of 8 back. What is left are the
+  instructions for the place, about 50 of 1050 in a vertex, with both drivers.
+
+Meadow, medians of 3 starts, all taking turns:
+
+| Order | | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|
+| No table (`76d419d`) | moving | 1.958 / 1.909 | 0.647 / 0.640 | 1.650 / 1.589 | 1.599 / 1.579 |
+| | still | - | 0.655 / 0.636 | 1.743 / 1.634 | 1.633 / 1.611 |
+| Place before the shape (`3d8f3fb`) | moving | 2.071 / 2.013 | 0.653 / 0.697 | 1.679 / 1.756 | 1.651 / 1.617 |
+| | still | - | 0.669 / 0.698 | 1.793 / 1.840 | 1.677 / 1.648 |
+| Place last (`17b6161`) | moving | 2.069 / 2.022 | 0.652 / 0.665 | 1.682 / 1.660 | 1.650 / 1.624 |
+| | still | - | 0.654 / 0.659 | 1.752 / 1.705 | 1.677 / 1.665 |
+| Place first of all | moving | 2.071 / 2.028 | 0.654 / 0.674 | 1.705 / 1.677 | 1.650 / 1.632 |
+| | still | - | 0.652 / 0.664 | 1.754 / 1.719 | 1.680 / 1.667 |
+
+Our own renderer shares these shaders and did not change: `7dafd4a` against main
+(`be3ead0`), 8 frames of `oneiroi-perf check` with held clocks within 0.3 %, and none of
+the 116 edits of `oneiroi-bench`.
 
 ## 2026-12-24: shadows as coarse as what the camera sees
 

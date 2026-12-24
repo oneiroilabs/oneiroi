@@ -147,6 +147,8 @@ pub fn draw_pieces(drawable: &Drawable) -> Result<PieceShader, ShaderError> {
     vertex_output(out, drawable, element, false, Some(material));
     constants(out);
     let words = |text: String| text.replace("words[", "words_at(").replace(']', ")");
+    // The place comes last: before the words of the shape it makes the D3D12 driver of AMD
+    // load those in groups of 5 instead of 8, and wait more often (`benchmarks/godot.md`).
     let read = format!(
         "    var transform = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
     if (source.row != NO_ROWS) {{

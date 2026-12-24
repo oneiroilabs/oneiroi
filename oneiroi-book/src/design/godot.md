@@ -191,5 +191,7 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | Hiding what the camera does not see in the shadow maps too | Shadows of what is behind the camera would vanish |
 | Two instances of Godot for each node | 500 spheres took 17 ms, and 1.2 ms as meshes of Godot: 7500 draws, and 5 ms on the CPU |
 | The place of a node in the transform of its piece in the MultiMesh | A pass could write them there, but that is 48 bytes for each piece instead of 56 for each node. It would not help motion vectors either: which piece is at which index changes with the camera |
+| Reading the place of a piece before its shape | The D3D12 driver of AMD then loads the words of the shape in groups of 5 instead of 8, and Depth and the shadow maps of the meadow take 10 % longer. Read last it is 4 %, which are the instructions for the place |
+| A shader without the table for a node which is alone | It would save the meadow these 4 % and 5 % of Detail. But a second node which looks the same would need another shader, compiled while someone places it |
 | Saving every parameter, also one which was not set | A default which changes in the graph would never reach a scene. Godot does this for properties it has no default of, so those which are not set are only shown and not saved |
 | Libraries imported by Godot, like images | An import is a copy in a format of Godot, made for what is slow to read. Reading a graph is not, and the editor has to write the same file |
