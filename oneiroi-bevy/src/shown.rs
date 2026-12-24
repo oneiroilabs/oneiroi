@@ -320,12 +320,14 @@ fn place(
             let summary = slices[0]
                 .shape
                 .and_then(|shape| found.iter().find(|summary| summary.key == shape));
-            Some(DrawnView {
-                placed: Placed::of(store, gpu, slices, summary)?,
+            let parts = Placed::of(store, gpu, slices, summary)?.parts();
+            Some(parts.map(|placed| DrawnView {
+                placed,
                 materials: slices.iter().map(|slice| slice.material).collect(),
-            })
+            }))
         })
-        .collect::<Option<_>>()?;
+        .collect::<Option<Vec<_>>>()?;
+    let views = views.into_iter().flatten().collect();
     let materials: Vec<Option<DrawnMaterial>> = materials;
     let parts = items.drawn.iter().map(|item| {
         let summary = found.iter().find(|summary| Some(summary.key) == item.shape);

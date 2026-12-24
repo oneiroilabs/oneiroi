@@ -13,7 +13,7 @@ mod pages;
 mod tests;
 
 pub use crate::key::{ContentKey, KeyMap, KeySet};
-pub use pages::PAGE_WORDS;
+pub use pages::{MOST_BOUND_WORDS, PAGE_WORDS};
 
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},

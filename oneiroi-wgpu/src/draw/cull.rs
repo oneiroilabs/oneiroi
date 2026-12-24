@@ -252,7 +252,7 @@ impl DrawStage {
                     label: Some("Oneiroi Cull"),
                     layout: &pipelines.layout,
                     entries: &[
-                        whole(0, &key.rows),
+                        key.rows.entry(0),
                         key.args.entry(1),
                         whole(2, &key.spheres),
                         whole(3, &key.visible),

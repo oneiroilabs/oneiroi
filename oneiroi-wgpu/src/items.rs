@@ -282,7 +282,12 @@ impl Placed {
         summary: Option<&Arc<ShapeSummary>>,
     ) -> Option<Self> {
         let first = slices.first()?;
-        let (page, handle) = placed(store, gpu, first.key)?;
+        // Rows can be drawn from a page of any size, see [`Placed::parts`].
+        let handle = store.get(first.key)?;
+        let page = match first.shape {
+            Some(_) => gpu.page(handle.page)?.clone(),
+            None => placed(store, gpu, first.key)?.0,
+        };
         let last = store.get(slices[slices.len() - 1].key)?;
         let shape = match first.shape {
             None => None,
@@ -314,6 +319,28 @@ impl Placed {
             ),
             shape,
             source: first.source,
+        })
+    }
+
+    /// What each view draws of it: all of it, unless there are more copies than
+    /// [`Copies::MOST`].
+    pub fn parts(self) -> impl Iterator<Item = Self> {
+        let words = Copies::MOST * CopyRow::INFO.words;
+        let len = self.elements.1.len;
+        let parts = match self.shape {
+            Some(_) if self.source.is_none() => len.div_ceil(words).max(1),
+            _ => 1,
+        };
+        (0..parts).map(move |part| {
+            let mut placed = self.clone();
+            if parts > 1 {
+                let start = part * words;
+                let end = len.min(start + words);
+                placed.key = ContentKey::derive_slice(start, end, &[self.key]);
+                placed.elements.1.offset += start;
+                placed.elements.1.len = end - start;
+            }
+            placed
         })
     }
 
@@ -587,5 +614,5 @@ pub fn constants_of(
 
 fn placed(store: &Store, gpu: &GpuExecutor, key: ContentKey) -> Option<(wgpu::Buffer, Handle)> {
     let handle = store.get(key)?;
-    Some((gpu.page(handle.page)?.clone(), handle))
+    Some((gpu.whole_page(handle.page)?.clone(), handle))
 }

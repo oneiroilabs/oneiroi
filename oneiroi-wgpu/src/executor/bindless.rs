@@ -18,6 +18,8 @@ pub(super) struct Bindless {
     pub(super) gather: wgpu::ComputePipeline,
     /// How many pages one bind group holds.
     max_pages: u32,
+    /// Stands in for pages which can't be bound.
+    nothing: wgpu::Buffer,
     /// Every page, made again when a page is added.
     pub(super) bind_group: Option<wgpu::BindGroup>,
 }
@@ -83,7 +85,14 @@ impl GpuExecutor {
         )
         .inspect_err(|error| eprintln!("oneiroi: no kernels on this device: {error}"))
         .ok()?;
+        let nothing = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Oneiroi No Page"),
+            size: 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         Some(Bindless {
+            nothing,
             layout,
             calls,
             pipeline_layout,
@@ -98,25 +107,24 @@ impl GpuExecutor {
         let Some(bindless) = &self.bindless else {
             return false;
         };
-        let max_bytes = self.limits.max_storage_buffer_binding_size;
-        handle.page < bindless.max_pages
-            && self
-                .pages
-                .get(handle.page as usize)
-                .is_none_or(|page| page.size() <= max_bytes)
+        let there = (handle.page as usize) < self.pages.len();
+        handle.page < bindless.max_pages && (!there || self.whole_page(handle.page).is_some())
     }
 
     /// The bind group of every page.
     pub(super) fn bind_group(&mut self) -> wgpu::BindGroup {
-        let bindless = self.bindless.as_mut().expect("only used where it exists");
+        let bindless = self.bindless.as_ref().expect("only used where it exists");
         if let Some(bind_group) = &bindless.bind_group {
             return bind_group.clone();
         }
-        let pages: Vec<_> = self
-            .pages
-            .iter()
-            .take(bindless.max_pages as usize)
-            .map(|page| page.as_entire_buffer_binding())
+        // No kernel reads the pages which are too large, see `page_reachable`, but
+        // each of the others is bound at its own index, so something has to stand in for them.
+        let count = self.pages.len().min(bindless.max_pages as usize) as u32;
+        let pages: Vec<_> = (0..count)
+            .map(|page| {
+                let page = self.whole_page(page).unwrap_or(&bindless.nothing);
+                page.as_entire_buffer_binding()
+            })
             .collect();
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Oneiroi Pages"),
@@ -126,6 +134,7 @@ impl GpuExecutor {
                 resource: wgpu::BindingResource::BufferArray(&pages),
             }],
         });
+        let bindless = self.bindless.as_mut().expect("found above");
         bindless.bind_group = Some(bind_group.clone());
         bind_group
     }
