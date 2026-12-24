@@ -17,6 +17,7 @@ use oneiroi_core::{
     types::{CopyRow, DataType, Similarity},
 };
 use oneiroi_nodes::{
+    curve::{PatchKind, SweepSpan, TubePatch, nurbs::CurveSegment},
     instance::{Placement, Shape},
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Frame, Plane, Sphere, Torus},
@@ -385,6 +386,20 @@ fn leaf() -> [NurbsPatch; 2] {
     ]
 }
 
+/// A bent rod with caps, and with patches among its own which are not there, the
+/// way a sweep leaves the ones it has no use for.
+fn rod() -> Vec<TubePatch> {
+    let (patches, offsets) = TubePatch::examples().remove(0);
+    let mut rod = patches[..offsets[1] as usize].to_vec();
+    let (curves, _) = CurveSegment::examples().remove(0);
+    let not_there = SweepSpan {
+        scale: [0.0; 4],
+        ..SweepSpan::whole(curves[0], [0.5; 2], PatchKind::None, [[0.0; 4]; 2])
+    };
+    rod.extend([TubePatch::of(&not_there, 0.25); 2]);
+    rod
+}
+
 #[test]
 fn small_instances_are_as_close_to_the_shape_as_if_looked_at() {
     let Some((device, queue)) = device() else {
@@ -400,6 +415,7 @@ fn small_instances_are_as_close_to_the_shape_as_if_looked_at() {
     compare::<Plane>(&device, &queue, &registry, &[Plane::new(2.0, 1.5)]);
     compare::<Sphere>(&device, &queue, &registry, &[Sphere::new(Vec3::ONE)]);
     compare::<Torus>(&device, &queue, &registry, &tori[..1]);
+    compare::<TubePatch>(&device, &queue, &registry, &rod());
 }
 
 /// Draws copies of `patches` from several views with and without knowing how
