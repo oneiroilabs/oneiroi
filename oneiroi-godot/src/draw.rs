@@ -29,9 +29,10 @@ use self::{
 };
 use crate::device::{GodotExecutor, pipelines::Pass};
 
-/// How far a surface may be off on screen, in pixels. What casts shadows as well: with
-/// twice as much the corners of round shadows can be seen.
+/// How far a surface may be off on screen, in pixels, and what casts shadows: those have
+/// soft edges.
 const ERROR: f32 = 0.5;
+const SHADOW_ERROR: f32 = 1.0;
 
 /// Everything which is shown on the device Godot draws with.
 ///
