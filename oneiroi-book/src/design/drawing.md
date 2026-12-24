@@ -144,6 +144,55 @@ A meadow with 800 trees went from 63 to 20 ms seen from above and from 172 to
 which are thinned out by their own generator already, take 1 to 2% longer: their
 size is read as well, though it is always 1.
 
+## Many copies at once
+
+Most copies of a forest are left out: beside the picture, or thinned out far away.
+Finding that took a read of 40 bytes for each. But copies which follow each other
+are mostly close together, as the leaves of a twig are made one after the other. So
+64 of them are a **cluster**: a sphere around all of them, and the radius of the
+largest one.
+- **A workgroup looks at its cluster first.** If that is outside of the view it is
+  done. If not, the cluster says how large a copy in it is at most on screen, and
+  the ones which are thinned out even then are left out before their row is read.
+- **The picture is exactly the same.** A cluster only leaves out what the test of
+  the copy would leave out too. A test compares both, pixel by pixel.
+- **The GPU finds the clusters** when a view shows the same copies a second time in
+  a row. While a tree is dragged they would change with every frame, and
+  finding them takes longer than they save. All views share them.
+- **From 65,536 copies on.** With ten thousand the culling waits for memory, but is
+  not busy with it, and a cluster is one more wait: the meadow and the palace took
+  5 to 7 µs longer. Fewer copies have the shader they had before, without a cluster
+  in it.
+- **Not for values in many places,** as in Bevy, whose clusters would have to be
+  moved to each place first, nor for copies on points, which leave out whole cells
+  already.
+
+On an RX 7800 XT with the clock held, 1440p, in µs:
+
+| Scene | Culling before | After | Frame before | After |
+|---|---:|---:|---:|---:|
+| Forest of 800 trees, from within | 655 | 227 | 5253 | 4618 |
+| The same from above | 642 | 209 | 3638 | 3031 |
+| Meadow | 59 | 59 | 1071 | 1071 |
+
+The RDNA guide asks to read memory next to each other and to end threads early.
+Forest close by, the culling reads 48 instead of 215 MB per frame.
+
+## Values larger than a binding
+
+A shader reads at most 128 MiB through one binding on the devices of the editor,
+and a buffer has at most 256 MiB there. A copy takes 40 bytes, so 1330 apple trees
+have more leaves than fit into a binding. That crashed the editor.
+- **More than 3.3 million copies are drawn in parts,** each a view of its own which
+  binds only its rows. Parts are whole clusters.
+- **Kernels do not reach such a value,** so the node which makes it runs on the CPU,
+  as do those which read it. It is slower to edit, but it works.
+- **Smaller values stay out of its page,** even once it is free. They are bound with
+  all of their page, which could not be done there.
+- **What does not fit into a buffer is not drawn,** and the preview says so. That
+  begins at 6.7 million copies, or 2660 apple trees.
+- **Uploads and downloads are split** at the size of a buffer as well.
+
 ## Mesh shaders and vertices
 
 Both ways draw the same picture and are about equally fast: 2.59 ms each for a
@@ -194,10 +243,12 @@ with `select` now.
 
 ## Next
 
+- **Trees as places instead of copies.** The leaves of 1800 trees are 280 MB of rows,
+  though there are few different trees. A node which copies copies could keep one
+  tree and where each stands, as Bevy does with entities, and the culling would work
+  out the rest.
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
   share corners. The two were only compared before that.
-- **A box around each 64 copies** could settle most of the culling with one test,
-  as copies which follow each other are often close together.
 - With a million copies close up, the draw itself is most of the frame.
 - Meshes made on the CPU do not cut large patches into pieces, so a patch gets
   a limited number of steps, however large it is.

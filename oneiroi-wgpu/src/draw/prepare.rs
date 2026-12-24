@@ -19,7 +19,7 @@ use super::{
     scatter::Scattered,
     slices::DrawBatches,
     uniforms::{BufferRange, UniformSlot},
-    view::{BindKey, CullWork, Draw, Prepared, View, Work},
+    view::{BindKey, Draw, Prepared, View, Work},
 };
 
 /// The steps along and across every patch of a surface which would pick them
@@ -200,6 +200,7 @@ impl DrawStage {
                     rows: (&made.0, made.1),
                     shape: scattered.shape,
                     min_pixels: scattered.min_pixels,
+                    key: None,
                 };
                 Some(Copied::of(&copies, words, true))
             }
@@ -260,11 +261,7 @@ impl DrawStage {
                 Some(self.scatter_work(preparing, (scattered, copied), grids, vertices)),
             ),
             (_, Some(copied)) => {
-                let cull = CullWork {
-                    bind_group: self.cull_work(preparing, copied, grids, vertices),
-                    copies: count,
-                    placed: matches!(source, DrawSource::Places(_)),
-                };
+                let cull = self.cull_work(preparing, copied, grids, vertices);
                 (Some(cull), None)
             }
             (_, None) => (None, None),

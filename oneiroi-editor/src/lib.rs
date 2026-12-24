@@ -7,6 +7,7 @@ pub mod environment;
 pub mod files;
 pub mod gizmo_view;
 pub mod key_focus;
+pub mod lens;
 pub mod look;
 pub mod monitor;
 pub mod number_field;

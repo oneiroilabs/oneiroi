@@ -2,18 +2,51 @@
 
 use std::ops::Range;
 
-use oneiroi_core::store::{ContentKey, Store};
+use oneiroi_core::store::{ContentKey, Handle, Store};
 
 use super::GpuExecutor;
 
 /// How many ranges are uploaded with a write of the queue each.
 const FEW_WRITES: usize = 32;
 
+/// `parts` in runs of at most `most` bytes, which `bytes` says of each. One which
+/// has more is on its own.
+pub(super) fn fitting<T>(
+    parts: &[T],
+    most: u64,
+    bytes: impl Fn(&T) -> u64,
+) -> impl Iterator<Item = &[T]> {
+    let mut rest = parts;
+    std::iter::from_fn(move || {
+        let mut sum = 0;
+        let fits = rest.iter().take_while(|part| {
+            sum += bytes(part);
+            sum <= most
+        });
+        let (run, after) = rest.split_at(fits.count().max(1).min(rest.len()));
+        rest = after;
+        (!run.is_empty()).then_some(run)
+    })
+}
+
 impl GpuExecutor {
     /// The buffer which mirrors a page of the store, to draw a value from the page
-    /// its handle names. Call [`GpuExecutor::sync`] first.
+    /// its handle names. Call [`GpuExecutor::sync`] first. `None` for a page larger
+    /// than any buffer of the device.
     pub fn page(&self, index: u32) -> Option<&wgpu::Buffer> {
-        self.pages.get(index as usize)
+        let page = self.pages.get(index as usize)?;
+        (page.usage().contains(wgpu::BufferUsages::STORAGE)).then_some(page)
+    }
+
+    /// Whether a page was mirrored at all, even if it is too large for a buffer.
+    pub fn has_page(&self, index: u32) -> bool {
+        (index as usize) < self.pages.len()
+    }
+
+    /// Like [`GpuExecutor::page`], but `None` as well for a page which can't be bound as a whole.
+    pub fn whole_page(&self, index: u32) -> Option<&wgpu::Buffer> {
+        let most = self.limits.max_storage_buffer_binding_size;
+        self.page(index).filter(|page| page.size() <= most)
     }
 
     /// Brings the buffers up to date with what the CPU wrote into the
@@ -32,16 +65,22 @@ impl GpuExecutor {
     }
 
     fn upload_untimed(&mut self, store: &mut Store) {
-        let dirty = store.take_dirty();
+        let mut dirty = store.take_dirty();
         for (index, page) in store.pages().enumerate() {
             if index == self.pages.len() {
+                let size = page.len() as u64 * 4;
+                let copied = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+                // One which is too large leaves an empty buffer in its place: what is
+                // in it stays on the CPU.
+                let (size, usage) = match size <= self.limits.max_buffer_size {
+                    true => (size, copied | wgpu::BufferUsages::STORAGE),
+                    false => (0, copied),
+                };
                 self.pages
                     .push(self.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("Oneiroi Page"),
-                        size: page.len() as u64 * 4,
-                        usage: wgpu::BufferUsages::STORAGE
-                            | wgpu::BufferUsages::COPY_DST
-                            | wgpu::BufferUsages::COPY_SRC,
+                        size,
+                        usage,
                         mapped_at_creation: false,
                     }));
                 self.plan.stats.buffers += 1;
@@ -51,8 +90,12 @@ impl GpuExecutor {
             }
         }
         let pages: Vec<_> = store.pages().collect();
+        dirty.retain(|(page, _)| self.page(*page).is_some());
         if dirty.len() > FEW_WRITES {
-            self.upload_packed(&pages, &dirty);
+            let bytes = |(_, range): &(u32, Range<u32>)| range.len() as u64 * 4;
+            for dirty in fitting(&dirty, self.limits.max_buffer_size, bytes) {
+                self.upload_packed(&pages, dirty);
+            }
             return;
         }
         for (page, range) in dirty {
@@ -126,13 +169,24 @@ impl GpuExecutor {
             .filter(|key| !store.is_resident(**key))
             .filter_map(|key| Some((*key, store.get(*key)?)))
             .collect();
-        let size: u64 = remote.iter().map(|(_, handle)| handle.len as u64 * 4).sum();
-        if size == 0 {
+        if remote.iter().all(|(_, handle)| handle.len == 0) {
             return;
         }
 
         // What is to be read may not even be computed yet.
         self.hand_over();
+        let bytes = |(_, handle): &(ContentKey, Handle)| handle.len as u64 * 4;
+        for remote in fitting(&remote, self.limits.max_buffer_size, bytes) {
+            self.read_back(store, remote);
+        }
+    }
+
+    /// Waits for `remote`, which fit into one buffer together.
+    fn read_back(&mut self, store: &mut Store, remote: &[(ContentKey, Handle)]) {
+        let size: u64 = remote.iter().map(|(_, handle)| handle.len as u64 * 4).sum();
+        if size == 0 {
+            return;
+        }
         if self
             .readback
             .as_ref()
@@ -140,7 +194,7 @@ impl GpuExecutor {
         {
             self.readback = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Oneiroi Readback"),
-                size: size.next_power_of_two(),
+                size: size.next_power_of_two().min(self.limits.max_buffer_size),
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             }));
@@ -150,7 +204,7 @@ impl GpuExecutor {
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut offset = 0;
-        for (_, handle) in &remote {
+        for (_, handle) in remote {
             let bytes = handle.len as u64 * 4;
             let page = &self.pages[handle.page as usize];
             encoder.copy_buffer_to_buffer(page, handle.offset as u64 * 4, readback, offset, bytes);
@@ -181,7 +235,7 @@ impl GpuExecutor {
             };
 
             let mut offset = 0;
-            for (key, handle) in &remote {
+            for (key, handle) in remote {
                 store.fill(*key, &words[offset..offset + handle.len as usize]);
                 offset += handle.len as usize;
                 self.plan.stats.downloads += 1;

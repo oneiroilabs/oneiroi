@@ -134,6 +134,18 @@ pub(crate) fn format_word(word: u32, scalar: Scalar) -> String {
     }
 }
 
+/// The number of `word` to read at a glance: to a thousandth.
+pub(crate) fn short_number(word: u32, scalar: Scalar) -> String {
+    match scalar {
+        // Adding zero makes a negative one positive.
+        Scalar::F32 => {
+            let rounded = (f64::from(f32::from_bits(word)) * 1000.0).round() / 1000.0 + 0.0;
+            rounded.to_string()
+        }
+        Scalar::U32 => word.to_string(),
+    }
+}
+
 /// A number typed in, as its word: a finite one for a float.
 pub fn parse_word(text: &str, scalar: Scalar) -> Option<u32> {
     let text = text.trim();

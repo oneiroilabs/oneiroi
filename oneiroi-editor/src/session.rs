@@ -694,6 +694,26 @@ impl Session {
         self.overflows.first().cloned()
     }
 
+    /// The size in bytes of the largest value which is to be shown, but takes more than
+    /// the device can draw.
+    pub(crate) fn too_large(&self) -> Option<u64> {
+        let PreviewContent::Items(drawn) = &self.drawn.shown else {
+            return None;
+        };
+        let store = self.engine.store();
+        let gpu = self.engine.executor().gpu()?;
+        let sizes = drawn.iter().filter_map(|item| {
+            let handle = store.get(item.key)?;
+            let fits = match item.shape {
+                // Drawn in parts.
+                Some(_) => gpu.page(handle.page).is_some(),
+                None => gpu.whole_page(handle.page).is_some(),
+            };
+            (!fits && gpu.has_page(handle.page)).then_some(u64::from(handle.len) * 4)
+        });
+        sizes.max()
+    }
+
     /// How many nodes ran for what is shown, once all that is planned did.
     pub(crate) fn ran_all(&mut self) -> usize {
         self.run();

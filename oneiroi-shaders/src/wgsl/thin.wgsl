@@ -17,12 +17,8 @@ fn thinned_size(index: u32, pixels: f32) -> f32 {
     if (pixels >= args.thin_pixels) {
         return 1.0;
     }
-    // The ones which stay are about `thin_pixels` across. A bit more than all
-    // where it starts, so that the last ones are grown in by then.
-    let side = pixels / args.thin_pixels;
-    let part = max((1.0 + THIN_GROWING) * side * side, THIN_LEAST);
-    // From 0 for the first to stay to 1 for the last.
-    let place = (f32(pcg(index) >> 8u) + 0.5) / 16777216.0;
+    let part = thin_part(pixels);
+    let place = thin_place(index);
     let grown = clamp((part / place - 1.0) / THIN_GROWING, 0.0, 1.0);
     // The area of all of them together, with 1 for each at its own size: those
     // before `full` are grown, the others partly.
@@ -30,6 +26,25 @@ fn thinned_size(index: u32, pixels: f32) -> f32 {
     let last = min(part, 1.0);
     let partly = (thin_area(last / part) - thin_area(full / part)) * part / (THIN_GROWING * THIN_GROWING);
     return grown / sqrt(full + partly);
+}
+
+// Whether copy `index` is left out if it is `pixels` across, and so is it if it is
+// smaller.
+fn thinned_out(index: u32, pixels: f32) -> bool {
+    return pixels < args.thin_pixels && thin_part(pixels) <= thin_place(index);
+}
+
+// The part of the copies `pixels` across which stay: those are about
+// `thin_pixels` across. A bit more than all where it starts, so that the last
+// ones are grown in by then.
+fn thin_part(pixels: f32) -> f32 {
+    let side = pixels / args.thin_pixels;
+    return max((1.0 + THIN_GROWING) * side * side, THIN_LEAST);
+}
+
+// From 0 for the first copy to stay to 1 for the last.
+fn thin_place(index: u32) -> f32 {
+    return (f32(pcg(index) >> 8u) + 0.5) / 16777216.0;
 }
 
 // What `(1 / x - 1)^2` adds up to, up to `x`.

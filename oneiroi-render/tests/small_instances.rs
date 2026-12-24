@@ -10,10 +10,11 @@ mod common;
 
 use glam::{Affine3A, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use oneiroi_core::{
+    key::ContentKey,
     material::{Faces, Lighting, MaterialSettings},
     node::{Drawable, NodeRegistry, PatchDetail, SingleStep},
     store::Handle,
-    types::{CopyRow, Similarity},
+    types::{CopyRow, DataType, Similarity},
 };
 use oneiroi_nodes::{
     instance::{Placement, Shape},
@@ -75,6 +76,8 @@ struct Scene<'a> {
     places: Option<wgpu::Buffer>,
     /// See [`AutoDetail::error`].
     error: f32,
+    /// See [`Copies::key`]: with it, clusters of the copies are looked at first.
+    known: bool,
 }
 
 impl<'a> Scene<'a> {
@@ -105,6 +108,7 @@ impl<'a> Scene<'a> {
             faces: Faces::Both,
             places: None,
             error: 1.0,
+            known: false,
         }
     }
 
@@ -237,6 +241,13 @@ impl<'a> Scene<'a> {
                     rows,
                     shape,
                     min_pixels: 0.0,
+                    key: self.known.then(|| {
+                        let key = |words: &[u32]| ContentKey::of_data(&CopyRow::INFO, words);
+                        (
+                            key(&[self.rows_len]),
+                            (key(&self.shape), key(&self.offsets)),
+                        )
+                    }),
                 };
                 (*self.drawable, DrawSource::Copies(copies))
             }
@@ -705,6 +716,133 @@ fn far_copies_are_fewer_and_cover_as_much() {
     assert!((drawn[0] - 1.0).abs() < 0.1, "{drawn:?}");
     assert!(drawn.is_sorted_by(|a, b| a > b), "{drawn:?}");
     assert!(drawn[3] < 0.15, "{drawn:?}");
+}
+
+/// `count` leaves, in twigs all around the origin.
+fn twigs(count: usize) -> Vec<CopyRow> {
+    let random = |index: usize, salt: u32| {
+        let hash = (index as u32 ^ salt).wrapping_mul(0x9e37_79b1);
+        let hash = (hash ^ hash >> 15).wrapping_mul(0x85eb_ca77);
+        (hash ^ hash >> 13) as f32 / u32::MAX as f32
+    };
+    (0..count)
+        .map(|index| {
+            // Not as many as in a cluster, so that some have parts of two.
+            let twig = index / 50;
+            let near = |salt| random(index, salt) - 0.5;
+            let at = Vec3::new(
+                random(twig, 1) - 0.5,
+                random(twig, 2) - 0.5,
+                random(twig, 3) - 0.5,
+            );
+            let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+            row.transform = Similarity {
+                rotation: Quat::from_euler(
+                    glam::EulerRot::XYZ,
+                    near(4) * 6.0,
+                    near(5) * 6.0,
+                    near(6) * 6.0,
+                )
+                .into(),
+                offset: at * Vec3::new(60.0, 20.0, 60.0) + Vec3::new(near(7), near(8), near(9)),
+                scale: 0.5 + random(index, 10),
+            };
+            row
+        })
+        .collect()
+}
+
+/// A test for a whole cluster leaves out no copy which its own test would not:
+/// the same is drawn, wherever the camera is.
+#[test]
+fn clusters_leave_out_only_what_is_not_drawn() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.2, 0.3)]);
+    let detail = (drawable.detail)(&shape);
+    // The last cluster is not full.
+    let mut scene = Scene::new(&device, &queue, drawable, &twigs(70_005), shape);
+    let aspect = WIDTH as f32 / HEIGHT as f32;
+    let perspective = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1);
+    let from_above = Mat4::orthographic_rh(-20.0, 20.0, -15.0, 15.0, 100.0, 0.1);
+    let mut left_out = 0;
+    for (projection, eye, to) in [
+        // Amid them, from the edge, and from far away.
+        (
+            perspective,
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(5.0, 0.0, 3.0),
+        ),
+        (perspective, Vec3::new(32.0, 4.0, 30.0), Vec3::ZERO),
+        (perspective, Vec3::new(150.0, 60.0, 90.0), Vec3::ZERO),
+        // Like a shadow map.
+        (
+            from_above,
+            Vec3::new(20.0, 50.0, 10.0),
+            Vec3::new(10.0, 0.0, 5.0),
+        ),
+    ] {
+        let view = projection * Mat4::look_at_rh(eye, to, Vec3::Y);
+        scene.known = false;
+        let each = scene.draw(view, detail);
+        scene.known = true;
+        let clustered = scene.draw(view, detail);
+        assert_eq!(clustered.triangles, each.triangles, "from {eye}");
+        assert_eq!(clustered.looked_at, each.looked_at, "from {eye}");
+        assert!(clustered.pixels == each.pixels, "from {eye}");
+        assert!(
+            each.triangles > 100,
+            "from {eye}: {} triangles",
+            each.triangles
+        );
+        left_out += (each.triangles < 70_005 * 2) as u32;
+    }
+    assert!(left_out >= 3, "all were drawn from nearly everywhere");
+}
+
+/// The workgroups of the culling are wrapped beyond a number of copies.
+#[test]
+fn copies_beyond_a_row_of_workgroups_are_drawn_once() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(2.0, 2.0)]);
+    let detail = (drawable.detail)(&shape);
+    // All but one in the first row and one in the second are behind the camera.
+    let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+    row.transform = Similarity {
+        rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
+        offset: Vec3::Z * 100.0,
+        scale: 1.0,
+    };
+    let in_a_row = 64 * oneiroi_shaders::WORKGROUPS_PER_ROW as usize;
+    let mut rows = vec![row; in_a_row + 1000];
+    rows[5].transform.offset = Vec3::X * -1.5;
+    rows[in_a_row + 900].transform.offset = Vec3::X * 1.5;
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape.clone());
+    let both = Scene::new(
+        &device,
+        &queue,
+        drawable,
+        &[rows[5], rows[in_a_row + 900]],
+        shape,
+    );
+    let view = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1)
+        * Mat4::look_at_rh(Vec3::Z * 9.0, Vec3::ZERO, Vec3::Y);
+    let expected = both.draw(view, detail);
+    for known in [false, true] {
+        scene.known = known;
+        let drawn = scene.draw(view, detail);
+        assert_eq!(drawn.triangles, expected.triangles, "known: {known}");
+        assert!(drawn.pixels == expected.pixels, "known: {known}");
+    }
 }
 
 /// Small patches of an instance which is itself large: some can be far
