@@ -1,8 +1,33 @@
 # Surfaces in Godot 4.8
 
-What drawing our surfaces through Godot's own passes costs. Newest first. The
-scenes are in `oneiroi-godot-spike/project/bench.gd` on the branch
+What drawing our surfaces through Godot's own passes costs. Newest first.
+`oneiroi-godot/check/bench.ps1` runs the scenes of `bench.gd` next to it. Those of the
+prototype are in `oneiroi-godot-spike/project` on the branch
 `claude/project-thread-ehlzpv`.
+
+## 2026-12-24: shadows as coarse as what the camera sees
+
+RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release, a node for each graph, sun
+with shadows. In ms, Vulkan / D3D12. Before is `fc865a6` (3 starts), where all that throws
+shadows is as fine as its closest part, after is `76d419d` (2 starts). A dash is 0.03 ms or
+less.
+
+| Scene | | Frame | GPU viewport | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|---|---|
+| Fence, camera moving | before | 0.639 / 0.601 | 0.267 / 0.305 | 0.069 / 0.053 | - / 0.052 | 0.082 / 0.105 | 0.071 / 0.066 |
+| | after | 0.622 / 0.570 | 0.202 / 0.283 | 0.063 / 0.053 | - / 0.048 | 0.050 / 0.095 | 0.062 / 0.062 |
+| Palace, camera moving | before | 3.197 / 3.239 | 2.809 / 2.826 | 0.107 / 0.114 | 0.073 / 0.074 | 2.343 / 2.265 | 0.329 / 0.393 |
+| | after | 1.041 / 1.142 | 0.631 / 0.780 | 0.105 / 0.110 | 0.069 / 0.064 | 0.188 / 0.257 | 0.317 / 0.377 |
+| Meadow, camera moving | before | 27.480 / 27.052 | 23.164 / 22.792 | 3.989 / 3.909 | 0.706 / 0.701 | 20.689 / 20.334 | 1.667 / 1.653 |
+| | after | 6.457 / 6.278 | 4.165 / 4.043 | 1.972 / 1.911 | 0.687 / 0.671 | 1.750 / 1.665 | 1.633 / 1.606 |
+| Meadow, still | before | 23.335 / 22.919 | 23.041 / 22.699 | - | 0.666 / 0.652 | 20.652 / 20.321 | 1.643 / 1.616 |
+| | after | 4.313 / 4.219 | 4.053 / 4.011 | - | 0.643 / 0.646 | 1.699 / 1.668 | 1.631 / 1.602 |
+
+- Triangles which throw shadows: palace 2.3 million before, 0.14 million after. Meadow
+  2.5 million before, 1.3 million after. The camera sees 0.14 and 2.0 million. The meadow
+  gains more than its triangles say. Why was not looked into with a capture.
+- These times allow shadows an error of one pixel. Since then it is half a pixel, like for
+  what is seen.
 
 ## 2026-12-23: the prototype
 

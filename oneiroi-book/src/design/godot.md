@@ -44,7 +44,7 @@ back without waiting.
 `SurfaceStage` draws what a graph makes. No mesh is stored: as in our own renderer,
 compute passes find in each frame which pieces of a surface are seen and how fine each
 has to be, and the vertex shader computes every point from the surface. The passes are
-the ones of our renderer, unchanged. What differs is how their result gets to a draw.
+the ones of our renderer. What differs is how their result gets to a draw.
 
 - **Godot draws an indirect MultiMesh.** A piece is one instance. All surfaces share one
   mesh with 15 grids of cells, from small to large, and a last compute pass
@@ -59,7 +59,14 @@ the ones of our renderer, unchanged. What differs is how their result gets to a 
 - **Two instances for each surface.** Godot draws an instance with the same vertices in
   the camera and in shadow maps, but what the camera does not see still throws
   shadows. So one is drawn by the camera only, with what it sees, and one only in shadow
-  maps, with everything, as fine as the part closest to the camera has to be.
+  maps, with everything.
+- **Shadows are as coarse as what the camera sees that far away.** Godot draws the same
+  vertices into every split of the shadow of the sun, so their detail can't come from a
+  shadow map. The passes have a second form for it (`prepass_around`, `cull_around`): the
+  detail of a piece follows from how far the camera is from it, whichever way it looks,
+  and nothing is beside the camera. In the meadow, the shadows take 1.7 ms like that, and
+  20.7 ms if everything is as fine as its closest part has to be
+  (`benchmarks/godot.md`).
 - **A step for all surfaces.** The passes of all surfaces run in four compute lists,
   so there are four barriers in a frame however many surfaces there are (RDNA Performance
   Guide: batch barriers). While neither the camera nor the surface changes, nothing is
@@ -83,8 +90,6 @@ Limits:
 - The bounds of a surface which only the device has are 1000 m to each side, so Godot
   does not cull it.
 - What is drawn is in memory twice, in the arena and in its image.
-- How long it takes on a graphics card was only measured with the prototype
-  (`benchmarks/godot.md`).
 
 ## Graphs in scenes
 
@@ -166,6 +171,8 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | A compute list for each level | Each one ends with a barrier over everything Godot tracks, and needs an upload of its calls first |
 | A draw for every number of steps, 64 for each side | Every draw of an indirect MultiMesh is a surface of the mesh, which costs Godot time on the CPU also when it is empty. 15 sizes waste few triangles |
 | Writing the points of all pieces into a mesh | Fills memory with what the vertex shader computes from a few words |
+| Shadows as fine as the closest part of a surface needs | One view without perspective around all of it, which needed no other passes. Fine for a sphere, but the palace had 16 times the triangles in shadow maps it has on screen, and the meadow took 23 ms |
+| Shadows with twice the error of what is seen | Saves a third of their triangles in the palace and nothing in the meadow, and round shadows get corners which can be seen |
 | Hiding what the camera does not see in the shadow maps too | Shadows of what is behind the camera would vanish |
 | Saving every parameter, also one which was not set | A default which changes in the graph would never reach a scene. Godot does this for properties it has no default of, so those which are not set are only shown and not saved |
 | Libraries imported by Godot, like images | An import is a copy in a format of Godot, made for what is slow to read. Reading a graph is not, and the editor has to write the same file |
