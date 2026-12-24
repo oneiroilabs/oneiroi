@@ -10,8 +10,8 @@ use oneiroi_core::{
     node::{Drawable, Topology},
     types::{CopyRow, DataType, TypeInfo},
     wgsl::{
-        PCG, ROTATE_WGSL, SURFACE_POINT, ShaderError, declare, read_element, validate,
-        validate_with,
+        PCG, ROTATE_WGSL, SIMILARITY_WGSL, SURFACE_POINT, ShaderError, declare, read_element,
+        validate, validate_with,
     },
 };
 
@@ -297,7 +297,8 @@ fn declare_copies(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
     let ty = &drawable.ty;
     let _ = writeln!(
         out,
-        "{COPY_GROUPS_WGSL}
+        "{SIMILARITY_WGSL}
+{COPY_GROUPS_WGSL}
 struct Placed {{
     shape: {shape},
     transform: Similarity,
@@ -305,9 +306,20 @@ struct Placed {{
     number: u32,
 }}
 
-fn copy_row(index: u32) -> {row} {{
-    let base = copy_args.rows_offset + index * {row_words}u;
+fn copy_row_at(base: u32) -> {row} {{
     return {read_row};
+}}
+
+// Copy `index`, whose row may be one of a block which is in many places. That takes a
+// branch and no shader of its own, which every material would need another one for.
+fn copy_row(index: u32) -> {row} {{
+    let block = copy_args.rows_each;
+    if (block == 0u) {{
+        return copy_row_at(copy_args.rows_offset + index * {row_words}u);
+    }}
+    let place = copy_row_at(copy_args.places_offset + index / block * {row_words}u);
+    let row = copy_row_at(copy_args.rows_offset + index % block * {row_words}u);
+    return {row}(similarity_then(place.transform, row.transform), row.group, 0u);
 }}
 
 // Every visible copy has `slots` places for elements, as many as the
@@ -478,6 +490,11 @@ pub enum Culled {
     Rows,
     /// Rows whose [`clusters`] were found: whole ones are left out at once.
     Clustered,
+    /// Copies which are places of a block, see
+    /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places).
+    Blocks,
+    /// Those, with their [`clusters`].
+    ClusteredBlocks,
     /// Values in many places, see [`Place`].
     Placed,
 }
@@ -494,7 +511,7 @@ pub enum Culled {
 /// whose words are zero before), 4 the indirect buffer, 5 the
 /// table of values in many places, see [`Place`], which only the shader of
 /// [`Culled::Placed`] copies reads. In group 1, binding 0 are the clusters which
-/// [`clusters`] finds, for [`Culled::Clustered`] ones. Each has a shader of its own, so that
+/// [`clusters`] finds, for [`Culled::Clustered`] ones and blocks. Each has a shader of its own, so that
 /// others are culled with fewer registers and no wait for what they have not.
 ///
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, wrapped at
@@ -545,8 +562,8 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
     // The cluster of a workgroup is found with nothing but its number, so it is
     // read and looked at once for all of its threads.
     let (binding, seen, cluster, parameter, argument, leave_out) = match culled {
-        Culled::Rows | Culled::Placed => ("", "", "", "", "", ""),
-        Culled::Clustered => (
+        Culled::Rows | Culled::Blocks | Culled::Placed => ("", "", "", "", "", ""),
+        Culled::Clustered | Culled::ClusteredBlocks => (
             "@group(1) @binding(0) var<storage, read> clusters: array<Cluster>;",
             CLUSTER_SEEN,
             "    let cluster = cluster_seen(workgroup);
@@ -584,6 +601,18 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
     radius *= place.growth;
     scale *= place.growth;",
         ),
+        Culled::Blocks | Culled::ClusteredBlocks => (
+            format!(
+                "    let at = index;
+{leave_out}    let block = args.rows_each;
+    let place = row_at(args.places_offset + at / block * {0}u);
+    let row = row_at(args.rows_offset + at % block * {0}u);
+    let t = place.transform;
+    let group = row.group;",
+                row.words
+            ),
+            "",
+        ),
         Culled::Rows | Culled::Clustered => (
             format!(
                 "    let at = index;
@@ -593,6 +622,17 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
                 row.words
             ),
             "",
+        ),
+    };
+    // Where the row puts its sphere in the block, before the place does.
+    let (sphere, within, center) = match culled {
+        Culled::Rows | Culled::Clustered | Culled::Placed => {
+            ("let sphere = spheres[group];", "", center)
+        }
+        Culled::Blocks | Culled::ClusteredBlocks => (
+            "var sphere = spheres[group];",
+            "    sphere = sphere_within(row.transform, sphere);\n",
+            "    scale *= abs(row.transform.scale);",
         ),
     };
     cull_inputs(out, row);
@@ -615,12 +655,12 @@ fn look_for(index: u32{parameter}) -> Visible {{
         return none;
     }}
 {find}
-    let sphere = spheres[group];
+    {sphere}
     if (sphere.w < 0.0) {{
         // An empty group: there is nothing to draw.
         return none;
     }}
-    let around = copy_sphere(t, sphere);
+{within}    let around = copy_sphere(t, sphere);
     var center = around.xyz;
     var radius = around.w;
     // How much larger it is than its shape.
@@ -684,7 +724,7 @@ fn cull_inputs(out: &mut String, row: &TypeInfo) {
     slots: u32,
     vertices: u32,
     thin_pixels: f32,
-    // Of values in many places.
+    // Of values in many places, or copies which are places of a block.
     places_offset: u32,
     values_offset: u32,
     rows_each: u32,

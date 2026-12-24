@@ -13,7 +13,7 @@ use oneiroi_core::{
     key::ContentKey,
     node::NodeRegistry,
     store::Store,
-    types::{CopyRow, Similarity},
+    types::{CopyRow, CopyTotal, Similarity},
 };
 use oneiroi_nodes::{instance::Shape, primitive::dim3::Plane};
 use oneiroi_render::Renderer;
@@ -54,7 +54,12 @@ fn row(offset: Vec3) -> CopyRow {
 }
 
 /// Squares at `rows`: in how many views they are drawn, and the picture.
-fn draw(device: &wgpu::Device, queue: &wgpu::Queue, rows: &[CopyRow]) -> (usize, Vec<[u8; 4]>) {
+fn draw(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    rows: &[CopyRow],
+    total: CopyTotal,
+) -> (usize, Vec<[u8; 4]>) {
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
     let drawable = *registry.drawable(&Plane::COPIES).unwrap();
@@ -66,6 +71,7 @@ fn draw(device: &wgpu::Device, queue: &wgpu::Queue, rows: &[CopyRow]) -> (usize,
     store.insert(of_shape.0, &shape);
     store.insert(of_shape.1, &[]);
     store.insert(key("rows"), bytemuck::cast_slice(rows));
+    store.insert(key("total"), &total.words());
     let mut gpu = GpuExecutor::new(device.clone(), queue.clone());
     gpu.sync(&mut store);
 
@@ -74,6 +80,7 @@ fn draw(device: &wgpu::Device, queue: &wgpu::Queue, rows: &[CopyRow]) -> (usize,
         key: key("rows"),
         drawable,
         shape: Some(of_shape),
+        total: Some(key("total")),
         source: None,
         material: None,
     };
@@ -177,9 +184,46 @@ fn copies_which_do_not_fit_into_a_binding_are_all_drawn() {
     for (at, index) in seen.into_iter().enumerate() {
         rows[index] = row(Vec3::X * (at as f32 * 3.0 - 4.5));
     }
-    let (views, picture) = draw(&device, &queue, &rows);
+    let (views, picture) = draw(&device, &queue, &rows, CopyTotal::default());
     assert_eq!(views, 2);
-    let (views, expected) = draw(&device, &queue, &seen.map(|index| rows[index]));
+    let few = seen.map(|index| rows[index]);
+    let (views, expected) = draw(&device, &queue, &few, CopyTotal::default());
+    assert_eq!(views, 1);
+    let covered = expected.iter().filter(|pixel| pixel[..3] != [0; 3]).count();
+    assert!(covered > 1000, "{covered} pixels are covered");
+    assert!(picture == expected);
+}
+
+/// As many copies as places of a block: each view draws whole blocks, every one once.
+#[test]
+fn blocks_beyond_what_a_view_draws_are_all_drawn() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    const BLOCK: usize = 3000;
+    let in_a_view = Copies::MOST as usize / BLOCK;
+    let places = in_a_view + 80;
+    let behind = row(Vec3::Z * 100.0);
+    let mut rows = vec![behind; places + BLOCK];
+    let seen = [0, in_a_view - 1, in_a_view, places - 1];
+    for (at, place) in seen.into_iter().enumerate() {
+        // Moved only, or it would turn its block as well.
+        rows[place] = row(Vec3::X * (at as f32 * 3.0 - 4.5));
+        rows[place].transform.rotation = Quat::IDENTITY.into();
+    }
+    // One of each block can be seen, the last.
+    rows[places + BLOCK - 1] = row(Vec3::ZERO);
+    let total = CopyTotal {
+        places: places as u32,
+        block_rows: BLOCK as u32,
+        ..Default::default()
+    };
+    let (views, picture) = draw(&device, &queue, &rows, total);
+    assert_eq!(views, 2);
+    let few: Vec<CopyRow> = (0..seen.len())
+        .map(|at| row(Vec3::X * (at as f32 * 3.0 - 4.5)))
+        .collect();
+    let (views, expected) = draw(&device, &queue, &few, CopyTotal::default());
     assert_eq!(views, 1);
     let covered = expected.iter().filter(|pixel| pixel[..3] != [0; 3]).count();
     assert!(covered > 1000, "{covered} pixels are covered");

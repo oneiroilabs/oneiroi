@@ -10,7 +10,8 @@ use oneiroi_core::{
     engine::{Engine, Executor, Instance},
     node::{Cardinality, NodeDef, NodeRegistry},
     program::{ProgramBuilder, ProgramId, groups_param, prototype_param, total_param},
-    types::Scalar,
+    store::{ContentKey, Store},
+    types::{CopyRow, CopyTable, CopyTotal, Scalar},
 };
 use oneiroi_wgpu::GpuExecutor;
 
@@ -144,7 +145,7 @@ fn close(node: &NodeDef, example: usize, name: &str, scalar: Scalar, gpu: &[u32]
 
 #[test]
 fn every_kernel_computes_what_the_cpu_computes() {
-    let mut registry = NodeRegistry::new();
+    let mut registry = NodeRegistry::with_places();
     oneiroi_nodes::register(&mut registry);
     let Some(mut gpu) = gpu() else {
         return;
@@ -173,7 +174,18 @@ fn every_kernel_computes_what_the_cpu_computes() {
             gpu.evaluate([&mut a]);
             cpu.evaluate([&mut b]);
 
-            for port in node.outputs {
+            for (output, port) in node.outputs.iter().enumerate() {
+                // How the rows are to be read, for copies.
+                let total = |key: Option<ContentKey>, store: &Store| {
+                    key.map(|key| store.read::<u32>(key).map(<[u32]>::to_vec))
+                };
+                assert_eq!(
+                    total(gpu.total_key_at(&a, output), gpu.store()),
+                    total(cpu.total_key_at(&b, output), cpu.store()),
+                    "`{}`, `{}`: the totals differ",
+                    node.id,
+                    port.name
+                );
                 let words = gpu.fetch::<u32>(&a, port.name).unwrap().to_vec();
                 let expected = cpu.fetch::<u32>(&b, port.name).unwrap();
                 close(node, index, port.name, port.ty.scalar, &words, expected);
@@ -196,4 +208,82 @@ fn every_kernel_computes_what_the_cpu_computes() {
         );
     }
     assert!(checked > 0);
+}
+
+/// Copies kept as places of a block are the ones a row for each would be: put onto
+/// points and moved, they are where they were, in the same order, with the same elements.
+#[test]
+fn copies_in_places_are_the_same_copies() {
+    let (mut written_out, mut in_places) = (NodeRegistry::new(), NodeRegistry::with_places());
+    oneiroi_nodes::register(&mut written_out);
+    oneiroi_nodes::register(&mut in_places);
+    let mut kept = 0;
+    for id in ["instance.on_points", "instance.transform"] {
+        let id = format!("{id}<instances<cubic_nurbs_segment>>");
+        let node = in_places.get(&id).unwrap();
+        for example in node.gpu[0].examples {
+            let mut example = example();
+            let run = |node: &'static NodeDef, inputs: &[Vec<u32>]| {
+                let mut engine = Engine::default();
+                let program = program(&mut engine, node);
+                let mut instance = engine.instantiate(program);
+                set(&mut engine, &mut instance, node, inputs);
+                engine.evaluate([&mut instance]);
+                let name = node.outputs[0].name;
+                let key = engine.total_key_at(&instance, 0).unwrap();
+                let total = CopyTotal::of_words(engine.store().read::<u32>(key).unwrap());
+                let rows = engine.read::<CopyRow>(&instance, name).unwrap();
+                let copies: Vec<CopyRow> = CopyTable::new(rows, total).iter().collect();
+                assert_eq!(copies.len(), total.copies(rows.len() as u32) as usize);
+                let groups = engine.groups(&instance, name).map(<[u32]>::to_vec);
+                (rows.len(), copies, total, groups)
+            };
+            let (rows, copies, total, groups) = run(node, &example);
+            // The same input with a row for each.
+            let of_copies = node
+                .inputs
+                .iter()
+                .position(|port| port.ty.prototype.is_some());
+            let (input, last) = (of_copies.unwrap(), example.len() - 1);
+            let given = CopyTotal::of_words(&example[last]);
+            let table: Vec<CopyRow> = bytemuck::pod_collect_to_vec(&example[input]);
+            let table: Vec<CopyRow> = CopyTable::new(&table, given).iter().collect();
+            example[input] = bytemuck::cast_slice(&table).to_vec();
+            example[last] = CopyTotal::single(table.len() as u32, given.elements).words();
+            let (expected_rows, expected, plain, expected_groups) =
+                run(written_out.get(&id).unwrap(), &example);
+
+            assert_eq!(plain.places, 0);
+            assert_eq!(copies.len(), expected.len());
+            assert_eq!(total.elements, plain.elements);
+            assert_eq!(groups, expected_groups);
+            assert_eq!(expected_rows, expected.len());
+            for (at, (copy, expected)) in copies.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    (copy.group, copy.first),
+                    (expected.group, expected.first),
+                    "{at}"
+                );
+                let (a, b) = (copy.transform, expected.transform);
+                assert!(
+                    a.offset.distance(b.offset) <= 1e-5 * b.offset.length().max(1.0),
+                    "{at}"
+                );
+                assert!((a.scale - b.scale).abs() <= 1e-5 * b.scale.abs(), "{at}");
+                // Either sign of a quaternion turns the same way.
+                let along: f32 = a.rotation.iter().zip(b.rotation).map(|(a, b)| a * b).sum();
+                assert!(along.abs() >= 1.0 - 1e-5, "{at}");
+            }
+            if total.places > 0 {
+                kept += 1;
+                assert!(
+                    rows * 4 < copies.len().max(64),
+                    "{rows} rows for {}",
+                    copies.len()
+                );
+            }
+        }
+    }
+    // Rows on many points, places on few and on many, and moved ones.
+    assert_eq!(kept, 4);
 }

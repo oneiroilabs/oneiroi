@@ -11,7 +11,7 @@ use oneiroi_core::{
         DeviceCaps, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl,
     },
-    types::{CopyRow, CopyTotal, DataType},
+    types::{CopyTotal, DataType},
     wgsl,
     wgsl::{ROTATE_WGSL, SIMILARITY_WGSL},
 };
@@ -19,7 +19,7 @@ use oneiroi_core::{
 use super::nurbs::{CurveSegment, extract_segments, polyline_edges, polyline_segments};
 use crate::{
     generic::variant,
-    instance::{Placement, Shape, copies_example},
+    instance::{Placement, Shape, copies_example, many_copies_example},
     primitive::{Circle, Rectangle},
 };
 
@@ -219,7 +219,7 @@ const QUARTERS: usize = 4;
 /// has no place of its own, but its curve has.
 static PLACED_CIRCLES: NodeDef = NodeDef {
     id: "curve.to_curve<instances<circle>>",
-    version: 1,
+    version: 2,
     inputs: &[PortDecl::of("shape", Circle::COPIES)],
     outputs: &[PortDecl::new::<CurveSegment>("curve")
         .grouped()
@@ -264,6 +264,10 @@ static PLACED_CIRCLES: NodeDef = NodeDef {
                 let (_, _, shape, offsets, _) = copies_example::<Circle>(0);
                 vec![Vec::new(), shape, offsets, CopyTotal::default().words()]
             },
+            || {
+                let (rows, shape, offsets, total) = many_copies_example::<Circle>(4, 3);
+                vec![rows, shape, offsets, total]
+            },
         ],
         work: cost::evaluate,
         stages: &[],
@@ -276,7 +280,7 @@ fn placed_circles(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let circles = inputs.prototype::<Circle>(0);
     let groups = inputs.prototype_groups(0);
     let unit = Circle::new(1.0).curve();
-    let (segments, offsets) = curves(inputs.get::<CopyRow>(0).iter().flat_map(|row| {
+    let (segments, offsets) = curves(inputs.copy_table(0).iter().flat_map(|row| {
         let place = Placement::of(&row.transform);
         let group = groups.get(row.group as usize).cloned().unwrap_or(0..0);
         let unit = &unit;

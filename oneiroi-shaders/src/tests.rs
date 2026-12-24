@@ -349,3 +349,18 @@ fn shadows_are_as_fine_as_what_the_camera_sees() {
     assert_eq!(around.w_axis, Vec4::W);
     assert!((around.y_axis.y - 1.0).abs() < 1e-6);
 }
+
+/// Each way to cull copies has a shader which compiles.
+#[test]
+fn all_copies_can_be_culled() {
+    for culled in [
+        Culled::Rows,
+        Culled::Clustered,
+        Culled::Blocks,
+        Culled::ClusteredBlocks,
+        Culled::Placed,
+    ] {
+        cull(culled).unwrap_or_else(|error| panic!("{culled:?}: {error}"));
+    }
+    clusters().unwrap();
+}

@@ -63,6 +63,11 @@ pub struct CopyArgs {
     /// [`Place`]s and the [`PlacedValue`]s start at in the page of the groups, and
     /// how many copies there is room for at each place. The groups are then the
     /// words each starts and ends at.
+    ///
+    /// For copies which are kept as places of a block, see
+    /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places), the word the first
+    /// place starts at in the page of the rows, and how many rows the block at
+    /// `rows_offset` has: 0 if every copy has a row.
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,

@@ -20,13 +20,24 @@ pub(crate) fn variant(
     ty: &str,
     make: impl FnOnce(&'static str) -> NodeDef,
 ) -> &'static NodeDef {
-    static VARIANTS: LazyLock<Mutex<HashMap<String, &'static NodeDef>>> =
-        LazyLock::new(Mutex::default);
+    variant_with(generic, ty, false, make)
+}
+
+/// [`variant`] of a node which works differently with
+/// [`places`](NodeRegistry::has_places): one for each.
+pub(crate) fn variant_with(
+    generic: &GenericNode,
+    ty: &str,
+    places: bool,
+    make: impl FnOnce(&'static str) -> NodeDef,
+) -> &'static NodeDef {
+    type Variants = HashMap<(String, bool), &'static NodeDef>;
+    static VARIANTS: LazyLock<Mutex<Variants>> = LazyLock::new(Mutex::default);
 
     let id = format!("{}<{ty}>", generic.id);
     let mut variants = VARIANTS.lock().unwrap();
     variants
-        .entry(id.clone())
+        .entry((id.clone(), places))
         .or_insert_with(|| Box::leak(Box::new(make(id.leak()))))
 }
 

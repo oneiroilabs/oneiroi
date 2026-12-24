@@ -12,9 +12,9 @@ use oneiroi_core::{
     engine::{Engine, Instance, Metrics, Overflow},
     node::{Drawable, NodeRegistry},
     program::{Program, ProgramId, ProgramSet},
-    store::ContentKey,
+    store::{ContentKey, MOST_BOUND_WORDS},
     tasks::RayonPool,
-    types::{CopyRow, DataType, TypeInfo},
+    types::{CopyRow, CopyTable, CopyTotal, DataType, TypeInfo},
 };
 use oneiroi_document::Host;
 use oneiroi_graph::EnvironmentImage;
@@ -112,6 +112,7 @@ impl Scene {
             .iter()
             .map(|drawn| drawn.key)
             .chain(shapes.flat_map(|(elements, groups)| [elements, groups]))
+            .chain(drawn.iter().filter_map(|drawn| drawn.total))
             .chain(mesh.into_iter().flatten().flatten())
             .chain(constants.flat_map(|material| material.constants.iter().copied()))
     }
@@ -245,6 +246,43 @@ fn around(spheres: impl Iterator<Item = Sphere>) -> Option<Sphere> {
         (min.min(center - radius), max.max(center + radius))
     });
     (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+}
+
+/// A sphere around the groups within `spheres` where `copies` put them.
+fn copies_around(copies: CopyTable, spheres: &[[f32; 4]]) -> Option<Sphere> {
+    let block: Vec<Sphere> = (copies.rows.iter())
+        .filter_map(|row| {
+            let [x, y, z, radius] = *spheres.get(row.group as usize)?;
+            (radius >= 0.0).then(|| put(row, (Vec3::new(x, y, z), radius)))
+        })
+        .collect();
+    if copies.places.is_empty() {
+        return around(block.into_iter());
+    }
+    // As close as around every single copy. But only the blocks at the border say
+    // anything about that: those whose sphere is within what is known are left out.
+    let whole = around(block.iter().copied())?;
+    let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
+    for place in copies.places {
+        let (center, radius) = put(place, whole);
+        if min.cmple(center - radius).all() && max.cmpge(center + radius).all() {
+            continue;
+        }
+        for sphere in &block {
+            let (center, radius) = put(place, *sphere);
+            min = min.min(center - radius);
+            max = max.max(center + radius);
+        }
+    }
+    Some(((min + max) * 0.5, (max - min).length() * 0.5))
+}
+
+/// Where `row` puts what is in a sphere.
+fn put(row: &CopyRow, (center, radius): Sphere) -> Sphere {
+    (
+        row.transform.point(center),
+        radius * row.transform.scale.abs(),
+    )
 }
 
 /// The editor has the machine to itself: kernels split their work up over
@@ -561,6 +599,7 @@ impl Session {
     fn copies_bounds(
         &mut self,
         rows: ContentKey,
+        total: Option<ContentKey>,
         drawable: &Drawable,
         elements: ContentKey,
         groups: ContentKey,
@@ -569,14 +608,9 @@ impl Session {
             .shape_summary(drawable, elements, groups)?
             .spheres
             .clone();
-        let rows = self.engine.fetch_key::<CopyRow>(rows)?;
-        around(rows.iter().filter_map(|row| {
-            let [x, y, z, radius] = *spheres.get(row.group as usize)?;
-            (radius >= 0.0).then(|| {
-                let center = row.transform.point(Vec3::new(x, y, z));
-                (center, radius * row.transform.scale.abs())
-            })
-        }))
+        let total = CopyTotal::of_words(self.engine.fetch_key::<u32>(total?)?);
+        let table = CopyTable::new(self.engine.fetch_key::<CopyRow>(rows)?, total);
+        copies_around(table, &spheres)
     }
 
     /// A sphere around copies on points: around the shape the points are
@@ -626,7 +660,7 @@ impl Session {
                 self.scattered_bounds(drawn.key, drawable, &source, elements, groups)
             }
             (Some((elements, groups)), None) => {
-                self.copies_bounds(drawn.key, drawable, elements, groups)
+                self.copies_bounds(drawn.key, drawn.total, drawable, elements, groups)
             }
         };
         self.bounds.values.insert(key, sphere);
@@ -706,12 +740,20 @@ impl Session {
             let handle = store.get(item.key)?;
             let fits = match item.shape {
                 // Drawn in parts.
-                Some(_) => gpu.page(handle.page).is_some(),
+                Some(_) if !self.in_places(item) => gpu.page(handle.page).is_some(),
+                Some(_) => handle.len <= MOST_BOUND_WORDS,
                 None => gpu.whole_page(handle.page).is_some(),
             };
             (!fits && gpu.has_page(handle.page)).then_some(u64::from(handle.len) * 4)
         });
         sizes.max()
+    }
+
+    /// Whether `item` is copies which are kept as places of a block.
+    fn in_places(&self, item: &DrawItem) -> bool {
+        let store = self.engine.store();
+        let total = item.total.and_then(|key| store.read::<u32>(key));
+        total.is_some_and(|total| CopyTotal::of_words(total).places > 0)
     }
 
     /// How many nodes ran for what is shown, once all that is planned did.
@@ -792,6 +834,10 @@ impl Host for Shared {
         write(self.lock().engine.programs_mut())
     }
 
+    fn draws_places(&self) -> bool {
+        true
+    }
+
     fn show(
         &mut self,
         program: Option<Program>,
@@ -807,5 +853,47 @@ impl Host for Shared {
 
     fn took(&self, what: &'static str, time: Duration) {
         crate::profile::record(what, time);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oneiroi_core::types::Similarity;
+
+    use super::*;
+
+    /// The sphere around places of a block is the one around each of the copies, however
+    /// they are turned: it says how large the shadow map is and what the camera frames.
+    #[test]
+    fn a_sphere_around_places_is_around_all_their_copies() {
+        let row = |index: usize, spread: f32| {
+            let at = |salt: f32| (index as f32 * salt).sin() * spread;
+            CopyRow {
+                transform: Similarity::new(
+                    glam::Quat::from_rotation_y(index as f32),
+                    1.0 + at(0.7).abs() / spread,
+                    Vec3::new(at(1.3), at(2.1) * 0.1, at(3.7)),
+                ),
+                group: index as u32 % 2,
+                first: 0,
+            }
+        };
+        // A group without anything in it as well.
+        let spheres = [[0.5, 0.2, 0.0, 0.4], [0.0, 0.0, 0.0, -1.0]];
+        let mut rows: Vec<CopyRow> = (0..60).map(|index| row(index, 50.0)).collect();
+        rows.extend((0..40).map(|index| row(index, 3.0)));
+        let total = CopyTotal {
+            places: 60,
+            block_rows: 40,
+            ..Default::default()
+        };
+        let table = CopyTable::new(&rows, total);
+        let copies: Vec<CopyRow> = table.iter().collect();
+        let (center, radius) = copies_around(table, &spheres).unwrap();
+        let written_out = CopyTable::new(&copies, CopyTotal::default());
+        let (expected_center, expected) = copies_around(written_out, &spheres).unwrap();
+        assert!(expected > 50.0);
+        assert!(center.distance(expected_center) < 1e-3);
+        assert!((radius - expected).abs() < 1e-3, "{radius}, not {expected}");
     }
 }

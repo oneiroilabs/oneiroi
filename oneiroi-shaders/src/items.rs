@@ -20,6 +20,9 @@ pub struct DrawItem {
     pub key: ContentKey,
     pub drawable: Drawable,
     pub shape: Option<(ContentKey, ContentKey)>,
+    /// For copies, how their rows are to be read: the key of their
+    /// [`CopyTotal`](oneiroi_core::types::CopyTotal).
+    pub total: Option<ContentKey>,
     /// For copies on points, how the shape the points are spread over is
     /// drawn, which says how to evaluate it: see [`Drawable::scatter`].
     pub source: Option<Drawable>,
@@ -105,6 +108,7 @@ impl DrawItems {
                     key: engine.output_key_at(instance, index)?,
                     drawable,
                     shape: engine.prototype_keys_at(instance, index),
+                    total: engine.total_key_at(instance, index),
                     source,
                     material,
                 })
@@ -121,6 +125,7 @@ impl DrawItems {
             .iter()
             .map(|drawn| drawn.key)
             .chain(shapes.flat_map(|(elements, groups)| [elements, groups]))
+            .chain(self.drawn.iter().filter_map(|drawn| drawn.total))
             .chain(constants.flat_map(|material| material.constants.iter().copied()))
     }
 }
