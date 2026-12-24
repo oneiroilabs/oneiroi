@@ -1,6 +1,7 @@
 //! Draws values of the store as they are, without a mesh in between.
 
 mod bound;
+mod clusters;
 mod copies;
 mod counts;
 mod cull;
@@ -17,6 +18,7 @@ mod uniforms;
 mod view;
 mod work;
 
+pub use clusters::CopiesKey;
 pub use copies::{CopiedShape, Copies, Places};
 pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::{HostLight, SharedPipelines};
@@ -141,6 +143,8 @@ pub struct DrawStage {
     /// How many times where the constants of materials are was written.
     table_writes: usize,
     cull: Option<CullPipelines>,
+    /// The clusters of the copies views show.
+    clusters: Vec<std::sync::Weak<clusters::Clusters>>,
     /// The generators of copies on points, by the name of the type of
     /// surface they are spread over. `None` where it is broken.
     scatter: HashMap<&'static str, Option<ScatterPipelines>>,
@@ -199,6 +203,7 @@ impl DrawStage {
             bind_groups: 0,
             table_writes: 0,
             cull: None,
+            clusters: Vec::new(),
             scatter: HashMap::new(),
             drawables: Arc::default(),
             background: None,
