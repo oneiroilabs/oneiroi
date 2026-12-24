@@ -346,8 +346,10 @@ impl DrawStage {
         }
     }
 
-    /// Draws nothing into any view until something is prepared again.
+    /// Draws nothing into any view until something is prepared again. Takes the
+    /// shaders which were compiled by now, also if nothing is.
     pub fn clear(&mut self) {
+        self.receive_pipelines();
         for view in &mut self.views {
             view.prepared = None;
             view.lacks_shader = false;

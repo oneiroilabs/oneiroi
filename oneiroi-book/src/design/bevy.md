@@ -248,6 +248,8 @@ own by its [box](./boxes.md), and a look if none of its entities are in the pict
   moves, not with the camera.
 - What is left out keeps its numbers of views. If the others moved up, they would set up
   their bind groups again whenever the camera turns.
+- An entity has to have had all its shaders in a camera before it is left out there. Else
+  it would be seen without its material when the camera turns to it.
 - 16 pixels around the picture count as in it: tiny copies are drawn larger than
   they are, and lines have a width in pixels.
 

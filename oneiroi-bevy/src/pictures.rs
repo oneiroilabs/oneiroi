@@ -1105,6 +1105,12 @@ fn what_no_view_sees_is_left_out() {
     let entities = spawn(&mut studio);
     let left_out = studio.picture();
     assert_eq!(render::views(&studio.app), 1);
+    let cast = |studio: &Studio| {
+        let world = studio.app.sub_app(RenderApp).world();
+        let views = world.resource::<Shadows>().views();
+        views.iter().sum::<usize>()
+    };
+    let cast_left_out = cast(&studio);
 
     // As if it could be anywhere.
     let world = studio.app.world();
@@ -1122,6 +1128,11 @@ fn what_no_view_sees_is_left_out() {
     let all = studio.picture();
     assert_eq!(render::views(&studio.app), 4);
     assert!(left_out == all, "something is missing");
+    // One at least is outside of a map each.
+    assert!(
+        (2..cast(&studio)).contains(&cast_left_out),
+        "{cast_left_out}"
+    );
 
     // Both of those in the picture are seen there.
     let mut before = all;

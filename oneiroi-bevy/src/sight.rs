@@ -1,10 +1,18 @@
 //! Which entities are in a view at all: those out of it are not worth the compute
 //! passes and draws, which come before the GPU finds that out patch by patch.
 
+use std::{
+    any::Any,
+    collections::HashMap,
+    sync::{Arc, Weak},
+};
+
 use oneiroi::{
     glam::{Affine3A, Mat4, Vec2, Vec4},
     types::Bounds,
 };
+
+use crate::render::Placement;
 
 /// How many pixels something may reach out of its box, since lines and tiny copies
 /// are drawn larger than they are.
@@ -47,6 +55,46 @@ impl Sight {
             .into_iter()
             .all(reaches)
     }
+}
+
+/// Who was drawn as it is meant to be, with all its shaders. Only those are left out
+/// where they are not seen: the others have to ask for their shaders, or they would
+/// be without them when the camera turns to them.
+#[derive(Default)]
+pub struct Complete(HashMap<usize, Weak<dyn Any + Send + Sync>>);
+
+impl Complete {
+    /// What needs the same shaders as `instance` has this too, for as long as anything does.
+    fn key(instance: &Placement) -> Arc<dyn Any + Send + Sync> {
+        match &instance.drawn.look {
+            Some(look) if instance.baked => look.baked.clone(),
+            Some(look) => look.look.clone(),
+            None => instance.drawn.clone(),
+        }
+    }
+
+    pub fn has(&self, instance: &Placement) -> bool {
+        let key = Self::key(instance);
+        self.0.contains_key(&address(&key))
+    }
+
+    pub fn add(&mut self, instance: &Placement) {
+        let key = Self::key(instance);
+        self.0.insert(address(&key), Arc::downgrade(&key));
+    }
+
+    /// Forgets what is gone. Its address stays taken until then.
+    pub fn drop_unused(&mut self) {
+        self.0.retain(|_, of| of.strong_count() > 0);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+fn address(of: &Arc<dyn Any + Send + Sync>) -> usize {
+    Arc::as_ptr(of).cast::<()>().addr()
 }
 
 #[cfg(test)]

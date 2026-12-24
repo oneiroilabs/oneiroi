@@ -533,7 +533,7 @@ fn closes(start: Vec3, end: Vec3, curve: &[CurveSegment]) -> bool {
 /// Not where it goes straight on, nor where it goes right back.
 fn corner(from: Vec3, to: Vec3) -> bool {
     let turn = from.dot(to);
-    turn <= 1.0 - 1e-4 && turn >= -1.0 + 1e-4
+    (-1.0 + 1e-4..=1.0 - 1e-4).contains(&turn)
 }
 
 /// Where each segment of one curve is cut at its ends: across where it meets

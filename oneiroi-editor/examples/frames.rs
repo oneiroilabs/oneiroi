@@ -312,12 +312,13 @@ impl Bench {
 }
 
 fn main() {
-    let Some(Case { graph, view, size }) = case() else {
+    let Some(case) = case() else {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    let (graph, size) = (&case.graph, case.size);
     let hold = Hold::asked();
-    let Some(document) = open(&graph) else {
+    let Some(document) = open(graph) else {
         let graphs = Document::example().graphs();
         eprintln!("there is no graph `{graph}`: {FOREST:?}, {graphs:?}");
         std::process::exit(2);

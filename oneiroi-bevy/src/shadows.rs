@@ -27,6 +27,7 @@ use oneiroi::gpu::DrawStage;
 use crate::{
     bakes::Bakes,
     render::{self, Extracted, Placement, Seen, Stages, ViewKind},
+    sight::Complete,
     textures::{GpuTextures, ImageOf, StageTextures},
 };
 
@@ -66,6 +67,7 @@ pub struct Shadows {
     /// One for all maps, so that their compute work shares its passes.
     stage: Option<DrawStage>,
     textures: StageTextures,
+    complete: Complete,
     /// The views of the stage for each map, by the entity of Bevy's view.
     maps: Vec<(Entity, Range<usize>)>,
     /// Whether the compute work of this frame is recorded.
@@ -145,6 +147,8 @@ fn prepare(
     stage.share_split_room(views.sum());
 
     let mut index = 0;
+    let complete = &mut shadows.complete;
+    complete.drop_unused();
     let on = (&*device, &*queue);
     for (light, view, layers) in &lights {
         let first = index;
@@ -156,7 +160,8 @@ fn prepare(
             bakes: &bakes,
             sight: render::sight_of(&from, view.viewport.zw()),
         };
-        extracted.prepare(stage, &mut index, on, &seen, from, &mut image);
+        let views = (&mut index, &mut *complete);
+        extracted.prepare(stage, views, on, &seen, from, &mut image);
         if (first..index).any(|index| stage.is_prepared(index)) {
             shadows.maps.push((*light, first..index));
         }
