@@ -170,6 +170,21 @@ largest one.
 The RDNA guide asks to read memory next to each other and to end threads early.
 Forest close by, the culling reads 48 instead of 215 MB per frame.
 
+## Values larger than a binding
+
+A shader reads at most 128 MiB through one binding on the devices of the editor,
+and a buffer has at most 256 MiB there. A copy takes 40 bytes, so 1330 apple trees
+have more leaves than fit into a binding. That crashed the editor.
+- **More than 3.3 million copies are drawn in parts,** each a view of its own which
+  binds only its rows. Parts are whole clusters.
+- **Kernels do not reach such a value,** so the node which makes it runs on the CPU,
+  as do those which read it. It is slower to edit, but it works.
+- **Smaller values stay out of its page,** even once it is free. They are bound with
+  all of their page, which could not be done there.
+- **What does not fit into a buffer is not drawn,** and the preview says so. That
+  begins at 6.7 million copies, or 2660 apple trees.
+- **Uploads and downloads are split** at the size of a buffer as well.
+
 ## Mesh shaders and vertices
 
 Both ways draw the same picture and are about equally fast: 2.59 ms each for a
@@ -220,6 +235,10 @@ with `select` now.
 
 ## Next
 
+- **Trees as places instead of copies.** The leaves of 1800 trees are 280 MB of rows,
+  though there are few different trees. A node which copies copies could keep one
+  tree and where each stands, as Bevy does with entities, and the culling would work
+  out the rest.
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
   share corners. The two were only compared before that.
 - With a million copies close up, the draw itself is most of the frame.
