@@ -51,10 +51,22 @@ pub struct OneiroiGraphEditor {
     problem: Option<Gd<Label>>,
     /// The libraries which were edited and not saved since.
     unsaved: Vec<Gd<OneiroiLibrary>>,
-    /// Pixels for a unit of the graph.
+    /// Of everything in the editor, for screens with many pixels.
     #[init(val = 1.0)]
     scale: f32,
+    /// How many frames until the view is on all nodes. Godot only knows how far it can
+    /// scroll once it has laid them out.
+    #[init(val = 0)]
+    look_in: u32,
 }
+
+/// How much further apart nodes are than the graph says. Its places are made for the
+/// nodes of our own editor, which are smaller.
+const SPREAD: Vector2 = Vector2::new(1.6, 1.6);
+
+/// The view does not go further out than this to show all of a graph, as nobody could
+/// read it.
+const FURTHEST: f32 = 0.6;
 
 fn in_editor() -> bool {
     Engine::singleton().is_editor_hint()
@@ -158,6 +170,18 @@ impl IGraphEdit for OneiroiGraphEditor {
         let mut signals = self.signals();
         signals.node_selected().connect_self(Self::on_selected);
         self.sync();
+    }
+
+    fn process(&mut self, _: f64) {
+        // Not before the dock is shown, as it has no size until then.
+        if !self.base().is_visible_in_tree() {
+            return;
+        }
+        self.look_in = self.look_in.saturating_sub(1);
+        if self.look_in == 0 {
+            self.base_mut().set_process(false);
+            self.center();
+        }
     }
 
     fn is_node_hover_valid(
@@ -273,8 +297,8 @@ impl OneiroiGraphEditor {
         }
         self.clear();
         self.sync();
-        let look = self.base().callable("center");
-        look.call_deferred(&[]);
+        self.look_in = 3;
+        self.base_mut().set_process(true);
     }
 
     /// Does an edit of the graph itself, which Godot can take back as `name`.
@@ -452,7 +476,7 @@ impl OneiroiGraphEditor {
                 );
             }
             let [x, y] = node.meta.position;
-            let at = Vector2::new(x, y) * self.scale;
+            let at = Vector2::new(x, y) * self.unit();
             if shown.get_position_offset() != at {
                 shown.set_position_offset(at);
             }
@@ -512,9 +536,14 @@ impl OneiroiGraphEditor {
         }
     }
 
+    /// Pixels for a unit of the graph.
+    fn unit(&self) -> Vector2 {
+        SPREAD * self.scale
+    }
+
     /// Where a point of the widget is in the graph.
     fn in_graph(&self, at: Vector2) -> Vector2 {
-        (at + self.base().get_scroll_offset()) / (self.base().get_zoom() * self.scale)
+        (at + self.base().get_scroll_offset()) / (self.unit() * self.base().get_zoom())
     }
 
     /// The names of the pins Godot counts.
@@ -642,7 +671,7 @@ impl OneiroiGraphEditor {
 
     /// Nodes were dragged, and are where they are let go.
     fn on_moved(&mut self) {
-        let scale = self.scale;
+        let unit = self.unit();
         let Some(document) = self.document() else {
             return;
         };
@@ -651,7 +680,7 @@ impl OneiroiGraphEditor {
             .iter()
             .filter_map(|(id, shown)| {
                 let [x, y] = document.graph().node(*id)?.meta.position;
-                let delta = shown.node.get_position_offset() / scale - Vector2::new(x, y);
+                let delta = shown.node.get_position_offset() / unit - Vector2::new(x, y);
                 (delta.length() > 0.01).then_some((*id, delta))
             })
             .collect();
@@ -698,7 +727,7 @@ impl OneiroiGraphEditor {
         self.sync();
     }
 
-    /// Looks at the middle of all nodes.
+    /// Looks at all nodes, or at the middle of them if they are too many to read.
     #[func]
     fn center(&mut self) {
         let nodes = self
@@ -706,9 +735,17 @@ impl OneiroiGraphEditor {
             .values()
             .map(|shown| Rect2::new(shown.node.get_position_offset(), shown.node.get_size()));
         if let Some(all) = nodes.reduce(Rect2::merge) {
-            let (zoom, size) = (self.base().get_zoom(), self.base().get_size());
-            self.base_mut()
-                .set_scroll_offset(all.center() * zoom - size * 0.5);
+            let size = self.base().get_size();
+            // The buttons are on top.
+            let menu = self.base().get_menu_hbox();
+            let top = menu.map_or(0.0, |menu| menu.get_size().y + 20.0 * self.scale);
+            let room = Vector2::new(size.x, size.y - top) * 0.95;
+            let zoom = (room / all.size).x.min((room / all.size).y);
+            let zoom = zoom.clamp(FURTHEST, 1.0);
+            let middle = Vector2::new(size.x, size.y + top) * 0.5;
+            let mut base = self.base_mut();
+            base.set_zoom(zoom);
+            base.set_scroll_offset(all.center() * zoom - middle);
         }
     }
 }

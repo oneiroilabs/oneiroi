@@ -83,6 +83,9 @@ not drawn, never drawn wrong.
 
 Limits:
 
+- Every patch of every scattered copy is looked at. Our own renderer picks
+  [one detail for a whole copy](./drawing.md#one-detail-per-copy) while it is small. The
+  grass and flowers of the meadow take 1.3 of the 3.3 ms of our passes.
 - Lines scattered over a surface are not drawn, which is said as an error.
 - One camera. Another viewport shows what the first one sees.
 - At most 2^18 pieces of a surface with all its copies. A MultiMesh keeps 32 bytes for
@@ -198,6 +201,9 @@ to the front, only a library does.
   the graph before again.
 - **Only what changed is made again:** a node of the interface is kept as long as what it
   says is the same, and so are the wires.
+- **Nodes are further apart than the file says,** 1.6 times, as the nodes of Godot are larger
+  than those of our own editor, whose places are in the file. The first view shows all nodes,
+  or the middle of them where that would be too small to read.
 - **What is seen of a graph from outside** is not worked out again while an edit does not
   change it. In a drag that was the largest part, about 3 ms for a frame, since it needs a
   document of its own.

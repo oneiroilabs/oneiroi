@@ -5,6 +5,29 @@ What drawing our surfaces through Godot's own passes costs. Newest first.
 prototype are in `oneiroi-godot-spike/project` on the branch
 `claude/project-thread-ehlzpv`.
 
+## 2026-12-24: no steps for the tips of blades
+
+RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release. Before is `3268d70`, after
+`2c054e2`. Medians of 3 rounds in ms, builds and drivers taking turns, with the clocks the
+card picks itself.
+
+| Meadow, sun with shadows | Driver | Frame | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|---|
+| Moving | Vulkan | 10.131 → 9.388 | 3.332 → 3.328 | 1.123 → 0.967 | 2.827 → 2.499 | 2.450 → 2.182 |
+| | D3D12 | 10.887 → 9.368 | 3.409 → 3.383 | 1.243 → 0.948 | 3.128 → 2.455 | 2.674 → 2.157 |
+| Still | Vulkan | 6.932 → 6.160 | - | 1.160 → 0.999 | 2.909 → 2.549 | 2.529 → 2.247 |
+| | D3D12 | 7.616 → 6.051 | - | 1.281 → 0.971 | 3.240 → 2.526 | 2.775 → 2.234 |
+
+- Million triangles for the camera: 3.29 → 2.81 with Vulkan, 3.81 → 2.81 with D3D12. In the
+  shadow maps 2.21 → 1.93 and 2.51 → 1.93. The pieces are the same.
+- At most 70 of 3.7 million pixels differ by more than 8 of 255.
+- Palace, 500 spheres and 500 coloured ones draw the same triangles and pixels as before, and
+  no pass of them differs by more than 0.003 ms.
+- The renderer of our editor draws as before (meadow across 545 → 542 µs, forest across
+  2199 → 2200, palace 119 → 119, 5 starts each): small copies have one detail for the whole
+  copy there, without those steps. The card did not hold its clock then, so these are not in
+  `frames`.
+
 ## 2026-12-24: scattered copies
 
 RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release. Before is `4293e6d`, which
@@ -36,7 +59,8 @@ taking turns. So the difference in the meadow is what its grass and flowers cost
   Depth, Shadow maps and Opaque of the meadow 1 to 2 % slower on both drivers, about 0.09 ms in all, and
   need 48 instead of 32 bytes for each piece.
 - D3D12 draws 3.81 million triangles in the meadow and Vulkan 3.29 million, with the same
-  pieces and the same picture. Without grass both draw as many.
+  pieces and the same picture. Without grass both draw as many. It was the tips of blades,
+  see above.
 
 ## 2026-12-24: materials which only differ in values
 

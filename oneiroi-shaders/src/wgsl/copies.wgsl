@@ -33,6 +33,10 @@ struct CopyArgs {
     full: u32,
     // One divided by `rows_each`, see `share_of`.
     share: f32,
+    // Whether the first of the grids is a single quad for each copy instead, see
+    // `quad.wgsl`, and where all of it is looked at from.
+    quads: u32,
+    eye: vec4<f32>,
 }
 
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;

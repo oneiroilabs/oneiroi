@@ -94,6 +94,8 @@ struct Seen {
     mirrored: usize,
     /// Drawn further off than asked for, too small for more triangles.
     tight: usize,
+    /// The most steps any which is drawn has across.
+    most_across: f32,
 }
 
 /// `LOD_MIRRORED` of the shaders.
@@ -518,6 +520,7 @@ fn compare<S: Surface>(
                 .any(|&steps| f32::from_bits(steps) >= (1 << MAX_LOD_LEVEL) as f32);
             assert!(finest || off <= limit, "{what}: drawn {off} pixels off");
             seen.mirrored += usize::from(got[1] & MIRRORED != 0);
+            seen.most_across = seen.most_across.max(f32::from_bits(got[7]));
             seen.close += usize::from(off > 0.5 * args.error);
             let level = |inside: u32| {
                 let inside = f32::from_bits(inside).max(1.0);
@@ -536,6 +539,47 @@ fn compare<S: Surface>(
         seen.turned_away += usize::from(turned_away && !hidden);
         seen.drawn += usize::from(!hidden && !turned_away);
     }
+}
+
+/// The tip of a blade of grass is an edge which is a point, but for how its points are
+/// rounded. It must not be taken for something it goes around: that took four steps instead
+/// of one, for every blade, petal and leaf which comes to a tip.
+#[test]
+fn a_tip_is_not_gone_around() {
+    let Some(gpu) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let blades: Vec<_> = (0..64u32)
+        .map(|index| {
+            // Each turned and placed differently, so that each is rounded differently.
+            let (sin, cos) = (index as f32 * 0.7).sin_cos();
+            let foot = Vec3::new((index % 8) as f32, 0.0, (index / 8) as f32) * 0.31 - 1.1;
+            let at = |half: f32, out: f32, up: f32| {
+                [-1.0f32, -1.0 / 3.0, 1.0 / 3.0, 1.0].map(|side| {
+                    let across = half * side;
+                    let point = Vec3::new(cos * out - sin * across, up, sin * out + cos * across);
+                    (foot + point).extend(1.0)
+                })
+            };
+            let rows = [
+                at(0.008, 0.02, 0.0),
+                at(0.01, 0.03, 0.1),
+                at(0.007, 0.06, 0.2),
+                at(0.0, 0.13, 0.25),
+            ];
+            NurbsPatch::new(rows, [0.0, 1.0], [0.0, 1.0])
+        })
+        .collect();
+    let prepass = Prepass::new::<NurbsPatch>(&gpu.0, &registry);
+    let mut seen = Seen::default();
+    for eye in [Vec3::new(0.4, 0.5, 2.0), Vec3::new(-3.0, 1.0, 5.0)] {
+        compare(&gpu, &prepass, &blades, (eye, Vec3::ZERO), &mut seen);
+    }
+    assert!(seen.drawn > 32, "little was drawn: {seen:?}");
+    // Straight across, and hardly twisted.
+    assert!(seen.most_across < 4.0, "{seen:?}");
 }
 
 fn examples<P: Placeable>() -> Vec<P> {

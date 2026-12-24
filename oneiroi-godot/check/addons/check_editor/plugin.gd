@@ -45,6 +45,12 @@ func run() -> void:
 	var before := nodes(editor)
 	var wires := editor.get_connection_list().size()
 	check(before.size() > 5 and wires > 5, "nodes and wires are shown")
+	var all: Rect2 = editor.get_node(str(before[0])).get_global_rect()
+	for name in before:
+		var shown: GraphNode = editor.get_node(str(name))
+		all = all.merge(Rect2(shown.global_position, shown.size * editor.zoom))
+	var middle := all.get_center() - editor.get_global_rect().get_center()
+	check(middle.length() < 60, "the view is on the middle of them, %s away" % middle)
 	same(library.json, saved, "opening changes nothing")
 
 	# A node is added and linked, and every step is taken back by Godot.
@@ -135,7 +141,8 @@ func run() -> void:
 	sweep = editor.add("Sweep", Vector2(3300, 3000))
 	# It only scrolls to where nodes are, once it knows them.
 	await frames(5)
-	editor.scroll_offset = Vector2(2900, 2930)
+	editor.zoom = 1.0
+	editor.scroll_offset = editor.get_node(str(circle)).position_offset - Vector2(100, 70)
 	await frames(5)
 	var from: Vector2 = pin(editor, circle, false, 0)
 	await drag(from, pin(editor, sweep, true, 1))

@@ -584,6 +584,7 @@ impl Session {
             let words = self.engine.fetch_key::<u32>(elements)?.to_vec();
             let offsets = self.engine.fetch_key::<u32>(groups)?;
             let summary = ShapeSummary::new(drawable, key, &words, offsets)?;
+            let summary = summary.with_quad(drawable, &words);
             self.summaries.push(Arc::new(summary));
         }
         self.known_summary(key)

@@ -247,3 +247,17 @@ impl IRefCounted for OneiroiNodeValues {
         }
     }
 }
+
+#[godot_api]
+impl OneiroiNodeValues {
+    /// The inspector asks this, and has nothing of the object itself then.
+    #[func]
+    fn _hide_script_from_inspector(&self) -> bool {
+        true
+    }
+
+    #[func]
+    fn _hide_metadata_from_inspector(&self) -> bool {
+        true
+    }
+}
