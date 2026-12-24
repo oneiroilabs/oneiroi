@@ -24,6 +24,8 @@ pub struct CurveEdit {
 #[derive(Debug, Default)]
 pub struct State {
     dragged: Option<usize>,
+    /// What was shown when that began, see [`CurveView::dragged`].
+    began: Option<CurveView>,
     /// Whether the cursor moved since the points were published.
     moved: bool,
 }
@@ -59,7 +61,7 @@ impl CurveEdit {
         let position = cursor.position()?;
         let position = vec2(position) - Vec2::new(bounds.x, bounds.y);
         let mut points = self.drawing.points.clone();
-        *points.get_mut(index)? = view_of(&points, bounds).dragged(position);
+        *points.get_mut(index)? = state.began?.dragged(position);
         Some(points)
     }
 
@@ -83,6 +85,7 @@ impl canvas::Program<Vec<Vec2>> for CurveEdit {
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let position = cursor.position_in(bounds)?;
+                state.began = Some(view);
                 if let Some(index) = self.picked(&view, position) {
                     state.dragged = Some(index);
                     state.moved = false;
@@ -274,5 +277,42 @@ mod tests {
         assert_eq!(send(moved(), last), None);
         near(send(release(), last), last);
         assert_eq!(send(redraw(), last), None, "it was let go");
+    }
+
+    #[test]
+    fn a_point_beyond_the_graph_follows_the_mouse() {
+        use canvas::Program;
+        let bounds = Rectangle::new(Point::ORIGIN, Size::new(220.0, 120.0));
+        let mut edit = CurveEdit {
+            drawing: CurveDrawing {
+                points: vec![Vec2::ZERO, Vec2::new(0.5, 0.5), Vec2::X],
+                interpolation: 0,
+                inline: false,
+            },
+        };
+        let mut state = State::default();
+        let began = view_of(&edit.drawing.points, bounds);
+        let mut send = |edit: &CurveEdit, event: Event, at: Vec2| {
+            let cursor = mouse::Cursor::Available(point(at));
+            let action = edit.update(&mut state, &event, bounds, cursor);
+            action.and_then(|action| action.into_inner().0)
+        };
+        let press = Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        send(&edit, press, began.to_screen(Vec2::splat(0.5)));
+        // It shakes at the same place, while the graph grows to show the point.
+        for shake in 0..100 {
+            let to = Vec2::new(0.5, 3.0 + (shake % 2) as f32 * 0.01);
+            let at = began.to_screen(to);
+            let position = point(at);
+            send(
+                &edit,
+                Event::Mouse(mouse::Event::CursorMoved { position }),
+                at,
+            );
+            let redraw = window::Event::RedrawRequested(std::time::Instant::now());
+            let points = send(&edit, Event::Window(redraw), at).expect("it moved");
+            assert!(points[1].distance(to) < 1e-4, "{points:?}");
+            edit.drawing.points = points;
+        }
     }
 }

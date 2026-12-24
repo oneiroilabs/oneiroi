@@ -64,7 +64,9 @@ impl CurveView {
             .map(|(index, _)| index)
     }
 
-    /// The point somebody drags to `position`. Its `x` stays in `0..=1`, where the curve
+    /// The point somebody drags to `position`, from the view in which the drag began. The
+    /// graph grows with a point beyond it, and in the larger one the same movement would
+    /// be further each time. Its `x` stays in `0..=1`, where the curve
     /// is read: further along a sweep than its end is nothing.
     pub fn dragged(&self, position: Vec2) -> Vec2 {
         let point = self.to_plane(position);

@@ -32,6 +32,15 @@ fn to_godot(point: Vec2) -> Vector2 {
     Vector2::new(point.x, point.y)
 }
 
+/// A point which is being dragged.
+#[derive(Clone, Copy)]
+struct Dragged {
+    index: usize,
+    /// What was shown when that began, see [`CurveView::dragged`].
+    began: CurveView,
+    moved: bool,
+}
+
 /// The graph of a curve: its points can be dragged, a click where there is none adds one,
 /// and the right button takes one out.
 #[derive(GodotClass)]
@@ -39,7 +48,7 @@ fn to_godot(point: Vec2) -> Vector2 {
 struct OneiroiCurve {
     base: Base<Control>,
     drawing: Option<CurveDrawing>,
-    dragged: Option<usize>,
+    dragged: Option<Dragged>,
     /// For screens with many pixels.
     #[init(val = 1.0)]
     scale: f32,
@@ -87,16 +96,28 @@ impl OneiroiCurve {
         let picked = view.picked(&points, at);
         match (event.get_button_index(), event.is_pressed()) {
             (MouseButton::LEFT, true) => {
-                self.dragged = picked;
+                let index = picked.unwrap_or_else(|| view.add(&mut points, at));
+                self.dragged = Some(Dragged {
+                    index,
+                    began: view,
+                    moved: false,
+                });
                 if picked.is_none() {
-                    self.dragged = Some(view.add(&mut points, at));
                     self.publish(points);
                 }
                 true
             }
             (MouseButton::LEFT, false) => {
                 // Once more, as the end of the drag.
-                if self.dragged.take().is_some() {
+                if let Some(Dragged {
+                    index,
+                    began,
+                    moved,
+                }) = self.dragged.take()
+                {
+                    if moved && let Some(point) = points.get_mut(index) {
+                        *point = began.dragged(at);
+                    }
                     self.publish(points);
                 }
                 true
@@ -116,13 +137,15 @@ impl OneiroiCurve {
 
     /// Godot joins what the mouse does in a frame, so this is one edit for each.
     fn on_motion(&mut self, event: &Gd<InputEventMouseMotion>) -> bool {
-        let (Some(index), Some(drawing)) = (self.dragged, &self.drawing) else {
+        let (Some(dragged), Some(drawing)) = (&mut self.dragged, &self.drawing) else {
             return false;
         };
+        dragged.moved = true;
+        let Dragged { index, began, .. } = *dragged;
         let mut points = drawing.points.clone();
         let at = event.get_position();
         // Also outside of the graph, which then shows more.
-        let to = self.view(&points).dragged(Vec2::new(at.x, at.y));
+        let to = began.dragged(Vec2::new(at.x, at.y));
         let Some(point) = points.get_mut(index) else {
             return false;
         };

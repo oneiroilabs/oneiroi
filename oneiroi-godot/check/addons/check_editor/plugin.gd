@@ -343,12 +343,21 @@ func curves(editor: GraphEdit) -> void:
 	undo.redo()
 	await frames(5)
 	values.set("Scale interpolation", 1)
-	await frames(5)
+	# The inspector only looks for what changed a few times each second.
+	await get_tree().create_timer(1.0).timeout
 	same(values.get("Scale"), points, "another interpolation keeps the points")
 	# The point in the middle is lower than the click which made it.
 	await click(middle + Vector2(0, 20), MOUSE_BUTTON_RIGHT)
 	await frames(5)
 	same(values.get("Scale").size(), 2, "the right button takes a point out")
+	# Beyond the graph, where the point stays as far as the mouse went.
+	var height := curve.size.y - 20 * EditorInterface.get_editor_scale()
+	await drag(middle, middle - Vector2(0, 2 * height), 1.0)
+	await frames(5)
+	var far: PackedVector2Array = values.get("Scale")
+	check(far.size() == 3 and absf(far[1].y - 2.5) < 0.05, "a point is dragged out of the graph: %s" % far)
+	undo.undo()
+	await frames(5)
 	values.set("Scale", PackedVector2Array())
 	await frames(5)
 	same(library.json, saved, "without points there is no curve")
