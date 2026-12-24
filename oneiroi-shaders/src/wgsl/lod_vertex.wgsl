@@ -5,7 +5,8 @@
 // corner for several triangles is worked out once for all of them.
 //
 // Behind those are the draws of the grids small copies are drawn with: all patches
-// of one with the same steps, and which patch it is follows from the instance.
+// of one with the same steps, and which patch it is follows from the instance. The
+// smallest copies may be a quad each instead.
 @vertex
 fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> VertexOutput {
     let bucket = corner >> (2u * LOD_CORNER_BITS);
@@ -15,12 +16,26 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
     var levels = vec2<u32>(0u);
     var steps = vec2<u32>(1u);
     var record = 0u;
+    // Only where a copy is a quad: everything after works out one point of its shape
+    // like any other, so that both ways share the code and its registers.
+    var quads = false;
+    var quad: QuadCorner;
     if (whole) {
         let grid = bucket - LOD_BUCKETS;
-        steps = grid_steps(grid);
+        let on_grid = index;
         let index = lod_state[LOD_GRID_FIRST + grid] + instance;
-        record = index | LOD_SINGLE;
-        if (!grid_patch_present(index)) {
+        var present = false;
+        if (grid_is_quads(grid)) {
+            quads = true;
+            quad = quad_corner(index, on_grid);
+            present = quad.there;
+            record = quad.element | LOD_SINGLE;
+        } else {
+            steps = grid_steps(grid);
+            present = grid_patch_present(index);
+            record = index | LOD_SINGLE;
+        }
+        if (!present) {
             // All corners of its triangles in the same place.
             var none: VertexOutput;
             none.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -54,14 +69,17 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
         lod = lod_record_lod(record);
         uv = lod_uv(lod, levels, index);
     }
+    uv = select(uv, quad.uv, quads);
     let point = sub_point(sub, uv);
+    let position = select(point.position, quad.position, quads);
     var out: VertexOutput;
-    out.position = args.view_projection * vec4<f32>(point.position, 1.0);
+    out.position = args.view_projection * vec4<f32>(position, 1.0);
     out.normal = point.normal;
     out.detail = lod_vertex_detail(lod, point);
     // Without mesh shaders there are no meshlets: a piece is drawn on its
     // own, and is what is coloured.
     out.meshlet = record;
     material_vertex(&out, sub.shape, sub_uv(sub, uv), point);
+    material_place(&out, position);
     return out;
 }

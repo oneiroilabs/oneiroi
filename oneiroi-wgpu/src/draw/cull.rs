@@ -1,6 +1,6 @@
 //! Finding the copies worth drawing.
 
-use oneiroi_core::wgsl::ShaderError;
+use oneiroi_core::{node::ShapeQuad, wgsl::ShaderError};
 use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, Sight, VISIBLE_HEADER, share_of};
 
 use super::{
@@ -21,7 +21,7 @@ const THIN_PIXELS: f32 = 6.0;
 
 /// Fewer copies than that are all drawn. They take little time, and are more
 /// often things of their own, like the posts of a fence, than leaves.
-const THIN_COPIES: u32 = 1 << 13;
+pub(super) const THIN_COPIES: u32 = 1 << 13;
 
 /// The pipelines which find the copies worth drawing, see
 /// [`cull`](oneiroi_shaders::cull). The same for every type.
@@ -51,6 +51,9 @@ pub(super) struct Culling {
     pub(super) spheres: wgpu::Buffer,
     /// What `spheres` holds, so they are only uploaded when they change.
     uploaded: Vec<[f32; 4]>,
+    pub(super) quad: wgpu::Buffer,
+    /// What `quad` holds.
+    uploaded_quad: Option<ShapeQuad>,
     pub(super) visible: wgpu::Buffer,
     pub(super) indirect: wgpu::Buffer,
 }
@@ -153,6 +156,13 @@ impl Culling {
         Self {
             spheres: Self::storage(device, "Oneiroi Spheres", 16),
             uploaded: Vec::new(),
+            quad: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Oneiroi Quad"),
+                size: size_of::<ShapeQuad>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            uploaded_quad: None,
             visible: Self::storage(device, "Oneiroi Visible", 4 * (VISIBLE_HEADER + 2)),
             indirect: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Oneiroi Indirect"),
@@ -196,6 +206,14 @@ impl Culling {
             queue.write_buffer(&self.spheres, 0, bytemuck::cast_slice(spheres));
             self.uploaded.clear();
             self.uploaded.extend_from_slice(spheres);
+        }
+    }
+
+    /// The same for how the smallest copies of the shape are drawn.
+    pub(super) fn upload_quad(&mut self, queue: &wgpu::Queue, quad: &ShapeQuad) {
+        if self.uploaded_quad.as_ref() != Some(quad) {
+            queue.write_buffer(&self.quad, 0, bytemuck::bytes_of(quad));
+            self.uploaded_quad = Some(*quad);
         }
     }
 }

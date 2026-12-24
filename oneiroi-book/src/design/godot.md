@@ -83,6 +83,9 @@ not drawn, never drawn wrong.
 
 Limits:
 
+- Every patch of every scattered copy is looked at. Our own renderer picks
+  [one detail for a whole copy](./drawing.md#one-detail-per-copy) while it is small. The
+  grass and flowers of the meadow take 1.3 of the 3.3 ms of our passes.
 - Lines scattered over a surface are not drawn, which is said as an error.
 - One camera. Another viewport shows what the first one sees.
 - At most 2^18 pieces of a surface with all its copies. A MultiMesh keeps 32 bytes for
