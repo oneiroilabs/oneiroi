@@ -243,7 +243,7 @@ fn alone(engine: &mut Engine, node: &'static NodeDef) -> Instance {
 
 /// Runs `node` with the inputs of `example`, whose boxes are the smallest ones, and
 /// compares its box with the smallest one around what it made.
-fn check(engine: &mut Engine, node: &'static NodeDef, example: &[Vec<u32>], at: &str) -> f32 {
+fn check(engine: &mut Engine, node: &'static NodeDef, example: &[Vec<u32>], at: &str) {
     let mut instance = alone(engine, node);
     let grouped = node
         .hidden_inputs()
@@ -285,7 +285,6 @@ fn check(engine: &mut Engine, node: &'static NodeDef, example: &[Vec<u32>], at: 
         bounds.is_empty() || !made.is_empty() || node.id.contains("scattered"),
         "{at}: a box around nothing"
     );
-    looseness(bounds, made)
 }
 
 /// The smallest box around output `index`.
@@ -343,7 +342,9 @@ fn everything_a_node_makes_is_in_its_box() {
         }
     }
     assert!(checked > 100, "{checked}");
-    println!("UNCHECKED {unchecked:?}");
+    // The mesh of a sphere is checked, and all others have the same rule.
+    let same = |id: &&str| id.starts_with("surface.mesh<");
+    assert!(unchecked.iter().all(same), "{unchecked:?} have no example");
 }
 
 /// Numbers in `0..1`, the same every time.
