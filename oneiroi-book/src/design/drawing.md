@@ -192,9 +192,14 @@ On an RX 7800 XT with the clock held, 1440p, in µs:
 
 | Scene | Frame before | After | Triangles before | After |
 |---|---:|---:|---:|---:|
-| Forest of 800 trees, from within | 4153 | 1670 | 10.2 M | 1.4 M |
-| The same from above | 2703 | 1038 | 6.2 M | 0.5 M |
-| Meadow | 1066 | 853 | 1.5 M | 0.8 M |
+| Forest of 800 trees, from within | 4145 | 1710 | 10.2 M | 1.7 M |
+| The same from above | 2696 | 1247 | 6.2 M | 1.2 M |
+| Meadow | 1061 | 832 | 1.5 M | 0.7 M |
+
+With quads for few copies as well, the forest from above took 1038. But a fence post or a
+fruit on its own is no part of a crowd, and one flat colour would show. A draw of many tiny
+copies which are no quads takes 2 µs longer, 38 instead of 35: the vertex shader asks for
+each whether it is one, and reads a little more.
 
 ## Many copies at once
 
