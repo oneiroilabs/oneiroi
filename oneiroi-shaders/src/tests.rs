@@ -224,7 +224,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             quad_center,
             quad_axis,
             quad_eye,
-            quad_points;
+            quad_points,
+            quad_visible;
             _padding
         }
     );

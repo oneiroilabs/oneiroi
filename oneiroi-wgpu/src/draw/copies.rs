@@ -291,6 +291,7 @@ impl DrawStage {
             _padding: [0; 2],
             quad_center: quad.map_or([0.0; 4], |quad| quad.center),
             quad_axis: quad.map_or([0.0; 4], |quad| quad.axis),
+            quad_visible: quad.map_or([[0; 4]; 11], |quad| quad.visible),
             quad_eye: eye_of(preparing.view.view_projection),
             quad_points: quad.map_or([[0; 4]; 16], |quad| quad.points),
         };

@@ -74,6 +74,7 @@ pub struct CopyArgs {
     pub quad_axis: [f32; 4],
     pub quad_eye: [f32; 4],
     pub quad_points: [[u32; 4]; 16],
+    pub quad_visible: [[u32; 4]; 11],
 }
 
 /// Where one of the [placed](oneiroi_core::node::Drawable::placed) values is.

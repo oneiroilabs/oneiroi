@@ -216,9 +216,13 @@ impl DrawStage {
             return;
         }
         let grids = match (&copied, kind.lod(), preparing.auto()) {
-            (Some(copied), Some(LodMethod::VertexPulling), Some(auto)) => {
-                Grids::of(copied, auto.error, auto.max_level, materials.one_sided)
-            }
+            (Some(copied), Some(LodMethod::VertexPulling), Some(auto)) => Grids::of(
+                copied,
+                auto.error,
+                auto.max_level,
+                materials.one_sided,
+                self.is_shadow_view(index),
+            ),
             _ => None,
         };
         let grids = grids.as_ref();

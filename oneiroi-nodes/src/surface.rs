@@ -250,12 +250,70 @@ fn shape_quad<S: Surface>(patches: &[S]) -> Option<ShapeQuad> {
         let [x, y, z] = current.normal.to_array().map(f32::to_bits);
         *point = [x, y, z, current.at];
     }
+    // Which of them are seen from where: in front of everything else in a picture
+    // of the shape from each node of an octahedron.
+    let mut visible = [[0u32; 4]; 11];
+    for node in 0..81usize {
+        let e = Vec2::new((node % 9) as f32, (node / 9) as f32) / 4.0 - 1.0;
+        let z = 1.0 - e.x.abs() - e.y.abs();
+        let fold = (-z).max(0.0);
+        let looking = Vec3::new(e.x - fold.copysign(e.x), e.y - fold.copysign(e.y), z).normalize();
+        let (x, y) = looking.any_orthonormal_pair();
+        let on_screen = |point: Vec3| {
+            let from = point - center;
+            let place = Vec2::new(from.dot(x), from.dot(y)) / pixel + SIDE as f32 * 0.5;
+            place.extend(from.dot(looking))
+        };
+        let mut depth = vec![f32::MAX; SIDE * SIDE];
+        for cell in &cells {
+            let [a, b, c, d] = cell.corners.map(on_screen);
+            for [a, b, c] in [[a, b, c], [b, d, c]] {
+                let (low, high) = (a.min(b).min(c), a.max(b).max(c));
+                let first = low.truncate().floor().max(Vec2::ZERO).as_usizevec2();
+                let last = high
+                    .truncate()
+                    .ceil()
+                    .min(Vec2::splat(SIDE as f32))
+                    .as_usizevec2();
+                let [a2, b2, c2] = [a, b, c].map(Vec3::truncate);
+                let whole = (b2 - a2).perp_dot(c2 - a2);
+                if whole.abs() < 1e-6 {
+                    continue;
+                }
+                for row in first.y..last.y {
+                    for column in first.x..last.x {
+                        let p = Vec2::new(column as f32 + 0.5, row as f32 + 0.5);
+                        let u = (c2 - b2).perp_dot(p - b2) / whole;
+                        let v = (a2 - c2).perp_dot(p - c2) / whole;
+                        let w = 1.0 - u - v;
+                        if u.min(v).min(w) >= 0.0 {
+                            let at = &mut depth[row * SIDE + column];
+                            *at = at.min(u * a.z + v * b.z + w * c.z);
+                        }
+                    }
+                }
+            }
+        }
+        let mut mask = 0u32;
+        for (index, point) in points.iter().enumerate() {
+            let [_, u, v] = [point[3] >> 16, point[3] >> 8 & 0xff, point[3] & 0xff];
+            let patch = &patches[(point[3] >> 16) as usize];
+            let place = on_screen(patch.point(u as f32 / 256.0, v as f32 / 256.0).0);
+            let normal = Vec3::from_array([0, 1, 2].map(|at| f32::from_bits(point[at])));
+            let near = (2.0 * pixel / normal.dot(looking).abs().max(1e-3)).min(0.3 * reach);
+            let (column, row) = (place.x as usize, place.y as usize);
+            let front = depth[row.min(SIDE - 1) * SIDE + column.min(SIDE - 1)];
+            mask |= u32::from(place.z <= front + near) << index;
+        }
+        visible[node / 8][node / 2 % 4] |= mask << (16 * (node % 2));
+    }
     // What `quad.wgsl` adds up covers half of that on average, from all sides.
     let covers = area / (16.0 * 0.5);
     (half_length > 0.0).then(|| ShapeQuad {
         center: center.extend(half_length).to_array(),
         axis: axis.extend(covers).to_array(),
         points,
+        visible,
     })
 }
 

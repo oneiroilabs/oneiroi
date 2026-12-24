@@ -254,6 +254,7 @@ impl Group {
             quad_axis: [0.0; 4],
             quad_eye: [0.0; 4],
             quad_points: [[0; 4]; 16],
+            quad_visible: [[0; 4]; 11],
         };
         for surface in self.surfaces.iter().flatten() {
             surface.set_copies(rd, &args, &shapes.spheres);

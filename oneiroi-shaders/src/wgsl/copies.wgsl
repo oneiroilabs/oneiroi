@@ -38,6 +38,8 @@ struct CopyArgs {
     quad_eye: vec4<f32>,
     // Normals of points of the shape, and which patch and where on it.
     quad_points: array<vec4<u32>, QUAD_POINTS>,
+    // Which of those are seen from where, 16 bits for each of 9 by 9 directions.
+    quad_visible: array<vec4<u32>, 11>,
 }
 
 const QUAD_POINTS: u32 = 16u;

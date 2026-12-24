@@ -103,8 +103,11 @@ impl Grids {
 
     /// Only to measure: copies up to `QUAD` pixels across as quads, in the list of the
     /// first grid.
-    fn with_quad(self, copied: &Copied<'_>) -> Self {
-        let pixels = crate::items::probe("QUAD", 0.0);
+    fn with_quad(self, copied: &Copied<'_>, sun: bool) -> Self {
+        let mut pixels = crate::items::probe("QUAD", 0.0);
+        if sun {
+            pixels = crate::items::probe("SUN_QUAD", pixels);
+        }
         let quad = copied.detail.and_then(|detail| detail.quad);
         let single = copied.group_count <= 1 && copied.rows_each == 0;
         let (Some(quad), [sphere]) = (quad.filter(|_| single && pixels > 0.0), copied.spheres)
@@ -135,6 +138,7 @@ impl Grids {
         error: f32,
         max_level: u32,
         one_sided: bool,
+        sun: bool,
     ) -> Option<Self> {
         let detail = copied.detail.as_ref()?;
         // Which way round is only known for all of them at once.
@@ -149,7 +153,7 @@ impl Grids {
         (one_way && full && numbered && copied.slots <= MOST_SLOTS)
             .then(|| Self::new(detail, error, 1 << max_level))
             .flatten()
-            .map(|grids| grids.with_quad(copied))
+            .map(|grids| grids.with_quad(copied, sun))
     }
 
     /// [`CullArgs::grid_scales`](oneiroi_shaders::CullArgs::grid_scales).

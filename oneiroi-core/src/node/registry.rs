@@ -209,6 +209,8 @@ pub struct ShapeQuad {
     pub axis: [f32; 4],
     /// Points spread evenly over it: the normal, and the patch, `u` and `v`.
     pub points: [[u32; 4]; 16],
+    /// Which of them are seen from where, 16 bits for each node of an octahedron of 9 by 9.
+    pub visible: [[u32; 4]; 11],
 }
 
 impl PatchDetail {
