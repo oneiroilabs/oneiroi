@@ -194,37 +194,40 @@ fn copies_which_do_not_fit_into_a_binding_are_all_drawn() {
     assert!(picture == expected);
 }
 
-/// As many copies as places of a block: each view draws whole blocks, every one once.
+/// As many copies as places of a block are few rows: one view draws them, from the first
+/// place to the last.
 #[test]
-fn blocks_beyond_what_a_view_draws_are_all_drawn() {
+fn many_places_are_drawn_in_one_view() {
     let Some((device, queue)) = device() else {
         return;
     };
+    // More copies than an `f32` counts, where a place is off by one if it is rounded.
     const BLOCK: usize = 3000;
-    let in_a_view = Copies::MOST as usize / BLOCK;
-    let places = in_a_view + 80;
-    let behind = row(Vec3::Z * 100.0);
-    let mut rows = vec![behind; places + BLOCK];
-    let seen = [0, in_a_view - 1, in_a_view, places - 1];
+    const PLACES: usize = 10_000;
+    let mut rows = vec![row(Vec3::Z * 100.0); PLACES + BLOCK];
+    let seen = [0, 5591, 5592, PLACES - 1];
     for (at, place) in seen.into_iter().enumerate() {
         // Moved only, or it would turn its block as well.
         rows[place] = row(Vec3::X * (at as f32 * 3.0 - 4.5));
         rows[place].transform.rotation = Quat::IDENTITY.into();
     }
     // One of each block can be seen, the last.
-    rows[places + BLOCK - 1] = row(Vec3::ZERO);
+    for row in &mut rows[PLACES..] {
+        *row = self::row(Vec3::ZERO);
+        row.transform.scale = 0.0;
+    }
+    rows[PLACES + BLOCK - 1] = row(Vec3::ZERO);
     let total = CopyTotal {
-        places: places as u32,
+        places: PLACES as u32,
         block_rows: BLOCK as u32,
         ..Default::default()
     };
     let (views, picture) = draw(&device, &queue, &rows, total);
-    assert_eq!(views, 2);
+    assert_eq!(views, 1);
     let few: Vec<CopyRow> = (0..seen.len())
         .map(|at| row(Vec3::X * (at as f32 * 3.0 - 4.5)))
         .collect();
-    let (views, expected) = draw(&device, &queue, &few, CopyTotal::default());
-    assert_eq!(views, 1);
+    let (_, expected) = draw(&device, &queue, &few, CopyTotal::default());
     let covered = expected.iter().filter(|pixel| pixel[..3] != [0; 3]).count();
     assert!(covered > 1000, "{covered} pixels are covered");
     assert!(picture == expected);
