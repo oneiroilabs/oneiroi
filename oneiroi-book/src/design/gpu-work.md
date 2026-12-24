@@ -53,8 +53,8 @@ passes save work on the CPU but no barriers on the GPU.
 What runs where, in which order and in which dispatch is worked out in
 `oneiroi_core::device`, without any graphics API. A backend implements its
 `Device` trait and adds what differs between APIs: buffers, pipelines,
-barriers and timestamps. `GpuExecutor` does that with wgpu. The
-[port to Godot](./crates.md#godot-and-c) will do it with Godot's `RenderingDevice`.
+barriers and timestamps. `GpuExecutor` does that with wgpu,
+[`GodotExecutor`](./godot.md) with Godot's `RenderingDevice`.
 
 - **The plan is data:** a level is a list of dispatches and one list of the
   words of all calls. A dispatch names its node and pass, not a pipeline.

@@ -70,11 +70,12 @@ editor, RX 7800 XT, Vulkan, 2560×1440, five runs each before and after
 (2026-12-22): every view took the same on GPU and CPU within 0.02 ms, and the
 pictures are the same up to rounding.
 
-## Godot and C++
+## The old Godot and C++ hosts
 
-Both hosts were written for the first engine, which used to be the `oneiroi`
+The plugin for Godot is being [ported](./godot.md). The old one, now in
+`oneiroi-godot-4.4`, and the C++ host were written for the first engine, which used to be the `oneiroi`
 crate. Its types are part of all of their code, so they need a port and not only
-another dependency. Until then they are outside of the workspace and take the
+another dependency. Until then both are outside of the workspace and take the
 old engine from the last commit which has it. They still build, on their own.
 
 The old engine is worth a look for what the new one does not have yet: Box,

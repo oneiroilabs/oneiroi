@@ -115,7 +115,7 @@ pub enum Runs {
     /// A pass of the kernel the device said is [`Ready`] for `node`: every
     /// stage is one, then every output, offsets included.
     Kernel { node: &'static NodeDef, pass: usize },
-    /// [`GATHER`](crate::compute::GATHER).
+    /// [`gather`](crate::compute::gather()).
     Gather,
 }
 

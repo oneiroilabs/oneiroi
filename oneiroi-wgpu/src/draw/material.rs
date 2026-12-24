@@ -5,6 +5,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
+    background::Background,
     material::{AlphaMode, Faces, Generated, MaterialSettings},
     node::{Drawable, Topology},
     store::Handle,
@@ -20,10 +21,7 @@ use super::{
     pipelines::{DrawKey, Kind, MaterialJob, MaterialKey, OPAQUE_DEPTH, Pass, Source},
     prepare::Preparing,
 };
-use crate::{
-    background::Background,
-    images::{ImageId, Images, image_access, page_count},
-};
+use crate::images::{ImageId, Images, image_access, page_count};
 
 /// A material many surfaces are drawn with, compiled before any is: see
 /// [`DrawStage::compile_materials_in_background`].

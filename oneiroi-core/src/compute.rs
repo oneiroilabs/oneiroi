@@ -26,23 +26,97 @@ pub const WORKGROUP_SIZE: u32 = 64;
 /// How many words of calls one dispatch can see.
 pub const CALL_WINDOW: u32 = 1 << 14;
 
-const BINDLESS: &str = include_str!("compute/wgsl/bindless.wgsl");
+/// How a shader reaches the pages of the store.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Memory {
+    /// Every page is a buffer of its own, all of them bound at once: the page of
+    /// a call is its number.
+    ///
+    /// - group 0, binding 0: a read-write `binding_array<Page>`, where a `Page`
+    ///   holds `words: array<u32>`
+    /// - group 1, binding 0: the calls, a read-only `array<u32>` with a dynamic
+    ///   offset of at most [`CALL_WINDOW`] words. A binding array and a
+    ///   dynamic offset can not share a group.
+    Pages,
+    /// All pages are in one buffer, for hosts without arrays of buffers: the
+    /// page of a call is the word it starts at.
+    ///
+    /// - group 0, binding 0: that buffer, a read-write `array<u32>`
+    /// - group 0, binding 1: the calls of many dispatches, a read-only
+    ///   `array<u32>`
+    /// - immediates: [`ArenaDispatch`]
+    Arena,
+}
+
+/// The immediates (push constants) of a dispatch with [`Memory::Arena`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ArenaDispatch {
+    /// The word its calls start at.
+    pub calls: u32,
+    /// Godot takes them only in steps of 16 bytes.
+    pub _padding: [u32; 3],
+}
+
+impl Memory {
+    /// What a device needs for it, as `naga` calls it.
+    pub fn capabilities(self) -> naga::valid::Capabilities {
+        match self {
+            Memory::Pages => bindless(),
+            Memory::Arena => naga::valid::Capabilities::IMMEDIATES,
+        }
+    }
+
+    fn enables(self) -> &'static str {
+        match self {
+            Memory::Pages => "enable wgpu_binding_array;\n",
+            Memory::Arena => "",
+        }
+    }
+
+    fn bindings(self) -> &'static str {
+        match self {
+            Memory::Pages => include_str!("compute/wgsl/bindless.wgsl"),
+            Memory::Arena => include_str!("compute/wgsl/arena.wgsl"),
+        }
+    }
+
+    /// The word `at` of `page`, both expressions.
+    fn word(self, page: &str, at: &str) -> String {
+        match self {
+            Memory::Pages => format!("pages[{page}].words[{at}]"),
+            Memory::Arena => format!("arena[{page} + {at}]"),
+        }
+    }
+
+    /// Where an element at word `base` of `page` is, for [`read_element`].
+    fn element(self) -> (&'static str, &'static str) {
+        match self {
+            Memory::Pages => ("pages[page].words", "base"),
+            Memory::Arena => ("arena", "page + base"),
+        }
+    }
+
+    /// Where the calls of a dispatch start, to add to.
+    fn first_call(self) -> &'static str {
+        match self {
+            Memory::Pages => "",
+            Memory::Arena => "dispatch.calls + ",
+        }
+    }
+}
 
 /// A compute shader which fills the output of one node, for any number
 /// of calls of that node at once.
 ///
 /// Every page of the store is bound at once, so a call can read its inputs
 /// from wherever they are and write its output right where the store
-/// reserved it. It is bound the same for every shader:
+/// reserved it. It is bound the same for every shader, see [`Memory`].
 ///
-/// - group 0, binding 0: every page, a read-write `binding_array<Page>`
-///   where a `Page` holds `words: array<u32>`
-/// - group 1, binding 0: the calls, a read-only `array<u32>` with a dynamic
-///   offset of at most [`CALL_WINDOW`] words. A binding array and a
-///   dynamic offset can not share a group. A call is
-///   [`call_words`](ComputeShader::call_words) long: page, offset and
-///   length in words of every input, then page and offset of its output
-///   and how many elements that gets.
+/// A call is [`call_words`](ComputeShader::call_words) long: page, offset and
+/// length in words of every input, then page and offset of its output and how
+/// many elements that gets.
 ///
 /// There is an entry point `main_k` for every output `k` of the kernel,
 /// which fills that output. The inputs of a call are the declared inputs
@@ -65,14 +139,24 @@ pub fn stage_entry(index: usize) -> String {
 /// offset it copies from, how many words, page and offset it copies to,
 /// and what is added to each word after it is clamped to the last one:
 /// `min(word, clamp) + add`, see [`Piece`](crate::engine::GatherRange).
-pub const GATHER: &str = include_str!("compute/wgsl/gather.wgsl");
+pub fn gather(memory: Memory) -> String {
+    let main = include_str!("compute/wgsl/gather.wgsl")
+        .replace("FIRST_CALL", memory.first_call())
+        .replace("FROM", &memory.word("from_page", "calls[call + 1u] + id.x"))
+        .replace("TO", &memory.word("to_page", "calls[call + 4u] + id.x"));
+    format!("{}\n{}\n{main}", memory.enables(), memory.bindings())
+}
 
-/// How many words a call of [`GATHER`] takes.
+/// How many words a call of [`gather`] takes.
 pub const GATHER_CALL_WORDS: usize = 7;
 
-/// Writes the compute shader which runs `kernel` for `node`, and checks
-/// that it compiles.
-pub fn compute(node: &NodeDef, kernel: &GpuKernel) -> Result<ComputeShader, ShaderError> {
+/// Writes the compute shader which runs `kernel` for `node` on values reached
+/// through `memory`, and checks that it compiles.
+pub fn compute(
+    node: &NodeDef,
+    kernel: &GpuKernel,
+    memory: Memory,
+) -> Result<ComputeShader, ShaderError> {
     // The declared outputs, then the offsets of those with their own groups.
     let outputs: Vec<TypeInfo> = node
         .outputs
@@ -90,10 +174,11 @@ pub fn compute(node: &NodeDef, kernel: &GpuKernel) -> Result<ComputeShader, Shad
     let hidden: Vec<usize> = node.hidden_inputs().collect();
     let prototypes: Vec<usize> = node.prototype_inputs().collect();
     let inputs = node.all_inputs();
+    let (page, base) = memory.element();
     let mut wgsl = String::new();
     let out = &mut wgsl;
 
-    let _ = writeln!(out, "enable wgpu_binding_array;\n");
+    let _ = writeln!(out, "{}", memory.enables());
     let _ = writeln!(out, "// Generated for `{}`.\n", node.id);
     let mut declared = Vec::new();
     let stages = kernel.stages;
@@ -114,7 +199,7 @@ pub fn compute(node: &NodeDef, kernel: &GpuKernel) -> Result<ComputeShader, Shad
 
     // A call is every input, then every stage, then where the pass writes.
     let call_words = (inputs + stages.len()) * 3 + 3;
-    let _ = writeln!(out, "{BINDLESS}");
+    let _ = writeln!(out, "{}", memory.bindings());
     let _ = writeln!(
         out,
         "// Where the call this invocation works on starts in `calls`."
@@ -123,17 +208,25 @@ pub fn compute(node: &NodeDef, kernel: &GpuKernel) -> Result<ComputeShader, Shad
 
     for (index, port) in node.inputs.iter().enumerate() {
         let (name, ty, words) = (port.name, port.ty.wgsl, port.ty.words);
-        let (page, offset, len) = (index * 3, index * 3 + 1, index * 3 + 2);
+        let (at, offset, len) = (index * 3, index * 3 + 1, index * 3 + 2);
         let _ = writeln!(
             out,
             "fn in_{name}_len() -> u32 {{\n    return calls[call + {len}u] / {words}u;\n}}\n"
         );
-        let element = read_element(&port.ty, "pages[page].words", "base");
+        let element = read_element(&port.ty, page, base);
         let _ = writeln!(
             out,
-            "fn in_{name}(index: u32) -> {ty} {{\n    let page = calls[call + {page}u];\n    let base = calls[call + {offset}u] + index * {words}u;\n    return {element};\n}}\n"
+            "fn in_{name}(index: u32) -> {ty} {{\n    let page = calls[call + {at}u];\n    let base = calls[call + {offset}u] + index * {words}u;\n    return {element};\n}}\n"
         );
     }
+
+    // The word `index` of the value whose place in a call starts at `at`.
+    let word = |at: usize, index: &str| {
+        memory.word(
+            &format!("calls[call + {at}u]"),
+            &format!("calls[call + {}u] + {index}", at + 1),
+        )
+    };
 
     // The groups of grouped inputs, from their offsets. No offsets at all
     // are a single group of everything.
@@ -143,7 +236,7 @@ pub fn compute(node: &NodeDef, kernel: &GpuKernel) -> Result<ComputeShader, Shad
         let _ = writeln!(
             out,
             "fn in_{name}_offset(group: u32) -> u32 {{
-    return pages[calls[call + {at}u]].words[calls[call + {}u] + group];
+    return {word};
 }}
 
 fn in_{name}_groups() -> u32 {{
@@ -183,10 +276,10 @@ fn in_{name}_group_of(index: u32) -> u32 {{
     return low;
 }}
 ",
-            at + 1,
             at + 2,
             at + 2,
             at + 2,
+            word = word(at, "group"),
         );
     }
     // An input which is not grouped is a single group of everything, read
@@ -218,6 +311,9 @@ fn in_{name}_group_of(index: u32) -> u32 {{
         );
     }
 
+    // Which word of the rows says where the row `middle` starts.
+    let row_words = CopyRow::INFO.words;
+    let first_of_row = format!("middle * {row_words}u + {}u", row_words - 1);
     // The shapes copies refer to, and their groups, read like inputs.
     for (place, index) in prototypes.iter().enumerate() {
         let port = &node.inputs[*index];
@@ -227,7 +323,7 @@ fn in_{name}_group_of(index: u32) -> u32 {{
         let at = (node.inputs.len() + hidden.len() + 3 * place) * 3;
         let groups = at + 3;
         let total = at + 6;
-        let element = read_element(shape, "pages[page].words", "base");
+        let element = read_element(shape, page, base);
         let _ = writeln!(
             out,
             "fn in_{name}_prototype_len() -> u32 {{
@@ -252,14 +348,14 @@ fn in_{name}_prototype_start(group: u32) -> u32 {{
     if (calls[call + {groups_len}u] == 0u) {{
         return 0u;
     }}
-    return min(pages[calls[call + {groups}u]].words[calls[call + {groups_offset}u] + group], in_{name}_prototype_len());
+    return min({group}, in_{name}_prototype_len());
 }}
 
 fn in_{name}_prototype_end(group: u32) -> u32 {{
     if (calls[call + {groups_len}u] == 0u) {{
         return in_{name}_prototype_len();
     }}
-    return min(pages[calls[call + {groups}u]].words[calls[call + {groups_offset}u] + group + 1u], in_{name}_prototype_len());
+    return min({next_group}, in_{name}_prototype_len());
 }}
 
 // How many elements all copies have together, and how
@@ -268,7 +364,7 @@ fn in_{name}_total_word(word: u32) -> u32 {{
     if (calls[call + {total_len}u] <= word) {{
         return 0u;
     }}
-    return pages[calls[call + {total}u]].words[calls[call + {total_offset}u] + word];
+    return {total_word};
 }}
 
 fn in_{name}_total() -> u32 {{
@@ -282,18 +378,21 @@ fn in_{name}_row_of(index: u32) -> u32 {{
     var elements = in_{name}_total_word(2u);
     var block = 0u;
     var within = index;
-    if (rows == 0u || elements == 0u) {{
-        rows = in_{name}_len();
-    }} else {{
+    // Written the other way around, or with `%`, AMD's Vulkan driver crashes while it
+    // compiles some of the shaders with this, see Design > Godot in the book.
+    let repeats = rows != 0u && elements != 0u;
+    if (repeats) {{
         block = index / elements;
-        within = index % elements;
+        within = index - block * elements;
+    }} else {{
+        rows = in_{name}_len();
     }}
     var low = 0u;
     var high = rows;
     while (high - low > 1u) {{
         let middle = (low + high) / 2u;
         // Only the word which says where the row starts.
-        let first = pages[calls[call + {rows_page}u]].words[calls[call + {rows_offset}u] + middle * {row_words}u + {first_word}u];
+        let first = {first};
         if (first <= within) {{
             low = middle;
         }} else {{
@@ -306,13 +405,11 @@ fn in_{name}_row_of(index: u32) -> u32 {{
             len = at + 2,
             offset = at + 1,
             groups_len = groups + 2,
-            groups_offset = groups + 1,
+            group = word(groups, "group"),
+            next_group = word(groups, "group + 1u"),
             total_len = total + 2,
-            total_offset = total + 1,
-            rows_page = *index * 3,
-            rows_offset = *index * 3 + 1,
-            row_words = CopyRow::INFO.words,
-            first_word = CopyRow::INFO.words - 1,
+            total_word = word(total, "word"),
+            first = word(*index * 3, &first_of_row),
         );
     }
 
@@ -325,7 +422,7 @@ fn in_{name}_row_of(index: u32) -> u32 {{
             "fn stage_{name}_len() -> u32 {{\n    return calls[call + {}u] / {words}u;\n}}\n",
             at + 2
         );
-        let element = read_element(&stage.ty, "pages[page].words", "base");
+        let element = read_element(&stage.ty, page, base);
         let _ = writeln!(
             out,
             "fn stage_{name}(index: u32) -> {ty} {{\n    let page = calls[call + {at}u];\n    let base = calls[call + {}u] + index * {words}u;\n    return {element};\n}}\n",
@@ -363,7 +460,11 @@ fn in_{name}_row_of(index: u32) -> u32 {{
             out,
             "@compute @workgroup_size({WORKGROUP_SIZE})\nfn {main}(\n    @builtin(global_invocation_id) id: vec3<u32>,\n    @builtin(workgroup_id) group: vec3<u32>,\n) {{"
         );
-        let _ = writeln!(out, "    call = group.y * {call_words}u;");
+        let _ = writeln!(
+            out,
+            "    call = {}group.y * {call_words}u;",
+            memory.first_call()
+        );
         let _ = writeln!(
             out,
             "    if (id.x >= output_len()) {{\n        return;\n    }}"
@@ -376,10 +477,10 @@ fn in_{name}_row_of(index: u32) -> u32 {{
             output + 1,
             ty.words
         );
-        write_element(out, ty, "value", "pages[page].words", "base");
+        write_element(out, ty, "value", page, base);
         let _ = writeln!(out, "}}\n");
     }
 
-    validate_with(node.id, &wgsl, bindless())?;
+    validate_with(node.id, &wgsl, memory.capabilities())?;
     Ok(ComputeShader { wgsl, call_words })
 }

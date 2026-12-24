@@ -1,23 +1,41 @@
 [package]
 name = "oneiroi-godot"
-version = "0.0.1"
+version = "0.0.0"
 edition = "2024"
+license = "GPL-3.0-only"
 publish = false
+
+# On its own: only this crate needs the bindings of Godot, which take long to
+# build.
+[workspace]
 
 [lib]
 crate-type = ["cdylib"]
 
-[dependencies]
-godot = { git = "https://github.com/godot-rust/gdext", rev = "637cef73", features = [
-    'api-4-4',
-    'experimental-godot-api',
-    'experimental-threads',
-    'register-docs',
-] }
-
-oneiroi = { git = "https://github.com/oneiroilabs/oneiroi", rev = "ecdb00be8a9579d30a90276a7c33633f571cb779" }
-
-
 [features]
-default = ["editor"]
-editor = ["oneiroi/editor"]
+# The class which checks the nodes on the device of Godot, for `check/`.
+check = []
+
+[dependencies]
+godot = { git = "https://github.com/godot-rust/gdext", rev = "0d0db0ac0a22dd34a606241f76e3b1ffa64709e9", features = [
+    "api-4-8",
+    "experimental-threads",
+] }
+oneiroi = { path = "../oneiroi" }
+naga = { version = "30", features = ["wgsl-in", "spv-out"] }
+bytemuck = "1"
+
+[profile.dev]
+debug = 0
+opt-level = 1
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+# `!(a <= b)` is true for NaN, on purpose.
+neg_cmp_op_on_partial_ord = "allow"

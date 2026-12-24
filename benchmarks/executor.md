@@ -5,6 +5,31 @@ first. Both commits built with `cargo build --release -p oneiroi-bench`, as
 `oneiroi-perf build` leaves out the optimization over all crates, and run with
 `--backends gpu`, starts taking turns.
 
+## 2026-12-23: the search for the row of a copy, written for AMD's Vulkan driver (#174)
+
+RX 7800 XT with Vulkan, driver 32.0.32031.5009. main (`75096d5`) against
+`a01866c`, 5 starts each. None of the 116 cases changed in total or on the
+device. Three were faster in `end_frame` by up to 1.9 µs, likely chance. The
+counters are the same.
+
+| Sums of the medians, ms | main | #174 | |
+|---|---:|---:|---:|
+| total | 140.4 | 140.3 | -0.0% |
+| plan | 18.35 | 18.35 | +0.0% |
+| execute | 88.7 | 88.1 | -0.7% |
+| device | 8.03 | 8.03 | +0.0% |
+
+The cases which run the search on the device:
+
+| Case, µs | total main | #174 | device main | #174 |
+|---|---:|---:|---:|---:|
+| instances 16 × 32 | 244.5 | 245.2 | 94.6 | 94.7 |
+| instances 256 × 32 | 293.1 | 294.0 | 106.8 | 107.0 |
+| instances 1024 × 32 | 504.9 | 497.6 | 160.5 | 160.4 |
+| instances realized 16 × 32 | 277.9 | 277.9 | 112.3 | 112.2 |
+| instances realized 256 × 32 | 511.7 | 511.3 | 299.2 | 299.5 |
+| instances realized 1024 × 32 | 1302.5 | 1307.2 | 910.9 | 910.2 |
+
 ## 2026-12-23: the plan of a batch without wgpu, in `oneiroi_core::device` (#156)
 
 RX 7800 XT with Vulkan, driver 32.0.32031.5009. `4bb7a43` (the base, #152)
