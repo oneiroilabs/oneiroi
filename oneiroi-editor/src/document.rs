@@ -154,6 +154,8 @@ mod tests {
     use oneiroi_nodes::{curve::nurbs::clamped_uniform_knots, meta::Kind};
     use oneiroi_wgpu::DrawItem;
 
+    use oneiroi_nodes::meta::gizmo::Move;
+
     use super::*;
     use crate::session::Sphere;
 
@@ -931,7 +933,7 @@ mod tests {
             .find_map(|(id, _)| Some((id, document.gizmo(id)?.handles.first()?.clone())))
             .unwrap();
         for step in 1..20 {
-            assert!(document.drag_gizmo(node, &handle, [step as f32, 0.0, 0.0]));
+            assert!(document.drag_gizmo(node, &handle, Move::To([step as f32, 0.0, 0.0])));
         }
         assert_eq!(programs(&document), used + 1);
     }
@@ -1620,7 +1622,7 @@ mod tests {
 
         let before = document.session().lock().unwrap().scene().generation;
         let handle = gizmo.handles[2].clone();
-        assert!(document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+        assert!(document.drag_gizmo(curve, &handle, Move::To([1.0, 2.0, 3.0])));
         assert_ne!(
             document.session().lock().unwrap().scene().generation,
             before
@@ -1636,20 +1638,21 @@ mod tests {
         assert_eq!(point, ["1", "2", "3"]);
         // Dragged to where it is, nothing changes.
         let handle = document.gizmo(curve).unwrap().handles[2].clone();
-        assert!(!document.drag_gizmo(curve, &handle, [1.0, 2.0, 3.0]));
+        assert!(!document.drag_gizmo(curve, &handle, Move::To([1.0, 2.0, 3.0])));
 
         // A circle's radius, and a sweep has no gizmo.
         let radius = document.gizmo(circle).unwrap().handles[0].clone();
-        assert!(document.drag_gizmo(circle, &radius, [0.5, 0.0, 0.0]));
+        assert!(document.drag_gizmo(circle, &radius, Move::To([0.5, 0.0, 0.0])));
         assert_eq!(document.input_text(circle, "radius").unwrap().0, "0.5");
         assert!(document.gizmo(sweep).is_none());
 
-        // A linked input is not the gizmo's to show.
+        // A linked input is dragged at the node it comes from.
         let points = document.add_node("value.vec3", [0.0, 0.0]);
         let line = document.add_node("curve.polyline", [0.0, 0.0]);
         assert!(document.connect(points, "values", line, "points"));
-        assert!(document.gizmo(line).unwrap().handles.is_empty());
-        assert_eq!(document.gizmo(points).unwrap().handles.len(), 1);
+        let handle = document.gizmo(line).unwrap().handles[0].clone();
+        assert!(document.drag_gizmo(line, &handle, Move::To([1.0, 2.0, 3.0])));
+        assert_eq!(document.input_text(points, "values").unwrap().0, "1, 2, 3");
     }
 
     #[test]

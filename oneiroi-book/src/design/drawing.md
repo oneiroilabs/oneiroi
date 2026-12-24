@@ -167,6 +167,14 @@ largest one.
   moved to each place first, nor for copies on points, which leave out whole cells
   already.
 
+On an RX 7800 XT with the clock held, 1440p, in µs:
+
+| Scene | Culling before | After | Frame before | After |
+|---|---:|---:|---:|---:|
+| Forest of 800 trees, from within | 655 | 227 | 5253 | 4618 |
+| The same from above | 642 | 209 | 3638 | 3031 |
+| Meadow | 59 | 59 | 1071 | 1071 |
+
 The RDNA guide asks to read memory next to each other and to end threads early.
 Forest close by, the culling reads 48 instead of 215 MB per frame.
 
