@@ -1129,6 +1129,61 @@ fn a_view_of_more_copies_than_it_has_room_for_is_thinned_out_evenly() {
     );
 }
 
+/// With more blocks in view than there is room for a few copies of each, some have none,
+/// but those are missing nowhere in particular.
+#[test]
+fn more_blocks_than_a_view_has_room_for_are_thinned_out_evenly() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    const ACROSS: usize = 500;
+    const BLOCK: usize = 1000;
+    // Each covers a quarter of its place, in pieces far smaller than a pixel.
+    let side = (0.25f32 / BLOCK as f32).sqrt();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(side, side)]);
+    let detail = (drawable.detail)(&shape);
+    let at = |across: usize, index: usize, apart: f32| {
+        let at = Vec2::new((index % across) as f32, (index / across) as f32);
+        let at = (at + 0.5 - across as f32 / 2.0) * apart;
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity {
+            rotation: Quat::IDENTITY.into(),
+            offset: Vec3::new(at.x, 0.0, at.y),
+            scale: 1.0,
+        };
+        row
+    };
+    let places = ACROSS * ACROSS;
+    let mut table: Vec<CopyRow> = (0..places).map(|index| at(ACROSS, index, 1.0)).collect();
+    table.extend((0..BLOCK).map(|index| at(32, index, 1.0 / 32.0)));
+    let mut scene = Scene::new(&device, &queue, drawable, &table, shape);
+    scene.in_places = places as u32;
+    let half = ACROSS as f32 / 2.0;
+    let view = Mat4::orthographic_rh(-half, half, -half, half, 200.0, 0.1)
+        * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
+    let drawn = scene.draw(view, detail);
+    let copies = drawn.triangles / 2;
+    eprintln!("{copies} copies of {places} blocks");
+    assert!((200_000..1 << 19).contains(&copies), "{copies} copies");
+    let mut tiles = [0u32; 64];
+    for (index, pixel) in drawn.pixels.iter().enumerate() {
+        let (x, y) = (index as u32 % WIDTH, index as u32 / WIDTH);
+        tiles[(y * 8 / HEIGHT * 8 + x * 8 / WIDTH) as usize] += (pixel[..3] != [0; 3]) as u32;
+    }
+    let size = (WIDTH * HEIGHT / 64) as f32;
+    let parts = tiles.map(|covered| covered as f32 / size);
+    eprintln!("{parts:?}");
+    let mean = parts.iter().sum::<f32>() / 64.0;
+    // The larger ones hide some of each other.
+    assert!((0.15..0.3).contains(&mean), "{mean} covered");
+    for part in parts {
+        assert!((part / mean - 1.0).abs() < 0.2, "{part} against {mean}");
+    }
+}
+
 /// The workgroups of the culling are wrapped beyond a number of copies.
 #[test]
 fn copies_beyond_a_row_of_workgroups_are_drawn_once() {
