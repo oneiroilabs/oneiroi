@@ -3,8 +3,9 @@
 use godot::{
     builtin::Side as Edge,
     classes::{
-        Button, Control, EditorInspectorPlugin, EditorProperty, IControl, IEditorInspectorPlugin,
-        IEditorProperty, InputEvent, InputEventMouseButton, InputEventMouseMotion,
+        Button, Control, EditorInspectorPlugin, EditorInterface, EditorProperty, IControl,
+        IEditorInspectorPlugin, IEditorProperty, InputEvent, InputEventMouseButton,
+        InputEventMouseMotion,
     },
     global::MouseButton,
     prelude::*,
@@ -196,16 +197,37 @@ struct OneiroiCurveProperty {
     curve: Option<Gd<OneiroiCurve>>,
     /// While there is no curve.
     start: Option<Gd<Button>>,
+    /// What it was before somebody started to drag.
+    before: Option<Variant>,
 }
 
 impl OneiroiCurveProperty {
+    /// Sets the points at once, and once nobody drags them anymore all of it is a step to
+    /// take back. Godot would join what comes within 0.8 seconds: a drag which rests is
+    /// several steps then, and two quick clicks are one.
     fn set(&mut self, points: &PackedVector2Array, dragging: bool) {
         let property = self.base().get_edited_property();
+        let Some(mut object) = self.base().get_edited_object() else {
+            return;
+        };
+        let now = object.get(&property);
+        let before = self.before.take().unwrap_or(now);
         let points = points.to_variant();
-        self.base_mut()
-            .emit_changed_ex(&property, &points)
-            .changing(dragging)
-            .done();
+        object.set(&property, &points);
+        if dragging {
+            self.before = Some(before);
+            return;
+        }
+        if before == points {
+            return;
+        }
+        if let Some(mut history) = EditorInterface::singleton().get_editor_undo_redo() {
+            history.create_action(&format!("Set {property}"));
+            history.add_do_property(&object, &property, &points);
+            history.add_undo_property(&object, &property, &before);
+            history.commit_action_ex().execute(false).done();
+        }
+        self.follow();
     }
 
     fn follow(&mut self) {
@@ -226,7 +248,7 @@ impl OneiroiCurveProperty {
 #[godot_api]
 impl IEditorProperty for OneiroiCurveProperty {
     fn ready(&mut self) {
-        let scale = godot::classes::EditorInterface::singleton().get_editor_scale();
+        let scale = EditorInterface::singleton().get_editor_scale();
         let mut start = Button::new_alloc();
         start.set_text("Draw a curve");
         start.signals().pressed().connect_other(self, |this| {

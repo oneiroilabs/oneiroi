@@ -329,7 +329,7 @@ func curves(editor: GraphEdit) -> void:
 	inspector.ensure_control_visible(curve)
 	await frames(5)
 	var middle := curve.get_global_rect().get_center()
-	await drag(middle, middle + Vector2(0, 20))
+	await drag(middle, middle + Vector2(0, 20), 1.0)
 	await frames(5)
 	var points: PackedVector2Array = values.get("Scale")
 	same(points.size(), 3, "a click adds a point")
@@ -352,6 +352,9 @@ func curves(editor: GraphEdit) -> void:
 	values.set("Scale", PackedVector2Array())
 	await frames(5)
 	same(library.json, saved, "without points there is no curve")
+	undo.undo()
+	await frames(5)
+	same(values.get("Scale"), points, "taking a point out is a step of its own")
 
 
 func row_of(inspector: EditorInspector, property: String) -> EditorProperty:
@@ -418,7 +421,8 @@ func pin(editor: GraphEdit, id: int, input: bool, port: int) -> Vector2:
 	return node.get_global_transform() * at
 
 
-func drag(from: Vector2, to: Vector2) -> void:
+# With a `rest` in seconds on the way.
+func drag(from: Vector2, to: Vector2, rest := 0.0) -> void:
 	for step in 6:
 		var event: InputEventMouse
 		if step == 0 or step == 5:
@@ -433,6 +437,8 @@ func drag(from: Vector2, to: Vector2) -> void:
 		event.global_position = event.position
 		get_viewport().push_input(event)
 		await frames(1)
+		if step == 2 and rest > 0:
+			await get_tree().create_timer(rest).timeout
 
 
 func nodes(editor: GraphEdit) -> Array:

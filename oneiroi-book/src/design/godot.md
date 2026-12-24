@@ -235,6 +235,7 @@ Not there yet: gizmos.
 | Idea | Why not |
 |---|---|
 | A step for each value with the whole text | A drag would write the graph twice for each frame, and Godot could not join the frames to one step as it does for a property |
+| `emit_changed` of the property for each frame of drawing a curve | Godot only joins what comes within 0.8 seconds to one step: a drag which rests is several, two quick clicks are one |
 | The `Curve` of Godot for drawn curves | It keeps tangents for each point and is always read as its own kind of cubic, which our interpolations are not |
 | Showing one node through `display` in the file | Every look at a node would be a change to save, and a game would show what somebody looked at last |
 | Renaming in all scenes of the project | It would load and write files nobody has open, and undo could not take that back |
