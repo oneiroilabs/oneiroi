@@ -93,6 +93,8 @@ impl Handle {
 /// Something drawn to show what the handles mean, which is not dragged.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Guide {
+    /// A point.
+    Point(Point),
     /// Straight lines through the points, one after the other.
     Polyline(Vec<Point>),
     /// A circle around `center`, in the plane with the normal `normal`.

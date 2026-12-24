@@ -100,7 +100,7 @@ impl<H: Host> Document<H> {
 
     /// The type, cardinality and words of what `target` holds, if numbers can be
     /// typed into it: nothing is linked to it and its type is known.
-    fn typed(&self, target: &Target) -> Option<(TypeInfo, Cardinality, Vec<u32>)> {
+    pub(super) fn typed(&self, target: &Target) -> Option<(TypeInfo, Cardinality, Vec<u32>)> {
         match target {
             Target::Input(node, input) => {
                 let view = self.view(*node)?;
@@ -130,6 +130,21 @@ impl<H: Host> Document<H> {
     /// Makes `target` hold `words`. Returns whether they are elements of its
     /// type, and as many as it takes.
     fn store(
+        &mut self,
+        target: &Target,
+        ty: TypeInfo,
+        cardinality: Cardinality,
+        words: &[u32],
+    ) -> bool {
+        let stored = self.put(target, ty, cardinality, words);
+        if stored {
+            self.refresh();
+        }
+        stored
+    }
+
+    /// [`Document::store`] without showing it yet, for an edit of several values.
+    pub(super) fn put(
         &mut self,
         target: &Target,
         ty: TypeInfo,
@@ -171,7 +186,6 @@ impl<H: Host> Document<H> {
                 }
             }
         }
-        self.refresh();
         true
     }
 

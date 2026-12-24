@@ -1890,6 +1890,7 @@ impl Editor {
                     document: &self.document,
                     node,
                     gizmo,
+                    place: self.document.placement(node),
                 })
                 .width(Fill)
                 .height(Fill)

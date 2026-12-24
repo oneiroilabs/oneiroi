@@ -2,6 +2,7 @@
 
 use glam::{Mat4, Vec2, Vec3};
 use iced::Size;
+use oneiroi_core::types::Similarity;
 use oneiroi_render::orbit::OrbitCamera;
 
 /// How the camera sees the canvas it is drawn on.
@@ -21,6 +22,20 @@ impl Lens {
             size,
             eye: camera.position(),
             forward: (camera.target() - camera.position()).normalize_or(Vec3::Z),
+        }
+    }
+
+    /// How it sees what is put at `place`, in the space of that.
+    pub fn placed(&self, place: &Similarity) -> Self {
+        let rotation = place.rotation();
+        let back = rotation.inverse();
+        let local =
+            Mat4::from_scale_rotation_translation(Vec3::splat(place.scale), rotation, place.offset);
+        Self {
+            view_projection: self.view_projection * local,
+            size: self.size,
+            eye: back * (self.eye - place.offset) / place.scale,
+            forward: back * self.forward,
         }
     }
 
@@ -135,6 +150,22 @@ mod tests {
             let far = lens.project(moved).unwrap().distance(seen);
             assert!((far - 50.0).abs() < 1e-2, "{far} pixels at {point}");
         }
+    }
+
+    #[test]
+    fn what_is_put_somewhere_is_seen_there() {
+        let turn = glam::Quat::from_euler(glam::EulerRot::XYZ, 0.3, -1.2, 0.7);
+        let place = Similarity::new(turn, 2.5, Vec3::new(1.0, -0.5, 0.3));
+        let (lens, inside) = (lens(), lens().placed(&place));
+        let point = Vec3::new(0.2, 0.4, -0.1);
+        let seen = lens.project(place.point(point)).unwrap();
+        assert!(inside.project(point).unwrap().distance(seen) < 1e-2);
+        let on = inside.on_plane(point, Vec3::Y, seen).unwrap();
+        assert!(on.distance(point) < 1e-3, "{on}");
+        let towards = place.direction(inside.towards(point));
+        assert!(towards.distance(lens.towards(place.point(point))) < 1e-4);
+        let pixel = inside.pixel(point) * place.scale;
+        assert!((pixel / lens.pixel(place.point(point)) - 1.0).abs() < 1e-4);
     }
 
     #[test]
