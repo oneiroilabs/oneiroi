@@ -145,14 +145,26 @@ fn close(node: &NodeDef, example: usize, name: &str, scalar: Scalar, gpu: &[u32]
 
 #[test]
 fn every_kernel_computes_what_the_cpu_computes() {
-    let mut registry = NodeRegistry::with_places();
-    oneiroi_nodes::register(&mut registry);
+    let (mut with_places, mut without) = (NodeRegistry::with_places(), NodeRegistry::new());
+    oneiroi_nodes::register(&mut with_places);
+    oneiroi_nodes::register(&mut without);
+    check(with_places.iter());
+    // Those which work differently for hosts which can not draw places.
+    let others: Vec<_> = without
+        .iter()
+        .filter(|node| !std::ptr::eq(*node, with_places.get(node.id).unwrap()))
+        .collect();
+    assert!(!others.is_empty());
+    check(others.into_iter());
+}
+
+fn check(nodes: impl Iterator<Item = &'static NodeDef>) {
     let Some(mut gpu) = gpu() else {
         return;
     };
 
     let mut checked = 0;
-    for node in registry.iter() {
+    for node in nodes {
         let Some(kernel) = node.gpu.first() else {
             continue;
         };

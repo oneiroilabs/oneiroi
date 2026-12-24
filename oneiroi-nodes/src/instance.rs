@@ -841,6 +841,7 @@ fn copies_of_copies<const PLACES: bool>(inputs: &Inputs<'_>, outputs: &mut Outpu
     let points = inputs.get::<EvaluatedFrame>(0);
     let given = inputs.copy_table(1);
     let elements = inputs.total(1).elements;
+    debug_assert!(PLACES || given.places.is_empty(), "nobody made places");
     let total = copies_of_copies_total::<PLACES>(inputs);
     let rows = outputs.alloc_unset::<CopyRow>(0, copies_of_copies_rows(inputs, total));
     let (places, rows) = rows.split_at_mut(total.places as usize);
@@ -1065,6 +1066,110 @@ fn copy_offsets(point: u32) -> u32 {
     const COPIES_OF_COPIES_GPU: &'static [GpuKernel] = &[Self::copies_of_copies_gpu::<false>()];
     const COPIES_IN_PLACES_GPU: &'static [GpuKernel] = &[Self::copies_of_copies_gpu::<true>()];
 
+    /// How many of the examples are kept as a row for each copy whether or not there are
+    /// places.
+    const WRITTEN_OUT_EXAMPLES: usize = 3;
+    const COPIES_OF_COPIES_EXAMPLES: &'static [fn() -> Vec<Vec<u32>>] = &[
+        || {
+            let (rows, groups, shape, offsets, total) = copies_example::<S>(0);
+            vec![
+                words(&example_frames(3)),
+                rows,
+                words(&[2.0f32]),
+                vec![Align::Frame as u32],
+                words(&[0.0f32]),
+                words(&[25.0f32]),
+                vec![0],
+                groups,
+                shape,
+                offsets,
+                total,
+            ]
+        },
+        || {
+            let (rows, groups, shape, offsets, total) = copies_example::<S>(1);
+            vec![
+                words(&example_frames(1)),
+                rows,
+                Vec::new(),
+                vec![Align::Upright as u32],
+                words(&[0.4f32]),
+                words(&[180.0f32]),
+                vec![5],
+                groups,
+                shape,
+                offsets,
+                total,
+            ]
+        },
+        || {
+            let (rows, groups, shape, offsets, total) = copies_example::<S>(0);
+            vec![
+                words(&example_frames(2)),
+                rows,
+                Vec::new(),
+                vec![Align::Position as u32],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                groups,
+                shape,
+                offsets,
+                total,
+            ]
+        },
+        // So many that they are kept as places: rows on points, places on few points,
+        // and on so many that all copies are the block.
+        || {
+            let (rows, shape, offsets, total) = many_copies_example::<S>(0, 300);
+            vec![
+                words(&example_frames(300)),
+                rows,
+                words(&[2.0f32]),
+                vec![Align::Frame as u32],
+                Vec::new(),
+                words(&[25.0f32]),
+                vec![1],
+                Vec::new(),
+                shape,
+                offsets,
+                total,
+            ]
+        },
+        || {
+            let (rows, shape, offsets, total) = many_copies_example::<S>(260, 260);
+            vec![
+                words(&example_frames(3)),
+                rows,
+                Vec::new(),
+                vec![Align::Upright as u32],
+                words(&[0.4f32]),
+                Vec::new(),
+                vec![2],
+                Vec::new(),
+                shape,
+                offsets,
+                total,
+            ]
+        },
+        || {
+            let (rows, shape, offsets, total) = many_copies_example::<S>(4, 3);
+            vec![
+                words(&example_frames(6000)),
+                rows,
+                Vec::new(),
+                vec![Align::Frame as u32],
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                shape,
+                offsets,
+                total,
+            ]
+        },
+    ];
+
     const fn copies_of_copies_gpu<const PLACES: bool>() -> GpuKernel {
         GpuKernel {
         wgsl: wgsl!(
@@ -1142,34 +1247,13 @@ fn copy_offsets(point: u32) -> u32 {
         // The total of the copies which are put onto the points.
         reads: &[10],
         accepts: None,
-        examples: &[
-            || {
-                let (rows, groups, shape, offsets, total) = copies_example::<S>(0);
-                vec![words(&example_frames(3)), rows, words(&[2.0f32]), vec![Align::Frame as u32], words(&[0.0f32]), words(&[25.0f32]), vec![0], groups, shape, offsets, total]
+        examples: match PLACES {
+                true => Self::COPIES_OF_COPIES_EXAMPLES,
+                // Nobody makes copies in places then, and nobody takes them.
+                false => Self::COPIES_OF_COPIES_EXAMPLES
+                    .split_at(Self::WRITTEN_OUT_EXAMPLES)
+                    .0,
             },
-            || {
-                let (rows, groups, shape, offsets, total) = copies_example::<S>(1);
-                vec![words(&example_frames(1)), rows, Vec::new(), vec![Align::Upright as u32], words(&[0.4f32]), words(&[180.0f32]), vec![5], groups, shape, offsets, total]
-            },
-            || {
-                let (rows, groups, shape, offsets, total) = copies_example::<S>(0);
-                vec![words(&example_frames(2)), rows, Vec::new(), vec![Align::Position as u32], Vec::new(), Vec::new(), Vec::new(), groups, shape, offsets, total]
-            },
-            // So many that they are kept as places: rows on points, places on few points,
-            // and on so many that all copies are the block.
-            || {
-                let (rows, shape, offsets, total) = many_copies_example::<S>(0, 300);
-                vec![words(&example_frames(300)), rows, words(&[2.0f32]), vec![Align::Frame as u32], Vec::new(), words(&[25.0f32]), vec![1], Vec::new(), shape, offsets, total]
-            },
-            || {
-                let (rows, shape, offsets, total) = many_copies_example::<S>(260, 260);
-                vec![words(&example_frames(3)), rows, Vec::new(), vec![Align::Upright as u32], words(&[0.4f32]), Vec::new(), vec![2], Vec::new(), shape, offsets, total]
-            },
-            || {
-                let (rows, shape, offsets, total) = many_copies_example::<S>(4, 3);
-                vec![words(&example_frames(6000)), rows, Vec::new(), vec![Align::Frame as u32], Vec::new(), Vec::new(), Vec::new(), Vec::new(), shape, offsets, total]
-            },
-        ],
         work: cost::write,
         stages: &[],
     }
