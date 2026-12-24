@@ -7,7 +7,6 @@ use std::{ops::Range, sync::Arc};
 
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use oneiroi::{
-    glam::Affine3A,
     gpu::{DrawSource, JoinedValues, images::ImageId, wgpu},
     material::BAKED_ORDER,
     shaders::Place,
@@ -24,10 +23,6 @@ use crate::{
 /// How many patches the entities of a view have at most. The view keeps room for
 /// all of them, 40 bytes each, so more get another view.
 const MAX_PATCHES: u32 = 1 << 18;
-
-/// How far the axes of a transform may be off right angles, for its size, to
-/// still say how much it stretches.
-const SKEW: f32 = 1e-4;
 
 /// Which instances are drawn together this frame, and which on their own.
 #[derive(Default)]
@@ -156,7 +151,7 @@ impl Copies {
                 if let Some(run) = group.runs.last_mut() {
                     run.end = at + 1;
                 }
-                let place = place(&instance.world, shown.len() as u32 - 1);
+                let place = Place::new(&instance.world, shown.len() as u32 - 1);
                 let words: [u32; PLACE_WORDS] = bytemuck::cast(place);
                 self.words.extend(words);
             }
@@ -300,31 +295,4 @@ pub fn images_of(material: &DrawnMaterial, baked: bool) -> impl Iterator<Item = 
         images.map(move |at| ImageOf::Baked(bake.key, at))
     });
     live.iter().map(ImageOf::from).chain(baked)
-}
-
-/// What the GPU knows of a value which is `world`.
-fn place(world: &Affine3A, value: u32) -> Place {
-    let matrix = world.matrix3;
-    let (x, y, z) = (matrix.x_axis, matrix.y_axis, matrix.z_axis);
-    let squared = [x, y, z].map(|axis| axis.length_squared());
-    let longest = squared.into_iter().fold(0.0, f32::max);
-    let skew = [x.dot(y), y.dot(z), z.dot(x)];
-    // Along the axes if they are at right angles, and never more than all of
-    // them together.
-    let growth = match skew.iter().all(|dot| dot.abs() <= SKEW * longest) {
-        true => longest.sqrt() * (1.0 + SKEW),
-        false => squared.iter().sum::<f32>().sqrt(),
-    };
-    let rows = matrix.transpose();
-    let row = |axis: oneiroi::glam::Vec3A, at: f32| [axis.x, axis.y, axis.z, at];
-    let at = world.translation;
-    Place {
-        world: [
-            row(rows.x_axis, at.x),
-            row(rows.y_axis, at.y),
-            row(rows.z_axis, at.z),
-        ],
-        growth,
-        value,
-    }
 }

@@ -56,7 +56,7 @@ func _init() -> void:
 	var again: Node3D = load(SCENE).instantiate()
 	root.add_child(again)
 	await frames()
-	same(again.drawn(), many, "the fence of the scene")
+	same(again.drawn(), many * 2, "the fence of the scene, drawn together with the first")
 
 	# What is hidden or gone is not drawn, and comes back.
 	again.queue_free()

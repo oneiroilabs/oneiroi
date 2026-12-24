@@ -1,0 +1,504 @@
+//! Values which look alike, drawn as one wherever they are.
+
+use std::collections::HashMap;
+
+use godot::{
+    classes::{
+        ArrayMesh, RenderingDevice, RenderingServer, ShaderMaterial, Texture2Drd,
+        rendering_device::{DataFormat, TextureUsageBits},
+        rendering_server::ShadowCastingSetting,
+    },
+    prelude::*,
+};
+use oneiroi::{
+    glam::{Affine3A, Mat4, Vec3},
+    material::Faces,
+    shaders::{
+        CopyArgs, CullArgs, LodArgs, LodShader, MAX_LOD_LEVEL, PLACED_VALUE_WORDS, PLACES_ACROSS,
+        Place, around_of, eye_of,
+        items::{DrawItem, JoinedShapes},
+    },
+    store::ContentKey,
+};
+
+use super::{
+    ERROR, ShownId,
+    passes::{Passes, Steps},
+    shader,
+    surface::{MOST_PIECES, Room, Surface},
+    value::Value,
+    words::{self, Words},
+};
+use crate::device::pipelines::Pass;
+
+/// Copies smaller than this many pixels across are too small to see.
+const MIN_PIXELS: f32 = 1.0;
+
+/// Copies fewer pixels across are thinned out where there are many, as in all hosts.
+const THIN_PIXELS: f32 = 6.0;
+const THIN_COPIES: u32 = 1 << 13;
+
+/// What a frame is seen by.
+pub(super) struct View {
+    pub clip_from_world: Mat4,
+    pub viewport: [f32; 2],
+}
+
+/// What has to be the same of values to be drawn as one, with the same shader first:
+/// a group can only become another one of the same.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Likeness {
+    pub shader: ShaderKey,
+    constants: Vec<ContentKey>,
+    /// Every place has room for as many copies and patches as the largest value has, so
+    /// large ones stay among themselves: the next power of two of both.
+    room: (u32, u32),
+}
+
+/// The type, the structure of the material and the world they are in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct ShaderKey {
+    pub ty: &'static str,
+    pub structure: Option<u64>,
+    pub scenario: Rid,
+}
+
+impl Likeness {
+    /// `None` if there is nothing to draw.
+    pub fn of(value: &Value, scenario: Rid) -> Option<Self> {
+        let (rows, slots) = value.ready.as_ref()?.room();
+        let material = value.material.as_ref();
+        Some(Self {
+            shader: ShaderKey {
+                ty: value.drawable.ty.name,
+                structure: material.map(|(structure, _)| *structure),
+                scenario,
+            },
+            constants: material.map_or(Vec::new(), |(_, constants)| constants.clone()),
+            room: (rows.next_power_of_two(), slots.next_power_of_two()),
+        })
+    }
+
+    /// How many of them one group has at most: there is room for all of their pieces.
+    pub fn most(&self) -> usize {
+        let each = u64::from(self.room.0) * u64::from(self.room.1);
+        (MOST_PIECES / each).max(1) as usize
+    }
+}
+
+/// One of the places something is shown at.
+#[derive(Clone, Copy)]
+pub(super) struct Member<'a> {
+    /// What is shown, and which of its values.
+    pub shown: (ShownId, usize),
+    pub value: &'a Value,
+    pub world: Transform3D,
+}
+
+/// A buffer or an image which grows.
+#[derive(Default)]
+struct Kept {
+    rid: Option<Rid>,
+    len: u32,
+}
+
+pub(super) struct Group {
+    pub likeness: Likeness,
+    pub shown: Vec<(ShownId, usize)>,
+    split: bool,
+    faces: Faces,
+    /// What each of `surfaces` is drawn with.
+    looks: [Gd<ShaderMaterial>; 2],
+    /// What the camera sees, and what casts shadows: that is hidden from no side, and
+    /// next to what the camera sees it may still cast one into it.
+    surfaces: Option<[Surface; 2]>,
+    /// Which value is at each place.
+    values: Vec<u32>,
+    /// A sphere around each value.
+    bounds: Vec<(Vec3, f32)>,
+    shapes: JoinedShapes,
+    /// The places, then the values and their groups, for the passes. The materials
+    /// have the places in an image.
+    table: Vec<u32>,
+    buffer: Kept,
+    image: Kept,
+    texture: Gd<Texture2Drd>,
+    /// Where Godot has it: a single one moves like any node, so that it has motion
+    /// vectors, and several are at the origin.
+    world: Transform3D,
+    /// The words of the arena it reads, and whether the image has them already.
+    ranges: Vec<(u32, u32)>,
+    copied: bool,
+    /// What the pieces were found for. They stay while it is the same.
+    looked: Option<[LodArgs; 2]>,
+}
+
+impl Group {
+    pub fn new(likeness: Likeness, looks: [Gd<ShaderMaterial>; 2]) -> Self {
+        Self {
+            likeness,
+            shown: Vec::new(),
+            split: false,
+            faces: Faces::Front,
+            looks,
+            surfaces: None,
+            values: Vec::new(),
+            bounds: Vec::new(),
+            shapes: JoinedShapes::default(),
+            table: Vec::new(),
+            buffer: Kept::default(),
+            image: Kept::default(),
+            texture: Texture2Drd::new_gd(),
+            world: Transform3D::IDENTITY,
+            ranges: Vec::new(),
+            copied: false,
+            looked: None,
+        }
+    }
+
+    /// Draws `members`, all of `likeness`, in place of what it drew before.
+    pub fn show(
+        &mut self,
+        rd: &mut Gd<RenderingDevice>,
+        grids: &Gd<ArrayMesh>,
+        likeness: Likeness,
+        members: &[Member<'_>],
+    ) {
+        self.shown = members.iter().map(|member| member.shown).collect();
+        self.split = members[0].value.drawable.split;
+        self.faces = members[0].value.faces;
+
+        // The same value in many places is there once.
+        let mut known: HashMap<DrawItemKey, u32> = HashMap::new();
+        let mut all = Vec::new();
+        self.values.clear();
+        for member in members {
+            let ready = member.value.ready.as_ref().expect("only what is ready");
+            let next = known.len() as u32;
+            let at = *known.entry(key_of(&member.value.item)).or_insert(next);
+            if at == next {
+                all.push(ready);
+            }
+            self.values.push(at);
+        }
+        self.bounds = all.iter().map(|ready| ready.bounds).collect();
+        self.ranges = all
+            .iter()
+            .flat_map(|ready| &ready.ranges)
+            .copied()
+            .collect();
+        self.copied = false;
+        let ty = members[0].value.drawable.ty;
+        let words = ty.prototype.map_or(1, |shape| shape.words);
+        let shapes = JoinedShapes::new(all.iter().map(|ready| ready.joined()), words);
+
+        let at: PackedInt32Array = all[0].constants.iter().map(|at| *at as i32).collect();
+        for look in &mut self.looks {
+            if !at.is_empty() {
+                look.set_shader_parameter(shader::CONSTANTS, &at.to_variant());
+            }
+        }
+
+        let places = members.len() as u32;
+        let copies = places * shapes.rows_each;
+        // Some more than there are, so that not every new one needs new buffers.
+        let room = places.next_power_of_two();
+        let room = Room::new(
+            u64::from(room) * u64::from(shapes.rows_each) * u64::from(shapes.slots),
+            self.split,
+            room * shapes.rows_each,
+            shapes.spheres.len().next_power_of_two() as u32,
+        );
+        let kept = self.surfaces.as_ref();
+        if self.likeness.shader.scenario != likeness.shader.scenario
+            || kept.is_none_or(|[surface, _]| !surface.room.fits(&room))
+        {
+            self.hide(rd);
+            let casts = [
+                ShadowCastingSetting::OFF,
+                ShadowCastingSetting::SHADOWS_ONLY,
+            ];
+            let scenario = likeness.shader.scenario;
+            let surfaces = casts.map(|casts| Surface::new(rd, grids, room, scenario, casts));
+            for (surface, look) in surfaces.iter().zip(&mut self.looks) {
+                look.set_shader_parameter(shader::PIECES, &surface.texture().to_variant());
+                surface.set_material(look);
+            }
+            self.surfaces = Some(surfaces);
+        }
+        self.likeness = likeness;
+
+        let detail = shapes.detail.and_then(|detail| detail.single_step());
+        let reach = |[x, y, z, radius]: &[f32; 4]| Vec3::new(*x, *y, *z).length() + radius;
+        let present = shapes.spheres.iter().filter(|sphere| sphere[3] >= 0.0);
+        let values_offset = places * PLACE_WORDS;
+        let args = CopyArgs {
+            grids: [0; _],
+            grids_mirrored: 0,
+            rows_offset: 0,
+            rows: copies,
+            groups_offset: values_offset + (shapes.values.len() * PLACED_VALUE_WORDS) as u32,
+            groups: shapes.spheres.len() as u32,
+            elements: 0,
+            slots: shapes.slots,
+            reach: present.map(reach).fold(0.0, f32::max),
+            single_step_error: detail.map_or(-1.0, |step| step.error),
+            longest_line: detail.map_or(0.0, |step| step.longest_line),
+            numbered: 0,
+            places_offset: 0,
+            values_offset,
+            rows_each: shapes.rows_each,
+            full: 0,
+            _padding: [0; 2],
+        };
+        for surface in self.surfaces.iter().flatten() {
+            surface.set_copies(rd, &args, &shapes.spheres);
+        }
+        self.table.clear();
+        self.table.resize(values_offset as usize, 0);
+        shapes.write(&mut self.table);
+        self.shapes = shapes;
+        let worlds: Vec<_> = members.iter().map(|member| member.world).collect();
+        self.place(rd, &worlds, true);
+    }
+
+    /// Puts what it draws where `worlds` say. `anew` if the values are others as well.
+    pub fn place(&mut self, rd: &mut Gd<RenderingDevice>, worlds: &[Transform3D], anew: bool) {
+        let (own, single) = match worlds {
+            [world] => (*world, true),
+            _ => (Transform3D::IDENTITY, false),
+        };
+        if anew || self.world != own {
+            self.world = own;
+            let mut server = RenderingServer::singleton();
+            for surface in self.surfaces.iter().flatten() {
+                server.instance_set_transform(surface.instance, own);
+            }
+        }
+        if single && !anew {
+            return;
+        }
+        let mut changed = anew;
+        let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        let places = self.table.as_chunks_mut::<{ PLACE_WORDS as usize }>().0;
+        for ((world, value), words) in worlds.iter().zip(&self.values).zip(places) {
+            let world = match single {
+                true => Affine3A::IDENTITY,
+                false => affine(*world),
+            };
+            let place = Place::new(&world, *value);
+            let (center, radius) = self.bounds[*value as usize];
+            let center = world.transform_point3(center);
+            let reach = Vec3::splat((radius * place.growth).max(1e-3));
+            (low, high) = (low.min(center - reach), high.max(center + reach));
+            let new: [u32; PLACE_WORDS as usize] = bytemuck::cast(place);
+            changed |= *words != new;
+            *words = new;
+        }
+        if !changed {
+            return;
+        }
+        let size = high - low;
+        let bounds = Aabb::new(
+            Vector3::new(low.x, low.y, low.z),
+            Vector3::new(size.x, size.y, size.z),
+        );
+        for surface in self.surfaces.iter().flatten() {
+            surface.set_bounds(bounds);
+        }
+        self.looked = None;
+        self.upload(rd);
+    }
+
+    /// Writes the table to where the passes and the materials read it.
+    fn upload(&mut self, rd: &mut Gd<RenderingDevice>) {
+        let words = self.table.len() as u32;
+        if self.buffer.len < words {
+            free(rd, &mut self.buffer);
+            let len = words.next_power_of_two();
+            self.buffer = Kept {
+                rid: Some(rd.storage_buffer_create(len * 4)),
+                len,
+            };
+        }
+        let bytes = PackedByteArray::from(bytemuck::cast_slice::<u32, u8>(&self.table));
+        let buffer = self.buffer.rid.expect("made before");
+        rd.buffer_update(buffer, 0, words * 4, &bytes);
+
+        let places: &[Place] =
+            bytemuck::cast_slice(&self.table[..self.values.len() * PLACE_WORDS as usize]);
+        let rows = (places.len() as u32).div_ceil(PLACES_ACROSS);
+        if self.image.len < rows {
+            self.texture.set_texture_rd_rid(Rid::Invalid);
+            free(rd, &mut self.image);
+            let len = rows.next_power_of_two();
+            let usage = TextureUsageBits::CAN_UPDATE_BIT;
+            let image = words::texture(rd, DataFormat::R32G32B32A32_SFLOAT, len, usage);
+            self.texture.set_texture_rd_rid(image);
+            self.image = Kept {
+                rid: Some(image),
+                len,
+            };
+            for look in &mut self.looks {
+                look.set_shader_parameter(shader::PLACES, &self.texture.to_variant());
+            }
+        }
+        let mut texels = vec![[0f32; 4]; (self.image.len * PLACES_ACROSS * 4) as usize];
+        for (texels, place) in texels.as_chunks_mut::<4>().0.iter_mut().zip(places) {
+            let [x, y, z] = place.world;
+            *texels = [x, y, z, [place.growth, 0.0, 0.0, 0.0]];
+        }
+        let bytes = PackedByteArray::from(bytemuck::cast_slice::<[f32; 4], u8>(&texels));
+        rd.texture_update(self.image.rid.expect("made before"), 0, &bytes);
+    }
+
+    /// Asks for the words it reads to be copied into the image.
+    pub fn copy_words(&mut self, words: &mut Words, anew: bool) {
+        if self.copied && !anew {
+            return;
+        }
+        self.copied = true;
+        for (start, len) in &self.ranges {
+            if !words.copy(*start, *len) {
+                godot_error!("oneiroi: no room for the image of a value");
+            }
+        }
+    }
+
+    /// Hands every surface whose pieces have to be found to `seen`.
+    pub fn look<'a>(
+        &'a mut self,
+        rd: &mut Gd<RenderingDevice>,
+        view: &View,
+        passes: &'a Passes,
+        culls: &'a [Pass; 2],
+        arena: Rid,
+        mut seen: impl FnMut(&'a Surface, &'a Steps, &'a Pass),
+    ) {
+        let (Some(table), Some(surfaces)) = (self.buffer.rid, &mut self.surfaces) else {
+            return;
+        };
+        let camera = view.clip_from_world * Mat4::from(affine(self.world));
+        let room = surfaces[0].room;
+        let eye = match self.faces == Faces::Front {
+            true => eye_of(camera),
+            false => [0.0; 4],
+        };
+        let views = [(camera, eye), (around_of(camera), [0.0; 4])];
+        let args = views.map(|(clip, eye)| LodArgs {
+            view_projection: clip.to_cols_array_2d(),
+            light: [0.0; 4],
+            color: [0.0; 4],
+            eye,
+            world: [[0.0; 4]; 3],
+            viewport: view.viewport,
+            error: ERROR,
+            offset: 0,
+            max_level: MAX_LOD_LEVEL,
+            debug: 0,
+            patches: room.patches,
+            capacity: room.patches,
+            split_capacity: room.split,
+            max_split: match self.split {
+                true => LodShader::MAX_SPLIT,
+                false => 1,
+            },
+            slices: 0,
+            batches: 1,
+            // No camera of Godot does, and it turns what a transform mirrors itself.
+            mirrored: 0,
+            _padding: [0; 3],
+        });
+        let bound = |surface: &Surface| surface.is_bound(arena, table);
+        if self.looked == Some(args) && surfaces.iter().all(bound) {
+            return;
+        }
+        self.looked = Some(args);
+        let steps = [&passes.camera, &passes.shadows];
+        let shapes = &self.shapes;
+        for (at, (surface, args)) in surfaces.iter_mut().zip(args).enumerate() {
+            surface.look(
+                rd,
+                &args,
+                &CullArgs {
+                    view_projection: args.view_projection,
+                    // Small copies are looked at like all others: their pieces go to
+                    // Godot in an image, so a grid for a whole copy saves little.
+                    grid_scales: [-1.0; _],
+                    most_looked_at: u32::MAX,
+                    viewport: args.viewport,
+                    // A value on its own is seen however small it is.
+                    min_pixels: match shapes.rows_each > 1 {
+                        true => MIN_PIXELS,
+                        false => 0.0,
+                    },
+                    rows_offset: 0,
+                    rows: self.values.len() as u32 * shapes.rows_each,
+                    slots: shapes.slots,
+                    vertices: 0,
+                    thin_pixels: match shapes.rows_each >= THIN_COPIES {
+                        true => THIN_PIXELS,
+                        false => 0.0,
+                    },
+                    places_offset: 0,
+                    values_offset: self.values.len() as u32 * PLACE_WORDS,
+                    rows_each: shapes.rows_each,
+                    _padding: 0,
+                },
+            );
+            surface.bind(rd, steps[at], &culls[at], arena, table);
+        }
+        for (at, surface) in surfaces.iter().enumerate() {
+            seen(surface, steps[at], &culls[at]);
+        }
+    }
+
+    fn hide(&mut self, rd: &mut Gd<RenderingDevice>) {
+        for surface in self.surfaces.iter_mut().flatten() {
+            surface.free(rd);
+        }
+        self.surfaces = None;
+    }
+
+    pub fn free(&mut self, rd: &mut Gd<RenderingDevice>) {
+        self.hide(rd);
+        self.texture.set_texture_rd_rid(Rid::Invalid);
+        free(rd, &mut self.buffer);
+        free(rd, &mut self.image);
+    }
+
+    /// How many pieces of each size it draws, for the camera and for the shadows.
+    #[cfg(feature = "check")]
+    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<Vec<u32>> {
+        let surfaces = self.surfaces.iter().flatten();
+        surfaces.map(|surface| surface.drawn(rd)).collect()
+    }
+}
+
+const PLACE_WORDS: u32 = oneiroi::shaders::PLACE_WORDS as u32;
+
+/// What says which value an item shows.
+type DrawItemKey = (ContentKey, Option<(ContentKey, ContentKey)>);
+
+fn key_of(item: &DrawItem) -> DrawItemKey {
+    (item.key, item.shape)
+}
+
+fn free(rd: &mut Gd<RenderingDevice>, room: &mut Kept) {
+    if let Some(rid) = room.rid.take() {
+        rd.free_rid(rid);
+    }
+    room.len = 0;
+}
+
+fn affine(transform: Transform3D) -> Affine3A {
+    let basis = transform.basis;
+    let axes = [
+        basis.col_a(),
+        basis.col_b(),
+        basis.col_c(),
+        transform.origin,
+    ];
+    let [x, y, z, at] = axes.map(|axis| Vec3::new(axis.x, axis.y, axis.z));
+    Affine3A::from_cols(x.into(), y.into(), z.into(), at.into())
+}

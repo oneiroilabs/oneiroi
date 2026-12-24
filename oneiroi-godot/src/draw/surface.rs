@@ -24,15 +24,15 @@ const MOST_SPLIT: u64 = 1 << 16;
 
 /// How many pieces are drawn at most. Godot reserves a transform for each, 48 bytes
 /// nothing reads, and there is no way around that.
-const MOST_PIECES: u64 = 1 << 18;
+pub(super) const MOST_PIECES: u64 = 1 << 18;
 
 /// How much a surface has room for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(super) struct Room {
     /// How many patches there are in all, seen or not.
     pub patches: u32,
     pub split: u32,
-    /// How many copies there are, 0 if it is none.
+    /// How many copies there are.
     pub copies: u32,
     pub groups: u32,
 }
@@ -53,17 +53,22 @@ impl Room {
         }
     }
 
+    /// Whether something which needs `room` can use this one: it has all of it, and not
+    /// far more.
+    pub fn fits(&self, room: &Room) -> bool {
+        let each = [
+            (self.patches, room.patches),
+            (self.split, room.split),
+            (self.copies, room.copies),
+            (self.groups, room.groups),
+        ];
+        each.iter()
+            .all(|(has, needs)| (*needs..=needs.saturating_mul(4)).contains(has))
+    }
+
     fn pieces(&self) -> u32 {
         self.patches + self.split
     }
-}
-
-/// What the copies of a surface need besides.
-struct Copies {
-    cull_args: Rid,
-    copy_args: Rid,
-    spheres: Rid,
-    visible: Rid,
 }
 
 /// The buffers of a surface. Freed with it.
@@ -76,13 +81,17 @@ struct Buffers {
     dispatch: Rid,
     work: Rid,
     work_dispatch: Rid,
-    copies: Option<Copies>,
+    cull_args: Rid,
+    copy_args: Rid,
+    spheres: Rid,
+    visible: Rid,
 }
 
 /// What binds all of it for each pass. Godot frees it when one of the buffers goes.
 struct Bound {
     arena: Rid,
-    cull: Option<Rid>,
+    table: Rid,
+    cull: Rid,
     /// In the order of [`Steps::all`].
     sets: [Rid; 8],
 }
@@ -127,12 +136,6 @@ impl Surface {
         shadows: ShadowCastingSetting,
     ) -> Self {
         let pieces = room.pieces();
-        let copies = (room.copies > 0).then(|| Copies {
-            cull_args: rd.uniform_buffer_create(size_of::<CullArgs>() as u32),
-            copy_args: rd.uniform_buffer_create(size_of::<CopyArgs>() as u32),
-            spheres: storage(rd, u64::from(room.groups) * 4),
-            visible: storage(rd, VISIBLE_HEADER + 2 * u64::from(room.copies)),
-        });
         let buffers = Buffers {
             args: rd.uniform_buffer_create(size_of::<LodArgs>() as u32),
             records: storage(rd, u64::from(pieces) * LOD_RECORD_WORDS),
@@ -142,7 +145,10 @@ impl Surface {
             dispatch: indirect(rd, LOD_VIEWS_WORDS),
             work: storage(rd, PIECE_WORK_WORDS),
             work_dispatch: indirect(rd, 3),
-            copies,
+            cull_args: rd.uniform_buffer_create(size_of::<CullArgs>() as u32),
+            copy_args: rd.uniform_buffer_create(size_of::<CopyArgs>() as u32),
+            spheres: storage(rd, u64::from(room.groups) * 4),
+            visible: storage(rd, VISIBLE_HEADER + 2 * u64::from(room.copies)),
         };
         let rows = 1 + (pieces * PIECE_TEXELS).div_ceil(PIECE_WIDTH);
         let image = words::image(rd, rows);
@@ -192,20 +198,16 @@ impl Surface {
 
     /// Where its copies are, once for each change of what is copied.
     pub fn set_copies(&self, rd: &mut Gd<RenderingDevice>, args: &CopyArgs, spheres: &[[f32; 4]]) {
-        if let Some(copies) = &self.buffers.copies {
-            write(rd, copies.copy_args, std::slice::from_ref(args));
-            write(rd, copies.spheres, spheres);
-        }
+        write(rd, self.buffers.copy_args, std::slice::from_ref(args));
+        write(rd, self.buffers.spheres, spheres);
     }
 
     /// Where it is seen from, before what finds its pieces is recorded.
     pub fn look(&self, rd: &mut Gd<RenderingDevice>, args: &LodArgs, cull: &CullArgs) {
         let buffers = &self.buffers;
         write(rd, buffers.args, std::slice::from_ref(args));
-        if let Some(copies) = &buffers.copies {
-            write(rd, copies.cull_args, std::slice::from_ref(cull));
-            rd.buffer_clear(copies.visible, 0, (VISIBLE_HEADER * 4) as u32);
-        }
+        write(rd, buffers.cull_args, std::slice::from_ref(cull));
+        rd.buffer_clear(buffers.visible, 0, (VISIBLE_HEADER * 4) as u32);
         let cleared = LOD_CLEARED.start * 4..LOD_CLEARED.end * 4;
         rd.buffer_clear(
             buffers.state,
@@ -215,23 +217,33 @@ impl Surface {
         rd.buffer_clear(buffers.views, 0, (LOD_VIEWS_WORDS * 4) as u32);
     }
 
-    pub fn is_bound(&self, arena: Rid) -> bool {
-        self.bound
-            .as_ref()
-            .is_some_and(|bound| bound.arena == arena)
+    pub fn is_bound(&self, arena: Rid, table: Rid) -> bool {
+        let bound = self.bound.as_ref();
+        bound.is_some_and(|bound| (bound.arena, bound.table) == (arena, table))
     }
 
-    /// Binds everything, unless it still is.
-    pub fn bind(&mut self, rd: &mut Gd<RenderingDevice>, passes: &Steps, cull: &Pass, arena: Rid) {
-        if self.is_bound(arena) {
+    /// Binds everything, unless it still is. `table` says where the values are.
+    pub fn bind(
+        &mut self,
+        rd: &mut Gd<RenderingDevice>,
+        passes: &Steps,
+        cull: &Pass,
+        arena: Rid,
+        table: Rid,
+    ) {
+        if self.is_bound(arena, table) {
             return;
         }
         let storage = |binding, buffer| uniform(UniformType::STORAGE_BUFFER, binding, buffer);
         let constant = |binding, buffer| uniform(UniformType::UNIFORM_BUFFER, binding, buffer);
         let buffers = &self.buffers;
-        let mut all: Array<Gd<RdUniform>> = [
+        let all: Array<Gd<RdUniform>> = [
             storage(0, arena),
             constant(1, buffers.args),
+            storage(3, arena),
+            storage(4, table),
+            constant(5, buffers.copy_args),
+            storage(6, buffers.visible),
             storage(7, buffers.records),
             storage(8, buffers.order),
             storage(9, buffers.state),
@@ -242,28 +254,19 @@ impl Surface {
         ]
         .into_iter()
         .collect();
-        let mut culled = None;
-        if let Some(copies) = &buffers.copies {
-            for uniform in [
-                storage(3, arena),
-                storage(4, arena),
-                constant(5, copies.copy_args),
-                storage(6, copies.visible),
-            ] {
-                all.push(&uniform);
-            }
-            let uniforms = array![
-                &storage(0, arena),
-                &constant(1, copies.cull_args),
-                &storage(2, copies.spheres),
-                &storage(3, copies.visible),
-                // Only what draws without a prepass writes something there.
-                &storage(4, buffers.work),
-            ];
-            culled = Some(rd.uniform_set_create(&uniforms, cull.shader, 0));
-        }
+        let culling = array![
+            &storage(0, arena),
+            &constant(1, buffers.cull_args),
+            &storage(2, buffers.spheres),
+            &storage(3, buffers.visible),
+            // Only what draws without a prepass writes something there.
+            &storage(4, buffers.work),
+            &storage(5, table),
+        ];
+        let culled = rd.uniform_set_create(&culling, cull.shader, 0);
         self.bound = Some(Bound {
             arena,
+            table,
             cull: culled,
             sets: passes
                 .all()
@@ -298,18 +301,16 @@ impl Surface {
         };
         match step {
             Step::Cull => {
-                let culled = self.bound.as_ref().and_then(|bound| bound.cull);
-                if let Some(set) = culled {
-                    rd.compute_list_bind_compute_pipeline(list, cull.pipeline);
-                    rd.compute_list_bind_uniform_set(list, set, 0);
-                    let groups = self.room.copies.div_ceil(64);
-                    rd.compute_list_dispatch(
-                        list,
-                        groups.min(WORKGROUPS_PER_ROW),
-                        groups.div_ceil(WORKGROUPS_PER_ROW),
-                        1,
-                    );
-                }
+                let bound = self.bound.as_ref().expect("bound before");
+                rd.compute_list_bind_compute_pipeline(list, cull.pipeline);
+                rd.compute_list_bind_uniform_set(list, bound.cull, 0);
+                let groups = self.room.copies.div_ceil(64);
+                rd.compute_list_dispatch(
+                    list,
+                    groups.min(WORKGROUPS_PER_ROW),
+                    groups.div_ceil(WORKGROUPS_PER_ROW),
+                    1,
+                );
             }
             Step::SplitArgs => one(rd, 0),
             Step::Split => views(rd, 1, LOD_SPLIT_ARGS),
@@ -353,14 +354,6 @@ impl Surface {
         server.free_rid(self.multimesh);
         self.texture.set_texture_rd_rid(Rid::Invalid);
         let buffers = &self.buffers;
-        let copies = buffers.copies.iter().flat_map(|copies| {
-            [
-                copies.cull_args,
-                copies.copy_args,
-                copies.spheres,
-                copies.visible,
-            ]
-        });
         let all = [
             self.pieces,
             buffers.args,
@@ -371,8 +364,12 @@ impl Surface {
             buffers.dispatch,
             buffers.work,
             buffers.work_dispatch,
+            buffers.cull_args,
+            buffers.copy_args,
+            buffers.spheres,
+            buffers.visible,
         ];
-        for rid in all.into_iter().chain(copies) {
+        for rid in all {
             rd.free_rid(rid);
         }
     }

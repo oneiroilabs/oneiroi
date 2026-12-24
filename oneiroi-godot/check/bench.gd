@@ -1,10 +1,11 @@
 extends SceneTree
 # Times one scene and prints medians in ms, for the same spheres, camera and
 # sun as `light_bench` of oneiroi-bevy. For benchmarks/godot.md.
-#   Godot --path check --gpu-profile --disable-vsync --script bench.gd -- <scene> <who> <count> <shadows|sun> <still|moving> [picture.png]
+#   Godot --path check --gpu-profile --disable-vsync --script bench.gd -- <scene> <who> <count> <shadows|sun> <still|moving|nodes> [picture.png]
 # scene: sphere, fence, palace or meadow. who: ours (an OneiroiInstance each), meshes
 # (a MeshInstance3D each, sphere only) or none (what Godot needs without them). moving:
-# the camera does a little, so the detail is found anew in every frame.
+# the camera does a little, so the detail is found anew in every frame. nodes: all of
+# them do.
 
 const FRAMES := 300
 const WARM_SECONDS := 4.0
@@ -58,6 +59,7 @@ func _init():
 	for i in count:
 		places.append(Vector3((i % int(side) - half) * spacing, 0, (i / int(side) - half) * spacing))
 	var shown := []
+	var moved := []
 	if a[1] == "ours":
 		var library = ClassDB.class_call_static("OneiroiCheck", "example", a[0])
 		for at in places:
@@ -66,6 +68,7 @@ func _init():
 			node.position = at
 			view.add_child(node)
 			shown.append(node)
+			moved.append(node)
 	elif a[1] == "meshes":
 		var mesh := SphereMesh.new()
 		mesh.radial_segments = 64
@@ -78,6 +81,7 @@ func _init():
 			it.mesh = mesh
 			it.position = at
 			view.add_child(it)
+			moved.append(it)
 	var rid := view.get_viewport_rid()
 	RenderingServer.viewport_set_measure_render_time(rid, true)
 	var start := Time.get_ticks_msec()
@@ -92,6 +96,8 @@ func _init():
 	for frame in FRAMES:
 		if a[4] == "moving":
 			camera.position = from + Vector3(0.001 * (frame % 2), 0, 0)
+		if a[4] == "nodes":
+			for node in moved: node.position.y = 0.001 * (frame % 2)
 		await process_frame
 		var now := Time.get_ticks_usec()
 		add.call("frame", (now - last) / 1000.0)
@@ -113,7 +119,8 @@ func _init():
 		if m > 0.03 or not what.begins_with("gpu:"): print("BENCH   %s: %.3f" % [what, m])
 	print("BENCH   draws %d, triangles %d" % [RenderingServer.viewport_get_render_info(rid, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME), RenderingServer.viewport_get_render_info(rid, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)])
 	var pieces := Vector4i.ZERO
-	for node in shown: pieces += node.drawn()
+	# Those which look alike are drawn as one, and each counts all of them.
+	if shown: pieces = shown[0].drawn()
 	print("BENCH   pieces %d, triangles of ours %d, of the shadows %d and %d" % [pieces.x, pieces.y, pieces.z, pieces.w])
 	if a.size() > 5: view.get_texture().get_image().save_png(a[5])
 	view.queue_free()

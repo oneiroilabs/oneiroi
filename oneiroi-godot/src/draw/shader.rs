@@ -15,14 +15,17 @@ use oneiroi::{
 /// The parameters of the shaders.
 pub const WORDS: &str = "words";
 pub const PIECES: &str = "pieces";
+pub const PLACES: &str = "places";
 /// The word each constant of the material starts at.
 pub const CONSTANTS: &str = "constants";
 
 /// Names as naga writes them, and what they are called here.
-const NAMES: [(&str, &str); 3] = [
+const NAMES: [(&str, &str); 5] = [
+    ("mat3x3", "mat3"),
     ("mat4x4", "mat4"),
     ("_group_0_binding_14_fs", WORDS),
     ("_group_0_binding_11_fs", PIECES),
+    ("_group_0_binding_15_fs", PLACES),
 ];
 
 /// Names Godot keeps for itself, and GLSL does not.
@@ -105,6 +108,7 @@ render_mode {faces}, diffuse_burley{light};
 
 uniform usampler2D {WORDS} : filter_nearest, repeat_disable;
 uniform usampler2D {PIECES} : filter_nearest, repeat_disable;
+uniform sampler2D {PLACES} : filter_nearest, repeat_disable;
 {constants}
 varying vec3 at_world;
 varying vec3 at_rest;
@@ -425,12 +429,15 @@ mod tests {
         };
         let mut surfaces = 0;
         for drawable in registry.drawables() {
-            if drawable.topology != Topology::Surface {
+            if drawable.topology != Topology::Surface || drawable.ty.prototype.is_none() {
                 continue;
             }
             surfaces += 1;
-            let code = spatial(drawable, &material).unwrap_or_else(|error| panic!("{error}"));
-            for wrong in ["_group_", "layout", "#version", " << _", "switch", "mat4x4"] {
+            let code =
+                spatial(&drawable.placed(), &material).unwrap_or_else(|error| panic!("{error}"));
+            for wrong in [
+                "_group_", "layout", "#version", " << _", "switch", "mat3x", "mat4x",
+            ] {
                 assert!(!code.contains(wrong), "{}: {wrong}", drawable.ty.name);
             }
             assert!(code.contains("return constants[index];"));

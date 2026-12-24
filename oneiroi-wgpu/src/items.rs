@@ -3,12 +3,12 @@
 use std::sync::Arc;
 
 use oneiroi_core::{
-    node::{Drawable, NodeRegistry, PatchDetail},
+    node::{Drawable, NodeRegistry},
     store::{ContentKey, Handle, Store},
     types::{CopyRow, DataType},
 };
-use oneiroi_shaders::PlacedValue;
 pub use oneiroi_shaders::items::{DrawItem, DrawItems, ItemMaterial, ShapeSummary, slices_of};
+use oneiroi_shaders::items::{JoinedShape, JoinedShapes, placed_alone};
 
 use crate::{
     draw::{CopiedShape, Copies, DrawSource, Places, Scattered},
@@ -25,9 +25,6 @@ const SCATTER_FADE: f32 = 6.0;
 
 /// Copies smaller than this many pixels across are too small to see.
 const MIN_PIXELS: f32 = 1.0;
-
-/// The radius around something nobody knows the size of.
-const EVERYWHERE: f32 = 1e18;
 
 /// What one view draws and where on the GPU that is, on its own: a renderer
 /// may draw it on another thread than the one the engine is on, for as long
@@ -189,30 +186,15 @@ impl PlaceableValue {
                 summary: summary?.clone(),
             });
         }
-        let drawable = registry.drawables().find(|drawable| {
-            let shape = drawable.ty.prototype;
-            drawable.scatter.is_none()
-                && shape.is_some_and(|shape| shape.name == item.drawable.ty.name)
-        })?;
+        let drawable = placed_alone(registry, &item.drawable.ty)?;
         let elements = placed(store, gpu, item.key)?;
         let key = (item.key, item.key);
-        // Never read back for it: what only the GPU has is not culled as a
-        // whole, but patch by patch as ever.
         let summary = match store.read::<u32>(item.key) {
-            Some(words) => ShapeSummary::new(drawable, key, words, &[])?,
-            None => {
-                let slots = elements.1.len / item.drawable.ty.words;
-                ShapeSummary {
-                    key,
-                    groups: vec![[0, slots]],
-                    spheres: vec![[0.0, 0.0, 0.0, EVERYWHERE]],
-                    detail: None,
-                    slots,
-                }
-            }
+            Some(words) => ShapeSummary::new(&drawable, key, words, &[])?,
+            None => ShapeSummary::unknown(key, elements.1.len / item.drawable.ty.words),
         };
         Some(Self {
-            drawable: drawable.placed(),
+            drawable,
             elements,
             rows: None,
             summary: Arc::new(summary),
@@ -256,13 +238,7 @@ pub struct JoinedValues {
     pub drawable: Drawable,
     elements: wgpu::Buffer,
     rows: Option<wgpu::Buffer>,
-    rows_each: u32,
-    values: Vec<PlacedValue>,
-    /// The words each group starts and ends at.
-    groups: Vec<[u32; 2]>,
-    spheres: Vec<[f32; 4]>,
-    detail: Option<PatchDetail>,
-    slots: u32,
+    shapes: JoinedShapes,
 }
 
 impl JoinedValues {
@@ -270,47 +246,27 @@ impl JoinedValues {
     pub fn of<'a>(values: impl IntoIterator<Item = &'a PlaceableValue>) -> Option<Self> {
         let mut values = values.into_iter().peekable();
         let first = *values.peek()?;
-        let mut joined = Self {
+        let words = first.drawable.ty.prototype.map_or(1, |shape| shape.words);
+        let shapes = values.map(|value| {
+            debug_assert_eq!(value.likeness(), first.likeness());
+            let rows = value.rows.as_ref();
+            JoinedShape {
+                elements: value.elements.1.offset,
+                rows: rows.map(|(_, rows)| (rows.offset, value.rows_each())),
+                summary: &value.summary,
+            }
+        });
+        Some(Self {
             drawable: first.drawable,
             elements: first.elements.0.clone(),
             rows: first.rows.as_ref().map(|(page, _)| page.clone()),
-            rows_each: 0,
-            values: Vec::new(),
-            groups: Vec::new(),
-            spheres: Vec::new(),
-            detail: first.summary.detail,
-            slots: 0,
-        };
-        let words = first.drawable.ty.prototype.map_or(1, |shape| shape.words);
-        for value in values {
-            debug_assert_eq!(value.likeness(), first.likeness());
-            let summary = &*value.summary;
-            joined.values.push(PlacedValue {
-                rows: match &value.rows {
-                    Some((_, rows)) => rows.offset,
-                    None => PlacedValue::NO_ROWS,
-                },
-                count: value.rows_each(),
-                groups: joined.groups.len() as u32,
-            });
-            let offset = value.elements.1.offset;
-            let groups = summary.groups.iter();
-            joined
-                .groups
-                .extend(groups.map(|group| group.map(|element| offset + element * words)));
-            joined.spheres.extend(&summary.spheres);
-            joined.rows_each = joined.rows_each.max(value.rows_each());
-            joined.slots = joined.slots.max(summary.slots);
-            // What holds for all of them holds for each.
-            let both = joined.detail.zip(summary.detail);
-            joined.detail = both.map(|(a, b)| a.and(&b));
-        }
-        Some(joined)
+            shapes: JoinedShapes::new(shapes, words),
+        })
     }
 
     fn elements_in_groups(&self) -> u32 {
         let words = self.drawable.ty.prototype.map_or(1, |shape| shape.words);
-        let groups = self.groups.iter();
+        let groups = self.shapes.groups.iter();
         groups
             .map(|[start, end]| end.saturating_sub(*start))
             .sum::<u32>()
@@ -324,8 +280,7 @@ impl JoinedValues {
 
     /// Adds what has to be at the `values` of [`JoinedValues::source`] to `table`.
     pub fn write(&self, table: &mut Vec<u32>) {
-        table.extend_from_slice(bytemuck::cast_slice(&self.values));
-        table.extend_from_slice(bytemuck::cast_slice(&self.groups));
+        self.shapes.write(table);
     }
 
     /// What [`DrawStage::prepare_view`](crate::DrawStage::prepare_view) takes to
@@ -344,15 +299,15 @@ impl JoinedValues {
         DrawSource::Places(Places {
             elements: &self.elements,
             rows: self.rows.as_ref(),
-            rows_each: self.rows_each,
+            rows_each: self.shapes.rows_each,
             table,
             places,
             values,
-            count: self.values.len() as u32,
-            spheres: &self.spheres,
+            count: self.shapes.values.len() as u32,
+            spheres: &self.shapes.spheres,
             elements_in_groups: self.elements_in_groups(),
-            detail: self.detail,
-            slots: self.slots,
+            detail: self.shapes.detail,
+            slots: self.shapes.slots,
             // Copies are left out for their size on their own as well, values not.
             min_pixels: match self.rows {
                 Some(_) => MIN_PIXELS,

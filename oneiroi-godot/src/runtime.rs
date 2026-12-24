@@ -52,6 +52,8 @@ pub struct Runtime {
     programs: HashMap<(InstanceId, u64, String), ProgramId>,
     /// Whether something changed since the last [`Runtime::update`].
     due: bool,
+    /// Whether what is shown changed since then, and not only where it is.
+    stale: bool,
     prepare: Callable,
 }
 
@@ -96,6 +98,7 @@ impl Runtime {
             shown: HashMap::new(),
             programs: HashMap::new(),
             due: false,
+            stale: false,
             prepare,
         })
     }
@@ -179,6 +182,7 @@ impl Runtime {
             placed,
             changed: true,
         };
+        self.stale = true;
         self.shown.insert(node, shown);
         self.ask();
         Ok(())
@@ -193,6 +197,7 @@ impl Runtime {
             .set_param_words(&mut shown.instance, param, words);
         if set.is_ok() {
             shown.changed = true;
+            self.stale = true;
             self.ask();
         }
     }
@@ -201,12 +206,14 @@ impl Runtime {
         if let Some(shown) = self.shown.get_mut(&node) {
             shown.placed = placed;
             self.stage.place(shown.id, placed.world, placed.visible);
+            self.ask();
         }
     }
 
     pub fn remove(&mut self, node: InstanceId) {
         if let Some(shown) = self.shown.remove(&node) {
             self.stage.remove(shown.id);
+            self.stale = true;
             self.ask();
         }
     }
@@ -224,9 +231,17 @@ impl Runtime {
         }
     }
 
-    /// Runs every graph which changed.
+    /// Follows all changes.
     fn update(&mut self) {
         self.due = false;
+        if std::mem::take(&mut self.stale) {
+            self.evaluate();
+        }
+        self.stage.settle();
+    }
+
+    /// Runs every graph which changed.
+    fn evaluate(&mut self) {
         let changed = self.shown.values_mut().filter(|shown| shown.changed);
         self.engine
             .evaluate(changed.map(|shown| &mut shown.instance));

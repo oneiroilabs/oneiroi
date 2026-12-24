@@ -8,7 +8,10 @@ use oneiroi_core::{
     material::{BakePlan, MaterialSettings, TextureDecl},
     node::{Drawable, NodeRegistry, PatchDetail, Topology},
     store::{ContentKey, Handle},
+    types::TypeInfo,
 };
+
+use super::PlacedValue;
 
 /// A value the GPU draws as it is. For copies, `key` is their rows and
 /// `shape` the elements and offsets of the shape they refer to.
@@ -178,6 +181,93 @@ impl ShapeSummary {
             detail: (drawable.detail)(words),
             slots: slots.unwrap_or(0),
         })
+    }
+}
+
+/// The radius around something nobody knows the size of.
+const EVERYWHERE: f32 = 1e18;
+
+impl ShapeSummary {
+    /// Of `slots` elements only the device knows. Never read back for it: they are not
+    /// culled as a whole, but patch by patch as ever.
+    pub fn unknown(key: (ContentKey, ContentKey), slots: u32) -> Self {
+        Self {
+            key,
+            groups: vec![[0, slots]],
+            spheres: vec![[0.0, 0.0, 0.0, EVERYWHERE]],
+            detail: None,
+            slots,
+        }
+    }
+}
+
+/// How a value of `ty`, which is no copies of anything, is drawn together with others,
+/// each where a host wants it: as what is copied by the copies of its type, see
+/// [`Drawable::placed`].
+pub fn placed_alone(registry: &NodeRegistry, ty: &TypeInfo) -> Option<Drawable> {
+    let copies = registry.drawables().find(|drawable| {
+        let shape = drawable.ty.prototype;
+        drawable.scatter.is_none() && shape.is_some_and(|shape| shape.name == ty.name)
+    })?;
+    Some(copies.placed())
+}
+
+/// Where a value is which is drawn together with others, see [`JoinedShapes`].
+#[derive(Debug, Clone, Copy)]
+pub struct JoinedShape<'a> {
+    /// The word the elements start at, those of its shape if it is copies.
+    pub elements: u32,
+    /// The word the rows of its copies start at, and how many there are.
+    pub rows: Option<(u32, u32)>,
+    pub summary: &'a ShapeSummary,
+}
+
+/// What the shaders of a [placed](Drawable::placed) drawable know of the values they
+/// draw together, all of the same type.
+#[derive(Debug, Clone, Default)]
+pub struct JoinedShapes {
+    pub values: Vec<PlacedValue>,
+    /// The words each group starts and ends at.
+    pub groups: Vec<[u32; 2]>,
+    pub spheres: Vec<[f32; 4]>,
+    pub detail: Option<PatchDetail>,
+    /// How many copies each place has room for, as many as the largest value has.
+    pub rows_each: u32,
+    /// How many elements the longest group has.
+    pub slots: u32,
+}
+
+impl JoinedShapes {
+    /// Of `values`, whose elements are `words` long.
+    pub fn new<'a>(values: impl Iterator<Item = JoinedShape<'a>>, words: u32) -> Self {
+        let mut joined = Self::default();
+        for value in values {
+            let summary = value.summary;
+            let (rows, count) = value.rows.unwrap_or((PlacedValue::NO_ROWS, 1));
+            // What holds for all of them holds for each.
+            joined.detail = match joined.values.is_empty() {
+                true => summary.detail,
+                false => joined.detail.zip(summary.detail).map(|(a, b)| a.and(&b)),
+            };
+            joined.values.push(PlacedValue {
+                rows,
+                count,
+                groups: joined.groups.len() as u32,
+            });
+            let words = |element: u32| value.elements + element * words;
+            let groups = summary.groups.iter();
+            joined.groups.extend(groups.map(|group| group.map(words)));
+            joined.spheres.extend(&summary.spheres);
+            joined.rows_each = joined.rows_each.max(count);
+            joined.slots = joined.slots.max(summary.slots);
+        }
+        joined
+    }
+
+    /// Adds the values and then the groups to `table`, as the shaders read them.
+    pub fn write(&self, table: &mut Vec<u32>) {
+        table.extend_from_slice(bytemuck::cast_slice(&self.values));
+        table.extend_from_slice(bytemuck::cast_slice(&self.groups));
     }
 }
 
