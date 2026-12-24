@@ -34,7 +34,7 @@ func _init() -> void:
 	same(hint(node, "parameters/radius"), "0,100,0.001,or_greater,hide_slider,suffix:m", "what a radius is")
 	node.library = loaded
 	await frames()
-	var few: Vector2i = node.drawn()
+	var few: Vector4i = node.drawn()
 	check(few.x > 0, "the fence is drawn")
 
 	# A longer fence has more parts. What is set is kept in the scene.
@@ -43,7 +43,7 @@ func _init() -> void:
 	node.set("parameters/height", "high")
 	node.set("parameters/unknown", 3)
 	await frames()
-	var many: Vector2i = node.drawn()
+	var many: Vector4i = node.drawn()
 	check(many.x > few.x, "a longer fence is drawn")
 	var packed := PackedScene.new()
 	same(packed.pack(node), OK, "packing")
@@ -65,7 +65,7 @@ func _init() -> void:
 	node.show()
 	root.remove_child(node)
 	await frames()
-	same(node.drawn(), Vector2i.ZERO, "a node outside of the tree")
+	same(node.drawn(), Vector4i.ZERO, "a node outside of the tree")
 	root.add_child(node)
 	await frames()
 	same(node.drawn(), many, "a node which is back")

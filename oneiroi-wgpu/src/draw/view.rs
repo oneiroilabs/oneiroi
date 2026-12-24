@@ -6,7 +6,7 @@ use super::{
     cull::Culling,
     lod::{LodBuffers, ViewPrepass},
     material::MaterialDraw,
-    pipelines::DrawKey,
+    pipelines::{DrawKey, GridBuffers},
     scatter::Scattering,
     uniforms::BufferRange,
 };
@@ -24,12 +24,10 @@ pub(super) enum Draw {
     Tasks {
         state: wgpu::Buffer,
     },
-    /// What the LOD prepass sorted, a multi draw of every bucket, which
-    /// learn which bucket they are of from `vertices`, see
-    /// [`lod_bucket_vertices`](oneiroi_shaders::lod_bucket_vertices).
+    /// What the LOD prepass sorted, an indexed multi draw of every bucket.
     Buckets {
         state: wgpu::Buffer,
-        vertices: wgpu::Buffer,
+        grid: GridBuffers,
     },
 }
 

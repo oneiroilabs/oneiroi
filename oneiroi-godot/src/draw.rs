@@ -29,8 +29,10 @@ use self::{
 };
 use crate::device::{GodotExecutor, pipelines::Pass};
 
-/// How far a surface may be off on screen, in pixels.
+/// How far a surface may be off on screen, in pixels, and its shadow: that is soft at
+/// its edges.
 const ERROR: f32 = 0.5;
+const SHADOW_ERROR: f32 = 1.0;
 
 /// Everything which is shown on the device Godot draws with.
 ///
@@ -43,7 +45,8 @@ pub struct SurfaceStage {
     rd: Gd<RenderingDevice>,
     grids: Gd<ArrayMesh>,
     words: Words,
-    cull: Pass,
+    /// Of what the camera sees and of the shadows.
+    cull: [Pass; 2],
     /// By the name of the type, `None` where Godot refused them.
     passes: HashMap<&'static str, Option<Passes>>,
     /// By the type, the structure of the material, and whether they cast shadows.
@@ -196,9 +199,16 @@ impl SurfaceStage {
             let Some(passes) = &self.passes[value.ty()] else {
                 continue;
             };
-            value.look(rd, &view, passes, &self.cull, arena, |surface| {
-                seen.push((surface, passes));
-            });
+            value.look(
+                rd,
+                &view,
+                passes,
+                &self.cull,
+                arena,
+                |surface, passes, cull| {
+                    seen.push((surface, passes, cull));
+                },
+            );
         }
         if seen.is_empty() && self.words.is_empty() {
             return;
@@ -207,7 +217,7 @@ impl SurfaceStage {
         rd.capture_timestamp("Oneiroi Detail");
         for (at, steps) in STEPS.into_iter().enumerate() {
             if at > 0 {
-                for (surface, _) in &seen {
+                for (surface, ..) in &seen {
                     surface.copy_dispatches(rd, steps[0]);
                 }
             }
@@ -220,8 +230,8 @@ impl SurfaceStage {
                     // RDNA Performance Guide: one for all surfaces together.
                     rd.compute_list_add_barrier(list);
                 }
-                for (surface, passes) in &seen {
-                    surface.record(rd, list, passes, &self.cull, *step);
+                for (surface, passes, cull) in &seen {
+                    surface.record(rd, list, passes, cull, *step);
                 }
             }
             rd.compute_list_end();
@@ -229,15 +239,17 @@ impl SurfaceStage {
         rd.capture_timestamp("Oneiroi End");
     }
 
-    /// How many pieces the camera sees of everything `id` shows, and how many
-    /// triangles they are. Waits for the device: for checks only.
+    /// How many pieces the camera sees of everything `id` shows, how many triangles
+    /// they are, and then both for the shadows. Waits for the device: for checks only.
     #[cfg(feature = "check")]
-    pub fn drawn(&mut self, id: ShownId) -> (u32, u32) {
-        let mut sum = (0, 0);
+    pub fn drawn(&mut self, id: ShownId) -> [u32; 4] {
+        let mut sum = [0; 4];
         for value in &self.values[&id] {
-            for (size, count) in value.drawn(&mut self.rd).into_iter().enumerate() {
-                sum.0 += count;
-                sum.1 += count * (2 << size);
+            for (sums, drawn) in sum.chunks_mut(2).zip(value.drawn(&mut self.rd)) {
+                for (size, count) in drawn.into_iter().enumerate() {
+                    sums[0] += count;
+                    sums[1] += count * (2 << size);
+                }
             }
         }
         sum
@@ -250,8 +262,8 @@ impl Drop for SurfaceStage {
             value.free(&mut self.rd);
         }
         self.words.free(&mut self.rd);
-        let passes = self.passes.values().flatten().flat_map(Passes::all);
-        for pass in passes.chain([self.cull]) {
+        let passes = self.passes.values().flatten().flat_map(Passes::each);
+        for pass in passes.chain(self.cull) {
             self.rd.free_rid(pass.shader);
         }
     }

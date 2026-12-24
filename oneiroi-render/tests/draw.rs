@@ -1912,7 +1912,7 @@ impl Scene {
                 elements: (executor.page(elements.page).unwrap(), elements),
                 groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
                 spheres: &spheres,
-                single_step: (drawable.single_step)(&shape),
+                detail: (drawable.detail)(&shape),
                 slots,
             },
             min_pixels,

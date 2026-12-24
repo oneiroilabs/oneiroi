@@ -15,7 +15,7 @@ use oneiroi_core::{
     },
 };
 
-use super::{FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS};
+use super::{AROUND, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER};
 
 /// A shader which draws the elements of a [`Drawable`] type straight out
 /// of a page of the store. No vertices are stored anywhere: every one is
@@ -42,6 +42,8 @@ const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
 const SEEN: &str = include_str!("wgsl/seen.wgsl");
 /// Fewer but larger copies far away.
 const THIN: &str = include_str!("wgsl/thin.wgsl");
+/// The lists of visible copies, see [`VISIBLE_HEADER`].
+pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
 const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
@@ -117,6 +119,31 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
                 out,
                 "fn element_has_single_step() -> bool {{\n    return false;\n}}\n\nconst DRAWS_COPIES: bool = false;\n"
             );
+            // Only copies are ever drawn with a grid.
+            let _ = writeln!(
+                out,
+                "fn element_mirrored(shape: {}) -> bool {{
+    return false;
+}}
+
+fn grid_patches(grid: u32) -> vec2<u32> {{
+    return vec2<u32>(0u);
+}}
+
+fn grid_steps(grid: u32) -> vec2<u32> {{
+    return vec2<u32>(1u);
+}}
+
+fn grid_is_mirrored() -> bool {{
+    return false;
+}}
+
+fn grid_patch_present(index: u32) -> bool {{
+    return false;
+}}
+",
+                ty.wgsl
+            );
         }
         let _ = writeln!(out, "{}\n", drawable.wgsl.trim());
         if drawable.topology == Topology::Surface {
@@ -128,7 +155,10 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
 
     declare(out, &mut declared, shape);
     declare(out, &mut declared, ty);
-    let _ = writeln!(out, "{COPIES_WGSL}");
+    let _ = writeln!(
+        out,
+        "const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;\n{COPIES_WGSL}"
+    );
     match drawable.placed {
         false => declare_copies(out, drawable, shape),
         true => declare_placed(out, drawable, shape),
@@ -141,6 +171,33 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
 // Never more than there is room for in the sorted list.
 fn element_count() -> u32 {{
     return min(visible_copies[0], args.patches / copy_args.slots) * copy_args.slots;
+}}
+
+// Which patch is the first drawn with grid `grid`, and how many are, see
+// `visible_put`: those of the copies in the list of the grid.
+fn grid_patches(grid: u32) -> vec2<u32> {{
+    let copies = visible_copies[1u + grid];
+    let half = (grid + 1u) / 2u * copy_args.rows;
+    let first = half + select(copy_args.rows - copies, 0u, grid == 1u);
+    return vec2<u32>(first, copies) * copy_args.slots;
+}}
+
+// The steps of a grid, along and across.
+fn grid_steps(grid: u32) -> vec2<u32> {{
+    let steps = copy_args.grids[grid];
+    return vec2<u32>(steps & 0xffffu, steps >> 16u);
+}}
+
+fn grid_is_mirrored() -> bool {{
+    return copy_args.grids_mirrored != 0u;
+}}
+
+// Whether there is a patch at `index`: groups may differ in how many they have.
+fn grid_patch_present(index: u32) -> bool {{
+    if (copy_args.full != 0u) {{
+        return true;
+    }}
+    return element_present(index);
 }}
 
 // Whether a patch can be drawn with a single step and still cover something.
@@ -264,6 +321,11 @@ fn copy_sphere(index: u32) -> vec4<f32> {{
     return vec4<f32>(t.offset, abs(t.scale) * copy_size(index));
 }}
 
+// Whether its triangles go around the other way than those of its shape.
+fn element_mirrored(placed: Placed) -> bool {{
+    return false;
+}}
+
 fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
     return copy_place(placed.transform, position);
 }}
@@ -347,6 +409,12 @@ fn copy_sphere(index: u32) -> vec4<f32> {{
     return vec4<f32>(center, abs(copy.transform.scale) * copy_size(index) * copy.place.growth);
 }}
 
+// Whether its triangles go around the other way than those of its shape.
+fn element_mirrored(placed: Placed) -> bool {{
+    let world = placed.world;
+    return dot(world[0].xyz, cross(world[1].xyz, world[2].xyz)) < 0.0;
+}}
+
 fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
     return vec4<f32>(copy_place(placed.transform, position), 1.0) * placed.world;
 }}
@@ -400,9 +468,8 @@ fn surface_point(element: &str) -> String {
 ///
 /// Bound in group 0: binding 0 the page of the rows, 1 a uniform
 /// [`CullArgs`](super::CullArgs), 2 the spheres (`array<vec4<f32>>`, center and radius),
-/// 3 where the visible ones go (`array<atomic<u32>>`, how many and then
-/// for each its row and how many times its size it is drawn at, as the bits of
-/// an `f32`; zero the first word before), 4 the indirect buffer, 5 the
+/// 3 where the visible ones go (`array<atomic<u32>>`, see [`VISIBLE_HEADER`],
+/// whose words are zero before), 4 the indirect buffer, 5 the
 /// table of values in many places, see [`Place`], which only the shader of
 /// `placed` copies reads. That is one of its own, so that other copies are
 /// culled with fewer registers.
@@ -410,6 +477,35 @@ fn surface_point(element: &str) -> String {
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, and then
 /// `cs_finish`, a single one, which writes the arguments of the draw.
 pub fn cull(placed: bool) -> Result<String, ShaderError> {
+    let wgsl = cull_with(placed, FRUSTUM, SEEN_FROM_FRONT);
+    validate("cull", &wgsl)?;
+    Ok(wgsl)
+}
+
+/// [`cull`] for copies which cast shadows into what the camera sees: only those too
+/// small to see are left out, as `view_projection` is
+/// [`around_of`](super::around_of) the camera. Those thinned out are the same the
+/// camera sees fewer of, so that their shadows fit them.
+pub fn cull_around() -> Result<String, ShaderError> {
+    let wgsl = cull_with(false, &format!("{FRUSTUM}{AROUND}"), SEEN_FROM_ALL_SIDES);
+    validate("cull around", &wgsl)?;
+    Ok(wgsl)
+}
+
+/// How `cs_cull` finds how far away a copy is, `depth`, and `across`, how much of half
+/// the height of the screen something of length 1 takes at a depth of 1.
+const SEEN_FROM_FRONT: &str = "    if (outside(m, center, radius)) {
+        return none;
+    }
+    // How large it is on screen, where its center is in front.
+    let y = matrix_row(m, 1u);
+    let w = matrix_row(m, 3u);
+    let depth = dot(w.xyz, center) + w.w;
+    let across = length(y.xyz);";
+const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(m, center);
+    let across = m[1].y;";
+
+fn cull_with(placed: bool, view: &str, seen: &str) -> String {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     let out = &mut wgsl;
@@ -425,7 +521,7 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
     let value = placed_value(args.values_offset, place.value);
     let at = id.x % args.rows_each;
     if (at >= value.count) {{
-        return;
+        return none;
     }}
     var group = value.groups;
     var t = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
@@ -437,7 +533,8 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
                 row.words
             ),
             "    center = vec4<f32>(center, 1.0) * place.world;
-    radius *= place.growth;",
+    radius *= place.growth;
+    scale *= place.growth;",
         )
     } else {
         (
@@ -455,6 +552,8 @@ pub fn cull(placed: bool) -> Result<String, ShaderError> {
         out,
         "struct CullArgs {{
     view_projection: mat4x4<f32>,
+    grid_scales: vec3<f32>,
+    most_looked_at: u32,
     viewport: vec2<f32>,
     min_pixels: f32,
     rows_offset: u32,
@@ -480,48 +579,58 @@ fn row_at(base: u32) -> {name} {{
 
 {ROTATE_WGSL}
 {PCG}
-{FRUSTUM}
+{view}
 {THIN}
-@compute @workgroup_size(64)
-fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {{
+const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
+{VISIBLE}
+// Whether the copy of row `id.x` is drawn, and how.
+fn look_for(id: vec3<u32>) -> Visible {{
+    let none = Visible(NOT_VISIBLE, 0.0);
     if (id.x >= args.rows) {{
-        return;
+        return none;
     }}
 {find}
     let sphere = spheres[group];
     if (sphere.w < 0.0) {{
         // An empty group: there is nothing to draw.
-        return;
+        return none;
     }}
     var center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
     // Some room for what bulges out between the points the sphere was
     // found with.
     var radius = sphere.w * abs(t.scale) * 1.1 + 1e-4;
+    // How much larger it is than its shape.
+    var scale = abs(t.scale);
 {center}
     let m = args.view_projection;
-    if (outside(m, center, radius)) {{
-        return;
-    }}
-    // How large it is on screen, where its center is in front.
-    let y = matrix_row(m, 1u);
-    let w = matrix_row(m, 3u);
-    let depth = dot(w.xyz, center) + w.w;
+{seen}
     var size = 1.0;
     if (depth > radius) {{
-        let pixels = radius * length(y.xyz) / depth * args.viewport.y;
+        let pixels = radius * across / depth * args.viewport.y;
         size = thinned_size(at, pixels);
         if (size <= 0.0 || pixels * size < args.min_pixels) {{
-            return;
+            return none;
         }}
     }}
-    let slot = atomicAdd(&visible[0], 1u);
-    atomicStore(&visible[1u + slot * 2u], id.x);
-    atomicStore(&visible[2u + slot * 2u], bitcast<u32>(size));
+    let list = visible_list(center, radius * size, scale * size);
+    return Visible(list, size);
+}}
+
+@compute @workgroup_size(64)
+fn cs_cull(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {{
+    let found = look_for(id);
+    let taken = visible_take(lane, found.list, 1u);
+    if (found.list != NOT_VISIBLE) {{
+        visible_put(id.x, found, taken, args.rows);
+    }}
 }}
 
 @compute @workgroup_size(1)
 fn cs_finish() {{
-    let elements = atomicLoad(&visible[0]) * args.slots;
+    let elements = visible_looked_at() * args.slots;
     indirect[0] = args.vertices;
     indirect[1] = elements;
     indirect[2] = 0u;
@@ -531,8 +640,7 @@ fn cs_finish() {{
         name = row.wgsl,
         read = read_element(row, "page", "base"),
     );
-    validate("cull", &wgsl)?;
-    Ok(wgsl)
+    wgsl
 }
 
 /// Writes the shader which draws values of a drawable type, and checks

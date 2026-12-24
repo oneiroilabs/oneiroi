@@ -156,14 +156,14 @@ impl OneiroiInstance {
         self.base_mut().notify_property_list_changed();
     }
 
-    /// How many pieces and triangles of it the camera sees. Waits for the device.
+    /// How many pieces and triangles of it the camera sees, and then both for the
+    /// shadows. Waits for the device.
     #[cfg(feature = "check")]
     #[func]
-    fn drawn(&self) -> Vector2i {
+    fn drawn(&self) -> Vector4i {
         let node = self.base().instance_id();
-        let (pieces, triangles) =
-            Runtime::running(|runtime| runtime.drawn(node)).unwrap_or_default();
-        Vector2i::new(pieces as i32, triangles as i32)
+        let drawn = Runtime::running(|runtime| runtime.drawn(node)).unwrap_or_default();
+        Vector4i::from_array(drawn.map(|count| count as i32))
     }
 }
 

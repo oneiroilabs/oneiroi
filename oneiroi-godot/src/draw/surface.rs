@@ -13,10 +13,10 @@ use godot::{
 use oneiroi::shaders::{
     CopyArgs, CullArgs, LOD_BUCKETS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS,
     LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_VIEWS_WORDS, LodArgs, LodShader, PIECE_TEXELS,
-    PIECE_WIDTH, PIECE_WORK_WORDS, WORKGROUPS_PER_ROW,
+    PIECE_WIDTH, PIECE_WORK_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
-use super::{passes::Passes, words};
+use super::{passes::Steps, words};
 use crate::device::{pipelines::Pass, uniform};
 
 /// How many pieces of patches which are cut there is room for at most.
@@ -83,7 +83,7 @@ struct Buffers {
 struct Bound {
     arena: Rid,
     cull: Option<Rid>,
-    /// In the order of [`Passes::all`].
+    /// In the order of [`Steps::all`].
     sets: [Rid; 8],
 }
 
@@ -131,7 +131,7 @@ impl Surface {
             cull_args: rd.uniform_buffer_create(size_of::<CullArgs>() as u32),
             copy_args: rd.uniform_buffer_create(size_of::<CopyArgs>() as u32),
             spheres: storage(rd, u64::from(room.groups) * 4),
-            visible: storage(rd, 1 + 2 * u64::from(room.copies)),
+            visible: storage(rd, VISIBLE_HEADER + 2 * u64::from(room.copies)),
         });
         let buffers = Buffers {
             args: rd.uniform_buffer_create(size_of::<LodArgs>() as u32),
@@ -204,7 +204,7 @@ impl Surface {
         write(rd, buffers.args, std::slice::from_ref(args));
         if let Some(copies) = &buffers.copies {
             write(rd, copies.cull_args, std::slice::from_ref(cull));
-            rd.buffer_clear(copies.visible, 0, 4);
+            rd.buffer_clear(copies.visible, 0, (VISIBLE_HEADER * 4) as u32);
         }
         let cleared = LOD_CLEARED.start * 4..LOD_CLEARED.end * 4;
         rd.buffer_clear(
@@ -222,7 +222,7 @@ impl Surface {
     }
 
     /// Binds everything, unless it still is.
-    pub fn bind(&mut self, rd: &mut Gd<RenderingDevice>, passes: &Passes, cull: &Pass, arena: Rid) {
+    pub fn bind(&mut self, rd: &mut Gd<RenderingDevice>, passes: &Steps, cull: &Pass, arena: Rid) {
         if self.is_bound(arena) {
             return;
         }
@@ -271,7 +271,7 @@ impl Surface {
         });
     }
 
-    fn run(&self, rd: &mut Gd<RenderingDevice>, list: i64, passes: &Passes, at: usize) {
+    fn run(&self, rd: &mut Gd<RenderingDevice>, list: i64, passes: &Steps, at: usize) {
         let bound = self.bound.as_ref().expect("bound before");
         rd.compute_list_bind_compute_pipeline(list, passes.all()[at].pipeline);
         rd.compute_list_bind_uniform_set(list, bound.sets[at], 0);
@@ -283,7 +283,7 @@ impl Surface {
         &self,
         rd: &mut Gd<RenderingDevice>,
         list: i64,
-        passes: &Passes,
+        passes: &Steps,
         cull: &Pass,
         step: Step,
     ) {

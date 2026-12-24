@@ -112,9 +112,9 @@ func _init():
 		var m := median(found[what])
 		if m > 0.03 or not what.begins_with("gpu:"): print("BENCH   %s: %.3f" % [what, m])
 	print("BENCH   draws %d, triangles %d" % [RenderingServer.viewport_get_render_info(rid, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME), RenderingServer.viewport_get_render_info(rid, RenderingServer.VIEWPORT_RENDER_INFO_TYPE_VISIBLE, RenderingServer.VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME)])
-	var pieces := Vector2i.ZERO
+	var pieces := Vector4i.ZERO
 	for node in shown: pieces += node.drawn()
-	print("BENCH   pieces %d, triangles of ours %d" % [pieces.x, pieces.y])
+	print("BENCH   pieces %d, triangles of ours %d, of the shadows %d and %d" % [pieces.x, pieces.y, pieces.z, pieces.w])
 	if a.size() > 5: view.get_texture().get_image().save_png(a[5])
 	view.queue_free()
 	await process_frame

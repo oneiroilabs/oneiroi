@@ -4,6 +4,7 @@ mod bound;
 mod copies;
 mod counts;
 mod cull;
+mod grids;
 mod lod;
 mod material;
 mod pipelines;
@@ -33,14 +34,14 @@ use glam::{Affine3A, Mat4, Vec3};
 use oneiroi_core::{background::Background, node::Drawable, wgsl::ShaderError};
 
 use crate::{background::PipelineCache, images::Images};
-use oneiroi_shaders::LodColors;
+use oneiroi_shaders::{LodColors, LodMethod};
 
 use self::{
     counts::Counts,
     cull::CullPipelines,
     lod::{LOD_LEAST_SPLIT, LOD_SPLIT_CAPACITY, PrepassViews},
     material::UsedMaterial,
-    pipelines::{Built, DrawKey, Job, MaterialJob, MaterialKey, Pipeline, Target},
+    pipelines::{Built, DrawKey, GridBuffers, Job, MaterialJob, MaterialKey, Pipeline, Target},
     scatter::ScatterPipelines,
     view::View,
 };
@@ -152,8 +153,8 @@ pub struct DrawStage {
     cache: Option<PipelineCache>,
     /// Where pipelines other stages compiled are taken from.
     shared: Option<SharedPipelines>,
-    /// The vertex buffer of every multi draw of buckets, made once.
-    bucket_vertices: Option<wgpu::Buffer>,
+    /// What every multi draw of buckets is made of, made once.
+    grid_buffers: Option<GridBuffers>,
     /// The device views are prepared with, which the bind groups of their LOD
     /// prepass are made on.
     device: Option<wgpu::Device>,
@@ -204,7 +205,7 @@ impl DrawStage {
             wake: None,
             cache: None,
             shared: None,
-            bucket_vertices: None,
+            grid_buffers: None,
             device: None,
             queue: None,
             uniforms: Mutex::new(uniforms::Uniforms::new()),
@@ -259,6 +260,16 @@ impl DrawStage {
     /// and mesh shaders. That is the case when the device has them.
     pub fn uses_mesh_shaders(&self) -> bool {
         self.mesh_shaders
+    }
+
+    /// How surfaces which choose their own detail are drawn: `copies` of a shape
+    /// always with vertex shaders. Most of them are a few triangles, and mesh
+    /// shaders take almost three times as long for those.
+    pub(crate) fn lod_method(&self, copies: bool) -> LodMethod {
+        match self.mesh_shaders && !copies {
+            true => LodMethod::MeshShader,
+            false => LodMethod::VertexPulling,
+        }
     }
 
     /// Draws with vertex shaders only, also where there are mesh shaders.

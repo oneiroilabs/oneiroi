@@ -49,7 +49,11 @@ func _init() -> void:
 		var shown := show(graph)
 		var picture := await look(LOOK[graph][0], LOOK[graph][1])
 		var part := covered(picture)
-		print(graph, " ", shown.drawn(), ", covers ", part)
+		var drawn: Vector4i = shown.drawn()
+		print(graph, " ", drawn, ", covers ", part)
+		# Nothing is beside what the shadows see, but far away they are as coarse.
+		if drawn.w > 4 * drawn.y:
+			fail("the shadows of " + graph + " are drawn too fine")
 		if part < 0.02:
 			fail(graph + " is not drawn")
 		shown.queue_free()

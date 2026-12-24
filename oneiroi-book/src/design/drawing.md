@@ -43,8 +43,7 @@ pixel by default. A flat patch takes a single step however large it is.
   radius of 16 pixels would. Without it, the meadow needed almost twice the
   triangles, and 4.7 ms instead of 3.0, for detail nobody sees. The price is
   that small rings stay a little angular.
-- **Small copies skip the look** where none of their lines can be longer than a
-  step. That is most of a meadow seen from above. Together with looking at every
+- **Small copies skip the look**, see [below](#one-detail-per-copy). That is most of a meadow seen from above. Together with looking at every
   point only once, it took the look from 3.6 to 1.0 ms there.
 
 It used to be a fixed length of a step in pixels. The change made the palace
@@ -76,12 +75,52 @@ a record.
 - **There are records for 2^20 pieces at most** where every patch can be drawn
   with a single step. Should they run out, the rest is drawn with one: coarser,
   but there.
-- **Spheres, and leaves which end in a point both ways,** would vanish with a
-  single step. They keep a record for each patch, up to what the device binds. Copies
-  beyond that are left out.
 - **Materials with one side** look at small copies as well while there is room
   for all, since the look leaves out what faces away. With more copies than
   that the rasterizer does it.
+
+## One detail per copy
+
+Looking at a patch takes about 7 ns, more than drawing the few triangles of a small
+one. So the culling picks **one detail for a whole copy** while it is small, and
+only large copies have their patches looked at.
+- **Three grids of steps for a shape,** at most 32 cells each. The CPU finds them
+  from the patches, once for as long as the shape stays the same: how far they
+  bend and twist says how large a copy may be on screen for each grid to be close
+  enough.
+- **No grid has too few steps for the shape to be there.** A leaf which ends in a
+  point both ways gets two, a tube four around. With one, nothing of them is left.
+- **All patches of a copy have the same steps,** so nothing cracks along their
+  edges. Where an edge runs along one patch and across the next, both ways get as
+  many steps.
+- **Each grid is one draw for all copies which use it,** as large as the shape. The
+  vertex shader works the points out as before, and nothing is stored. The copies
+  are in four lists in two buffers, which fill from both ends: a list needs no size
+  before, and nothing is read back. A workgroup takes its places in all lists at
+  once.
+- **There is room to look at 2^20 patches** where a shape has grids. Copies beyond
+  that are drawn with the finest grid.
+- **Not used** for shapes of more than 16384 patches, where groups of different
+  lengths would leave most of a draw empty, and where one side is shown but the
+  patches of a shape go around different ways. Those are looked at as before.
+- **Copies are always drawn with vertex shaders,** as mesh shaders take almost three
+  times as long for a few triangles.
+- The [RDNA guide](https://gpuopen.com/learn/rdna-performance-guide/) asks for few
+  barriers: the grids add no pass, as their draws are written along with the ones of
+  the buckets. It also asks to leave out empty draws with a count. We do not: there
+  are always 67 draws, of which most are empty, as there were 64 before.
+
+On an RX 7800 XT with the clock held, 1440p, the frame in ms:
+
+| Scene | Before | With one detail per copy | And an index buffer |
+|---|---:|---:|---:|
+| Forest of 800 trees, from within | 31.2 | 10.3 | 5.2 |
+| The same from above | 19.6 | 7.0 | 3.6 |
+| Meadow | 4.5 | 1.5 | 1.1 |
+| A million scattered spheres, close by | 2.6 | 2.8 | 1.4 |
+
+What is left of the forest is the draw itself, 75 to 82%, and the culling, 12 to 18%.
+A million leaves are in `benchmarks/leaf.md`.
 
 ## Far copies
 
@@ -105,17 +144,17 @@ A meadow with 800 trees went from 63 to 20 ms seen from above and from 172 to
 which are thinned out by their own generator already, take 1 to 2% longer: their
 size is read as well, though it is always 1.
 
-What is left there: leaves which end in a point both ways are looked at however
-small they are, since a single step of them covers nothing. They need two, which
-could be known without looking.
-
 ## Mesh shaders and vertices
 
 Both ways draw the same picture and are about equally fast: 2.59 ms each for a
-close view of a million copies. Mesh shaders are used where the device has them.
+close view of a million copies. Mesh shaders are used where the device has them,
+but not for copies.
 - There is **no task shader**. The compute passes already know how many mesh
   shaders to start.
-- The way with vertices reads its bucket from a **vertex buffer**. On DX12,
+- The way with vertices has an **index buffer**, so that a corner of a patch is
+  worked out once and not for each of its up to six triangles. The RDNA guide asks
+  for vertices which are used again soon.
+- It reads its bucket from a **vertex buffer**. On DX12,
   `vertex_index` misses the first vertex of an indirect draw, unless the host
   turned on wgpu's validation. iced does not.
 
@@ -144,7 +183,9 @@ saves about 1 ms per frame in the meadow.
 | Longer steps for small copies only | 4% faster. Measuring the error replaced it |
 | Asking for larger bindings in the fork of iced | It moves the crash to more trees, and 400 cherry trees would hold 2 GB of records |
 | Counting the visible copies first and making room for those | The CPU only learns the number by a readback |
-| Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. See below for what does make them faster |
+| Each thread of the culling takes its own place in one of the lists | It took up to 0.27 instead of 0.06 ms for a million leaves, as they waited for memory most of the time. An atomic for each list by its own name helped on DX12 only |
+| A single step for small copies, and a look for all which need more | A leaf needs two steps at least, so every leaf was looked at however small it was |
+| Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
 **A trap:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
@@ -153,14 +194,10 @@ with `select` now.
 
 ## Next
 
-- **Copies of small shapes should get their detail as a whole.** A million leaves
-  take 11.5 ms now, 18.2 with mesh shaders. With one level picked for each leaf
-  while it is culled, they take 1.2 ms in an experiment, with the same points worked out
-  in the shader and nothing stored. Looking at every patch is 6.2 of the 11.5 ms,
-  and drawing patches one by one costs more than drawing leaves. Large shapes
-  close by still need the look. Numbers: `benchmarks/leaf.md`.
-- **Mesh shaders lose on tiny patches:** they draw those leaves in 10.8 ms, vertex
-  shaders in 4.0.
+- **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
+  share corners. The two were only compared before that.
+- **A box around each 64 copies** could settle most of the culling with one test,
+  as copies which follow each other are often close together.
 - With a million copies close up, the draw itself is most of the frame.
 - Meshes made on the CPU do not cut large patches into pieces, so a patch gets
   a limited number of steps, however large it is.

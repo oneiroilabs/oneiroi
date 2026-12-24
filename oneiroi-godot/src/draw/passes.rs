@@ -3,14 +3,22 @@
 use godot::{classes::RenderingDevice, prelude::*};
 use oneiroi::{
     node::Drawable,
-    shaders::{LodMethod, cull, draw_lod, draw_pieces},
+    shaders::{LodMethod, cull, cull_around, draw_lod, draw_pieces},
     wgsl::ShaderError,
 };
 
 use crate::device::pipelines::{self, Pass};
 
-/// What finds the pieces of a type, in the order they run.
+/// What finds the pieces of a type, for what the camera sees and for the shadows.
 pub(super) struct Passes {
+    pub camera: Steps,
+    /// Shares all it can with the other.
+    pub shadows: Steps,
+}
+
+/// What finds the pieces of a surface, in the order they run.
+#[derive(Clone, Copy)]
+pub(super) struct Steps {
     pub split_args: Pass,
     pub split: Pass,
     pub split_done: Pass,
@@ -24,12 +32,13 @@ pub(super) struct Passes {
 impl Passes {
     pub fn new(rd: &mut Gd<RenderingDevice>, drawable: &Drawable) -> Result<Self, ShaderError> {
         let name = drawable.ty.name;
-        let prepass = draw_lod(drawable, LodMethod::VertexPulling)?.prepass_alone;
+        let shader = draw_lod(drawable, LodMethod::VertexPulling)?;
+        let around = shader.prepass_around()?;
         let hand_over = draw_pieces(drawable)?.hand_over;
         let [split_args, split, split_done, look, buckets, sort] = pipelines::entries(
             rd,
             name,
-            &prepass,
+            &shader.prepass_alone,
             [
                 "cs_split_args",
                 "cs_split",
@@ -41,7 +50,8 @@ impl Passes {
         )?;
         let [piece_draws, pieces] =
             pipelines::entries(rd, name, &hand_over, ["cs_piece_draws", "cs_pieces"])?;
-        Ok(Self {
+        let around = pipelines::entries(rd, name, &around, ["cs_split", "cs_look"])?;
+        let camera = Steps {
             split_args,
             split,
             split_done,
@@ -50,9 +60,24 @@ impl Passes {
             sort,
             piece_draws,
             pieces,
-        })
+        };
+        let [split, look] = around;
+        let shadows = Steps {
+            split,
+            look,
+            ..camera
+        };
+        Ok(Self { camera, shadows })
     }
 
+    /// Each of them once.
+    pub fn each(&self) -> impl Iterator<Item = Pass> {
+        let own = [self.shadows.split, self.shadows.look];
+        self.camera.all().into_iter().chain(own)
+    }
+}
+
+impl Steps {
     /// All of them, in the order of [`Bound::sets`](super::surface::Bound::sets).
     pub fn all(&self) -> [Pass; 8] {
         [
@@ -68,8 +93,10 @@ impl Passes {
     }
 }
 
-/// What finds the copies worth drawing, for all types.
-pub(super) fn culling(rd: &mut Gd<RenderingDevice>) -> Result<Pass, ShaderError> {
-    let [pass] = pipelines::entries(rd, "cull", &cull(false)?, ["cs_cull"])?;
-    Ok(pass)
+/// What finds the copies worth drawing, for all types: first of what the camera sees,
+/// then of the shadows.
+pub(super) fn culling(rd: &mut Gd<RenderingDevice>) -> Result<[Pass; 2], ShaderError> {
+    let [camera] = pipelines::entries(rd, "cull", &cull(false)?, ["cs_cull"])?;
+    let [shadows] = pipelines::entries(rd, "cull", &cull_around()?, ["cs_cull"])?;
+    Ok([camera, shadows])
 }

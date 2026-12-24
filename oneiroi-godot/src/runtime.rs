@@ -279,10 +279,10 @@ impl Runtime {
 
     /// See [`SurfaceStage::drawn`].
     #[cfg(feature = "check")]
-    pub fn drawn(&mut self, node: InstanceId) -> (u32, u32) {
+    pub fn drawn(&mut self, node: InstanceId) -> [u32; 4] {
         match self.shown.get(&node) {
             Some(shown) => self.stage.drawn(shown.id),
-            None => (0, 0),
+            None => [0; 4],
         }
     }
 }

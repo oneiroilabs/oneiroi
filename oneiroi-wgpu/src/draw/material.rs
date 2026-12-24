@@ -510,10 +510,7 @@ impl DrawStage {
         looks: Looks,
         shadow: bool,
     ) -> bool {
-        let lod = Kind::Lod(match self.mesh_shaders {
-            true => oneiroi_shaders::LodMethod::MeshShader,
-            false => oneiroi_shaders::LodMethod::VertexPulling,
-        });
+        let lod = Kind::Lod(self.lod_method(drawable.drawn().ty.prototype.is_some()));
         let pass = match shadow {
             true => Pass::Depth,
             false => Pass::Color,
@@ -548,16 +545,13 @@ impl DrawStage {
         drawables: impl IntoIterator<Item = &'a Drawable>,
         materials: &[SharedMaterial],
     ) {
-        let lod = Kind::Lod(match self.mesh_shaders {
-            true => oneiroi_shaders::LodMethod::MeshShader,
-            false => oneiroi_shaders::LodMethod::VertexPulling,
-        });
         let access = self.image_access(device);
         let mut jobs = Vec::new();
         for drawable in drawables {
             if drawable.topology != Topology::Surface || drawable.scatter.is_some() {
                 continue;
             }
+            let lod = Kind::Lod(self.lod_method(drawable.ty.prototype.is_some()));
             for kind in [lod, Kind::Fixed] {
                 for material in materials {
                     let depth = match material.settings.alpha_mode {
