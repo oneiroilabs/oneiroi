@@ -15,7 +15,7 @@ use oneiroi_core::{
     },
 };
 
-use super::{FRUSTUM, VISIBLE_HEADER, WORKGROUPS_PER_ROW, draw::VISIBLE};
+use super::{AROUND, FRUSTUM, PIECE_WIDTH, VISIBLE_HEADER, WORKGROUPS_PER_ROW, draw::VISIBLE};
 
 /// Where the generator keeps its work in the buffer at binding 3, in
 /// words: the arguments of its indirect passes, how many items it made of
@@ -75,6 +75,25 @@ pub const SCATTER_TILE: u32 = 64;
 /// [`SCATTER_CELLS_ARGS`]; `cs_tiles_args`, one; `cs_points`, indirect at
 /// [`SCATTER_TILES_ARGS`]; `cs_finish`, one.
 pub fn scatter(source: &Drawable) -> Result<String, ShaderError> {
+    scatter_with(source, SCATTER_SEEN, "fn row_written(row: u32) {}\n")
+}
+
+/// [`scatter`] for what is drawn in [pieces](super::draw_pieces) with rows of its own:
+/// binding 7 is the image of them, `rgba16uint`, [`PIECE_WIDTH`] wide with two words in
+/// a texel. With `around` it is for what casts shadows into what the camera sees, and
+/// `view_projection` is [`around_of`](super::around_of) the camera.
+pub fn scatter_pieces(source: &Drawable, around: bool) -> Result<String, ShaderError> {
+    const { assert!(CopyRow::INFO.words.is_multiple_of(2)) };
+    let sight = match around {
+        true => SCATTER_AROUND,
+        false => SCATTER_SEEN,
+    };
+    let image = include_str!("wgsl/scatter_image.wgsl");
+    let image = format!("const PIECE_WIDTH: u32 = {PIECE_WIDTH}u;\n{image}");
+    scatter_with(source, sight, &image)
+}
+
+fn scatter_with(source: &Drawable, sight: &str, written: &str) -> Result<String, ShaderError> {
     let ty = &source.ty;
     if source.topology != Topology::Surface || ty.prototype.is_some() {
         return Err(ShaderError::Invalid {
@@ -189,16 +208,20 @@ fn align_of(index: u32) -> u32 {{
         read_recipe = read_element(recipe, "page", "base"),
     );
     let _ = writeln!(out, "{}", distribute_surface(source.wgsl, ty.wgsl));
-    let _ = writeln!(out, "{SCATTER}");
+    let _ = writeln!(out, "{sight}\n{written}\n{SCATTER}");
     validate(ty.name, &wgsl)?;
     Ok(wgsl)
 }
+
+const SCATTER_SEEN: &str = oneiroi_core::wgsl!(FRUSTUM, include_str!("wgsl/scatter_seen.wgsl"));
+
+const SCATTER_AROUND: &str =
+    oneiroi_core::wgsl!(FRUSTUM, AROUND, include_str!("wgsl/scatter_around.wgsl"));
 
 const SCATTER: &str = oneiroi_core::wgsl!(
     SIMILARITY_WGSL,
     ALIGNED_WGSL,
     VARIED_WGSL,
-    FRUSTUM,
     VISIBLE,
     include_str!("wgsl/scatter.wgsl"),
 );

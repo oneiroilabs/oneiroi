@@ -66,6 +66,38 @@ fn measures_match_what_shapes_are() {
     close(measured, length, "curve");
 }
 
+/// A recipe says how many points there may be, for what has to have room for them: not
+/// fewer than there are, and not far more on a lattice, which is never thinned.
+#[test]
+fn a_recipe_knows_how_many_points_there_may_be() {
+    let shape = Plane::new(3.0, 2.0);
+    for density in [0.02, 0.5, 3.0, 40.0, 333.0, 1000.0] {
+        for (strategy, seed) in [Strategy::Random, Strategy::Grid]
+            .into_iter()
+            .flat_map(|strategy| (0..40).map(move |seed| (strategy, seed)))
+        {
+            let settings = Settings {
+                seed,
+                ..settings(strategy, density)
+            };
+            let count = one(shape, &settings).len() as f64;
+            let recipe = plan(&shape, 0, 0, &settings);
+            let most = recipe.most_points(2) as f64;
+            assert!(count <= most, "{count} of {most}");
+            // Those at random are thinned where the shape stretches less than at most.
+            let candidates = match strategy {
+                Strategy::Random => recipe.stretch,
+                Strategy::Grid | Strategy::GridRandom => 6.0,
+            };
+            let wanted = f64::from(density * candidates);
+            assert!(
+                most <= wanted + 12.0 * wanted.sqrt() + 10.0,
+                "{most} for {wanted}"
+            );
+        }
+    }
+}
+
 /// Raising the density only adds points: every one there was keeps its
 /// frame to the bit. Lowering it again takes the same ones away.
 #[test]

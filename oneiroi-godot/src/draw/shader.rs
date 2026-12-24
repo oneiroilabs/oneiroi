@@ -9,7 +9,7 @@ use oneiroi::{
         TextureFilter, TextureWrap, default_material, sampler_of,
     },
     node::Drawable,
-    shaders::{PIECE_SIZES, draw_pieces, items::ItemMaterial},
+    shaders::{PIECE_SIZES, PieceRows, draw_pieces, items::ItemMaterial},
     wgsl::ShaderError,
 };
 
@@ -17,6 +17,8 @@ use oneiroi::{
 pub const WORDS: &str = "words";
 pub const PIECES: &str = "pieces";
 pub const PLACES: &str = "places";
+/// The rows of copies on points, see [`Scatter`](super::scatter::Scatter).
+pub const ROWS: &str = "rows";
 /// The constants of the material, see [`Looks`](super::looks::Looks).
 pub const CONSTANTS: &str = "constants";
 
@@ -27,13 +29,14 @@ pub fn image(image: u32, sampler: u32) -> String {
 }
 
 /// Names as naga writes them, and what they are called here.
-const NAMES: [(&str, &str); 6] = [
+const NAMES: [(&str, &str); 7] = [
     ("mat3x3", "mat3"),
     ("mat4x4", "mat4"),
     ("_group_0_binding_14_fs", WORDS),
     ("_group_0_binding_11_fs", PIECES),
     ("_group_0_binding_15_fs", PLACES),
     ("_group_0_binding_16_fs", CONSTANTS),
+    ("_group_0_binding_17_fs", ROWS),
 ];
 
 /// Names Godot keeps for itself, and GLSL does not.
@@ -125,6 +128,7 @@ impl<'a> From<&'a ItemMaterial> for Material<'a> {
 /// around is not known.
 pub fn of(
     drawable: &Drawable,
+    rows: PieceRows,
     material: Option<&ItemMaterial>,
     shadows: bool,
 ) -> Result<String, ShaderError> {
@@ -143,7 +147,7 @@ pub fn of(
     if shadows {
         look.settings.faces = Faces::Both;
     }
-    spatial(drawable, &look)
+    spatial(drawable, rows, &look)
 }
 
 /// The spatial shader which draws `drawable` with `material`.
@@ -151,8 +155,12 @@ pub fn of(
 /// A vertex says in `VERTEX` which cell of its grid it is of, which corner of that
 /// it is, and how many cells the grid has, see [`PIECE_SIZES`]: every instance is a
 /// piece of the surface of the size, in the order of the image of pieces.
-pub fn spatial(drawable: &Drawable, material: &Material<'_>) -> Result<String, ShaderError> {
-    let functions = functions(drawable, material)?;
+pub fn spatial(
+    drawable: &Drawable,
+    rows: PieceRows,
+    material: &Material<'_>,
+) -> Result<String, ShaderError> {
+    let functions = functions(drawable, rows, material)?;
     let settings = &material.settings;
     let faces = match settings.faces {
         Faces::Front => "cull_back",
@@ -177,6 +185,12 @@ pub fn spatial(drawable: &Drawable, material: &Material<'_>) -> Result<String, S
         }
     };
     let (images, _) = material.images();
+    let own_rows = match rows {
+        PieceRows::Values => String::new(),
+        PieceRows::View => {
+            format!("uniform usampler2D {ROWS} : filter_nearest, repeat_disable;\n")
+        }
+    };
     Ok(format!(
         "shader_type spatial;
 render_mode {faces}, diffuse_burley{light};
@@ -184,7 +198,7 @@ render_mode {faces}, diffuse_burley{light};
 uniform usampler2D {WORDS} : filter_nearest, repeat_disable;
 uniform usampler2D {PIECES} : filter_nearest, repeat_disable;
 uniform sampler2D {PLACES} : filter_nearest, repeat_disable;
-{constants}{images}
+{own_rows}{constants}{images}
 varying vec3 at_world;
 varying vec3 at_rest;
 varying vec3 at_rest_normal;
@@ -237,9 +251,13 @@ void fragment() {{
 }
 
 /// `piece_vertex`, `material` and all they call, in the language of Godot.
-fn functions(drawable: &Drawable, material: &Material<'_>) -> Result<String, ShaderError> {
+fn functions(
+    drawable: &Drawable,
+    rows: PieceRows,
+    material: &Material<'_>,
+) -> Result<String, ShaderError> {
     const { assert!(PIECE_SIZES < 256) };
-    let mut wgsl = draw_pieces(drawable)?.vertex;
+    let mut wgsl = draw_pieces(drawable, rows)?.vertex;
     let _ = writeln!(
         wgsl,
         "{MATERIAL_INTERFACE}
@@ -284,7 +302,7 @@ fn fs_main(@location(0) @interpolate(flat) at: vec4<u32>) -> @location(0) vec4<f
 }
 
 /// The functions and types of `wgsl` which its entry point needs.
-fn translate(wgsl: &str, sample: &str) -> Result<String, String> {
+pub(super) fn translate(wgsl: &str, sample: &str) -> Result<String, String> {
     let mut module =
         naga::front::wgsl::parse_str(wgsl).map_err(|error| error.emit_to_string(wgsl))?;
     // The draws of others need more of what the WGSL has.
@@ -522,14 +540,17 @@ mod tests {
                 continue;
             }
             surfaces += 1;
-            let code =
-                spatial(&drawable.placed(), &material).unwrap_or_else(|error| panic!("{error}"));
-            for wrong in [
-                "_group_", "layout", "#version", " << _", "switch", "mat3x", "mat4x",
-            ] {
-                assert!(!code.contains(wrong), "{}: {wrong}", drawable.ty.name);
+            for rows in [PieceRows::Values, PieceRows::View] {
+                let code = spatial(&drawable.placed(), rows, &material)
+                    .unwrap_or_else(|error| panic!("{error}"));
+                for wrong in [
+                    "_group_", "layout", "#version", " << _", "switch", "mat3x", "mat4x",
+                ] {
+                    assert!(!code.contains(wrong), "{}: {wrong}", drawable.ty.name);
+                }
+                assert!(code.contains("texelFetch(constants, "));
+                assert_eq!(code.contains("texelFetch(rows, "), rows == PieceRows::View);
             }
-            assert!(code.contains("texelFetch(constants, "));
         }
         assert!(surfaces > 0);
     }

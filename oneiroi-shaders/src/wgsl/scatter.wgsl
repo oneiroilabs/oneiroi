@@ -9,11 +9,6 @@
 // `fade` is scaled up for the next frame, and slowly down again when
 // there is room to spare: the GPU keeps to its budget on its own.
 
-// How many pixels `size` is across at `depth`.
-fn pixels(size: f32, depth: f32) -> f32 {
-    return size * args.sight.lengths.y / max(depth, 1e-6) * args.viewport.y * 0.5;
-}
-
 // How far apart, in the world, the points of level 0 of a cell are.
 fn spacing(recipe: DistributeRecipe) -> f32 {
     let cells = f32(max(recipe.base_x * recipe.base_y, 1u));
@@ -104,11 +99,10 @@ fn cs_elements(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_in
             radius = max(radius, distance(p, center));
         }
         radius = radius * 1.25 + reach;
-        let seen = sight_of(center);
-        if (outside(seen, radius)) {
+        if (scatter_unseen(center, radius)) {
             continue;
         }
-        let top = levels_at(recipe, seen.z - radius);
+        let top = levels_at(recipe, depth_of(center) - radius);
         if (!(top > 0.0)) {
             continue;
         }
@@ -230,9 +224,8 @@ fn cs_cells(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoc
             radius = max(radius, distance(p, center));
         }
         radius = radius * 1.25 + args.reach * abs(scale_of(index));
-        let seen = sight_of(center);
-        if (!outside(seen, radius)) {
-            let levels = levels_at(recipe, seen.z - radius);
+        if (!scatter_unseen(center, radius)) {
+            let levels = levels_at(recipe, depth_of(center) - radius);
             if (levels > f32(split)) {
                 below = min(top, u32(ceil(min(levels, 64.0)))) - split + 1u;
             }
@@ -280,6 +273,7 @@ fn write_row(row: u32, rotation: vec4<f32>, offset: vec3<f32>, scale: f32, group
     rows[at + 7u] = bitcast<u32>(scale);
     rows[at + 8u] = group;
     rows[at + 9u] = number;
+    row_written(row);
 }
 
 // The rows a cell made, from `first` on, and the list they go to.
@@ -321,8 +315,8 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     let frame = distribute_frame(index, candidate.p);
     // Kept where its level is coarse enough, growing in over the last
     // level.
-    let seen = sight_of(frame.position);
-    let grown = clamp(levels_at(recipe, seen.z) - f32(level), 0.0, 1.0);
+    let depth = depth_of(frame.position);
+    let grown = clamp(levels_at(recipe, depth) - f32(level), 0.0, 1.0);
     if (!(grown > 0.0)) {
         return none;
     }
@@ -330,10 +324,10 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     let hash = pcg(candidate.hash ^ random.seed);
     let scale = varied_scale(scale_of(index), random.scale, hash) * smoothstep(0.0, 1.0, grown);
     let radius = args.reach * abs(scale) * 1.1 + 1e-4;
-    if (outside(seen, radius)) {
+    if (scatter_unseen(frame.position, radius)) {
         return none;
     }
-    if (seen.z > radius && pixels(radius * 2.0, seen.z) < args.min_pixels) {
+    if (depth > radius && pixels(radius * 2.0, depth) < args.min_pixels) {
         return none;
     }
     atomicAdd(&work[WANTED], 1u);
@@ -349,7 +343,7 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
         hash,
     );
     let number = candidate.hash;
-    let list = visible_list(seen, radius, abs(scale));
+    let list = visible_list(sight_of(frame.position), radius, abs(scale));
     for (var g = 0u; g < args.groups; g++) {
         write_row(first + g, rotation, frame.position, scale, g, number + g);
     }
