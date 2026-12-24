@@ -349,6 +349,7 @@ saves about 1 ms per frame in the meadow.
 | Counting the visible copies first and making room for those | The CPU only learns the number by a readback |
 | Each thread of the culling takes its own place in one of the lists | It took up to 0.27 instead of 0.06 ms for a million leaves, as they waited for memory most of the time. An atomic for each list by its own name helped on DX12 only |
 | A single step for small copies, and a look for all which need more | A leaf needs two steps at least, so every leaf was looked at however small it was |
+| The level of a grid out of the bits of its steps, not `ceil(log2(steps))` | It was to keep 4 steps from becoming 8 where `log2(4)` is rounded up. Both drivers of the RX 7800 XT get whole powers of two right, so it left out 0.03% of the triangles |
 | The average colour of a material for quads | It needs a second shader for each material, or a readback, and a new average with every change. One point for each copy gives the same average |
 | Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
 | Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
@@ -360,7 +361,15 @@ saves about 1 ms per frame in the meadow.
 | Any number of levels of places | A leaf would read a row for each level, and the shader would loop. Two levels are at most a few rows more for what artists nest |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
-**A trap:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
+**A trap:** an edge which ends where it starts takes at least 4 steps, or nothing would be
+left of a tube. The tip of a blade of grass is such an edge too, as rounding leaves it a
+length of about a millionth. So blades, petals and leaves had up to four times the
+triangles for a tip nobody can see, on DX12 more of them than on Vulkan. What is shorter than a twentieth of a pixel
+is a point now. It only shows where each patch is looked at, as in Godot, where a frame of
+the meadow got 7 to 21% faster: small copies of
+[one detail each](#one-detail-per-copy) never had those steps. The limit must not follow the error: with a large one, whole tubes were gone.
+
+**Another one:** the Vulkan driver of the RX 7800 XT got an `if` inside a loop of the
 look wrong and drew hidden pieces, where DX12 got it right. The loop is written
 with `select` now.
 
