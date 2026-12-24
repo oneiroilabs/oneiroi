@@ -25,7 +25,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::{
     key::KeyHasher,
     store::{eviction::Held, pages::Page},
-    types::{DataType, TypeInfo},
+    types::{Bounds, DataType, TypeInfo},
 };
 
 /// Where an entry lives: `len` words starting at `offset` in page `page`.
@@ -48,6 +48,8 @@ struct Entry {
     alias: bool,
     /// Whether it ever had aliases, see [`Store::aliases`].
     has_aliases: bool,
+    /// Whether it is known which box it is in, see [`Store::bounds`].
+    has_bounds: bool,
     /// How many holders and held aliases need the value to stay, like an
     /// instance whose parameter it is: it is never evicted before it is 0.
     holds: u32,
@@ -65,6 +67,7 @@ impl Entry {
             resident: handle.len == 0,
             alias: false,
             has_aliases: false,
+            has_bounds: false,
             holds: 0,
             protected: false,
         }
@@ -90,6 +93,9 @@ pub struct Store {
     /// The aliases of an entry, which go with it. Some may be gone already,
     /// or be there twice.
     aliases: KeyMap<Vec<ContentKey>>,
+    /// The box a value is in, where that is known. Next to the entries like the
+    /// parents, and gone with them.
+    bounds: KeyMap<Bounds>,
     /// What every holder keeps, by its address.
     held: HashMap<usize, Held>,
     /// How many holders there have to be to look for dead ones again.
@@ -119,6 +125,7 @@ impl Store {
             frame: 0,
             parents: KeyMap::default(),
             aliases: KeyMap::default(),
+            bounds: KeyMap::default(),
             held: HashMap::new(),
             next_sweep: 0,
         }
@@ -349,6 +356,9 @@ impl Store {
                 }
             }
         }
+        if entry.has_bounds {
+            self.bounds.remove(&key);
+        }
         let mut removed = 1;
         if entry.has_aliases {
             for alias in self.aliases.remove(&key).into_iter().flatten() {
@@ -516,6 +526,26 @@ impl Store {
             .get(&key)
             .filter(|entry| self.resident(key, entry))?;
         Some(self.slice(entry.handle))
+    }
+
+    /// Says that the value of `key` is in `bounds`, for as long as it is here. A
+    /// box with a side which is no number is left out.
+    pub fn set_bounds(&mut self, key: ContentKey, bounds: Bounds) {
+        if let Some(entry) = self.entries.get_mut(&key)
+            && bounds.is_finite()
+        {
+            entry.has_bounds = true;
+            self.bounds.insert(key, bounds);
+        }
+    }
+
+    /// A box the value of `key` is in, wherever the value itself is, if it is
+    /// known. A part of a value is at least in the box of the whole.
+    pub fn bounds(&self, key: ContentKey) -> Option<Bounds> {
+        match self.bounds.get(&key) {
+            Some(bounds) => Some(*bounds),
+            None => self.bounds(*self.parents.get(&key)?),
+        }
     }
 
     pub fn used_words(&self) -> u64 {

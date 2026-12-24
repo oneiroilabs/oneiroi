@@ -16,8 +16,8 @@ kernel runs:
   per shape, also where a face has shrunk to a point.
 - **What the interface shows**, like triangle counts and timings, is copied in
   the encoder of the frame, mapped without waiting and picked up some frames
-  later. The bounds of the scene and the shape of copies come back that way
-  too. Until they do, the scene before is drawn as a whole.
+  later. The shape of copies comes back that way too, and so does what is in no
+  [box we know](./boxes.md), to put the camera in front of it. Until they do, the scene before is drawn as a whole.
 
 - **A number measured from a shape is no count.** Linking one to a count is an
   error, see [What a link does on its own](./one-item-per-node.md#what-a-link-does-on-its-own).

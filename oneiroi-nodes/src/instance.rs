@@ -10,16 +10,17 @@
 
 use std::marker::PhantomData;
 
+use crate::bounds;
 use glam::{Mat3, Quat, Vec3};
 use oneiroi_core::{
     cost::{self, ElementCost},
     node::{
-        DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
-        Outputs, PortDecl,
+        BoundsRule, DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, Known,
+        NodeDef, NodeRegistry, Outputs, PortDecl,
     },
     store::MOST_BOUND_WORDS,
     tasks::TaskPool,
-    types::{CopyRow, CopyTotal, DataType, Similarity, TypeInfo},
+    types::{Bounds, CopyRow, CopyTotal, DataType, Similarity, TypeInfo},
     wgsl,
     wgsl::{ALIGNED_WGSL, PCG, ROTATE_WGSL, SIMILARITY_WGSL, VARIED_WGSL},
 };
@@ -684,6 +685,33 @@ pub(crate) fn many_copies_example<S: Shape>(
     let mut table = words(&places);
     table.extend(words(&rows));
     (table, words(&shape), offsets, total.words())
+}
+
+/// The box of what [`INSTANCE`] makes, of a shape and of copies alike: the shape
+/// as it can be on a point, on any place in the box of the points.
+pub(crate) fn instance_bounds(known: &Known<'_>) -> Option<Bounds> {
+    let points = bounds::given(known, 0)?;
+    let scale = known.value(2, 1.0f32)?;
+    // The smallest copies are nearer to the points than the largest ones.
+    let least = scale * (1.0 - known.value(4, 0.0f32)?.clamp(0.0, 1.0));
+    let shape = bounds::given(known, 1)?;
+    let shape = shape.scaled(scale).union(shape.scaled(least));
+    let turns = known.value(5, 0.0f32)? != 0.0;
+    Some(points.plus(match Align::from_choice(known.choice(3)?) {
+        Align::Position if !turns => shape,
+        Align::Position | Align::Upright => bounds::around_y(shape),
+        Align::Frame => bounds::around_origin(shape),
+    }))
+}
+
+/// The box of what [`TRANSFORM`] makes.
+fn transform_bounds(known: &Known<'_>) -> Option<Bounds> {
+    let place = Similarity::new(
+        quat_from_degrees(known.value(2, Vec3::ZERO)?),
+        known.value(3, 1.0)?,
+        known.value(1, Vec3::ZERO)?,
+    );
+    Some(bounds::given(known, 0)?.placed(&place))
 }
 
 /// The rows of copies of a shape on every point: one per point and
@@ -1478,6 +1506,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::INSTANCE,
             Ports::<S>::INSTANCE_OUT,
             instance as fn(&Inputs<'_>, &mut Outputs),
+            instance_bounds as BoundsRule,
             Ports::<S>::INSTANCE_GPU,
             2,
         ),
@@ -1490,6 +1519,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
                 true => copies_of_copies::<true>,
                 false => copies_of_copies::<false>,
             },
+            instance_bounds,
             match registry.has_places() {
                 true => Ports::<S>::COPIES_IN_PLACES_GPU,
                 false => Ports::<S>::COPIES_OF_COPIES_GPU,
@@ -1502,6 +1532,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::TRANSFORM,
             Ports::<S>::TRANSFORM_OUT,
             transform,
+            transform_bounds,
             Ports::<S>::TRANSFORM_GPU,
             1,
         ),
@@ -1511,17 +1542,19 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::TRANSFORM_COPIES,
             Ports::<S>::TRANSFORM_COPIES_OUT,
             transform_copies,
+            transform_bounds,
             Ports::<S>::TRANSFORM_COPIES_GPU,
             2,
         ),
     ];
-    for (generic, ty, inputs, outputs, cpu, gpu, version) in variants {
+    for (generic, ty, inputs, outputs, cpu, bounds, gpu, version) in variants {
         let node = variant_with(generic, ty, registry.has_places(), |id| NodeDef {
             id,
             inputs,
             outputs,
             version,
             cpu,
+            bounds: Some(bounds),
             gpu,
         });
         registry.register_variant(generic, node);
@@ -1545,6 +1578,7 @@ pub fn register_placeable<P: Placeable>(registry: &mut NodeRegistry) {
         outputs: Ports::<P>::REALIZE_OUT,
         version: 3,
         cpu: realize::<P>,
+        bounds: Some(bounds::as_given),
         gpu: Ports::<P>::REALIZE_GPU,
     });
     registry.register_variant(&REALIZE, node);

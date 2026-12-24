@@ -37,6 +37,7 @@ use crate::{
     copies::{self, Copies, Group, images_of},
     light::BevyLight,
     shown::{Drawn, DrawnMaterial, DrawnView},
+    sight::Sight,
     textures::{GpuTextures, ImageOf, StageTextures},
 };
 
@@ -322,6 +323,7 @@ pub fn prepare(
             from: &from,
             kind: ViewKind::Camera,
             bakes: &bakes,
+            sight: sight_of(&from, size),
         };
         extracted.prepare(stage, &mut 0, on, &seen, from, &mut image);
         known.drop_unused(stage.images(device.wgpu_device(), &queue));
@@ -352,6 +354,11 @@ pub fn seen_from(view: &ExtractedView, size: UVec2, error: f32) -> DrawView {
     }
 }
 
+/// What is in the picture of `view`, which has `size` pixels.
+pub fn sight_of(view: &DrawView, size: UVec2) -> Sight {
+    Sight::new(view.view_projection, (size.x as f32, size.y as f32))
+}
+
 /// What a view of a stage draws into.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewKind {
@@ -377,9 +384,16 @@ pub struct Seen<'a> {
     pub from: &'a DrawView,
     pub kind: ViewKind,
     pub bakes: &'a Bakes,
+    pub sight: Sight,
 }
 
 impl Seen<'_> {
+    /// Whether anything of `instance` may be in the picture.
+    fn sees(&self, instance: &Placement) -> bool {
+        let bounds = instance.drawn.bounds.as_ref();
+        bounds.is_none_or(|bounds| self.sight.sees(bounds, &instance.world))
+    }
+
     /// Whether anything reads the images of `material`: a shadow map only for where
     /// its holes are.
     fn reads_images(&self, material: Option<&DrawnMaterial>) -> bool {
@@ -420,6 +434,21 @@ impl Extracted {
         group.parts.len() + one_by_one
     }
 
+    /// How many of [`Extracted::views_of`] a view of `kind` draws.
+    fn views_drawn(&self, group: &Group, kind: ViewKind) -> usize {
+        let parts = group.parts.iter();
+        let parts = parts.filter(|part| kind.draws(&part.values.drawable));
+        let plain = self.copies.of(group).iter();
+        let plain = plain.flat_map(|&at| self.instances[at].drawn.plain_views());
+        let one_by_one = match group.together {
+            true => 0,
+            false => plain
+                .filter(|view| kind.draws(&view.placed.drawable))
+                .count(),
+        };
+        parts.count() + one_by_one
+    }
+
     /// How many views it takes to draw what is no copies one by one.
     fn plain_views(&self, group: &Group) -> usize {
         let drawn = self.copies.of(group).iter();
@@ -427,7 +456,9 @@ impl Extracted {
         views.sum()
     }
 
-    /// Prepares every view of what is `seen`, from `index` on.
+    /// Prepares every view of what is `seen`, from `index` on. What is out of the
+    /// picture has nothing prepared, but keeps its views: if they moved up, all
+    /// after them would have to set up theirs again whenever the camera turns.
     pub fn prepare(
         &self,
         stage: &mut DrawStage,
@@ -438,16 +469,29 @@ impl Extracted {
         image: &mut impl StageImage,
     ) {
         for &at in &self.copies.alone {
-            if seen(&self.instances[at]) {
-                let instance = &self.instances[at];
-                let views = instance.drawn.views.iter();
-                instance.prepare(stage, index, on, views, from, image);
+            let instance = &self.instances[at];
+            if !seen(instance) {
+                continue;
             }
+            let views = instance.drawn.views.iter();
+            if !from.sees(instance) {
+                *index += views
+                    .filter(|view| from.kind.draws(&view.placed.drawable))
+                    .count();
+                continue;
+            }
+            instance.prepare(stage, index, on, views, from, image);
         }
         for group in &self.copies.groups {
             let same = self.copies.of(group);
             let instance = &self.instances[same[0]];
             if !seen(instance) {
+                continue;
+            }
+            // Those out of the picture among others in it cost the GPU little: they
+            // are in the same view.
+            if !same.iter().any(|&at| from.sees(&self.instances[at])) {
+                *index += self.views_drawn(group, from.kind);
                 continue;
             }
             let (copies, plain): (Vec<_>, Vec<_>) =

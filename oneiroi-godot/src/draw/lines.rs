@@ -14,7 +14,7 @@ use oneiroi::{
     wgsl::ShaderError,
 };
 
-use super::{shader, surface::MOST_PIECES, value::Value, words::Words};
+use super::{shader, surface::MOST_PIECES, value::{Value, aabb}, words::Words};
 
 /// How many straight parts an element is drawn with, as in all hosts.
 const STEPS: u32 = 64;
@@ -158,9 +158,7 @@ impl Lines {
             server.multimesh_set_buffer(self.multimesh, &transforms.collect());
             server.multimesh_set_visible_instances(self.multimesh, -1);
         }
-        let (center, radius) = ready.bounds;
-        let corner = Vector3::from_array((center - radius).to_array());
-        let bounds = Aabb::new(corner, Vector3::ONE * (2.0 * radius));
+        let bounds = aabb(ready.bounds);
         server.multimesh_set_custom_aabb(self.multimesh, bounds);
 
         let rows = ready.rows.map_or(NO_LINE_ROWS, |(start, _)| start);

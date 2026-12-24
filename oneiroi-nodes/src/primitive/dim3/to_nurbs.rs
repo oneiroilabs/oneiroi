@@ -15,6 +15,7 @@ use oneiroi_core::{
 
 use super::{Cone, Cylinder, Disk, Frame, Plane, Sphere, Torus, rotate, round::Face};
 use crate::{
+    bounds,
     generic::variant,
     instance::{Placeable, Placement},
     nurbs_surface::{NurbsPatch, arc_around},
@@ -391,6 +392,7 @@ fn register_primitive<T: ToNurbs>(registry: &mut NodeRegistry) {
         outputs: Ports::<T>::OUTPUTS,
         version: 2,
         cpu: to_nurbs::<T>,
+        bounds: Some(bounds::as_given),
         gpu: Ports::<T>::GPU,
     });
     registry.register_variant(&TO_NURBS, node);

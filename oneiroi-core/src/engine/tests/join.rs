@@ -30,6 +30,7 @@ static SUMS: NodeDef = NodeDef {
             .collect();
         outputs.set(0, &sums);
     },
+    bounds: None,
     gpu: &[],
 };
 

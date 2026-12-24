@@ -26,6 +26,7 @@
     - [Choosing the cheaper way](./design/cost.md)
     - [Work on the GPU](./design/gpu-work.md)
     - [Work on the CPU](./design/cpu-work.md)
+    - [Boxes around values](./design/boxes.md)
     - [Surfaces](./design/surfaces.md)
     - [Drawing](./design/drawing.md)
     - [Placing and varying](./design/placing.md)

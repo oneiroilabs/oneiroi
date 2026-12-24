@@ -1,8 +1,8 @@
 use bytemuck::{Pod, Zeroable};
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 use oneiroi_core::{
     node::{Inputs, Outputs, PortDecl},
-    types::{DataType, Field, FieldType, Layout, Scalar},
+    types::{Bounds, DataType, Field, FieldType, Layout, Scalar},
 };
 
 /// A rectangle around the origin, flat in the plane of `x` and `y`: its
@@ -76,6 +76,10 @@ node! {
             port PortDecl::new::<Rectangle>("rectangle").one();
         }
         cpu: rectangle,
+        bounds: |known| {
+            let size = Vec3::new(known.value(0, 0.0)?, known.value(1, 0.0)?, 0.0);
+            Some(Bounds::centered(size * 0.5))
+        },
         gpu: &[],
     }
 }

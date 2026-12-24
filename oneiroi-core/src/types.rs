@@ -1,8 +1,10 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec2, Vec3};
 
+mod bounds;
 mod distribute;
 
+pub use bounds::Bounds;
 pub use distribute::{DistributeRecipe, Domain, Spacing, Strategy};
 
 /// What the 32-bit words of a [`DataType`] are.

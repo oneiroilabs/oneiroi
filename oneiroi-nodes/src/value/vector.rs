@@ -153,6 +153,7 @@ pub static VECTOR_MATH_VALUES: NodeDef = NodeDef {
     inputs: &VECTOR_MATH.inputs_of::<3>(&[Vec3::INFO, Vec3::INFO]),
     outputs: &[PortDecl::new::<Vec3>("vectors").follows(&[0, 1])],
     cpu: vector_math,
+    bounds: None,
     gpu: &[GpuKernel {
         wgsl: wgsl!(
             VECTOR_MATH_WGSL,
@@ -195,6 +196,7 @@ pub static VECTOR_MATH_PIXELS: NodeDef = NodeDef {
     inputs: &VECTOR_MATH.inputs_of::<3>(&[VECTOR_PIXELS, VECTOR_PIXELS]),
     outputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
     cpu: per_pixel,
+    bounds: None,
     gpu: &[],
 };
 
@@ -300,6 +302,7 @@ pub static DISTANCE_VALUES: NodeDef = NodeDef {
     inputs: &DISTANCE.inputs_of::<2>(&[Vec3::INFO, Vec3::INFO]),
     outputs: &[PortDecl::new::<f32>("values").follows(&[0, 1])],
     cpu: distance,
+    bounds: None,
     gpu: &[GpuKernel {
         wgsl: wgsl!(
             DISTANCE_WGSL,
@@ -338,6 +341,7 @@ pub static DISTANCE_PIXELS: NodeDef = NodeDef {
     inputs: &DISTANCE.inputs_of::<2>(&[VECTOR_PIXELS, VECTOR_PIXELS]),
     outputs: &[PortDecl::of("values", NUMBER_PIXELS)],
     cpu: per_pixel,
+    bounds: None,
     gpu: &[],
 };
 

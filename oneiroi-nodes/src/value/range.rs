@@ -107,6 +107,7 @@ pub static MAP_RANGE_VALUES: NodeDef = NodeDef {
     inputs: &MAP_RANGE.inputs_of::<6>(&[f32::INFO, f32::INFO, f32::INFO, f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<f32>("values").follows(&[0])],
     cpu: map_range,
+    bounds: None,
     gpu: &[GpuKernel {
         wgsl: wgsl!(
             MAP_RANGE_WGSL,
@@ -158,6 +159,7 @@ pub static MAP_RANGE_PIXELS: NodeDef = NodeDef {
     ]),
     outputs: &[PortDecl::of("values", NUMBER_PIXELS)],
     cpu: per_pixel,
+    bounds: None,
     gpu: &[],
 };
 

@@ -20,9 +20,10 @@ use oneiroi_core::{
 
 use super::{Distributable, Distributed, Domain, Settings, Spacing, Strategy, plan};
 use crate::{
+    bounds,
     curve::{SweptPatch, TubePatch, nurbs::CurveSegment},
     generic::variant,
-    instance::{Align, INSTANCE, POINTS, Placing, Shape, Variation},
+    instance::{Align, INSTANCE, POINTS, Placing, Shape, Variation, instance_bounds},
     nurbs_surface::NurbsPatch,
     parallel,
     primitive::{
@@ -479,6 +480,7 @@ fn register_distributable<D: Surface + Distributable + Shape>(registry: &mut Nod
         outputs: Ports::<D>::OUTPUTS,
         version: 0,
         cpu: distribute_points::<D>,
+        bounds: Some(bounds::as_given),
         gpu: distribute_kernel::<D>(),
     });
     registry.register_variant(&DISTRIBUTE, node);
@@ -506,6 +508,7 @@ fn register_scatter<D: Distributable + Shape, S: Shape>(registry: &mut NodeRegis
             outputs,
             version: 1,
             cpu: scatter::<D>,
+            bounds: Some(instance_bounds),
             gpu: scatter_kernel::<D, S>(),
         }
     });

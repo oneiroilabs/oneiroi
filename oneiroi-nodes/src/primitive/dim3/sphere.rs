@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
-    types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
+    types::{Bounds, DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
 use super::{Frame, columns, turn};
@@ -197,6 +197,9 @@ node! {
             port PortDecl::new::<Sphere>("surface").one();
         }
         cpu: sphere_node,
+        bounds: |known| {
+            Some(Bounds::centered(known.value(0, 0.0)? * known.value(1, Vec3::ZERO)?))
+        },
         gpu: &[GpuKernel {
             wgsl: "
 fn sphere(index: u32) -> Sphere {

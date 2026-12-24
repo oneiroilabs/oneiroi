@@ -239,6 +239,18 @@ camera and shadow map:
   each value then, as long as they had their material before: another tree does not take
   it from the ones which are there.
 
+**What no camera or light sees** is left out before any of its passes: an entity on its
+own by its [box](./boxes.md), and a look if none of its entities are in the picture.
+- Each shadow map asks for itself. A sun also sees what is behind it, so what throws a
+  shadow into the picture is always there.
+- Entities out of the picture among others which are in it stay in their view. The GPU
+  leaves them out patch by patch, and the table of places only changes when something
+  moves, not with the camera.
+- What is left out keeps its numbers of views. If the others moved up, they would set up
+  their bind groups again whenever the camera turns.
+- 16 pixels around the picture count as in it: tiny copies are drawn larger than
+  they are, and lines have a width in pixels.
+
 By AMD's RDNA Performance Guide:
 - *Minimize the number of barriers*: a look has one set of buffers which its passes
   write and read in turn, instead of one for each entity.
@@ -329,8 +341,8 @@ drawn whole, and coarser up close.
   a file which is used as both is what it was asked for first.
 - Not in the prepass, so no SSAO, TAA or contact shadows, see above.
 - What the editor only shows after a conversion, a Rectangle, is not drawn.
-- An entity whose material is built differently and not baked is a view of its own, for each camera and shadow map, also where it is not in the picture. So is one
-  which shows copies on distributed points.
+- An entity whose material is built differently and not baked is a view of its own, for
+  each camera and shadow map it is in. So is one which shows copies on distributed points.
 - Entities which look alike share the room for cut patches, so many of them close to
   the camera may be coarser than its entities on their own.
 - On DX12 many views are far slower than on Vulkan, see below. That is left where many

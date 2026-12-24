@@ -18,6 +18,7 @@ use oneiroi_core::{
 
 use super::nurbs::{CurveSegment, extract_segments, polyline_edges, polyline_segments};
 use crate::{
+    bounds,
     generic::variant,
     instance::{Placement, Shape, copies_example, many_copies_example},
     primitive::{Circle, Rectangle},
@@ -192,6 +193,7 @@ pub fn register_outline<T: Outline>(registry: &mut NodeRegistry) {
         outputs: OutlinePorts::<T>::OUTPUTS,
         version: 2,
         cpu: to_curve::<T>,
+        bounds: Some(bounds::as_given),
         gpu: &[],
     });
     registry.register_variant(&TO_CURVE, node);
@@ -225,6 +227,7 @@ static PLACED_CIRCLES: NodeDef = NodeDef {
         .grouped()
         .follows(&[0])],
     cpu: placed_circles,
+    bounds: Some(bounds::as_given),
     gpu: &[GpuKernel {
         wgsl: wgsl!(
             include_str!("curve.wgsl"),
@@ -366,6 +369,7 @@ node! {
             port PortDecl::new::<CurveSegment>("curve").one();
         }
         cpu: polyline_node,
+        bounds: bounds::as_given,
         gpu: &[GpuKernel {
             wgsl: concat!(include_str!("curve.wgsl"), include_str!("polyline.wgsl")),
             outputs: &[GpuOutput {

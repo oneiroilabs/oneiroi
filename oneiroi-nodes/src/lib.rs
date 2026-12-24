@@ -14,6 +14,7 @@ pub use paste as __paste;
 #[macro_use]
 mod describe;
 
+mod bounds;
 pub mod curve;
 pub mod distribute;
 mod generic;

@@ -332,6 +332,12 @@ impl DrawStage {
         self.views.iter().any(|view| view.prepared.is_some())
     }
 
+    /// Whether anything is prepared to be drawn into view `index`.
+    pub fn is_prepared(&self, index: usize) -> bool {
+        let view = self.views.get(index);
+        view.is_some_and(|view| view.prepared.is_some())
+    }
+
     /// Draws nothing into view `index` until it is prepared again.
     pub fn clear_view(&mut self, index: usize) {
         if let Some(view) = self.views.get_mut(index) {

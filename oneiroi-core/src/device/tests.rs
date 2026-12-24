@@ -21,6 +21,7 @@ static NEXT: NodeDef = NodeDef {
     inputs: &[NUMBER],
     outputs: &[NUMBER],
     cpu: |_, _| panic!("the device can run it"),
+    bounds: None,
     gpu: &[GpuKernel {
         wgsl: "",
         outputs: &[GpuOutput {
@@ -40,6 +41,7 @@ static NEXT: NodeDef = NodeDef {
 /// Adds one in a stage and doubles that.
 static STAGED: NodeDef = NodeDef {
     id: "test.staged",
+    bounds: None,
     gpu: &[GpuKernel {
         stages: &[GpuStage {
             name: "next",
@@ -63,6 +65,7 @@ static ONLY_CPU: NodeDef = NodeDef {
             *next = number + 1;
         }
     },
+    bounds: None,
     gpu: &[],
     ..NEXT
 };

@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
-    types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
+    types::{Bounds, DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
 use super::{Frame, corners, turn};
@@ -322,6 +322,10 @@ node! {
             port PortDecl::new::<Disk>("surface").one();
         }
         cpu: disk_node,
+        bounds: |known| {
+            let radius = known.value(0, 0.0)?;
+            Some(Bounds::centered(Vec3::new(radius, 0.0, radius)))
+        },
         gpu: &[GpuKernel {
             wgsl: "
 fn disk(index: u32) -> Disk {
@@ -365,6 +369,10 @@ node! {
             port PortDecl::new::<Plane>("surface").one();
         }
         cpu: plane_node,
+        bounds: |known| {
+            let size = Vec3::new(known.value(0, 0.0)?, 0.0, known.value(1, 0.0)?);
+            Some(Bounds::centered(size * 0.5))
+        },
         gpu: &[GpuKernel {
             wgsl: "
 fn plane(index: u32) -> Plane {

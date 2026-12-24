@@ -1,8 +1,9 @@
 use bytemuck::{Pod, Zeroable};
+use glam::Vec3;
 use oneiroi_core::{
     cost,
     node::{DeviceCaps, Drawable, GpuKernel, GpuOutput, Inputs, Outputs, PortDecl, Topology},
-    types::{DataType, Field, FieldType, Layout, Scalar},
+    types::{Bounds, DataType, Field, FieldType, Layout, Scalar},
     wgsl,
 };
 
@@ -178,6 +179,10 @@ node! {
             port PortDecl::new::<Circle>("circle").one();
         }
         cpu: circle,
+        bounds: |known| {
+            let radius = known.value(0, 0.0)?;
+            Some(Bounds::centered(Vec3::new(radius, radius, 0.0)))
+        },
         gpu: &[GpuKernel {
             wgsl: "fn circle(index: u32) -> Circle { return Circle(in_radius(index)); }",
             outputs: &[GpuOutput {

@@ -14,7 +14,7 @@ use oneiroi_core::{
     program::{Program, ProgramId, ProgramSet},
     store::{ContentKey, MOST_BOUND_WORDS},
     tasks::RayonPool,
-    types::{CopyRow, CopyTable, CopyTotal, DataType, TypeInfo},
+    types::{Bounds, CopyRow, CopyTable, CopyTotal, DataType, TypeInfo},
 };
 use oneiroi_document::Host;
 use oneiroi_graph::EnvironmentImage;
@@ -177,8 +177,8 @@ pub struct Session {
     overflows: Vec<Overflow>,
     /// The shapes of the instances which are shown.
     summaries: Vec<Arc<ShapeSummary>>,
-    /// The spheres around the values which are shown.
-    bounds: Bounds,
+    /// Where what is shown is.
+    bounds: SceneBounds,
     /// The camera the preview drew with last, which gizmos are drawn with.
     pub camera: Option<OrbitCamera>,
     /// How long the last frames took, for the performance monitor.
@@ -224,17 +224,18 @@ pub struct Counts {
 /// Center and radius.
 pub(crate) type Sphere = (Vec3, f32);
 
-/// The spheres around what is shown, which take reading every row of its
-/// instances to find.
+/// Where what is shown is. Most values are in a box which their node said, see
+/// [`Engine::bounds`]. The others have to be read to find out, with every row of
+/// their instances.
 #[derive(Default)]
-struct Bounds {
+struct SceneBounds {
     /// Around all of it, for the generation of the session it was found for.
     scene: Option<(u64, Option<Sphere>)>,
     /// The scene whose values are on their way from the GPU, one at a time
     /// like [`Session::awaited`].
     awaited: Option<Arc<Scene>>,
-    /// Around each value, `None` around an empty one.
-    values: HashMap<BoundsKey, Option<Sphere>>,
+    /// Around each value which had to be read.
+    values: HashMap<BoundsKey, Bounds>,
 }
 
 /// The keys of a value and of the shape its instances refer to.
@@ -317,7 +318,7 @@ impl Session {
             baking: false,
             overflows: Vec::new(),
             summaries: Vec::new(),
-            bounds: Bounds::default(),
+            bounds: SceneBounds::default(),
             camera: None,
             times: FrameTimes::default(),
             image_errors: Vec::new(),
@@ -646,12 +647,17 @@ impl Session {
         Some((center, radius + reach * scale))
     }
 
-    /// A sphere around a value which is drawn, found once for as long as
-    /// it is shown.
-    fn drawn_bounds(&mut self, drawn: &DrawItem) -> Option<Sphere> {
-        let key = (drawn.key, drawn.shape);
-        if let Some(known) = self.bounds.values.get(&key) {
-            return *known;
+    /// The box of a value which is drawn, if it is known without reading it.
+    fn known_bounds(&self, drawn: &DrawItem) -> Option<Bounds> {
+        let read = self.bounds.values.get(&(drawn.key, drawn.shape));
+        read.copied().or_else(|| self.engine.bounds(drawn.key))
+    }
+
+    /// A box around a value which is drawn. One which has to be read is read once for
+    /// as long as it is shown.
+    fn drawn_bounds(&mut self, drawn: &DrawItem) -> Option<Bounds> {
+        if let Some(known) = self.known_bounds(drawn) {
+            return Some(known);
         }
         let drawable = &drawn.drawable;
         let sphere = match (drawn.shape, drawn.source) {
@@ -663,13 +669,17 @@ impl Session {
                 self.copies_bounds(drawn.key, drawn.total, drawable, elements, groups)
             }
         };
-        self.bounds.values.insert(key, sphere);
-        sphere
+        let bounds = sphere.map_or(Bounds::EMPTY, |(center, radius)| Bounds {
+            min: center - radius,
+            max: center + radius,
+        });
+        self.bounds.values.insert((drawn.key, drawn.shape), bounds);
+        Some(bounds)
     }
 
     /// Center and radius of a sphere around what is shown, `None` around
-    /// nothing. Never waits for the GPU: also `None` while values are
-    /// on their way, see [`Session::last_bounds`] for then.
+    /// nothing. Never waits for the GPU: also `None` while values which had to be
+    /// read are on their way, see [`Session::last_bounds`] for then.
     pub fn bounds(&mut self) -> Option<Sphere> {
         self.run();
         loop {
@@ -683,13 +693,16 @@ impl Session {
                 PreviewContent::Nothing => Vec::new(),
                 PreviewContent::Items(drawn) => drawn
                     .iter()
-                    .filter(|drawn| !self.bounds.values.contains_key(&(drawn.key, drawn.shape)))
+                    .filter(|drawn| self.known_bounds(drawn).is_none())
                     .flat_map(|drawn| {
                         let shape = drawn.shape.map(|(elements, groups)| [elements, groups]);
                         [drawn.key].into_iter().chain(shape.into_iter().flatten())
                     })
                     .collect(),
-                PreviewContent::Mesh { positions, .. } => vec![*positions],
+                PreviewContent::Mesh { positions, .. } => match self.engine.bounds(*positions) {
+                    Some(_) => Vec::new(),
+                    None => vec![*positions],
+                },
             };
             if !self.arrived(&keys) {
                 self.bounds.awaited = Some(scene);
@@ -697,12 +710,16 @@ impl Session {
             }
             let sphere = match &scene.shown {
                 PreviewContent::Nothing => None,
-                PreviewContent::Items(drawn) => {
-                    around(drawn.iter().filter_map(|drawn| self.drawn_bounds(drawn)))
-                }
+                PreviewContent::Items(drawn) => (drawn.iter())
+                    .filter_map(|drawn| self.drawn_bounds(drawn))
+                    .fold(Bounds::EMPTY, Bounds::union)
+                    .sphere(),
                 PreviewContent::Mesh { positions, .. } => {
-                    (self.engine.fetch_key::<Vec3>(*positions))
-                        .and_then(|positions| around(positions.iter().map(|&p| (p, 0.0))))
+                    let bounds = self.engine.bounds(*positions).or_else(|| {
+                        let positions = self.engine.fetch_key::<Vec3>(*positions)?;
+                        Some(Bounds::around(positions.iter().copied()))
+                    });
+                    bounds.and_then(|bounds| bounds.sphere())
                 }
             };
             self.bounds.scene = Some((scene.generation, sphere));

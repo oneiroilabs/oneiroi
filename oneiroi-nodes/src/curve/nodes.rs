@@ -2,15 +2,16 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::bounds;
 use crate::parallel::{self, per_group};
 use glam::{Vec3, Vec4};
 use oneiroi_core::{
     cost::{self, ElementCost, Work},
     node::{
-        DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, NodeDef,
+        DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, GpuStage, Inputs, Known, NodeDef,
         NodeRegistry, Outputs, PortDecl, Topology,
     },
-    types::{DataType, Field, FieldType, Layout, Scalar},
+    types::{Bounds, DataType, Field, FieldType, Layout, Scalar},
 };
 
 use super::nurbs::{
@@ -150,6 +151,7 @@ node! {
             port PortDecl::new::<CurveSegment>("segments").required().one(), "Curve";
         }
         cpu: nurbs,
+        bounds: nurbs_bounds,
         gpu: &[GpuKernel {
             wgsl: NURBS_WGSL,
             outputs: &[GpuOutput {
@@ -194,6 +196,7 @@ pub static NURBS_BATCH: NodeDef = NodeDef {
     ],
     outputs: &[PortDecl::new::<CurveSegment>("segments").grouped()],
     cpu: nurbs,
+    bounds: Some(nurbs_bounds),
     gpu: &[GpuKernel {
         wgsl: NURBS_WGSL,
         outputs: &[
@@ -239,6 +242,15 @@ pub static NURBS_BATCH: NodeDef = NodeDef {
 };
 
 const NURBS_WGSL: &str = concat!(include_str!("curve.wgsl"), include_str!("nurbs.wgsl"));
+
+/// A curve stays between its control points as long as all of them pull.
+fn nurbs_bounds(known: &Known<'_>) -> Option<Bounds> {
+    let points = known.get::<ControlPoint>(0);
+    // Points which are only on the GPU were made of vectors or frames, or their node
+    // has no box for them.
+    let pulls = points.is_none_or(|points| points.iter().all(|point| point.weight > 0.0));
+    pulls.then(|| bounds::given(known, 0))?
+}
 
 /// A segment on the device goes over all of its curve before it.
 fn nurbs_work(inputs: &Inputs<'_>, segments: usize) -> Work {
@@ -459,6 +471,7 @@ node! {
             port PortDecl::new::<EvaluatedFrame>("frames");
         }
         cpu: sample_curve,
+        bounds: bounds::as_given,
         gpu: &[GpuKernel {
             wgsl: SAMPLE_WGSL,
             outputs: &[GpuOutput {
@@ -502,6 +515,7 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
     ],
     outputs: &[PortDecl::new::<EvaluatedFrame>("frames").grouped()],
     cpu: sample_curve,
+    bounds: Some(bounds::as_given),
     gpu: &[GpuKernel {
         wgsl: SAMPLE_WGSL,
         outputs: &[
@@ -689,6 +703,10 @@ node! {
             port PortDecl::new::<CurveSegment>("segments").grouped_like(0), "Curves";
         }
         cpu: translate,
+        bounds: |known| {
+            let offset = known.value(1, Vec3::ZERO)?;
+            Some(bounds::given(known, 0)?.plus(Bounds::around([offset])))
+        },
         gpu: &[GpuKernel {
             wgsl: "
 fn translate(index: u32) -> CurveSegment {
@@ -798,6 +816,7 @@ static TO_FRAMES_VEC3: NodeDef = NodeDef {
     inputs: &[PortDecl::new::<Vec3>("points").required()],
     outputs: &[PortDecl::new::<EvaluatedFrame>("frames").follows(&[0])],
     cpu: to_frames,
+    bounds: Some(bounds::as_given),
     gpu: &[GpuKernel {
         wgsl: "
 fn to_frame(index: u32) -> EvaluatedFrame {
@@ -850,6 +869,7 @@ static TO_POINTS_FRAME: NodeDef = NodeDef {
         let points: Vec<Vec3> = frames.iter().map(|frame| frame.position).collect();
         outputs.set(0, &points);
     },
+    bounds: Some(bounds::as_given),
     gpu: &[GpuKernel {
         wgsl: "fn to_point(index: u32) -> vec3<f32> { return in_frames(index).position; }",
         outputs: &[GpuOutput {
@@ -905,6 +925,7 @@ static TO_CONTROL_POINTS_VEC3: NodeDef = NodeDef {
             .collect();
         outputs.set(0, &points);
     },
+    bounds: Some(bounds::as_given),
     gpu: &[GpuKernel {
         wgsl: "
 fn to_control_point(index: u32) -> ControlPoint {
@@ -941,6 +962,7 @@ static TO_CONTROL_POINTS_FRAME: NodeDef = NodeDef {
             .collect();
         outputs.set(0, &points);
     },
+    bounds: Some(bounds::as_given),
     gpu: &[GpuKernel {
         wgsl: "
 fn to_control_point(index: u32) -> ControlPoint {

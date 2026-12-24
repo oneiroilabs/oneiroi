@@ -21,6 +21,7 @@ use oneiroi::{
         share_of,
     },
     store::ContentKey,
+    types::Bounds,
 };
 
 use super::{
@@ -31,7 +32,7 @@ use super::{
     scatter::{self, BUDGETS},
     shader,
     surface::{MOST_PIECES, Room, Surface},
-    value::{Spread, Value, reach},
+    value::{Spread, Value, aabb, reach},
     words::{self, Words},
 };
 use crate::device::pipelines::Pass;
@@ -155,7 +156,7 @@ pub(super) struct Group {
     /// Which value is at each place.
     values: Vec<u32>,
     /// A sphere around each value.
-    bounds: Vec<(Vec3, f32)>,
+    bounds: Vec<Bounds>,
     shapes: JoinedShapes,
     /// The places, then the values and their groups, for the passes. The materials
     /// have the places in an image.
@@ -382,7 +383,7 @@ impl Group {
             return;
         }
         let mut changed = anew;
-        let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        let mut bounds = Bounds::EMPTY;
         let places = self.table.as_chunks_mut::<{ PLACE_WORDS as usize }>().0;
         for ((world, value), words) in worlds.iter().zip(&self.values).zip(places) {
             let world = match single {
@@ -390,10 +391,7 @@ impl Group {
                 false => affine(*world),
             };
             let place = Place::new(&world, *value);
-            let (center, radius) = self.bounds[*value as usize];
-            let center = world.transform_point3(center);
-            let reach = Vec3::splat((radius * place.growth).max(1e-3));
-            (low, high) = (low.min(center - reach), high.max(center + reach));
+            bounds = bounds.union(self.bounds[*value as usize].transformed(&world));
             let new: [u32; PLACE_WORDS as usize] = bytemuck::cast(place);
             changed |= *words != new;
             *words = new;
@@ -401,11 +399,7 @@ impl Group {
         if !changed {
             return;
         }
-        let size = high - low;
-        let bounds = Aabb::new(
-            Vector3::new(low.x, low.y, low.z),
-            Vector3::new(size.x, size.y, size.z),
-        );
+        let bounds = aabb(bounds);
         for surface in self.surfaces.iter().flatten() {
             surface.set_bounds(bounds);
         }

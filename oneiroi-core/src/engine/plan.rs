@@ -4,7 +4,7 @@ use std::sync::{Arc, atomic::Ordering};
 
 use crate::{
     engine::{
-        Engine, Executor, Instance, Step, Work,
+        Engine, Executor, Instance, Step, Work, bounds,
         join::{Join, Slice},
         keys::Keys,
         planner::{Planner, Scope},
@@ -279,6 +279,7 @@ impl<E: Executor> Engine<E> {
             // Also without any work, as joins of joins have none between them.
             ran += work.len();
             self.executor.execute(&mut self.store, &work);
+            bounds::of_work(&mut self.store, &work);
             for between in joins {
                 match between {
                     Between::Join(join) => self.join(join),

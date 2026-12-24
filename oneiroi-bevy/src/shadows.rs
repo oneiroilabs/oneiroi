@@ -84,10 +84,15 @@ impl Shadows {
         self.stage.as_ref().is_some_and(DrawStage::compiling)
     }
 
-    /// How many views are drawn into each map.
+    /// How many views are drawn into each map into which there are any.
     #[cfg(test)]
     pub fn views(&self) -> Vec<usize> {
-        self.maps.iter().map(|(_, views)| views.len()).collect()
+        let prepared = |index: &usize| {
+            let stage = self.stage.as_ref();
+            stage.is_some_and(|stage| stage.is_prepared(*index))
+        };
+        let maps = self.maps.iter().map(|(_, views)| views.clone());
+        maps.map(|views| views.filter(prepared).count()).collect()
     }
 }
 
@@ -149,9 +154,10 @@ fn prepare(
             from: &from,
             kind: ViewKind::Shadow,
             bakes: &bakes,
+            sight: render::sight_of(&from, view.viewport.zw()),
         };
         extracted.prepare(stage, &mut index, on, &seen, from, &mut image);
-        if index > first {
+        if (first..index).any(|index| stage.is_prepared(index)) {
             shadows.maps.push((*light, first..index));
         }
     }

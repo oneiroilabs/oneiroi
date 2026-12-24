@@ -34,6 +34,7 @@ use oneiroi::{
         surface, with_defaults,
     },
     program::{ProgramBuilder, ProgramId},
+    types::Bounds,
 };
 
 use crate::{
@@ -1070,6 +1071,67 @@ fn entities_which_look_alike_are_drawn_at_once() {
         .filter(|at| gone(at % SIZE, at / SIZE))
         .count();
     assert!(changed > 200, "only {changed} pixels changed");
+}
+
+/// What is out of the picture takes no view, and nothing is missing without it: not
+/// where only a part of something is in the picture, nor the shadow of what is not.
+#[test]
+fn what_no_view_sees_is_left_out() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    studio.shadows_in();
+    let wall = Transform::from_xyz(0.0, 0.0, -1.0);
+    studio.spawn_mesh(Rectangle::new(6.0, 6.0).into(), default_look(), wall);
+    let sphere = sphere(&mut studio.oneiroi());
+    let at = |[x, y, z]: [f32; 3]| Transform::from_xyz(x, y, z).with_scale(Vec3::splat(0.4));
+    // Half of what the camera sees is 1.65 at z = 0 and 1.24 at z = 1.
+    let half_seen = [1.7, 0.0, 0.0];
+    // Between the sun and the middle of the wall.
+    let only_its_shadow = [2.6, 1.7, 1.0];
+    let behind_the_camera = [0.0, 0.0, 6.0];
+    let far_aside = [-9.0, 0.0, 0.0];
+    let places = [half_seen, only_its_shadow, behind_the_camera, far_aside];
+    let spawn = |studio: &mut Studio| {
+        // On layers of their own, so that none are drawn at once.
+        let mut index = 0;
+        places.map(|place| {
+            index += 1;
+            let entity = studio.spawn(sphere, at(place));
+            let layers = RenderLayers::from_layers(&[0, index]);
+            studio.app.world_mut().entity_mut(entity).insert(layers);
+            entity
+        })
+    };
+    let entities = spawn(&mut studio);
+    let left_out = studio.picture();
+    assert_eq!(render::views(&studio.app), 1);
+
+    // As if it could be anywhere.
+    let world = studio.app.world();
+    let shown = world.get::<OneiroiInstance>(entities[0]).unwrap();
+    let engine = &world.resource::<Oneiroi>().engine;
+    let key = engine.output_key_at(&shown.instance, 0).unwrap();
+    let anywhere = Bounds::centered(math::Vec3::splat(1e6));
+    let mut oneiroi = studio.oneiroi();
+    oneiroi.engine.parts_mut().0.set_bounds(key, anywhere);
+    for entity in entities {
+        studio.app.world_mut().despawn(entity);
+    }
+    studio.app.update();
+    let entities = spawn(&mut studio);
+    let all = studio.picture();
+    assert_eq!(render::views(&studio.app), 4);
+    assert!(left_out == all, "something is missing");
+
+    // Both of those in the picture are seen there.
+    let mut before = all;
+    for &entity in &entities[..2] {
+        studio.app.world_mut().despawn(entity);
+        let without = studio.picture();
+        let gone = without.iter().zip(&before).filter(|(a, b)| a != b).count();
+        before = without;
+        assert!(gone > 50, "only {gone} pixels changed");
+    }
 }
 
 /// Entities whose materials differ in no more than a value are drawn at once as

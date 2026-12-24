@@ -429,6 +429,7 @@ fn an_input_to_pick_from_offers_its_choices() {
         inputs: &[PortDecl::new::<u32>("mode").choices(&["first", "second", "third"])],
         outputs: &[PortDecl::new::<u32>("mode")],
         cpu: |inputs, outputs| outputs.set(0, &[inputs.choice(0) as u32]),
+        bounds: None,
         gpu: &[],
     };
     let mut document = Document::example();
