@@ -463,6 +463,9 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
         }
     }
     let mut found: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    // What is not measured anymore keeps its last value, like a map nothing is drawn into.
+    let mut last: BTreeMap<String, Instant> = BTreeMap::new();
+    let mut measured = 0;
     for _ in 0..frames {
         let start = Instant::now();
         app.update();
@@ -480,9 +483,14 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
             if !gpu && !path.ends_with("fragment_shader_invocations") {
                 continue;
             }
-            let Some(value) = diagnostic.value() else {
+            let Some(now) = diagnostic.measurement() else {
                 continue;
             };
+            let before = last.insert(path.to_owned(), now.time);
+            if before.is_none_or(|before| before == now.time) {
+                continue;
+            }
+            let value = now.value;
             // All maps of all lights are one line.
             let key = match path.find("oneiroi_shadow_map_") {
                 Some(_) => "gpu oneiroi_shadow_maps".to_owned(),
@@ -490,17 +498,24 @@ fn run(name: &str, of: Of, count: usize, lights: Lights, frames: usize, size: UV
             };
             *sums.entry(key).or_default() += value;
         }
+        measured += usize::from(!sums.is_empty());
         for (name, value) in sums {
             add(&name, value);
         }
     }
     println!("\n{name}");
+    for (name, values) in &mut found {
+        if name.starts_with("gpu ") {
+            // In a frame without it, it took no time.
+            values.resize(measured, 0.0);
+        }
+    }
     println!("  longest frame while warming ms: {longest:.3}");
     println!("  {:?}", app.world().resource::<Oneiroi>().stats());
     for (what, mut values) in found {
         values.sort_by(f64::total_cmp);
         let at = |share: f64| values[((values.len() - 1) as f64 * share) as usize];
-        if at(0.5) > 0.001 {
+        if at(0.5) > 0.0005 {
             println!("  {what}: {:.3} (p95 {:.3})", at(0.5), at(0.95));
         }
     }
