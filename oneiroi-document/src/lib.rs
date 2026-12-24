@@ -11,7 +11,7 @@ mod host;
 mod values;
 mod view;
 
-pub use document::{Document, Edit, GraphEntry, PaletteEntry};
+pub use document::{Document, Edit, GraphEntry, Link, PaletteEntry};
 pub use host::Host;
 pub use values::{
     Component, CurveDrawing, Fields, Target, components, format_value, parse_value, parse_word,

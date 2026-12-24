@@ -705,10 +705,10 @@ impl Editor {
             shown.insert(node_tip(&view.title, &view.doc));
             // The same tips as the graph shows, or they are never found.
             for port in &view.inputs {
-                shown.insert(look::input_tip(&self.document, port));
+                shown.insert(self.document.input_tip(port));
             }
             for port in &view.outputs {
-                shown.insert(look::port_tip(&self.document, port));
+                shown.insert(self.document.port_tip(port));
             }
         }
         self.docs.retain(|doc, _| shown.contains(doc));
@@ -2051,7 +2051,7 @@ impl Editor {
 
             let mut pins = column![].spacing(style::NEAR);
             for port in &view.inputs {
-                let tip = self.tip(move || look::input_tip(document, port));
+                let tip = self.tip(move || document.input_tip(port));
                 let missing = port.required && !data.inputs.contains_key(&port.name);
                 let label = style::body(port.label.clone());
                 let label = match missing {
@@ -2068,7 +2068,7 @@ impl Editor {
                 );
             }
             for port in &view.outputs {
-                let tip = self.tip(move || look::port_tip(document, port));
+                let tip = self.tip(move || document.port_tip(port));
                 let label = container(style::body(port.label.clone()))
                     .padding(iced::Padding::ZERO.right(6));
                 let label = tooltip(label, tip).position(tooltip::Position::Right);
@@ -2225,16 +2225,13 @@ impl Editor {
         }
         for port in &view.outputs {
             // How it is made, small and only here.
-            let exact = style::hint(look::exact(&self.document, port));
+            let exact = style::hint(self.document.exact(port));
             let label = row![style::body(port.label.clone()), exact]
                 .spacing(style::WIDE)
                 .align_y(Center)
                 .width(Fill);
-            let label = tooltip(
-                label,
-                self.tip(move || look::port_tip(&self.document, port)),
-            )
-            .position(tooltip::Position::Right);
+            let label = tooltip(label, self.tip(move || self.document.port_tip(port)))
+                .position(tooltip::Position::Right);
             // An exported output is one of the whole graph.
             let exported = self.document.is_output(node, &port.name);
             let export = style::choice(
@@ -2375,7 +2372,7 @@ impl Editor {
             .unwrap_or_default();
         let label = tooltip(
             style::body(port.label.clone()).width(style::NAME),
-            self.tip(move || look::input_tip(&self.document, port)),
+            self.tip(move || self.document.input_tip(port)),
         )
         .position(tooltip::Position::Right);
 

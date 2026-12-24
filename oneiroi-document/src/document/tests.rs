@@ -1186,3 +1186,66 @@ fn several_handles_are_one_edit() {
     assert_eq!(text, "5, 0, 0, 1, 1, 1, 2, 7, 2");
     assert_eq!(document.edits(), edits + 1);
 }
+
+#[test]
+fn what_somebody_else_changed_is_taken_over() {
+    let mut document = Document::example();
+    let before = document.library().clone();
+    let shown = document.shown();
+    let circle = document.add_node("curve.circle", [0.0, 0.0]);
+    document.set_display(Some(circle));
+    assert_ne!(document.shown(), shown);
+    assert!(document.view(circle).is_some());
+
+    document.replace(before.clone());
+    assert_eq!(document.current(), "tube");
+    assert_eq!(document.shown(), shown);
+    assert!(document.view(circle).is_none());
+    assert!(!document.can_undo());
+    assert!(!document.is_changed());
+
+    // Without the open graph another one is opened.
+    let mut without = before;
+    without.remove("tube");
+    document.replace(without);
+    assert_ne!(document.current(), "tube");
+    assert!(!document.graphs().contains(&"tube".to_string()));
+}
+
+#[test]
+fn numbers_are_set_as_they_are() {
+    let mut document = Document::example();
+    let circle = document.add_node("curve.circle", [0.0, 0.0]);
+    let radius = Target::Input(circle, "radius".into());
+    let word = 2.5f32.to_bits();
+    assert!(document.set_words(&radius, &[word]));
+    assert_eq!(document.words(&radius), Some(vec![word]));
+    assert_eq!(document.fields(&radius).unwrap().text(0, 0), "2.5");
+    // One number is what it takes.
+    assert!(!document.set_words(&radius, &[word, word]));
+    // One to pick from is a number too.
+    let math = document.add_node("value.math", [0.0, 0.0]);
+    let view = document.view(math).unwrap();
+    let choice = view.inputs.iter().find(|port| !port.choices.is_empty());
+    let choice = Target::Input(math, choice.unwrap().name.clone());
+    assert!(document.fields(&choice).is_none());
+    assert!(document.set_words(&choice, &[1]));
+    assert_eq!(document.words(&choice), Some(vec![1]));
+}
+
+#[test]
+fn every_wire_is_a_link() {
+    let mut document = Document::example();
+    let links = document.links();
+    let output = document.graph().output_node().unwrap();
+    assert!(links.iter().any(|link| link.to == output));
+    for link in &links {
+        let [from, to] = [link.from, link.to].map(|id| document.view(id).unwrap());
+        assert!(from.outputs.iter().any(|port| port.name == link.output));
+        assert!(to.inputs.iter().any(|port| port.name == link.input));
+    }
+    let first = links[0].clone();
+    document.disconnect(first.from, &first.output, first.to, &first.input);
+    assert_eq!(document.links().len(), links.len() - 1);
+    assert!(!document.links().contains(&first));
+}
