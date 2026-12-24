@@ -17,6 +17,9 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
     var record = 0u;
     if (whole) {
         let grid = bucket - LOD_BUCKETS;
+        if (grid_is_quad(grid)) {
+            return quad_vertex(lod_state[LOD_GRID_FIRST + grid] + instance, index);
+        }
         steps = grid_steps(grid);
         let index = lod_state[LOD_GRID_FIRST + grid] + instance;
         record = index | LOD_SINGLE;

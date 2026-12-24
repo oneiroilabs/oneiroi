@@ -178,6 +178,12 @@ const LOD_PREPASS: &str = include_str!("wgsl/lod_prepass.wgsl");
 
 const LOD_VERTEX: &str = include_str!("wgsl/lod_vertex.wgsl");
 
+const QUAD: &str = include_str!("wgsl/quad.wgsl");
+const NO_QUAD: &str = "fn quad_vertex(copy: u32, corner: vec2<u32>) -> VertexOutput {
+    var out: VertexOutput;
+    return out;
+}";
+
 const LOD_MESH: &str = include_str!("wgsl/lod_mesh.wgsl");
 
 /// What the draw shaders read of the prepass.
@@ -321,6 +327,16 @@ fn lod_render(
         None => {
             let _ = writeln!(out, "{LOD_FRAGMENT}");
         }
+    }
+    if method == LodMethod::VertexPulling {
+        let _ = writeln!(
+            out,
+            "{}",
+            match drawable.ty.prototype.is_some() && !drawable.placed {
+                true => QUAD,
+                false => NO_QUAD,
+            }
+        );
     }
     let _ = write!(
         out,

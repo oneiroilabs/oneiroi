@@ -10,6 +10,9 @@
 //! With `PICTURE` it saves the frame as a png file of that name instead of
 //! measuring it.
 //!
+//! `ERROR` is how many pixels what is drawn may be off, half a pixel without
+//! it.
+//!
 //! Every frame is the same, and waited for. Drives with `oneiroi-perf run`
 //! and is one of the cases of `oneiroi-perf check`.
 
@@ -301,6 +304,7 @@ fn main() {
         std::process::exit(2);
     };
     let hold = Hold::asked();
+    let error = std::env::var("ERROR").map_or(0.5, |error| error.parse().expect("ERROR in pixels"));
     let Some(document) = open(&graph) else {
         let graphs = Document::example().graphs();
         eprintln!("there is no graph `{graph}`: {FOREST:?}, {graphs:?}");
@@ -329,7 +333,7 @@ fn main() {
         preview: Preview {
             session: document.session(),
             frame: 0,
-            detail: Detail::Error(0.5),
+            detail: Detail::Error(error),
             colors: LodColors::Shaded,
             orbit: None,
             metrics: Metrics::Off,

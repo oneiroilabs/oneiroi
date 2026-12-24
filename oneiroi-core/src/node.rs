@@ -16,7 +16,7 @@ pub use port::{Cardinality, Groups, Items, PortDecl};
 pub(crate) use port::{hidden_input, hidden_output, hidden_prototype, hidden_total};
 pub use registry::{
     Drawable, GenericNode, GenericPort, NodeRegistry, PatchDetail, PortType, ScatterTypes,
-    SingleStep, Topology,
+    ShapeQuad, SingleStep, Topology,
 };
 
 pub struct NodeDef {

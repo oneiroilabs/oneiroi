@@ -195,6 +195,20 @@ pub struct PatchDetail {
     /// Whether the normals point to where the triangles of a patch go around the
     /// other way than its grid does. `None` where the patches do not agree.
     pub mirrored: Option<bool>,
+    /// How the shape is drawn where it is a few pixels large.
+    pub quad: Option<ShapeQuad>,
+}
+
+/// A shape as a single quad, see `quad.wgsl` of the shaders.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeQuad {
+    /// The middle of the shape and half its length.
+    pub center: [f32; 4],
+    /// The way it is longest, and how much it covers for each of `points` which faces
+    /// the camera.
+    pub axis: [f32; 4],
+    /// Points spread evenly over it: the normal, and the patch, `u` and `v`.
+    pub points: [[u32; 4]; 16],
 }
 
 impl PatchDetail {
@@ -220,6 +234,7 @@ impl PatchDetail {
             ],
             crossed: self.crossed || other.crossed,
             mirrored: self.mirrored.filter(|_| self.mirrored == other.mirrored),
+            quad: None,
         }
     }
 }

@@ -69,6 +69,11 @@ pub struct CopyArgs {
     /// Not zero if every group has as many elements as the longest.
     pub full: u32,
     pub _padding: [u32; 2],
+    /// See `quad.wgsl`.
+    pub quad_center: [f32; 4],
+    pub quad_axis: [f32; 4],
+    pub quad_eye: [f32; 4],
+    pub quad_points: [[u32; 4]; 16],
 }
 
 /// Where one of the [placed](oneiroi_core::node::Drawable::placed) values is.

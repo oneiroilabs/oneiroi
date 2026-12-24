@@ -5,7 +5,7 @@ use oneiroi_core::{
     store::{Handle, MOST_BOUND_WORDS},
     types::{CopyRow, DataType},
 };
-use oneiroi_shaders::{CLUSTER_COPIES, CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS};
+use oneiroi_shaders::{CLUSTER_COPIES, CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS, eye_of};
 
 use crate::images::ImageId;
 
@@ -160,7 +160,7 @@ pub(super) struct Copied<'a> {
     elements: u32,
     /// How many elements all groups have together.
     pub(super) in_groups: u32,
-    spheres: &'a [[f32; 4]],
+    pub(super) spheres: &'a [[f32; 4]],
     pub(super) detail: Option<PatchDetail>,
     pub(super) places_offset: u32,
     pub(super) values_offset: u32,
@@ -270,6 +270,7 @@ impl DrawStage {
         grids: Option<&Grids>,
     ) -> CopyBindings {
         let single_step = copied.detail.and_then(|detail| detail.single_step());
+        let quad = grids.and_then(|grids| grids.quad);
         let args = CopyArgs {
             grids: grids.map_or([0; GRIDS], Grids::steps),
             grids_mirrored: grids.is_some_and(|grids| grids.mirrored) as u32,
@@ -288,6 +289,10 @@ impl DrawStage {
             rows_each: copied.rows_each,
             full: (copied.in_groups == copied.slots * copied.group_count.max(1)) as u32,
             _padding: [0; 2],
+            quad_center: quad.map_or([0.0; 4], |quad| quad.center),
+            quad_axis: quad.map_or([0.0; 4], |quad| quad.axis),
+            quad_eye: eye_of(preparing.view.view_projection),
+            quad_points: quad.map_or([[0; 4]; 16], |quad| quad.points),
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let culling = self.views[preparing.index]

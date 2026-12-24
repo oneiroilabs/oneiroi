@@ -30,7 +30,17 @@ struct CopyArgs {
     rows_each: u32,
     // Whether every group has as many elements as the longest.
     full: u32,
+    // How the smallest copies are drawn, see `quad.wgsl`: the middle of the shape and
+    // half its length, the way it is longest and half its width, 0 if they are not.
+    quad_center: vec4<f32>,
+    quad_axis: vec4<f32>,
+    // Where the camera is, also where what faces away is drawn.
+    quad_eye: vec4<f32>,
+    // Normals of points of the shape, and which patch and where on it.
+    quad_points: array<vec4<u32>, QUAD_POINTS>,
 }
+
+const QUAD_POINTS: u32 = 16u;
 
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;
 @group(0) @binding(4) var<storage, read> copy_groups: array<u32>;

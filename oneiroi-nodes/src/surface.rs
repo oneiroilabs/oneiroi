@@ -7,7 +7,7 @@ use oneiroi_core::{
     cost::ElementCost,
     node::{
         Drawable, GenericPort, Inputs, NodeDef, NodeRegistry, Outputs, PatchDetail, PortDecl,
-        Topology,
+        ShapeQuad, Topology,
     },
     program::{BuildError, ProgramBuilder, SlotId},
     tasks::{Inline, TaskPool},
@@ -132,7 +132,131 @@ fn details<S: Surface>(words: &[u32]) -> Option<PatchDetail> {
     detail.crossed = patches.len() > MOST_SEARCHED || crossed(patches);
     let sizes = [detail.bend, detail.longest_line, [detail.twist, 0.0]];
     let finite = sizes.iter().flatten().all(|size| size.is_finite());
+    detail.quad = finite.then(|| shape_quad(patches)).flatten();
     finite.then_some(detail)
+}
+
+/// How `patches` are drawn as a single quad.
+fn shape_quad<S: Surface>(patches: &[S]) -> Option<ShapeQuad> {
+    const STEPS: usize = 8;
+    const SIDE: usize = 64;
+    const VIEWS: usize = 24;
+    if patches.len() > 1 << 14 {
+        return None;
+    }
+    struct Cell {
+        corners: [Vec3; 4],
+        area: f32,
+        at: u32,
+        normal: Vec3,
+    }
+    let mut cells = Vec::with_capacity(patches.len() * STEPS * STEPS);
+    for (index, patch) in patches.iter().enumerate() {
+        let at = |i: usize, j: usize| patch.point(i as f32 / 8.0, j as f32 / 8.0).0;
+        for i in 0..STEPS {
+            for j in 0..STEPS {
+                let corners = [at(i, j), at(i, j + 1), at(i + 1, j), at(i + 1, j + 1)];
+                let [a, b, c, d] = corners;
+                let area = ((b - a).cross(c - a).length() + (b - d).cross(c - d).length()) * 0.5;
+                let (u, v) = (i as f32 + 0.5, j as f32 + 0.5);
+                let normal = patch.point(u / 8.0, v / 8.0).1.normalize_or_zero();
+                let place = (i * 32 + 16) << 8 | (j * 32 + 16);
+                let at = (index as u32) << 16 | place as u32;
+                if area > 0.0 && normal != Vec3::ZERO {
+                    cells.push(Cell {
+                        corners,
+                        area,
+                        at,
+                        normal,
+                    });
+                }
+            }
+        }
+    }
+    let total: f32 = cells.iter().map(|cell| cell.area).sum();
+    if !total.is_normal() {
+        return None;
+    }
+    let middle_of = |cell: &Cell| cell.corners.iter().sum::<Vec3>() * 0.25;
+    let mean = cells
+        .iter()
+        .map(|cell| middle_of(cell) * cell.area)
+        .sum::<Vec3>()
+        / total;
+    // The way it is longest.
+    let mut axis = Vec3::new(0.61, 0.53, 0.59).normalize();
+    for _ in 0..64 {
+        let next: Vec3 = (cells.iter())
+            .map(|cell| {
+                let from = middle_of(cell) - mean;
+                from * from.dot(axis) * cell.area
+            })
+            .sum();
+        axis = next.normalize_or(axis);
+    }
+    let corners = || cells.iter().flat_map(|cell| cell.corners);
+    let (low, high) = corners().fold((f32::MAX, f32::MIN), |(low, high), corner| {
+        let along = (corner - mean).dot(axis);
+        (low.min(along), high.max(along))
+    });
+    let half_length = (high - low) * 0.5;
+    let center = mean + axis * (low + high) * 0.5;
+    // How much it covers on average, from all sides.
+    let reach = corners()
+        .map(|corner| corner.distance(center))
+        .fold(0.0, f32::max);
+    let pixel = 2.0 * reach / SIDE as f32;
+    let mut covered = 0;
+    for view in 0..VIEWS {
+        let z = 1.0 - (view as f32 + 0.5) / VIEWS as f32;
+        let (sin, cos) = (view as f32 * 2.399_963).sin_cos();
+        let looking = Vec3::new(cos * (1.0 - z * z).sqrt(), sin * (1.0 - z * z).sqrt(), z);
+        let (x, y) = looking.any_orthonormal_pair();
+        let mut seen = vec![false; SIDE * SIDE];
+        for cell in &cells {
+            let [a, b, c, d] = cell.corners.map(|corner| {
+                let from = corner - center;
+                Vec2::new(from.dot(x), from.dot(y)) / pixel + SIDE as f32 * 0.5
+            });
+            for [a, b, c] in [[a, b, c], [b, d, c]] {
+                let (low, high) = (a.min(b).min(c), a.max(b).max(c));
+                let first = low.floor().max(Vec2::ZERO).as_usizevec2();
+                let last = high.ceil().min(Vec2::splat(SIDE as f32)).as_usizevec2();
+                for row in first.y..last.y {
+                    for column in first.x..last.x {
+                        let p = Vec2::new(column as f32 + 0.5, row as f32 + 0.5);
+                        let sides = [(a, b), (b, c), (c, a)].map(|(a, b)| (b - a).perp_dot(p - a));
+                        let within = sides.iter().all(|side| *side >= 0.0)
+                            || sides.iter().all(|side| *side <= 0.0);
+                        seen[row * SIDE + column] |= within;
+                    }
+                }
+            }
+        }
+        covered += seen.iter().filter(|seen| **seen).count();
+    }
+    let area = covered as f32 * pixel * pixel / VIEWS as f32;
+    let mut points = [[0; 4]; 16];
+    let mut cell = cells.iter();
+    let mut current = cell.next()?;
+    let mut before = 0.0;
+    for (index, point) in points.iter_mut().enumerate() {
+        let wanted = (index as f32 + 0.5) / 16.0 * total;
+        while before + current.area < wanted {
+            before += current.area;
+            let Some(next) = cell.next() else { break };
+            current = next;
+        }
+        let [x, y, z] = current.normal.to_array().map(f32::to_bits);
+        *point = [x, y, z, current.at];
+    }
+    // What `quad.wgsl` adds up covers half of that on average, from all sides.
+    let covers = area / (16.0 * 0.5);
+    (half_length > 0.0).then(|| ShapeQuad {
+        center: center.extend(half_length).to_array(),
+        axis: axis.extend(covers).to_array(),
+        points,
+    })
 }
 
 fn patch_detail<S: Surface>(patch: &S) -> PatchDetail {
@@ -210,6 +334,7 @@ fn patch_detail<S: Surface>(patch: &S) -> PatchDetail {
         crossed: false,
         // As `lod_mirrored`.
         mirrored: Some(across.cross(along).dot(normal) < 0.0),
+        quad: None,
     }
 }
 

@@ -149,6 +149,10 @@ fn grid_is_mirrored() -> bool {{
     return false;
 }}
 
+fn grid_is_quad(grid: u32) -> bool {{
+    return false;
+}}
+
 fn grid_patch_present(index: u32) -> bool {{
     return false;
 }}
@@ -190,6 +194,9 @@ fn grid_patches(grid: u32) -> vec2<u32> {{
     let copies = visible_copies[1u + grid];
     let half = (grid + 1u) / 2u * copy_args.rows;
     let first = half + select(copy_args.rows - copies, 0u, grid == 1u);
+    if (grid_is_quad(grid)) {{
+        return vec2<u32>(first, copies);
+    }}
     return vec2<u32>(first, copies) * copy_args.slots;
 }}
 
@@ -201,6 +208,10 @@ fn grid_steps(grid: u32) -> vec2<u32> {{
 
 fn grid_is_mirrored() -> bool {{
     return copy_args.grids_mirrored != 0u;
+}}
+
+fn grid_is_quad(grid: u32) -> bool {{
+    return grid == 0u && copy_args.quad_axis.w > 0.0;
 }}
 
 // Whether there is a patch at `index`: groups may differ in how many they have.
@@ -946,6 +957,8 @@ pub(super) fn vertex_output(
             "}}
 
 fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<f32>, point: SurfacePoint) {{}}
+
+fn material_world(out: ptr<function, VertexOutput>, position: vec3<f32>) {{}}
 "
         );
         return;
@@ -967,6 +980,10 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
     @location(8) rest_normal: vec3<f32>,
     @location(9) meters: vec2<f32>,
 {look}}}
+
+fn material_world(out: ptr<function, VertexOutput>, position: vec3<f32>) {{
+    (*out).world = position;
+}}
 
 fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<f32>, point: SurfacePoint) {{
 {set_look}    (*out).world = point.position;

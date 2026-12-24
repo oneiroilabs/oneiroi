@@ -220,7 +220,11 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             places_offset,
             values_offset,
             rows_each,
-            full;
+            full,
+            quad_center,
+            quad_axis,
+            quad_eye,
+            quad_points;
             _padding
         }
     );

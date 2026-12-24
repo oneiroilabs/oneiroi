@@ -5,7 +5,7 @@
 //! of steps for a whole copy, out of three which are known to be fine enough up
 //! to some size, and only copies which are larger have their patches looked at.
 
-use oneiroi_core::node::PatchDetail;
+use oneiroi_core::node::{PatchDetail, ShapeQuad};
 
 use oneiroi_shaders::{LOD_GRID_CELLS, LOD_GRIDS};
 
@@ -41,6 +41,8 @@ pub(super) struct Grids {
     /// Whether the triangles go around the other way than the grid does. Of no
     /// meaning where both sides are drawn.
     pub(super) mirrored: bool,
+    /// What the first grid is instead.
+    pub(super) quad: Option<ShapeQuad>,
 }
 
 /// How large a copy may be for `steps` to be no more than `error` pixels off:
@@ -95,7 +97,36 @@ impl Grids {
         Some(Self {
             grids: grids.map(|grid| grid.unwrap_or(last)),
             mirrored: detail.mirrored.unwrap_or(false),
+            quad: None,
         })
+    }
+
+    /// Only to measure: copies up to `QUAD` pixels across as quads, in the list of the
+    /// first grid.
+    fn with_quad(self, copied: &Copied<'_>) -> Self {
+        let pixels = crate::items::probe("QUAD", 0.0);
+        let quad = copied.detail.and_then(|detail| detail.quad);
+        let single = copied.group_count <= 1 && copied.rows_each == 0;
+        let (Some(quad), [sphere]) = (quad.filter(|_| single && pixels > 0.0), copied.spheres)
+        else {
+            return self;
+        };
+        let scale = pixels / (2.0 * sphere[3]);
+        let last = self.grids[GRIDS - 1];
+        let next = self.grids.into_iter().find(|grid| grid.scale > scale);
+        let grid = |grid: Grid| Grid {
+            scale: grid.scale.max(scale),
+            ..grid
+        };
+        let first = Grid {
+            steps: [1, 1],
+            scale,
+        };
+        Self {
+            grids: [first, grid(next.unwrap_or(last)), grid(last)],
+            quad: Some(quad),
+            ..self
+        }
     }
 
     /// The grids for `copied`, unless its patches are better looked at one by one.
@@ -118,6 +149,7 @@ impl Grids {
         (one_way && full && numbered && copied.slots <= MOST_SLOTS)
             .then(|| Self::new(detail, error, 1 << max_level))
             .flatten()
+            .map(|grids| grids.with_quad(copied))
     }
 
     /// [`CullArgs::grid_scales`](oneiroi_shaders::CullArgs::grid_scales).
@@ -151,6 +183,7 @@ mod tests {
         least: [2, 1],
         crossed: false,
         mirrored: Some(false),
+        quad: None,
     };
 
     /// `lod_look` of the shaders for something of this size, but without what
