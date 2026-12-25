@@ -243,9 +243,9 @@ impl<'a> Copied<'a> {
                     false => Copies::MOST,
                 };
                 // Those a view puts together have a row there each, and every copy of one of
-                // them a number.
+                // them a number. The rows take more than the rest, so there is half the room.
                 let most = match outer {
-                    Some(_) => most.min(Copies::MOST / 2).min(u32::MAX / block.max(1)),
+                    Some(_) => most.min(MOST_SEEN / 2).min(u32::MAX / block.max(1)),
                     None => most,
                 };
                 (
