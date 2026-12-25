@@ -224,13 +224,25 @@ to the front, only a library does.
 - **What is seen of a graph from outside** is not worked out again while an edit does not
   change it. In a drag that was the largest part, about 3 ms for a frame, since it needs a
   document of its own.
+- **The handles of a node are over the scene,** those of [Gizmos](gizmos.md), while the node is in the
+  inspector. What is edited is what the inspector shows: picking a node with handles takes the
+  selection of the scene away, so the arrows of Godot which move the instance are not
+  among them, and picking the instance brings those back.
+  - They are where the instance picked last has the shape, or else the first one which shows the
+    graph, also if it is turned or stretched.
+  - A parameter this instance sets is dragged in the instance, as a step of the scene.
+    Everything else is dragged in the graph.
+  - A drag is one step to take back, however long it takes. Escape or the right button takes it
+    back while it lasts, without a step.
+  - They are painted over all views of the scene, and dragged in any of them.
 - **Saving a scene saves the libraries** which were edited, unless undo brought back what is
   in the file.
 
 `godot --editor --path check -- check-editor` does all this in the editor of Godot, also with
 the mouse, and says what is wrong.
 
-Not there yet: gizmos.
+Not there yet: handles while a graph is open which only others use, as no instance shows
+where it is.
 
 | Idea | Why not |
 |---|---|
@@ -239,6 +251,8 @@ Not there yet: gizmos.
 | The `Curve` of Godot for drawn curves | It keeps tangents for each point and is always read as its own kind of cubic, which our interpolations are not |
 | Showing one node through `display` in the file | Every look at a node would be a change to save, and a game would show what somebody looked at last |
 | Renaming in all scenes of the project | It would load and write files nobody has open, and undo could not take that back |
+| Handles as an `EditorNode3DGizmo` | Only points can be dragged there, no arrows, rings or squares. And they are only there while the instance is picked, which has the arrows of Godot at the same place |
+| Dragging what an instance sets in the graph | Nothing would move, as the instance has its own value |
 | The dock in the main screen from the start | It hides the scene, and then needs a preview of its own |
 | Types for pins in `GraphEdit` | They are pairs of numbers. Whether a link fits depends on what comes through the node here |
 
