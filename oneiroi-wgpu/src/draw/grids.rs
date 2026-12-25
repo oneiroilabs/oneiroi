@@ -187,6 +187,7 @@ mod tests {
     const LEAF: PatchDetail = PatchDetail {
         bend: [0.04, 0.0],
         twist: 0.01,
+        laid_twist: 0.01,
         longest_line: [0.2, 0.07],
         least: [2, 1],
         crossed: false,
@@ -212,6 +213,7 @@ mod tests {
         };
         let twisted = PatchDetail {
             twist: 0.3,
+            laid_twist: 0.3,
             least: [1, 1],
             ..LEAF
         };
@@ -275,6 +277,7 @@ mod tests {
         let flat = PatchDetail {
             bend: [0.0; 2],
             twist: 0.0,
+            laid_twist: 0.0,
             least: [1, 1],
             ..LEAF
         };

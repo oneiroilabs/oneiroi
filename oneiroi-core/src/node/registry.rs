@@ -181,8 +181,12 @@ pub struct PatchDetail {
     /// bend: with `n` steps it is an `n * n`th of that.
     pub bend: [f32; 2],
     /// How far it is off with a single step both ways for how it is twisted:
-    /// with `n` by `m` steps an `n * m`th of that.
+    /// with `n` by `m` steps an `n * m`th of that. A flat patch is not, however it
+    /// is twisted within its plane.
     pub twist: f32,
+    /// How far what is laid along it is off for that, like an image: that is bent
+    /// within the plane of a flat patch as well, like of the fans of a cap.
+    pub laid_twist: f32,
     /// How long the longest of its lines is.
     pub longest_line: [f32; 2],
     /// The fewest steps which leave anything of every patch: more than one where
@@ -198,6 +202,18 @@ pub struct PatchDetail {
 }
 
 impl PatchDetail {
+    /// What it is with a material on it, which `reads_coordinates` along the surface or
+    /// not, see [`reads_coordinates`](crate::material::reads_coordinates).
+    pub fn drawn_with(self, reads_coordinates: bool) -> Self {
+        Self {
+            twist: match reads_coordinates {
+                true => self.laid_twist,
+                false => self.twist,
+            },
+            ..self
+        }
+    }
+
     /// How far off everything is with a single step both ways. `None` if there
     /// would be nothing left of some patch.
     pub fn single_step(&self) -> Option<SingleStep> {
@@ -213,6 +229,7 @@ impl PatchDetail {
         Self {
             bend: worst(self.bend, other.bend),
             twist: self.twist.max(other.twist),
+            laid_twist: self.laid_twist.max(other.laid_twist),
             longest_line: worst(self.longest_line, other.longest_line),
             least: [
                 self.least[0].max(other.least[0]),
