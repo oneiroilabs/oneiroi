@@ -23,9 +23,22 @@ use super::{
 };
 
 /// The steps along and across every patch of a surface which would pick them
-/// itself, while the shader for that compiles: few, since there may be a lot of
-/// patches, but enough to look round.
-const STAND_IN_STEPS: (u32, u32) = (8, 8);
+/// itself, while the shader for that compiles: enough to look round, and fewer where there
+/// are many patches. With less than two a tube has no width.
+const STAND_IN_STEPS: [u32; 3] = [8, 4, 2];
+
+/// How many triangles stand in for a view at most. A scene can have dozens of views with its
+/// shadows, and the driver is reset after a frame of two seconds.
+const MOST_STANDING_IN: u64 = 1 << 19;
+
+/// The steps which stand in for `patches`, `None` if they are too many for any.
+fn stand_in_steps(patches: u64) -> Option<u32> {
+    let fits = |steps: &u32| {
+        let triangles = u64::from(steps * steps * 2);
+        patches.saturating_mul(triangles) <= MOST_STANDING_IN
+    };
+    STAND_IN_STEPS.into_iter().find(fits)
+}
 
 /// What a view draws, and where that is.
 #[derive(Debug, Clone, Copy)]
@@ -223,6 +236,21 @@ impl DrawStage {
         if count == 0 {
             return;
         }
+        let (rings, sides) = match (kind.lod(), preparing.auto()) {
+            // Nothing is shown until the shader which picks them is there, if there are too
+            // many.
+            (None, Some(_)) => {
+                let (drawn, slots) = match &copied {
+                    Some(copied) => (copied.room, copied.slots),
+                    None => (count, 1),
+                };
+                match stand_in_steps(u64::from(drawn) * u64::from(slots)) {
+                    Some(steps) => (steps, steps),
+                    None => return,
+                }
+            }
+            _ => (view.rings.max(1), view.sides.max(1)),
+        };
         let grids = match (&copied, kind.lod(), preparing.auto()) {
             (Some(copied), Some(LodMethod::VertexPulling), Some(auto)) => {
                 grids_of(copied, auto.error, auto.max_level, materials.one_sided)
@@ -257,7 +285,7 @@ impl DrawStage {
                     patches,
                 )
             }
-            _ => self.fixed_draw(preparing, elements.offset, count),
+            _ => self.fixed_draw(preparing, elements.offset, count, (rings, sides)),
         };
         let (cull, scatter) = match (&source, &copied) {
             (DrawSource::Scattered(scattered), Some(copied)) => (
@@ -381,19 +409,15 @@ impl DrawStage {
         materials
     }
 
-    /// Draws `count` elements from `offset` on with the steps of the view.
+    /// Draws `count` elements from `offset` on with steps along and across each.
     fn fixed_draw(
         &mut self,
         preparing: &Preparing<'_>,
         offset: u32,
         count: u32,
+        (rings, sides): (u32, u32),
     ) -> (BufferRange, Draw) {
         let view = preparing.view;
-        let (rings, sides) = match preparing.auto() {
-            // Until the shader which picks them is there.
-            Some(_) => STAND_IN_STEPS,
-            None => (view.rings.max(1), view.sides.max(1)),
-        };
         let args = DrawArgs {
             view_projection: view.view_projection.to_cols_array_2d(),
             light: view.light.extend(0.0).to_array(),
@@ -524,5 +548,21 @@ impl DrawStage {
             draw,
             work,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_stands_in_is_never_too_much() {
+        assert_eq!(stand_in_steps(1), Some(8));
+        assert_eq!(stand_in_steps(4096), Some(8));
+        assert_eq!(stand_in_steps(4097), Some(4));
+        assert_eq!(stand_in_steps(65536), Some(2));
+        // The bricks of a small city.
+        assert_eq!(stand_in_steps(1 << 20), None);
+        assert_eq!(stand_in_steps(u64::MAX), None);
     }
 }

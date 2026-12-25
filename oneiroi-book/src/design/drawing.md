@@ -318,7 +318,8 @@ colour of their shape.
   194 instead of 118 in the palace, so half as many threads at once, and 7% more time for
   its draw.
 - **Not used** for shapes of more than 64 patches or of several groups, and not for
-  values in many places, as in Bevy and Godot, which would each need their own.
+  values in many places, which would each need their own: all in Godot, and in Bevy those
+  without [very many copies](./bevy.md#very-many-copies).
 
 **What to compare with matters.** Against the drawing of today, quads made trees 4 to 8%
 darker, and it looked like a mistake of theirs. Against a picture with 16 times as many
@@ -402,8 +403,8 @@ for each place it is put**. This is for copies of anything, nothing asks what th
   camera's matrix and the normals of its planes are, and one divided by the rows of a
   block. RDNA 3 has no scalar unit for floats and no whole division, so every copy
   paid for both. See [what it took first](#tried-or-rejected).
-- **Hosts say whether they can draw it,** with `NodeRegistry::with_places`. The
-  editor and [Godot](./godot.md#drawing-surfaces) do so far. Bevy gets a row for each copy as ever.
+- **Hosts say whether they can draw it,** with `NodeRegistry::with_places`. The editor,
+  [Bevy](./bevy.md#very-many-copies) and [Godot](./godot.md#drawing-surfaces) do.
 
 | Forest | Copies | A row for each | Places |
 |---|---:|---:|---:|
@@ -706,9 +707,8 @@ with `select` now.
 
 ## Next
 
-- **[Places](#places-of-a-block) in Bevy.**
-- **Quads for values in many places,** as in Bevy and Godot: a table with what is known
-  of each shape instead of a uniform.
+- **Quads for values in many places,** as those of few copies in Bevy and all in Godot: a
+  table with what is known of each shape instead of a uniform.
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they
   share corners. The two were only compared before that.
 - With a million copies close up, the draw itself is most of the frame.
