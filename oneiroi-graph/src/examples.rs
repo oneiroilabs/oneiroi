@@ -4,8 +4,10 @@ use oneiroi_core::{material::LayerMask, node::Cardinality};
 
 use crate::{Graph, GraphParam, Inline, NodeId, NodeKind, Value};
 
+mod city;
 mod meadow;
 mod palace;
+pub use city::city;
 pub use meadow::meadow;
 pub use palace::palace;
 

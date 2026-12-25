@@ -16,8 +16,8 @@
     893 µs, where it really was 105.
 - **Every branch which touches performance is checked** with `oneiroi-perf
   check`, on a real card. It builds the branch and the commit it left main at,
-  and times both over six cases: the meadow and the palace as the editor draws
-  them, a million copies from close by and from above, and tubes drawn and
+  and times both over ten cases: the meadow, a forest, the palace and a city as the
+  editor draws them, a million copies from close by and from above, and tubes drawn and
   swept.
   - Main is built again each time, as a new driver or a busy PC would look like
     a slower branch next to old numbers. That costs a second build.
@@ -47,6 +47,11 @@
     either.
   - The times go to `benchmarks/frames` and into git. Small losses, each below
     what a check reports, add up there where they can be seen.
+- **The city has every brick,** and each count of it is a parameter: 1024 bricks a wall,
+  1024 walls a district, and `districts` by `districts` of those. `frames city inside
+  districts=32` draws a billion bricks from between the houses. That view is 40 meters
+  from the middle whatever the counts are, so what is close stays the same while the city
+  around it grows.
 - **Benchmarks are built without fat LTO,** with `oneiroi-perf build`. In the
   profile for releases it took 8 to 12 min of each build of a Bevy example,
   whatever had changed. Both sides of a comparison are built the same way.

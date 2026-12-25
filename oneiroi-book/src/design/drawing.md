@@ -93,6 +93,14 @@ only large copies have their patches looked at.
   Patches without any size, which a sweep has where a cap or a joint of its scale
   is not there, do not count: they looked like points and gave every tube with one
   of them two steps along, so twice the triangles.
+- **A flat patch takes a single step, however it is twisted within its plane.** The
+  fan of a cap is far from a parallelogram, which would bend an image at the diagonal
+  of every cell. It bends nothing else, so it counts only for a material which reads
+  where it is along the surface, found in its shader. Before, the caps of a brick
+  made all of its patches take eight cells: 192 triangles instead of 24. A patch
+  counts as flat if its normals are within a degree. What is looked at patch by patch
+  still takes the steps: the shader would have to know the material, and those are
+  few.
 - **All patches of a copy have the same steps,** so nothing cracks along their
   edges. Where an edge runs along one patch and across the next, both ways get as
   many steps.
@@ -160,6 +168,11 @@ colour of their shape.
 - **The quad faces the camera.** It is as long as the shape seen from there, and as
   wide as it takes to cover as much: the CPU looks at the shape from 81 directions
   and notes how much of its area is behind another part.
+- **It leans like the shape and is in front of it.** It goes through the shape's axis as
+  it is in space, moved to the closest point of a box around the shape. At first it
+  went through the middle, flat to the camera. A brick is set into mortar up to a
+  centimetre below its face, so from the side half of each quad was behind it, and walls were
+  grey from afar.
 - **Its colour is the one of a single point.** The shape has 16 points spread over its
   area, and the number of the copy picks one of those which are seen. So nothing is
   averaged, no material needs a second shader, and the light is worked out as for any
@@ -172,7 +185,7 @@ colour of their shape.
   pixels.
 - **Quads for the sun are behind the shape.** They face the sun and not the camera, so
   they would stick out of the quads of the camera and shade half of each.
-- **624 bytes for each shape,** worked out when the shape changes, and uploaded then.
+- **640 bytes for each shape,** worked out when the shape changes, and uploaded then.
   That took 2 to 10 ms at first, which is a lot while someone drags a slider. Now
   it is about 1 ms on a slow machine: 32 pixels each way are enough to see what
   hides what, and the picture from behind is the one from the front.
@@ -319,9 +332,9 @@ more are seen it thins them out until they fit. Four passes do that:
   are after Instance on Points. Where they are not, more units are looked at, and the
   picture is the same.
 - **The room follows from memory and pixels,** not from a scene: as many copies of 6
-  pixels cover a picture of 2560 by 1440 more than twice. It was only tried with
-  forests, though. Where more large copies are seen than that, larger ones than 6 pixels
-  are thinned out too, and that shows more on hard and regular things than on leaves.
+  pixels cover a picture of 2560 by 1440 more than twice. Where more large
+  copies are seen than that, larger ones than 6 pixels are thinned out too, and that shows
+  more on hard and regular things than on leaves: see the bricks below.
 - **Which copies stay follows from their rank,** `(row * step + turn) % rows`, and that
   can be turned around: the row of rank `i` is `(i - turn) * step_back % rows`. So the
   copies which stay are found without looking at the others, and no order is stored.
@@ -370,6 +383,31 @@ their draw pass from above takes 2.5 instead of 1.2 ms.
 The editor took 9.5 GiB of GPU memory for 100 by 100 trees and takes 2.5 now. For 20 by
 20 it took 1.5 before and takes 1.25 or 1.5 after, from run to run: memory comes in blocks
 of 256 MiB.
+
+### A city of bricks
+
+The city of the examples asks for more than a forest: its copies are larger, and the walls
+behind the nearest one are all in view, as nothing leaves out what is hidden. The same card,
+2560 by 1440, with room for 2^19, 2^20 and 2^21 copies of a value:
+
+| View | Bricks | Triangles | 2^19 | 2^20 | 2^21 |
+|---|---:|---:|---:|---:|---:|
+| Between the houses | 1 million | 5.5 M | 4.6 ms | | |
+| Between the houses | 9.4 million | 10.6 M | 7.2 ms | 6.8 ms | 7.5 ms |
+| Between the houses | 1 billion | 16.1 M | 11.7 ms | 14.7 ms | 18.0 ms |
+| From above | 1 billion | 1.9 M | 7.1 ms | 5.6 ms | 5.4 ms |
+
+- **The room stays at 2^19.** More is slower where it is slowest, and takes 256 MiB more
+  with 9.4 million bricks.
+- **Walls thin out where it shows.** Among 9.4 million bricks the first ones are missing
+  from about 40 meters on, among a billion from 34. What is left is larger and leaves
+  diagonal bands of mortar. With 2^21 that starts at about 130 and 60 meters.
+- **More room can take less time,** as fewer copies are enlarged beyond the 12 pixels up to
+  which they are quads.
+- **A billion bricks from above are limited by culling:** 4.4 of the 7.1 ms go into looking
+  at groups of copies.
+- **Elements are counted up to 2^32,** and stay there: a brick has 12 patches, so more than
+  358 million of them have no true count, and are drawn all the same.
 
 ## Values larger than a binding
 
@@ -431,6 +469,8 @@ saves about 1 ms per frame in the meadow.
 | The level of a grid out of the bits of its steps, not `ceil(log2(steps))` | It was to keep 4 steps from becoming 8 where `log2(4)` is rounded up. Both drivers of the RX 7800 XT get whole powers of two right, so it left out 0.03% of the triangles |
 | The average colour of a material for quads | It needs a second shader for each material, or a readback, and a new average with every change. One point for each copy gives the same average |
 | Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
+| Quads as far in front as the shape is long | Nothing hides them, but bricks were drawn over the windows, which are two centimetres in front of them |
+| Quads in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall |
 | Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
 | Thinning out from 3 or 4 pixels on, now that a copy is cheap | A quad takes 1.4 ns, and there are many: 3.30 and 2.33 instead of 1.46 ms |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
