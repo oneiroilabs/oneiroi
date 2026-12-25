@@ -3,7 +3,7 @@
 // a few thousand rows, and a chunk in one of the places is a unit.
 //
 // 1. `cs_units` finds the units which can be seen and counts them by how large their
-//    copies are.
+//    copies are. Of places which are in places themselves `cs_outer` and `cs_open` do.
 // 2. `cs_fit` finds from which size on copies are thinned out so that the rest fits.
 // 3. `cs_spread` cuts each unit into groups of 64 copies. Of near ones those are
 //    clusters. Of far ones they are the first copies in the order they are thinned out
@@ -19,9 +19,15 @@ struct Work {
     units: atomic<u32>,
     groups: atomic<u32>,
     copies: atomic<u32>,
+    // Of places in places: how many times up to 64 units are looked at, how many units
+    // those are, and how many got a row for the view.
+    outer_seen: atomic<u32>,
+    outer_units: atomic<u32>,
+    opened: atomic<u32>,
     // How many units have copies of each size, see `bin_of`.
     bins: array<atomic<u32>, BINS>,
-    // Two words for each unit, `args.units` of them, then three for each group.
+    // Two words for each unit, `args.units` of them, then three for each group, and last
+    // what `cs_outer` found.
     list: array<u32>,
 }
 
@@ -36,6 +42,16 @@ const LEAST_OF_ALL: f32 = 1.0 / 65536.0;
 @group(0) @binding(6) var<storage, read> clusters: array<Cluster>;
 // The arguments of the step after this one.
 @group(1) @binding(0) var<storage, read_write> next: array<atomic<u32>, 3>;
+
+// A chunk of the block in one place.
+struct Unit {
+    // Which one of all, the same in every frame.
+    unit: u32,
+    chunk: u32,
+    // Which place it is in, as the draw counts them.
+    at_place: u32,
+    place: Similarity,
+}
 
 fn thin_pixels() -> f32 {
     return work.thin_pixels;
@@ -58,39 +74,6 @@ fn bin_pixels(bin: u32) -> f32 {
 // `value % args.chunks.rows`, for less than 2^22.
 fn in_chunk(value: u32) -> u32 {
     return value - u32((f32(value) + 0.5) * args.chunks.share) * args.chunks.rows;
-}
-
-// Where the cluster of a block is in one of its places.
-fn cluster_at(cluster: Cluster, t: Similarity) -> Cluster {
-    let scale = abs(t.scale);
-    return Cluster(
-        quat_rotate(t.rotation, cluster.center) * t.scale + t.offset,
-        select(cluster.radius * scale + 1e-4, -1.0, cluster.radius < 0.0),
-        cluster.largest * scale + 1e-4,
-    );
-}
-
-@compute @workgroup_size(64)
-fn cs_units(
-    @builtin(workgroup_id) id: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
-    let unit = (id.x + id.y * WORKGROUPS_PER_ROW) * 64u + lane;
-    if (unit >= args.units) {
-        return;
-    }
-    let at_place = unit / args.chunks.count;
-    let chunk = unit - at_place * args.chunks.count;
-    let place = row_at(args.places_offset + at_place * ROW_WORDS);
-    let seen = cluster_seen(cluster_at(clusters[args.clusters + chunk], place.transform));
-    // The last copies which stay are drawn at most so many times as large.
-    if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
-        return;
-    }
-    let at = atomicAdd(&work.units, 1u) * 2u;
-    work.list[at] = unit;
-    work.list[at + 1u] = bitcast<u32>(seen.pixels);
-    atomicAdd(&work.bins[bin_of(seen.pixels)], 1u);
 }
 
 // Lets the next step have at least so many workgroups. They are zero before.
@@ -122,7 +105,7 @@ fn cs_fit(@builtin(local_invocation_index) lane: u32) {
         let units = atomicLoad(&work.bins[bin]);
         if (units > 0u) {
             let part = part_of(bin_pixels(bin), factor_of(lane));
-            sum += f32(units) * part * f32(args.chunks.rows);
+            sum += f32(units) / part_listed(bin) * part * f32(args.chunks.rows);
         }
     }
     wanted[lane] = sum;
@@ -145,7 +128,7 @@ fn cs_fit(@builtin(local_invocation_index) lane: u32) {
     }
     work.thin_pixels = args.thin_pixels * factor;
     work.thin_least = least_of(factor);
-    let workgroups = (atomicLoad(&work.units) + 63u) / 64u;
+    let workgroups = (min(atomicLoad(&work.units), args.units) + 63u) / 64u;
     ask_for(workgroups);
 }
 
@@ -155,7 +138,7 @@ fn cs_spread(
     @builtin(local_invocation_index) lane: u32,
 ) {
     let entry = (id.x + id.y * WORKGROUPS_PER_ROW) * 64u + lane;
-    if (entry >= atomicLoad(&work.units)) {
+    if (entry >= min(atomicLoad(&work.units), args.units)) {
         return;
     }
     let unit = work.list[entry * 2u];
@@ -178,6 +161,7 @@ fn cs_spread(
     let far = count < clusters_each;
     let turn = turn_of(unit);
     let first = atomicAdd(&work.groups, count);
+    let known_by = unit_entry(unit);
     for (var group = 0u; group < count; group++) {
         let start = group * CLUSTER_COPIES;
         // The rank of the first row of a near group, the row of the first rank of a far
@@ -187,7 +171,7 @@ fn cs_spread(
             base = in_chunk((start + args.chunks.rows - turn) % args.chunks.rows * args.chunks.step_back);
         }
         let at = args.units * 2u + (first + group) * 3u;
-        work.list[at] = unit;
+        work.list[at] = known_by;
         work.list[at + 1u] = group | select(0u, FAR, far);
         work.list[at + 2u] = base;
     }
@@ -218,17 +202,14 @@ fn cs_copies(
         return;
     }
     let at = args.units * 2u + group * 3u;
-    let unit = work.list[at];
+    let unit = unit_of(work.list[at]);
     let which = work.list[at + 1u] & ~FAR;
     let far = (work.list[at + 1u] & FAR) != 0u;
     let base = work.list[at + 2u];
-    let at_place = unit / args.chunks.count;
-    let chunk = unit - at_place * args.chunks.count;
-    let place = row_at(args.places_offset + at_place * ROW_WORDS).transform;
     var most = 3e38;
     if (!far) {
-        let cluster = clusters[chunk * (args.chunks.rows / CLUSTER_COPIES) + which];
-        let seen = cluster_seen(cluster_at(cluster, place));
+        let cluster = clusters[unit.chunk * (args.chunks.rows / CLUSTER_COPIES) + which];
+        let seen = cluster_seen(cluster_at(cluster, unit.place));
         if (!seen.any) {
             return;
         }
@@ -236,15 +217,15 @@ fn cs_copies(
     }
     let here = which * CLUSTER_COPIES + lane;
     let other = in_chunk(base + lane * select(args.chunks.step, args.chunks.step_back, far));
-    let rank = (f32(select(other, here, far)) + offset_of(unit)) * args.chunks.share;
-    let row = chunk * args.chunks.rows + select(here, other, far);
+    let rank = (f32(select(other, here, far)) + offset_of(unit.unit)) * args.chunks.share;
+    let row = unit.chunk * args.chunks.rows + select(here, other, far);
     var found = Visible(NOT_VISIBLE, 0.0);
     if (row < args.rows && !thinned_out(rank, most)) {
-        found = copy_seen(place, row, rank);
+        found = copy_seen(unit.place, row, rank);
     }
     let taken = visible_take(lane, found.list, 1u);
     if (found.list != NOT_VISIBLE) {
-        visible_put(at_place * args.rows + row, found, taken, args.room);
+        visible_put(unit.at_place * args.rows + row, found, taken, args.room);
     }
 }
 
