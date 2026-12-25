@@ -106,6 +106,39 @@ fn passes(
     Ok(passes)
 }
 
+/// [`entries`] of `wgsl` which declares more than they use. Godot wants something for
+/// everything which is declared.
+pub(crate) fn entries_alone<const N: usize>(
+    rd: &mut Gd<RenderingDevice>,
+    name: &'static str,
+    wgsl: &str,
+    names: [&str; N],
+) -> Result<[Pass; N], ShaderError> {
+    let invalid = |message| ShaderError::Invalid {
+        node: name,
+        message,
+    };
+    let module =
+        naga::front::wgsl::parse_str(wgsl).map_err(|error| invalid(error.emit_to_string(wgsl)))?;
+    let mut passes = Vec::new();
+    for entry in names {
+        let mut module = module.clone();
+        module.entry_points.retain(|point| point.name == entry);
+        naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+        match pass(rd, name, &module, entry) {
+            Ok(pass) => passes.push(pass),
+            Err(message) => {
+                for pass in passes {
+                    let pass: Pass = pass;
+                    rd.free_rid(pass.shader);
+                }
+                return Err(invalid(message));
+            }
+        }
+    }
+    Ok(passes.try_into().ok().expect("one for each"))
+}
+
 /// A pass for each of `names`, the entry points of `wgsl`.
 pub(crate) fn entries<const N: usize>(
     rd: &mut Gd<RenderingDevice>,

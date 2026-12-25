@@ -17,7 +17,8 @@ kernel runs:
 - **What the interface shows**, like triangle counts and timings, is copied in
   the encoder of the frame, mapped without waiting and picked up some frames
   later. The bounds of the scene and the shape of copies come back that way
-  too. Until they do, the scene before is drawn as a whole.
+  too. Until they do, the scene before is drawn as a whole. So does what was clicked at
+  [in Godot](./godot.md#clicking-a-surface), only for that click.
 
 - **A number measured from a shape is no count.** Linking one to a count is an
   error, see [What a link does on its own](./one-item-per-node.md#what-a-link-does-on-its-own).

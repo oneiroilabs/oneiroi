@@ -6,6 +6,7 @@ mod images;
 mod lines;
 mod looks;
 mod passes;
+mod pick;
 mod scatter;
 pub mod shader;
 mod surface;
@@ -20,7 +21,7 @@ use godot::{
 };
 use oneiroi::{
     engine::{Engine, Instance},
-    glam::Mat4,
+    glam::{Mat4, Vec2},
     node::{Drawable, NodeRegistry, Topology},
     shaders::{
         PieceRows,
@@ -34,6 +35,7 @@ use self::{
     images::Images,
     lines::Lines,
     passes::Passes,
+    pick::Picker,
     surface::{ONLY_SCATTERED, STEPS},
     value::{Summaries, Value},
     words::Words,
@@ -58,6 +60,7 @@ pub struct SurfaceStage {
     words: Words,
     /// Of what the camera sees and of the shadows.
     cull: [Pass; 2],
+    picker: Picker,
     /// By the name of the type, `None` where Godot refused them.
     passes: HashMap<&'static str, Option<Passes>>,
     /// What makes copies on points, by the name of the type those are spread over.
@@ -111,6 +114,7 @@ impl SurfaceStage {
             cull: passes::culling(&mut rd)?,
             gather: looks::gather(&mut rd)?,
             images: Images::default(),
+            picker: Picker::default(),
             passes: HashMap::new(),
             scatters: HashMap::new(),
             shaders: HashMap::new(),
@@ -490,6 +494,35 @@ impl SurfaceStage {
         }
     }
 
+    /// Finds what is drawn at `at` in the picture of `camera` and hands the closest to
+    /// `found` some frames later, with where in the world it was hit. Lines are not found.
+    ///
+    /// This is the only thing the device is asked for: a word for each place, once for a click,
+    /// and nothing waits for it.
+    pub fn pick(
+        &mut self,
+        camera: &Gd<Camera3D>,
+        viewport: Vector2,
+        at: Vector2,
+        found: impl FnOnce(Option<(ShownId, Vector3)>) + 'static,
+    ) {
+        let scenario = camera.get_world_3d().map(|world| world.get_scenario());
+        let seen = self
+            .shown
+            .iter()
+            .filter(|(_, shown)| shown.visible && shown.scenario == scenario);
+        let seen = seen.map(|(id, _)| *id).collect();
+        let clip = clip_from_world(camera);
+        let ndc = Vec2::new(at.x / viewport.x, at.y / viewport.y) * 2.0 - 1.0;
+        let point = pick::Point {
+            clip_from_world: clip,
+            ndc: ndc * Vec2::new(1.0, -1.0),
+        };
+        let words = self.words.image();
+        self.picker
+            .pick(&mut self.rd, &self.groups, &seen, words, point, found);
+    }
+
     /// How many pieces the camera sees of everything `id` shows and what is drawn with it, how many triangles
     /// they are, and then both for the shadows. Waits for the device: for checks only.
     #[cfg(feature = "check")]
@@ -515,6 +548,7 @@ impl Drop for SurfaceStage {
             group.free(&mut self.rd);
         }
         self.words.free(&mut self.rd);
+        self.picker.free(&mut self.rd);
         let passes = self.passes.values().flatten().flat_map(Passes::each);
         let scatters = self
             .scatters

@@ -335,6 +335,22 @@ impl Runtime {
         Some((camera, viewport.get_visible_rect().size))
     }
 
+    /// Finds the node which is seen at `at` by `camera`, and calls `found` with it and where
+    /// it was hit some frames later, or with nothing.
+    pub fn pick(&mut self, camera: &Gd<Camera3D>, size: Vector2, at: Vector2, found: Callable) {
+        let nodes: HashMap<_, _> = self
+            .shown
+            .iter()
+            .map(|(node, shown)| (shown.id, *node))
+            .collect();
+        self.stage.pick(camera, size, at, move |hit| {
+            let hit = hit.and_then(|(id, at)| Some((*nodes.get(&id)?, at)));
+            // Later, as Godot is in the middle of a frame.
+            let (node, at) = hit.map_or((0, Vector3::ZERO), |(node, at)| (node.to_i64(), at));
+            found.call_deferred(&[node.to_variant(), at.to_variant()]);
+        });
+    }
+
     /// See [`SurfaceStage::drawn`].
     #[cfg(feature = "check")]
     pub fn drawn(&mut self, node: InstanceId) -> [u32; 4] {

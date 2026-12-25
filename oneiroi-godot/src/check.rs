@@ -1,6 +1,9 @@
 //! Checks what the nodes make on a device of Godot against the CPU.
 
-use godot::{classes::RenderingServer, prelude::*};
+use godot::{
+    classes::{Camera3D, RenderingServer},
+    prelude::*,
+};
 use oneiroi::{
     device::Placing,
     engine::{Engine, Executor, Instance},
@@ -18,7 +21,7 @@ use oneiroi::{
     types::Scalar,
 };
 
-use crate::{device::GodotExecutor, library::OneiroiLibrary};
+use crate::{device::GodotExecutor, library::OneiroiLibrary, runtime::Runtime};
 
 /// How large the plane of the graph `scattered` is, and how dense its points are.
 const SPREAD: (f32, f32) = (2.0, 4.0);
@@ -117,6 +120,16 @@ impl OneiroiCheck {
     }
 
     /// Where the CPU finds the points which the graph `scattered` puts spheres on.
+    /// See [`Runtime::pick`].
+    #[func]
+    fn pick(camera: Gd<Camera3D>, at: Vector2, found: Callable) {
+        let size = camera
+            .get_viewport()
+            .map(|view| view.get_visible_rect().size);
+        let size = size.expect("it is in the scene");
+        Runtime::running(|runtime| runtime.pick(&camera, size, at, found));
+    }
+
     #[func]
     fn points() -> PackedVector3Array {
         let settings = Settings {

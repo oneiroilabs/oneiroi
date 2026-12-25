@@ -12,6 +12,7 @@ mod draw;
 pub mod items;
 mod lines;
 mod lod;
+mod pick;
 mod pieces;
 mod scatter;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub use lod::{
     LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, QUAD_BINDING, draw_lod, draw_lod_with,
     draws_quads,
 };
+pub use pick::{PICK_WORK_WORDS, PickArgs, pick_pieces, picked_at};
 pub use pieces::{
     PIECE_SIZES, PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, PLACES_ACROSS, PieceRows,
     PieceShader, draw_pieces,

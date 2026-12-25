@@ -163,6 +163,7 @@ func run() -> void:
 	await names_and_copies(editor)
 	await curves(editor)
 	await handles(editor)
+	await clicks()
 
 	DirAccess.remove_absolute(FILE)
 	DirAccess.remove_absolute("res://check_editor.tscn")
@@ -454,6 +455,87 @@ func handles(editor: GraphEdit) -> void:
 	same(editor.handle_at(0), Vector2.INF, "the instance is edited again")
 
 
+# What a click in the scene picks, which Godot can't know for our nodes.
+func clicks() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	var fence: Node3D = root.get_node("Fence")
+	fence.visible = false
+	var selection := EditorInterface.get_selection()
+	var view := EditorInterface.get_editor_viewport_3d()
+	var camera := view.get_camera_3d()
+	var towards := -camera.global_basis.z
+	var middle := camera.global_position + towards * 4
+	var side := camera.global_basis.x
+	var library: Resource = ClassDB.class_call_static("OneiroiCheck", "example", "sphere")
+	var made: Array[Node3D] = []
+	for at: Vector3 in [middle - side, middle + side]:
+		var sphere: Node3D = ClassDB.instantiate("OneiroiInstance")
+		sphere.library = library
+		sphere.transform = Transform3D(Basis.from_scale(Vector3.ONE * 0.5), at)
+		root.add_child(sphere)
+		sphere.owner = root
+		made.append(sphere)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = BoxMesh.new()
+	mesh.scale = Vector3.ONE * 0.2
+	mesh.position = camera.global_position.lerp(made[1].position, 0.7)
+	root.add_child(mesh)
+	mesh.owner = root
+	await frames(60)
+
+	var corner: Vector2 = view.get_parent().get_global_rect().position
+	var seen := func(node: Node3D) -> Vector2: return corner + camera.unproject_position(node.global_position)
+	var left: Vector2 = seen.call(made[0])
+	var beside: Vector2 = seen.call(made[1]) + Vector2(seen.call(made[1]) - left) * 0.18
+	selection.clear()
+	await click_scene(left)
+	same(selection.get_selected_nodes(), [made[0]], "a click picks what is under it")
+	await click_scene(beside)
+	same(selection.get_selected_nodes(), [made[1]], "and then only the next")
+	await click_scene(seen.call(made[1]))
+	same(selection.get_selected_nodes(), [mesh], "a mesh of Godot in front is what is picked")
+	mesh.position = camera.global_position.lerp(made[1].position, 1.3)
+	await frames(5)
+	await click_scene(seen.call(made[1]))
+	same(selection.get_selected_nodes(), [made[1]], "but not one behind it")
+	await click_scene(left, true)
+	same(selection.get_selected_nodes().size(), 2, "shift adds")
+	await click_scene(left, true)
+	same(selection.get_selected_nodes(), [made[1]], "and takes away")
+	await drag(left, left + Vector2(0, 60))
+	await frames(20)
+	check(made[0] not in selection.get_selected_nodes(), "a drag is no click")
+	await click_scene(left + (left - beside) * 0.6)
+	same(selection.get_selected_nodes(), [], "beside everything nothing is picked")
+
+	made[0].set_meta("_edit_lock_", true)
+	await click_scene(left)
+	same(selection.get_selected_nodes(), [], "what is locked can't be picked")
+	made[0].remove_meta("_edit_lock_")
+	# In a group, it is the group.
+	var group := Node3D.new()
+	root.add_child(group)
+	group.owner = root
+	made[0].reparent(group)
+	made[0].owner = root
+	group.set_meta("_edit_group_", true)
+	await frames(30)
+	await click_scene(left)
+	same(selection.get_selected_nodes(), [group], "a group is picked as a whole")
+	selection.clear()
+	for node: Node in [group, made[1], mesh]:
+		node.queue_free()
+	fence.visible = true
+	await frames(5)
+
+
+func click_scene(at: Vector2, shift := false) -> void:
+	for pressed in [true, false]:
+		await press_at(at, MOUSE_BUTTON_LEFT, pressed, shift)
+	# The answer comes frames later.
+	await frames(20)
+
+
 # Which input of a node is called `text`.
 func row_named(node: GraphNode, text: String) -> int:
 	var rows := node.get_children()
@@ -464,10 +546,11 @@ func row_named(node: GraphNode, text: String) -> int:
 	return 0
 
 
-func press_at(at: Vector2, button: MouseButton, pressed: bool) -> void:
+func press_at(at: Vector2, button: MouseButton, pressed: bool, shift := false) -> void:
 	var event := InputEventMouseButton.new()
 	event.button_index = button
 	event.pressed = pressed
+	event.shift_pressed = shift
 	event.position = at
 	event.global_position = at
 	get_viewport().push_input(event)

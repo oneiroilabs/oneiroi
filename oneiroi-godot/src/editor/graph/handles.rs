@@ -203,7 +203,11 @@ impl OneiroiGraphEditor {
                     self.begin_drag();
                 }
                 self.draw_handles_again();
-                taken.unwrap_or(false)
+                let taken = taken.unwrap_or(false);
+                if !taken && !event.is_alt_pressed() {
+                    self.begin_click(view, event.get_position());
+                }
+                taken
             }
             (MouseButton::LEFT, false) if self.handles.state.is_busy() => {
                 let last =
@@ -212,6 +216,11 @@ impl OneiroiGraphEditor {
                 self.end_drag();
                 self.draw_handles_again();
                 true
+            }
+            (MouseButton::LEFT, false) => {
+                let adds = event.is_shift_pressed() || event.is_command_or_control_pressed();
+                self.end_click(camera, (view, size), event.get_position(), adds);
+                false
             }
             (MouseButton::RIGHT, true) => self.cancel_drag(),
             _ => false,
