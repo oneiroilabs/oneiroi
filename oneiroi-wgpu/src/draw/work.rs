@@ -10,13 +10,14 @@ use oneiroi_shaders::{
 
 use super::{
     DrawStage,
-    copies::CopiesAre,
+    blocks::{BlockPipelines, BlockStep},
     counts::COUNTED_WORDS,
+    cull::CullPipelines,
     lod::{Prepass, PrepassViews, ViewPrepass},
     pipelines::DrawKey,
     scatter::DISPATCH_WORDS,
     times::PassKind,
-    view::View,
+    view::{BlockWork, CullBy, CullWork, EachWork, View},
 };
 
 /// Workgroups for `count` of something, `per` in each, as many in one
@@ -30,6 +31,69 @@ pub(super) fn wrapped(count: u32, per: u32) -> (u32, u32) {
 }
 
 impl DrawStage {
+    /// Records the culling of copies one by one.
+    fn record_each<'a>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipelines: &CullPipelines,
+        works: impl Iterator<Item = &'a EachWork> + Clone,
+    ) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Oneiroi Cull"),
+            timestamp_writes: self.compute_times(PassKind::Cull, "Oneiroi Cull"),
+        });
+        for work in works.clone() {
+            if let CullBy::Clusters(clusters) = &work.by {
+                clusters.record(&mut pass, pipelines);
+            }
+        }
+        for work in works {
+            pass.set_bind_group(0, &work.bind_group, &[]);
+            match &work.by {
+                CullBy::Rows => pass.set_pipeline(&pipelines.cull),
+                CullBy::Places => pass.set_pipeline(&pipelines.cull_placed),
+                CullBy::Clusters(clusters) => {
+                    pass.set_bind_group(1, clusters.bind_group(), &[]);
+                    pass.set_pipeline(&pipelines.cull_clustered);
+                }
+            }
+            let (x, y) = wrapped(work.copies, 64);
+            pass.dispatch_workgroups(x, y, 1);
+            // A prepass reads the lists themselves.
+            if work.finishes {
+                pass.set_pipeline(&pipelines.finish);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+        }
+    }
+
+    /// Records the culling of places of blocks, each step of all of them in a pass: they
+    /// wait for the step before once, and not each for the one before it.
+    fn record_blocks<'a>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        pipelines: &BlockPipelines,
+        works: impl Iterator<Item = &'a BlockWork> + Clone,
+    ) {
+        for work in works.clone() {
+            work.clear(encoder);
+        }
+        for step in BlockStep::ALL {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(step.label()),
+                timestamp_writes: self.compute_times(PassKind::Cull, step.label()),
+            });
+            if step == BlockStep::Units {
+                for work in works.clone() {
+                    work.record_clusters(&mut pass, pipelines);
+                }
+            }
+            for work in works.clone() {
+                work.record(step, &mut pass, pipelines);
+            }
+        }
+    }
+
     /// Records what views compute before they are drawn: the culling of all of
     /// them in one pass, then each step of their LOD prepass in one pass, and the
     /// copies of what they counted. Returns whether there was any.
@@ -62,31 +126,19 @@ impl DrawStage {
             for (culling, _) in culled.clone() {
                 encoder.clear_buffer(&culling.visible, 0, Some(4 * VISIBLE_HEADER));
             }
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Oneiroi Cull"),
-                timestamp_writes: self.compute_times(PassKind::Cull, "Oneiroi Cull"),
+            let each = culled.clone().filter_map(|(_, cull)| match cull {
+                CullWork::Each(each) => Some(each),
+                CullWork::Blocks(_) => None,
             });
-            for (_, cull) in culled.clone() {
-                if let Some(clusters) = &cull.clusters {
-                    clusters.record(&mut pass, pipelines);
-                }
+            let blocks = culled.filter_map(|(_, cull)| match cull {
+                CullWork::Blocks(blocks) => Some(blocks),
+                CullWork::Each(_) => None,
+            });
+            if each.clone().next().is_some() {
+                self.record_each(encoder, pipelines, each);
             }
-            for (_, cull) in culled {
-                pass.set_bind_group(0, &cull.bind_group, &[]);
-                if let Some(clusters) = &cull.clusters {
-                    pass.set_bind_group(1, clusters.bind_group(), &[]);
-                }
-                pass.set_pipeline(match (cull.are, &cull.clusters) {
-                    (CopiesAre::Rows, None) => &pipelines.cull,
-                    (CopiesAre::Rows, Some(_)) => &pipelines.cull_clustered,
-                    (CopiesAre::Blocks, None) => &pipelines.cull_blocks,
-                    (CopiesAre::Blocks, Some(_)) => &pipelines.cull_clustered_blocks,
-                    (CopiesAre::Placed, _) => &pipelines.cull_placed,
-                });
-                let (x, y) = wrapped(cull.copies, 64);
-                pass.dispatch_workgroups(x, y, 1);
-                pass.set_pipeline(&pipelines.finish);
-                pass.dispatch_workgroups(1, 1, 1);
+            if blocks.clone().next().is_some() {
+                self.record_blocks(encoder, &pipelines.blocks, blocks);
             }
         }
 

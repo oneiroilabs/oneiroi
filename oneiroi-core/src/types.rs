@@ -362,7 +362,7 @@ pub struct CopyRow {
 /// the rows of one block only. Without any blocks (`block_rows` of zero)
 /// all rows are a single one.
 ///
-/// Many copies of many copies, like the leaves of a forest, are not written out: with
+/// Many copies of many copies are not written out: with
 /// `places` the value holds that many rows which each put a whole block somewhere, and
 /// behind them the rows of a single block. See [`CopyTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

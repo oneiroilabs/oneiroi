@@ -11,7 +11,7 @@ pub use oneiroi_shaders::items::{DrawItem, DrawItems, ItemMaterial, ShapeSummary
 use oneiroi_shaders::items::{JoinedShape, JoinedShapes, placed_alone};
 
 use crate::{
-    draw::{Blocks, CopiedShape, Copies, DrawSource, Places, Scattered},
+    draw::{CopiedShape, Copies, DrawSource, Places, Scattered},
     executor::GpuExecutor,
     images::ImageId,
 };
@@ -38,7 +38,8 @@ pub struct Placed {
     key: ContentKey,
     elements: (wgpu::Buffer, Handle),
     /// Of copies which are places of a block.
-    blocks: Option<Blocks>,
+    /// See [`Copies::places`].
+    places: u32,
     shape: Option<PlacedShape>,
     source: Option<Drawable>,
 }
@@ -119,11 +120,7 @@ impl Placed {
                     ..handle
                 },
             ),
-            blocks: (places > 0).then_some(Blocks {
-                places,
-                first: 0,
-                count: places,
-            }),
+            places,
             shape,
             source: first.source,
         })
@@ -134,28 +131,15 @@ impl Placed {
     pub fn parts(self) -> impl Iterator<Item = Self> {
         let words = Copies::MOST * CopyRow::INFO.words;
         let len = self.elements.1.len;
-        // Whole blocks, of which there are at most as many copies as in a part.
-        let blocks = self.blocks.map(|blocks| {
-            let each = len / CopyRow::INFO.words - blocks.places;
-            (blocks, (Copies::MOST / each.max(1)).max(1))
-        });
-        let parts = match (self.shape.is_some() && self.source.is_none(), blocks) {
-            (true, Some((blocks, most))) => blocks.count.div_ceil(most),
-            (true, None) => len.div_ceil(words).max(1),
-            (false, _) => 1,
+        // Places of a block are few rows for many copies, and the ones which are seen
+        // are thinned out to fit.
+        let parts = match self.is_copies() && self.places == 0 {
+            true => len.div_ceil(words).max(1),
+            false => 1,
         };
         (0..parts).map(move |part| {
             let mut placed = self.clone();
-            if let (true, Some((blocks, most))) = (parts > 1, blocks) {
-                let first = part * most;
-                let count = most.min(blocks.count - first);
-                placed.key = ContentKey::derive_slice(first, first + count, &[self.key]);
-                placed.blocks = Some(Blocks {
-                    first,
-                    count,
-                    ..blocks
-                });
-            } else if parts > 1 {
+            if parts > 1 {
                 let start = part * words;
                 let end = len.min(start + words);
                 placed.key = ContentKey::derive_slice(start, end, &[self.key]);
@@ -192,7 +176,7 @@ impl Placed {
             }),
             None => DrawSource::Copies(Copies {
                 rows: (page, *handle),
-                blocks: self.blocks,
+                places: self.places,
                 shape,
                 min_pixels: MIN_PIXELS,
                 key: Some((self.key, known_by)),

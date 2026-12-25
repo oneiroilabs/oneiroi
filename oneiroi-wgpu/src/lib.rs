@@ -8,7 +8,7 @@ mod timestamps;
 
 pub use background::PipelineCache;
 pub use draw::{
-    AutoDetail, Blocks, CopiedShape, Copies, CopiesKey, DrawSource, DrawStage, DrawView, HostLight,
+    AutoDetail, CopiedShape, Copies, CopiesKey, DrawSource, DrawStage, DrawView, HostLight,
     PassKind, PassTime, Places, Scattered, SharedMaterial, SharedPipelines, ViewMaterial,
     ViewSlice,
 };
