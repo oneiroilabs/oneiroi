@@ -127,6 +127,21 @@ impl<H: Host> Document<H> {
         }
     }
 
+    /// The numbers `target` holds as they are, also of an input to pick from, if numbers
+    /// can be typed into it.
+    pub fn words(&self, target: &Target) -> Option<Vec<u32>> {
+        self.typed(target).map(|(.., words)| words)
+    }
+
+    /// Makes `target` hold `words`, for an editor with fields of its own. Returns
+    /// whether they are elements of its type, and as many as it takes.
+    pub fn set_words(&mut self, target: &Target, words: &[u32]) -> bool {
+        match self.typed(target) {
+            Some((ty, cardinality, _)) => self.store(target, ty, cardinality, words),
+            None => false,
+        }
+    }
+
     /// Makes `target` hold `words`. Returns whether they are elements of its
     /// type, and as many as it takes.
     fn store(

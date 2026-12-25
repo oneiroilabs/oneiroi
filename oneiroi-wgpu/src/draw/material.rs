@@ -6,7 +6,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use oneiroi_core::{
     background::Background,
-    material::{AlphaMode, Faces, Generated, MaterialSettings},
+    material::{AlphaMode, Faces, Generated, MaterialSettings, reads_coordinates},
     node::{Drawable, Topology},
     store::Handle,
 };
@@ -76,6 +76,8 @@ pub struct ViewMaterial<'a> {
 pub(super) struct UsedMaterial {
     pub(super) wgsl: Arc<str>,
     pub(super) structure: u64,
+    /// See [`reads_coordinates`].
+    reads_coordinates: bool,
     pub(super) settings: MaterialSettings,
     pub(super) constants: Vec<(wgpu::Buffer, Handle)>,
     pub(super) images: Vec<ImageId>,
@@ -177,6 +179,7 @@ impl UsedMaterial {
         if self.structure != material.structure {
             self.wgsl = material.wgsl.clone();
             self.structure = material.structure;
+            self.reads_coordinates = reads_coordinates(material.wgsl);
         }
         self.settings = material.settings;
         self.constants.clear();
@@ -194,6 +197,7 @@ impl UsedMaterial {
         let mut used = Self {
             wgsl: material.wgsl.clone(),
             structure: material.structure,
+            reads_coordinates: reads_coordinates(material.wgsl),
             settings: material.settings,
             constants: Vec::new(),
             images: Vec::new(),
@@ -238,6 +242,11 @@ impl UsedMaterial {
             table.extend(self.images.iter().map(|image| [image.index(), 0, 0, 0]));
         }
         true
+    }
+
+    /// Whether what is drawn with it has something laid along its surface.
+    pub(super) fn laid(used: Option<&Self>) -> bool {
+        used.is_some_and(|used| used.reads_coordinates)
     }
 
     /// Whether the camera may skip what faces away from it.

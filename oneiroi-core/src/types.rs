@@ -366,6 +366,8 @@ pub struct CopyRow {
 /// themselves, whose rows are in front of theirs. See [`CopyTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CopyTotal {
+    /// Of all copies. `u32::MAX` if there are more: a billion bricks of a dozen elements
+    /// are drawn all the same, only nothing can repeat the brick for each of them.
     pub elements: u32,
     pub block_rows: u32,
     pub block_elements: u32,

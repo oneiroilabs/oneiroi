@@ -191,7 +191,7 @@ impl DrawStage {
         // Copies on points are copies whose rows the view makes.
         let made;
         let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
-        let copied = match &source {
+        let mut copied = match &source {
             DrawSource::Elements(..) => None,
             DrawSource::Copies(copies) => {
                 Some(Copied::of(copies, words, false, preparing.auto().is_some()))
@@ -210,6 +210,10 @@ impl DrawStage {
             }
             DrawSource::Places(places) => Some(Copied::placed(places)),
         };
+        if let Some(copied) = &mut copied {
+            let laid = UsedMaterial::laid(self.used(index));
+            copied.detail = copied.detail.map(|detail| detail.drawn_with(laid));
+        }
         let (page, elements) = source.elements();
         let count = match &copied {
             Some(copied) if copied.slots == 0 => 0,
