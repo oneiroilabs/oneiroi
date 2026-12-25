@@ -1,0 +1,400 @@
+//! Culling copies which are places of a block, whatever they are of: chunks of a block
+//! first, and then only as many copies as there is room for.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use oneiroi_core::wgsl::ShaderError;
+use oneiroi_shaders::{
+    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, Sight, block_list_words,
+};
+
+use super::{
+    DrawStage,
+    bound::whole,
+    clusters::CopiesKey,
+    copies::Copied,
+    cull::thin_pixels,
+    grids::{Grids, NO_GRIDS, most_looked_at},
+    prepare::Preparing,
+    uniforms::UniformSlot,
+    view::{BlockKey, BlockWork, Draw},
+    work::wrapped,
+};
+use crate::background::PipelineCache;
+
+/// How many copies of one value a view draws at most, if they are places of a block:
+/// where more are seen, they are thinned out earlier. The number is what fits into 8 MiB,
+/// with four words for each and the header of the lists. A picture of 2560 by 1440 is
+/// covered more than twice by as many copies of the 6 pixels they are thinned out from
+/// without that.
+pub(super) const MOST_SEEN: u32 = (1 << 19) - 1;
+
+/// See [`cull_blocks`](oneiroi_shaders::cull_blocks).
+#[derive(Clone)]
+pub(super) struct BlockPipelines {
+    layout: wgpu::BindGroupLayout,
+    dispatch_layout: wgpu::BindGroupLayout,
+    find_layout: wgpu::BindGroupLayout,
+    find_clusters: wgpu::ComputePipeline,
+    find_chunks: wgpu::ComputePipeline,
+    units: wgpu::ComputePipeline,
+    fit: wgpu::ComputePipeline,
+    spread: wgpu::ComputePipeline,
+    copies: wgpu::ComputePipeline,
+    finish: wgpu::ComputePipeline,
+}
+
+/// What a view needs to cull places of a block, besides its
+/// [`Culling`](super::cull::Culling).
+pub(super) struct Blocks {
+    /// The clusters of the block and of its chunks.
+    clusters: wgpu::Buffer,
+    /// What `clusters` were found of, and whether that was recorded. A view finds its
+    /// own: that is a workgroup for 64 rows of a single block.
+    of: Option<CopiesKey>,
+    found: Arc<AtomicBool>,
+    work: wgpu::Buffer,
+    /// The arguments `cs_fit` writes for `cs_spread`, and that for `cs_copies`.
+    dispatches: [Dispatch; 2],
+}
+
+/// The arguments of an indirect dispatch, and what the step before writes them by.
+#[derive(Clone)]
+pub(super) struct Dispatch {
+    args: wgpu::Buffer,
+    write: wgpu::BindGroup,
+}
+
+impl Dispatch {
+    fn new(device: &wgpu::Device, pipelines: &BlockPipelines) -> Self {
+        let args = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Oneiroi Block Dispatch"),
+            size: 3 * 4,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let write = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Oneiroi Block Dispatch"),
+            layout: &pipelines.dispatch_layout,
+            entries: &[whole(0, &args)],
+        });
+        Self { args, write }
+    }
+}
+
+impl Blocks {
+    fn new(device: &wgpu::Device, pipelines: &BlockPipelines) -> Self {
+        Self {
+            clusters: Self::storage(device, "Oneiroi Block Clusters", 1),
+            of: None,
+            found: Default::default(),
+            work: Self::storage(device, "Oneiroi Block Work", 1),
+            dispatches: std::array::from_fn(|_| Dispatch::new(device, pipelines)),
+        }
+    }
+
+    fn storage(device: &wgpu::Device, label: &str, words: u64) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: words * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn fit(&mut self, device: &wgpu::Device, clusters: u32, units: u32, room: u32) {
+        let clusters = u64::from(clusters) * CLUSTER_WORDS;
+        if self.clusters.size() < clusters * 4 {
+            let words = clusters.next_power_of_two();
+            self.clusters = Self::storage(device, "Oneiroi Block Clusters", words);
+            self.of = None;
+        }
+        let work = BLOCK_CLEARED + block_list_words(units, room);
+        if self.work.size() < work * 4 {
+            // Places are often added a few at a time.
+            self.work = Self::storage(device, "Oneiroi Block Work", work + work / 4);
+        }
+    }
+}
+
+impl BlockPipelines {
+    pub(super) fn new(device: &wgpu::Device, cache: Option<&PipelineCache>) -> Self {
+        let module = |wgsl: Result<String, ShaderError>| {
+            let wgsl = wgsl.expect("the shader is valid, a test checks it");
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Oneiroi Blocks"),
+                source: wgpu::ShaderSource::Wgsl((&*wgsl).into()),
+            });
+            (wgsl, module)
+        };
+        let blocks = module(oneiroi_shaders::cull_blocks());
+        let find = module(oneiroi_shaders::block_clusters());
+        let layout = |label, entries: &[(u32, wgpu::BufferBindingType)]| {
+            let entries: Vec<_> = entries
+                .iter()
+                .map(|&(binding, ty)| wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                })
+                .collect();
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &entries,
+            })
+        };
+        const READ: wgpu::BufferBindingType = wgpu::BufferBindingType::Storage { read_only: true };
+        const WRITE: wgpu::BufferBindingType =
+            wgpu::BufferBindingType::Storage { read_only: false };
+        const UNIFORM: wgpu::BufferBindingType = wgpu::BufferBindingType::Uniform;
+        let all = [
+            (0, READ),
+            (1, UNIFORM),
+            (2, READ),
+            (3, WRITE),
+            (4, WRITE),
+            (5, WRITE),
+            (6, READ),
+        ];
+        let find_layout = layout(
+            "Oneiroi Block Clusters",
+            &[(0, READ), (1, UNIFORM), (2, READ), (6, WRITE)],
+        );
+        let dispatch_layout = layout("Oneiroi Block Dispatch", &[(0, WRITE)]);
+        let layout = layout("Oneiroi Blocks", &all);
+        let pipeline = |(wgsl, module): &(String, wgpu::ShaderModule),
+                        layouts: &[Option<&wgpu::BindGroupLayout>],
+                        entry| {
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(entry),
+                bind_group_layouts: layouts,
+                immediate_size: 0,
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: cache.map(|cache| cache.get((&**wgsl, entry))),
+            })
+        };
+        let with_dispatch = [Some(&layout), Some(&dispatch_layout)];
+        Self {
+            find_clusters: pipeline(&find, &[Some(&find_layout)], "cs_clusters"),
+            find_chunks: pipeline(&find, &[Some(&find_layout)], "cs_chunks"),
+            units: pipeline(&blocks, &[Some(&layout)], "cs_units"),
+            fit: pipeline(&blocks, &with_dispatch, "cs_fit"),
+            spread: pipeline(&blocks, &with_dispatch, "cs_spread"),
+            copies: pipeline(&blocks, &[Some(&layout)], "cs_copies"),
+            finish: pipeline(&blocks, &[Some(&layout)], "cs_finish"),
+            layout,
+            dispatch_layout,
+            find_layout,
+        }
+    }
+}
+
+impl BlockWork {
+    /// Finds the clusters, if nothing did before.
+    pub(super) fn record_clusters(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        pipelines: &BlockPipelines,
+    ) {
+        let Some((find, found)) = &self.find else {
+            return;
+        };
+        if found.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        pass.set_bind_group(0, find, &[]);
+        pass.set_pipeline(&pipelines.find_clusters);
+        let (x, y) = wrapped(self.clusters, 1);
+        pass.dispatch_workgroups(x, y, 1);
+        pass.set_pipeline(&pipelines.find_chunks);
+        pass.dispatch_workgroups(self.chunks.div_ceil(64), 1, 1);
+    }
+
+    pub(super) fn clear(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.clear_buffer(&self.work, 0, Some(BLOCK_CLEARED * 4));
+        for dispatch in &self.dispatches {
+            encoder.clear_buffer(&dispatch.args, 0, None);
+        }
+    }
+
+    /// Records step `step` of the culling. Each reads what the one before wrote, so all
+    /// views go through one of them together in a pass.
+    pub(super) fn record(
+        &self,
+        step: BlockStep,
+        pass: &mut wgpu::ComputePass<'_>,
+        pipelines: &BlockPipelines,
+    ) {
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        let [spread, copies] = &self.dispatches;
+        match step {
+            BlockStep::Units => {
+                pass.set_pipeline(&pipelines.units);
+                let (x, y) = wrapped(self.units, 64);
+                pass.dispatch_workgroups(x, y, 1);
+            }
+            BlockStep::Fit => {
+                pass.set_bind_group(1, &spread.write, &[]);
+                pass.set_pipeline(&pipelines.fit);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            BlockStep::Spread => {
+                pass.set_bind_group(1, &copies.write, &[]);
+                pass.set_pipeline(&pipelines.spread);
+                pass.dispatch_workgroups_indirect(&spread.args, 0);
+            }
+            BlockStep::Copies => {
+                pass.set_pipeline(&pipelines.copies);
+                pass.dispatch_workgroups_indirect(&copies.args, 0);
+                if self.finishes {
+                    pass.set_pipeline(&pipelines.finish);
+                    pass.dispatch_workgroups(1, 1, 1);
+                }
+            }
+        }
+    }
+}
+
+/// The steps of culling places of a block, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BlockStep {
+    Units,
+    Fit,
+    Spread,
+    Copies,
+}
+
+impl BlockStep {
+    pub(super) const ALL: [Self; 4] = [Self::Units, Self::Fit, Self::Spread, Self::Copies];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Units => "Oneiroi Cull Units",
+            Self::Fit => "Oneiroi Cull Fit",
+            Self::Spread => "Oneiroi Cull Spread",
+            Self::Copies => "Oneiroi Cull Copies",
+        }
+    }
+}
+
+/// How many copies a view keeps room for of a block of `rows` rows in `places` places:
+/// at most `most`, but for all where that is less.
+pub(super) fn room_for(places: u32, rows: u32, most: u32) -> u32 {
+    let chunks = BlockChunks::of(rows);
+    let units = u64::from(places) * u64::from(chunks.count);
+    // As `cs_fit` counts them if none is thinned out, with some room to spare.
+    let all = units * u64::from(chunks.rows) * 20 / 19 + 1;
+    all.min(u64::from(most)) as u32
+}
+
+impl DrawStage {
+    /// What finds the ones worth drawing among `copied`, which are places of a block, for
+    /// `draw`.
+    pub(super) fn block_work(
+        &mut self,
+        preparing: &Preparing<'_>,
+        copied: &Copied<'_>,
+        grids: Option<&Grids>,
+        draw: &Draw,
+    ) -> BlockWork {
+        let index = preparing.index;
+        let device = preparing.device;
+        let block = copied.rows_each;
+        let chunks = BlockChunks::of(block);
+        let units = copied.count / block.max(1) * chunks.count;
+        let clusters = block.div_ceil(CLUSTER_COPIES);
+        let args = BlockArgs {
+            view_projection: preparing.view.view_projection.to_cols_array_2d(),
+            sight: Sight::of(preparing.view.view_projection),
+            grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
+            most_looked_at: most_looked_at(copied, grids),
+            viewport: preparing.viewport(),
+            min_pixels: copied.min_pixels,
+            thin_pixels: thin_pixels(preparing, copied),
+            rows_offset: copied.rows.1,
+            rows: block,
+            places_offset: copied.places_offset,
+            room: copied.room,
+            slots: copied.slots,
+            vertices: draw.vertices(),
+            units,
+            clusters,
+            chunks,
+            _padding: [0; 3],
+        };
+        let args = self.set_args(index, UniformSlot::Cull, &args);
+        let pipelines = &self.cull.as_ref().expect("the view waited for it").blocks;
+        let slot = &mut self.views[index];
+        let culling = slot.culling.as_ref().expect("made with the copies");
+        let blocks = slot
+            .blocks
+            .get_or_insert_with(|| Blocks::new(device, pipelines));
+        blocks.fit(device, clusters + chunks.count, units, copied.room);
+        if copied.key.is_none() || blocks.of != copied.key {
+            blocks.of = copied.key;
+            blocks.found = Default::default();
+        }
+        let find = (!blocks.found.load(Ordering::Relaxed)).then(|| {
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Oneiroi Block Clusters"),
+                layout: &pipelines.find_layout,
+                entries: &[
+                    copied.rows.0.entry(0),
+                    args.entry(1),
+                    whole(2, &culling.spheres),
+                    whole(6, &blocks.clusters),
+                ],
+            });
+            (bind_group, blocks.found.clone())
+        });
+        let key = BlockKey {
+            rows: copied.rows.0.clone(),
+            args,
+            spheres: culling.spheres.clone(),
+            visible: culling.visible.clone(),
+            work: blocks.work.clone(),
+            clusters: blocks.clusters.clone(),
+        };
+        let bind_group = slot.blocks_bound.get(key, &mut self.bind_groups, |key| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Oneiroi Blocks"),
+                layout: &pipelines.layout,
+                entries: &[
+                    key.rows.entry(0),
+                    key.args.entry(1),
+                    whole(2, &key.spheres),
+                    whole(3, &key.visible),
+                    whole(4, &culling.indirect),
+                    whole(5, &key.work),
+                    whole(6, &key.clusters),
+                ],
+            })
+        });
+        BlockWork {
+            bind_group,
+            find,
+            work: blocks.work.clone(),
+            dispatches: blocks.dispatches.clone(),
+            units,
+            clusters,
+            chunks: chunks.count,
+            finishes: draw.is_fixed(),
+        }
+    }
+}

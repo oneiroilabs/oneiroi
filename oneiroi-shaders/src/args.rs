@@ -1,6 +1,8 @@
 //! The uniforms of the draw shaders, as the backends which bind them
 //! lay them out.
 
+use std::sync::LazyLock;
+
 use super::MAX_LOD_LEVEL;
 
 /// The uniform of a [`DrawShader`](super::DrawShader).
@@ -192,9 +194,128 @@ pub struct CullArgs {
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
-    /// [`share_of`] `rows_each`.
-    pub share: f32,
+    pub _padding: u32,
     pub sight: Sight,
+}
+
+/// The uniform of [`cull_blocks`](super::cull_blocks).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BlockArgs {
+    /// Column-major, as WGSL wants it.
+    pub view_projection: [[f32; 4]; 4],
+    pub sight: Sight,
+    /// See [`CullArgs::grid_scales`].
+    pub grid_scales: [f32; LOD_GRIDS as usize],
+    /// See [`CullArgs::most_looked_at`].
+    pub most_looked_at: u32,
+    /// The size in pixels of what is drawn into.
+    pub viewport: [f32; 2],
+    /// Copies smaller than this many pixels across are not drawn.
+    pub min_pixels: f32,
+    /// See [`CullArgs::thin_pixels`]: where there is no room, larger ones are thinned out.
+    pub thin_pixels: f32,
+    /// The word the rows of the block start at in their page, and how many there are.
+    pub rows_offset: u32,
+    pub rows: u32,
+    /// The word the first place starts at in the same page.
+    pub places_offset: u32,
+    /// How many copies are drawn at most.
+    pub room: u32,
+    /// See [`CullArgs::slots`] and [`CullArgs::vertices`].
+    pub slots: u32,
+    pub vertices: u32,
+    /// How many chunks all places have together.
+    pub units: u32,
+    /// How many clusters the block has: those of the chunks are behind them.
+    pub clusters: u32,
+    pub chunks: BlockChunks,
+    pub _padding: [u32; 3],
+}
+
+/// How a block of copies is cut into chunks, which [`cull_blocks`](super::cull_blocks)
+/// looks at first, and in which order the copies of one are thinned out.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct BlockChunks {
+    /// How many there are.
+    pub count: u32,
+    /// How many rows each has, whole [clusters](CLUSTER_COPIES). The last ones of the last
+    /// chunk may be beyond the block.
+    pub rows: u32,
+    /// [`share_of`] `rows`.
+    pub share: f32,
+    /// Row `i` of a chunk is copy `i * step % rows` to stay, and copy `i` is row
+    /// `i * step_back % rows`.
+    pub step: u32,
+    pub step_back: u32,
+}
+
+impl BlockChunks {
+    /// A sixteenth of them is a cluster, and that is the least which stays of far ones
+    /// as long as there is room. Smaller chunks are looked at more often, larger ones
+    /// say less of where their copies are.
+    pub const MOST: u32 = 2048;
+
+    /// The chunks of a block of `rows` rows.
+    pub fn of(rows: u32) -> Self {
+        let count = rows.div_ceil(Self::MOST).max(1);
+        let rows = rows.div_ceil(count).max(1).next_multiple_of(CLUSTER_COPIES);
+        let (step, step_back) = STEPS[(rows / CLUSTER_COPIES) as usize - 1];
+        Self {
+            count,
+            rows,
+            share: share_of(rows),
+            step,
+            step_back,
+        }
+    }
+}
+
+/// [`BlockChunks::step`] and [`BlockChunks::step_back`] for chunks of 1, 2 and more
+/// clusters.
+static STEPS: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
+    let steps = |rows: u32| {
+        // Those which stay are `step_back` apart, over and over around the chunk. How
+        // evenly any number of them is spread follows from the quotients Euclid finds of
+        // it and `rows`: small ones are best, all 1 for the golden ratio. `None` if some
+        // rows never have their turn.
+        let worst = |step: u32| {
+            let (mut a, mut b, mut worst) = (rows, step, 0);
+            while b != 0 {
+                worst = worst.max(a / b);
+                (a, b) = (b, a % b);
+            }
+            (a == 1).then_some(worst)
+        };
+        let step_back = (rows / 2..rows)
+            .filter_map(|step| Some((worst(step)?, step)))
+            .min()
+            .expect("the last one shares no factor")
+            .1;
+        let step = (1..rows)
+            .find(|step| step * step_back % rows == 1)
+            .expect("it shares no factor");
+        (step, step_back)
+    };
+    let clusters = 1..=BlockChunks::MOST / CLUSTER_COPIES;
+    clusters
+        .map(|clusters| steps(clusters * CLUSTER_COPIES))
+        .collect()
+});
+
+/// How many sizes [`cull_blocks`](super::cull_blocks) tells apart.
+pub const BLOCK_BINS: u32 = 64;
+
+/// How many words of what [`cull_blocks`](super::cull_blocks) keeps between its steps are
+/// zero before, and are there besides its list.
+pub const BLOCK_CLEARED: u64 = 5 + BLOCK_BINS as u64;
+
+/// How many words the list of [`cull_blocks`](super::cull_blocks) takes for `units` units
+/// if `room` copies are drawn at most.
+pub fn block_list_words(units: u32, room: u32) -> u64 {
+    let groups = u64::from(room.div_ceil(CLUSTER_COPIES)) + u64::from(units);
+    u64::from(units) * 2 + groups * 3
 }
 
 /// What culling asks about every sphere, of the matrix which is the same for all: found

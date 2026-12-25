@@ -16,7 +16,7 @@ use oneiroi_core::{
 };
 
 use super::{
-    AROUND, CLUSTER_COPIES, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER,
+    AROUND, BLOCK_BINS, CLUSTER_COPIES, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER,
     WORKGROUPS_PER_ROW,
 };
 
@@ -49,6 +49,8 @@ const THIN: &str = include_str!("wgsl/thin.wgsl");
 const CLUSTER: &str = include_str!("wgsl/cluster.wgsl");
 const CLUSTER_FIND: &str = include_str!("wgsl/cluster_find.wgsl");
 const CLUSTER_SEEN: &str = include_str!("wgsl/cluster_seen.wgsl");
+const CHUNK_FIND: &str = include_str!("wgsl/chunk_find.wgsl");
+const BLOCKS: &str = include_str!("wgsl/blocks.wgsl");
 /// The lists of visible copies, see [`VISIBLE_HEADER`].
 pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
 const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
@@ -329,9 +331,16 @@ fn copy_row(index: u32) -> {row} {{
     if (block == 0u) {{
         return copy_row_at(copy_args.rows_offset + index * {row_words}u);
     }}
-    let at = u32((f32(index) + 0.5) * copy_args.share);
+    // Off by one at most, as there may be more copies than an `f32` counts exactly.
+    var at = u32(f32(index) * copy_args.share);
+    var within = index - at * block;
+    if (within >= block) {{
+        let over = within < 0x80000000u;
+        at = select(at - 1u, at + 1u, over);
+        within = select(within + block, within - block, over);
+    }}
     let place = copy_row_at(copy_args.places_offset + at * {row_words}u);
-    let row = copy_row_at(copy_args.rows_offset + (index - at * block) * {row_words}u);
+    let row = copy_row_at(copy_args.rows_offset + within * {row_words}u);
     return {row}(similarity_then(place.transform, row.transform), row.group, 0u);
 }}
 
@@ -503,11 +512,6 @@ pub enum Culled {
     Rows,
     /// Rows whose [`clusters`] were found: whole ones are left out at once.
     Clustered,
-    /// Copies which are places of a block, see
-    /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places).
-    Blocks,
-    /// Those, with their [`clusters`].
-    ClusteredBlocks,
     /// Values in many places, see [`Place`].
     Placed,
 }
@@ -524,7 +528,7 @@ pub enum Culled {
 /// whose words are zero before), 4 the indirect buffer, 5 the
 /// table of values in many places, see [`Place`], which only the shader of
 /// [`Culled::Placed`] copies reads. In group 1, binding 0 are the clusters which
-/// [`clusters`] finds, for [`Culled::Clustered`] ones and blocks. Each has a shader of its own, so that
+/// [`clusters`] finds, for [`Culled::Clustered`] ones. Each has a shader of its own, so that
 /// others are culled with fewer registers and no wait for what they have not.
 ///
 /// Entry points: `cs_cull`, `ceil(rows / 64)` workgroups, wrapped at
@@ -547,15 +551,45 @@ pub fn cull_around() -> Result<String, ShaderError> {
 }
 
 /// How `cs_cull` finds how far away a copy is, `depth`, and `across`, how much of half
-/// the height of the screen something of length 1 takes at a depth of 1.
+/// the height of the screen something of length 1 takes at a depth of 1, and whether all
+/// of the copy is `in_front`. Without perspective everything is at a depth of 1.
 const SEEN_FROM_FRONT: &str = "    if (outside(seen_at, radius)) {
         return none;
     }
     // How large it is on screen, where its center is in front.
     let depth = seen_at.z;
-    let across = args.sight.lengths.y;";
+    let across = args.sight.lengths.y;
+    let in_front = depth > radius * args.sight.lengths.z;";
 const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(args.view_projection, center);
-    let across = args.sight.lengths.y;";
+    let across = args.sight.lengths.y;
+    let in_front = depth > radius;";
+
+/// `visible_of`: whether something is drawn, and how, of which `radius` around `center` is
+/// a sphere, `scale` times as large as its shape. `place` says when it is thinned out,
+/// see `thin.wgsl`.
+fn visible_of(sight: &str) -> String {
+    format!(
+        "{PCG}
+{THIN}
+const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
+{VISIBLE}
+fn visible_of(center: vec3<f32>, radius: f32, scale: f32, place: f32) -> Visible {{
+    let none = Visible(NOT_VISIBLE, 0.0);
+    let seen_at = sight_of(center);
+{sight}
+    var size = 1.0;
+    if (in_front) {{
+        let pixels = radius * across / depth * args.viewport.y;
+        size = thinned_size(place, pixels);
+        if (size <= 0.0 || pixels * size < args.min_pixels) {{
+            return none;
+        }}
+    }}
+    return Visible(visible_list(seen_at, radius * size, scale * size), size);
+}}
+"
+    )
+}
 
 fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
     let row = &CopyRow::INFO;
@@ -569,18 +603,21 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
     // The cluster of a workgroup is found with nothing but its number, so it is
     // read and looked at once for all of its threads.
     let (binding, seen, cluster, parameter, argument, leave_out) = match culled {
-        Culled::Rows | Culled::Blocks | Culled::Placed => ("", "", "", "", "", ""),
-        Culled::Clustered | Culled::ClusteredBlocks => (
+        Culled::Rows | Culled::Placed => ("", "", "", "", "", ""),
+        Culled::Clustered => (
             "@group(1) @binding(0) var<storage, read> clusters: array<Cluster>;",
             CLUSTER_SEEN,
-            "    let cluster = cluster_seen(workgroup);
+            "    var cluster = NOT_IN_A_CLUSTER;
+    if (index - lane < args.rows) {
+        cluster = cluster_seen(clusters[workgroup]);
+    }
     if (!cluster.any) {
         return;
     }
 ",
             ", cluster: ClusterSeen",
             ", cluster",
-            "    if (thinned_out(at, cluster.pixels)) {
+            "    if (thinned_out(thin_place(at), cluster.pixels)) {
         return none;
     }
 ",
@@ -608,19 +645,6 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
     radius *= place.growth;
     scale *= place.growth;",
         ),
-        Culled::Blocks | Culled::ClusteredBlocks => (
-            format!(
-                "    let at = index;
-{leave_out}    // See `share_of`: a whole division takes a fifth of what is left to do.
-    let tree = u32((f32(at) + 0.5) * args.share);
-    let place = row_at(args.places_offset + tree * {0}u);
-    let row = row_at(args.rows_offset + (at - tree * args.rows_each) * {0}u);
-    let t = place.transform;
-    let group = row.group;",
-                row.words
-            ),
-            "",
-        ),
         Culled::Rows | Culled::Clustered => (
             format!(
                 "    let at = index;
@@ -632,29 +656,24 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
             "",
         ),
     };
-    // Where the row puts its sphere in the block, before the place does.
-    let (sphere, within, center) = match culled {
-        Culled::Rows | Culled::Clustered | Culled::Placed => {
-            ("let sphere = spheres[group];", "", center)
-        }
-        Culled::Blocks | Culled::ClusteredBlocks => (
-            "var sphere = spheres[group];",
-            "    sphere = sphere_within(row.transform, sphere);\n",
-            "    scale *= abs(row.transform.scale);",
-        ),
-    };
     cull_inputs(out, row);
+    let visible_of = visible_of(sight);
     let _ = writeln!(
         out,
         "@group(0) @binding(3) var<storage, read_write> visible: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> indirect: array<u32>;
 {binding}
 
-{PCG}
+fn thin_pixels() -> f32 {{
+    return args.thin_pixels;
+}}
+
+fn thin_least() -> f32 {{
+    return THIN_LEAST;
+}}
+
 {view}
-{THIN}
-const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
-{VISIBLE}
+{visible_of}
 {seen}
 // Whether copy `index` is drawn, and how.
 fn look_for(index: u32{parameter}) -> Visible {{
@@ -663,29 +682,18 @@ fn look_for(index: u32{parameter}) -> Visible {{
         return none;
     }}
 {find}
-    {sphere}
+    let sphere = spheres[group];
     if (sphere.w < 0.0) {{
         // An empty group: there is nothing to draw.
         return none;
     }}
-{within}    let around = copy_sphere(t, sphere);
+    let around = copy_sphere(t, sphere);
     var center = around.xyz;
     var radius = around.w;
     // How much larger it is than its shape.
     var scale = abs(t.scale);
 {center}
-    let seen_at = sight_of(center);
-{sight}
-    var size = 1.0;
-    if (depth > radius) {{
-        let pixels = radius * across / depth * args.viewport.y;
-        size = thinned_size(at, pixels);
-        if (size <= 0.0 || pixels * size < args.min_pixels) {{
-            return none;
-        }}
-    }}
-    let list = visible_list(seen_at, radius * size, scale * size);
-    return Visible(list, size);
+    return visible_of(center, radius, scale, thin_place(at));
 }}
 
 @compute @workgroup_size(64)
@@ -733,16 +741,23 @@ struct CullArgs {{
     slots: u32,
     vertices: u32,
     thin_pixels: f32,
-    // Of values in many places, or copies which are places of a block.
+    // Of values in many places.
     places_offset: u32,
     values_offset: u32,
     rows_each: u32,
-    share: f32,
     sight: Sight,
 }}
 
-@group(0) @binding(0) var<storage, read> page: array<u32>;
-@group(0) @binding(1) var<uniform> args: CullArgs;
+@group(0) @binding(1) var<uniform> args: CullArgs;"
+    );
+    row_inputs(out, row);
+}
+
+/// The rows of copies and the spheres around their shape, bindings 0 and 2.
+fn row_inputs(out: &mut String, row: &TypeInfo) {
+    let _ = writeln!(
+        out,
+        "@group(0) @binding(0) var<storage, read> page: array<u32>;
 @group(0) @binding(2) var<storage, read> spheres: array<vec4<f32>>;
 
 const WORKGROUPS_PER_ROW: u32 = {WORKGROUPS_PER_ROW}u;
@@ -759,6 +774,102 @@ fn row_at(base: u32) -> {name} {{
         name = row.wgsl,
         read = read_element(row, "page", "base"),
     );
+}
+
+/// What the shaders of copies which are places of a block read: like [`cull_inputs`].
+fn block_inputs(out: &mut String, row: &TypeInfo) {
+    let _ = writeln!(
+        out,
+        "{FRUSTUM}
+struct BlockChunks {{
+    count: u32,
+    rows: u32,
+    share: f32,
+    step: u32,
+    step_back: u32,
+}}
+
+struct BlockArgs {{
+    view_projection: mat4x4<f32>,
+    sight: Sight,
+    grid_scales: vec3<f32>,
+    most_looked_at: u32,
+    viewport: vec2<f32>,
+    min_pixels: f32,
+    thin_pixels: f32,
+    rows_offset: u32,
+    rows: u32,
+    places_offset: u32,
+    room: u32,
+    slots: u32,
+    vertices: u32,
+    units: u32,
+    clusters: u32,
+    chunks: BlockChunks,
+}}
+
+@group(0) @binding(1) var<uniform> args: BlockArgs;"
+    );
+    row_inputs(out, row);
+}
+
+/// The shader which culls copies which are places of a block, see
+/// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places), and finds from which
+/// size on they are thinned out so that those which are drawn fit into
+/// [`BlockArgs::room`](super::BlockArgs::room).
+///
+/// Bound in group 0: bindings 0 and 2 to 4 are those of [`cull`], 1 a uniform
+/// [`BlockArgs`](super::BlockArgs), 5 what it keeps between its steps, of which the first
+/// [`BLOCK_CLEARED`](super::BLOCK_CLEARED) words are zero before, and 6 what
+/// [`block_clusters`] found. In group 1, binding 0 are the arguments of the
+/// dispatch of the next step, three words which are zero before.
+///
+/// Entry points, each in a pass of its own as it reads what the one before wrote:
+/// `cs_units`, `ceil(units / 64)` workgroups, wrapped at [`WORKGROUPS_PER_ROW`], `cs_fit`,
+/// a single one, `cs_spread` and `cs_copies`, by the arguments of the one before. For a
+/// draw which does not look at patches `cs_finish` writes its arguments, a single one.
+pub fn cull_blocks() -> Result<String, ShaderError> {
+    let row = &CopyRow::INFO;
+    let mut wgsl = String::new();
+    declare(&mut wgsl, &mut Vec::new(), row);
+    block_inputs(&mut wgsl, row);
+    let _ = writeln!(
+        wgsl,
+        "@group(0) @binding(3) var<storage, read_write> visible: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read_write> indirect: array<u32>;
+
+const BINS: u32 = {BLOCK_BINS}u;
+{}
+{CLUSTER_SEEN}
+{BLOCKS}",
+        visible_of(SEEN_FROM_FRONT)
+    );
+    validate("blocks", &wgsl)?;
+    Ok(wgsl)
+}
+
+/// Finds the clusters of a block and then one around each of its chunks, which
+/// [`cull_blocks`] looks at.
+///
+/// Bound in group 0: bindings 0 to 2 are those of [`cull_blocks`], and 6 is where they go,
+/// [`CLUSTER_WORDS`](super::CLUSTER_WORDS) each, those of the chunks last.
+///
+/// Entry points: `cs_clusters`, a workgroup for each cluster, wrapped at
+/// [`WORKGROUPS_PER_ROW`], and then `cs_chunks`, `ceil(chunks / 64)`.
+pub fn block_clusters() -> Result<String, ShaderError> {
+    let row = &CopyRow::INFO;
+    let mut wgsl = String::new();
+    declare(&mut wgsl, &mut Vec::new(), row);
+    block_inputs(&mut wgsl, row);
+    let _ = writeln!(
+        wgsl,
+        "@group(0) @binding(6) var<storage, read_write> clusters: array<Cluster>;
+
+{CLUSTER_FIND}
+{CHUNK_FIND}"
+    );
+    validate("block clusters", &wgsl)?;
+    Ok(wgsl)
 }
 
 /// Finds the clusters of copies, see [`CLUSTER_COPIES`], which [`cull`] looks at

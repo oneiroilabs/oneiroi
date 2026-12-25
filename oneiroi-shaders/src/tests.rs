@@ -243,10 +243,14 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             places_offset,
             values_offset,
             rows_each,
-            share,
-            sight
+            sight;
+            _padding
         }
     );
+    assert_same_layout!(&cull_blocks().unwrap(), BlockArgs {
+        view_projection, sight, grid_scales, most_looked_at, viewport, min_pixels, thin_pixels, rows_offset, rows,
+        places_offset, room, slots, vertices, units, clusters, chunks; _padding
+    });
     assert_same_layout!(&cull(Culled::Rows).unwrap(), Sight { sides, lengths; _padding });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
         view_projection, grid_scales, most_looked_at, viewport, fade, min_pixels, sight, offset, elements, capacity, groups, slots,
@@ -358,20 +362,16 @@ fn shadows_are_as_fine_as_what_the_camera_sees() {
 /// Each way to cull copies has a shader which compiles.
 #[test]
 fn all_copies_can_be_culled() {
-    for culled in [
-        Culled::Rows,
-        Culled::Clustered,
-        Culled::Blocks,
-        Culled::ClusteredBlocks,
-        Culled::Placed,
-    ] {
+    for culled in [Culled::Rows, Culled::Clustered, Culled::Placed] {
         cull(culled).unwrap_or_else(|error| panic!("{culled:?}: {error}"));
     }
     clusters().unwrap();
+    cull_blocks().unwrap();
+    block_clusters().unwrap();
 }
 
-/// One copy taken for the neighbour of the block next to it would be a leaf at the wrong
-/// tree, so the places are checked around every place a block starts at.
+/// One copy taken for the neighbour of the block next to it would be a copy in the wrong
+/// place, so the places are checked around every place a block starts at.
 #[test]
 fn shares_find_the_place_of_every_copy() {
     const MOST: u32 = 1 << 22;
@@ -383,6 +383,42 @@ fn shares_find_the_place_of_every_copy() {
             for copy in [first, (first + rows - 1).min(MOST - 1)] {
                 assert_eq!(place(copy), copy / rows, "copy {copy} of blocks of {rows}");
             }
+        }
+    }
+}
+
+/// A row which had no turn would be a copy no far block ever has, and one with two would
+/// be drawn twice.
+#[test]
+fn every_row_of_a_chunk_has_one_turn_to_stay() {
+    for rows in [1, 50, 64, 65, 810, 1680, 2048, 2049, 2520, 4681, 100_000] {
+        let chunks = BlockChunks::of(rows);
+        assert!(chunks.rows <= BlockChunks::MOST && chunks.rows.is_multiple_of(CLUSTER_COPIES));
+        assert!(chunks.count * chunks.rows >= rows);
+        assert!(
+            (chunks.count - 1) * chunks.rows < rows,
+            "{rows}: none is empty"
+        );
+        let mut turns = vec![None; chunks.rows as usize];
+        for row in 0..chunks.rows {
+            let turn = row * chunks.step % chunks.rows;
+            assert_eq!(turns[turn as usize].replace(row), None, "{rows}");
+            assert_eq!(turn * chunks.step_back % chunks.rows, row, "{rows}");
+        }
+        // Whichever part stays is from all over the chunk: no gap is much longer than
+        // the others are.
+        for part in [4, 16, 64] {
+            let mut stay: Vec<_> = turns[..(chunks.rows / part) as usize]
+                .iter()
+                .flatten()
+                .collect();
+            stay.sort();
+            let gaps = stay.windows(2).map(|pair| pair[1] - pair[0]);
+            let longest = gaps.max().unwrap_or(0);
+            assert!(
+                longest <= part * 3,
+                "{rows}: a gap of {longest} for one of {part}"
+            );
         }
     }
 }

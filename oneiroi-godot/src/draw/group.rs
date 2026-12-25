@@ -570,7 +570,7 @@ impl Group {
                     places_offset: 0,
                     values_offset: self.values.len() as u32 * PLACE_WORDS,
                     rows_each: shapes.rows_each,
-                    share: share_of(shapes.rows_each),
+                    _padding: 0,
                     sight: Sight::of(Mat4::from_cols_array_2d(&args.view_projection)),
                 },
             );
