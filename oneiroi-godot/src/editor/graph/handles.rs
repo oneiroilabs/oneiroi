@@ -102,7 +102,7 @@ impl OneiroiGraphEditor {
 
     /// The instance which was picked if it shows the open graph, or else the first which
     /// does.
-    fn seen_in(&self) -> Option<Gd<OneiroiInstance>> {
+    pub(super) fn seen_in(&self) -> Option<Gd<OneiroiInstance>> {
         let (library, document) = self.opened.as_ref()?;
         let shows = |instance: &Gd<OneiroiInstance>| {
             let shown = instance.bind().shown();

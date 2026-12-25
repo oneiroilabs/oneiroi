@@ -307,6 +307,38 @@ Limits:
 | A second picture with the node of each pixel | Everything is drawn once more for one pixel, and Godot has no pass of ours to draw it in |
 | Reading the depth of the picture | It says where, but not which, and is not kept with every renderer |
 
+## The values of a node
+
+The button *Values* opens a table beside the graph: a row for each value of the picked node, with
+the group it is in, and a column for each number of it. Copies have a second table with the shape
+which is copied. Without a node it is what the whole graph makes. A graph is seen as the
+instance has it which was picked last, like the handles.
+
+The values are on the device, where nobody may [read them back](./gpu-work.md#readbacks). So they are worked
+out once more, by the kernels of the CPU, on a thread of their own:
+
+- Nothing waits. During a drag the table is behind for as long as the graph takes on one
+  core, and paler until it has caught up. Of several edits only the last one runs.
+- What did not change is kept from run to run, so an edit runs what depends on it.
+- Without the table there is no thread and nothing is kept.
+- Only the rows which are seen are drawn.
+
+This is `Sheet` in `oneiroi-document` and knows nothing of Godot, so our own editor can have it too.
+
+Limits:
+
+- Numbers differ from those of the device in the last digits, see [below](#checking-it).
+- The first 65536 rows can be looked at. How many there are is said.
+- What a material makes for each pixel is in no table.
+- A graph which has started to run is not stopped, also if the next edit is there already.
+
+| Idea | Why not |
+|---|---|
+| Reading back from the device while the table is open | The proposal had it. It needs a rule broken for each frame of a drag, and memory of the size of the result to copy to |
+| The probe which finds where handles are | It leaves out everything which takes long, so most nodes would have no values |
+| A `Tree` of Godot, as the old plugin began | An item for each number, of which there are a million soon |
+| A dock of its own | Below the scene it would hide the graph whose node is picked |
+
 ## Checking it
 
 `oneiroi-godot/check` is a project which runs the examples of every kernel, the

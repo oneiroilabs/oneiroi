@@ -296,6 +296,10 @@ impl<H: Host> Document<H> {
         self.seen_with = params;
     }
 
+    pub(crate) fn params_seen(&self) -> &BTreeMap<String, Vec<u32>> {
+        &self.seen_with
+    }
+
     fn find_placement(&self, node: NodeId, shown: Option<NodeId>) -> Option<Similarity> {
         let mut copied = Copied::new();
         // Any shape will do, it is only about where it goes.
