@@ -93,6 +93,14 @@ only large copies have their patches looked at.
   Patches without any size, which a sweep has where a cap or a joint of its scale
   is not there, do not count: they looked like points and gave every tube with one
   of them two steps along, so twice the triangles.
+- **A flat patch takes a single step, however it is twisted within its plane.** The
+  fan of a cap is far from a parallelogram, which would bend an image at the diagonal
+  of every cell. It bends nothing else, so it counts only for a material which reads
+  where it is along the surface, found in its shader. Before, the caps of a brick
+  made all of its patches take eight cells: 192 triangles instead of 24. A patch
+  counts as flat if its normals are within a degree. What is looked at patch by patch
+  still takes the steps: the shader would have to know the material, and those are
+  few.
 - **All patches of a copy have the same steps,** so nothing cracks along their
   edges. Where an edge runs along one patch and across the next, both ways get as
   many steps.

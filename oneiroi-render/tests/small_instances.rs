@@ -63,6 +63,14 @@ fn material(input: MaterialInput) -> MaterialSurface {
 }
 ";
 
+/// A colour for every place along a patch, like an image.
+const LAID: &str = "
+fn material(input: MaterialInput) -> MaterialSurface {
+    let color = vec3<f32>(input.surface_uv.xy, 0.5);
+    return MaterialSurface(color, 1.0, 0.5, 0.0, 1.0, 0.0, vec3<f32>(0.0), 1.0);
+}
+";
+
 /// What a view drew: its pixels, and what the prepass counted.
 struct Drawn {
     pixels: Vec<[u8; 4]>,
@@ -411,6 +419,54 @@ fn leaf() -> [NurbsPatch; 2] {
         NurbsPatch::new(between(side(0.65), rib), [0.0, 1.0], [0.0, 0.5]),
         NurbsPatch::new(between(rib, side(-0.65)), [0.0, 1.0], [0.5, 1.0]),
     ]
+}
+
+/// A square of four fans around its middle, like a cap: each is flat, but far from a
+/// parallelogram.
+fn fans() -> [NurbsPatch; 4] {
+    let corners = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+        .map(|(x, y): (f32, f32)| Vec3::new(x, y, 0.0));
+    std::array::from_fn(|side| {
+        let (from, to) = (corners[side], corners[(side + 1) % 4]);
+        let points = std::array::from_fn(|i| {
+            std::array::from_fn(|j| (from.lerp(to, j as f32 / 3.0) * (i as f32 / 3.0)).extend(1.0))
+        });
+        NurbsPatch::new(points, [0.0, 1.0], [0.0, 1.0])
+    })
+}
+
+/// A flat patch takes two triangles however it is twisted within its plane, unless
+/// something is laid along it: caps once took sixteen, so a brick 192.
+#[test]
+fn flat_patches_take_no_steps_for_what_nobody_sees() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&fans());
+    let detail = (drawable.detail)(&shape);
+    assert!(detail.unwrap().laid_twist > 0.1, "{detail:?}");
+
+    let mut rows = sheets();
+    rows.iter_mut().for_each(|row| row.transform.scale *= 4.0);
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+    let view = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1)
+        * Mat4::look_at_rh(Vec3::new(0.0, 0.0, 30.0), Vec3::ZERO, Vec3::Y);
+    let plain = scene.draw(view, detail);
+    assert_eq!(plain.looked_at, 0);
+    assert_eq!(plain.triangles, rows.len() as u32 * 4 * 2);
+    // The same picture as with as many steps as looking at each patch gives it.
+    let looked_at = scene.draw(view, None);
+    assert!(looked_at.triangles > plain.triangles);
+    let off = plain.pixels.iter().zip(&looked_at.pixels);
+    let off = off.filter(|(a, b)| a != b).count();
+    let covered = plain.pixels.iter().filter(|pixel| pixel[3] > 0).count();
+    assert!(covered > 2000 && off * 100 < covered, "{off} of {covered}");
+
+    scene.material = LAID.into();
+    assert!(scene.draw(view, detail).triangles > plain.triangles);
 }
 
 /// A bent rod with caps, and with patches among its own which are not there, the
