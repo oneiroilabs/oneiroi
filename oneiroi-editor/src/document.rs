@@ -508,7 +508,7 @@ mod tests {
         let tip = |document: &Document, node, name: &str| {
             let view = document.view(node).unwrap();
             let port = view.inputs.iter().find(|port| port.name == name).unwrap();
-            crate::look::input_tip(document, port)
+            document.input_tip(port)
         };
         assert_eq!(
             document.input_text(texture, "uv").unwrap(),
