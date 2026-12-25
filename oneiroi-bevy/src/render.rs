@@ -855,6 +855,9 @@ fn draw(
     stage.record_before(context.command_encoder(), false);
     span.end(context.command_encoder());
 
+    // Nothing without Bevy's `RenderDiagnosticsPlugin`.
+    let diagnostics = context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
     let mut color = target.get_color_attachment();
     // The pass of Bevy's meshes comes right after and resolves both.
     color.resolve_target = None;

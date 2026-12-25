@@ -9,6 +9,8 @@ const LOOK := {
 	"meadow": [Vector3(8, 5, 12), Vector3.ZERO],
 }
 const EYE := Vector3(0, 1, 3)
+# Where a whole sphere has the same grid of steps.
+const FAR := Vector3(0, 2, 6)
 
 # Of a surface without a material.
 const GRAY := 0.8
@@ -53,6 +55,12 @@ func _init() -> void:
 		Transform3D(turned.scaled(Vector3(0.2, 0.5, 0.3)), Vector3(-0.7, 0, 0.3)),
 		Transform3D(turned.scaled(Vector3(-0.3, 0.3, 0.3)), Vector3(1, 0.2, -0.4)),
 	])
+	# Far away each is one instance with all of its patches.
+	await spheres("far spheres", [
+		small.scaled_local(Vector3(0.6, 0.6, 0.6)),
+		Transform3D(turned.scaled(Vector3(0.2, 0.5, 0.3)), Vector3(-0.7, 0, 0.3)),
+		Transform3D(turned.scaled(Vector3(-0.3, 0.3, 0.3)), Vector3(1, 0.2, -0.4)),
+	], "sphere", [], [], 0.25, FAR)
 	# Other colors and images, still drawn as one.
 	var row := [-1.0, 0.0, 1.0].map(func(x): return Transform3D(turned.scaled(Vector3.ONE * 0.4), Vector3(x, 0, 0)))
 	var colors := [Color(0.8, 0.1, 0.1), Color(0.1, 0.6, 0.2), Color(0.1, 0.2, 0.9)]
@@ -82,7 +90,9 @@ void fragment() { ALBEDO = texture(painting, at.xy).rgb; ROUGHNESS = 0.5; }"""
 	# move them a bit.
 	await spheres("painted spheres", row, "painted", [painted, painted, painted], [], 0.2)
 	if asked("scattered spheres"):
-		await scattered()
+		await scattered("scattered spheres")
+	if asked("far scattered spheres"):
+		await scattered("far scattered spheres", FAR)
 	if asked("rings"):
 		await rings()
 	for graph in LOOK.keys().filter(asked):
@@ -94,7 +104,7 @@ void fragment() { ALBEDO = texture(painting, at.xy).rgb; ROUGHNESS = 0.5; }"""
 		# Nothing is beside what the shadows see, but far away they are as coarse.
 		if drawn.w > 4 * drawn.y:
 			fail("the shadows of " + graph + " are drawn too fine")
-		if part < 0.02:
+		if part < 0.05:
 			fail(graph + " is not drawn")
 		shown.queue_free()
 		await process_frame
@@ -110,7 +120,7 @@ func asked(what: String) -> bool:
 
 # Have to look like the spheres of Godot: where they are, which way they face, and the
 # shadows they throw on a floor. Moved and turned, as their nodes are.
-func spheres(what: String, places: Array, graph := "sphere", materials := [], colors := [], most := 0.08) -> void:
+func spheres(what: String, places: Array, graph := "sphere", materials := [], colors := [], most := 0.08, eye := EYE) -> void:
 	if not asked(what):
 		return
 	var floor_mesh := PlaneMesh.new()
@@ -124,20 +134,23 @@ func spheres(what: String, places: Array, graph := "sphere", materials := [], co
 	var shown := places.map(func(_at): return show(graph))
 	for i in colors.size():
 		shown[i].set("parameters/color", colors[i])
-	await look(EYE, Vector3.ZERO)
+	await look(eye, Vector3.ZERO)
 	for i in places.size():
 		shown[i].transform = places[i]
-	var ours := await look(EYE, Vector3.ZERO)
-	if shown[0].drawn().x < places.size():
+	var ours := await look(eye, Vector3.ZERO)
+	var drawn: int = shown[0].drawn().x
+	if drawn < places.size():
 		fail(what + " are not drawn as one")
+	if eye == FAR and drawn != places.size():
+		fail(what + " are drawn in %d pieces" % drawn)
 	for node in shown:
 		node.queue_free()
 	await process_frame
-	var without := await look(EYE, Vector3.ZERO)
+	var without := await look(eye, Vector3.ZERO)
 
 	var theirs := meshes(places, materials)
-	var expected := await look(EYE, Vector3.ZERO)
-	compare(what, ours, without, expected, most)
+	var expected := await look(eye, Vector3.ZERO)
+	compare(what, ours, without, expected, most, 0.05 if eye == EYE else 0.02)
 	for node in theirs:
 		node.queue_free()
 	ground.queue_free()
@@ -146,7 +159,7 @@ func spheres(what: String, places: Array, graph := "sphere", materials := [], co
 
 # Copies on points which only the view makes have to be where the CPU finds the points, also
 # of a node which is moved, turned and scaled, with their shadows.
-func scattered() -> void:
+func scattered(what: String, eye := EYE) -> void:
 	var ground := MeshInstance3D.new()
 	var floor_mesh := PlaneMesh.new()
 	floor_mesh.size = Vector2(6, 6)
@@ -157,16 +170,19 @@ func scattered() -> void:
 	var node_at := Transform3D(Basis(Vector3(1, 0.5, 0).normalized(), 0.4).scaled(Vector3.ONE * 1.2), Vector3(0.2, -0.1, 0))
 
 	var shown := show("scattered", node_at)
-	var ours := await look(EYE, Vector3.ZERO)
+	var ours := await look(eye, Vector3.ZERO)
+	var drawn: int = shown.drawn().x
+	if eye == FAR and drawn != points.size():
+		fail(what + " are drawn in %d pieces" % drawn)
 	shown.queue_free()
 	await process_frame
-	var without := await look(EYE, Vector3.ZERO)
+	var without := await look(eye, Vector3.ZERO)
 	var theirs := meshes(Array(points).map(func(point):
 		return node_at * Transform3D(Basis.from_scale(Vector3.ONE * 0.2), point)))
-	var expected := await look(EYE, Vector3.ZERO)
+	var expected := await look(eye, Vector3.ZERO)
 	print(points.size(), " points")
 	# Of 15 copies not one may be missing.
-	compare("scattered spheres", ours, without, expected, 0.12)
+	compare(what, ours, without, expected, 0.12 if eye == EYE else 0.35, 0.05 if eye == EYE else 0.02)
 	for node in theirs:
 		node.queue_free()
 	ground.queue_free()

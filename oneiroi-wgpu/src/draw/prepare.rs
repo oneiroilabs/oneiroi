@@ -12,7 +12,7 @@ use super::{
     AutoDetail, DrawStage, DrawView,
     bound::whole,
     copies::{Copied, Copies, CopyBindings, OwnLooks, Places},
-    grids::{Grids, most_looked_at},
+    grids::{grids_of, most_looked_at},
     lod::ViewPrepass,
     material::UsedMaterial,
     pipelines::{DrawKey, Kind, MaterialKey, Pass},
@@ -225,7 +225,7 @@ impl DrawStage {
         }
         let grids = match (&copied, kind.lod(), preparing.auto()) {
             (Some(copied), Some(LodMethod::VertexPulling), Some(auto)) => {
-                Grids::of(copied, auto.error, auto.max_level, materials.one_sided)
+                grids_of(copied, auto.error, auto.max_level, materials.one_sided)
             }
             _ => None,
         };

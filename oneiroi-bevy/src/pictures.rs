@@ -10,11 +10,13 @@ use bevy::{
     asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
     camera::{Hdr, RenderTarget, visibility::RenderLayers},
     core_pipeline::tonemapping::Tonemapping,
+    diagnostic::{DiagnosticPath, DiagnosticsStore},
     image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     prelude::*,
     render::{
         RenderApp, RenderPlugin,
+        diagnostic::RenderDiagnosticsPlugin,
         gpu_readback::{Readback, ReadbackComplete},
         pipelined_rendering::PipelinedRenderingPlugin,
         render_resource::{
@@ -94,7 +96,7 @@ impl Studio {
         if !pipelined {
             plugins = plugins.disable::<PipelinedRenderingPlugin>();
         }
-        app.add_plugins((plugins, OneiroiPlugin))
+        app.add_plugins((plugins, OneiroiPlugin, RenderDiagnosticsPlugin))
             .insert_resource(ClearColor(Color::BLACK))
             .insert_resource(GlobalAmbientLight {
                 color: Color::linear_rgb(0.5, 0.7, 1.0),
@@ -183,6 +185,14 @@ impl Studio {
             }
         }
         before.expect("it is the same as the one before")
+    }
+
+    /// How many triangles of ours were drawn in the last pictures, on a device which
+    /// counts them.
+    fn triangles(&self) -> Option<f64> {
+        let path = DiagnosticPath::new("render/oneiroi_main/clipper_invocations");
+        let counts = self.app.world().resource::<DiagnosticsStore>();
+        counts.get(&path)?.value()
     }
 
     /// Leaves only the light from around.
@@ -1468,11 +1478,14 @@ fn places_of_a_block_are_drawn_like_their_copies() {
             let words = engine.store().get(key).unwrap().len;
             let rows = if in_places { 600 } else { 300 * 300 };
             assert_eq!(words, rows * 10);
+            let triangles = studio.triangles();
             studio.app.world_mut().despawn(entity);
-            picture
+            (picture, triangles)
         })
     });
-    let [rows_of, in_places] = pictures;
+    let [(rows_of, rows_drawn), (in_places, places_drawn)]: [(Vec<_>, Vec<_>); 2] =
+        pictures.map(|drawn| drawn.into_iter().unzip());
+    println!("triangles: {rows_drawn:?} and {places_drawn:?}");
     let off = |a: &[u8; 4], b: &[u8; 4]| (0..3).any(|at| a[at].abs_diff(b[at]) > 8);
     let count = |a: &Picture, b: &Picture| a.iter().zip(b).filter(|(a, b)| off(a, b)).count();
     for index in 0..3 {
@@ -1506,8 +1519,13 @@ fn places_of_a_block_are_drawn_like_their_copies() {
         let off = rows.iter().zip(&in_places).map(|(a, b)| (a - b).abs());
         let most = off.fold(0.0, f32::max);
         println!("{index}: {most} off, {rows:.0?} and {in_places:.0?}");
-        // Others stay when they are thinned out. The wall behind all is brighter by 35.
-        assert!(most < 4.0, "{most} off in place {index}");
+        // As flat quads each has the light of one of 16 points of the ball, and as all balls
+        // are turned the same way, those are the same for all. The wall is brighter by 35.
+        assert!(most < 20.0, "{most} off in place {index}");
+        // Which takes far fewer triangles than the balls do.
+        if let (Some(rows), Some(places)) = (rows_drawn[index], places_drawn[index]) {
+            assert!(places > 0.0 && places * 4.0 < rows, "{places} of {rows}");
+        }
     }
 }
 
