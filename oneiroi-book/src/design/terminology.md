@@ -34,8 +34,9 @@ and in what artists read.
 | Shape | A curve or a surface |
 | Item | What an artist counts: one number, one curve, one surface |
 | Join | Several values as one, in their order |
-| Copy | A shape put somewhere else, which refers to the shape instead of repeating it |
-| Realize | Turn copies into shapes of their own |
+| Reference | A shape put somewhere, which stands for the shape instead of duplicating it |
+| Copy | A duplicate with elements of its own, as Realize makes them |
+| Realize | Turn references into copies |
 | Conversion | A node which a link puts in on its own, where there is only one way to read it |
 | Profile | The curve a sweep moves along another one |
 | Spine | The curve a sweep follows |
@@ -80,24 +81,24 @@ and in what artists read.
 | Generic node | A node with a trait at a port |
 | Variant | A generic node for certain types |
 | Slice | What some inputs of a join have in the joined value |
-| Member | A value in a join which stays beside the others, as it has another type or is copies |
+| Member | A value in a join which stays beside the others, as it has another type or is made of references |
 | Patch | A region of a surface with its own `u` and `v` from 0 to 1 |
 | Segment | A stretch of a curve with its own `u` from 0 to 1 |
 | Surface UV | Where a point is on its patch, from 0 to 1 |
 | UV in meters | Where a point is along the surface, in meters |
 
-## Copies
+## References
 
 | Term | Means |
 |---|---|
-| Prototype | The shape copies refer to |
-| Row | Where one copy goes, and which group of the prototype it shows |
+| Prototype | The shape a reference stands for |
+| Row | Where one reference goes, and which group of the prototype it shows |
 | Block | Rows which are put in several places together |
 | Place | Where a block, or a whole value, is put |
 | Outer place | A place which other places are in |
 | Cluster | 64 rows which follow each other, with a sphere around them |
 | Distribute | Say how points are spread over a shape, without making them |
-| Scattered | Copies on distributed points, made by each view for itself |
+| Scattered | References on distributed points, made by each view for itself |
 | Cell | The area of a shape which holds at most one distributed point |
 
 ## Drawing
@@ -111,10 +112,10 @@ and in what artists read.
 | Piece | What a patch is cut into, to be drawn |
 | Bucket | Pieces with the same number of steps |
 | Look | The pass which finds how many steps each piece needs |
-| Grid | The steps along and across, the same for all patches of a small copy |
-| Quad | A flat rectangle which stands for a copy of a few pixels |
+| Grid | The steps along and across, the same for all patches of a small reference |
+| Quad | A flat rectangle which is drawn for a reference of a few pixels |
 | Culling | Leaving out what can not be seen |
-| Thinning out | Drawing fewer copies where they are small, each larger, so that they cover as much |
+| Thinning out | Drawing fewer references where they are small, each larger, so that they cover as much |
 | Room | Space on the GPU for a fixed number of things |
 | Frame budget | The time a host allows for a frame |
 | Strain | How much coarser things are drawn to keep to the frame budget |
