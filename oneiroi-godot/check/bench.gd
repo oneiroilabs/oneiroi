@@ -118,7 +118,7 @@ func _init():
 			var took := (rd.get_captured_timestamp_gpu_time(i + 1) - rd.get_captured_timestamp_gpu_time(i)) / 1e6
 			sums[name] = sums.get(name, 0.0) + took
 		for name in sums: add.call("gpu: " + name, sums[name])
-	print("BENCH ", " ".join(a.slice(0, 5)), " | ", RenderingServer.get_video_adapter_name(), " ", RenderingServer.get_current_rendering_driver_name())
+	print("BENCH ", " ".join(a.slice(0, 5)), " | ", RenderingServer.get_video_adapter_name(), " ", RenderingServer.get_current_rendering_driver_name(), ", screen at %d%%" % roundi(100 * DisplayServer.screen_get_scale()))
 	for what in found:
 		# What did not run in a frame took no time in it.
 		while found[what].size() < FRAMES: found[what].append(0.0)

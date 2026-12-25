@@ -170,6 +170,13 @@ pub struct Session {
     /// Whether a material waits for its bake, which is drawn the first
     /// frame after its shader is made: drawn again until then.
     pub baking: bool,
+    /// How many times coarser than what can be seen the preview draws to hold its
+    /// budget, and whether it is drawn again as fine as can be seen once nothing
+    /// moves.
+    pub strain: f32,
+    pub refining: bool,
+    /// How often the graph ran.
+    pub runs: u64,
     /// The graphs which ran for fewer elements than they were given.
     overflows: Vec<Overflow>,
     /// The shapes of the instances which are shown.
@@ -205,7 +212,7 @@ pub enum Compute {
 }
 
 /// What the preview counted, for the performance monitor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Counts {
     /// How many nodes ran for what is shown since it was last planned.
     pub ran: usize,
@@ -216,6 +223,8 @@ pub struct Counts {
     pub drawn_with: Option<&'static str>,
     /// The triangles drawn, and those facing away which were not.
     pub triangles: Option<(u32, u32)>,
+    /// See [`Session::strain`].
+    pub strain: f32,
 }
 
 /// Center and radius.
@@ -391,6 +400,9 @@ impl Session {
             ran_on_gpu: 0,
             levels: Vec::new(),
             draw_times: Vec::new(),
+            strain: 1.0,
+            refining: false,
+            runs: 0,
             measures_gpu: false,
             drawn_with: None,
             triangles: None,
@@ -426,6 +438,7 @@ impl Session {
             ran_on_gpu: self.ran_on_gpu,
             compute,
             drawn_with: self.drawn_with,
+            strain: self.strain,
             triangles: self.triangles.zip(self.turned_away),
         }
     }
@@ -591,6 +604,7 @@ impl Session {
         };
         let before = on_gpu(&self.engine);
         let ran = self.engine.flush();
+        self.runs += 1;
         self.ran += ran;
         self.ran_on_gpu += on_gpu(&self.engine) - before;
         self.overflows = self.engine.overflows().to_vec();

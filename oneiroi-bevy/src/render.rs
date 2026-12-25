@@ -1,7 +1,7 @@
 //! Draws what instances show in the main pass of Bevy: into the same colour
 //! and depth as its meshes, lit by the same lights.
 
-use std::{ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc, time::Duration};
 
 use bevy::{
     camera::{MainPassResolutionOverride, Viewport, visibility::RenderLayers},
@@ -16,7 +16,9 @@ use bevy::{
         diagnostic::RecordDiagnostics,
         render_asset::RenderAssets,
         render_resource::{PipelineCache, RenderPassDescriptor, StoreOp, TextureFormat},
-        renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
+        renderer::{
+            RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue, ViewQuery,
+        },
         texture::GpuImage,
         view::{ExtractedView, ViewDepthStencilTexture, ViewTarget},
     },
@@ -24,8 +26,8 @@ use bevy::{
 use oneiroi::{
     glam as math,
     gpu::{
-        AutoDetail, DrawSource, DrawStage, DrawView, HostLight, SharedMaterial, SharedPipelines,
-        ViewMaterial, ViewSlice, images::ImageId,
+        AutoDetail, DrawSource, DrawStage, DrawView, HeldBudget, HostLight, SharedMaterial,
+        SharedPipelines, ViewMaterial, ViewSlice, images::ImageId,
     },
     material::{AlphaMode, MaterialSettings, default_material, standard_material},
     node::{Drawable, Topology},
@@ -57,10 +59,11 @@ pub fn build(app: &mut App) {
     };
     app.init_resource::<Extracted>()
         .init_resource::<Stages>()
+        .init_resource::<Budget>()
         .add_systems(ExtractSchedule, (extract, find_copies).chain())
         .add_systems(
             Render,
-            (upload, prepare)
+            (upload, hold_budget, prepare)
                 .chain()
                 .in_set(RenderSystems::PrepareResources),
         )
@@ -70,7 +73,47 @@ pub fn build(app: &mut App) {
             Core3d,
             draw.in_set(Core3dSystems::MainPass)
                 .before(main_opaque_pass_3d),
+        )
+        .add_systems(
+            RenderGraph,
+            (
+                begin_frame.in_set(RenderGraphSystems::Begin),
+                end_frame
+                    .after(RenderGraphSystems::Render)
+                    .before(RenderGraphSystems::Submit),
+            ),
         );
+}
+
+/// Holds [`Oneiroi::frame_budget`] for all cameras together.
+#[derive(Resource, Default)]
+pub struct Budget {
+    held: HeldBudget,
+    pub strain: f32,
+}
+
+fn hold_budget(
+    mut budget: ResMut<Budget>,
+    extracted: Res<Extracted>,
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+) {
+    let device = device.wgpu_device();
+    let budget = &mut *budget;
+    budget.strain = budget.held.update(device, &queue, extracted.budget);
+}
+
+fn begin_frame(mut budget: ResMut<Budget>, extracted: Res<Extracted>, mut context: RenderContext) {
+    // An encoder of its own only if there is something to record.
+    if extracted.budget.is_some() {
+        budget.held.begin(context.command_encoder());
+    }
+}
+
+fn end_frame(mut budget: ResMut<Budget>, extracted: Res<Extracted>, mut context: RenderContext) {
+    if extracted.budget.is_some() {
+        budget.held.end(context.command_encoder());
+    }
 }
 
 /// What the render world draws this frame.
@@ -80,6 +123,8 @@ pub struct Extracted {
     copies: Copies,
     /// See [`Oneiroi::coarseness`].
     coarseness: f32,
+    /// See [`Oneiroi::frame_budget`].
+    budget: Option<Duration>,
     /// The scale of the window or image each camera draws into.
     scales: Vec<(Entity, f32)>,
     /// See [`Oneiroi::bake_bytes`].
@@ -129,6 +174,7 @@ pub fn extract(
     extracted.instances.clear();
     extracted.instances.extend(instances);
     extracted.coarseness = oneiroi.coarseness;
+    extracted.budget = oneiroi.frame_budget;
     extracted.scales.clear();
     let scales = cameras
         .iter()
@@ -258,7 +304,7 @@ pub fn prepare(
     mut stages: ResMut<Stages>,
     mut light: ResMut<BevyLight>,
     (mut textures, loaded): (ResMut<GpuTextures>, Res<RenderAssets<GpuImage>>),
-    (extracted, bakes): (Res<Extracted>, Res<Bakes>),
+    (extracted, bakes, budget): (Res<Extracted>, Res<Bakes>, Res<Budget>),
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     (keys, meshes, layouts): (Res<ViewKeyCache>, Res<MeshPipeline>, Res<PipelineCache>),
     cameras: Query<
@@ -318,7 +364,7 @@ pub fn prepare(
         let size = resolution.map_or(shown, |resolution| resolution.0);
         let scale = extracted.scales.iter().find(|(camera, _)| *camera == main);
         let scale = scale.map_or(1.0, |(_, scale)| *scale);
-        let area = area(size, shown, scale, extracted.coarseness);
+        let area = area(size, shown, scale, extracted.coarseness * budget.strain);
         let from = seen_from(view, area, AutoDetail::ERROR);
         let Stage {
             stage,

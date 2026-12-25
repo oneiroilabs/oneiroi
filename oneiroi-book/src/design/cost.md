@@ -89,5 +89,5 @@ plane. It says the same work for every shape, and a plane is the cheapest.
 | A crate of its own | It is one small file, and everyone who needs it depends on the core anyway |
 | In `oneiroi-wgpu`, next to the executor | Nodes and the lowering of materials do not depend on it |
 | Measuring the machine at the start | It delays the first picture, and a busy machine gives wrong prices for the whole session |
-| Learning from the timestamps while running | The same edit would run differently from one time to the next, and a slow one could not be reproduced |
+| Learning from the timestamps while running | The same edit would run differently from one time to the next, and a slow one could not be reproduced. The [budget for a frame](./drawing.md#a-budget-for-the-time-of-a-frame) does learn from them, but only changes how fine things are drawn, and only if a host asks for it |
 | Counting instructions and image reads as one number | How much each costs differs a lot between GPUs |
