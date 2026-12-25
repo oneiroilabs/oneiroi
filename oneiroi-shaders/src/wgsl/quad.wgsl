@@ -4,6 +4,9 @@ struct ShapeQuad {
     center: vec4<f32>,
     // The way it is longest, and how much of its area each point stands for.
     axis: vec4<f32>,
+    // The way it is widest across that, as long as it reaches there, and how many times
+    // as far it reaches across both.
+    across: vec4<f32>,
     // Points spread over it: normals, and which patch and where on it.
     points: array<vec4<u32>, QUAD_POINTS>,
     // For every direction which of those are not behind another part, a bit for each,
@@ -56,8 +59,9 @@ fn quad_facing(index: u32, looking: vec3<f32>) -> f32 {
     return -dot(bitcast<vec3<f32>>(shape_quad.points[index].xyz), looking);
 }
 
-// A corner of the quad of a copy. It faces the camera, is as long as the shape seen
-// from there and as wide as it takes to cover as much. Its colour and normal are the
+// A corner of the quad of a copy. It leans like the axis of the shape and otherwise faces
+// the camera, is as long as the shape seen from there and as wide as it takes to cover as
+// much. Its colour and normal are the
 // ones of one point of the shape, picked by the number of the copy among those which
 // are seen, more often one which faces the camera: together many copies look like
 // the shape does, and nothing has to be averaged before.
@@ -112,13 +116,22 @@ fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
     let way = normalize(select(cross(looking, any_side), flat_along, short > 1e-6 * whole));
     let place = vec2<f32>(corner) * 2.0 - 1.0;
     let around = select(1.0, -1.0, args.mirrored != 0u);
+    let ends = sqrt(short + wide * hidden);
     var position = center
-        + way * place.x * sqrt(short + wide * hidden)
+        + way * place.x * ends
         + cross(looking, way) * place.y * around * sqrt(wide);
     // The quads the sun sees are turned another way than the ones the camera sees,
     // and would put half of each into its own shadow: they are behind the shape.
     if (copy_args.eye.w == 0.0) {
         position += looking * sqrt(whole);
+    } else {
+        // In front of the shape, as close as it gets: through its middle, half of a brick
+        // would be behind the mortar it is set into.
+        let normal = quat_rotate(turned_back, looking - way * deep / ends);
+        let across = shape_quad.across;
+        let reach = abs(dot(normal, across.xyz))
+            + abs(dot(normal, cross(shape_quad.axis.xyz, across.xyz))) * across.w;
+        position += looking * (place.x * deep - reach * abs(shape.transform.scale));
     }
 
     var left = facing_seen * (f32(quad_random(random) >> 8u) + 0.5) / 16777216.0;

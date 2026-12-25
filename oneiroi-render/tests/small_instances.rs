@@ -55,6 +55,14 @@ fn material(input: MaterialInput) -> MaterialSurface {
 }
 ";
 
+/// The first copy is blue, and all others are red.
+const FIRST_IS_BLUE: &str = "
+fn material(input: MaterialInput) -> MaterialSurface {
+    let color = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), input.instance != 0u);
+    return MaterialSurface(color, 1.0, 0.5, 0.0, 1.0, 0.0, vec3<f32>(0.0), 1.0);
+}
+";
+
 /// A colour for every place along a patch, like an image.
 const LAID: &str = "
 fn material(input: MaterialInput) -> MaterialSurface {
@@ -661,6 +669,54 @@ fn look_from_afar<S: Shape>(
         assert!((0.93..1.15).contains(&ratio), "{name}: covers {ratio}");
         let off = (quads_color - color).abs().max_element();
         assert!(off < 0.1, "{name}: {quads_color} instead of {color}");
+    }
+}
+
+/// Copies set into something, like bricks into mortar: a quad through the middle of each
+/// would be half behind it from the side.
+#[test]
+fn quads_are_not_behind_what_their_shape_is_set_into() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape = [Plane::new(1.0, 0.4)];
+    let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&shape);
+    // Tiles which face `z` in front of one which is a wall, a tenth of their width off it.
+    let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let tile = |offset: Vec3, scale: f32| {
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity::new(upright, scale, offset);
+        row
+    };
+    let mut rows = vec![tile(Vec3::ZERO, 400.0)];
+    rows.extend((0..100 * 100).map(|index| {
+        let at = Vec2::new((index % 100) as f32, (index / 100) as f32) - 49.5;
+        tile(Vec3::new(at.x * 1.2, at.y * 0.5, 0.04), 1.0)
+    }));
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+    scene.material = FIRST_IS_BLUE.into();
+    let red = |scene: &Scene, view: Mat4| {
+        let drawn = scene.draw(view, detail.filter(|_| scene.finer == 1));
+        let red = drawn.pixels.iter().filter(|pixel| pixel[0] > 128).count();
+        (red as f32 / drawn.pixels.len() as f32, drawn.triangles)
+    };
+    for eye in [Vec3::Z, Vec3::new(1.0, 0.0, 1.0), Vec3::new(1.5, 0.6, 1.0)] {
+        let view = Mat4::perspective_infinite_reverse_rh(0.7, WIDTH as f32 / HEIGHT as f32, 0.01)
+            * Mat4::look_at_rh(eye.normalize() * 40.0, Vec3::ZERO, Vec3::Y);
+        (scene.finer, scene.quads) = (4, false);
+        let (covered, _) = red(&scene, view);
+        (scene.finer, scene.quads) = (1, true);
+        let (quads, _) = red(&scene, view);
+        eprintln!("from {eye}: tiles cover {covered:.3}, as quads {quads:.3}");
+        assert!(covered > 0.3, "{covered}");
+        assert!(
+            (0.9..1.1).contains(&(quads / covered)),
+            "{quads} instead of {covered}"
+        );
     }
 }
 
