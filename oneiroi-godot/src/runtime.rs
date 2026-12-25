@@ -57,8 +57,8 @@ pub struct Runtime {
     /// Whether what is shown changed since then, and not only where it is.
     stale: bool,
     prepare: Callable,
-    /// Runs every frame while images are on their way.
-    await_images: Callable,
+    /// Runs every frame while images are on their way, or something is left to compile.
+    follow: Callable,
     awaiting: bool,
 }
 
@@ -110,8 +110,8 @@ impl Runtime {
             due: false,
             stale: false,
             prepare,
-            await_images: Callable::from_fn("oneiroi_images", |_| {
-                Runtime::running(Runtime::follow_images);
+            follow: Callable::from_fn("oneiroi_follow", |_| {
+                Runtime::running(Runtime::follow);
             }),
             awaiting: false,
         })
@@ -151,7 +151,7 @@ impl Runtime {
         if let State::Running(runtime) = state {
             RenderingServer::singleton().disconnect("frame_pre_draw", &runtime.prepare);
             if runtime.awaiting {
-                tree().disconnect("process_frame", &runtime.await_images);
+                tree().disconnect("process_frame", &runtime.follow);
             }
         }
     }
@@ -265,20 +265,24 @@ impl Runtime {
             self.evaluate();
         }
         self.stage.settle();
-        self.follow_images();
+        self.follow();
     }
 
-    /// Looks for images every frame while some are on their way, also when the editor
-    /// draws none.
-    fn follow_images(&mut self) {
+    /// Looks for images every frame while some are on their way, and gets the editor ready
+    /// for clicks, also when it draws nothing.
+    fn follow(&mut self) {
         self.stage.follow_images();
-        let awaits = self.stage.awaits_images();
+        let edited = Godot::singleton().is_editor_hint();
+        if edited {
+            self.stage.get_ready_to_pick();
+        }
+        let awaits = self.stage.awaits_images() || (edited && !self.stage.is_ready_to_pick());
         if awaits != self.awaiting {
             self.awaiting = awaits;
             let mut tree = tree();
             match awaits {
-                true => _ = tree.connect("process_frame", &self.await_images),
-                false => tree.disconnect("process_frame", &self.await_images),
+                true => _ = tree.connect("process_frame", &self.follow),
+                false => tree.disconnect("process_frame", &self.follow),
             }
         }
     }
@@ -314,8 +318,8 @@ impl Runtime {
             return;
         };
         self.stage.prepare(self.engine.executor(), &camera, size);
-        if Godot::singleton().is_editor_hint() {
-            self.stage.get_ready_to_pick();
+        if !self.awaiting && Godot::singleton().is_editor_hint() && !self.stage.is_ready_to_pick() {
+            self.follow();
         }
     }
 

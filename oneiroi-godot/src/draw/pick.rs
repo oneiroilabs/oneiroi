@@ -14,7 +14,7 @@ use oneiroi::{
 
 use super::{
     ShownId,
-    group::Group,
+    group::{Drawn, Group},
     surface::{indirect, storage},
 };
 use crate::device::{
@@ -34,6 +34,28 @@ pub(super) struct Point {
 #[derive(Default)]
 pub(super) struct Picker {
     passes: HashMap<(&'static str, bool), Option<[Pass; 2]>>,
+    /// Those which are still to come.
+    answers: Vec<Gd<OneiroiAnswer>>,
+}
+
+/// Waits for what the device found. It is an object of Godot, and not a closure given to the
+/// device: that has it until it draws again, or until it is freed when Godot quits. By then
+/// this library is gone, and freeing a closure of it crashed.
+#[derive(GodotClass)]
+#[class(no_init, internal, base=RefCounted)]
+struct OneiroiAnswer {
+    /// What it is told to, once.
+    found: Option<Box<dyn FnOnce(&[u8])>>,
+}
+
+#[godot_api]
+impl OneiroiAnswer {
+    #[func]
+    fn come(&mut self, bytes: PackedByteArray) {
+        if let Some(found) = self.found.take() {
+            found(bytes.as_slice());
+        }
+    }
 }
 
 /// What is dispatched for a group.
@@ -66,15 +88,23 @@ impl Picker {
         })
     }
 
+    /// One of `groups` of a type which has no passes yet.
+    fn missing(&self, groups: &[Group]) -> Option<Drawn> {
+        let mut drawn = groups.iter().filter_map(Group::drawn_by_camera);
+        drawn.find(|drawn| {
+            let known = (drawn.drawable.ty.name, drawn.rows.is_some());
+            !self.passes.contains_key(&known)
+        })
+    }
+
+    pub fn is_ready(&self, groups: &[Group]) -> bool {
+        self.missing(groups).is_none()
+    }
+
     /// Makes the passes for one type of `groups` which has none yet, as each takes long
     /// enough to be felt.
     pub fn get_ready(&mut self, rd: &mut Gd<RenderingDevice>, groups: &[Group]) {
-        let drawn = groups.iter().filter_map(Group::drawn_by_camera);
-        let mut missing = drawn.filter(|drawn| {
-            let known = (drawn.drawable.ty.name, drawn.rows.is_some());
-            !self.passes.contains_key(&known)
-        });
-        if let Some(drawn) = missing.next() {
+        if let Some(drawn) = self.missing(groups) {
             self.passes(rd, &drawn.drawable, drawn.rows.is_some());
         }
     }
@@ -165,27 +195,22 @@ impl Picker {
         }
         rd.compute_list_end();
 
-        let mut found = Some(found);
-        let mut answer = move |bytes: &[u8]| {
+        let answer = move |bytes: &[u8]| {
             let depths: Vec<f32> = bytemuck::pod_collect_to_vec(bytes);
             let hits = shown.iter().zip(depths).filter(|(_, depth)| *depth > 0.0);
             let closest = hits.max_by(|(_, a), (_, b)| a.total_cmp(b));
-            let closest = closest.map(|(id, depth)| {
+            found(closest.map(|(id, depth)| {
                 let at = picked_at(point.clip_from_world, point.ndc, depth);
                 (*id, Vector3::new(at.x, at.y, at.z))
-            });
-            if let Some(found) = found.take() {
-                found(closest);
-            }
+            }));
         };
-        let answer = Callable::from_fn("oneiroi_picked", move |args| {
-            let bytes = args
-                .first()
-                .and_then(|bytes| bytes.try_to::<PackedByteArray>().ok());
-            answer(bytes.unwrap_or_default().as_slice());
+        let answer = Gd::from_object(OneiroiAnswer {
+            found: Some(Box::new(answer)),
         });
+        self.answers.retain(|answer| answer.bind().found.is_some());
         // Godot copies them within this frame, and frees them after the frames which use them.
-        rd.buffer_get_data_async(hits, &answer);
+        rd.buffer_get_data_async(hits, &answer.callable("come"));
+        self.answers.push(answer);
         for buffer in buffers {
             rd.free_rid(buffer);
         }

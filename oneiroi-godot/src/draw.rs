@@ -494,8 +494,12 @@ impl SurfaceStage {
         }
     }
 
-    /// For each frame of an editor, so that not the first [`SurfaceStage::pick`] has to wait
-    /// for what is compiled.
+    /// Whether nothing is left to compile for a [`SurfaceStage::pick`] of what is drawn.
+    pub fn is_ready_to_pick(&self) -> bool {
+        self.picker.is_ready(&self.groups)
+    }
+
+    /// Compiles some of that, so that not the first pick has to wait for it.
     pub fn get_ready_to_pick(&mut self) {
         self.picker.get_ready(&mut self.rd, &self.groups);
     }
