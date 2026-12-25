@@ -148,7 +148,7 @@ impl Grids {
         let full = u64::from(copied.in_groups) * 2 >= places;
         // A patch is a number of 30 bits, among those of all copies in both
         // buffers.
-        let numbered = u64::from(copied.count) * 2 * u64::from(copied.slots) < 1 << 30;
+        let numbered = u64::from(copied.room) * 2 * u64::from(copied.slots) < 1 << 30;
         (one_way && full && numbered && copied.slots <= MOST_SLOTS)
             .then(|| Self::new(detail, error, 1 << max_level))
             .flatten()
@@ -175,8 +175,8 @@ impl Grids {
 /// are drawn with the last of `grids`, if there are any.
 pub(super) fn most_looked_at(copied: &Copied<'_>, grids: Option<&Grids>) -> u32 {
     match grids {
-        Some(_) => copied.count.min(MOST_LOOKED_AT / copied.slots.max(1)),
-        None => copied.count,
+        Some(_) => copied.room.min(MOST_LOOKED_AT / copied.slots.max(1)),
+        None => copied.room,
     }
 }
 

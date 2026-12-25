@@ -193,17 +193,19 @@ impl DrawStage {
         let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
         let mut copied = match &source {
             DrawSource::Elements(..) => None,
-            DrawSource::Copies(copies) => Some(Copied::of(copies, words, false)),
+            DrawSource::Copies(copies) => {
+                Some(Copied::of(copies, words, false, preparing.auto().is_some()))
+            }
             DrawSource::Scattered(scattered) => {
                 made = self.fit_scattering(preparing, scattered);
                 let copies = Copies {
                     rows: (&made.0, made.1),
-                    blocks: None,
+                    places: 0,
                     shape: scattered.shape,
                     min_pixels: scattered.min_pixels,
                     key: None,
                 };
-                Some(Copied::of(&copies, words, true))
+                Some(Copied::of(&copies, words, true, true))
             }
             DrawSource::Places(places) => Some(Copied::placed(places)),
         };
@@ -256,17 +258,13 @@ impl DrawStage {
             }
             _ => self.fixed_draw(preparing, elements.offset, count),
         };
-        let vertices = match draw {
-            Draw::Vertices { vertices, .. } => vertices,
-            _ => 0,
-        };
         let (cull, scatter) = match (&source, &copied) {
             (DrawSource::Scattered(scattered), Some(copied)) => (
                 None,
-                Some(self.scatter_work(preparing, (scattered, copied), grids, vertices)),
+                Some(self.scatter_work(preparing, (scattered, copied), grids, &draw)),
             ),
             (_, Some(copied)) => {
-                let cull = self.cull_work(preparing, copied, grids, vertices);
+                let cull = self.cull_work(preparing, copied, grids, &draw);
                 (Some(cull), None)
             }
             (_, None) => (None, None),

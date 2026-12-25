@@ -20,7 +20,7 @@ use super::{
     lod::MOST_LOOKED_AT,
     prepare::Preparing,
     uniforms::UniformSlot,
-    view::{ScatterKey, ScatterWork},
+    view::{Draw, ScatterKey, ScatterWork},
 };
 use crate::background::PipelineCache;
 
@@ -242,14 +242,13 @@ impl DrawStage {
         (scattering.rows.clone(), rows)
     }
 
-    /// What makes the copies, each drawn with `vertices` if its detail is
-    /// fixed.
+    /// What makes the copies, for `draw`.
     pub(super) fn scatter_work(
         &mut self,
         preparing: &Preparing<'_>,
         (scattered, copied): (&Scattered<'_>, &Copied<'_>),
         grids: Option<&Grids>,
-        vertices: u32,
+        draw: &Draw,
     ) -> ScatterWork {
         let index = preparing.index;
         let source = scattered.source;
@@ -269,7 +268,7 @@ impl DrawStage {
             capacity: scattering.capacity,
             groups: (scattered.shape.spheres.len() as u32).max(1),
             slots: scattered.shape.slots,
-            vertices,
+            vertices: draw.vertices(),
             reach: reach(scattered.shape.spheres),
             cells_capacity: scattering.lists.0,
             tiles_capacity: scattering.lists.1,
