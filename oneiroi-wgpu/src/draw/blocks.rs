@@ -62,6 +62,7 @@ struct BlockShaders {
     fit: wgpu::ComputePipeline,
     spread: wgpu::ComputePipeline,
     copies: wgpu::ComputePipeline,
+    loose: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
 }
 
@@ -90,7 +91,7 @@ pub(super) struct Blocks {
     dispatches: [Dispatch; 3],
 }
 
-/// The arguments of an indirect dispatch, and what the step before writes them by.
+/// The arguments of two indirect dispatches, and what the step before writes them by.
 #[derive(Clone)]
 pub(super) struct Dispatch {
     args: wgpu::Buffer,
@@ -101,7 +102,7 @@ impl Dispatch {
     fn new(device: &wgpu::Device, pipelines: &BlockShaders) -> Self {
         let args = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Oneiroi Block Dispatch"),
-            size: 3 * 4,
+            size: 6 * 4,
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::INDIRECT
                 | wgpu::BufferUsages::COPY_DST,
@@ -246,6 +247,7 @@ impl BlockShaders {
             fit: pipeline(&blocks, &with_dispatch, "cs_fit"),
             spread: pipeline(&blocks, &with_dispatch, "cs_spread"),
             copies: pipeline(&blocks, &[Some(&layout)], "cs_copies"),
+            loose: pipeline(&blocks, &[Some(&layout)], "cs_loose"),
             finish: pipeline(&blocks, &[Some(&layout)], "cs_finish"),
             layout,
             dispatch_layout,
@@ -352,6 +354,8 @@ impl BlockWork {
             BlockStep::Copies => {
                 pass.set_pipeline(&shaders.copies);
                 pass.dispatch_workgroups_indirect(&copies.args, 0);
+                pass.set_pipeline(&shaders.loose);
+                pass.dispatch_workgroups_indirect(&copies.args, 3 * 4);
                 if self.finishes {
                     pass.set_pipeline(&shaders.finish);
                     pass.dispatch_workgroups(1, 1, 1);
