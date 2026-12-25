@@ -381,6 +381,10 @@ impl DrawStage {
             share: share_of(copied.rows_each),
             quads: grids.is_some_and(|grids| grids.quads) as u32,
             eye: eye_of(preparing.view.view_projection),
+            middle: match copied.spheres {
+                [sphere] if sphere[3] >= 0.0 => *sphere,
+                _ => [0.0; 4],
+            },
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
         let rows = match copied.outer {

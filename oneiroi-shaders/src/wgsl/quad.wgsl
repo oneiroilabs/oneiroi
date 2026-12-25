@@ -14,6 +14,10 @@ struct ShapeQuad {
     seen: array<vec4<u32>, (QUAD_VIEWS * QUAD_VIEWS + 3u) / 4u>,
 }
 
+// How many times its thickness a shape which is as thick as wide is in front of the point
+// it is seen by.
+const QUAD_IN_FRONT: f32 = 3.0;
+
 // Another number for each copy than the one it is thinned out by.
 fn quad_random(number: u32) -> u32 {
     let state = (number ^ 0x51ab1eu) * 747796405u + 2891336453u;
@@ -145,4 +149,28 @@ fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
     let at = shape_quad.points[picked].w;
     let uv = vec2<f32>(vec2<u32>(at >> 8u, at) & vec2<u32>(0xffu)) / 256.0;
     return QuadCorner(position, uv, first + (at >> 16u), true);
+}
+
+// Moves the `corner` of the quad of a copy back to the plane of the `point` it takes its
+// colour from, if that is behind it. What is flat lies in that plane, however large it
+// is: a floor inside of a house is hidden by the walls. What is about as thick as it is
+// wide stays in front of it, or a brick of which the top was picked would be gone.
+fn quad_settled(corner: QuadCorner, sub: Sub, point: SurfacePoint) -> vec3<f32> {
+    if (copy_args.eye.w == 0.0) {
+        return corner.position;
+    }
+    // Where the point is on the shape at its own size: one which stands for many others
+    // may be as large as a house, and is still no further in front.
+    let size = copy_size(corner.element);
+    let middle = placed_position(sub.shape, copy_args.middle.xyz);
+    let at = mix(middle, point.position, 1.0 / size);
+    let across = shape_quad.across;
+    let scale = abs(sub.shape.transform.scale);
+    let thick = QUAD_IN_FRONT * across.w * across.w * length(across.xyz) * scale / size;
+    let looking = normalize(corner.position * copy_args.eye.w - copy_args.eye.xyz);
+    let facing = dot(point.normal, looking);
+    let behind = dot(corner.position - at, point.normal) * -sign(facing) - thick;
+    // No further than the shape could reach.
+    let most = 2.0 * (shape_quad.center.w + length(across.xyz)) * scale;
+    return corner.position + looking * clamp(behind / max(abs(facing), 1e-3), 0.0, most);
 }

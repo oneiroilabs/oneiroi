@@ -224,7 +224,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             full,
             share,
             quads,
-            eye
+            eye,
+            middle
         }
     );
     assert_same_layout!(

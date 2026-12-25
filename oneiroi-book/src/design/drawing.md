@@ -185,6 +185,9 @@ much as before. This is the stochastic simplification of Cook et al. (2007).
   coming closer only adds some, which grow in. Nothing pops.
 - **At least one in 16 stays**, four times as large. Leaves used to vanish below
   a pixel and left bare trees. Now they do so at a quarter of the size.
+- **They grow around their middle.** Around their origin, what is far from it moved
+  away: the chimneys of a city floated above its roofs, as the origin of each is at the
+  ground. Values in many places, as in Bevy and Godot, still grow around their origin.
 - **Which ones stay has nothing to do with their colour.** It once followed from the same
   number which Random per Instance gives a material with seed 0, so far away only copies
   with low numbers were left, and with them only some of the colours.
@@ -215,6 +218,12 @@ colour of their shape.
   went through the middle, flat to the camera. A brick is set into mortar up to a
   centimetre below its face, so from the side half of each quad was behind it, and walls were
   grey from afar.
+- **What is flat lies in the plane of the point it takes its colour from,** if that is
+  behind the front. The top of a slab inside of a house is behind the walls, while its
+  front is before them: in a city from above the stone bands of the floors covered a third
+  of the picture instead of a hundredth. How far in front of that plane a quad may be follows
+  from how thick the shape is against its width, so a brick stays in front of its mortar.
+  One which stands for many others is no further in front than at its own size.
 - **Its colour is the one of a single point.** The shape has 16 points spread over its
   area, and the number of the copy picks one of those which are seen. So nothing is
   averaged, no material needs a second shader, and the light is worked out as for any
@@ -529,6 +538,8 @@ of what is said above about thinning out:
 - **Most of the frame was the flat caps of a brick,** see
   [one detail per copy](#one-detail-per-copy): 23.4 instead of 7.2 ms between the houses, and
   52.8 instead of 11.7 with a billion bricks, before any other change.
+- **From far above it is still greyer than it should be.** Few enlarged bricks stand for all,
+  at random places, so some of the mortar behind them shows.
 - **Elements are counted up to 2^32,** and stay there: a brick has 12 patches, so more than
   358 million of them have no true count, and are drawn all the same.
 
@@ -593,7 +604,7 @@ saves about 1 ms per frame in the meadow.
 | The average colour of a material for quads | It needs a second shader for each material, or a readback, and a new average with every change. One point for each copy gives the same average |
 | Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
 | Quads as far in front as the shape is long | Nothing hides them, but bricks were drawn over the windows, which are two centimetres in front of them |
-| Quads in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall |
+| Quads of all shapes in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall. It is right for flat shapes |
 | Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
 | Thinning out from 3 or 4 pixels on, now that a copy is cheap | A quad takes 1.4 ns, and there are many: 3.30 and 2.33 instead of 1.46 ms |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |

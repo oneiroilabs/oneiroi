@@ -362,7 +362,7 @@ fn element_present(index: u32) -> bool {{
 fn element(index: u32) -> Placed {{
     let at = copy_at(index);
     var row = copy_row(at);
-    row.transform.scale *= copy_size(index);
+    row.transform = copy_enlarged(row.transform, copy_size(index));
     let base = args.offset + (copy_group_start(row.group) + index % copy_args.slots) * {words}u;
     let number = select(at, row.first, copy_args.numbered != 0u);
     return Placed({read}, row.transform, number);
@@ -370,8 +370,8 @@ fn element(index: u32) -> Placed {{
 
 // Where the copy of an element is, and how much larger than its shape.
 fn copy_sphere(index: u32) -> vec4<f32> {{
-    let t = copy_row(copy_at(index)).transform;
-    return vec4<f32>(t.offset, abs(t.scale) * copy_size(index));
+    let t = copy_enlarged(copy_row(copy_at(index)).transform, copy_size(index));
+    return vec4<f32>(t.offset, abs(t.scale));
 }}
 
 // Whether its triangles go around the other way than those of its shape.

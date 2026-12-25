@@ -372,6 +372,7 @@ impl Group {
             share: share_of(shapes.rows_each),
             quads: 0,
             eye: [0.0; 4],
+            middle: [0.0; 4],
         };
         for surface in self.surfaces.iter().flatten() {
             surface.set_copies(rd, &args, &shapes.spheres);
