@@ -95,13 +95,25 @@ pub(super) struct BlockWork {
     /// that was recorded.
     pub(super) find: Option<(wgpu::BindGroup, Arc<AtomicBool>)>,
     pub(super) work: wgpu::Buffer,
-    pub(super) dispatches: [Dispatch; 2],
+    pub(super) dispatches: [Dispatch; 3],
     pub(super) units: u32,
     /// Of the block.
     pub(super) clusters: u32,
     pub(super) chunks: u32,
+    /// If its places are in places themselves.
+    pub(super) outer: Option<OuterWork>,
     /// See [`EachWork::finishes`].
     pub(super) finishes: bool,
+}
+
+/// What a view goes over besides where places are in places themselves.
+pub(super) struct OuterWork {
+    /// How many outer places there are.
+    pub(super) outer: u32,
+    /// How many times 64 units are in each.
+    pub(super) groups: u32,
+    /// How many rows the block has.
+    pub(super) rows: u32,
 }
 
 /// What a view computes before it is drawn: the culling of copies
@@ -203,6 +215,8 @@ pub(super) struct BlockKey {
     pub(super) visible: wgpu::Buffer,
     pub(super) work: wgpu::Buffer,
     pub(super) clusters: wgpu::Buffer,
+    /// The rows the view makes, if the places are in places themselves.
+    pub(super) opened: Option<wgpu::Buffer>,
 }
 
 /// What the bind group of the generator of copies on points is made of.

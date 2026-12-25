@@ -13,7 +13,7 @@ use crate::images::ImageId;
 
 use super::{
     DrawStage,
-    blocks::{MOST_SEEN, room_for},
+    blocks::{MOST_SEEN, opened_places, room_for},
     bound::{bound, whole},
     clusters::CopiesKey,
     cull::Culling,
@@ -33,6 +33,9 @@ pub struct Copies<'a> {
     /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places). 0 if each is a
     /// copy of its own.
     pub places: u32,
+    /// How many rows in front of those are places of all of them, see
+    /// [`CopyTotal::outer`](oneiroi_core::types::CopyTotal::outer). 0 if there are none.
+    pub outer: u32,
     pub shape: CopiedShape<'a>,
     /// Copies smaller than this many pixels across are left out.
     pub min_pixels: f32,
@@ -164,6 +167,16 @@ pub(super) enum CopiesAre {
     Placed,
 }
 
+/// Places which are in places themselves, see [`Copies::outer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Outer {
+    /// How many there are, and the word the first starts at.
+    pub(super) count: u32,
+    pub(super) offset: u32,
+    /// How many places are in each of them.
+    pub(super) inner: u32,
+}
+
 /// What a view draws copies of, whichever way it was asked to.
 #[derive(Clone)]
 pub(super) struct Copied<'a> {
@@ -188,6 +201,7 @@ pub(super) struct Copied<'a> {
     pub(super) detail: Option<PatchDetail>,
     pub(super) quad: Option<&'a ShapeQuad>,
     pub(super) places_offset: u32,
+    pub(super) outer: Option<Outer>,
     pub(super) values_offset: u32,
     /// 0 if there are no places, neither of values nor of a block.
     pub(super) rows_each: u32,
@@ -211,20 +225,34 @@ impl<'a> Copied<'a> {
         let row_words = CopyRow::INFO.words;
         let rows = copies.rows.1.len / row_words;
         let (page, start) = bound(copies.rows.0, copies.rows.1);
+        let rows = rows - copies.outer;
+        let outer = (copies.outer > 0).then_some(Outer {
+            count: copies.outer,
+            offset: start,
+            inner: copies.places,
+        });
+        let start = start + copies.outer * row_words;
         let (are, count, room, rows_offset, places_offset, rows_each) = match copies.places {
             0 => (CopiesAre::Rows, rows, rows, start, 0, 0),
-            places => {
-                let block = rows - places;
+            inner => {
+                let places = inner.saturating_mul(copies.outer.max(1));
+                let block = rows - inner;
                 // Without a detail of their own, they are not thinned out either.
                 let most = match auto {
                     true => MOST_SEEN,
                     false => Copies::MOST,
                 };
+                // Those a view puts together have a row there each, and every copy of one of
+                // them a number.
+                let most = match outer {
+                    Some(_) => most.min(Copies::MOST / 2).min(u32::MAX / block.max(1)),
+                    None => most,
+                };
                 (
                     CopiesAre::Blocks,
                     places.saturating_mul(block),
                     room_for(places, block, most),
-                    start + places * row_words,
+                    start + inner * row_words,
                     start,
                     block,
                 )
@@ -246,6 +274,7 @@ impl<'a> Copied<'a> {
             detail: shape.detail,
             quad: shape.quad.filter(|_| shape.spheres.len() == 1),
             places_offset,
+            outer,
             values_offset: 0,
             rows_each,
             key: copies.key,
@@ -274,6 +303,7 @@ impl<'a> Copied<'a> {
             detail: places.detail,
             quad: None,
             places_offset: places.places.offset,
+            outer: None,
             values_offset,
             rows_each: places.rows_each,
             key: None,
@@ -326,10 +356,15 @@ impl DrawStage {
         grids: Option<&Grids>,
     ) -> CopyBindings {
         let single_step = copied.detail.and_then(|detail| detail.single_step());
+        // The places of the view are first in the rows it makes, with a number of their
+        // own, and then the block.
+        let opened = copied
+            .outer
+            .map(|_| opened_places(copied) * CopyRow::INFO.words);
         let args = CopyArgs {
             grids: grids.map_or([0; GRIDS], Grids::steps),
             grids_mirrored: grids.is_some_and(|grids| grids.mirrored) as u32,
-            rows_offset: copied.rows.1,
+            rows_offset: opened.unwrap_or(copied.rows.1),
             rows: copied.room,
             groups_offset: copied.groups.1,
             groups: copied.group_count,
@@ -338,8 +373,8 @@ impl DrawStage {
             reach: reach(copied.spheres),
             single_step_error: single_step.map_or(-1.0, |step| step.error),
             longest_line: single_step.map_or(0.0, |step| step.longest_line),
-            numbered: copied.numbered as u32,
-            places_offset: copied.places_offset,
+            numbered: (copied.numbered || opened.is_some()) as u32,
+            places_offset: opened.map_or(copied.places_offset, |_| 0),
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
             full: (copied.in_groups == copied.slots * copied.group_count.max(1)) as u32,
@@ -348,6 +383,10 @@ impl DrawStage {
             eye: eye_of(preparing.view.view_projection),
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);
+        let rows = match copied.outer {
+            None => copied.rows.0.clone(),
+            Some(_) => self.fit_opened(preparing, copied),
+        };
         let culling = self.views[preparing.index]
             .culling
             .get_or_insert_with(|| Culling::new(preparing.device));
@@ -362,7 +401,7 @@ impl DrawStage {
             culling.upload_quad(preparing.queue, quad);
         }
         CopyBindings {
-            rows: copied.rows.0.clone(),
+            rows,
             groups: copied.groups.0.clone(),
             args,
             visible: culling.visible.clone(),
