@@ -220,8 +220,9 @@ pub struct Likeness {
 
 impl PlaceableValue {
     /// The value `item` shows. `summary` is the one of the shape it copies, if it
-    /// does. `None` for copies on points, which each view makes for itself, and
-    /// while it is missing. Call [`GpuExecutor::sync`] first.
+    /// does. `None` for copies on points, which each view makes for itself, for copies
+    /// which are places of a block, which fill a view on their own, and while it is
+    /// missing. Call [`GpuExecutor::sync`] first.
     pub fn of(
         store: &Store,
         gpu: &GpuExecutor,
@@ -232,13 +233,10 @@ impl PlaceableValue {
         if item.source.is_some() {
             return None;
         }
-        // Whoever draws values in places of its own asks for a row for each copy, see
-        // `NodeRegistry::with_places`.
-        debug_assert!(item.total.is_none_or(|total| {
-            store
-                .read(total)
-                .is_none_or(|total| CopyTotal::of_words(total).places == 0)
-        }));
+        let total = item.total.and_then(|total| store.read(total));
+        if total.is_some_and(|total| CopyTotal::of_words(total).places > 0) {
+            return None;
+        }
         if let Some((elements, _)) = item.shape {
             return Some(Self {
                 drawable: item.drawable.placed(),

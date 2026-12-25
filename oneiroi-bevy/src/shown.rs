@@ -11,8 +11,8 @@ use bevy::prelude::{Handle, Image};
 use oneiroi::{
     engine::{Engine, Instance},
     gpu::{
-        DeferredExecutor, DrawItems, GpuExecutor, ItemMaterial, Likeness, PlaceableValue, Placed,
-        ShapeSummary,
+        DeferredExecutor, DrawItem, DrawItems, GpuExecutor, ItemMaterial, Likeness, PlaceableValue,
+        Placed, ShapeSummary,
         items::{constants_of, slices_of},
         wgpu::Buffer,
     },
@@ -21,13 +21,17 @@ use oneiroi::{
     program::ProgramId,
     shaders::Images,
     store::{self, ContentKey, Store},
-    types::Bounds,
+    types::{Bounds, CopyTotal},
 };
 
 use crate::bakes;
 
 /// The elements and offsets of a shape which is copied.
 type ShapeKey = (ContentKey, ContentKey);
+
+/// Such a shape, and whether it is copied by places of a block: only those are drawn as
+/// quads, which take a while to work out.
+type CopiedAs = (ShapeKey, bool);
 
 /// The values an instance shows, and the shapes they copy.
 type ValueKeys = Vec<(Option<ContentKey>, Option<ShapeKey>)>;
@@ -67,7 +71,7 @@ pub struct Look;
 #[derive(Default)]
 pub struct Known {
     /// Of the shapes which are copied.
-    summaries: HashMap<ShapeKey, Weak<ShapeSummary>>,
+    summaries: HashMap<CopiedAs, Weak<ShapeSummary>>,
     /// The same for all instances which show the same. Another program with the
     /// same values can still have other materials.
     drawn: HashMap<(ProgramId, ValueKeys), Weak<Drawn>>,
@@ -224,9 +228,11 @@ impl Shown {
         let Some(scene) = &self.awaited else {
             return;
         };
-        let keys: Vec<ContentKey> = shapes_of(&scene.items)
-            .filter(|key| !known.summaries.contains_key(key))
-            .flat_map(|(elements, groups)| [elements, groups])
+        let shapes = scene.items.drawn.iter();
+        let shapes = shapes.filter_map(|item| copied_as(store, item));
+        let keys: Vec<ContentKey> = shapes
+            .filter(|copied| !known.summaries.contains_key(copied))
+            .flat_map(|((elements, groups), _)| [elements, groups])
             .collect();
         if !keys.is_empty() {
             gpu.request(store, &keys);
@@ -261,8 +267,10 @@ impl Shown {
     }
 }
 
-fn shapes_of(items: &DrawItems) -> impl Iterator<Item = ShapeKey> {
-    items.drawn.iter().filter_map(|item| item.shape)
+fn copied_as(store: &Store, item: &DrawItem) -> Option<CopiedAs> {
+    let total = item.total.and_then(|total| store.read(total));
+    let in_places = total.is_some_and(|total| CopyTotal::of_words(total).places > 0);
+    Some((item.shape?, in_places))
 }
 
 fn place(
@@ -276,18 +284,22 @@ fn place(
     let items = &scene.items;
     let mut found: Vec<Arc<ShapeSummary>> = Vec::new();
     for item in &items.drawn {
-        let Some(key) = item.shape else {
+        let Some(copied @ (key, in_places)) = copied_as(store, item) else {
             continue;
         };
-        let same = known.summaries.get(&key).and_then(Weak::upgrade);
+        let same = known.summaries.get(&copied).and_then(Weak::upgrade);
         let summary = match same {
             Some(summary) => summary,
             None => {
                 let (words, offsets) = (store.read::<u32>(key.0)?, store.read::<u32>(key.1)?);
-                Arc::new(ShapeSummary::new(&item.drawable, key, words, offsets)?)
+                let summary = ShapeSummary::new(&item.drawable, key, words, offsets)?;
+                Arc::new(match in_places {
+                    true => summary.with_quad(&item.drawable, words),
+                    false => summary,
+                })
             }
         };
-        known.summaries.insert(key, Arc::downgrade(&summary));
+        known.summaries.insert(copied, Arc::downgrade(&summary));
         found.push(summary);
     }
 
