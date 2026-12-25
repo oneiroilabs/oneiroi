@@ -22,6 +22,11 @@ while a game runs: see [Files](./files.md).
    What surfaces hide of the skybox is not shaded then, and Bevy's pass resolves
    the samples of both, so MSAA is not resolved twice.
 
+With `Oneiroi::frame_budget`, the first and the last encoder of the render graph hold a
+timestamp each. So the [budget](./drawing.md#a-budget-for-the-time-of-a-frame) is for all
+cameras, shadows and effects of Bevy together, and every camera gets the same strain.
+Without one no encoder is made for it.
+
 Both use reversed depth in 32-bit floats, so surfaces and meshes hide each other.
 
 By AMD's RDNA Performance Guide:

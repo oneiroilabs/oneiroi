@@ -91,6 +91,17 @@ their name, `--base <branch>` compares with another branch. Without `--panel`
 is captured or kept. Nor are times kept while there are changes which are not
 committed. It exits with 2 if something got slower.
 
+## Whether a frame budget is held
+
+```bash
+RATE=240 cargo run --release -p oneiroi-editor --example frames -- forest across 3840x2160
+```
+
+goes around a graph for a minute, in turns without and with a budget of `1 / RATE`, and
+prints how many frames took the GPU longer. Leave the clock free: that a budget is not
+misled by a low one is part of what it shows. Results are in
+[Drawing](../oneiroi-book/src/design/drawing.md#a-budget-for-the-time-of-a-frame).
+
 ## Two builds of any other benchmark
 
 ```bash
