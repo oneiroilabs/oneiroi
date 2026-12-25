@@ -38,8 +38,9 @@ pub struct Placed {
     key: ContentKey,
     elements: (wgpu::Buffer, Handle),
     /// Of copies which are places of a block.
-    /// See [`Copies::places`].
+    /// See [`Copies::places`] and [`Copies::outer`].
     places: u32,
+    outer: u32,
     shape: Option<PlacedShape>,
     source: Option<Drawable>,
 }
@@ -84,9 +85,12 @@ impl Placed {
             None => placed(store, gpu, first.key)?.0,
         };
         let last = store.get(slices[slices.len() - 1].key)?;
-        let places = match first.total {
-            Some(total) => CopyTotal::of_words(store.read(total)?).places,
-            None => 0,
+        let (places, outer) = match first.total {
+            Some(total) => {
+                let total = CopyTotal::of_words(store.read(total)?);
+                (total.places, total.outer)
+            }
+            None => (0, 0),
         };
         // All of it is bound at once, only plain rows are drawn in parts of what is bound.
         if places > 0 && handle.len > MOST_BOUND_WORDS {
@@ -121,6 +125,7 @@ impl Placed {
                 },
             ),
             places,
+            outer,
             shape,
             source: first.source,
         })
@@ -177,6 +182,7 @@ impl Placed {
             None => DrawSource::Copies(Copies {
                 rows: (page, *handle),
                 places: self.places,
+                outer: self.outer,
                 shape,
                 min_pixels: MIN_PIXELS,
                 key: Some((self.key, known_by)),
