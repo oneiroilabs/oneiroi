@@ -79,6 +79,8 @@ fn around(graph: &str) -> Option<(Vec3, f32)> {
         "palace" => (7.814, -4.289, 60.05),
         "meadow" => (0.0, 0.0, 32.59),
         FOREST => (1.356, 0.0, 195.0),
+        "forest50" => (1.378, 0.0, 489.5),
+        "forest100" => (1.376, 0.0, 979.5),
         _ => return None,
     };
     let aside = if graph == "fence" { 2.0 } else { 0.0 };
