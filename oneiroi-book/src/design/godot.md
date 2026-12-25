@@ -50,6 +50,35 @@ the ones of our renderer. What differs is how their result gets to a draw.
   mesh with 15 grids of cells, from small to large, and a last compute pass
   (`cs_pieces`) sorts the pieces by the grid they need and writes the 15 draws. A
   vertex only says which cell of the piece it is a corner of.
+- **A small copy is one instance** with all of its patches, at
+  [one detail](./drawing.md#one-detail-per-copy) which the culling picks. Five draws are
+  for those, one for each grid of steps, and `cs_pieces` puts the copies behind the pieces:
+  the same 32 bytes, with how many patches the copy has instead of which piece it is. How
+  many cells each instance has is written into the draw, so one mesh of 4096 cells is
+  enough for every shape. Shapes with more than that are looked at patch by patch.
+  - The mesh is there nine times, one behind the other, with 1 to 16 cells in a row which
+    share corners. A draw starts in the part which fits the longer side of a patch, so a
+    blade of 8 steps has 18 corners instead of the 32 of cells on their own. It stays one
+    mesh for all shapes, and Godot has no draw more for it.
+  - Godot issues every draw of a mesh, also for no instances, and has no count which could
+    leave them out as the RDNA Performance Guide advises. An empty one takes 0.4 µs with
+    D3D12 and 0.1 with Vulkan on an RX 7800 XT, and many in a row let the GPU run dry: the
+    shadows of the palace got slower by them, though they had fewer waves. So there are three
+    meshes, without grids, with one and with all five. One is enough for whatever is flat, as
+    grids are left out which only copies too large on screen to be drawn as a whole would
+    need. The 15 draws for pieces are still there for every surface, most of them empty.
+  - What casts shadows picks its grid by how far away the camera is, as it does for pieces.
+  - Steps can be any number here, not only powers of two: the vertices divide by them, as
+    a float, and no patch next to them has other steps to fit. The CPU picks the up to
+    five grids (`GridChoice::Spread`) which take the fewest cells for copies spread evenly
+    over the ground, so far ones, which are the most, count the most.
+  - Three grids with powers of two, as our own renderer has them, made 2560×1440 of the
+    meadow 52% more triangles than looking at each patch, because a copy which needs 5
+    cells got 16. That cost more on the GPU than the compute passes saved while nothing
+    moved (`benchmarks/godot.md`). With five grids of any steps it is 21% more, and faster than before also while nothing
+    moves. Five grids
+    with powers of two are no better than three, and eight of any steps only 3% better than
+    five, for three more draws of every surface.
 - **Surfaces and pieces are read from images.** A spatial shader can't bind a storage
   buffer. Words are in `rgba16uint` images, two to a texel, since Godot refuses to share
   images of 32 bit integers with its materials. The arena has such an image next to it,
@@ -83,9 +112,8 @@ not drawn, never drawn wrong.
 
 Limits:
 
-- Every patch of every scattered copy is looked at. Our own renderer picks
-  [one detail for a whole copy](./drawing.md#one-detail-per-copy) while it is small. The
-  grass and flowers of the meadow take 1.3 of the 3.3 ms of our passes.
+- The smallest copies are no [quads](./drawing.md#quads-for-the-smallest-copies) here, but
+  the coarsest of their grids.
 - Lines scattered over a surface are not drawn, which is said as an error.
 - One camera. Another viewport shows what the first one sees.
 - At most 2^18 pieces of a surface with all its copies. A MultiMesh keeps 32 bytes for

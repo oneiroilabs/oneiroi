@@ -4,19 +4,20 @@
 use bytemuck::Pod;
 use godot::{
     classes::{
-        ArrayMesh, RdUniform, RenderingDevice, RenderingServer, ShaderMaterial, Texture2Drd,
+        RdUniform, RenderingDevice, RenderingServer, ShaderMaterial, Texture2Drd,
         rendering_device::{StorageBufferUsage, UniformType},
         rendering_server::{MultimeshTransformFormat, ShadowCastingSetting},
     },
     prelude::*,
 };
 use oneiroi::shaders::{
-    CopyArgs, CullArgs, LOD_BUCKETS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS,
-    LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_VIEWS_WORDS, LodArgs, LodShader, PIECE_TEXELS,
-    PIECE_WIDTH, PIECE_WORK_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
+    CopyArgs, CullArgs, Grids, LOD_BUCKETS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_RECORD_WORDS,
+    LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_VIEWS_WORDS, LodArgs, LodShader,
+    PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
 use super::{
+    grid::Meshes,
     passes::Steps,
     scatter::{self, Scatter},
     words,
@@ -41,6 +42,8 @@ pub(super) struct Room {
     pub groups: u32,
     /// Whether it makes the copies itself, on points.
     pub scattered: bool,
+    /// How many grids for whole copies its mesh has, see [`Meshes::grids`].
+    pub grids: u32,
 }
 
 impl Room {
@@ -57,6 +60,7 @@ impl Room {
             copies,
             groups,
             scattered: false,
+            grids: 0,
         }
     }
 
@@ -70,6 +74,7 @@ impl Room {
             (self.groups, room.groups),
         ];
         self.scattered == room.scattered
+            && self.grids >= room.grids
             && each
                 .iter()
                 .all(|(has, needs)| (*needs..=needs.saturating_mul(4)).contains(has))
@@ -111,6 +116,8 @@ pub(super) struct Surface {
     bound: Option<Bound>,
     pieces: Rid,
     texture: Gd<Texture2Drd>,
+    /// What copies which are small enough are drawn with as a whole.
+    pub grids: Option<Grids>,
     multimesh: Rid,
     /// Its place in the world.
     pub instance: Rid,
@@ -140,7 +147,7 @@ pub(super) fn write<T: Pod>(rd: &mut Gd<RenderingDevice>, buffer: Rid, values: &
 impl Surface {
     pub fn new(
         rd: &mut Gd<RenderingDevice>,
-        grids: &Gd<ArrayMesh>,
+        meshes: &Meshes,
         room: Room,
         scenario: Rid,
         shadows: ShadowCastingSetting,
@@ -158,7 +165,11 @@ impl Surface {
             cull_args: rd.uniform_buffer_create(size_of::<CullArgs>() as u32),
             copy_args: rd.uniform_buffer_create(size_of::<CopyArgs>() as u32),
             spheres: storage(rd, u64::from(room.groups) * 4),
-            visible: storage(rd, VISIBLE_HEADER + 2 * u64::from(room.copies)),
+            // Every two lists have room for all of them, see `visible.wgsl`.
+            visible: storage(
+                rd,
+                VISIBLE_HEADER + VISIBLE_HEADER.div_ceil(2) * 2 * u64::from(room.copies),
+            ),
         };
         let rows = 1 + (pieces * PIECE_TEXELS).div_ceil(PIECE_WIDTH);
         let image = words::image(rd, rows);
@@ -175,7 +186,7 @@ impl Surface {
             )
             .use_indirect(true)
             .done();
-        server.multimesh_set_mesh(multimesh, grids.get_rid());
+        server.multimesh_set_mesh(multimesh, meshes.with(room.grids).get_rid());
         let identity = [1f32, 0., 0., 0., 0., 1., 0., 0.];
         let transforms = identity.iter().copied().cycle().take(8 * pieces as usize);
         server.multimesh_set_buffer(multimesh, &transforms.collect());
@@ -187,6 +198,7 @@ impl Surface {
             bound: None,
             pieces: image,
             texture,
+            grids: None,
             multimesh,
             instance,
             commands: server.multimesh_get_command_buffer_rd_rid(multimesh),
@@ -212,9 +224,22 @@ impl Surface {
         RenderingServer::singleton().multimesh_set_custom_aabb(self.multimesh, bounds);
     }
 
-    /// Where its copies are, once for each change of what is copied.
-    pub fn set_copies(&self, rd: &mut Gd<RenderingDevice>, args: &CopyArgs, spheres: &[[f32; 4]]) {
-        write(rd, self.buffers.copy_args, std::slice::from_ref(args));
+    /// Where its copies are and which `grids` they have, once for each change of what is
+    /// copied.
+    pub fn set_copies(
+        &mut self,
+        rd: &mut Gd<RenderingDevice>,
+        args: CopyArgs,
+        grids: Option<Grids>,
+        spheres: &[[f32; 4]],
+    ) {
+        self.grids = grids;
+        let args = CopyArgs {
+            grids: grids.map_or([0; _], |grids| grids.steps()),
+            grids_mirrored: grids.is_some_and(|grids| grids.mirrored) as u32,
+            ..args
+        };
+        write(rd, self.buffers.copy_args, &[args]);
         write(rd, self.buffers.spheres, spheres);
     }
 
@@ -391,12 +416,13 @@ impl Surface {
         rd.buffer_copy(from, to, (at * 4) as u32, 0, (words * 4) as u32);
     }
 
-    /// How many pieces of each size are drawn. Waits for the device: for checks only.
+    /// How many instances each draw has, and how many triangles each of them. Waits for the
+    /// device: for checks only.
     #[cfg(feature = "check")]
-    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<u32> {
+    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<[u32; 2]> {
         let bytes = rd.buffer_get_data(self.commands);
         let words: Vec<u32> = bytemuck::pod_collect_to_vec(bytes.as_slice());
-        words.chunks(5).map(|draw| draw[1]).collect()
+        words.chunks(5).map(|draw| [draw[1], draw[0] / 3]).collect()
     }
 
     pub fn free(&mut self, rd: &mut Gd<RenderingDevice>) {
