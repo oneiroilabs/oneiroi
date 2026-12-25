@@ -102,6 +102,10 @@ impl Words {
         &self.texture
     }
 
+    pub fn image(&self) -> Rid {
+        self.image
+    }
+
     /// Makes room for `words` of the `arena`. Returns whether the image is a new one,
     /// into which all has to be copied again.
     pub fn fit(&mut self, rd: &mut Gd<RenderingDevice>, arena: Rid, words: u64) -> bool {

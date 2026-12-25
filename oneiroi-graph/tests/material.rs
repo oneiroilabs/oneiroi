@@ -1041,6 +1041,12 @@ fn every_part_of_the_examples_is_drawn_with_a_material() {
         }
     }
 
+    let city = oneiroi_graph::examples::city();
+    let lowered = city.lower_into(&registry, &mut programs).unwrap();
+    for (name, shader) in shaders_of(programs.get(lowered["city"])) {
+        assert_eq!(shader, Some(standard), "city {name}");
+    }
+
     // The meadow is drawn with shaders of its own as well. Every part has
     // a material, and every one of them compiles.
     let meadow = oneiroi_graph::examples::meadow();

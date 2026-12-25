@@ -222,8 +222,13 @@ fn nodes_are_shown_as_the_registry_describes_them() {
             "Graph / bay",
             "Graph / blossom",
             "Graph / branch",
+            "Graph / brick",
+            "Graph / brick house",
+            "Graph / brick wall",
             "Graph / cherry tree",
+            "Graph / city",
             "Graph / column",
+            "Graph / district",
             "Graph / fence",
             "Graph / instances",
             "Graph / leaf",
@@ -231,6 +236,7 @@ fn nodes_are_shown_as_the_registry_describes_them() {
             "Graph / palace",
             "Graph / portico",
             "Graph / roof ring",
+            "Graph / sash window",
             "Graph / wildflower",
             "Graph / window",
             "Graph / wing"
@@ -1151,6 +1157,16 @@ fn a_linked_input_is_dragged_where_its_value_comes_from() {
     assert!(document.toggle_exposed(transform, "scale"));
     let scale = document.gizmo(transform).unwrap().handles.pop().unwrap();
     assert!(document.drag_gizmo(transform, &scale, Move::Value(3.0)));
+    assert_eq!(document.param_text("scale").unwrap(), "3");
+
+    // Seen with another value, the handle is about that, and the graph keeps its own.
+    let seen = BTreeMap::from([("scale".into(), vec![5f32.to_bits()])]);
+    document.see_with(seen);
+    let scale = document.gizmo(transform).unwrap().handles.pop().unwrap();
+    assert_eq!(scale.number().unwrap().1, 5.0);
+    let edits = document.dragged(transform, &[(&scale, Move::Value(6.0))]);
+    let edit = (Target::Param("scale".into()), vec![6f32.to_bits()]);
+    assert_eq!(edits.unwrap(), [edit]);
     assert_eq!(document.param_text("scale").unwrap(), "3");
 }
 

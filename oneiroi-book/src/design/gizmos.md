@@ -18,14 +18,15 @@ and the preview follows.
 ## Where it lives
 
 Only an editor needs gizmos, so none of them is in `oneiroi-core`. The engine
-and every host which only runs graphs, like Godot, Bevy or C++, compile
+and every host which only runs graphs, like Bevy or C++, compile
 nothing of them.
 
 | Crate | What it has |
 |---|---|
 | `oneiroi-meta` | The plain data of a gizmo, `meta::gizmo`: `Handle`, `Guide`, `Constraint`, `Shape`, `Move`, `Edit`, `GizmoInputs`, and `GizmoMeta`, which is two function pointers per node. It depends on nothing, like the rest of meta. |
 | `oneiroi-nodes`, feature `meta` | The `Handled` trait over `DataType`, and the gizmo of each node, registered into the `MetaRegistry` next to its documentation. |
-| `oneiroi-editor` | A canvas over the preview which draws gizmos with the preview's camera and turns drags into inputs. |
+| `oneiroi-document` | `GizmoView`: what is seen of a gizmo through a camera (`Lens`), what the mouse picks, selects and drags, and what a drag sets. It returns plain marks to paint, lines and areas in pixels. |
+| `oneiroi-editor`, `oneiroi-godot` | Where the mouse and the camera are, and painting the marks in the colors of the interface. |
 
 The functions work on the words of values, so meta needs no engine types.
 Behind them, each node uses typed values: it reads its inputs as `Vec3`,
@@ -85,6 +86,8 @@ viewport:
 
 What is selected belongs to the overlay and not to the document: it is not saved, not
 undone, and gone when another node is selected or the number of points changes.
+
+In Godot a rectangle is dragged with Shift, as without it the scene is selected.
 
 ## Moving, turning and scaling
 

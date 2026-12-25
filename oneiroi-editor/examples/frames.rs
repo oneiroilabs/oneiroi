@@ -2,13 +2,16 @@
 //! graph, pass by pass, on a device like the one of the editor.
 //!
 //! `cargo run --release -p oneiroi-editor --example frames -- <graph>
-//! <overview|across|close> [<width>x<height>]`
+//! <overview|across|close|inside> [<width>x<height>] [<parameter>=<value>]...`
 //!
 //! Besides the graphs of the example there is `forest`: the meadow with 400
 //! trees of each kind, more copies than any of them has. `forest50` has 50 by 50 of
 //! each, and so on.
 //!
 //! `SCALE` is the scale of the window it would be in, 1 without.
+//!
+//! Parameters of the graph can be set, so `frames city inside districts=32` draws a
+//! billion bricks. `inside` is as close to the middle of a graph however large it is.
 //!
 //! With `PICTURE` it saves the frame as a png file of that name instead of
 //! measuring it.
@@ -35,7 +38,8 @@ use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::orbit::OrbitCamera;
 use oneiroi_shaders::LodColors;
 
-const USAGE: &str = "usage: frames <graph> <overview|across|close> [<width>x<height>]";
+const USAGE: &str = "usage: frames <graph> <overview|across|close|inside> \
+                     [<width>x<height>] [<parameter>=<value>]...";
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// The size of the preview on a 1440p screen.
 const SIZE: (u32, u32) = (2560, 1440);
@@ -56,6 +60,7 @@ enum View {
     Overview = 0,
     Across = 1,
     Close = 2,
+    Inside = 3,
 }
 
 impl View {
@@ -67,6 +72,8 @@ impl View {
             View::Overview => (0.0, 2.2, 0.45),
             View::Across => (-0.1, 1.2, 0.06),
             View::Close => (-0.2, 0.5, 0.2),
+            // So many meters, whatever the radius.
+            View::Inside => (0.0, 40.0 / radius, 0.3),
         };
         let mut camera = OrbitCamera::new(center + Vec3::Y * radius * up, radius * distance);
         camera.yaw_pitch_delta(0.6, -pitch);
@@ -78,29 +85,35 @@ struct Case {
     graph: String,
     view: View,
     size: (u32, u32),
+    /// Parameters of the graph and what they are set to.
+    params: Vec<(String, String)>,
 }
 
 fn case() -> Option<Case> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (graph, view, size) = match args[..] {
-        [graph, view] => (graph, view, SIZE),
-        [graph, view, size] => {
-            let (width, height) = size.split_once('x')?;
-            (graph, view, (width.parse().ok()?, height.parse().ok()?))
+    let mut args = std::env::args().skip(1);
+    let (graph, view) = (args.next()?, args.next()?);
+    let (mut size, mut params) = (SIZE, Vec::new());
+    for arg in args {
+        match arg.split_once('=') {
+            Some((name, value)) => params.push((name.into(), value.into())),
+            None => {
+                let (width, height) = arg.split_once('x')?;
+                size = (width.parse().ok()?, height.parse().ok()?);
+            }
         }
-        _ => return None,
-    };
-    let view = match view {
+    }
+    let view = match &*view {
         "overview" => View::Overview,
         "across" => View::Across,
         "close" => View::Close,
+        "inside" => View::Inside,
         _ => return None,
     };
     Some(Case {
-        graph: graph.into(),
+        graph,
         view,
         size,
+        params,
     })
 }
 
@@ -316,16 +329,28 @@ impl Bench {
 }
 
 fn main() {
-    let Some(Case { graph, view, size }) = case() else {
+    let Some(Case {
+        graph,
+        view,
+        size,
+        params,
+    }) = case()
+    else {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
     let hold = Hold::asked();
-    let Some(document) = open(&graph) else {
+    let Some(mut document) = open(&graph) else {
         let graphs = Document::example().graphs();
         eprintln!("there is no graph `{graph}`: {FOREST:?}, {graphs:?}");
         std::process::exit(2);
     };
+    for (name, value) in &params {
+        if !document.set_param(name, value) {
+            eprintln!("`{graph}` has no parameter `{name}` which can be `{value}`");
+            std::process::exit(2);
+        }
+    }
     assert!(document.error().is_none(), "{:?}", document.error());
 
     let (device, queue, info) = device();

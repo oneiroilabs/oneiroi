@@ -198,6 +198,11 @@ impl Surface {
         &self.texture
     }
 
+    /// The image of its pieces and how many are drawn of each size.
+    pub fn drawn_pieces(&self) -> (Rid, Rid) {
+        (self.pieces, self.commands)
+    }
+
     pub fn set_material(&self, material: &Gd<ShaderMaterial>) {
         RenderingServer::singleton()
             .instance_geometry_set_material_override(self.instance, material.get_rid());
