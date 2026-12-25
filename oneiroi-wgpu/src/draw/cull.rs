@@ -1,14 +1,14 @@
 //! Finding the copies worth drawing.
 
 use oneiroi_core::{node::ShapeQuad, wgsl::ShaderError};
-use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, Sight, VISIBLE_HEADER};
+use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, Grids, NO_GRIDS, Sight, VISIBLE_HEADER};
 
 use super::{
     DrawStage,
     blocks::BlockPipelines,
     bound::whole,
     copies::{Copied, CopiesAre},
-    grids::{Grids, NO_GRIDS, most_looked_at},
+    grids::most_looked_at,
     pipelines::Job,
     prepare::Preparing,
     uniforms::UniformSlot,

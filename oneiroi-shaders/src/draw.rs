@@ -550,7 +550,7 @@ pub fn cull(culled: Culled) -> Result<String, ShaderError> {
 
 /// [`cull`] for [`Culled::Placed`] copies which cast shadows into what the camera sees:
 /// only those too small to see are left out, as `view_projection` is
-/// [`around_of`](super::around_of) the camera. Those thinned out are the same the
+/// [`around_of`](super::around_of) the camera, and `sight` [`Sight::around`] that. Those thinned out are the same the
 /// camera sees fewer of, so that their shadows fit them.
 pub fn cull_around() -> Result<String, ShaderError> {
     let wgsl = cull_with(Culled::Placed, AROUND, SEEN_FROM_ALL_SIDES);
@@ -559,9 +559,10 @@ pub fn cull_around() -> Result<String, ShaderError> {
 }
 
 /// How `cs_cull` finds how far away a copy is, `depth`, and `across`, how much of half
-/// the height of the screen something of length 1 takes at a depth of 1, and whether all
-/// of the copy is `in_front`. Without perspective everything is at a depth of 1.
-const SEEN_FROM_FRONT: &str = "    if (outside(seen_at, radius)) {
+/// the height of the screen something of length 1 takes at a depth of 1, whether all
+/// of the copy is `in_front`, and `seen_at` for `visible_list`. Without perspective everything is at a depth of 1.
+const SEEN_FROM_FRONT: &str = "    let seen_at = sight_of(center);
+    if (outside(seen_at, radius)) {
         return none;
     }
     // How large it is on screen, where its center is in front.
@@ -569,6 +570,7 @@ const SEEN_FROM_FRONT: &str = "    if (outside(seen_at, radius)) {
     let across = args.sight.lengths.y;
     let in_front = depth > radius * args.sight.lengths.z;";
 const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(args.view_projection, center);
+    let seen_at = vec3<f32>(0.0, 0.0, depth);
     let across = args.sight.lengths.y;
     let in_front = depth > radius;";
 
@@ -583,7 +585,6 @@ const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
 {VISIBLE}
 fn visible_of(center: vec3<f32>, radius: f32, scale: f32, place: f32) -> Visible {{
     let none = Visible(NOT_VISIBLE, 0.0);
-    let seen_at = sight_of(center);
 {sight}
     var size = 1.0;
     if (in_front) {{

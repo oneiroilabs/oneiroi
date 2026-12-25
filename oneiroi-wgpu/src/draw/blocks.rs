@@ -11,8 +11,8 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
-    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, MOST_SEEN, Sight,
-    block_list_words,
+    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, Grids, MOST_SEEN,
+    NO_GRIDS, Sight, block_list_words,
 };
 
 use super::{
@@ -21,7 +21,7 @@ use super::{
     clusters::CopiesKey,
     copies::Copied,
     cull::thin_pixels,
-    grids::{Grids, NO_GRIDS, most_looked_at},
+    grids::most_looked_at,
     prepare::Preparing,
     uniforms::{BufferRange, UniformSlot},
     view::{BlockKey, BlockWork, Draw, OuterWork},

@@ -8,7 +8,7 @@
 // Which list a copy goes to of which `radius` around its center is a sphere, `size`
 // times as large as its shape: 0 if its patches have to be looked at. Those which
 // reach far beside what the camera sees are, since that leaves out what is there.
-// `at` is the `sight_of` its center.
+// `at` is the `sight_of` its center, or `(0, 0, away)` for what casts shadows.
 fn visible_list(at: vec3<f32>, radius: f32, size: f32) -> u32 {
     let nearest = at.z - radius * args.sight.lengths.z;
     let beside = abs(at.xy) + radius * args.sight.lengths.xy;

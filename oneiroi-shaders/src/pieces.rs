@@ -9,7 +9,7 @@ use oneiroi_core::{
 };
 
 use super::{
-    LOD_BUCKETS, MAX_LOD_LEVEL,
+    LOD_BUCKETS, LOD_GRID_MAX_LEVEL, LOD_GRIDS, MAX_LOD_LEVEL,
     draw::{DrawMaterial, Images, Looks, PLACE_ROWS, PLACE_ROWS_SQUARE, vertex_output},
     lod::{LOD_DRAW_BINDINGS, declare_subs},
 };
@@ -23,12 +23,45 @@ pub const PIECE_TEXELS: u32 = 4;
 /// How many sizes of grids there are: `1 << size` cells each.
 pub const PIECE_SIZES: u32 = 2 * MAX_LOD_LEVEL + 1;
 
+/// How many draws there are: one for each of the [`PIECE_SIZES`], and one for each of the
+/// [`LOD_GRIDS`] small copies are drawn with as a whole.
+pub const PIECE_DRAWS: u32 = PIECE_SIZES + LOD_GRIDS as u32;
+
+/// How many cells a copy which is drawn as a whole can have.
+pub const COPY_CELLS: u32 = 1 << 13;
+
+/// How many cells next to each other share corners in the mesh for whole copies, for each
+/// of its parts: `1 << level`. All parts have [`COPY_CELLS`].
+pub const COPY_STRIPS: std::ops::RangeInclusive<u32> = 0..=LOD_GRID_MAX_LEVEL;
+
+/// The mesh of the draws for whole copies: cell and corner of each vertex, as `piece_vertex`
+/// of a [`PieceShader`] takes them, and the indices, which go around with the clock.
+pub fn copy_mesh() -> (Vec<[u32; 2]>, Vec<u32>) {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for level in COPY_STRIPS {
+        let long = 1 << level;
+        for strip in 0..COPY_CELLS >> level {
+            let first = vertices.len() as u32;
+            // Two corners at each step, the last ones of the cell before.
+            for step in 0..=long {
+                let cell = strip * long + step.min(long - 1);
+                let end = u32::from(step == long) * 2;
+                vertices.extend([[cell, end], [cell, end + 1]]);
+            }
+            let cells = (0..long).map(|cell| first + cell * 2);
+            indices.extend(cells.flat_map(|at| [0, 2, 1, 1, 2, 3].map(|corner| at + corner)));
+        }
+    }
+    (vertices, indices)
+}
+
 /// How many places are next to each other in their image.
 pub const PLACES_ACROSS: u32 = PIECE_WIDTH / 4;
 
 /// The words `cs_piece_draws` leaves for `cs_pieces`: where each bucket goes, then
-/// its workgroups, from [`LOD_BUCKETS`] on.
-pub const PIECE_WORK_WORDS: u64 = LOD_BUCKETS + 3;
+/// its workgroups, from [`LOD_BUCKETS`] on, and where the copies of each grid go.
+pub const PIECE_WORK_WORDS: u64 = LOD_BUCKETS + 3 + LOD_GRIDS;
 
 /// Reads a word of `words_image`.
 pub(super) const WORDS_AT: &str = "fn words_at(at: u32) -> u32 {
@@ -45,18 +78,23 @@ pub(super) const WORDS_AT: &str = "fn words_at(at: u32) -> u32 {
 /// The prepass is the same, one view at a time. What it sorted is then handed over
 /// by `hand_over`, with the bindings of the draw of a [`LodShader`](super::LodShader)
 /// and three more: binding 11 the image of the pieces, 12 an indexed draw for each
-/// of the [`PIECE_SIZES`], of five words, and 13 [`PIECE_WORK_WORDS`]. Entry points:
+/// of the [`PIECE_DRAWS`], of five words, and 13 [`PIECE_WORK_WORDS`]. Entry points:
 /// `cs_piece_draws`, a single invocation, and `cs_pieces`, indirect from the end of
 /// binding 13.
 ///
 /// The drawable is a [placed](Drawable::placed) one, whose table of values is bound at
 /// binding 4 of the prepass as ever.
 ///
-/// The image has a first row and then [`PIECE_TEXELS`] for each piece. All images
+/// Those of the [`PIECE_SIZES`] draw their instances with a grid of `1 << size` cells. A
+/// copy which is small enough is one instance with all of its patches, see
+/// [`Grids`](super::Grids), and those draws start in the part of their mesh whose cells
+/// share corners along the longer side of a patch, see [`COPY_STRIPS`].
+///
+/// The image has a first row and then [`PIECE_TEXELS`] for each instance. All images
 /// are `rgba16uint`, [`PIECE_WIDTH`] wide, with two words in a texel.
 ///
 /// `vertex` has functions only:
-/// `piece_vertex(size, piece, cell, corner) -> VertexOutput`, and what it calls.
+/// `piece_vertex(draw, piece, cell, corner) -> VertexOutput`, and what it calls.
 /// They read `words_image`, an image of the words the elements are in, `piece_image`, and
 /// `places_image`, `rgba32float` and as wide: four texels for each
 /// [`Place`](super::Place), [`PLACES_ACROSS`] in a row, with the three rows of its world
@@ -73,8 +111,13 @@ fn constants(out: &mut String) {
         "const PIECE_WIDTH: u32 = {PIECE_WIDTH}u;
 const PIECE_TEXELS: u32 = {PIECE_TEXELS}u;
 const PIECE_SIZES: u32 = {PIECE_SIZES}u;
-// Behind the bits of which piece it is, and `LOD_MIRRORED`.
+const PIECE_DRAWS: u32 = {PIECE_DRAWS}u;
+const COPY_CELLS: u32 = {COPY_CELLS}u;
+// Behind the bits of which piece it is, and `LOD_MIRRORED`. A whole copy is no piece, and
+// has the number of its patches there.
 const PIECE_ACROSS_SHIFT: u32 = 25u;
+const PIECE_ALONG_SHIFT: u32 = 28u;
+const PIECE_PATCHES: u32 = 0xffffffu;
 
 // Where the element of a piece is: the word its shape starts at, the one of the row of
 // its copy or `NO_ROWS`, how many times its size that is drawn at, and which copy it is
@@ -132,19 +175,30 @@ pub fn draw_pieces(drawable: &Drawable, rows: PieceRows) -> Result<PieceShader, 
         "    let at = copy_at(index);
     let place = place_at(copy_args.places_offset, at / copy_args.rows_each);
     let value = placed_value(copy_args.values_offset, place.value);
-    let first = placed_copy(at).start;
-    let row = value.rows + at % copy_args.rows_each * {}u;
-    return PieceSource(
-        first + index % copy_args.slots * {}u,
+    let copy = placed_copy(at);
+    let row = value.rows + at % copy_args.rows_each * {row_words}u;
+    let source = PieceSource(
+        copy.start + index % copy_args.slots * {words}u,
         select(row, NO_ROWS, value.rows == NO_ROWS),
         copy_size(index),
         at,
-    );",
-        ty.words, shape.words,
+    );
+    let turned = dot(place.world[0].xyz, cross(place.world[1].xyz, place.world[2].xyz)) < 0.0;
+    return PieceCopy(source, (copy.end - copy.start) / {words}u, turned);",
+        row_words = ty.words,
+        words = shape.words,
     );
     let _ = writeln!(
         out,
-        "fn piece_source(index: u32) -> PieceSource {{\n{source}\n}}\n\n{}",
+        "// A patch of a copy, and of the copy how many patches it has and whether its place
+// mirrors it.
+struct PieceCopy {{
+    source: PieceSource,
+    patches: u32,
+    mirrored: bool,
+}}
+
+fn piece_source(index: u32) -> PieceCopy {{\n{source}\n}}\n\n{}",
         include_str!("wgsl/pieces.wgsl")
     );
     validate(ty.name, &hand_over)?;
@@ -193,7 +247,7 @@ fn row_word(at: u32) -> u32 {
         transform = copy.transform;
 {numbered}    }}
     transform.scale *= source.size;
-    let base = source.shape;
+    let base = source.shape + patch_index * {}u;
     let shape = {};
     let place = source.copy / rows_each;
     let texel = vec2<u32>(place % PLACES_ACROSS * 4u, place / PLACES_ACROSS);
@@ -209,6 +263,7 @@ fn row_word(at: u32) -> u32 {
             PieceRows::View =>
                 words(read_element(ty, "words", "row")).replace("words_at", "row_word"),
         },
+        shape.words,
         words(read_element(shape, "words", "base")),
     );
     let _ = writeln!(
@@ -226,7 +281,7 @@ fn piece_texel(texel: u32) -> vec2<u32> {{
     return halves.xz | (halves.yw << vec2<u32>(16u));
 }}
 
-fn piece_element(source: PieceSource, rows_each: u32) -> {element} {{
+fn piece_element(source: PieceSource, patch_index: u32, rows_each: u32) -> {element} {{
 {read}
 }}
 
@@ -239,4 +294,38 @@ fn piece_element(source: PieceSource, rows_each: u32) -> {element} {{
     );
     validate(ty.name, &vertex)?;
     Ok(PieceShader { hand_over, vertex })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where a vertex is within its strip: how far along and on which side.
+    fn place([cell, corner]: [u32; 2], long: u32) -> [i32; 2] {
+        [(cell % long + (corner >> 1)) as i32, (corner & 1) as i32]
+    }
+
+    #[test]
+    fn every_part_of_the_mesh_covers_each_cell_once() {
+        let (vertices, indices) = copy_mesh();
+        let parts = indices.chunks((COPY_CELLS * 6) as usize);
+        assert_eq!(parts.len(), COPY_STRIPS.count());
+        for (part, level) in parts.zip(COPY_STRIPS) {
+            let long = 1 << level;
+            for (cell, corners) in (0..).zip(part.as_chunks::<6>().0) {
+                let corners = corners.map(|index| vertices[index as usize]);
+                // Within a strip, which is where a patch goes on.
+                assert!(corners.iter().all(|at| at[0] / long == cell / long));
+                let places = corners.map(|corner| place(corner, long));
+                let along = (cell % long) as i32;
+                let all = [[along, 0], [along + 1, 0], [along, 1], [along + 1, 1]];
+                assert!(all.iter().all(|corner| places.contains(corner)));
+                // Both triangles go around the same way.
+                for [a, b, c] in places.as_chunks::<3>().0 {
+                    let (x, y) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+                    assert_eq!(x[0] * y[1] - x[1] * y[0], 1);
+                }
+            }
+        }
+    }
 }

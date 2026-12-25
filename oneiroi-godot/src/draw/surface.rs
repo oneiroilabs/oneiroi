@@ -11,9 +11,9 @@ use godot::{
     prelude::*,
 };
 use oneiroi::shaders::{
-    CopyArgs, CullArgs, LOD_BUCKETS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_RECORD_WORDS, LOD_SORT_ARGS,
-    LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_VIEWS_WORDS, LodArgs, LodShader, PIECE_TEXELS,
-    PIECE_WIDTH, PIECE_WORK_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
+    CopyArgs, CullArgs, Grids, LOD_BUCKETS, LOD_CLEARED, LOD_LOOK_ARGS, LOD_RECORD_WORDS,
+    LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_STATE_WORDS, LOD_VIEWS_WORDS, LodArgs, LodShader,
+    PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
 use super::{
@@ -111,6 +111,8 @@ pub(super) struct Surface {
     bound: Option<Bound>,
     pieces: Rid,
     texture: Gd<Texture2Drd>,
+    /// What copies which are small enough are drawn with as a whole.
+    pub grids: Option<Grids>,
     multimesh: Rid,
     /// Its place in the world.
     pub instance: Rid,
@@ -158,7 +160,8 @@ impl Surface {
             cull_args: rd.uniform_buffer_create(size_of::<CullArgs>() as u32),
             copy_args: rd.uniform_buffer_create(size_of::<CopyArgs>() as u32),
             spheres: storage(rd, u64::from(room.groups) * 4),
-            visible: storage(rd, VISIBLE_HEADER + 2 * u64::from(room.copies)),
+            // Room for all of them in both halves, see `visible.wgsl`.
+            visible: storage(rd, VISIBLE_HEADER + 4 * u64::from(room.copies)),
         };
         let rows = 1 + (pieces * PIECE_TEXELS).div_ceil(PIECE_WIDTH);
         let image = words::image(rd, rows);
@@ -187,6 +190,7 @@ impl Surface {
             bound: None,
             pieces: image,
             texture,
+            grids: None,
             multimesh,
             instance,
             commands: server.multimesh_get_command_buffer_rd_rid(multimesh),
@@ -212,9 +216,22 @@ impl Surface {
         RenderingServer::singleton().multimesh_set_custom_aabb(self.multimesh, bounds);
     }
 
-    /// Where its copies are, once for each change of what is copied.
-    pub fn set_copies(&self, rd: &mut Gd<RenderingDevice>, args: &CopyArgs, spheres: &[[f32; 4]]) {
-        write(rd, self.buffers.copy_args, std::slice::from_ref(args));
+    /// Where its copies are and which `grids` they have, once for each change of what is
+    /// copied.
+    pub fn set_copies(
+        &mut self,
+        rd: &mut Gd<RenderingDevice>,
+        args: CopyArgs,
+        grids: Option<Grids>,
+        spheres: &[[f32; 4]],
+    ) {
+        self.grids = grids;
+        let args = CopyArgs {
+            grids: grids.map_or([0; _], |grids| grids.steps()),
+            grids_mirrored: grids.is_some_and(|grids| grids.mirrored) as u32,
+            ..args
+        };
+        write(rd, self.buffers.copy_args, &[args]);
         write(rd, self.buffers.spheres, spheres);
     }
 
@@ -391,12 +408,13 @@ impl Surface {
         rd.buffer_copy(from, to, (at * 4) as u32, 0, (words * 4) as u32);
     }
 
-    /// How many pieces of each size are drawn. Waits for the device: for checks only.
+    /// How many instances each draw has, and how many triangles each of them. Waits for the
+    /// device: for checks only.
     #[cfg(feature = "check")]
-    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<u32> {
+    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<[u32; 2]> {
         let bytes = rd.buffer_get_data(self.commands);
         let words: Vec<u32> = bytemuck::pod_collect_to_vec(bytes.as_slice());
-        words.chunks(5).map(|draw| draw[1]).collect()
+        words.chunks(5).map(|draw| [draw[1], draw[0] / 3]).collect()
     }
 
     pub fn free(&mut self, rd: &mut Gd<RenderingDevice>) {

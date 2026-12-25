@@ -364,6 +364,22 @@ impl Sight {
             _padding: 0,
         }
     }
+
+    /// Of what casts shadows, whose `around` is [`around_of`] the camera: how far away
+    /// something is stands for its depth, and nothing is beside what is seen.
+    pub fn around(around: glam::Mat4) -> Self {
+        let height = around.row(1).truncate().length();
+        // Without perspective nothing is larger for being near.
+        let nearer = match around.w_axis.w > 0.0 {
+            true => 0.0,
+            false => 1.0,
+        };
+        Self {
+            sides: [0.0; 4],
+            lengths: [0.0, height, nearer],
+            _padding: 0,
+        }
+    }
 }
 
 /// What a shader multiplies the number of a copy with, half a copy further, to find

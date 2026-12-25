@@ -8,7 +8,7 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
-    SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
+    Grids, NO_GRIDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
     SCATTER_TILES_ARGS, ScatterArgs, Sight, scatter_words,
 };
 
@@ -16,7 +16,7 @@ use super::{
     DrawStage,
     bound::whole,
     copies::{Copied, CopiedShape},
-    grids::{Grids, NO_GRIDS, most_looked_at},
+    grids::most_looked_at,
     lod::MOST_LOOKED_AT,
     prepare::Preparing,
     uniforms::UniformSlot,

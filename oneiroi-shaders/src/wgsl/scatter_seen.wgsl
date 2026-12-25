@@ -1,5 +1,10 @@
 // What the camera of `args.view_projection` sees.
 
+// Where a point is, for `visible_list`.
+fn scatter_at(p: vec3<f32>) -> vec3<f32> {
+    return sight_of(p);
+}
+
 // How far in front of the camera a point is, along what it looks at.
 fn depth_of(p: vec3<f32>) -> f32 {
     return sight_of(p).z;

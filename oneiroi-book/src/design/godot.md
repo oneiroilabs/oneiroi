@@ -50,6 +50,19 @@ the ones of our renderer. What differs is how their result gets to a draw.
   mesh with 15 grids of cells, from small to large, and a last compute pass
   (`cs_pieces`) sorts the pieces by the grid they need and writes the 15 draws. A
   vertex only says which cell of the piece it is a corner of.
+- **A small copy is one instance** with all of its patches, at
+  [one detail](./drawing.md#one-detail-per-copy) which the culling picks. Three draws are
+  for those, one for each grid of steps, and `cs_pieces` puts the copies behind the pieces:
+  the same 32 bytes, with how many patches the copy has instead of which piece it is. How
+  many cells each instance has is written into the draw, so one mesh of 8192 cells is
+  enough for every shape. Shapes with more than that are looked at patch by patch.
+  - The mesh is there six times, one behind the other, with 1 to 32 cells in a row which
+    share corners. A draw starts in the part which fits the longer side of a patch, so a
+    blade of 8 steps has 18 corners instead of the 32 of cells on their own. It stays one
+    mesh for all shapes, and Godot has no draw more for it.
+  - What casts shadows picks its grid by how far away the camera is, as it does for pieces.
+  - The meadow is 80,000 instances instead of 367,000 like that. It has 21% more triangles,
+    since there are three grids to pick from instead of steps for each patch.
 - **Surfaces and pieces are read from images.** A spatial shader can't bind a storage
   buffer. Words are in `rgba16uint` images, two to a texel, since Godot refuses to share
   images of 32 bit integers with its materials. The arena has such an image next to it,
@@ -83,9 +96,8 @@ not drawn, never drawn wrong.
 
 Limits:
 
-- Every patch of every scattered copy is looked at. Our own renderer picks
-  [one detail for a whole copy](./drawing.md#one-detail-per-copy) while it is small. The
-  grass and flowers of the meadow take 1.3 of the 3.3 ms of our passes.
+- The smallest copies are no [quads](./drawing.md#quads-for-the-smallest-copies) here, but
+  the coarsest of their grids.
 - Lines scattered over a surface are not drawn, which is said as an error.
 - One camera. Another viewport shows what the first one sees.
 - At most 2^18 pieces of a surface with all its copies. A MultiMesh keeps 32 bytes for

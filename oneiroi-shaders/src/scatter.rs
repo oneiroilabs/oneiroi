@@ -81,7 +81,8 @@ pub fn scatter(source: &Drawable) -> Result<String, ShaderError> {
 /// [`scatter`] for what is drawn in [pieces](super::draw_pieces) with rows of its own:
 /// binding 7 is the image of them, `rgba16uint`, [`PIECE_WIDTH`] wide with two words in
 /// a texel. With `around` it is for what casts shadows into what the camera sees, and
-/// `view_projection` is [`around_of`](super::around_of) the camera.
+/// `view_projection` is [`around_of`](super::around_of) the camera, `sight` [`Sight::around`](super::Sight::around)
+/// that.
 pub fn scatter_pieces(source: &Drawable, around: bool) -> Result<String, ShaderError> {
     const { assert!(CopyRow::INFO.words.is_multiple_of(2)) };
     let sight = match around {

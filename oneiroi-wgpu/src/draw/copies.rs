@@ -6,7 +6,8 @@ use oneiroi_core::{
     types::{CopyRow, DataType},
 };
 use oneiroi_shaders::{
-    CLUSTER_COPIES, CopyArgs, Looks, MOST_SEEN, PLACE_WORDS, PLACED_VALUE_WORDS, eye_of, share_of,
+    CLUSTER_COPIES, CopyArgs, Grids, Looks, MOST_SEEN, PLACE_WORDS, PLACED_VALUE_WORDS, eye_of,
+    share_of,
 };
 
 use crate::images::ImageId;
@@ -17,7 +18,6 @@ use super::{
     bound::{bound, whole},
     clusters::CopiesKey,
     cull::Culling,
-    grids::{GRIDS, Grids},
     material::ConstantRef,
     prepare::Preparing,
     scatter::reach,
@@ -362,7 +362,7 @@ impl DrawStage {
             .outer
             .map(|_| opened_places(copied) * CopyRow::INFO.words);
         let args = CopyArgs {
-            grids: grids.map_or([0; GRIDS], Grids::steps),
+            grids: grids.map_or([0; _], Grids::steps),
             grids_mirrored: grids.is_some_and(|grids| grids.mirrored) as u32,
             rows_offset: opened.unwrap_or(copied.rows.1),
             rows: copied.room,

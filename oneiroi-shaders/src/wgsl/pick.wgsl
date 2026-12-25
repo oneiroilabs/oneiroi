@@ -16,28 +16,33 @@ struct PickArgs {
 // The depth of what is closest at each place, as bits: they are in the same order as the
 // numbers. 0 where nothing is.
 @group(0) @binding(19) var<storage, read_write> pick_hits: array<atomic<u32>>;
-// The workgroups for each size of grid.
+// The workgroups for each draw.
 @group(0) @binding(20) var<storage, read_write> pick_work: array<u32>;
 // What `cs_piece_draws` left, see `pieces.wgsl`.
 @group(0) @binding(21) var<storage, read_write> pick_draws: array<u32>;
 
 struct Pick {
-    // The size of the grids of a dispatch.
-    size: u32,
+    // Which draw a dispatch is for.
+    draw: u32,
     _a: u32,
     _b: u32,
     _c: u32,
 }
 var<immediate> pick: Pick;
 
+// How many cells each instance of a draw has, of two triangles.
+fn pick_cells(draw: u32) -> u32 {
+    return pick_draws[draw * 5u] / 6u;
+}
+
 @compute @workgroup_size(1)
 fn cs_pick_args() {
-    for (var size = 0u; size < PIECE_SIZES; size++) {
-        let cells = pick_draws[size * 5u + 1u] << size;
+    for (var draw = 0u; draw < PIECE_DRAWS; draw++) {
+        let cells = pick_draws[draw * 5u + 1u] * pick_cells(draw);
         let workgroups = (cells + 63u) / 64u;
-        pick_work[size * 3u] = min(workgroups, WORKGROUPS_PER_ROW);
-        pick_work[size * 3u + 1u] = (workgroups + WORKGROUPS_PER_ROW - 1u) / WORKGROUPS_PER_ROW;
-        pick_work[size * 3u + 2u] = 1u;
+        pick_work[draw * 3u] = min(workgroups, WORKGROUPS_PER_ROW);
+        pick_work[draw * 3u + 1u] = (workgroups + WORKGROUPS_PER_ROW - 1u) / WORKGROUPS_PER_ROW;
+        pick_work[draw * 3u + 2u] = 1u;
     }
 }
 
@@ -71,19 +76,20 @@ fn pick_triangle(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> f32 {
 @compute @workgroup_size(64)
 fn cs_pick(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let at = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * 64u + local.x;
-    let piece = at >> pick.size;
-    if (piece >= pick_draws[pick.size * 5u + 1u]) {
+    let cells = pick_cells(pick.draw);
+    let piece = at / max(cells, 1u);
+    if (piece >= pick_draws[pick.draw * 5u + 1u]) {
         return;
     }
-    let cell = at & ((1u << pick.size) - 1u);
+    let cell = at - piece * cells;
     // Read before the corners: behind them, the place was wrong with D3D12 on an RX 7800 XT,
     // though both numbers were right.
-    let start = piece_texel(pick.size);
+    let start = piece_texel(pick.draw);
     let copy = piece_texel(PIECE_WIDTH + (start.x + piece) * PIECE_TEXELS + 1u).y;
     let place = pick_args.first + copy / start.y;
     var corners: array<vec4<f32>, 4>;
     for (var corner = 0u; corner < 4u; corner++) {
-        let vertex = piece_vertex(pick.size, piece, cell, corner);
+        let vertex = piece_vertex(pick.draw, piece, cell, corner);
         corners[corner] = pick_args.clip_from_group * vec4<f32>(vertex.world, 1.0);
     }
     let depth = max(

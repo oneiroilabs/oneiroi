@@ -1,14 +1,18 @@
 // Hands the pieces the prepass sorted over to draws which can only read images:
 // eight words for each, in the order they are drawn, and an indexed draw for
-// every size of grid.
+// every size of grid. Copies which are drawn as a whole are behind them, eight words for
+// each copy, with a draw for each of their grids.
 
 // The images are `PIECE_WIDTH` wide with two words in a texel, a half in each
 // channel: a host may not take images of 32 bits a channel for a material.
 @group(0) @binding(11) var piece_image: texture_storage_2d<rgba16uint, write>;
-// Five words for each size of grid, of which the second is how many pieces.
+// Five words for each draw, of which the second is how many instances.
 @group(0) @binding(12) var<storage, read_write> piece_draws: array<u32>;
-// Where the pieces of each bucket start, and then the workgroups of `cs_pieces`.
+// Where the pieces of each bucket start, then the workgroups of `cs_pieces`, and then
+// where the copies of each grid start.
 @group(0) @binding(13) var<storage, read_write> piece_work: array<u32>;
+
+const PIECE_WORK_GRIDS: u32 = LOD_BUCKETS + 3u;
 
 fn piece_store(texel: u32, words: vec2<u32>) {
     textureStore(
@@ -45,6 +49,18 @@ fn cs_piece_draws() {
         piece_draws[size * 5u + 1u] = min(first, room) - start;
         piece_store(size, vec2<u32>(start, copy_args.rows_each));
     }
+    for (var grid = 0u; grid < LOD_GRIDS; grid++) {
+        let start = min(first, room);
+        piece_work[PIECE_WORK_GRIDS + grid] = first;
+        first += visible_copies[1u + grid];
+        let steps = grid_steps(grid);
+        let draw = PIECE_SIZES + grid;
+        piece_draws[draw * 5u] = copy_args.slots * steps.x * steps.y * 6u;
+        piece_draws[draw * 5u + 1u] = min(first, room) - start;
+        // The part of the mesh whose corners are shared along the longer side.
+        piece_draws[draw * 5u + 2u] = firstTrailingBit(max(max(steps.x, steps.y), 1u)) * COPY_CELLS * 6u;
+        piece_store(draw, vec2<u32>(start, copy_args.rows_each));
+    }
     let workgroups = (first + 63u) / 64u;
     piece_work[LOD_BUCKETS] = min(workgroups, WORKGROUPS_PER_ROW);
     piece_work[LOD_BUCKETS + 1u] = (workgroups + WORKGROUPS_PER_ROW - 1u) / WORKGROUPS_PER_ROW;
@@ -67,34 +83,80 @@ fn piece_bucket(at: u32) -> u32 {
     return low;
 }
 
-@compute @workgroup_size(64)
-fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
-    let at = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * 64u + local.x;
-    if (at >= lod_state[LOD_TOTAL]) {
-        return;
-    }
-    let bucket = piece_bucket(at);
-    let piece = piece_work[bucket] + at - lod_state[LOD_BASES + bucket];
-    if (piece >= piece_room()) {
-        return;
-    }
-    let record = lod_order[at];
-    var index = record & ~(LOD_SINGLE | LOD_SINGLE_MIRRORED);
-    var sub = 0u;
-    if (!lod_is_single(record)) {
-        let base = record * LOD_RECORD_WORDS;
-        index = lod_records[base];
-        sub = lod_records[base + 1u] & ~LOD_MIRRORED;
-    }
-    sub |= select(0u, LOD_MIRRORED, lod_record_mirrored(record));
-    // The level of its grid across: the detail is rounded below, which may be
-    // another level.
-    sub |= (bucket % (LOD_MAX_LEVEL + 1u)) << PIECE_ACROSS_SHIFT;
-    let lod = lod_record_lod(record);
-    let source = piece_source(index);
+fn piece_write(
+    piece: u32,
+    source: PieceSource,
+    sub: u32,
+    mirrored: bool,
+    levels: vec2<u32>,
+    lod: Lod,
+) {
+    // The levels of its grid: the detail is rounded below, which may be another one.
+    let bits = sub
+        | select(0u, LOD_MIRRORED, mirrored)
+        | (levels.y << PIECE_ACROSS_SHIFT)
+        | (levels.x << PIECE_ALONG_SHIFT);
     let texel = PIECE_WIDTH + piece * PIECE_TEXELS;
     piece_store(texel, vec2<u32>(source.shape, source.row));
     piece_store(texel + 1u, vec2<u32>(bitcast<u32>(source.size), source.copy));
-    piece_store(texel + 2u, vec2<u32>(sub, piece_pack(lod.along)));
+    piece_store(texel + 2u, vec2<u32>(bits, piece_pack(lod.along)));
     piece_store(texel + 3u, vec2<u32>(piece_pack(lod.across), piece_pack(lod.inside)));
+}
+
+// The first of the patches of copy `at` of those which are drawn as a whole, and its grid
+// behind them.
+fn piece_whole(at: u32) -> vec2<u32> {
+    var grid = 0u;
+    for (var next = 1u; next < LOD_GRIDS; next++) {
+        grid = select(grid, next, piece_work[PIECE_WORK_GRIDS + next] <= at);
+    }
+    let copy = at - piece_work[PIECE_WORK_GRIDS + grid];
+    return vec2<u32>(grid_patches(grid).x + copy * copy_args.slots, grid);
+}
+
+@compute @workgroup_size(64)
+fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    let at = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * 64u + local.x;
+    // Not `LOD_TOTAL`, which has the patches of whole copies as well.
+    let sorted = piece_work[PIECE_WORK_GRIDS];
+    let whole = at >= sorted;
+    var bucket = 0u;
+    var piece = at;
+    var grid = 0u;
+    var record = 0u;
+    var index = 0u;
+    var sub = 0u;
+    if (whole) {
+        let copies = visible_copies[1] + visible_copies[2] + visible_copies[3];
+        if (at - sorted >= copies) {
+            return;
+        }
+        let first = piece_whole(at);
+        index = first.x;
+        grid = first.y;
+    } else {
+        bucket = piece_bucket(at);
+        piece = piece_work[bucket] + at - lod_state[LOD_BASES + bucket];
+        record = lod_order[at];
+        index = record & ~(LOD_SINGLE | LOD_SINGLE_MIRRORED);
+        if (!lod_is_single(record)) {
+            let base = record * LOD_RECORD_WORDS;
+            index = lod_records[base];
+            sub = lod_records[base + 1u] & ~LOD_MIRRORED;
+        }
+    }
+    if (piece >= piece_room()) {
+        return;
+    }
+    let copy = piece_source(index);
+    if (whole) {
+        let steps = grid_steps(grid);
+        let fine = vec2<f32>(steps);
+        let lod = Lod(fine.xx, fine.yy, fine);
+        let mirrored = grid_is_mirrored() != copy.mirrored;
+        piece_write(piece, copy.source, copy.patches, mirrored, firstTrailingBit(steps), lod);
+    } else {
+        let levels = lod_bucket_levels(bucket);
+        piece_write(piece, copy.source, sub, lod_record_mirrored(record), levels, lod_record_lod(record));
+    }
 }

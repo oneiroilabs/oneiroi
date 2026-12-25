@@ -12,11 +12,11 @@ use godot::{
 };
 use oneiroi::{
     glam::{Affine3A, Mat4, Vec3},
-    material::{ColorSpace, Faces},
+    material::{ColorSpace, Faces, reads_coordinates},
     node::Drawable,
     shaders::{
-        CopyArgs, CullArgs, LodArgs, LodShader, MAX_LOD_LEVEL, PLACED_VALUE_WORDS, PLACES_ACROSS,
-        Place, ScatterArgs, Sight, around_of, eye_of,
+        COPY_CELLS, CopyArgs, CullArgs, Grids, GridsFor, Groups, LodArgs, LodShader, MAX_LOD_LEVEL,
+        NO_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place, ScatterArgs, Sight, around_of, eye_of,
         items::{DrawItem, ItemMaterial, JoinedShapes},
         share_of,
     },
@@ -25,7 +25,7 @@ use oneiroi::{
 };
 
 use super::{
-    ERROR, SHADOW_ERROR, ShownId,
+    ERRORS, ShownId,
     images::Images,
     looks::Looks,
     passes::{Passes, Steps},
@@ -350,7 +350,11 @@ impl Group {
         }
         self.likeness = likeness;
 
-        let detail = shapes.detail.and_then(|detail| detail.single_step());
+        // A grid which bends an image has to be finer.
+        let material = members[0].value.material.as_ref();
+        let laid = material.is_some_and(|material| reads_coordinates(&material.wgsl));
+        let detail = shapes.detail.map(|detail| detail.drawn_with(laid));
+        let step = detail.and_then(|detail| detail.single_step());
         let values_offset = places * PLACE_WORDS;
         let args = CopyArgs {
             grids: [0; _],
@@ -362,8 +366,8 @@ impl Group {
             elements: 0,
             slots: shapes.slots,
             reach: reach(&shapes.spheres),
-            single_step_error: detail.map_or(-1.0, |step| step.error),
-            longest_line: detail.map_or(0.0, |step| step.longest_line),
+            single_step_error: step.map_or(-1.0, |step| step.error),
+            longest_line: step.map_or(0.0, |step| step.longest_line),
             numbered: 0,
             places_offset: 0,
             values_offset,
@@ -373,8 +377,28 @@ impl Group {
             quads: 0,
             eye: [0.0; 4],
         };
-        for surface in self.surfaces.iter().flatten() {
-            surface.set_copies(rd, &args, &shapes.spheres);
+        let elements = shapes.groups.iter().map(|[start, end]| end - start);
+        let groups = Groups {
+            count: shapes.groups.len() as u32,
+            elements: elements.sum::<u32>() / words,
+            slots: shapes.slots,
+        };
+        // Shadows have no side, see `shader::of`.
+        let one_sided = [self.faces == Faces::Front, false];
+        let surfaces = self.surfaces.iter_mut().flatten().enumerate();
+        for (at, surface) in surfaces {
+            let wanted = GridsFor {
+                error: ERRORS[at],
+                most_steps: 1 << MAX_LOD_LEVEL,
+                most_cells: COPY_CELLS,
+                one_sided: one_sided[at],
+            };
+            let grids = detail.and_then(|detail| Grids::new(&detail, groups, wanted));
+            let args = CopyArgs {
+                rows: made.map_or(copies, |made| made[at]),
+                ..args
+            };
+            surface.set_copies(rd, args, grids, &shapes.spheres);
         }
         self.table.clear();
         self.table.resize(values_offset as usize, 0);
@@ -524,10 +548,9 @@ impl Group {
             true => eye_of(camera),
             false => [0.0; 4],
         };
-        let views = [
-            (camera, eye, ERROR),
-            (around_of(camera), [0.0; 4], SHADOW_ERROR),
-        ];
+        let around = around_of(camera);
+        let sights = [Sight::of(camera), Sight::around(around)];
+        let views = [(camera, eye, ERRORS[0]), (around, [0.0; 4], ERRORS[1])];
         let mut args = views.map(|(clip, eye, error)| LodArgs {
             view_projection: clip.to_cols_array_2d(),
             light: [0.0; 4],
@@ -572,14 +595,13 @@ impl Group {
         let steps = [&passes.camera, &passes.shadows];
         let shapes = &self.shapes;
         for (at, (surface, args)) in surfaces.iter_mut().zip(args).enumerate() {
+            let grid_scales = surface.grids.map_or(NO_GRIDS, |grids| grids.scales());
             surface.look(
                 rd,
                 &args,
                 &CullArgs {
                     view_projection: args.view_projection,
-                    // Small copies are looked at like all others: their pieces go to
-                    // Godot in an image, so a grid for a whole copy saves little.
-                    grid_scales: [-1.0; _],
+                    grid_scales,
                     most_looked_at: u32::MAX,
                     viewport: args.viewport,
                     // A value on its own is seen however small it is.
@@ -599,7 +621,7 @@ impl Group {
                     values_offset: self.values.len() as u32 * PLACE_WORDS,
                     rows_each: shapes.rows_each,
                     _padding: 0,
-                    sight: Sight::of(Mat4::from_cols_array_2d(&args.view_projection)),
+                    sight: sights[at],
                 },
             );
             if let (Some(scatter), Some((spread, made))) = (&mut surface.scatter, self.scattered) {
@@ -608,12 +630,12 @@ impl Group {
                     rd,
                     &ScatterArgs {
                         view_projection: args.view_projection,
-                        grid_scales: [-1.0; _],
+                        grid_scales,
                         most_looked_at: u32::MAX,
                         viewport: args.viewport,
                         fade: scatter::FADE,
                         min_pixels: MIN_PIXELS,
-                        sight: Sight::of(Mat4::from_cols_array_2d(&args.view_projection)),
+                        sight: sights[at],
                         offset: spread.start,
                         elements: spread.elements,
                         capacity: made[at],
@@ -655,9 +677,9 @@ impl Group {
         free(rd, &mut self.image);
     }
 
-    /// How many pieces of each size it draws, for the camera and for the shadows.
+    /// What [`Surface::drawn`] says, for the camera and for the shadows.
     #[cfg(feature = "check")]
-    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<Vec<u32>> {
+    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<Vec<[u32; 2]>> {
         let surfaces = self.surfaces.iter().flatten();
         surfaces.map(|surface| surface.drawn(rd)).collect()
     }

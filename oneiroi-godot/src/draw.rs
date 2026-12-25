@@ -44,8 +44,7 @@ use crate::device::{GodotExecutor, pipelines::Pass};
 
 /// How far a surface may be off on screen, in pixels, and what casts shadows: those have
 /// soft edges.
-const ERROR: f32 = 0.5;
-const SHADOW_ERROR: f32 = 1.0;
+const ERRORS: [f32; 2] = [0.5, 1.0];
 
 /// Everything which is shown on the device Godot draws with.
 ///
@@ -533,8 +532,8 @@ impl SurfaceStage {
             .pick(&mut self.rd, &self.groups, &seen, words, point, found);
     }
 
-    /// How many pieces the camera sees of everything `id` shows and what is drawn with it, how many triangles
-    /// they are, and then both for the shadows. Waits for the device: for checks only.
+    /// How many pieces and whole copies the camera sees of everything `id` shows and what is
+    /// drawn with it, how many triangles they are, and then both for the shadows. Waits for the device: for checks only.
     #[cfg(feature = "check")]
     pub fn drawn(&mut self, id: ShownId) -> [u32; 4] {
         self.settle();
@@ -542,9 +541,9 @@ impl SurfaceStage {
         let shows = |group: &&Group| group.shown.iter().any(|(shown, _)| *shown == id);
         for group in self.groups.iter().filter(shows) {
             for (sums, drawn) in sum.chunks_mut(2).zip(group.drawn(&mut self.rd)) {
-                for (size, count) in drawn.into_iter().enumerate() {
+                for [count, triangles] in drawn {
                     sums[0] += count;
-                    sums[1] += count * (2 << size);
+                    sums[1] += count * triangles;
                 }
             }
         }
