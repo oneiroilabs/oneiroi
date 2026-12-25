@@ -10,7 +10,43 @@ use crate::{
 
 use super::Document;
 
+/// An output of a node which goes to an input of another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    pub from: NodeId,
+    pub output: String,
+    pub to: NodeId,
+    pub input: String,
+}
+
 impl<H: Host> Document<H> {
+    /// Every link of the open graph, also those to its output node.
+    pub fn links(&self) -> Vec<Link> {
+        let graph = self.graph();
+        let between = graph.nodes().flat_map(|(to, node)| {
+            node.inputs.iter().filter_map(move |(port, input)| {
+                let Input::Link { node, output, .. } = input else {
+                    return None;
+                };
+                Some(Link {
+                    from: *node,
+                    output: output.clone(),
+                    to,
+                    input: port.clone(),
+                })
+            })
+        });
+        let ends = graph.output_node().into_iter().flat_map(|to| {
+            graph.outputs().iter().map(move |end| Link {
+                from: end.node,
+                output: end.output.clone(),
+                to,
+                input: end.name.clone(),
+            })
+        });
+        between.chain(ends).collect()
+    }
+
     /// Moves part `port` of join `node` up (`-1`) or down (`1`) among them.
     pub fn move_input(&mut self, node: NodeId, port: &str, by: isize) {
         let Ok(from) = port.parse::<usize>() else {

@@ -21,6 +21,32 @@ enum Between {
     Slice(Slice),
 }
 
+/// When a value is there.
+#[derive(Clone, Copy)]
+enum Made {
+    /// Made by the work of a batch, whose nodes are run in order.
+    In(usize),
+    /// Made between a batch and the next one.
+    After(usize),
+}
+
+impl Made {
+    /// The first batch which can read it.
+    fn read_by(self) -> usize {
+        match self {
+            Self::In(batch) => batch,
+            Self::After(batch) => batch + 1,
+        }
+    }
+
+    /// The first batch a slice of it can be cut after.
+    fn cut_after(self) -> usize {
+        match self {
+            Self::In(batch) | Self::After(batch) => batch,
+        }
+    }
+}
+
 impl<E: Executor> Engine<E> {
     /// Brings every output of every instance into the store.
     ///
@@ -227,12 +253,11 @@ impl<E: Executor> Engine<E> {
     /// its inputs. That is as many batches as the longest chain of joins, however
     /// many joins there are.
     fn run_around_joins(&mut self, steps: Vec<Step>) -> usize {
-        // After which batch each value is there. Values from before are
-        // there from the start.
-        let mut after: KeyMap<usize> = KeyMap::default();
+        // Values from before are there from the start.
+        let mut made: KeyMap<Made> = KeyMap::default();
         let mut batches: Vec<Batch> = Vec::new();
-        let batch = |index: Option<&usize>, batches: &mut Vec<Batch>| {
-            let index = index.copied().unwrap_or(0);
+        let batch = |index: Option<usize>, batches: &mut Vec<Batch>| {
+            let index = index.unwrap_or(0);
             if batches.len() <= index {
                 batches.resize_with(index + 1, Default::default);
             }
@@ -241,34 +266,32 @@ impl<E: Executor> Engine<E> {
         for step in steps {
             match step {
                 Step::Work(work) => {
-                    let index = work.inputs.iter().filter_map(|key| after.get(key)).max();
-                    let index = batch(index, &mut batches);
-                    after.extend(work.outputs.iter().map(|key| (*key, index)));
+                    let inputs = work.inputs.iter().filter_map(|key| made.get(key));
+                    let index = batch(inputs.map(|made| made.read_by()).max(), &mut batches);
+                    made.extend(work.outputs.iter().map(|key| (*key, Made::In(index))));
                     batches[index].0.push(work);
                 }
                 Step::Join(join) => {
-                    let index = join
-                        .inputs
-                        .iter()
-                        .chain(&join.groups)
-                        .filter_map(|key| after.get(key))
-                        .max();
-                    let index = batch(index, &mut batches);
-                    // What it makes is there for the batch after it.
-                    after.insert(join.output, index + 1);
-                    after.extend(join.offsets.map(|key| (key, index + 1)));
-                    after.extend(join.starts.map(|key| (key, index + 1)));
+                    let inputs = join.inputs.iter().chain(&join.groups);
+                    let inputs = inputs.filter_map(|key| made.get(key));
+                    // A join of a join waits for a batch as well: both write on the backend.
+                    let index = batch(inputs.map(|made| made.read_by()).max(), &mut batches);
+                    let outputs = [Some(join.output), join.offsets, join.starts];
+                    made.extend(
+                        outputs
+                            .into_iter()
+                            .flatten()
+                            .map(|key| (key, Made::After(index))),
+                    );
                     batches[index].1.push(Between::Join(join));
                 }
-                // A slice is of what is there already, so it is there
-                // in the same batch.
+                // A slice is only another name for a part of what is there, so it can be
+                // cut right after the join which made that.
                 Step::Slice(slice) => {
-                    let index = [slice.value, slice.starts]
-                        .iter()
-                        .filter_map(|key| after.get(key))
-                        .max();
-                    let index = batch(index, &mut batches);
-                    after.insert(slice.output, index);
+                    let inputs = [slice.value, slice.starts];
+                    let inputs = inputs.iter().filter_map(|key| made.get(key));
+                    let index = batch(inputs.map(|made| made.cut_after()).max(), &mut batches);
+                    made.insert(slice.output, Made::After(index));
                     batches[index].1.push(Between::Slice(slice));
                 }
                 Step::ForEach(_) => unreachable!("calls for each element are run apart"),
