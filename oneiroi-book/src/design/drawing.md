@@ -380,6 +380,9 @@ more are seen it thins them out until they fit. Four passes do that:
   no larger. Only then the size they are thinned out from grows. First both changed
   together, and in a view of a billion bricks walls 35 m away lost half of theirs to
   what was a kilometre behind them.
+  On an RX 7800 XT a billion bricks from above take 2.9 instead of 7.1 ms, as few copies
+  of many blocks no longer take a workgroup each. From inside they take 13.7 instead of
+  11.7 ms: the near bricks which were missing are drawn again. Forests stay the same.
 - **The rows of each 64 are mixed.** Ranks are evenly apart along the rows, and bricks are
   laid in rows of their own: together those made diagonal stripes of missing ones. So
   each cluster of a unit has its rows in another order, which can be turned around like
