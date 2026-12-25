@@ -213,27 +213,22 @@ void vertex() {{
     // Which draw it is comes from the mesh: with D3D12 an instance does not know at which
     // one its draw starts.
     uvec3 at = uvec3(VERTEX + 0.5);
-    VertexOutput point = piece_vertex(at.z, uint(INSTANCE_ID), at.x, at.y);
-    vec3 origin = (MODEL_MATRIX * vec4(point.origin, 1.0)).xyz;
-    vec3 normal = MODEL_NORMAL_MATRIX * point.normal;
-    vec3 world = (MODEL_MATRIX * vec4(point.world, 1.0)).xyz;
-    if (point.position.w > 1.0) {{
-        // Seen by the camera, or in shadow maps by the sun, which has no perspective.
-        vec4 eye = PROJECTION_MATRIX[3][3] == 0.0
-            ? vec4(INV_VIEW_MATRIX[3].xyz, 1.0)
-            : vec4(INV_VIEW_MATRIX[2].xyz, 0.0);
-        world = settled(world, normal, origin, point.position.w, eye);
-    }}
+    // The camera, or in shadow maps the sun, which has no perspective.
+    vec4 eye = PROJECTION_MATRIX[3][3] == 0.0
+        ? vec4(INV_VIEW_MATRIX[3].xyz, 1.0)
+        : vec4(INV_VIEW_MATRIX[2].xyz, 0.0);
+    VertexOutput point = piece_vertex(
+        at.z, uint(INSTANCE_ID), at.x, at.y, MODEL_MATRIX, MODEL_NORMAL_MATRIX, eye);
     // Godot is not to put it anywhere, see `skip_vertex_transform`: it would do so where the
     // surface is itself, and there the camera is another one for each vertex.
-    VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
-    NORMAL = (VIEW_MATRIX * vec4(normal, 0.0)).xyz;
-    at_world = world;
+    VERTEX = (VIEW_MATRIX * point.position).xyz;
+    NORMAL = (VIEW_MATRIX * vec4(MODEL_NORMAL_MATRIX * point.normal, 0.0)).xyz;
+    at_world = point.position.xyz;
     at_rest = point.rest;
     at_rest_normal = point.rest_normal;
     at_uv = point.uv;
     at_meters = point.meters;
-    at_origin = origin;
+    at_origin = (MODEL_MATRIX * vec4(point.origin, 1.0)).xyz;
     at_number = point.instance_0;
     at_look = point.look;
 }}
@@ -296,10 +291,13 @@ fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32> {
 // Only so that both are used.
 @fragment
 fn fs_main(@location(0) @interpolate(flat) at: vec4<u32>) -> @location(0) vec4<f32> {{
-    let point = piece_vertex(at.x, at.y, at.z, at.w);
+    let eye = vec4<f32>(at);
+    let model = mat4x4<f32>(eye, eye, eye, eye);
+    let normals = mat3x3<f32>(eye.xyz, eye.xyz, eye.xyz);
+    let point = piece_vertex(at.x, at.y, at.z, at.w, model, normals, eye);
     var input: MaterialInput;
-    let settled_at = settled(point.world, point.normal, point.origin, point.position.w, vec4<f32>(at));
-    input.world_position = settled_at + point.world + point.normal + point.rest + point.rest_normal + point.origin;
+    input.world_position =
+        point.position.xyz + point.world + point.normal + point.rest + point.rest_normal + point.origin;
     input.uv_meters = vec3<f32>(point.uv, f32(point.instance + point.look));
     input.surface_uv = vec3<f32>(point.meters, 0.0);
     return vec4<f32>(material(input).base_color, 1.0);

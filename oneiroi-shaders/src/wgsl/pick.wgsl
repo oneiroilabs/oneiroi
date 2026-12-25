@@ -98,7 +98,9 @@ fn cs_pick(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
     let place = pick_args.first + copy / start.y * pick_args.apart;
     var corners: array<vec4<f32>, 4>;
     for (var corner = 0u; corner < 4u; corner++) {
-        let vertex = piece_vertex(pick.draw, piece, cell, corner);
+        // Settled or not, it is at the same point of the picture, so nothing is known of the eye.
+        let model = pick_args.clip_from_group;
+        let vertex = piece_vertex(pick.draw, piece, cell, corner, model, mat3x3<f32>(), vec4<f32>());
         corners[corner] = pick_args.clip_from_group * vec4<f32>(vertex.world, 1.0);
     }
     let depth = max(
