@@ -83,26 +83,6 @@ fn piece_bucket(at: u32) -> u32 {
     return low;
 }
 
-fn piece_write(
-    piece: u32,
-    source: PieceSource,
-    sub: u32,
-    mirrored: bool,
-    levels: vec2<u32>,
-    lod: Lod,
-) {
-    // The levels of its grid: the detail is rounded below, which may be another one.
-    let bits = sub
-        | select(0u, LOD_MIRRORED, mirrored)
-        | (levels.y << PIECE_ACROSS_SHIFT)
-        | (levels.x << PIECE_ALONG_SHIFT);
-    let texel = PIECE_WIDTH + piece * PIECE_TEXELS;
-    piece_store(texel, vec2<u32>(source.shape, source.row));
-    piece_store(texel + 1u, vec2<u32>(bitcast<u32>(source.size), source.copy));
-    piece_store(texel + 2u, vec2<u32>(bits, piece_pack(lod.along)));
-    piece_store(texel + 3u, vec2<u32>(piece_pack(lod.across), piece_pack(lod.inside)));
-}
-
 // The first of the patches of copy `at` of those which are drawn as a whole, and its grid
 // behind them.
 fn piece_whole(at: u32) -> vec2<u32> {
@@ -114,18 +94,21 @@ fn piece_whole(at: u32) -> vec2<u32> {
     return vec2<u32>(grid_patches(grid).x + copy * copy_args.slots, grid);
 }
 
+// A piece and a whole copy are written in the same place, with what differs found before.
+// With a branch around the end as well, the Vulkan driver of AMD (26.12.1) crashed while it
+// compiled this.
 @compute @workgroup_size(64)
 fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let at = (workgroup_id.x + workgroup_id.y * WORKGROUPS_PER_ROW) * 64u + local.x;
     // Not `LOD_TOTAL`, which has the patches of whole copies as well.
     let sorted = piece_work[PIECE_WORK_GRIDS];
     let whole = at >= sorted;
-    var bucket = 0u;
     var piece = at;
-    var grid = 0u;
-    var record = 0u;
     var index = 0u;
     var sub = 0u;
+    var mirrored = false;
+    var levels = vec2<u32>(0u);
+    var lod: Lod;
     if (whole) {
         let copies = visible_copies[1] + visible_copies[2] + visible_copies[3];
         if (at - sorted >= copies) {
@@ -133,30 +116,41 @@ fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
         }
         let first = piece_whole(at);
         index = first.x;
-        grid = first.y;
+        let steps = grid_steps(first.y);
+        let fine = vec2<f32>(steps);
+        levels = firstTrailingBit(steps);
+        lod = Lod(fine.xx, fine.yy, fine);
+        mirrored = grid_is_mirrored();
     } else {
-        bucket = piece_bucket(at);
+        let bucket = piece_bucket(at);
         piece = piece_work[bucket] + at - lod_state[LOD_BASES + bucket];
-        record = lod_order[at];
+        let record = lod_order[at];
         index = record & ~(LOD_SINGLE | LOD_SINGLE_MIRRORED);
         if (!lod_is_single(record)) {
             let base = record * LOD_RECORD_WORDS;
             index = lod_records[base];
             sub = lod_records[base + 1u] & ~LOD_MIRRORED;
         }
+        levels = lod_bucket_levels(bucket);
+        lod = lod_record_lod(record);
+        mirrored = lod_record_mirrored(record);
     }
     if (piece >= piece_room()) {
         return;
     }
     let copy = piece_source(index);
-    if (whole) {
-        let steps = grid_steps(grid);
-        let fine = vec2<f32>(steps);
-        let lod = Lod(fine.xx, fine.yy, fine);
-        let mirrored = grid_is_mirrored() != copy.mirrored;
-        piece_write(piece, copy.source, copy.patches, mirrored, firstTrailingBit(steps), lod);
-    } else {
-        let levels = lod_bucket_levels(bucket);
-        piece_write(piece, copy.source, sub, lod_record_mirrored(record), levels, lod_record_lod(record));
-    }
+    let source = copy.source;
+    sub = select(sub, copy.patches, whole);
+    // Which way a sorted piece goes around was found where it is.
+    mirrored = mirrored != (whole && copy.mirrored);
+    // The levels of its grid: the detail is rounded below, which may be another one.
+    let bits = sub
+        | select(0u, LOD_MIRRORED, mirrored)
+        | (levels.y << PIECE_ACROSS_SHIFT)
+        | (levels.x << PIECE_ALONG_SHIFT);
+    let texel = PIECE_WIDTH + piece * PIECE_TEXELS;
+    piece_store(texel, vec2<u32>(source.shape, source.row));
+    piece_store(texel + 1u, vec2<u32>(bitcast<u32>(source.size), source.copy));
+    piece_store(texel + 2u, vec2<u32>(bits, piece_pack(lod.along)));
+    piece_store(texel + 3u, vec2<u32>(piece_pack(lod.across), piece_pack(lod.inside)));
 }
