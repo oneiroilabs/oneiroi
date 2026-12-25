@@ -34,16 +34,23 @@ impl Lens {
 
     /// How it sees what is put at `place`, in the space of that.
     pub fn placed(&self, place: &Similarity) -> Self {
-        let rotation = place.rotation();
-        let back = rotation.inverse();
-        let local =
-            Mat4::from_scale_rotation_translation(Vec3::splat(place.scale), rotation, place.offset);
+        self.within(Mat4::from_scale_rotation_translation(
+            Vec3::splat(place.scale),
+            place.rotation(),
+            place.offset,
+        ))
+    }
+
+    /// [`Lens::placed`] with the transform of a scene, which can stretch it.
+    pub fn within(&self, world: Mat4) -> Self {
+        let back = world.inverse();
         Self {
-            view_projection: self.view_projection * local,
+            view_projection: self.view_projection * world,
             size: self.size,
-            eye: (back * (self.eye.truncate() - place.offset * self.eye.w) / place.scale)
-                .extend(self.eye.w),
-            forward: back * self.forward,
+            eye: back * self.eye,
+            forward: back
+                .transform_vector3(self.forward)
+                .normalize_or(self.forward),
         }
     }
 
