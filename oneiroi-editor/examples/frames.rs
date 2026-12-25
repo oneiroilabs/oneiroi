@@ -205,6 +205,208 @@ struct Bench {
     size: (u32, u32),
     /// Of the window it would be in.
     scale: f32,
+    /// Work which is always the same, to see the clock by.
+    fixed: Option<Fixed>,
+}
+
+/// Always the same arithmetic on every thread, and how long it took.
+struct Fixed {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    queries: wgpu::QuerySet,
+    resolved: wgpu::Buffer,
+    read: wgpu::Buffer,
+    period: f32,
+}
+
+const FIXED: &str = "
+@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    var x = f32(id.x) * 0.001;
+    for (var i = 0u; i < 1500u; i++) { x = fract(x * 1.37 + 0.11) + x * 0.5; }
+    if x == 12345.0 { out[0] = id.x; }
+}";
+
+impl Fixed {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(FIXED.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: None,
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let out = buffer(wgpu::BufferUsages::STORAGE);
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: out.as_entire_binding(),
+            }],
+        });
+        Self {
+            pipeline,
+            group,
+            queries: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: None,
+                ty: wgpu::QueryType::Timestamp,
+                count: 2,
+            }),
+            resolved: buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC),
+            read: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+            period: queue.get_timestamp_period(),
+        }
+    }
+
+    fn record(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Fixed"),
+            timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                query_set: &self.queries,
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: Some(1),
+            }),
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.dispatch_workgroups(2048, 1, 1);
+        drop(pass);
+        encoder.resolve_query_set(&self.queries, 0..2, &self.resolved, 0);
+        encoder.copy_buffer_to_buffer(&self.resolved, 0, &self.read, 0, 16);
+    }
+
+    /// Microseconds. Waits.
+    fn time(&self, device: &wgpu::Device) -> f64 {
+        self.read
+            .map_async(wgpu::MapMode::Read, .., |mapped| mapped.unwrap());
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let ticks: Vec<u64> =
+            bytemuck::pod_collect_to_vec(&self.read.get_mapped_range(..).unwrap());
+        self.read.unmap();
+        ticks[1].saturating_sub(ticks[0]) as f64 * self.period as f64 / 1e3
+    }
+}
+
+/// `a,b,c` of variable `name`.
+fn numbers(name: &str, default: &str) -> Vec<f64> {
+    let text = std::env::var(name).unwrap_or(default.into());
+    let parts = text.split(',').filter(|part| !part.is_empty());
+    parts.map(|part| part.parse().expect("a number")).collect()
+}
+
+fn at(sorted: &[f64], share: f64) -> f64 {
+    sorted[((sorted.len() - 1) as f64 * share) as usize]
+}
+
+impl Bench {
+    /// A frame every `1 / rate` seconds, or as many as it can at 0. Microseconds of
+    /// its passes, of the fixed work, and from its start until it was waited for.
+    fn paced(&mut self, next: &mut Instant, rate: f64) -> [f64; 3] {
+        if rate > 0.0 {
+            let step = Duration::from_secs_f64(1.0 / rate);
+            *next = (*next + step).max(Instant::now());
+            while let Some(left) = next.checked_duration_since(Instant::now()) {
+                match left > Duration::from_millis(2) {
+                    true => std::thread::sleep(left - Duration::from_millis(2)),
+                    false => std::hint::spin_loop(),
+                }
+            }
+        }
+        let start = Instant::now();
+        self.frame();
+        let wall = start.elapsed().as_secs_f64() * 1e6;
+        let fixed = self.fixed.as_ref().unwrap().time(&self.device);
+        let session = self.preview.session.lock().unwrap();
+        let end = session.draw_times.iter().map(|pass| pass.end).max();
+        [end.map_or(0.0, |end| end.as_secs_f64() * 1e6), fixed, wall]
+    }
+
+    /// How the times change with the rate of the frames and the limits, and what a
+    /// budget which trusts them makes of that.
+    fn clocks(&mut self, name: &str) {
+        self.preview.metrics = Metrics::Gpu;
+        self.fixed = Some(Fixed::new(&self.device, &self.queue));
+        let seconds = numbers("SECONDS", "4")[0];
+        let rates = numbers("RATES", "0,240,165,60,30");
+        let mut next = Instant::now();
+        println!(
+            "table,case,rate,strain,frames,passes_p10,passes_p50,passes_p90,fixed_p10,fixed_p50,fixed_p90,wall_p50"
+        );
+        for &rate in &rates {
+            for strain in numbers("STRAINS", "1,1.25,1.5,2") {
+                self.scale = strain as f32;
+                let start = Instant::now();
+                let mut kept: [Vec<f64>; 3] = Default::default();
+                while start.elapsed().as_secs_f64() < seconds {
+                    let times = self.paced(&mut next, rate);
+                    // The clock and the detail have settled in the second half.
+                    if start.elapsed().as_secs_f64() > seconds / 2.0 {
+                        for (kept, time) in kept.iter_mut().zip(times) {
+                            kept.push(time);
+                        }
+                    }
+                }
+                kept.iter_mut()
+                    .for_each(|kept| kept.sort_by(f64::total_cmp));
+                let [p, f, w] = &kept;
+                let shares = |v: &[f64]| {
+                    [0.1, 0.5, 0.9]
+                        .map(|s| format!("{:.1}", at(v, s)))
+                        .join(",")
+                };
+                println!(
+                    "table,{name},{rate},{strain},{},{},{},{:.1}",
+                    p.len(),
+                    shares(p),
+                    shares(f),
+                    at(w, 0.5)
+                );
+            }
+        }
+        // A budget which believes the times as they are.
+        println!("budget,case,rate,budget,second,strain,passes,fixed");
+        for budget in numbers("BUDGETS", "") {
+            for &rate in &rates {
+                let (start, mut strain, mut said, mut last) =
+                    (Instant::now(), 1.0f64, 0.0, Instant::now());
+                while start.elapsed().as_secs_f64() < 8.0 {
+                    self.scale = strain as f32;
+                    let [passes, fixed, _] = self.paced(&mut next, rate);
+                    let step = last.elapsed().as_secs_f64().min(0.1);
+                    last = Instant::now();
+                    let over = passes / budget;
+                    if over > 1.0 {
+                        strain *= 1.0 + (over - 1.0).min(1.0) * step * 8.0;
+                    } else if over < 0.85 {
+                        strain -= step;
+                    }
+                    strain = strain.clamp(1.0, 2.0);
+                    let now = start.elapsed().as_secs_f64();
+                    if now >= said {
+                        println!(
+                            "budget,{name},{rate},{budget},{now:.2},{strain:.3},{passes:.1},{fixed:.1}"
+                        );
+                        said += 0.5;
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl Bench {
@@ -241,6 +443,9 @@ impl Bench {
             &self.target,
             &Rectangle::with_size(size),
         );
+        if let Some(fixed) = &self.fixed {
+            fixed.record(&mut encoder);
+        }
         self.queue.submit([encoder.finish()]);
         self.device
             .poll(wgpu::PollType::wait_indefinitely())
@@ -397,6 +602,7 @@ fn main() {
         scale: std::env::var("SCALE").map_or(1.0, |scale| scale.parse().expect("a number")),
         device,
         queue,
+        fixed: None,
     };
     bench.settle(&case);
     if let Some(hold) = hold {
@@ -405,6 +611,11 @@ fn main() {
     }
     if let Some(path) = std::env::var_os("PICTURE") {
         bench.save(&path);
+        return;
+    }
+    if std::env::var_os("CLOCKS").is_some() {
+        let name = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+        bench.clocks(&name);
         return;
     }
     let times = bench.measure(format!("{} {:?}", info.name, info.backend));
