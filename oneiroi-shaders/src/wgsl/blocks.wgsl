@@ -134,12 +134,12 @@ fn part_of(pixels: f32, step: f32) -> f32 {
 
 // How many copies are drawn at most with `step`. As long as only small ones are thinned
 // out, half of the room is enough: more of those can't be told apart, but each takes time.
-// All of it is for views in which large copies would be missing, like the bricks of a wall.
-const NEAR_FROM: f32 = 6.0;
-const NEAR_TO: f32 = 12.0;
+// More is for views in which larger copies would be missing, and all of it from where those
+// of twice `thin_pixels` would be, `STEPS_NEAR` steps on.
+const STEPS_NEAR: f32 = 6.0;
 
 fn room_of(step: f32) -> f32 {
-    let near = clamp((step - STEPS_FAR - NEAR_FROM) / (NEAR_TO - NEAR_FROM), 0.0, 1.0);
+    let near = clamp((step - STEPS_FAR) / STEPS_NEAR, 0.0, 1.0);
     // Some room for what is rounded and in between two steps.
     return min(f32(args.room), f32(MOST_SEEN) * mix(0.5, 1.0, near)) * 0.95;
 }
