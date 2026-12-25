@@ -336,8 +336,10 @@ at a held clock, against the same places folded:
 
 | | Folded | Three levels |
 |---|---:|---:|
-| From above | 9.50 ms | 5.96 ms |
 | Inside | 11.81 ms | 11.11 ms |
+| From above, culling only | 9.32 ms | 5.78 ms |
+
+From above every brick is too small to be drawn, so that is what it takes to find out.
 
 *Outer* takes 4 µs of that. *Fit* and *Spread* take 23 to 36 µs more than before, *Units* and
 *Copies* milliseconds less. A value with fewer places than that is folded: a billion bricks
