@@ -394,8 +394,8 @@ for each place it is put**. This is for copies of anything, nothing asks what th
   camera's matrix and the normals of its planes are, and one divided by the rows of a
   block. RDNA 3 has no scalar unit for floats and no whole division, so every copy
   paid for both. See [what it took first](#tried-or-rejected).
-- **Hosts say whether they can draw it,** with `NodeRegistry::with_places`. Only the
-  editor does so far. Bevy and Godot get a row for each copy as ever.
+- **Hosts say whether they can draw it,** with `NodeRegistry::with_places`. The
+  editor and [Godot](./godot.md#drawing-surfaces) do so far. Bevy gets a row for each copy as ever.
 
 | Forest | Copies | A row for each | Places |
 |---|---:|---:|---:|
@@ -695,7 +695,7 @@ with `select` now.
 
 ## Next
 
-- **[Places](#places-of-a-block) in Bevy and Godot.**
+- **[Places](#places-of-a-block) in Bevy.**
 - **Quads for values in many places,** as in Bevy and Godot: a table with what is known
   of each shape instead of a uniform.
 - **Vertex shaders may beat mesh shaders for other surfaces as well,** now that they

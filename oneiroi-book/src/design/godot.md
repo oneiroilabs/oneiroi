@@ -96,8 +96,30 @@ the ones of our renderer. What differs is how their result gets to a draw.
   and nothing is beside the camera. In the meadow, the shadows take 1.7 ms like that, and
   20.7 ms if everything is as fine as its closest part has to be
   (`benchmarks/godot.md`).
-- **A step for all surfaces.** The passes of all surfaces run in four compute lists,
-  so there are four barriers in a frame however many surfaces there are (RDNA Performance
+- **Copies which are [places of a block](./drawing.md#places-of-a-block) stay that.** The
+  passes of our renderer find which chunks of the block are seen in which place, and which
+  copies stay of those. Then they differ:
+  - A material can't bind one more buffer, and one more branch in `cs_pieces` crashed the
+    driver of AMD before. So the view writes a place for each chunk which is seen into a
+    table and an image of its own, laid out as those of
+    [values which look alike](#graphs-in-scenes) are. Whatever comes after the
+    culling takes them for such places and knows nothing of blocks: no shader of a surface
+    has changed, and none is compiled for them.
+  - There is only that one way, also for places which are in no other places: those are in a
+    single one which changes nothing. The multiplication costs less than a second version of
+    five passes would to compile.
+  - A node with such a value is drawn on its own, as the places in the table are of its
+    copies.
+  - There is a fixed room for what is seen, however many copies there are: 393,216 for the
+    camera, 196,608 for the shadows, of 88 bytes each, and 65,536 patches of close
+    ones. With half as many for the camera, walls of bricks had holes a few houses away. The
+    editor has room for a million, but a MultiMesh keeps 32 bytes for each, seen or not, for
+    every material of every node.
+  - Lines have nothing which culls them, so their vertex shader puts both places of a copy
+    together.
+- **A step for all surfaces.** The passes of all surfaces run side by side in four compute
+  lists, and three more for copies on points or places of a block, so the barriers do not get
+  more with the surfaces (RDNA Performance
   Guide: batch barriers). While neither the camera nor the surface changes, nothing is
   computed at all.
 - **The light is the one of Godot's own materials**, which use Burley's diffuse light. A
@@ -116,7 +138,7 @@ Limits:
   the coarsest of their grids.
 - Lines scattered over a surface are not drawn, which is said as an error.
 - One camera. Another viewport shows what the first one sees.
-- At most 2^18 pieces of a surface with all its copies. A MultiMesh keeps 32 bytes for
+- At most 2^18 pieces of a surface with all its copies, if those are no places of a block. A MultiMesh keeps 32 bytes for
   the transform of each, which are never read. In three
   dimensions it would be 48. That is faster for 500 spheres with Vulkan (0.02 ms), whose driver takes more
   registers for two, and slower for the meadow (0.09 ms).
@@ -388,7 +410,10 @@ godot --path check -s pick.gd
 sphere as a mesh of Godot. This is how the wrong diffuse light was found. Spheres in several
 colors and with an image are compared as well, and have to be drawn as one. Spheres which are
 scattered have to be where the CPU finds the points, none may be missing, and
-circles have to be on the pixels of lines of Godot. It also draws
+circles have to be on the pixels of lines of Godot. Copies of copies are drawn once as places
+of a block and once with a row each: nothing differs in the pictures of near ones and of lines, and
+parts of the picture are equally bright where small ones are thinned out. Of a billion in places
+of places, those below the camera are the picture of a grid of 4096. It also draws
 the fence, the palace and the meadow. CI fails when Godot prints an error, since a shader it can't
 compile does not stop it. `instance.gd` saves and loads a library and a scene, sets
 parameters and changes the graph under a node. `pick.gd` asks for 576 points of a picture: something
@@ -429,4 +454,6 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | Reading the place of a piece before its shape | The D3D12 driver of AMD then loads the words of the shape in groups of 5 instead of 8, and Depth and the shadow maps of the meadow take 10 % longer. Read last it is 4 %, which are the instructions for the place |
 | A shader without the table for a node which is alone | It would save the meadow these 4 % and 5 % of Detail. But a second node which looks the same would need another shader, compiled while someone places it |
 | Saving every parameter, also one which was not set | A default which changes in the graph would never reach a scene. Godot does this for properties it has no default of, so those which are not set are only shown and not saved |
+| Room for all copies which are kept as places | As others have it. A forest of 20 by 20 trees has 3.2 million copies, and room for each takes about 100 bytes, for the camera and again for the shadows |
+| Which chunk a piece is of, and its place found by the vertex shader | It would read three rows for each corner instead of two, from two images, and `cs_pieces` would need a third way to find a row |
 | Libraries imported by Godot, like images | An import is a copy in a format of Godot, made for what is slow to read. Reading a graph is not, and the editor has to write the same file |
