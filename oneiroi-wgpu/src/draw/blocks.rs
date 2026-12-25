@@ -166,7 +166,15 @@ impl BlockShaders {
             });
             (wgsl, module)
         };
-        let blocks = module(oneiroi_shaders::cull_blocks(outer));
+        let blocks = module(oneiroi_shaders::cull_blocks(outer).map(|wgsl| {
+            // Probe: `NEAR=<from>,<to>`, steps of a sixth of a doubling above 6 pixels.
+            let Ok(near) = std::env::var("NEAR") else {
+                return wgsl;
+            };
+            let (from, to) = near.split_once(',').unwrap();
+            wgsl.replace("NEAR_FROM: f32 = 6.0", &format!("NEAR_FROM: f32 = {from}"))
+                .replace("NEAR_TO: f32 = 12.0", &format!("NEAR_TO: f32 = {to}"))
+        }));
         let find_module = module(oneiroi_shaders::block_clusters(outer));
         let layout = |label, entries: &[(u32, wgpu::BufferBindingType)]| {
             let entries: Vec<_> = entries
