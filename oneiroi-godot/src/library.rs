@@ -94,6 +94,10 @@ impl Host for Nobody {
     }
 
     fn show(&mut self, _: Option<Program>, _: impl Iterator<Item = ProgramId>, _: &NodeRegistry) {}
+
+    fn draws_places(&self) -> bool {
+        true
+    }
 }
 
 #[godot_api]

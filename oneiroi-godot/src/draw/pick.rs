@@ -143,7 +143,7 @@ impl Picker {
                 continue;
             };
             let clip = point.clip_from_world * drawn.world;
-            let args = PickArgs::new(clip, point.ndc, start, drawn.front);
+            let args = PickArgs::new(clip, point.ndc, start, drawn.front, drawn.apart);
             let args = PackedByteArray::from(bytemuck::bytes_of(&args));
             let args = {
                 let mut make = rd.uniform_buffer_create_ex(args.len() as u32);

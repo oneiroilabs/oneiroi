@@ -15,8 +15,8 @@ use oneiroi::{
     material::{ColorSpace, Faces, reads_coordinates},
     node::Drawable,
     shaders::{
-        COPY_CELLS, CopyArgs, CullArgs, GridChoice, Grids, GridsFor, Groups, LodArgs, LodShader,
-        MAX_LOD_LEVEL, NO_GRIDS, PIECE_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place,
+        BlockArgs, COPY_CELLS, CopyArgs, CullArgs, GridChoice, Grids, GridsFor, Groups, LodArgs,
+        LodShader, MAX_LOD_LEVEL, NO_GRIDS, PIECE_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place,
         ScatterArgs, Sight, around_of, eye_of,
         items::{DrawItem, ItemMaterial, JoinedShapes},
         share_of,
@@ -27,17 +27,16 @@ use oneiroi::{
 
 use super::{
     ERRORS, ShownId,
+    blocks::Blocks,
     grid::Meshes,
     images::Images,
     looks::Looks,
-    passes::{Passes, Steps},
     scatter::{self, BUDGETS, Scatter},
     shader,
-    surface::{MOST_PIECES, Room, Surface},
+    surface::{Finds, MOST_PIECES, Room, Surface},
     value::{Spread, Value, aabb, reach},
     words::{self, Words},
 };
-use crate::device::pipelines::Pass;
 
 /// Copies smaller than this many pixels across are too small to see.
 const MIN_PIXELS: f32 = 1.0;
@@ -65,6 +64,8 @@ pub(super) struct Likeness {
     images: Vec<Arc<str>>,
     /// The type copies are scattered over by the surfaces themselves.
     pub source: Option<&'static str>,
+    /// Whether its copies are places of a block.
+    pub block: bool,
     /// Every place has room for as many copies and patches as the largest value has, so
     /// large ones stay among themselves: the next power of two of both.
     room: (u32, u32),
@@ -112,14 +113,16 @@ impl Likeness {
                 textures.map(|texture| texture.path.clone()).collect()
             }),
             source: value.item.source.map(|source| source.ty.name),
+            block: value.ready.as_ref()?.block.is_some(),
             room: (rows.next_power_of_two(), slots.next_power_of_two()),
         })
     }
 
     /// How many of them one group has at most: there is room for all of their pieces.
     pub fn most(&self) -> usize {
-        // The points of each are found for where it is.
-        if self.source.is_some() {
+        // The points of each are found for where it is, and so are the places of a block
+        // which are seen.
+        if self.source.is_some() || self.block {
             return 1;
         }
         let each = u64::from(self.room.0) * u64::from(self.room.1);
@@ -141,6 +144,8 @@ pub(super) struct Drawn {
     pub pieces: Rid,
     pub draws: Rid,
     pub places: Rid,
+    /// Whether each of them is one of [`Group::shown`]. Else all are of the only one.
+    pub apart: bool,
     /// Of the copies the view makes itself.
     pub rows: Option<Rid>,
     pub world: Mat4,
@@ -195,6 +200,9 @@ pub(super) struct Group {
     /// The elements copies are scattered over, and how many are made at most for the
     /// camera and for the shadows.
     scattered: Option<(Spread, [u32; 2])>,
+    /// How many copies of a block have their patches looked at, by the camera and by the
+    /// shadows.
+    block: Option<[u32; 2]>,
     /// How many frames copies are still made for, until as many are as there is room for.
     settling: u32,
 }
@@ -224,6 +232,7 @@ impl Group {
             copied: false,
             looked: None,
             scattered: None,
+            block: None,
             settling: 0,
         }
     }
@@ -357,9 +366,19 @@ impl Group {
                 shapes.spheres.len().next_power_of_two() as u32,
             )
         };
-        let rooms = match made {
-            Some(rows) => rows.map(room),
-            None => [room(shapes.rows_each); 2],
+        let block = all[0].block;
+        let looked_at = block.map(|block| {
+            let groups = shapes.spheres.len().next_power_of_two() as u32;
+            [0, 1].map(|at| {
+                let grids = Meshes::grids(grids[at].as_ref());
+                Room::of_block(&block, shapes.slots, self.split, groups, grids)
+            })
+        });
+        self.block = looked_at.map(|rooms| rooms.map(|(_, looked_at)| looked_at));
+        let rooms = match (looked_at, made) {
+            (Some(rooms), _) => rooms.map(|(room, _)| room),
+            (None, Some(rows)) => rows.map(room),
+            (None, None) => [room(shapes.rows_each); 2],
         };
         let rooms = [0, 1].map(|at| Room {
             grids: Meshes::grids(grids[at].as_ref()),
@@ -380,21 +399,31 @@ impl Group {
                 (seen, ShadowCastingSetting::OFF),
                 (casts, ShadowCastingSetting::SHADOWS_ONLY),
             ];
-            let surfaces =
-                surfaces.map(|(room, casts)| Surface::new(rd, meshes, room, scenario, casts));
+            let surfaces = surfaces
+                .map(|(room, casts)| Surface::new(rd, meshes, room.grown(), scenario, casts));
             for (surface, look) in surfaces.iter().zip(&mut self.materials) {
                 look.set_shader_parameter(shader::PIECES, &surface.texture().to_variant());
                 if let Some(scatter) = &surface.scatter {
                     look.set_shader_parameter(shader::ROWS, &scatter.texture().to_variant());
                 }
+                // Those of a block are what each view finds.
+                let places = surface.blocks.as_ref().map(Blocks::texture);
+                let places = places.unwrap_or(&self.texture).to_variant();
+                look.set_shader_parameter(shader::PLACES, &places);
                 surface.set_material(look);
             }
             self.surfaces = Some(surfaces);
         }
         self.likeness = likeness;
 
+        // What each view finds of a block is behind the values, and else all places are in
+        // front of them.
+        let values = (shapes.values.len() * PLACED_VALUE_WORDS + shapes.groups.len() * 2) as u32;
+        let (places_offset, values_offset) = match block {
+            Some(_) => (values, 0),
+            None => (0, places * PLACE_WORDS),
+        };
         let step = detail.and_then(|detail| detail.single_step());
-        let values_offset = places * PLACE_WORDS;
         let args = CopyArgs {
             grids: [0; _],
             grids_mirrored: 0,
@@ -408,7 +437,7 @@ impl Group {
             single_step_error: step.map_or(-1.0, |step| step.error),
             longest_line: step.map_or(0.0, |step| step.longest_line),
             numbered: 0,
-            places_offset: 0,
+            places_offset,
             values_offset,
             rows_each: shapes.rows_each,
             full: 0,
@@ -420,7 +449,11 @@ impl Group {
         let surfaces = self.surfaces.iter_mut().flatten().enumerate();
         for (at, surface) in surfaces {
             let args = CopyArgs {
-                rows: made.map_or(copies, |made| made[at]),
+                rows: match (block, made) {
+                    (Some(_), _) => rooms[at].copies,
+                    (None, Some(made)) => made[at],
+                    (None, None) => copies,
+                },
                 ..args
             };
             surface.set_copies(rd, args, grids[at], &shapes.spheres);
@@ -428,6 +461,14 @@ impl Group {
         self.table.clear();
         self.table.resize(values_offset as usize, 0);
         shapes.write(&mut self.table);
+        if let Some(block) = block {
+            for (surface, room) in self.surfaces.iter_mut().flatten().zip(&rooms) {
+                let (Some(blocks), Some(room)) = (&mut surface.blocks, room.block) else {
+                    unreachable!("made for one");
+                };
+                blocks.show(rd, block, room, &self.table);
+            }
+        }
         self.shapes = shapes;
         let worlds: Vec<_> = members.iter().map(|member| member.world).collect();
         self.place(rd, &worlds, true);
@@ -450,6 +491,15 @@ impl Group {
             return;
         }
         let mut changed = anew;
+        if self.block.is_some() {
+            // The table has no place for it, each surface makes its own.
+            let bounds = aabb(self.bounds[0]);
+            for surface in self.surfaces.iter().flatten() {
+                surface.set_bounds(bounds);
+            }
+            self.looked = None;
+            return;
+        }
         let mut bounds = Bounds::EMPTY;
         let places = self.table.as_chunks_mut::<{ PLACE_WORDS as usize }>().0;
         for ((world, value), words) in worlds.iter().zip(&self.values).zip(places) {
@@ -537,7 +587,11 @@ impl Group {
         Some(Drawn {
             pieces,
             draws,
-            places: self.image.rid?,
+            places: match &seen.blocks {
+                Some(blocks) => blocks.image(),
+                None => self.image.rid?,
+            },
+            apart: seen.blocks.is_none(),
             rows: seen.scatter.as_ref().map(Scatter::image),
             world: Mat4::from(affine(self.world)),
             front: self.faces == Faces::Front,
@@ -559,14 +613,17 @@ impl Group {
         &'a mut self,
         rd: &mut Gd<RenderingDevice>,
         view: &View,
-        passes: &'a Passes,
-        culls: &'a [Pass; 2],
-        scatters: Option<&'a [scatter::Passes; 2]>,
+        finds: [Finds<'a>; 2],
         arena: Rid,
         mut seen: impl FnMut(Seen<'a>),
     ) {
-        let (Some(table), Some(surfaces)) = (self.buffer.rid, &mut self.surfaces) else {
+        let Some(surfaces) = &mut self.surfaces else {
             return;
+        };
+        let shared = self.buffer.rid;
+        let table = |surface: &Surface| {
+            let own = surface.blocks.as_ref().map(Blocks::table);
+            own.or(shared).expect("made with the surface")
         };
         let camera = view.clip_from_world * Mat4::from(affine(self.world));
         let eye = match self.faces == Faces::Front {
@@ -605,7 +662,7 @@ impl Group {
             (args.patches, args.capacity) = (room.patches, room.patches);
             args.split_capacity = room.split;
         }
-        let bound = |surface: &Surface| surface.is_bound(arena, table);
+        let bound = |surface: &Surface| surface.is_bound(arena, table(surface));
         if self.looked != Some(args) || !surfaces.iter().all(bound) {
             self.settling = match self.scattered {
                 Some(_) => scatter::SETTLING,
@@ -617,39 +674,55 @@ impl Group {
         }
         self.settling -= 1;
         self.looked = Some(args);
-        let steps = [&passes.camera, &passes.shadows];
         let shapes = &self.shapes;
         for (at, (surface, args)) in surfaces.iter_mut().zip(args).enumerate() {
             let grid_scales = surface.grids.map_or(NO_GRIDS, |grids| grids.scales());
-            surface.look(
-                rd,
-                &args,
-                &CullArgs {
-                    view_projection: args.view_projection,
-                    grid_scales,
-                    most_looked_at: u32::MAX,
-                    finest_list: PIECE_GRIDS,
-                    viewport: args.viewport,
-                    // A value on its own is seen however small it is.
-                    min_pixels: match shapes.rows_each > 1 {
-                        true => MIN_PIXELS,
-                        false => 0.0,
-                    },
-                    rows_offset: 0,
-                    rows: self.values.len() as u32 * shapes.rows_each,
-                    slots: shapes.slots,
-                    vertices: 0,
-                    thin_pixels: match shapes.rows_each >= THIN_COPIES {
-                        true => THIN_PIXELS,
-                        false => 0.0,
-                    },
-                    places_offset: 0,
-                    values_offset: self.values.len() as u32 * PLACE_WORDS,
-                    rows_each: shapes.rows_each,
-                    _padding: [0; 3],
-                    sight: sights[at],
+            let cull = CullArgs {
+                view_projection: args.view_projection,
+                grid_scales,
+                most_looked_at: u32::MAX,
+                finest_list: PIECE_GRIDS,
+                viewport: args.viewport,
+                // A value on its own is seen however small it is.
+                min_pixels: match shapes.rows_each > 1 {
+                    true => MIN_PIXELS,
+                    false => 0.0,
                 },
-            );
+                rows_offset: 0,
+                rows: self.values.len() as u32 * shapes.rows_each,
+                slots: shapes.slots,
+                vertices: 0,
+                thin_pixels: match shapes.rows_each >= THIN_COPIES {
+                    true => THIN_PIXELS,
+                    false => 0.0,
+                },
+                places_offset: 0,
+                values_offset: self.values.len() as u32 * PLACE_WORDS,
+                rows_each: shapes.rows_each,
+                _padding: [0; 3],
+                sight: sights[at],
+            };
+            surface.look(rd, &args, &cull);
+            if let (Some(blocks), Some(looked_at)) = (&surface.blocks, self.block) {
+                blocks.look(
+                    rd,
+                    BlockArgs {
+                        view_projection: args.view_projection,
+                        sight: sights[at],
+                        grid_scales,
+                        most_looked_at: match surface.grids {
+                            Some(_) => looked_at[at],
+                            None => u32::MAX,
+                        },
+                        finest_list: PIECE_GRIDS,
+                        viewport: args.viewport,
+                        min_pixels: MIN_PIXELS,
+                        thin_pixels: THIN_PIXELS,
+                        slots: shapes.slots,
+                        ..bytemuck::Zeroable::zeroed()
+                    },
+                );
+            }
             if let (Some(scatter), Some((spread, made))) = (&mut surface.scatter, self.scattered) {
                 let (cells_capacity, tiles_capacity) = scatter.lists;
                 scatter.look(
@@ -676,15 +749,12 @@ impl Group {
                     },
                 );
             }
-            let scatter = scatters.map(|scatters| &scatters[at]);
-            surface.bind(rd, steps[at], &culls[at], arena, table, scatter);
+            surface.bind(rd, finds[at], arena, table(surface));
         }
         for (at, surface) in surfaces.iter().enumerate() {
             seen(Seen {
                 surface,
-                steps: steps[at],
-                cull: &culls[at],
-                scatter: scatters.map(|scatters| &scatters[at]),
+                finds: finds[at],
             });
         }
     }
@@ -715,10 +785,7 @@ impl Group {
 /// A surface whose pieces have to be found, and what finds them.
 pub(super) struct Seen<'a> {
     pub surface: &'a Surface,
-    pub steps: &'a Steps,
-    pub cull: &'a Pass,
-    /// Makes its copies, if it does itself.
-    pub scatter: Option<&'a scatter::Passes>,
+    pub finds: Finds<'a>,
 }
 
 const PLACE_WORDS: u32 = oneiroi::shaders::PLACE_WORDS as u32;

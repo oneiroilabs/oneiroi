@@ -4,18 +4,19 @@ use std::{collections::HashMap, sync::Arc};
 
 use godot::prelude::*;
 use oneiroi::{
-    glam::{Quat, Vec3},
+    glam::{Affine3A, Quat, Vec3},
     material::Faces,
-    node::Drawable,
+    node::{Drawable, Topology},
     shaders::{
         SCATTER_COPY_WORDS,
         items::{DrawItem, ItemMaterial, JoinedShape, ShapeSummary},
         scatter_words,
     },
     store::{ContentKey, Store},
-    types::{Bounds, CopyRow, DataType, DistributeRecipe},
+    types::{Bounds, CopyRow, CopyTable, CopyTotal, DataType, DistributeRecipe, Similarity},
 };
 
+use super::blocks::Block;
 use crate::device::GodotExecutor;
 
 /// How far something reaches whose node can not say, and only the device knows.
@@ -32,6 +33,9 @@ pub(super) struct Ready {
     pub rows: Option<(u32, u32)>,
     /// Where the offsets of the groups of its shape start, if it has any.
     pub groups: Option<u32>,
+    /// Where those of all copies are, if they are places of a block: `rows` are those of the
+    /// block then.
+    pub block: Option<Block>,
     /// The copies are made where they are drawn.
     pub scattered: Option<Spread>,
     pub summary: Arc<ShapeSummary>,
@@ -88,7 +92,8 @@ impl Value {
         let shape = item.shape.into_iter().flat_map(|(a, b)| [a, b]);
         let keys = || std::iter::once(item.key).chain(shape.clone());
         let holder = Arc::new(());
-        store.hold_all(keys().chain(constants.iter().copied()), &holder);
+        let read = keys().chain(item.total).chain(constants.iter().copied());
+        store.hold_all(read, &holder);
         Self {
             item: *item,
             drawable,
@@ -98,6 +103,12 @@ impl Value {
             _holder: holder,
         }
     }
+}
+
+/// How the copies of `item` are kept. Known without the device, as long as it is there.
+pub(super) fn total(item: &DrawItem, store: &Store) -> CopyTotal {
+    let words = item.total.and_then(|key| store.read::<u32>(key));
+    words.map_or(CopyTotal::default(), CopyTotal::of_words)
 }
 
 fn ready(
@@ -121,9 +132,18 @@ fn ready(
     let stride = drawable.ty.prototype?.words;
     let key = item.shape.unwrap_or((item.key, item.key));
     let elements = place(key.0)?;
-    let mut ranges = match item.source {
-        Some(_) => Vec::new(),
-        None => vec![value],
+    let row_words = CopyRow::INFO.words;
+    let copies = item.shape.map(|_| (value.0, value.1 / drawable.ty.words));
+    let copies = copies.filter(|_| item.source.is_none());
+    let total = total(item, store);
+    let block = copies.and_then(|(start, rows)| Block::of(start, rows, total));
+    let mut ranges = match (item.source, &block) {
+        (Some(_), _) => Vec::new(),
+        // Each view puts the places together it draws. Nothing does for lines.
+        (None, Some(block)) if drawable.topology == Topology::Surface => {
+            vec![(block.rows.0, block.rows.1 * row_words)]
+        }
+        (None, _) => vec![value],
     };
     let mut groups = None;
     let offsets = match item.shape {
@@ -159,10 +179,7 @@ fn ready(
         elements: value.1 / scatter_words(&source.ty),
         most: words(item.key).map(|words| most_points(&source, words)),
     });
-    let rows = match scattered {
-        Some(_) => None,
-        None => item.shape.map(|_| (value.0, value.1 / drawable.ty.words)),
-    };
+    let rows = block.as_ref().map(|block| block.rows).or(copies);
     let count = match scattered {
         Some(spread) => Some(spread.elements),
         None => rows.map(|(_, count)| count),
@@ -174,7 +191,10 @@ fn ready(
         _ if let Some(source) = &item.source => {
             words(item.key).and_then(|words| beyond(source, words, &summary.spheres))
         }
-        Some(_) => words(item.key).and_then(|rows| around(rows, &summary.spheres)),
+        Some(_) => words(item.key).and_then(|rows| {
+            let table = CopyTable::new(bytemuck::cast_slice(rows), total);
+            around(table, &summary.spheres)
+        }),
         None => words(item.key).and_then(|words| (item.drawable.bounds)(words)),
     };
     let bounds = store.bounds(item.key).or_else(|| {
@@ -189,6 +209,7 @@ fn ready(
         elements: elements.0,
         rows,
         groups,
+        block,
         scattered,
         summary,
         bounds: bounds.unwrap_or(Bounds::centered(Vec3::splat(UNKNOWN))),
@@ -270,22 +291,35 @@ pub(super) fn reach(spheres: &[[f32; 4]]) -> f32 {
     present.map(reach).fold(0.0, f32::max)
 }
 
-/// A sphere around all copies `rows` make of groups within `spheres`.
-fn around(rows: &[u32], spheres: &[[f32; 4]]) -> Option<(Vec3, f32)> {
-    let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-    for row in rows.as_chunks::<{ CopyRow::INFO.words as usize }>().0 {
-        let row: CopyRow = bytemuck::pod_read_unaligned(bytemuck::cast_slice(row));
+/// A sphere around all `copies` of groups within `spheres`.
+fn around(copies: CopyTable<'_>, spheres: &[[f32; 4]]) -> Option<(Vec3, f32)> {
+    let mut all = Bounds::EMPTY;
+    for row in copies.rows {
         let [x, y, z, radius] = *spheres.get(row.group as usize)?;
         if radius < 0.0 {
             continue;
         }
-        let transform = row.transform;
+        let transform = &row.transform;
         let turn = Quat::from_array(transform.rotation);
-        let offset = transform.offset;
-        let center = turn * Vec3::new(x, y, z) * transform.scale + offset;
+        let center = turn * Vec3::new(x, y, z) * transform.scale + transform.offset;
         let reach = Vec3::splat(radius * transform.scale.abs());
-        low = low.min(center - reach);
-        high = high.max(center + reach);
+        all = all.union(Bounds::centered(reach).plus(Bounds::around([center])));
     }
-    (low.x <= high.x).then(|| ((low + high) * 0.5, (high - low).length() * 0.5))
+    for places in [copies.places, copies.outer] {
+        if !places.is_empty() {
+            let within = std::mem::replace(&mut all, Bounds::EMPTY);
+            for place in places {
+                let Similarity {
+                    rotation,
+                    offset,
+                    scale,
+                } = place.transform;
+                let turn = Quat::from_array(rotation);
+                let at =
+                    Affine3A::from_scale_rotation_translation(Vec3::splat(scale), turn, offset);
+                all = all.union(within.transformed(&at));
+            }
+        }
+    }
+    (!all.is_empty()).then(|| ((all.min + all.max) * 0.5, all.size().length() * 0.5))
 }

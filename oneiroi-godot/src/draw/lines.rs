@@ -15,6 +15,7 @@ use oneiroi::{
 };
 
 use super::{
+    blocks::Block,
     shader,
     surface::MOST_PIECES,
     value::{Value, aabb},
@@ -27,9 +28,11 @@ const STEPS: u32 = 64;
 /// As in all hosts.
 const COLOR: Color = Color::from_rgb(0.8, 0.7, 0.6);
 
-/// The words the shader finds a value with, see [`draw_lines`]: all but the last.
+/// The words the shader finds a value with, see [`draw_lines`]: the first four, the fifth
+/// and those which say where its places are.
 const VALUE: &str = "value";
 const ELEMENTS: &str = "elements";
+const BLOCK: &str = "block";
 
 /// The mesh all elements are drawn with, of nothing but where along them a vertex is.
 pub(super) fn steps() -> Gd<ArrayMesh> {
@@ -57,8 +60,8 @@ fn spatial(drawable: &Drawable) -> Result<String, ShaderError> {
         "{}
 // Only so that it is used.
 @fragment
-fn fs_main(@location(0) @interpolate(flat) value: vec4<u32>, @location(1) @interpolate(flat) at: vec2<u32>) -> @location(0) vec4<f32> {{
-    return line_vertex(LineValue(value.x, value.y, value.z, value.w, at.x), at.y, 0.5);
+fn fs_main(@location(0) @interpolate(flat) value: vec4<u32>, @location(1) @interpolate(flat) at: vec2<u32>, @location(2) @interpolate(flat) block: vec4<u32>) -> @location(0) vec4<f32> {{
+    return line_vertex(LineValue(value.x, value.y, value.z, value.w, at.x, block.x, block.y, block.z, block.w), at.y, 0.5);
 }}",
         draw_lines(drawable)?
     );
@@ -73,10 +76,11 @@ render_mode unshaded, shadows_disabled;
 uniform usampler2D {words} : filter_nearest, repeat_disable;
 uniform uvec4 {VALUE};
 uniform uint {ELEMENTS};
+uniform uvec4 {BLOCK};
 
 {functions}
 void vertex() {{
-    LineValue all = LineValue({VALUE}.x, {VALUE}.y, {VALUE}.z, {VALUE}.w, {ELEMENTS});
+    LineValue all = LineValue({VALUE}.x, {VALUE}.y, {VALUE}.z, {VALUE}.w, {ELEMENTS}, {BLOCK}.x, {BLOCK}.y, {BLOCK}.z, {BLOCK}.w);
     vec4 at = line_vertex(all, uint(INSTANCE_ID), VERTEX.x);
     VERTEX = at.xyz;
     POSITION = PROJECTION_MATRIX * (MODELVIEW_MATRIX * at);
@@ -130,6 +134,11 @@ impl Lines {
         lines
     }
 
+    #[cfg(feature = "check")]
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
     pub fn ty(&self) -> &'static str {
         self.value.drawable.ty.name
     }
@@ -150,7 +159,8 @@ impl Lines {
         };
         let slots = ready.summary.slots;
         let copies = ready.rows.map_or(1, |(_, count)| count);
-        let count = (u64::from(copies) * u64::from(slots)).min(MOST_PIECES) as u32;
+        let places = ready.block.as_ref().map_or(1, Block::count);
+        let count = (places * u64::from(copies) * u64::from(slots)).min(MOST_PIECES) as u32;
         if count != self.count {
             self.count = count;
             server.multimesh_allocate_data(
@@ -174,6 +184,10 @@ impl Lines {
         let elements = elements.unwrap_or(0) as i32;
         self.material
             .set_shader_parameter(VALUE, &value.to_variant());
+        let block = ready.block.as_ref().map_or([0; 4], Block::words);
+        let block = Vector4i::from_array(block.map(|word| word as i32));
+        self.material
+            .set_shader_parameter(BLOCK, &block.to_variant());
         self.material
             .set_shader_parameter(ELEMENTS, &elements.to_variant());
     }

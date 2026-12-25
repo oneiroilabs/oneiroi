@@ -74,6 +74,16 @@ func _init() -> void:
 	fence.free()
 	var scattered := show("scattered", Transform3D())
 	await compare("scattered", Vector3(0, 2, 3), Vector3.ZERO)
+	scattered.free()
+	# Of copies in places each view has its own, and all of them are of one node.
+	var other := show("sphere", Transform3D(Basis.from_scale(Vector3.ONE * 0.5), Vector3(-0.8, 0.2, 0.8)))
+	var wall := show("wall", Transform3D(Basis.from_euler(Vector3(0.1, 0.3, 0)), Vector3.ZERO))
+	var hits := await compare("wall", Vector3(0, 0, 6), Vector3.ZERO)
+	var found := {}
+	for at in hits:
+		found[hits[at][0]] = true
+	if not (found.has(wall.get_instance_id()) and found.has(other.get_instance_id())):
+		fail("only some of the wall and the sphere in front of it are hit")
 	# Godot has to quit without a crash while an answer is still to come.
 	ClassDB.class_call_static("OneiroiCheck", "pick", camera, Vector2(SIZE) / 2, func(_node: int, _point: Vector3) -> void: pass)
 	quit(mini(failed, 1))

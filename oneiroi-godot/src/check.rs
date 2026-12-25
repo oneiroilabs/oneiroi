@@ -7,6 +7,7 @@ use godot::{
 use oneiroi::{
     device::Placing,
     engine::{Engine, Executor, Instance},
+    glam::Vec3,
     graph::{Graph, GraphParam, Library, NodeKind, Value, examples},
     node::{Cardinality, NodeDef, NodeRegistry},
     nodes::{
@@ -26,6 +27,81 @@ use crate::{device::GodotExecutor, library::OneiroiLibrary, runtime::Runtime};
 /// How large the plane of the graph `scattered` is, and how dense its points are.
 const SPREAD: (f32, f32) = (2.0, 4.0);
 
+/// Copies of copies, which are either kept as places or with a row each:
+///
+/// - `wall`: 300 rows above each other of 300 cones, each as shiny as its number says.
+/// - `chains`: the same of circles, which are lines.
+/// - `lattice`: 64 by 64 cones a quarter meter apart.
+/// - `deep`: 32768 by 32768 of the same, whose places are in places themselves.
+fn nested(name: &str) -> Option<Graph> {
+    let mut graph = Graph::new(name);
+    let shape = match name {
+        "wall" => {
+            let cone = graph.add("surface.cone");
+            graph.set(cone, "bottom", 0.2f32).ok()?;
+            graph.set(cone, "height", 0.3f32).ok()?;
+            let look = graph.add("material.output");
+            let random = graph.add("material.random");
+            graph.connect(random, "value", look, "metallic").ok()?;
+            let set = graph.add("material.set");
+            graph.connect(cone, "surface", set, "shape").ok()?;
+            graph.connect(look, "material", set, "material").ok()?;
+            (set, "shape")
+        }
+        "chains" => {
+            let circle = graph.add("curve.circle");
+            graph.set(circle, "radius", 0.2f32).ok()?;
+            (circle, "circle")
+        }
+        "lattice" | "deep" => {
+            let cone = graph.add("surface.cone");
+            graph.set(cone, "bottom", 0.08f32).ok()?;
+            graph.set(cone, "height", 0.12f32).ok()?;
+            (cone, "surface")
+        }
+        _ => return None,
+    };
+    let points: Vec<_> = match name {
+        "wall" | "chains" => [Vec3::new(75.0, 0.0, 8.0), Vec3::new(3.0, 75.0, 0.0)]
+            .into_iter()
+            .map(|half| {
+                let points = graph.add("points.line");
+                for (port, end) in [("from", -half), ("to", half)] {
+                    let end = Value::F32(end.to_array().to_vec());
+                    graph.set(points, port, end).ok()?;
+                }
+                graph.set(points, "count", 300u32).ok()?;
+                Some(points)
+            })
+            .collect::<Option<_>>()?,
+        _ => {
+            let grids: &[(u32, f32)] = match name {
+                "lattice" => &[(64, 0.25)],
+                _ => &[(8, 0.25), (128, 2.0), (32, 256.0)],
+            };
+            let grid = |&(count, spacing): &(u32, f32)| {
+                let points = graph.add("points.grid");
+                for axis in ["x", "z"] {
+                    graph.set(points, &format!("count_{axis}"), count).ok()?;
+                }
+                graph.set(points, "spacing", spacing).ok()?;
+                Some(points)
+            };
+            grids.iter().map(grid).collect::<Option<_>>()?
+        }
+    };
+    let copies = points.into_iter().try_fold(shape, |shape, points| {
+        let copies = graph.add("instance.on_points");
+        graph.connect(points, "points", copies, "points").ok()?;
+        graph.connect(shape.0, shape.1, copies, "shape").ok()?;
+        let align = Align::Position as u32;
+        graph.set(copies, "align", align).ok()?;
+        Some((copies, "instances"))
+    })?;
+    graph.add_output("copies", copies.0, copies.1).ok()?;
+    Some(graph)
+}
+
 #[derive(GodotClass)]
 #[class(no_init, base=RefCounted)]
 struct OneiroiCheck {}
@@ -35,7 +111,8 @@ impl OneiroiCheck {
     /// A library with the graph `name`: an example of ours, a `sphere`, a `colored` one,
     /// a `painted` one, once for each unit of x and y with the image
     /// `user://painted.res`, `scattered` ones of a fifth of the size, see `points`, or
-    /// `rings`: a circle and three by two smaller ones a meter apart.
+    /// `rings`: a circle and three by two smaller ones a meter apart. Those of [`nested`] are
+    /// copies of copies.
     #[func]
     fn example(name: GString) -> Option<Gd<OneiroiLibrary>> {
         let mut library = Library::new();
@@ -112,11 +189,28 @@ impl OneiroiCheck {
             }
             "palace" => library = examples::palace(),
             "meadow" => library = examples::meadow(),
-            _ => return None,
+            name => {
+                library.insert(nested(name)?);
+            }
         }
         let mut resource = OneiroiLibrary::new_gd();
         resource.bind_mut().replace(library);
         Some(resource)
+    }
+
+    /// Starts anew, with copies kept as places of a block or with a row for each. Nothing may
+    /// be shown.
+    #[func]
+    fn restart(places: bool) {
+        Runtime::restart(places);
+    }
+
+    /// How many rows the copies `node` shows are kept in: places which others are in,
+    /// places of a block, and the rows of the block.
+    #[func]
+    fn kept(node: Gd<Node>) -> Vector3i {
+        let kept = Runtime::running(|runtime| runtime.kept(node.instance_id()));
+        Vector3i::from_array(kept.unwrap_or_default().map(|rows| rows as i32))
     }
 
     /// See [`Runtime::pick`].
@@ -157,7 +251,7 @@ impl OneiroiCheck {
             return false;
         };
         godot_print!("{}", rd.get_device_name());
-        let mut registry = NodeRegistry::new();
+        let mut registry = NodeRegistry::with_places();
         nodes::register(&mut registry);
         let mut executor = GodotExecutor::local(rd);
         // Else the small examples would be compared with the CPU on the CPU.
