@@ -4,7 +4,7 @@
 //! with one write per buffer, since each write costs a GPU copy. Bind groups
 //! bind the blocks at their offsets, so they stay from frame to frame.
 
-use oneiroi_shaders::{CopyArgs, CullArgs, DrawArgs, LodArgs, ScatterArgs};
+use oneiroi_shaders::{BlockArgs, CopyArgs, CullArgs, DrawArgs, LodArgs, ScatterArgs};
 
 /// What a slot of the block of a view holds.
 #[repr(u32)]
@@ -14,8 +14,9 @@ pub(super) enum UniformSlot {
     Args,
     /// The [`CopyArgs`].
     Copies,
-    /// The [`CullArgs`] of the culling of copies, or the
-    /// [`ScatterArgs`] of copies on points: a view does one or the other.
+    /// The [`CullArgs`] of the culling of copies, the [`BlockArgs`] of copies which are
+    /// places of a block, or the [`ScatterArgs`] of copies on points: a view does one of
+    /// them.
     Cull,
 }
 
@@ -30,6 +31,7 @@ const LARGEST: u64 = {
         size_of::<LodArgs>(),
         size_of::<CopyArgs>(),
         size_of::<CullArgs>(),
+        size_of::<BlockArgs>(),
         size_of::<ScatterArgs>(),
     ];
     let mut largest = 0;
@@ -177,6 +179,7 @@ impl Uniforms {
         slot: UniformSlot,
         args: &T,
     ) -> BufferRange {
+        const { assert!(size_of::<T>() as u64 <= LARGEST, "missing in `LARGEST`") }
         let bytes = bytemuck::bytes_of(args);
         let (chunk, offset) = self.at(view, slot);
         let at = chunk * self.chunk_bytes() + offset as usize;
