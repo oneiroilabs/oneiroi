@@ -171,9 +171,7 @@ Limits:
   camera, but in the shadows of the sun each split gets all of them.
 - Copies of which only the device knows how many patches each shape has are not drawn,
   which is said as an error. No node makes them.
-- Only numbers, vectors, colors and lists of them can be set. Curves are drawn by hand in
-  the old plugin and come with the handles in the viewport.
-- A surface can't be clicked in the viewport, only the node in the tree.
+- Only numbers, vectors, colors and lists of them can be set for an instance.
 
 ## Editing graphs
 
@@ -224,13 +222,28 @@ to the front, only a library does.
 - **What is seen of a graph from outside** is not worked out again while an edit does not
   change it. In a drag that was the largest part, about 3 ms for a frame, since it needs a
   document of its own.
+- **The handles of a node are over the scene,** those of [Gizmos](gizmos.md), while the node is in the
+  inspector. What is edited is what the inspector shows: picking a node with handles takes the
+  selection of the scene away, so the arrows of Godot which move the instance are not
+  among them, and picking the instance brings those back.
+  - They are where the instance picked last has the shape, or else the first one which shows the
+    graph, also if it is turned or stretched.
+  - A parameter this instance sets is dragged in the instance, as a step of the scene.
+    Everything else is dragged in the graph.
+  - A drag is one step to take back, however long it takes. Escape or the right button takes it
+    back while it lasts, without a step.
+  - They are painted over all views of the scene, and dragged in any of them.
+- **A click on what a graph shows picks its instance,** with shift added to what is picked. As
+  with nodes of Godot, it is the group or the root of the scene it belongs to, and nothing if it
+  is locked. A mesh of Godot in front of it wins. See [Clicking a surface](#clicking-a-surface).
 - **Saving a scene saves the libraries** which were edited, unless undo brought back what is
   in the file.
 
 `godot --editor --path check -- check-editor` does all this in the editor of Godot, also with
 the mouse, and says what is wrong.
 
-Not there yet: gizmos.
+Not there yet: handles while a graph is open which only others use, as no instance shows
+where it is.
 
 | Idea | Why not |
 |---|---|
@@ -239,8 +252,92 @@ Not there yet: gizmos.
 | The `Curve` of Godot for drawn curves | It keeps tangents for each point and is always read as its own kind of cubic, which our interpolations are not |
 | Showing one node through `display` in the file | Every look at a node would be a change to save, and a game would show what somebody looked at last |
 | Renaming in all scenes of the project | It would load and write files nobody has open, and undo could not take that back |
+| Handles as an `EditorNode3DGizmo` | Only points can be dragged there, no arrows, rings or squares. And they are only there while the instance is picked, which has the arrows of Godot at the same place |
+| Dragging what an instance sets in the graph | Nothing would move, as the instance has its own value |
 | The dock in the main screen from the start | It hides the scene, and then needs a preview of its own |
+| A body or mesh for each instance, so that Godot finds it | It is a second geometry which has to be read back or worked out on the CPU, and be kept up with each edit |
 | Types for pins in `GraphEdit` | They are pairs of numbers. Whether a link fits depends on what comes through the node here |
+
+## Clicking a surface
+
+Only the device knows where a surface is: patches with their steps, displaced and scattered.
+So the device finds what is under the mouse too. For each group of nodes which are drawn as
+one, a pass runs over the pieces which are drawn right now, works out their points with the
+same functions as the vertex shader, and tests the triangles against the point which was
+clicked. What is hit is what is seen: with the same detail, without back faces which are not
+drawn, and with the same copies.
+
+Nothing else which is drawn is read back, and this needs a reason, as we have
+[a rule against that](./gpu-work.md#readbacks):
+
+- It is one word for each place, the depth of the closest hit. Which place it is and
+  where that is in the world follow from it on the CPU.
+- It happens once for a click in the editor. Without one nothing is dispatched, and games
+  don't even compile the passes. The editor does that when a type is first seen, one for
+  each frame, also if it draws nothing in it: at the first click it took 100 ms with Vulkan and 180 ms with D3D12, in a debug build
+  with the meadow on an RX 7800 XT. A click takes 0.3 to 0.5 ms and its answer comes after 5 to 7 ms.
+- Nothing waits for it. Godot copies the words within the frame and hands them over some
+  frames later, and the selection changes then.
+
+As the RDNA Performance Guide says, all groups are tested side by side with a single barrier
+after the counts, and each size of pieces fills its own workgroups, so hardly any threads are empty.
+
+The device hands its answer to an object of Godot. A closure of ours stayed with the device if
+nothing was drawn anymore, and was freed when Godot quit, after our library: that crashed.
+
+Two things only a real card showed, not Mesa's software driver:
+
+- Where a patch ends in a point it has triangles whose corners are all the same. With what
+  rounding leaves of their area they were hit anywhere on the screen, so an area has to be
+  more than that.
+- With D3D12 the place of a hit was wrong while it was read behind the corners. Read before
+  them it is right. Both numbers it is made of were right each time, so this is most likely the compiler.
+
+Limits:
+
+- Lines are not found.
+- Only what the first view of the scene draws is found, since the pieces are those of its camera.
+- Dragging a box around instances does not pick them. That needs their bounds, which the device has.
+- If a light or a camera of Godot is under the mouse, its icon wins, also if it is behind.
+
+| Idea | Why not |
+|---|---|
+| The bounds of a node | A click next to a tree or through a fence would pick it |
+| Testing patches on the CPU | It has neither the points of scattered copies nor the detail which is drawn |
+| A second picture with the node of each pixel | Everything is drawn once more for one pixel, and Godot has no pass of ours to draw it in |
+| Reading the depth of the picture | It says where, but not which, and is not kept with every renderer |
+
+## The values of a node
+
+The button *Values* opens a table beside the graph: a row for each value of the picked node, with
+the group it is in, and a column for each number of it. Copies have a second table with the shape
+which is copied. Without a node it is what the whole graph makes. A graph is seen as the
+instance has it which was picked last, like the handles.
+
+The values are on the device, where nobody may [read them back](./gpu-work.md#readbacks). So they are worked
+out once more, by the kernels of the CPU, on a thread of their own:
+
+- Nothing waits. During a drag the table is behind for as long as the graph takes on one
+  core, and paler until it has caught up. Of several edits only the last one runs.
+- What did not change is kept from run to run, so an edit runs what depends on it.
+- Without the table there is no thread and nothing is kept.
+- Only the rows which are seen are drawn.
+
+This is `Sheet` in `oneiroi-document` and knows nothing of Godot, so our own editor can have it too.
+
+Limits:
+
+- Numbers differ from those of the device in the last digits, see [below](#checking-it).
+- The first 65536 rows can be looked at. How many there are is said.
+- What a material makes for each pixel is in no table.
+- A graph which has started to run is not stopped, also if the next edit is there already.
+
+| Idea | Why not |
+|---|---|
+| Reading back from the device while the table is open | The proposal had it. It needs a rule broken for each frame of a drag, and memory of the size of the result to copy to |
+| The probe which finds where handles are | It leaves out everything which takes long, so most nodes would have no values |
+| A `Tree` of Godot, as the old plugin began | An item for each number, of which there are a million soon |
+| A dock of its own | Below the scene it would hide the graph whose node is picked |
 
 ## Checking it
 
@@ -256,6 +353,7 @@ godot --path check --import
 godot --path check -s check.gd
 godot --path check -s draw.gd   # or some of it: -- "scattered spheres" fence
 godot --path check -s instance.gd
+godot --path check -s pick.gd
 ```
 
 `draw.gd` draws a turned sphere with its shadow and compares the picture with the same
@@ -265,7 +363,9 @@ scattered have to be where the CPU finds the points, none may be missing, and
 circles have to be on the pixels of lines of Godot. It also draws
 the fence, the palace and the meadow. CI fails when Godot prints an error, since a shader it can't
 compile does not stop it. `instance.gd` saves and loads a library and a scene, sets
-parameters and changes the graph under a node. `shot.gd` saves a picture of a graph from anywhere.
+parameters and changes the graph under a node. `pick.gd` asks for 576 points of a picture: something
+has to be hit exactly where something is drawn, and on spheres it has to be the right one, where
+a ray meets it. `shot.gd` saves a picture of a graph from anywhere.
 
 From the same camera, the fence and the palace have the same outlines as in our editor:
 of 19000 pixels of the palace, one lies outside. This was compared once by hand, with

@@ -56,6 +56,12 @@ fn a_material_is_written_once_per_expression_in_the_order_it_is_read() {
     assert_eq!(wgsl.matches("fn length_of").count(), 1, "{wgsl}");
     // What no field reads is not written.
     assert!(!wgsl.contains("input.normal"), "{wgsl}");
+    // The uv is, so what is drawn with it has something laid along it.
+    assert!(reads_coordinates(wgsl));
+    let mut elsewhere = exprs.clone();
+    elsewhere[0] = Expr::Input(ShadedInput::RestPosition);
+    let elsewhere = generate(&elsewhere, &fields, &MaterialSettings::default());
+    assert!(!reads_coordinates(&elsewhere.wgsl));
     // Constants are read at the index they are first read at, and once
     // however many fields read them.
     assert_eq!(generated.constants, [1, 4, 5, 7, 6, 8]);

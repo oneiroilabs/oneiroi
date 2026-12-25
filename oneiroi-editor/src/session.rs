@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 use oneiroi_core::{
     engine::{Engine, Instance, Metrics, Overflow},
     node::{Drawable, NodeRegistry},
@@ -243,10 +243,8 @@ type BoundsKey = (ContentKey, Option<(ContentKey, ContentKey)>);
 
 /// A sphere around the box around `spheres`.
 fn around(spheres: impl Iterator<Item = Sphere>) -> Option<Sphere> {
-    let (min, max) = spheres.fold((Vec3::MAX, Vec3::MIN), |(min, max), (center, radius)| {
-        (min.min(center - radius), max.max(center + radius))
-    });
-    (min.x <= max.x).then(|| ((min + max) * 0.5, (max - min).length() * 0.5))
+    let found = Box3::around(spheres)?;
+    Some((found.center(), found.half().length()))
 }
 
 /// A sphere around the groups within `spheres` where `copies` put them.
@@ -260,22 +258,108 @@ fn copies_around(copies: CopyTable, spheres: &[[f32; 4]]) -> Option<Sphere> {
     if copies.places.is_empty() {
         return around(block.into_iter());
     }
-    // As close as around every single copy. But only the blocks at the border say
-    // anything about that: those whose sphere is within what is known are left out.
-    let whole = around(block.iter().copied())?;
-    let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
-    for place in copies.places {
-        let (center, radius) = put(place, whole);
-        if min.cmple(center - radius).all() && max.cmpge(center + radius).all() {
-            continue;
-        }
-        for sphere in &block {
-            let (center, radius) = put(place, *sphere);
-            min = min.min(center - radius);
-            max = max.max(center + radius);
+    // As close as around every single copy, without looking at every one.
+    let within = Box3::around(block.iter().copied())?;
+    let blocks = |known: &mut Box3, place: &CopyRow| {
+        (block.iter()).for_each(|sphere| known.add(put(place, *sphere)));
+    };
+    let mut known = Box3::EMPTY;
+    if copies.outer.is_empty() {
+        reach(copies.places, within, &mut known, blocks);
+    } else {
+        let mut all_places = Box3::EMPTY;
+        (copies.places.iter()).for_each(|place| all_places.join(within.placed(place)));
+        reach(copies.outer, all_places, &mut known, |known, outer| {
+            let places: Vec<CopyRow> = (copies.places.iter())
+                .map(|place| outer.put(place))
+                .collect();
+            reach(&places, within, known, blocks);
+        });
+    }
+    Some((known.center(), known.half().length()))
+}
+
+/// Adds what `rows` put somewhere to `known`, all of which is `within` a box before.
+///
+/// `add` looks at one of them closely, which may take long, so that is only done where the
+/// box alone reaches further than what is known: many houses on a plane all reach as high,
+/// but one says so for all.
+fn reach(
+    rows: &[CopyRow],
+    within: Box3,
+    known: &mut Box3,
+    mut add: impl FnMut(&mut Box3, &CopyRow),
+) {
+    // Those which reach furthest come first, or a row of them would be looked at one after
+    // the other, each a little further out.
+    let mut furthest = [(f32::MIN, None); 6];
+    for (index, row) in rows.iter().enumerate() {
+        let Box3(min, max) = within.placed(row);
+        for (side, reach) in [-min, max].iter().flat_map(Vec3::to_array).enumerate() {
+            if reach > furthest[side].0 {
+                furthest[side] = (reach, Some(index));
+            }
         }
     }
-    Some(((min + max) * 0.5, (max - min).length() * 0.5))
+    let furthest = furthest
+        .iter()
+        .filter_map(|(_, index)| Some(&rows[(*index)?]));
+    for row in furthest.chain(rows) {
+        let placed = within.placed(row);
+        // What only is further out by rounding is not worth a look either.
+        let rounded = Vec3::splat(placed.half().length() * 1e-5);
+        if !known.has(Box3(placed.0 + rounded, placed.1 - rounded)) {
+            add(known, row);
+        }
+    }
+}
+
+/// The least and the greatest corner of a box.
+#[derive(Clone, Copy)]
+struct Box3(Vec3, Vec3);
+
+impl Box3 {
+    const EMPTY: Self = Self(Vec3::MAX, Vec3::MIN);
+
+    /// Around `spheres`, if there are any.
+    fn around(spheres: impl Iterator<Item = Sphere>) -> Option<Self> {
+        let mut found = Self::EMPTY;
+        spheres.for_each(|sphere| found.add(sphere));
+        (found.0.x <= found.1.x).then_some(found)
+    }
+
+    fn center(self) -> Vec3 {
+        (self.0 + self.1) * 0.5
+    }
+
+    fn half(self) -> Vec3 {
+        (self.1 - self.0) * 0.5
+    }
+
+    fn has(self, other: Self) -> bool {
+        self.0.cmple(other.0).all() && self.1.cmpge(other.1).all()
+    }
+
+    fn join(&mut self, other: Self) {
+        self.0 = self.0.min(other.0);
+        self.1 = self.1.max(other.1);
+    }
+
+    fn add(&mut self, (center, radius): Sphere) {
+        self.join(Self(center - radius, center + radius));
+    }
+
+    /// Around the box where `row` puts it.
+    fn placed(self, row: &CopyRow) -> Self {
+        let center = row.transform.point(self.center());
+        let [x, y, z] = Mat3::from_quat(row.transform.rotation()).to_cols_array_2d();
+        let half = self.half();
+        let half = Vec3::from(x).abs() * half.x
+            + Vec3::from(y).abs() * half.y
+            + Vec3::from(z).abs() * half.z;
+        let half = half * row.transform.scale.abs();
+        Self(center - half, center + half)
+    }
 }
 
 /// Where `row` puts what is in a sphere.
@@ -905,13 +989,52 @@ mod tests {
             block_rows: 40,
             ..Default::default()
         };
-        let table = CopyTable::new(&rows, total);
+        same_around(&rows, total, &spheres);
+        // The same places in a few others.
+        let mut nested: Vec<CopyRow> = (0..12).map(|index| row(index, 200.0)).collect();
+        nested.extend(rows);
+        same_around(&nested, CopyTotal { outer: 12, ..total }, &spheres);
+    }
+
+    /// Finding the sphere looks at few blocks of many which stand on a plane: each may have
+    /// thousands of rows, and there may be a million of them.
+    #[test]
+    fn few_places_say_how_far_all_of_them_reach() {
+        let places: Vec<CopyRow> = (0..10_000)
+            .map(|index| CopyRow {
+                transform: Similarity::new(
+                    glam::Quat::from_rotation_y((index % 4) as f32 * std::f32::consts::FRAC_PI_2),
+                    1.0,
+                    Vec3::new((index % 100) as f32, 0.0, (index / 100) as f32) * 20.0,
+                ),
+                group: 0,
+                first: 0,
+            })
+            .collect();
+        let within = Box3(Vec3::new(-4.0, 0.0, -3.0), Vec3::new(4.0, 7.0, 5.0));
+        let (mut known, mut looked_at) = (Box3::EMPTY, 0);
+        reach(&places, within, &mut known, |known, place| {
+            looked_at += 1;
+            known.join(within.placed(place));
+        });
+        let mut all = Box3::EMPTY;
+        (places.iter()).for_each(|place| all.join(within.placed(place)));
+        assert!(known.0.distance(all.0) < 1e-3 && known.1.distance(all.1) < 1e-3);
+        assert!(looked_at < 20, "{looked_at}");
+    }
+
+    /// The copies of `rows` are as close within a sphere as with a row for each.
+    fn same_around(rows: &[CopyRow], total: CopyTotal, spheres: &[[f32; 4]]) {
+        let table = CopyTable::new(rows, total);
         let copies: Vec<CopyRow> = table.iter().collect();
-        let (center, radius) = copies_around(table, &spheres).unwrap();
+        let (center, radius) = copies_around(table, spheres).unwrap();
         let written_out = CopyTable::new(&copies, CopyTotal::default());
-        let (expected_center, expected) = copies_around(written_out, &spheres).unwrap();
+        let (expected_center, expected) = copies_around(written_out, spheres).unwrap();
         assert!(expected > 50.0);
-        assert!(center.distance(expected_center) < 1e-3);
-        assert!((radius - expected).abs() < 1e-3, "{radius}, not {expected}");
+        assert!(center.distance(expected_center) < 1e-5 * expected);
+        assert!(
+            (radius - expected).abs() < 1e-5 * expected,
+            "{radius}, not {expected}"
+        );
     }
 }

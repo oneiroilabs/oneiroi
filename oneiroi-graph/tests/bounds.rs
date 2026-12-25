@@ -479,6 +479,7 @@ fn values_of_the_example_graphs_are_in_their_boxes() {
         ("fence", fence),
         ("palace", examples::palace()),
         ("meadow", examples::meadow()),
+        ("city", examples::city()),
     ] {
         let mut engine = Engine::default();
         let programs = library

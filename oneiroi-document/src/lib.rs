@@ -8,13 +8,19 @@
 mod curve_view;
 mod document;
 pub mod examples;
+mod gizmo_view;
 mod host;
+mod lens;
+mod sheet;
 mod values;
 mod view;
 
 pub use curve_view::{CurveView, remove_point};
 pub use document::{Document, Edit, GraphEntry, Link, PaletteEntry};
+pub use gizmo_view::{GizmoState, GizmoView, Held, Mark, Moves, Paint, Tint};
 pub use host::Host;
+pub use lens::Lens;
+pub use sheet::{Column, Sheet, SheetValues, Table};
 pub use values::{
     Component, CurveDrawing, Fields, Target, components, format_value, parse_value, parse_word,
 };

@@ -12,6 +12,7 @@ mod draw;
 pub mod items;
 mod lines;
 mod lod;
+mod pick;
 mod pieces;
 mod scatter;
 #[cfg(test)]
@@ -24,9 +25,9 @@ pub use args::{
     LOD_GRID_CELLS, LOD_GRID_FIRST, LOD_GRID_MAX_LEVEL, LOD_GRIDS, LOD_LOOK_ARGS, LOD_LOOKED,
     LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_PATCHES_TAKEN, LOD_RECORD_WORDS,
     LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL,
-    LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, PLACE_WORDS, PLACED_VALUE_WORDS,
-    Place, PlacedValue, ScatterArgs, Sight, VISIBLE_HEADER, around_of, block_list_words, eye_of,
-    lod_corners, lod_indices, mirrors, share_of,
+    LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, MOST_SEEN, PLACE_WORDS,
+    PLACED_VALUE_WORDS, Place, PlacedValue, ScatterArgs, Sight, VISIBLE_HEADER, around_of,
+    block_list_words, eye_of, lod_corners, lod_indices, mirrors, share_of,
 };
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
 pub use draw::{
@@ -40,6 +41,7 @@ pub use lod::{
     LodColors, LodMethod, LodShader, MAX_LOD_LEVEL, QUAD_BINDING, draw_lod, draw_lod_with,
     draws_quads,
 };
+pub use pick::{PICK_WORK_WORDS, PickArgs, pick_pieces, picked_at};
 pub use pieces::{
     PIECE_SIZES, PIECE_TEXELS, PIECE_WIDTH, PIECE_WORK_WORDS, PLACES_ACROSS, PieceRows,
     PieceShader, draw_pieces,

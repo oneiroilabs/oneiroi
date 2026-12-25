@@ -10,14 +10,18 @@ use godot::{
     },
     prelude::*,
 };
-use oneiroi::graph::NodeId;
+use oneiroi::graph::{Library, NodeId};
 use oneiroi_document::{CurveDrawing, Document, Link, NodeView, Side, Target};
 
+use self::click::Click;
+use self::handles::Handles;
 use self::names::{Names, Renamed, Subject};
-use super::{node, palette::Palette, values::OneiroiNodeValues};
+use super::{node, palette::Palette, sheet::OneiroiSheet, values::OneiroiNodeValues};
 use crate::library::{Nobody, OneiroiLibrary};
 
+mod click;
 mod copies;
+mod handles;
 mod names;
 mod preview;
 
@@ -59,6 +63,10 @@ pub struct OneiroiGraphEditor {
     subject: Subject,
     /// The only node of the open graph which is shown in the scene.
     preview: Option<NodeId>,
+    handles: Handles,
+    click: Click,
+    /// The values of the picked node, beside the graph.
+    sheet: Option<Gd<OneiroiSheet>>,
     /// Shows all of the graph again.
     whole: Option<Gd<Button>>,
     /// What a graph was called and is called now, for when the library is followed.
@@ -141,6 +149,14 @@ impl IGraphEdit for OneiroiGraphEditor {
                 .signals()
                 .pressed()
                 .connect_other(self, |this| this.show_only(None));
+            let mut sheet = Button::new_alloc();
+            sheet.set_text("Values");
+            sheet.set_tooltip_text("The values of the picked node as a table");
+            sheet.set_toggle_mode(true);
+            sheet
+                .signals()
+                .toggled()
+                .connect_other(self, Self::open_sheet);
             let mut problem = Label::new_alloc();
             problem.set_text_overrun_behavior(OverrunBehavior::TRIM_ELLIPSIS);
             problem.set_custom_minimum_size(Vector2::new(360.0, 0.0) * scale);
@@ -149,6 +165,7 @@ impl IGraphEdit for OneiroiGraphEditor {
             menu.add_child(&graph);
             menu.add_child(&add);
             menu.add_child(&whole);
+            menu.add_child(&sheet);
             menu.add_child(&problem);
             self.whole = Some(whole);
             self.graphs = Some(graphs);
@@ -206,14 +223,17 @@ impl IGraphEdit for OneiroiGraphEditor {
     }
 
     fn process(&mut self, _: f64) {
+        let awaits = self.await_click();
         // Not before the dock is shown, as it has no size until then.
-        if !self.base().is_visible_in_tree() {
-            return;
+        if self.look_in > 0 && self.base().is_visible_in_tree() {
+            self.look_in -= 1;
+            if self.look_in == 0 {
+                self.center();
+            }
         }
-        self.look_in = self.look_in.saturating_sub(1);
-        if self.look_in == 0 {
+        let follows = self.fill_sheet();
+        if !awaits && !follows && self.look_in == 0 {
             self.base_mut().set_process(false);
-            self.center();
         }
     }
 
@@ -304,6 +324,13 @@ impl OneiroiGraphEditor {
         Some(values)
     }
 
+    /// Where a handle of the node in the inspector is over the scene.
+    #[cfg(feature = "check")]
+    #[func]
+    fn handle_at(&mut self, index: i64) -> Vector2 {
+        self.handle_seen(index as usize).unwrap_or(Vector2::INF)
+    }
+
     /// Why the graph can't be shown, or nothing.
     #[func]
     fn problem(&self) -> GString {
@@ -354,6 +381,41 @@ impl OneiroiGraphEditor {
         graph.is_empty() || self.document().is_some_and(|open| open.current() == graph)
     }
 
+    pub fn set_sheet(&mut self, sheet: Gd<OneiroiSheet>) {
+        self.sheet = Some(sheet);
+    }
+
+    fn open_sheet(&mut self, open: bool) {
+        if let Some(sheet) = &mut self.sheet {
+            sheet.bind_mut().open(open);
+        }
+        self.base_mut().set_process(true);
+    }
+
+    /// Lets the sheet follow the picked node, or the graph if that is none or several.
+    /// Returns whether it is open.
+    fn fill_sheet(&mut self) -> bool {
+        let Some(mut sheet) = self.sheet.clone().filter(|sheet| sheet.bind().is_open()) else {
+            return false;
+        };
+        if sheet.is_visible_in_tree() {
+            let picked = self
+                .shown
+                .iter()
+                .filter(|(_, shown)| shown.node.is_selected());
+            let mut picked = picked.map(|(id, _)| *id);
+            let node = picked.next().filter(|_| picked.next().is_none());
+            // As the scene has it, like the handles.
+            let instance = self.seen_in();
+            let set = instance.map(|instance| instance.bind().set_words());
+            if let Some((_, document)) = &mut self.opened {
+                document.see_with(set.unwrap_or_default());
+                sheet.bind_mut().follow(document, node);
+            }
+        }
+        true
+    }
+
     /// Looks at the graph once it is laid out.
     fn look(&mut self) {
         self.look_in = 3;
@@ -377,34 +439,17 @@ impl OneiroiGraphEditor {
         renamed: Option<Renamed>,
         edit: impl FnOnce(&mut Document<Nobody>) -> R,
     ) -> Option<R> {
-        let editor = self.to_gd();
         let (library, document) = self.opened.as_mut()?;
-        let before = in_editor().then(|| library.bind().library().to_json());
+        let library = library.clone();
+        let before = in_editor().then(|| library.bind().library().clone());
         let open = document.current().to_string();
         let done = edit(document);
         let changed = library.bind().library() != document.library();
         if changed {
-            let library = library.clone();
-            if let Some(before) = before
-                && let Some(mut history) = EditorInterface::singleton().get_editor_undo_redo()
-            {
-                let after = document.to_json();
-                let create = history.create_action_ex(name);
-                create.custom_context(&library).done();
-                history.add_do_method(&library, "set_json", &[GString::from(&after).to_variant()]);
-                history.add_undo_method(
-                    &library,
-                    "set_json",
-                    &[GString::from(&before).to_variant()],
-                );
-                if let Some(renamed) = &renamed {
-                    let [there, back] = [renamed, &renamed.back()].map(|it| it.arguments(&library));
-                    history.add_do_method(&editor, "follow_names", &there);
-                    history.add_undo_method(&editor, "follow_names", &back);
-                }
-                history.commit_action_ex().execute(false).done();
-            }
             let other = document.current() != open;
+            if let Some(before) = &before {
+                self.remember(name, before, renamed.as_ref());
+            }
             self.publish();
             if other {
                 self.leave();
@@ -419,6 +464,28 @@ impl OneiroiGraphEditor {
         // Also if nothing changed: a node which was dragged goes back.
         self.sync();
         Some(done)
+    }
+
+    /// Makes what the document has now a step which Godot can take back as `name`.
+    fn remember(&self, name: &str, before: &Library, renamed: Option<&Renamed>) {
+        let Some((library, document)) = &self.opened else {
+            return;
+        };
+        let Some(mut history) = EditorInterface::singleton().get_editor_undo_redo() else {
+            return;
+        };
+        let create = history.create_action_ex(name);
+        create.custom_context(library).done();
+        let text = |library: &Library| GString::from(&library.to_json()).to_variant();
+        history.add_do_method(library, "set_json", &[text(document.library())]);
+        history.add_undo_method(library, "set_json", &[text(before)]);
+        if let Some(renamed) = renamed {
+            let editor = self.to_gd();
+            let [there, back] = [renamed, &renamed.back()].map(|it| it.arguments(library));
+            history.add_do_method(&editor, "follow_names", &there);
+            history.add_undo_method(&editor, "follow_names", &back);
+        }
+        history.commit_action_ex().execute(false).done();
     }
 
     /// Lets everybody who shows the library follow the document.
@@ -609,6 +676,7 @@ impl OneiroiGraphEditor {
         self.show_menu(&document);
         self.opened = Some((library, document));
         self.show_eyes();
+        self.draw_handles_again();
     }
 
     /// Takes a node out of the inspector, unless that has something else by now.
@@ -824,9 +892,21 @@ impl OneiroiGraphEditor {
     }
 
     fn on_selected(&mut self, node: Gd<Node>) {
-        let Some(id) = id_of(&node.get_name()) else {
-            return;
-        };
+        if let Some(id) = id_of(&node.get_name()) {
+            self.inspect_node(id);
+        }
+    }
+
+    /// Shows a node in the inspector, and its handles over the scene.
+    pub(super) fn inspect_node(&mut self, id: NodeId) {
+        let handles = self.document().and_then(|document| document.gizmo(id));
+        // The arrows of Godot which move an instance would be among them.
+        if handles.is_some_and(|gizmo| !gizmo.handles.is_empty())
+            && in_editor()
+            && let Some(mut picked) = EditorInterface::singleton().get_selection()
+        {
+            picked.clear();
+        }
         if let Some(values) = self.values_of(id.raw().into())
             && in_editor()
         {

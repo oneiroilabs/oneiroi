@@ -11,7 +11,8 @@ use oneiroi_core::{
 };
 use oneiroi_shaders::{
     DrawMaterial, Images, LodMethod, Looks, PieceRows, bake, draw, draw_lines, draw_lod,
-    draw_lod_with, draw_pieces, draw_with, items::placed_alone, scatter, scatter_pieces,
+    draw_lod_with, draw_pieces, draw_with, items::placed_alone, pick_pieces, scatter,
+    scatter_pieces,
 };
 
 /// Functions of a material which take what a pixel knows: where it is, and
@@ -118,6 +119,8 @@ fn every_surface_can_be_drawn_in_pieces() {
         };
         for rows in [PieceRows::Values, PieceRows::View] {
             let shader = draw_pieces(&placed, rows);
+            shader.unwrap_or_else(|error| panic!("{}: {error}", placed.ty.name));
+            let shader = pick_pieces(&placed, rows);
             shader.unwrap_or_else(|error| panic!("{}: {error}", placed.ty.name));
         }
         drawn[copies as usize] += 1;

@@ -11,7 +11,7 @@ mod common;
 use glam::{Affine3A, Mat3, Mat4, Quat, Vec2, Vec3, Vec4};
 use oneiroi_core::{
     key::ContentKey,
-    material::{Faces, Lighting, MaterialSettings},
+    material::{Faces, Lighting, MaterialSettings, ShaderOp},
     node::{Drawable, NodeRegistry, PatchDetail, SingleStep},
     store::Handle,
     types::{CopyRow, CopyTable, CopyTotal, DataType, Similarity},
@@ -55,6 +55,22 @@ fn material(input: MaterialInput) -> MaterialSurface {
 }
 ";
 
+/// The first copy is blue, and all others are red.
+const FIRST_IS_BLUE: &str = "
+fn material(input: MaterialInput) -> MaterialSurface {
+    let color = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), input.instance != 0u);
+    return MaterialSurface(color, 1.0, 0.5, 0.0, 1.0, 0.0, vec3<f32>(0.0), 1.0);
+}
+";
+
+/// A colour for every place along a patch, like an image.
+const LAID: &str = "
+fn material(input: MaterialInput) -> MaterialSurface {
+    let color = vec3<f32>(input.surface_uv.xy, 0.5);
+    return MaterialSurface(color, 1.0, 0.5, 0.0, 1.0, 0.0, vec3<f32>(0.0), 1.0);
+}
+";
+
 /// What a view drew: its pixels, and what the prepass counted.
 struct Drawn {
     pixels: Vec<[u8; 4]>,
@@ -81,6 +97,9 @@ struct Scene<'a> {
     known: bool,
     /// See [`Copies::places`].
     in_places: u32,
+    /// See [`Copies::outer`].
+    in_outer: u32,
+    material: String,
     /// Whether the smallest copies are a single quad each.
     quads: bool,
     /// How many times as many pixels the picture has each way.
@@ -117,6 +136,8 @@ impl<'a> Scene<'a> {
             error: 1.0,
             known: false,
             in_places: 0,
+            in_outer: 0,
+            material: MATERIAL.into(),
             quads: false,
             finer: 1,
         }
@@ -219,7 +240,7 @@ impl<'a> Scene<'a> {
         renderer.stage.use_material(
             0,
             Some(ViewMaterial {
-                wgsl: &MATERIAL.into(),
+                wgsl: &self.material.as_str().into(),
                 structure: 1,
                 settings: MaterialSettings {
                     faces: self.faces,
@@ -252,6 +273,7 @@ impl<'a> Scene<'a> {
                 let rows = (&self.rows, handle(self.rows_len));
                 let copies = Copies {
                     places: self.in_places,
+                    outer: self.in_outer,
                     rows,
                     shape,
                     min_pixels: 0.0,
@@ -397,6 +419,54 @@ fn leaf() -> [NurbsPatch; 2] {
         NurbsPatch::new(between(side(0.65), rib), [0.0, 1.0], [0.0, 0.5]),
         NurbsPatch::new(between(rib, side(-0.65)), [0.0, 1.0], [0.5, 1.0]),
     ]
+}
+
+/// A square of four fans around its middle, like a cap: each is flat, but far from a
+/// parallelogram.
+fn fans() -> [NurbsPatch; 4] {
+    let corners = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+        .map(|(x, y): (f32, f32)| Vec3::new(x, y, 0.0));
+    std::array::from_fn(|side| {
+        let (from, to) = (corners[side], corners[(side + 1) % 4]);
+        let points = std::array::from_fn(|i| {
+            std::array::from_fn(|j| (from.lerp(to, j as f32 / 3.0) * (i as f32 / 3.0)).extend(1.0))
+        });
+        NurbsPatch::new(points, [0.0, 1.0], [0.0, 1.0])
+    })
+}
+
+/// A flat patch takes two triangles however it is twisted within its plane, unless
+/// something is laid along it: caps once took sixteen, so a brick 192.
+#[test]
+fn flat_patches_take_no_steps_for_what_nobody_sees() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&fans());
+    let detail = (drawable.detail)(&shape);
+    assert!(detail.unwrap().laid_twist > 0.1, "{detail:?}");
+
+    let mut rows = sheets();
+    rows.iter_mut().for_each(|row| row.transform.scale *= 4.0);
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+    let view = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1)
+        * Mat4::look_at_rh(Vec3::new(0.0, 0.0, 30.0), Vec3::ZERO, Vec3::Y);
+    let plain = scene.draw(view, detail);
+    assert_eq!(plain.looked_at, 0);
+    assert_eq!(plain.triangles, rows.len() as u32 * 4 * 2);
+    // The same picture as with as many steps as looking at each patch gives it.
+    let looked_at = scene.draw(view, None);
+    assert!(looked_at.triangles > plain.triangles);
+    let off = plain.pixels.iter().zip(&looked_at.pixels);
+    let off = off.filter(|(a, b)| a != b).count();
+    let covered = plain.pixels.iter().filter(|pixel| pixel[3] > 0).count();
+    assert!(covered > 2000 && off * 100 < covered, "{off} of {covered}");
+
+    scene.material = LAID.into();
+    assert!(scene.draw(view, detail).triangles > plain.triangles);
 }
 
 /// A bent rod with caps, and with patches among its own which are not there, the
@@ -599,6 +669,54 @@ fn look_from_afar<S: Shape>(
         assert!((0.93..1.15).contains(&ratio), "{name}: covers {ratio}");
         let off = (quads_color - color).abs().max_element();
         assert!(off < 0.1, "{name}: {quads_color} instead of {color}");
+    }
+}
+
+/// Copies set into something, like bricks into mortar: a quad through the middle of each
+/// would be half behind it from the side.
+#[test]
+fn quads_are_not_behind_what_their_shape_is_set_into() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape = [Plane::new(1.0, 0.4)];
+    let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&shape);
+    // Tiles which face `z` in front of one which is a wall, a tenth of their width off it.
+    let upright = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let tile = |offset: Vec3, scale: f32| {
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity::new(upright, scale, offset);
+        row
+    };
+    let mut rows = vec![tile(Vec3::ZERO, 400.0)];
+    rows.extend((0..100 * 100).map(|index| {
+        let at = Vec2::new((index % 100) as f32, (index / 100) as f32) - 49.5;
+        tile(Vec3::new(at.x * 1.2, at.y * 0.5, 0.04), 1.0)
+    }));
+    let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+    scene.material = FIRST_IS_BLUE.into();
+    let red = |scene: &Scene, view: Mat4| {
+        let drawn = scene.draw(view, detail.filter(|_| scene.finer == 1));
+        let red = drawn.pixels.iter().filter(|pixel| pixel[0] > 128).count();
+        (red as f32 / drawn.pixels.len() as f32, drawn.triangles)
+    };
+    for eye in [Vec3::Z, Vec3::new(1.0, 0.0, 1.0), Vec3::new(1.5, 0.6, 1.0)] {
+        let view = Mat4::perspective_infinite_reverse_rh(0.7, WIDTH as f32 / HEIGHT as f32, 0.01)
+            * Mat4::look_at_rh(eye.normalize() * 40.0, Vec3::ZERO, Vec3::Y);
+        (scene.finer, scene.quads) = (4, false);
+        let (covered, _) = red(&scene, view);
+        (scene.finer, scene.quads) = (1, true);
+        let (quads, _) = red(&scene, view);
+        eprintln!("from {eye}: tiles cover {covered:.3}, as quads {quads:.3}");
+        assert!(covered > 0.3, "{covered}");
+        assert!(
+            (0.9..1.1).contains(&(quads / covered)),
+            "{quads} instead of {covered}"
+        );
     }
 }
 
@@ -843,6 +961,63 @@ fn far_copies_are_fewer_and_cover_as_much() {
     assert!(drawn[3] < 0.15, "{drawn:?}");
 }
 
+/// The colour of a copy is as likely to be any other one after far ones are thinned out:
+/// which ones stay has nothing to do with the random number a material gives them.
+#[test]
+fn far_copies_keep_their_mix_of_colours() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.2, 0.3)]);
+    let detail = (drawable.detail)(&shape);
+    let aspect = WIDTH as f32 / HEIGHT as f32;
+    let view = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1)
+        * Mat4::look_at_rh(Vec3::new(90.0, 40.0, 60.0), Vec3::ZERO, Vec3::Y);
+    let (table, _) = placed_twice(100, 700, 1.0);
+    for (rows, in_places, seed) in [
+        (twigs(70_000), 0, 0),
+        (twigs(70_000), 0, 1),
+        (table, 100, 0),
+    ] {
+        let mut scene = Scene::new(&device, &queue, drawable, &rows, shape.clone());
+        scene.in_places = in_places;
+        scene.material = random_material(&registry, seed);
+        let drawn = scene.draw(view, detail);
+        let copies = drawn.triangles / 2;
+        assert!(copies < 20_000, "{copies} of 70000 copies are drawn");
+        // Only what a copy covers all of: the others are mixed with what is behind.
+        let colours = drawn.pixels.iter().filter(|p| p[2] == 255);
+        let numbers: Vec<f32> = colours.map(|p| (p[0] as f32 / 255.0).powf(2.2)).collect();
+        assert!(numbers.len() > 5_000, "{} pixels", numbers.len());
+        let mean = numbers.iter().sum::<f32>() / numbers.len() as f32;
+        assert!(
+            (mean - 0.5).abs() < 0.03,
+            "seed {seed}, {in_places} places: {mean} on average"
+        );
+    }
+}
+
+/// A material whose red is a number of each copy.
+fn random_material(registry: &NodeRegistry, seed: u32) -> String {
+    let Some(ShaderOp::Function { library, .. }) =
+        registry.shader(&oneiroi_nodes::material::RANDOM)
+    else {
+        panic!("not a function");
+    };
+    format!(
+        "{}
+fn material(input: MaterialInput) -> MaterialSurface {{
+    let color = vec3<f32>(material_random(input.instance, {seed}u), 0.0, 1.0);
+    return MaterialSurface(color, 1.0, 0.5, 0.0, 1.0, 0.0, vec3<f32>(0.0), 1.0);
+}}
+",
+        library.concat()
+    )
+}
+
 /// `count` leaves, in twigs all around the origin.
 fn twigs(count: usize) -> Vec<CopyRow> {
     let random = |index: usize, salt: u32| {
@@ -949,6 +1124,33 @@ fn placed_twice(places: usize, rows: usize, apart: f32) -> (Vec<CopyRow>, Vec<Co
     (table, copies)
 }
 
+/// Such a block with those places in `outer` ones, `places` in each, and then with a place
+/// for each of them.
+fn placed_thrice(
+    outer: usize,
+    places: usize,
+    rows: usize,
+    apart: f32,
+) -> (Vec<CopyRow>, Vec<CopyRow>) {
+    let (table, _) = placed_twice(outer * places, rows, apart);
+    let (around, rows) = table.split_at(outer * places);
+    let mut table: Vec<CopyRow> = around.iter().step_by(places).copied().collect();
+    table.extend(around[..places].iter().map(|row| {
+        let mut row = *row;
+        row.transform.offset *= 0.4;
+        row
+    }));
+    table.extend(rows);
+    // The first element of a place says nothing to who draws it.
+    let (outer, rest) = table.split_at(outer);
+    let folded = outer.iter().flat_map(|around| {
+        let places = rest[..places].iter();
+        places.map(|place| around.put(place))
+    });
+    let folded = folded.chain(rest[places..].iter().copied()).collect();
+    (table, folded)
+}
+
 fn covered(drawn: &Drawn) -> usize {
     drawn.pixels.iter().filter(|p| p[..3] != [0; 3]).count()
 }
@@ -1025,6 +1227,71 @@ fn places_of_a_block_are_drawn_like_their_copies() {
     }
 }
 
+/// Places in places are drawn like a place for each of them: the same copies stay, with the
+/// same colours.
+#[test]
+fn places_in_places_are_drawn_like_places() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
+    let detail = (drawable.detail)(&shape);
+    let aspect = WIDTH as f32 / HEIGHT as f32;
+    let perspective = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1);
+    // More or fewer than 64 units in each, and more than one chunk.
+    for (outer, places, block, quads) in [
+        (9, 10, 810, false),
+        (3, 100, 300, true),
+        (5, 6, 3000, false),
+        (40, 70, 500, true),
+    ] {
+        let (table, folded) = placed_thrice(outer, places, block, 1.0);
+        let mut expected = Scene::new(&device, &queue, drawable, &folded, shape.clone());
+        expected.in_places = (outer * places) as u32;
+        let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
+        (scene.in_outer, scene.in_places) = (outer as u32, places as u32);
+        for scene in [&mut expected, &mut scene] {
+            scene.quads = quads;
+            scene.material = random_material(&registry, 0);
+        }
+        for (projection, eye, to) in [
+            (
+                perspective,
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(5.0, 0.0, 3.0),
+            ),
+            (perspective, Vec3::new(32.0, 4.0, 30.0), Vec3::ZERO),
+            (perspective, Vec3::new(150.0, 60.0, 90.0), Vec3::ZERO),
+            // All of them at once.
+            (
+                Mat4::orthographic_rh(-40.0, 40.0, -30.0, 30.0, 200.0, 0.1),
+                Vec3::new(1.0, 100.0, 0.0),
+                Vec3::ZERO,
+            ),
+        ] {
+            let view = projection * Mat4::look_at_rh(eye, to, Vec3::Y);
+            let expected = expected.draw(view, detail);
+            scene.known = !scene.known;
+            let drawn = scene.draw(view, detail);
+            let pixels = drawn.pixels.iter().zip(&expected.pixels);
+            let differ = pixels.filter(|(a, b)| a != b).count();
+            let covered = covered(&expected);
+            eprintln!(
+                "{outer} times {places} from {eye}: {differ} of {covered} pixels differ, {} and {} triangles",
+                expected.triangles, drawn.triangles
+            );
+            assert!(covered > 1000, "{covered} pixels");
+            let off = expected.triangles.abs_diff(drawn.triangles);
+            // The rows are put together in another order, and so rounded differently.
+            assert!(off * 1000 <= expected.triangles, "{off} triangles off");
+            assert!(differ * 1000 <= covered, "{differ} of {covered}");
+        }
+    }
+}
+
 /// Where more copies are seen than a view has room for, fewer and larger ones are drawn,
 /// which cover as much: none are missing in some part of the picture.
 #[test]
@@ -1046,9 +1313,9 @@ fn a_view_of_more_copies_than_it_has_room_for_is_thinned_out_evenly() {
     let mut scene = Scene::new(&device, &queue, drawable, &table, shape);
     scene.in_places = places as u32;
     let drawn = scene.draw(view, detail);
-    const ROOM: u32 = (1 << 19) - 1;
+    const ROOM: u32 = oneiroi_shaders::MOST_SEEN;
     eprintln!("{} and {} triangles", expected.triangles, drawn.triangles);
-    assert!(expected.triangles > ROOM * 2 * 2, "there is room for all");
+    assert!(expected.triangles > ROOM * 3, "there is room for all");
     assert!(drawn.triangles <= ROOM * 2, "{} triangles", drawn.triangles);
     assert!(drawn.triangles > ROOM / 2, "{} triangles", drawn.triangles);
     // In every part of the picture.
@@ -1075,10 +1342,10 @@ fn a_view_of_more_copies_than_it_has_room_for_is_thinned_out_evenly() {
     );
 }
 
-/// With more blocks in view than there is room for a few copies of each, some have none,
-/// but those are missing nowhere in particular.
+/// Where blocks are smaller than a pixel, most have no copy at all, but those are missing
+/// nowhere in particular.
 #[test]
-fn more_blocks_than_a_view_has_room_for_are_thinned_out_evenly() {
+fn blocks_without_any_copy_left_are_missing_evenly() {
     let Some((device, queue)) = device() else {
         return;
     };
@@ -1102,32 +1369,156 @@ fn more_blocks_than_a_view_has_room_for_are_thinned_out_evenly() {
         };
         row
     };
+    let block = (0..BLOCK).map(|index| at(32, index, 1.0 / 32.0));
+    // Once as places, and once more of them as places in places: more than a view lists.
+    for (outer, across) in [(0, ACROSS), (10, ACROSS * 3 / 10)] {
+        let places = across * across;
+        let mut table: Vec<CopyRow> = Vec::new();
+        table.extend((0..outer * outer).map(|index| at(outer, index, across as f32)));
+        table.extend((0..places).map(|index| at(across, index, 1.0)));
+        table.extend(block.clone());
+        let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
+        scene.in_places = places as u32;
+        scene.in_outer = (outer * outer) as u32;
+        let across = across * outer.max(1);
+        let places = across * across;
+        let half = across as f32 / 2.0;
+        let view = Mat4::orthographic_rh(-half, half, -half, half, 200.0, 0.1)
+            * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
+        let drawn = scene.draw(view, detail);
+        let copies = drawn.triangles / 2;
+        eprintln!("{copies} copies of {places} blocks");
+        assert!(
+            (10_000..places as u32 / 5).contains(&copies),
+            "{copies} copies"
+        );
+        let mut tiles = [0u32; 64];
+        for (index, pixel) in drawn.pixels.iter().enumerate() {
+            let (x, y) = (index as u32 % WIDTH, index as u32 / WIDTH);
+            tiles[(y * 8 / HEIGHT * 8 + x * 8 / WIDTH) as usize] += (pixel[..3] != [0; 3]) as u32;
+        }
+        let size = (WIDTH * HEIGHT / 64) as f32;
+        let parts = tiles.map(|covered| covered as f32 / size);
+        eprintln!("{parts:?}");
+        let mean = parts.iter().sum::<f32>() / 64.0;
+        // The larger ones hide some of each other.
+        assert!((0.15..0.3).contains(&mean), "{mean} covered");
+        for part in parts {
+            assert!((part / mean - 1.0).abs() < 0.2, "{part} against {mean}");
+        }
+    }
+}
+
+/// A field of blocks covers as much of itself from however far away it is seen, also where
+/// each of its copies is a hundredth of a pixel.
+#[test]
+fn blocks_of_tiny_copies_do_not_vanish() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    // Few enough that there is room for a sixteenth of all copies.
+    const ACROSS: usize = 80;
+    const BLOCK: usize = 1024;
+    let side = (0.25f32 / BLOCK as f32).sqrt();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(side, side)]);
+    let detail = (drawable.detail)(&shape);
+    let at = |across: usize, index: usize, apart: f32| {
+        let at = Vec2::new((index % across) as f32, (index / across) as f32);
+        let at = (at + 0.5 - across as f32 / 2.0) * apart;
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity {
+            rotation: Quat::IDENTITY.into(),
+            offset: Vec3::new(at.x, 0.0, at.y),
+            scale: 1.0,
+        };
+        row
+    };
     let places = ACROSS * ACROSS;
     let mut table: Vec<CopyRow> = (0..places).map(|index| at(ACROSS, index, 1.0)).collect();
     table.extend((0..BLOCK).map(|index| at(32, index, 1.0 / 32.0)));
-    let mut scene = Scene::new(&device, &queue, drawable, &table, shape);
+    let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
     scene.in_places = places as u32;
-    let half = ACROSS as f32 / 2.0;
-    let view = Mat4::orthographic_rh(-half, half, -half, half, 200.0, 0.1)
-        * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
-    let drawn = scene.draw(view, detail);
-    let copies = drawn.triangles / 2;
-    eprintln!("{copies} copies of {places} blocks");
-    assert!((200_000..1 << 19).contains(&copies), "{copies} copies");
-    let mut tiles = [0u32; 64];
-    for (index, pixel) in drawn.pixels.iter().enumerate() {
-        let (x, y) = (index as u32 % WIDTH, index as u32 / WIDTH);
-        tiles[(y * 8 / HEIGHT * 8 + x * 8 / WIDTH) as usize] += (pixel[..3] != [0; 3]) as u32;
+    for times_as_far in [1, 2, 4, 8] {
+        let half = (ACROSS * times_as_far) as f32 / 2.0;
+        let view = Mat4::orthographic_rh(-half, half, -half, half, 200.0, 0.1)
+            * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
+        let drawn = scene.draw(view, detail);
+        let field = (WIDTH * HEIGHT) as f32 / (times_as_far * times_as_far) as f32;
+        let part = covered(&drawn) as f32 / field;
+        let pixels = side / (2.0 * half) * HEIGHT as f32;
+        eprintln!(
+            "{part} covered by {} copies of {pixels} pixels",
+            drawn.triangles / 2
+        );
+        assert!((0.15..0.3).contains(&part), "{part} at {pixels} pixels");
     }
-    let size = (WIDTH * HEIGHT / 64) as f32;
-    let parts = tiles.map(|covered| covered as f32 / size);
-    eprintln!("{parts:?}");
-    let mean = parts.iter().sum::<f32>() / 64.0;
-    // The larger ones hide some of each other.
-    assert!((0.15..0.3).contains(&mean), "{mean} covered");
-    for part in parts {
-        assert!((part / mean - 1.0).abs() < 0.2, "{part} against {mean}");
-    }
+}
+
+/// However many blocks are far away, one close by keeps all of its copies: far ones are
+/// thinned out first.
+#[test]
+fn far_blocks_do_not_thin_out_a_near_one() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    const ACROSS: usize = 32;
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(1.0, 1.0)]);
+    let detail = (drawable.detail)(&shape);
+    // A wall which faces the camera, without any gaps.
+    let row = |offset: Vec3| {
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity {
+            rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
+            offset,
+            scale: 1.0,
+        };
+        row
+    };
+    let block: Vec<CopyRow> = (0..ACROSS * ACROSS)
+        .map(|index| {
+            let at = Vec2::new((index % ACROSS) as f32, (index / ACROSS) as f32) + 0.5;
+            row((at - ACROSS as f32 / 2.0).extend(0.0))
+        })
+        .collect();
+    let place = |offset: Vec3| {
+        let mut place = row(offset);
+        place.transform.rotation = Quat::IDENTITY.into();
+        place
+    };
+    let near = place(Vec3::Z * -40.0);
+    // Next to each other and behind each other, far away.
+    let far = (0..200_000).map(|index| {
+        let (x, z) = ((index % 100) as f32, (index / 100) as f32);
+        place(Vec3::new((x - 49.5) * 40.0, 0.0, -2000.0 - z * 2.0))
+    });
+    let view = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1);
+    let draw = |places: Vec<CopyRow>| {
+        let table: Vec<CopyRow> = places.iter().chain(&block).copied().collect();
+        let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
+        scene.in_places = places.len() as u32;
+        scene.material = random_material(&registry, 0);
+        scene.draw(view, detail)
+    };
+    let alone = draw(vec![near]);
+    let among = draw(std::iter::once(near).chain(far).collect());
+    assert_eq!(alone.triangles, 2 * (ACROSS * ACROSS) as u32);
+    let far = (among.triangles - alone.triangles) / 2;
+    assert!(far > 100_000, "only {far} far copies are drawn");
+    let differ = |alone: &[u8; 4], among: &[u8; 4]| alone[..3] != [0; 3] && alone != among;
+    let differ = (alone.pixels.iter().zip(&among.pixels))
+        .filter(|(alone, among)| differ(alone, among))
+        .count();
+    let covered = covered(&alone);
+    eprintln!("{differ} of {covered} pixels differ in front of {far} copies");
+    assert!(covered > 20_000, "{covered} pixels");
+    // Only the border is mixed with what is behind.
+    assert!(differ * 50 <= covered, "{differ} of {covered}");
 }
 
 /// The workgroups of the culling are wrapped beyond a number of copies.

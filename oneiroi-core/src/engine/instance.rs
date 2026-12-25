@@ -225,7 +225,13 @@ impl<E: Executor> Engine<E> {
 
     fn groups_key(&self, instance: &Instance, name: &str) -> Option<ContentKey> {
         let program = self.programs.get(instance.program);
-        let slot = program.outputs[program.output_index(name)?].slot;
+        self.groups_key_at(instance, program.output_index(name)?)
+    }
+
+    /// The key of the offsets of the groups of output `index`, if it is grouped.
+    pub fn groups_key_at(&self, instance: &Instance, index: usize) -> Option<ContentKey> {
+        let program = self.programs.get(instance.program);
+        let slot = program.outputs.get(index)?.slot;
         let groups = program.slot(slot).groups?;
         Some(instance.keys.as_ref()?.slots[groups.0 as usize])
     }

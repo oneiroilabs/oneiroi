@@ -2,19 +2,24 @@
 
 use godot::{
     classes::{
-        EditorDock, EditorPlugin, IEditorPlugin,
+        Camera3D, Control, EditorDock, EditorInterface, EditorPlugin, HSplitContainer,
+        IEditorPlugin, InputEvent,
+        control::SizeFlags,
         editor_dock::{DockLayout, DockSlot},
+        editor_plugin::AfterGuiInput,
     },
+    obj::EngineEnum,
     prelude::*,
 };
 
-use self::{curve::OneiroiCurves, graph::OneiroiGraphEditor};
+use self::{curve::OneiroiCurves, graph::OneiroiGraphEditor, sheet::OneiroiSheet};
 use crate::{instance::OneiroiInstance, library::OneiroiLibrary};
 
 mod curve;
 mod graph;
 mod node;
 mod palette;
+mod sheet;
 mod values;
 
 /// Opens the library which is picked in Godot in a dock.
@@ -42,8 +47,25 @@ impl IEditorPlugin for OneiroiEditorPlugin {
         dock.set_available_layouts(
             DockLayout::HORIZONTAL | DockLayout::MAIN_SCREEN | DockLayout::FLOATING,
         );
-        dock.add_child(&editor);
+        let mut sheet = OneiroiSheet::new_alloc();
+        sheet.set_visible(false);
+        sheet.set_h_size_flags(SizeFlags::EXPAND_FILL);
+        sheet.set_stretch_ratio(0.5);
+        let mut beside = HSplitContainer::new_alloc();
+        beside.add_child(&editor);
+        beside.add_child(&sheet);
+        dock.add_child(&beside);
+        editor.clone().bind_mut().set_sheet(sheet);
         self.base_mut().add_dock(&dock);
+        // The handles of a node are there without anything picked in the scene.
+        self.base_mut().set_input_event_forwarding_always_enabled();
+        self.base_mut().set_force_draw_over_forwarding_enabled();
+        let plugin = self.to_gd().upcast();
+        editor.clone().bind_mut().set_plugin(Some(plugin));
+        if let Some(mut inspector) = EditorInterface::singleton().get_inspector() {
+            let again = self.base().callable("update_overlays");
+            inspector.connect("edited_object_changed", &again);
+        }
         let curves = OneiroiCurves::new_gd();
         self.base_mut().add_inspector_plugin(&curves);
         self.curves = Some(curves);
@@ -52,7 +74,13 @@ impl IEditorPlugin for OneiroiEditorPlugin {
     }
 
     fn exit_tree(&mut self) {
-        self.editor = None;
+        if let Some(mut editor) = self.editor.take() {
+            editor.bind_mut().set_plugin(None);
+        }
+        if let Some(mut inspector) = EditorInterface::singleton().get_inspector() {
+            let again = self.base().callable("update_overlays");
+            inspector.disconnect("edited_object_changed", &again);
+        }
         if let Some(curves) = self.curves.take() {
             self.base_mut().remove_inspector_plugin(&curves);
         }
@@ -84,11 +112,32 @@ impl IEditorPlugin for OneiroiEditorPlugin {
                 let Ok(instance) = object.try_cast::<OneiroiInstance>() else {
                     return;
                 };
+                editor.bind_mut().pick_instance(&instance);
                 let shown = instance.bind().shown();
                 if let Some((library, graph)) = shown {
                     editor.bind_mut().open(library, &graph);
                 }
             }
+        }
+    }
+
+    fn forward_3d_gui_input(
+        &mut self,
+        camera: Option<Gd<Camera3D>>,
+        event: Option<Gd<InputEvent>>,
+    ) -> i32 {
+        let after = match (&mut self.editor, camera, event) {
+            (Some(editor), Some(camera), Some(event)) => {
+                editor.bind_mut().on_scene_input(&camera, event)
+            }
+            _ => AfterGuiInput::PASS,
+        };
+        after.ord()
+    }
+
+    fn forward_3d_force_draw_over_viewport(&mut self, overlay: Option<Gd<Control>>) {
+        if let (Some(editor), Some(overlay)) = (&mut self.editor, overlay) {
+            editor.bind_mut().draw_handles(overlay);
         }
     }
 

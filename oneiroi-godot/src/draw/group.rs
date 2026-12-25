@@ -29,7 +29,7 @@ use super::{
     images::Images,
     looks::Looks,
     passes::{Passes, Steps},
-    scatter::{self, BUDGETS},
+    scatter::{self, BUDGETS, Scatter},
     shader,
     surface::{MOST_PIECES, Room, Surface},
     value::{Spread, Value, aabb, reach},
@@ -131,6 +131,19 @@ pub(super) struct Member<'a> {
     pub world: Transform3D,
 }
 
+/// What of a group the camera sees, see [`Group::drawn_by_camera`].
+pub(super) struct Drawn {
+    pub pieces: Rid,
+    pub draws: Rid,
+    pub places: Rid,
+    /// Of the copies the view makes itself.
+    pub rows: Option<Rid>,
+    pub world: Mat4,
+    /// Whether the back is not drawn.
+    pub front: bool,
+    pub drawable: Drawable,
+}
+
 /// A buffer or an image which grows.
 #[derive(Default)]
 struct Kept {
@@ -142,6 +155,8 @@ pub(super) struct Group {
     pub likeness: Likeness,
     pub shown: Vec<(ShownId, usize)>,
     split: bool,
+    /// Of all its values.
+    drawable: Option<Drawable>,
     faces: Faces,
     /// What each of `surfaces` is drawn with.
     materials: [Gd<ShaderMaterial>; 2],
@@ -185,6 +200,7 @@ impl Group {
             likeness,
             shown: Vec::new(),
             split: false,
+            drawable: None,
             faces: Faces::Front,
             materials,
             images: Vec::new(),
@@ -228,6 +244,7 @@ impl Group {
     ) {
         self.shown = members.iter().map(|member| member.shown).collect();
         self.split = members[0].value.drawable.split;
+        self.drawable = Some(members[0].value.drawable);
         self.faces = members[0].value.faces;
 
         // The same value in many places is there once.
@@ -460,6 +477,23 @@ impl Group {
                 material.set_shader_parameter(parameter.as_str(), &image);
             }
         }
+    }
+
+    /// What the camera sees of it, to find what is under the mouse. `None` before that is
+    /// known.
+    pub fn drawn_by_camera(&self) -> Option<Drawn> {
+        self.looked.as_ref()?;
+        let [seen, _] = self.surfaces.as_ref()?;
+        let (pieces, draws) = seen.drawn_pieces();
+        Some(Drawn {
+            pieces,
+            draws,
+            places: self.image.rid?,
+            rows: seen.scatter.as_ref().map(Scatter::image),
+            world: Mat4::from(affine(self.world)),
+            front: self.faces == Faces::Front,
+            drawable: self.drawable?,
+        })
     }
 
     /// Asks for the words it reads to be copied into the image.

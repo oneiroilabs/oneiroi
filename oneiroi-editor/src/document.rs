@@ -1108,8 +1108,13 @@ mod tests {
                 "bay",
                 "blossom",
                 "branch",
+                "brick",
+                "brick house",
+                "brick wall",
                 "cherry tree",
+                "city",
                 "column",
+                "district",
                 "fence",
                 "graph",
                 "instances",
@@ -1118,6 +1123,7 @@ mod tests {
                 "palace",
                 "portico",
                 "roof ring",
+                "sash window",
                 "tube",
                 "wildflower",
                 "window",
@@ -1228,14 +1234,19 @@ mod tests {
 
     /// The second example puts rings onto points along its curve.
     /// The graphs of [`Document::example`], by name.
-    const EXAMPLES: [&str; 18] = [
+    const EXAMPLES: [&str; 24] = [
         "apple tree",
         "baluster",
         "bay",
         "blossom",
         "branch",
+        "brick",
+        "brick house",
+        "brick wall",
         "cherry tree",
+        "city",
         "column",
+        "district",
         "fence",
         "instances",
         "leaf",
@@ -1243,6 +1254,7 @@ mod tests {
         "palace",
         "portico",
         "roof ring",
+        "sash window",
         "tube",
         "wildflower",
         "window",
@@ -1254,8 +1266,8 @@ mod tests {
         let mut document = Document::example();
         assert_eq!(document.graphs(), EXAMPLES);
         assert!(matches!(document.shown(), PreviewContent::Items(_)));
-        // The palace through every graph it uses, down to a window.
-        for graph in ["instances", "palace", "wing", "window"] {
+        // The palace through every graph it uses, down to a window, and the city.
+        for graph in ["instances", "palace", "wing", "window", "city"] {
             assert!(document.open(graph));
             assert!(
                 document.error().is_none(),

@@ -132,10 +132,14 @@ fn details<S: Surface>(words: &[u32]) -> Option<PatchDetail> {
     let first = details.next()?;
     let mut detail = details.fold(first, |all, detail| all.and(&detail));
     detail.crossed = patches.len() > MOST_SEARCHED || crossed(patches);
-    let sizes = [detail.bend, detail.longest_line, [detail.twist, 0.0]];
+    let twists = [detail.twist, detail.laid_twist];
+    let sizes = [detail.bend, detail.longest_line, twists];
     let finite = sizes.iter().flatten().all(|size| size.is_finite());
     finite.then_some(detail)
 }
+
+/// The cosine between the normals of a patch which counts as flat, less than a degree.
+const FLAT: f32 = 0.9999;
 
 fn patch_detail<S: Surface>(patch: &S) -> PatchDetail {
     const STEPS: usize = 4;
@@ -145,6 +149,7 @@ fn patch_detail<S: Surface>(patch: &S) -> PatchDetail {
     const OFF: f32 = 2.467_401;
     let mut points = [[Vec3::ZERO; STEPS + 1]; STEPS + 1];
     let mut normal = Vec3::ZERO;
+    let mut normals = Vec::with_capacity((STEPS + 1) * (STEPS + 1));
     for (ring, points) in points.iter_mut().enumerate() {
         let u = ring as f32 / STEPS as f32;
         let row = patch.row(u);
@@ -153,6 +158,7 @@ fn patch_detail<S: Surface>(patch: &S) -> PatchDetail {
             if LINES.contains(&ring) || LINES.contains(&side) {
                 let (position, faces) = patch.at(&row, u, side as f32 / STEPS as f32);
                 *point = position;
+                normals.push(faces);
                 if (ring, side) == (MIDDLE, MIDDLE) {
                     normal = faces;
                 }
@@ -200,13 +206,21 @@ fn patch_detail<S: Surface>(patch: &S) -> PatchDetail {
     let twist = [(0, 0), (0, 2), (2, 0), (2, 2)].map(|(ring, side)| {
         let (a, b) = (points[ring][side], points[ring][side + 2]);
         let (c, d) = (points[ring + 2][side], points[ring + 2][side + 2]);
-        (a - b - c + d).length()
+        a - b - c + d
     });
+    // Flat, a cell covers the same whatever its diagonal is.
+    let flat = normals.iter().all(|faces| faces.dot(normal) > FLAT);
+    let most = |lengths: [f32; 4]| lengths.into_iter().fold(0.0, f32::max);
+    let laid_twist = most(twist.map(Vec3::length));
     let along = points[3][MIDDLE] - points[1][MIDDLE];
     let across = points[MIDDLE][3] - points[MIDDLE][1];
     PatchDetail {
         bend: ways.map(|(_, bend)| bend),
-        twist: twist.into_iter().fold(0.0, f32::max),
+        twist: match flat {
+            true => most(twist.map(|twist| twist.dot(normal).abs())),
+            false => laid_twist,
+        },
+        laid_twist,
         longest_line: lengths.map(|lengths| lengths.into_iter().fold(0.0, f32::max)),
         least: ways.map(|(least, _)| least),
         crossed: false,
