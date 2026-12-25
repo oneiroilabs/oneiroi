@@ -363,6 +363,8 @@ more are seen it thins them out until they fit. Four passes do that:
    far one has as many groups as copies of it stay, and **the others are never read**.
    Up to 16 copies of a far one are no group but listed one by one, or most threads of a
    workgroup would have none.
+   They go through the same dispatch as the groups. As one of their own it had to wait for
+   the groups, as both write the same lists, and small forests lost 1% of their frame.
 4. **Copies.** Each group is culled copy by copy as before.
 
 - **It is for any copies in places,** and nothing in it asks for more than that. Chunks
