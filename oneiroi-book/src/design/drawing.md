@@ -329,9 +329,9 @@ more are seen it thins them out until they fit. Four passes do that:
   are after Instance on Points. Where they are not, more units are looked at, and the
   picture is the same.
 - **The room follows from memory and pixels,** not from a scene: as many copies of 6
-  pixels cover a picture of 2560 by 1440 more than twice. It was only tried with
-  forests, though. Where more large copies are seen than that, larger ones than 6 pixels
-  are thinned out too, and that shows more on hard and regular things than on leaves.
+  pixels cover a picture of 2560 by 1440 more than twice. Where more large
+  copies are seen than that, larger ones than 6 pixels are thinned out too, and that shows
+  more on hard and regular things than on leaves: see the bricks below.
 - **Which copies stay follows from their rank,** `(row * step + turn) % rows`, and that
   can be turned around: the row of rank `i` is `(i - turn) * step_back % rows`. So the
   copies which stay are found without looking at the others, and no order is stored.
@@ -380,6 +380,31 @@ their draw pass from above takes 2.5 instead of 1.2 ms.
 The editor took 9.5 GiB of GPU memory for 100 by 100 trees and takes 2.5 now. For 20 by
 20 it took 1.5 before and takes 1.25 or 1.5 after, from run to run: memory comes in blocks
 of 256 MiB.
+
+### A city of bricks
+
+The city of the examples asks for more than a forest: its copies are larger, and the walls
+behind the nearest one are all in view, as nothing leaves out what is hidden. The same card,
+2560 by 1440, with room for 2^19, 2^20 and 2^21 copies of a value:
+
+| View | Bricks | Triangles | 2^19 | 2^20 | 2^21 |
+|---|---:|---:|---:|---:|---:|
+| Between the houses | 1 million | 5.5 M | 4.6 ms | | |
+| Between the houses | 9.4 million | 10.6 M | 7.2 ms | 6.8 ms | 7.5 ms |
+| Between the houses | 1 billion | 16.1 M | 11.7 ms | 14.7 ms | 18.0 ms |
+| From above | 1 billion | 1.9 M | 7.1 ms | 5.6 ms | 5.4 ms |
+
+- **The room stays at 2^19.** More is slower where it is slowest, and takes 256 MiB more
+  with 9.4 million bricks.
+- **Walls thin out where it shows.** Among 9.4 million bricks the first ones are missing
+  from about 40 meters on, among a billion from 34. What is left is larger and leaves
+  diagonal bands of mortar. With 2^21 that starts at about 130 and 60 meters.
+- **More room can take less time,** as fewer copies are enlarged beyond the 12 pixels up to
+  which they are quads.
+- **A billion bricks from above are limited by culling:** 4.4 of the 7.1 ms go into looking
+  at groups of copies.
+- **Elements are counted up to 2^32,** and stay there: a brick has 12 patches, so more than
+  358 million of them have no true count, and are drawn all the same.
 
 ## Values larger than a binding
 

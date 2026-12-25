@@ -19,11 +19,6 @@
   and times both over ten cases: the meadow, a forest, the palace and a city as the
   editor draws them, a million copies from close by and from above, and tubes drawn and
   swept.
-- **The city has every brick,** and each count of it is a parameter: 1024 bricks a wall,
-  1024 walls a district, and `districts` by `districts` of those. `frames city inside
-  districts=32` draws a billion bricks from between the houses. That view is 40 meters
-  from the middle whatever the counts are, so what is close stays the same while the city
-  around it grows.
   - Main is built again each time, as a new driver or a busy PC would look like
     a slower branch next to old numbers. That costs a second build.
   - That build is in the first checkout, for all worktrees. In each worktree it
@@ -43,6 +38,11 @@
     said to maybe be slower, to be measured again on an idle PC.
   - The panel counts dispatches and not frames. A capture is taken again with
     more of them until it has every pass the timestamps have.
+- **The city has every brick,** and each count of it is a parameter: 1024 bricks a wall,
+  1024 walls a district, and `districts` by `districts` of those. `frames city inside
+  districts=32` draws a billion bricks from between the houses. That view is 40 meters
+  from the middle whatever the counts are, so what is close stays the same while the city
+  around it grows.
   - A benchmark says when its shaders are compiled, and is captured again later
     if it was too early. The profiler slows compiling down: twice the time of a
     start was not enough for the meadow, whose two captures then showed
