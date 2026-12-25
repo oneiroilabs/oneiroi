@@ -1,27 +1,34 @@
-//! How the camera of the preview sees a canvas on top of it.
+//! How a camera sees what is drawn over its picture.
 
-use glam::{Mat4, Vec2, Vec3};
-use iced::Size;
+use glam::{Mat4, Vec2, Vec3, Vec4};
 use oneiroi_core::types::Similarity;
-use oneiroi_render::orbit::OrbitCamera;
 
-/// How the camera sees the canvas it is drawn on.
+/// How a camera sees the world, in pixels from the top left of its picture.
 #[derive(Debug, Clone, Copy)]
 pub struct Lens {
     view_projection: Mat4,
     size: Vec2,
-    eye: Vec3,
+    /// Where it is, or the direction to it with 0 as the last number if it sees
+    /// everything from the same side.
+    eye: Vec4,
     forward: Vec3,
 }
 
 impl Lens {
-    pub fn new(camera: &OrbitCamera, size: Size) -> Self {
-        let size = Vec2::new(size.width.max(1.0), size.height.max(1.0));
+    /// A camera which sees the world as `view_projection` says, with reversed depth: 1 is
+    /// the closest. `view` is where it is and how it is turned.
+    pub fn new(view_projection: Mat4, view: Mat4, size: Vec2) -> Self {
+        let forward = -view.z_axis.truncate().normalize_or(Vec3::Z);
+        // Without perspective, how far away something is does not matter.
+        let eye = match view_projection.row(3).truncate() == Vec3::ZERO {
+            true => (-forward).extend(0.0),
+            false => view.w_axis.truncate().extend(1.0),
+        };
         Self {
-            view_projection: camera.view_projection(size.x / size.y),
-            size,
-            eye: camera.position(),
-            forward: (camera.target() - camera.position()).normalize_or(Vec3::Z),
+            view_projection,
+            size: size.max(Vec2::ONE),
+            eye,
+            forward,
         }
     }
 
@@ -34,7 +41,8 @@ impl Lens {
         Self {
             view_projection: self.view_projection * local,
             size: self.size,
-            eye: back * (self.eye - place.offset) / place.scale,
+            eye: (back * (self.eye.truncate() - place.offset * self.eye.w) / place.scale)
+                .extend(self.eye.w),
             forward: back * self.forward,
         }
     }
@@ -98,7 +106,7 @@ impl Lens {
 
     /// The direction from the camera to `point`.
     pub fn towards(&self, point: Vec3) -> Vec3 {
-        (point - self.eye).normalize_or(self.forward)
+        (point * self.eye.w - self.eye.truncate()).normalize_or(self.forward)
     }
 
     /// How large a pixel is at `point`, in the units of the world.
@@ -113,12 +121,28 @@ impl Lens {
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::FRAC_PI_4;
+
+    use glam::{EulerRot, Quat};
+
     use super::*;
 
+    fn view() -> Mat4 {
+        let turned = Quat::from_euler(EulerRot::YXZ, 0.4, -0.3, 0.0);
+        Mat4::from_rotation_translation(turned, turned * Vec3::Z * 10.0)
+    }
+
     fn lens() -> Lens {
-        let mut camera = OrbitCamera::default();
-        camera.yaw_pitch_delta(0.4, -0.3);
-        Lens::new(&camera, Size::new(800.0, 600.0))
+        let view = view();
+        let projection = Mat4::perspective_infinite_reverse_rh(FRAC_PI_4, 4.0 / 3.0, 0.1);
+        Lens::new(projection * view.inverse(), view, Vec2::new(800.0, 600.0))
+    }
+
+    /// One which sees 8 units across, without perspective.
+    fn flat() -> Lens {
+        let view = view();
+        let projection = Mat4::orthographic_rh(-4.0, 4.0, -3.0, 3.0, 100.0, 0.1);
+        Lens::new(projection * view.inverse(), view, Vec2::new(800.0, 600.0))
     }
 
     #[test]
@@ -150,6 +174,25 @@ mod tests {
             let far = lens.project(moved).unwrap().distance(seen);
             assert!((far - 50.0).abs() < 1e-2, "{far} pixels at {point}");
         }
+    }
+
+    #[test]
+    fn a_camera_without_perspective_sees_everything_from_one_side() {
+        let lens = flat();
+        let at = Vec3::new(0.7, -0.4, 0.3);
+        let seen = lens.project(at).unwrap();
+        let (_, direction) = lens.ray(seen);
+        assert!(direction.distance(lens.forward()) < 1e-4, "{direction}");
+        assert!(lens.towards(at).distance(lens.forward()) < 1e-6);
+        let on = lens.on_plane(at, Vec3::Y, seen).unwrap();
+        assert!(on.distance(at) < 1e-3, "{on}");
+        for point in [at, at + lens.forward() * 5.0] {
+            assert!((lens.pixel(point) - 0.01).abs() < 1e-6);
+        }
+        let place = Similarity::new(Quat::from_rotation_y(1.0), 2.0, Vec3::X);
+        let inside = lens.placed(&place);
+        let towards = place.direction(inside.towards(Vec3::ZERO));
+        assert!(towards.distance(lens.forward()) < 1e-6);
     }
 
     #[test]
