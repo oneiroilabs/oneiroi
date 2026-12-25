@@ -22,7 +22,7 @@ use bevy::{
         diagnostic::RenderDiagnosticsPlugin,
         gpu_readback::{Readback, ReadbackComplete},
         pipelined_rendering::PipelinedRenderingPlugin,
-        render_resource::{TextureFormat, TextureUsages},
+        render_resource::{PollType, TextureFormat, TextureUsages},
         renderer::RenderDevice,
     },
     window::ExitCondition,
@@ -30,6 +30,14 @@ use bevy::{
 };
 use oneiroi::graph::{NodeKind, examples};
 use oneiroi_bevy::{CAMERA_NS, Oneiroi, OneiroiPlugin, SHADOW_NS};
+
+/// Without a window nothing holds frames back which the GPU is not done with, and they
+/// pile up until the device is lost.
+fn frame(app: &mut App) {
+    app.update();
+    let device = app.world().resource::<RenderDevice>().wgpu_device();
+    device.poll(PollType::wait_indefinitely()).unwrap();
+}
 
 fn main() {
     let number = |name: &str, or: u32| {
@@ -140,7 +148,7 @@ fn main() {
     let warm = number("WARM", 15) as f32;
     let mut frames = 0;
     while start.elapsed().as_secs_f32() < warm || frames < 30 {
-        app.update();
+        frame(&mut app);
         frames += 1;
     }
 
@@ -151,7 +159,7 @@ fn main() {
             move |done: On<ReadbackComplete>| *read.lock().unwrap() = Some(done.data.clone()),
         );
         while latest.lock().unwrap().is_none() {
-            app.update();
+            frame(&mut app);
         }
         let bytes = latest.lock().unwrap().take().unwrap();
         let picture = Image::new(
@@ -174,16 +182,23 @@ fn main() {
     for _ in 0..number("FRAMES", 300) {
         let start = Instant::now();
         app.update();
+        let cpu = start.elapsed();
         let mut add = |name: &str, value: f64| {
             found.entry(name.to_owned()).or_default().push(value);
         };
-        add("cpu frame ms", start.elapsed().as_secs_f64() * 1e3);
+        add("cpu frame ms", cpu.as_secs_f64() * 1e3);
         let ns = |of: &std::sync::atomic::AtomicU64| of.load(Ordering::Relaxed) as f64;
         add("cpu prepare camera ms", ns(&CAMERA_NS) / 1e6);
         add("cpu prepare shadows ms", ns(&SHADOW_NS) / 1e6);
         let mut sums: BTreeMap<String, f64> = BTreeMap::new();
         for diagnostic in app.world().resource::<DiagnosticsStore>().iter() {
             let path = diagnostic.path().as_str();
+            if let (Some(value), true) = (
+                diagnostic.value(),
+                path.contains("oneiroi_main/clipper_inv"),
+            ) {
+                add("triangles", value);
+            }
             if !path.ends_with("elapsed_gpu") {
                 continue;
             }
@@ -203,6 +218,8 @@ fn main() {
         for (name, value) in sums {
             add(&name, value);
         }
+        let device = app.world().resource::<RenderDevice>().wgpu_device();
+        device.poll(PollType::wait_indefinitely()).unwrap();
     }
     println!(
         "\n{graph}, {view}{}",
