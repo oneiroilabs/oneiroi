@@ -274,13 +274,16 @@ Nothing else which is drawn is read back, and this needs a reason, as we have
   where that is in the world follow from it on the CPU.
 - It happens once for a click in the editor. Without one nothing is dispatched, and games
   don't even compile the passes. The editor does that when a type is first seen, one for
-  each frame: at the first click it took 100 ms with Vulkan and 180 ms with D3D12, in a debug build
+  each frame, also if it draws nothing in it: at the first click it took 100 ms with Vulkan and 180 ms with D3D12, in a debug build
   with the meadow on an RX 7800 XT. A click takes 0.3 to 0.5 ms and its answer comes after 5 to 7 ms.
 - Nothing waits for it. Godot copies the words within the frame and hands them over some
   frames later, and the selection changes then.
 
 As the RDNA Performance Guide says, all groups are tested side by side with a single barrier
 after the counts, and each size of pieces fills its own workgroups, so hardly any threads are empty.
+
+The device hands its answer to an object of Godot. A closure of ours stayed with the device if
+nothing was drawn anymore, and was freed when Godot quit, after our library: that crashed.
 
 Two things only a real card showed, not Mesa's software driver:
 

@@ -74,9 +74,8 @@ func _init() -> void:
 	fence.free()
 	var scattered := show("scattered", Transform3D())
 	await compare("scattered", Vector3(0, 2, 3), Vector3.ZERO)
-	scattered.free()
-	view.queue_free()
-	await process_frame
+	# Godot has to quit without a crash while an answer is still to come.
+	ClassDB.class_call_static("OneiroiCheck", "pick", camera, Vector2(SIZE) / 2, func(_node: int, _point: Vector3) -> void: pass)
 	quit(mini(failed, 1))
 
 

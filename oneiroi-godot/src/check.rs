@@ -119,7 +119,6 @@ impl OneiroiCheck {
         Some(resource)
     }
 
-    /// Where the CPU finds the points which the graph `scattered` puts spheres on.
     /// See [`Runtime::pick`].
     #[func]
     fn pick(camera: Gd<Camera3D>, at: Vector2, found: Callable) {
@@ -130,6 +129,7 @@ impl OneiroiCheck {
         Runtime::running(|runtime| runtime.pick(&camera, size, at, found));
     }
 
+    /// Where the CPU finds the points which the graph `scattered` puts spheres on.
     #[func]
     fn points() -> PackedVector3Array {
         let settings = Settings {
