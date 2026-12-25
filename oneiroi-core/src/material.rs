@@ -841,6 +841,15 @@ pub fn structure(wgsl: &str, settings: &MaterialSettings) -> u64 {
     hasher.finish()
 }
 
+/// Whether `wgsl` of a [`Generated`] material reads where on the surface a pixel is, as
+/// for an image which is laid along it. Everything else it can read is the same at every
+/// pixel of a flat patch, or follows from where the pixel is.
+pub fn reads_coordinates(wgsl: &str) -> bool {
+    [ShadedInput::SurfaceUv, ShadedInput::UvMeters]
+        .iter()
+        .any(|input| wgsl.contains(&format!("input.{}", input.field())))
+}
+
 /// Writes the shader of a material whose [`SURFACE_FIELDS`] are `fields`,
 /// expressions of `exprs`. Only what they read is written, in the order
 /// they first read it, so the same nodes always give the same WGSL.

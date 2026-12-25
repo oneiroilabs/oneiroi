@@ -5,13 +5,15 @@
 //!
 //! What runs the graph and shows it is a [`Host`].
 
+mod curve_view;
 mod document;
 pub mod examples;
 mod host;
 mod values;
 mod view;
 
-pub use document::{Document, Edit, GraphEntry, PaletteEntry};
+pub use curve_view::{CurveView, remove_point};
+pub use document::{Document, Edit, GraphEntry, Link, PaletteEntry};
 pub use host::Host;
 pub use values::{
     Component, CurveDrawing, Fields, Target, components, format_value, parse_value, parse_word,
