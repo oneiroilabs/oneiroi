@@ -2,16 +2,13 @@
 //! say how many, its fill whether it takes only one kind of value or any of
 //! several, and its colour which kind.
 
-use std::collections::HashSet;
-
 use iced::Color;
 use iced_nodegraph::{PinBrackets, PinFill};
 use oneiroi_core::node::Items;
-use oneiroi_graph::Carried;
 use oneiroi_nodes::meta::{Hue, Kind};
 
 use crate::{
-    document::{Document, PinType, PortView},
+    document::{Document, PortView},
     style::MUTED,
 };
 
@@ -28,34 +25,10 @@ pub fn axis_color(axis: Option<&str>) -> Color {
     Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-/// The colour of `hue`, its shade 300 of the palette of Tailwind CSS: light
-/// enough to read on a dark node, and still telling the hues apart.
+/// The colour of `hue`.
 pub fn color(hue: Hue) -> Color {
-    let rgb = match hue {
-        Hue::Red => 0xfca5a5,
-        Hue::Orange => 0xfdba74,
-        Hue::Amber => 0xfcd34d,
-        Hue::Yellow => 0xfde047,
-        Hue::Lime => 0xbef264,
-        Hue::Green => 0x86efac,
-        Hue::Emerald => 0x6ee7b7,
-        Hue::Teal => 0x5eead4,
-        Hue::Cyan => 0x67e8f9,
-        Hue::Sky => 0x7dd3fc,
-        Hue::Blue => 0x93c5fd,
-        Hue::Indigo => 0xa5b4fc,
-        Hue::Violet => 0xc4b5fd,
-        Hue::Purple => 0xd8b4fe,
-        Hue::Fuchsia => 0xf0abfc,
-        Hue::Pink => 0xf9a8d4,
-        Hue::Rose => 0xfda4af,
-        Hue::Slate => 0xcbd5e1,
-        Hue::Gray => 0xd1d5db,
-        Hue::Zinc => 0xd4d4d8,
-        Hue::Neutral => 0xd4d4d4,
-        Hue::Stone => 0xd6d3d1,
-    };
-    Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+    let [r, g, b] = hue.rgb();
+    Color::from_rgb8(r, g, b)
 }
 
 /// What a pin looks like.
@@ -64,30 +37,6 @@ pub struct PinLook {
     pub color: Color,
     pub brackets: PinBrackets,
     pub fill: PinFill,
-}
-
-/// How many items a pin carries: a whole shape is one, however many
-/// elements it is made of, see [`Cardinality::items`]. Points spread over a
-/// surface are many, though all that is kept is how to make them.
-pub fn items(document: &Document, port: &PortView) -> Items {
-    let part = |part: &Carried| match document.type_meta(&part.ty) {
-        Some(meta) if meta.many => Items::Many,
-        _ => part.items(),
-    };
-    match (&port.parts[..], port.ty) {
-        ([one], _) => part(one),
-        // Parts of their own are a list of shapes.
-        ([_, ..], _) => Items::Many,
-        ([], PinType::Exact(ty)) => port.cardinality.items(&ty),
-        ([], PinType::Trait(_)) => {
-            let kinds = document.kinds(port);
-            let shapes = kinds
-                .iter()
-                .any(|kind| matches!(kind, Kind::Curve | Kind::Surface));
-            port.cardinality.items_of(shapes)
-        }
-        ([], PinType::Unknown) => port.cardinality.items_of(false),
-    }
 }
 
 /// Nothing for one, `[ ]` for a list, `{ }` for a list of lists.
@@ -112,7 +61,7 @@ pub fn pin_look(document: &Document, port: &PortView) -> PinLook {
     let kinds = document.kinds(port);
     PinLook {
         color: color(Kind::text_of(&kinds).hue),
-        brackets: brackets(items(document, port)),
+        brackets: brackets(document.items(port)),
         fill: fill(&kinds),
     }
 }
@@ -126,89 +75,6 @@ pub fn input_look(document: &Document, port: &PortView) -> PinLook {
     look
 }
 
-/// How many a pin carries, in words.
-pub fn count(items: Items) -> &'static str {
-    match items {
-        Items::One => "one",
-        Items::Many => "a list",
-        Items::Nested => "a list of lists",
-    }
-}
-
-/// [`port_tip`] of an input, and what happens while nothing is linked to it.
-pub fn input_tip(document: &Document, port: &PortView) -> String {
-    let mut tip = port_tip(document, port);
-    if port.required {
-        tip += "\n\n*Required:* something has to be linked.";
-    } else if let Some(input) = port.unlinked() {
-        tip += &format!("\n\n*Optional:* without a link it is the {input}.");
-    } else if port.optional() {
-        tip += "\n\n*Optional:* without a link the node does without it.";
-    }
-    tip
-}
-
-/// What the exact types are which an output carries, for whoever wants to know
-/// how a shape is made: `Sphere`, or `Tube, Disk`.
-pub fn exact(document: &Document, port: &PortView) -> String {
-    let mut labels: Vec<&str> = Vec::new();
-    for part in &port.parts {
-        let label = document
-            .type_meta(&part.ty)
-            .map_or(part.ty.name, |meta| meta.label);
-        if !labels.contains(&label) {
-            labels.push(label);
-        }
-    }
-    labels.join(", ")
-}
-
-/// What a pin carries in a few words, like `Curve, one`, `Number, one, per
-/// pixel` or `Surface, 7 parts, 3 materials`.
-fn carries(document: &Document, port: &PortView) -> String {
-    let mut words = vec![document.kind_text(port).label.to_string()];
-    match port.parts.len() {
-        0 | 1 => words.push(count(items(document, port)).into()),
-        parts => words.push(format!("{parts} parts")),
-    }
-    let note = |ty| document.type_meta(ty).map(|meta| meta.note);
-    let note = match (&port.parts[..], port.ty) {
-        ([one], _) => note(&one.ty),
-        ([], PinType::Exact(ty)) => note(&ty),
-        _ => None,
-    };
-    words.extend(note.filter(|note| !note.is_empty()).map(str::to_string));
-    let materials: HashSet<_> = port.parts.iter().flat_map(|part| &part.materials).collect();
-    match materials.len() {
-        0 | 1 => {}
-        materials => words.push(format!("{materials} materials")),
-    }
-    words.join(", ")
-}
-
-/// What the tooltip of a pin says, as markdown: what it is called, what it
-/// carries, how the node uses it, and what what it carries is.
-pub fn port_tip(document: &Document, port: &PortView) -> String {
-    let kind = document.kind_text(port);
-    let mut tip = format!("**{}** · {}", port.label, carries(document, port));
-    if !port.doc.trim().is_empty() {
-        tip += "\n\n";
-        tip += port.doc.trim();
-    }
-    if !port.choices.is_empty() {
-        let choices: Vec<_> = port
-            .choices
-            .iter()
-            .map(|choice| format!("`{choice}`"))
-            .collect();
-        tip += &format!("\n\nOne of {}.", choices.join(", "));
-    }
-    if !kind.doc.is_empty() {
-        tip += &format!("\n\n*{}:* {}", kind.label, kind.doc);
-    }
-    tip
-}
-
 #[cfg(test)]
 mod tests {
     use oneiroi_core::{
@@ -216,6 +82,8 @@ mod tests {
         types::{DataType, TypeInfo},
     };
     use oneiroi_graph::NodeKind;
+
+    use crate::document::PinType;
 
     use super::*;
 
@@ -231,7 +99,7 @@ mod tests {
     /// The brackets of a pin which carries `ty`.
     fn brackets_of(cardinality: Cardinality, ty: TypeInfo) -> PinBrackets {
         let port = PortView::new("port", PinType::Exact(ty), cardinality);
-        brackets(items(&Document::example(), &port))
+        brackets(Document::example().items(&port))
     }
 
     #[test]
@@ -283,7 +151,7 @@ mod tests {
         // A tree is all of its parts, in the materials they have. The wood is of
         // one material, and so are the blossoms on it.
         let tree = output(&mut document, "meadow", "cherry tree", "tree");
-        let tip = port_tip(&document, &tree);
+        let tip = document.port_tip(&tree);
         assert!(
             tip.starts_with("**Tree** · Surface, 7 parts, 2 materials"),
             "{tip}"
@@ -293,10 +161,10 @@ mod tests {
         let look = pin_look(&document, &points);
         assert_eq!(look.brackets, PinBrackets::Square);
         assert_eq!(look.color, color(Hue::Yellow));
-        assert_eq!(exact(&document, &points), "Points on Plane");
+        assert_eq!(document.exact(&points), "Points on Plane");
         // A value per pixel is a number, but one which only a material takes.
         let noise = output(&mut document, "meadow", "value.noise", "values");
-        let tip = port_tip(&document, &noise);
+        let tip = document.port_tip(&noise);
         assert!(
             tip.starts_with("**Values** · Number, one, per pixel"),
             "{tip}"
@@ -328,7 +196,7 @@ mod tests {
                 }
             );
         }
-        let tip = port_tip(&document, &view.inputs[1]);
+        let tip = document.port_tip(&view.inputs[1]);
         assert!(
             tip.starts_with("**Profile** · Curve, one\n\nThe cross-section"),
             "{tip}"

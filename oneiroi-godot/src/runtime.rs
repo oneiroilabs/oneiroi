@@ -175,10 +175,15 @@ impl Runtime {
                 Some(program) => *program,
                 None => {
                     let programs = self.engine.programs_mut();
-                    let program = library
-                        .library()
-                        .program(name, &self.registry, programs)
-                        .map_err(|error| error.to_string())?;
+                    let (graphs, registry) = (library.library(), &self.registry);
+                    let program = match library.preview_of(name) {
+                        Some(node) => {
+                            let drawable = |ty: &_| registry.drawable(ty).is_some();
+                            graphs.program_of(name, node, registry, programs, drawable)
+                        }
+                        None => graphs.program(name, registry, programs),
+                    };
+                    let program = program.map_err(|error| error.to_string())?;
                     self.programs.insert(key, program);
                     program
                 }

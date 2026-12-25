@@ -1,7 +1,7 @@
 //! Files with graphs, as resources of Godot.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
 };
 
@@ -14,7 +14,7 @@ use godot::{
     prelude::*,
 };
 use oneiroi::{
-    graph::Library,
+    graph::{Graph, Library, NodeId},
     node::NodeRegistry,
     nodes::meta::Quantity,
     program::{Program, ProgramId, ProgramSet},
@@ -39,6 +39,9 @@ pub struct OneiroiLibrary {
     revision: u64,
     /// The graphs somebody asked for.
     faces: Mutex<HashMap<String, Arc<Face>>>,
+    /// The node of a graph which the editor shows in place of all of it. It is not saved,
+    /// and a game never has one.
+    preview: Option<(String, NodeId)>,
     /// All of it as text: how it is saved within a scene, and what is taken over when
     /// Godot loads its file again.
     #[var(get = to_json, set = set_json, usage_flags = [STORAGE])]
@@ -46,15 +49,40 @@ pub struct OneiroiLibrary {
 }
 
 /// What can be seen of a graph from outside.
+#[derive(PartialEq)]
 pub struct Face {
     /// The name of the graph, also if none was asked for.
     pub graph: String,
     pub params: Vec<Param>,
 }
 
-/// Runs nothing.
+impl Face {
+    /// The one of the open graph.
+    pub fn of<H: Host>(document: &Document<H>) -> Self {
+        let input = document.graph().input_node();
+        let ports = input.and_then(|input| document.view(input));
+        let ports = ports.into_iter().flat_map(|view| &view.outputs);
+        let param = |port: &PortView| {
+            let fields = document.fields(&Target::Param(port.name.clone()));
+            let quantity = fields.map_or(Quantity::Number, |fields| fields.quantity);
+            Param::new(PortView {
+                quantity,
+                ..port.clone()
+            })
+        };
+        Self {
+            graph: document.current().into(),
+            params: ports
+                .filter(|port| port.name != NEW_PORT)
+                .filter_map(param)
+                .collect(),
+        }
+    }
+}
+
+/// Runs nothing: what a graph makes is shown by the nodes of the scene.
 #[derive(Default)]
-struct Nobody(ProgramSet);
+pub struct Nobody(ProgramSet);
 
 impl Host for Nobody {
     fn programs<R>(&self, read: impl FnOnce(&ProgramSet) -> R) -> R {
@@ -99,8 +127,28 @@ impl OneiroiLibrary {
         &self.library
     }
 
+    /// What is in its file.
+    pub fn text(&self) -> GString {
+        self.to_json()
+    }
+
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    pub fn set_preview(&mut self, preview: Option<(String, NodeId)>) {
+        if self.preview != preview {
+            self.preview = preview;
+            self.revision += 1;
+            self.base_mut().emit_changed();
+        }
+    }
+
+    /// The only node of the graph `name` to show.
+    pub fn preview_of(&self, name: &str) -> Option<NodeId> {
+        let (graph, node) = self.preview.as_ref()?;
+        let there = self.library.get(graph)?.node(*node).is_some();
+        (graph == name && there).then_some(*node)
     }
 
     /// Everybody who shows one of its graphs follows.
@@ -108,9 +156,46 @@ impl OneiroiLibrary {
         if self.library == library {
             return;
         }
+        self.faces.get_mut().unwrap().clear();
+        self.put(library);
+    }
+
+    /// [`OneiroiLibrary::replace`] after an edit of the graph which is open in
+    /// `document`. What is seen of the others follows only from what is seen of that one
+    /// and from which use which. While that stays, as in most drags, nothing of it is
+    /// worked out again.
+    pub fn follow<H: Host>(&mut self, document: &Document<H>) {
+        if self.library == *document.library() {
+            return;
+        }
+        let face = Face::of(document);
+        let uses = |library: &Library| -> Vec<(String, BTreeSet<String>)> {
+            let of = |graph: &Graph| graph.dependencies().map(str::to_string).collect();
+            let graphs = library.iter();
+            graphs
+                .map(|graph| (graph.name.clone(), of(graph)))
+                .collect()
+        };
+        let same = uses(&self.library) == uses(document.library());
+        let faces = self.faces.get_mut().unwrap();
+        // Also under no name, if it is the first which no other uses.
+        let mut before = faces.values().filter(|before| before.graph == face.graph);
+        if !same || before.next().is_none_or(|before| **before != face) {
+            let unnamed = faces.get("");
+            let first = same && unnamed.is_some_and(|before| before.graph == face.graph);
+            let face = Arc::new(face);
+            faces.clear();
+            if first {
+                faces.insert(String::new(), face.clone());
+            }
+            faces.insert(face.graph.clone(), face);
+        }
+        self.put(document.library().clone());
+    }
+
+    fn put(&mut self, library: Library) {
         self.library = library;
         self.revision += 1;
-        self.faces.get_mut().unwrap().clear();
         self.base_mut().emit_changed();
     }
 
@@ -127,23 +212,7 @@ impl OneiroiLibrary {
         let mut faces = self.faces.lock().unwrap();
         let face = faces.entry(name.into()).or_insert_with(|| {
             let document = Document::new(self.library.clone(), name, Nobody::default());
-            let input = document.graph().input_node();
-            let ports = input.and_then(|input| document.view(input));
-            let ports = ports.into_iter().flat_map(|view| &view.outputs);
-            Arc::new(Face {
-                graph: document.current().into(),
-                params: ports
-                    .filter(|port| port.name != NEW_PORT)
-                    .filter_map(|port| {
-                        let fields = document.fields(&Target::Param(port.name.clone()));
-                        let quantity = fields.map_or(Quantity::Number, |fields| fields.quantity);
-                        Param::new(PortView {
-                            quantity,
-                            ..port.clone()
-                        })
-                    })
-                    .collect(),
-            })
+            Arc::new(Face::of(&document))
         });
         Some(face.clone())
     }
