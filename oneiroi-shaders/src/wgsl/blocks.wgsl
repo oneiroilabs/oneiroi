@@ -9,7 +9,7 @@
 //    clusters. Of far ones they are the first copies in the order they are thinned out
 //    in, so the others are never read. Where only a few are left, they are listed one by
 //    one, or most threads of a workgroup would have none.
-// 4. `cs_copies` culls the copies of each group, and `cs_loose` those which are listed.
+// 4. `cs_copies` culls the copies of each group, and 64 at a time those which are listed.
 
 // What the culling keeps between its steps.
 struct Work {
@@ -21,6 +21,8 @@ struct Work {
     groups: atomic<u32>,
     copies: atomic<u32>,
     loose: atomic<u32>,
+    // How many workgroups `cs_copies` needs for both.
+    workgroups: atomic<u32>,
     // Of places in places: how many times up to 64 units are looked at, how many units
     // those are, and how many got a row for the view.
     outer_seen: atomic<u32>,
@@ -50,8 +52,8 @@ const LEAST_DRAWN: f32 = 1.5;
 
 @group(0) @binding(5) var<storage, read_write> work: Work;
 @group(0) @binding(6) var<storage, read> clusters: array<Cluster>;
-// The arguments of the step after this one, which may be two dispatches.
-@group(1) @binding(0) var<storage, read_write> next: array<atomic<u32>, 6>;
+// The arguments of the step after this one.
+@group(1) @binding(0) var<storage, read_write> next: array<atomic<u32>, 3>;
 
 // A chunk of the block in one place.
 struct Unit {
@@ -91,13 +93,11 @@ fn in_chunk(value: u32) -> u32 {
     return value - u32((f32(value) + 0.5) * args.chunks.share) * args.chunks.rows;
 }
 
-// Lets dispatch `which` of the next step have at least so many workgroups. They are zero
-// before.
-fn ask_for(which: u32, workgroups: u32) {
-    let at = which * 3u;
-    atomicMax(&next[at], min(workgroups, WORKGROUPS_PER_ROW));
-    atomicMax(&next[at + 1u], (workgroups + WORKGROUPS_PER_ROW - 1u) / WORKGROUPS_PER_ROW);
-    atomicMax(&next[at + 2u], 1u);
+// Lets the next step have at least so many workgroups. They are zero before.
+fn ask_for(workgroups: u32) {
+    atomicMax(&next[0], min(workgroups, WORKGROUPS_PER_ROW));
+    atomicMax(&next[1], (workgroups + WORKGROUPS_PER_ROW - 1u) / WORKGROUPS_PER_ROW);
+    atomicMax(&next[2], 1u);
 }
 
 fn list_unit(at: u32, unit: u32, pixels: f32) {
@@ -165,7 +165,7 @@ fn cs_fit(@builtin(local_invocation_index) lane: u32) {
     work.thin_pixels = pixels_of(at);
     work.thin_least = least_of(at);
     let workgroups = (min(atomicLoad(&work.units), args.units) + 63u) / 64u;
-    ask_for(0u, workgroups);
+    ask_for(workgroups);
 }
 
 @compute @workgroup_size(64)
@@ -202,6 +202,7 @@ fn cs_spread(
         loose = 0u;
     }
     let far = count < clusters_each || loose > 0u;
+    var workgroups = 0u;
     if (loose > 0u) {
         count--;
         let first = atomicAdd(&work.loose, loose);
@@ -209,7 +210,13 @@ fn cs_spread(
             work.list[(first + i) * 2u] = known_by;
             work.list[(first + i) * 2u + 1u] = count * CLUSTER_COPIES + i;
         }
-        ask_for(1u, (first + loose + 63u) / 64u);
+        // Those which this unit is the first to need: all units together ask for as many
+        // as all of theirs take.
+        workgroups = (first + loose + 63u) / 64u - (first + 63u) / 64u;
+    }
+    workgroups += count;
+    if (workgroups > 0u) {
+        ask_for(atomicAdd(&work.workgroups, workgroups) + workgroups);
     }
     if (count == 0u) {
         return;
@@ -228,7 +235,6 @@ fn cs_spread(
         work.list[at + 1u] = group | select(0u, FAR, far);
         work.list[at + 2u] = base;
     }
-    ask_for(0u, first + count);
 }
 
 // Which copies of a unit stay follows from their rank, `(row * step + turn) % chunk`: that
@@ -282,11 +288,16 @@ fn cs_copies(
     @builtin(workgroup_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {
-    let group = id.x + id.y * WORKGROUPS_PER_ROW;
-    if (group >= atomicLoad(&work.groups)) {
+    let workgroup = id.x + id.y * WORKGROUPS_PER_ROW;
+    let groups = atomicLoad(&work.groups);
+    if (workgroup >= groups) {
+        // In the same dispatch as the groups: a second one would wait for the first, as
+        // both write to the same lists.
+        let copy = loose_copy((workgroup - groups) * 64u + lane);
+        put_copy(lane, copy.unit, copy.ranked, 3e38);
         return;
     }
-    let at = group_at(group);
+    let at = group_at(workgroup);
     let unit = unit_of(work.list[at]);
     let which = work.list[at + 1u] & ~FAR;
     let far = (work.list[at + 1u] & FAR) != 0u;
@@ -312,22 +323,21 @@ fn cs_copies(
     put_copy(lane, unit, copy, most);
 }
 
-@compute @workgroup_size(64)
-fn cs_loose(
-    @builtin(workgroup_id) id: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
-    let at = (id.x + id.y * WORKGROUPS_PER_ROW) * 64u + lane;
-    var unit = Unit(0u, 0u, 0u, Similarity(vec4<f32>(0.0), vec3<f32>(0.0), 0.0));
-    // Beyond every block, so that nothing is there.
-    var copy = Ranked(NO_ROW, 0u);
-    if (at < atomicLoad(&work.loose)) {
-        unit = unit_of(work.list[at * 2u]);
-        copy.rank = work.list[at * 2u + 1u];
-        let row = row_of(copy.rank, turn_of(unit.unit));
-        copy.row = mixed(row, mixing(unit.unit, row));
+struct LooseCopy {
+    unit: Unit,
+    ranked: Ranked,
+}
+
+// The one which is listed at `at`, beyond every block if there is none.
+fn loose_copy(at: u32) -> LooseCopy {
+    if (at >= atomicLoad(&work.loose)) {
+        let none = Unit(0u, 0u, 0u, Similarity(vec4<f32>(0.0), vec3<f32>(0.0), 0.0));
+        return LooseCopy(none, Ranked(NO_ROW, 0u));
     }
-    put_copy(lane, unit, copy, 3e38);
+    let unit = unit_of(work.list[at * 2u]);
+    let rank = work.list[at * 2u + 1u];
+    let row = row_of(rank, turn_of(unit.unit));
+    return LooseCopy(unit, Ranked(mixed(row, mixing(unit.unit, row)), rank));
 }
 
 // A row of a chunk, and when it is left out.
