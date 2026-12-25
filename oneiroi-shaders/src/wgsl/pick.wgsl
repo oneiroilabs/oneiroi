@@ -37,7 +37,15 @@ fn pick_cells(draw: u32) -> u32 {
 
 @compute @workgroup_size(1)
 fn cs_pick_args() {
+    // The surface may have fewer draws, see `cs_piece_draws`.
+    let draws = arrayLength(&pick_draws) / 5u;
     for (var draw = 0u; draw < PIECE_DRAWS; draw++) {
+        if (draw >= draws) {
+            pick_work[draw * 3u] = 0u;
+            pick_work[draw * 3u + 1u] = 0u;
+            pick_work[draw * 3u + 2u] = 0u;
+            continue;
+        }
         let cells = pick_draws[draw * 5u + 1u] * pick_cells(draw);
         let workgroups = (cells + 63u) / 64u;
         pick_work[draw * 3u] = min(workgroups, WORKGROUPS_PER_ROW);

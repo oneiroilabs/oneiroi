@@ -81,8 +81,9 @@ pub enum GridChoice {
     Doubled,
     /// Up to [`PIECE_GRIDS`] with any of the steps of [`COPY_STRIPS`]: those which take
     /// the fewest cells for copies spread evenly over the ground around the camera. The
-    /// farthest ones have `smallest` pixels for a unit of the shape.
-    Spread { smallest: f32 },
+    /// farthest ones have `smallest` pixels for a unit of the shape, and the closest which
+    /// are drawn as a whole `largest`.
+    Spread { smallest: f32, largest: f32 },
 }
 
 /// What the grids of a view have to be like.
@@ -150,8 +151,8 @@ impl Grids {
         }
         match wanted.choice {
             GridChoice::Doubled => Self::of(detail, wanted.error, wanted.most_steps, most_cells),
-            GridChoice::Spread { smallest } => {
-                Self::spread(detail, wanted.error, most_cells, smallest)
+            GridChoice::Spread { smallest, largest } => {
+                Self::spread(detail, wanted.error, most_cells, [smallest, largest])
             }
         }
     }
@@ -167,7 +168,12 @@ impl Grids {
     }
 
     /// See [`GridChoice::Spread`].
-    fn spread(detail: &PatchDetail, error: f32, most_cells: u32, smallest: f32) -> Option<Self> {
+    fn spread(
+        detail: &PatchDetail,
+        error: f32,
+        most_cells: u32,
+        [smallest, largest]: [f32; 2],
+    ) -> Option<Self> {
         let grids = worth_having(detail, error, most_cells);
         // `least[at]`: what copies cost which are too large for the grid before `at`, with
         // as many more grids as there were rounds, and which of them is the next. Without
@@ -179,7 +185,10 @@ impl Grids {
         };
         // Farther copies are smaller and more, so of those which are at least `scale` there
         // are about as many as this.
-        let copies = |scale: f32| scale.powi(-2);
+        let copies = |scale: f32| match scale < largest {
+            true => scale.powi(-2),
+            false => 0.0,
+        };
         let looked = |at: usize| match at {
             0 => f32::INFINITY,
             at => (LOOK_CELLS + grids[at - 1].cells()) * copies(before(at)),
@@ -273,6 +282,12 @@ impl Grids {
             quads: true,
             ..self
         }
+    }
+
+    /// How many different ones there are, from the first on.
+    pub fn count(&self) -> u32 {
+        let next = self.grids.windows(2);
+        1 + next.take_while(|grids| grids[0] != grids[1]).count() as u32
     }
 
     /// [`CullArgs::grid_scales`](super::CullArgs::grid_scales).
@@ -386,11 +401,14 @@ mod tests {
                         cost(&grids.map(|(_, grid)| *grid).collect::<Vec<_>>())
                     })
                     .fold(f32::INFINITY, f32::min);
-                let grids = Grids::spread(&detail, 0.5, LOD_GRID_CELLS, smallest).unwrap();
-                let mut grids = grids.grids.to_vec();
-                grids.dedup();
+                let range = [smallest, f32::INFINITY];
+                let grids = Grids::spread(&detail, 0.5, LOD_GRID_CELLS, range).unwrap();
+                let count = grids.count() as usize;
+                let last = grids.grids[count - 1];
+                assert!(grids.grids[count..].iter().all(|grid| *grid == last));
+                let grids = &grids.grids[..count];
                 assert!(grids.len() <= PIECE_GRIDS as usize);
-                assert!(cost(&grids) <= least * 1.0001, "{detail:?} {grids:?}");
+                assert!(cost(grids) <= least * 1.0001, "{detail:?} {grids:?}");
                 for grid in grids {
                     assert_eq!(grid.scale, finest_scale(&detail, grid.steps, 0.5));
                     assert!((0..2).all(|way| grid.steps[way] >= detail.least[way]));
@@ -399,9 +417,35 @@ mod tests {
             }
         }
         // Some steps no power of two has are among them.
-        let grids = Grids::spread(&twisted, 0.5, LOD_GRID_CELLS, 1.0).unwrap();
+        let grids = Grids::spread(&twisted, 0.5, LOD_GRID_CELLS, [1.0, f32::INFINITY]).unwrap();
         let odd = |grid: &Grid| grid.steps.iter().any(|steps| !steps.is_power_of_two());
         assert!(grids.grids.iter().any(odd), "{grids:?}");
+    }
+
+    #[test]
+    fn spread_grids_leave_out_what_no_copy_is_large_enough_for() {
+        let spread =
+            |detail, largest| Grids::spread(detail, 0.5, LOD_GRID_CELLS, [1.0, largest]).unwrap();
+        let all = spread(&LEAF, f32::INFINITY);
+        assert_eq!(all.count(), PIECE_GRIDS);
+        // Copies up to where the first grid is enough need no other.
+        let first = worth_having(&LEAF, 0.5, LOD_GRID_CELLS)[0];
+        let one = spread(&LEAF, first.scale);
+        assert_eq!((one.count(), one.grids[0]), (1, first));
+        // Beyond it they do, and no more than that.
+        let more = spread(&LEAF, first.scale * 2.0);
+        let holds = |grid: &Grid| grid.scale >= first.scale * 2.0;
+        let grids = &more.grids[..more.count() as usize];
+        assert!(grids.len() > 1 && holds(&grids[grids.len() - 1]));
+        assert!(!grids[..grids.len() - 1].iter().any(holds));
+        // Flat, but only almost, as rounding leaves it.
+        let flat = PatchDetail {
+            bend: [1e-6; 2],
+            twist: 1e-6,
+            least: [1, 1],
+            ..LEAF
+        };
+        assert_eq!(spread(&flat, 1000.0).count(), 1);
     }
 
     #[test]

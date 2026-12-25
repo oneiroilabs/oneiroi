@@ -56,6 +56,12 @@ fn cs_piece_draws() {
         first += visible_copies[1u + grid];
         let steps = grid_steps(grid);
         let draw = PIECE_SIZES + grid;
+        piece_store(draw, vec2<u32>(start, copy_args.rows_each));
+        // A surface only has draws for the grids its copies can need, and the last ones here
+        // are the same as the one before.
+        if ((draw + 1u) * 5u > arrayLength(&piece_draws)) {
+            continue;
+        }
         piece_draws[draw * 5u] = copy_args.slots * steps.x * steps.y * 6u;
         piece_draws[draw * 5u + 1u] = min(first, room) - start;
         // The part of the mesh whose corners are shared along the longer side.
@@ -64,7 +70,6 @@ fn cs_piece_draws() {
             part += 1u;
         }
         piece_draws[draw * 5u + 2u] = part * COPY_CELLS * 6u;
-        piece_store(draw, vec2<u32>(start, copy_args.rows_each));
     }
     piece_work[PIECE_WORK_GRIDS + PIECE_GRIDS] = first;
     let workgroups = (first + 63u) / 64u;

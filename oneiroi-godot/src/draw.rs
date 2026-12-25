@@ -31,6 +31,7 @@ use oneiroi::{
 };
 
 use self::{
+    grid::Meshes,
     group::{Group, Likeness, Member, ShaderKey, View},
     images::Images,
     lines::Lines,
@@ -55,7 +56,7 @@ const ERRORS: [f32; 2] = [0.5, 1.0];
 /// Everything has to be called on the render thread, like the [`GodotExecutor`].
 pub struct SurfaceStage {
     rd: Gd<RenderingDevice>,
-    grids: Gd<ArrayMesh>,
+    grids: Meshes,
     words: Words,
     /// Of what the camera sees and of the shadows.
     cull: [Pass; 2],
@@ -108,7 +109,7 @@ impl SurfaceStage {
     pub fn new(executor: &GodotExecutor) -> Result<Self, ShaderError> {
         let mut rd = executor.rendering_device();
         Ok(Self {
-            grids: grid::grids(),
+            grids: Meshes::default(),
             words: Words::new(&mut rd)?,
             cull: passes::culling(&mut rd)?,
             gather: looks::gather(&mut rd)?,

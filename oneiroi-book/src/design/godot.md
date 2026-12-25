@@ -60,6 +60,13 @@ the ones of our renderer. What differs is how their result gets to a draw.
     share corners. A draw starts in the part which fits the longer side of a patch, so a
     blade of 8 steps has 18 corners instead of the 32 of cells on their own. It stays one
     mesh for all shapes, and Godot has no draw more for it.
+  - Godot issues every draw of a mesh, also for no instances, and has no count which could
+    leave them out as the RDNA Performance Guide advises. An empty one takes 0.4 µs with
+    D3D12 and 0.1 with Vulkan on an RX 7800 XT, and many in a row let the GPU run dry: the
+    shadows of the palace got slower by them, though they had fewer waves. So there are three
+    meshes, without grids, with one and with all five. One is enough for whatever is flat, as
+    grids are left out which only copies too large on screen to be drawn as a whole would
+    need. The 15 draws for pieces are still there for every surface, most of them empty.
   - What casts shadows picks its grid by how far away the camera is, as it does for pieces.
   - Steps can be any number here, not only powers of two: the vertices divide by them, as
     a float, and no patch next to them has other steps to fit. The CPU picks the up to

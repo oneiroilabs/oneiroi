@@ -4,7 +4,7 @@
 use bytemuck::Pod;
 use godot::{
     classes::{
-        ArrayMesh, RdUniform, RenderingDevice, RenderingServer, ShaderMaterial, Texture2Drd,
+        RdUniform, RenderingDevice, RenderingServer, ShaderMaterial, Texture2Drd,
         rendering_device::{StorageBufferUsage, UniformType},
         rendering_server::{MultimeshTransformFormat, ShadowCastingSetting},
     },
@@ -17,6 +17,7 @@ use oneiroi::shaders::{
 };
 
 use super::{
+    grid::Meshes,
     passes::Steps,
     scatter::{self, Scatter},
     words,
@@ -41,6 +42,8 @@ pub(super) struct Room {
     pub groups: u32,
     /// Whether it makes the copies itself, on points.
     pub scattered: bool,
+    /// How many grids for whole copies its mesh has, see [`Meshes::grids`].
+    pub grids: u32,
 }
 
 impl Room {
@@ -57,6 +60,7 @@ impl Room {
             copies,
             groups,
             scattered: false,
+            grids: 0,
         }
     }
 
@@ -70,6 +74,7 @@ impl Room {
             (self.groups, room.groups),
         ];
         self.scattered == room.scattered
+            && self.grids >= room.grids
             && each
                 .iter()
                 .all(|(has, needs)| (*needs..=needs.saturating_mul(4)).contains(has))
@@ -142,7 +147,7 @@ pub(super) fn write<T: Pod>(rd: &mut Gd<RenderingDevice>, buffer: Rid, values: &
 impl Surface {
     pub fn new(
         rd: &mut Gd<RenderingDevice>,
-        grids: &Gd<ArrayMesh>,
+        meshes: &Meshes,
         room: Room,
         scenario: Rid,
         shadows: ShadowCastingSetting,
@@ -181,7 +186,7 @@ impl Surface {
             )
             .use_indirect(true)
             .done();
-        server.multimesh_set_mesh(multimesh, grids.get_rid());
+        server.multimesh_set_mesh(multimesh, meshes.with(room.grids).get_rid());
         let identity = [1f32, 0., 0., 0., 0., 1., 0., 0.];
         let transforms = identity.iter().copied().cycle().take(8 * pieces as usize);
         server.multimesh_set_buffer(multimesh, &transforms.collect());
