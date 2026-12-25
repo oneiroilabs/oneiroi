@@ -17,9 +17,7 @@ fn cs_units(
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
         return;
     }
-    let at = atomicAdd(&work.units, 1u) * 2u;
-    work.list[at] = unit;
-    work.list[at + 1u] = bitcast<u32>(seen.pixels);
+    list_unit(atomicAdd(&work.units, 1u), unit, seen.pixels);
     atomicAdd(&work.bins[bin_of(seen.pixels)], 1u);
 }
 

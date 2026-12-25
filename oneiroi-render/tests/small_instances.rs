@@ -1294,6 +1294,70 @@ fn more_blocks_than_a_view_has_room_for_are_thinned_out_evenly() {
     }
 }
 
+/// However many blocks are far away, one close by keeps all of its copies: far ones are
+/// thinned out first.
+#[test]
+fn far_blocks_do_not_thin_out_a_near_one() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    const ACROSS: usize = 32;
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(1.0, 1.0)]);
+    let detail = (drawable.detail)(&shape);
+    // A wall which faces the camera, without any gaps.
+    let row = |offset: Vec3| {
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity {
+            rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
+            offset,
+            scale: 1.0,
+        };
+        row
+    };
+    let block: Vec<CopyRow> = (0..ACROSS * ACROSS)
+        .map(|index| {
+            let at = Vec2::new((index % ACROSS) as f32, (index / ACROSS) as f32) + 0.5;
+            row((at - ACROSS as f32 / 2.0).extend(0.0))
+        })
+        .collect();
+    let place = |offset: Vec3| {
+        let mut place = row(offset);
+        place.transform.rotation = Quat::IDENTITY.into();
+        place
+    };
+    let near = place(Vec3::Z * -40.0);
+    // Next to each other and behind each other, far away.
+    let far = (0..200_000).map(|index| {
+        let (x, z) = ((index % 100) as f32, (index / 100) as f32);
+        place(Vec3::new((x - 49.5) * 40.0, 0.0, -2000.0 - z * 2.0))
+    });
+    let view = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1);
+    let draw = |places: Vec<CopyRow>| {
+        let table: Vec<CopyRow> = places.iter().chain(&block).copied().collect();
+        let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
+        scene.in_places = places.len() as u32;
+        scene.material = random_material(&registry, 0);
+        scene.draw(view, detail)
+    };
+    let alone = draw(vec![near]);
+    let among = draw(std::iter::once(near).chain(far).collect());
+    assert_eq!(alone.triangles, 2 * (ACROSS * ACROSS) as u32);
+    let far = (among.triangles - alone.triangles) / 2;
+    assert!(far > 100_000, "only {far} far copies are drawn");
+    let differ = |alone: &[u8; 4], among: &[u8; 4]| alone[..3] != [0; 3] && alone != among;
+    let differ = (alone.pixels.iter().zip(&among.pixels))
+        .filter(|(alone, among)| differ(alone, among))
+        .count();
+    let covered = covered(&alone);
+    eprintln!("{differ} of {covered} pixels differ in front of {far} copies");
+    assert!(covered > 20_000, "{covered} pixels");
+    // Only the border is mixed with what is behind.
+    assert!(differ * 50 <= covered, "{differ} of {covered}");
+}
+
 /// The workgroups of the culling are wrapped beyond a number of copies.
 #[test]
 fn copies_beyond_a_row_of_workgroups_are_drawn_once() {
