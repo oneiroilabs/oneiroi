@@ -1525,6 +1525,36 @@ mod tests {
         );
     }
 
+    /// Caps are flat, so how they are twisted is only there for what is laid along them.
+    /// The side between them gets narrower and is round: there it bends the shading.
+    #[test]
+    fn only_what_is_laid_along_a_cap_is_twisted() {
+        use crate::{curve::polyline, primitive::Circle};
+        let registry = registry();
+        let drawable = registry.drawable(&TubePatch::INFO).unwrap();
+        let line = polyline(&[Vec3::ZERO, Vec3::Y], false);
+        let narrower = polyline(&[Vec3::Y, Vec3::new(1.0, 0.3, 0.0)], false);
+        let patches = sweep_curve(&line, &[Circle::new(0.5)], true, &narrower, 1);
+        let mut flat = 0;
+        for patch in &patches {
+            let Some(detail) = (drawable.detail)(bytemuck::cast_slice(std::slice::from_ref(patch)))
+            else {
+                continue;
+            };
+            assert_eq!(detail.drawn_with(true).twist, detail.laid_twist);
+            assert_eq!(detail.drawn_with(false), detail);
+            let normals = [(0.5, 0.1), (0.5, 0.9)].map(|(u, v)| patch.point(u, v).1);
+            if normals[0].dot(normals[1]) > 0.9999 {
+                flat += 1;
+                assert!(detail.laid_twist > 0.01, "{detail:?}");
+                assert!(detail.twist < 1e-4 * detail.laid_twist, "{detail:?}");
+            } else {
+                assert_eq!(detail.twist, detail.laid_twist, "{detail:?}");
+            }
+        }
+        assert!(flat > 0 && flat < patches.len());
+    }
+
     /// Every segment of a spine has room for as many pieces, and those which
     /// are not there ask for no steps: they once made every tube with one of
     /// them take twice as many as it needs.
