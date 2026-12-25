@@ -19,6 +19,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
+    time::Duration,
 };
 
 use bevy::{
@@ -112,6 +113,15 @@ pub struct Oneiroi {
     /// That already follows the scale of the window a camera draws into, so this is
     /// 1 for a desk. Who looks at a television from the sofa sees less: 2 to 3.
     pub coarseness: f32,
+    /// How long the GPU may take for a frame, with everything Bevy draws in it: 16.6 ms
+    /// for 60 frames a second. While it takes longer, everything of oneiroi is drawn up
+    /// to twice as coarse as [`Oneiroi::coarseness`] says, and finer again once there is
+    /// time. `None`, the default, never does.
+    ///
+    /// It is meant to be the time between two frames. A GPU with time to spare lowers
+    /// its clock, so a much shorter budget would draw coarser for nothing. It
+    /// needs a device with `TIMESTAMP_QUERY`, which Bevy asks for where there is one.
+    pub frame_budget: Option<Duration>,
     /// How many 32-bit words of results are kept around before the ones
     /// nobody uses anymore are dropped.
     pub budget_words: u64,
@@ -135,6 +145,7 @@ impl Default for Oneiroi {
             textures: Textures::default(),
             stats: OneiroiStats::default(),
             coarseness: 1.0,
+            frame_budget: None,
             // 256 MiB
             budget_words: 1 << 26,
             bake_bytes: oneiroi::gpu::bake::BAKE_BUDGET,
