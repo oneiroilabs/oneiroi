@@ -9,7 +9,7 @@ use oneiroi_core::{
 };
 
 use super::{
-    LOD_BUCKETS, LOD_GRID_MAX_LEVEL, LOD_GRIDS, MAX_LOD_LEVEL,
+    LOD_BUCKETS, MAX_LOD_LEVEL,
     draw::{DrawMaterial, Images, Looks, PLACE_ROWS, PLACE_ROWS_SQUARE, vertex_output},
     lod::{LOD_DRAW_BINDINGS, declare_subs},
 };
@@ -24,28 +24,33 @@ pub const PIECE_TEXELS: u32 = 4;
 pub const PIECE_SIZES: u32 = 2 * MAX_LOD_LEVEL + 1;
 
 /// How many draws there are: one for each of the [`PIECE_SIZES`], and one for each of the
-/// [`LOD_GRIDS`] small copies are drawn with as a whole.
-pub const PIECE_DRAWS: u32 = PIECE_SIZES + LOD_GRIDS as u32;
+/// [`PIECE_GRIDS`].
+pub const PIECE_DRAWS: u32 = PIECE_SIZES + PIECE_GRIDS;
+
+/// How many grids small copies are drawn with as a whole. More are hardly any better, and
+/// each is a draw, also where it is empty: see the design of Godot in the book.
+pub const PIECE_GRIDS: u32 = 5;
 
 /// How many cells a copy which is drawn as a whole can have.
-pub const COPY_CELLS: u32 = 1 << 13;
+pub const COPY_CELLS: u32 = 1 << 12;
 
 /// How many cells next to each other share corners in the mesh for whole copies, for each
-/// of its parts: `1 << level`. All parts have [`COPY_CELLS`].
-pub const COPY_STRIPS: std::ops::RangeInclusive<u32> = 0..=LOD_GRID_MAX_LEVEL;
+/// of its parts: the steps a patch of such a copy can have. All parts have [`COPY_CELLS`],
+/// so the last strip may be cut short.
+pub const COPY_STRIPS: [u32; 9] = [1, 2, 3, 4, 5, 6, 8, 12, 16];
 
 /// The mesh of the draws for whole copies: cell and corner of each vertex, as `piece_vertex`
 /// of a [`PieceShader`] takes them, and the indices, which go around with the clock.
 pub fn copy_mesh() -> (Vec<[u32; 2]>, Vec<u32>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
-    for level in COPY_STRIPS {
-        let long = 1 << level;
-        for strip in 0..COPY_CELLS >> level {
+    for steps in COPY_STRIPS {
+        for start in (0..COPY_CELLS).step_by(steps as usize) {
+            let long = steps.min(COPY_CELLS - start);
             let first = vertices.len() as u32;
             // Two corners at each step, the last ones of the cell before.
             for step in 0..=long {
-                let cell = strip * long + step.min(long - 1);
+                let cell = start + step.min(long - 1);
                 let end = u32::from(step == long) * 2;
                 vertices.extend([[cell, end], [cell, end + 1]]);
             }
@@ -60,8 +65,8 @@ pub fn copy_mesh() -> (Vec<[u32; 2]>, Vec<u32>) {
 pub const PLACES_ACROSS: u32 = PIECE_WIDTH / 4;
 
 /// The words `cs_piece_draws` leaves for `cs_pieces`: where each bucket goes, then
-/// its workgroups, from [`LOD_BUCKETS`] on, and where the copies of each grid go.
-pub const PIECE_WORK_WORDS: u64 = LOD_BUCKETS + 3 + LOD_GRIDS;
+/// its workgroups, from [`LOD_BUCKETS`] on, where the copies of each grid go, and where all end.
+pub const PIECE_WORK_WORDS: u64 = LOD_BUCKETS + 4 + PIECE_GRIDS as u64;
 
 /// Reads a word of `words_image`.
 pub(super) const WORDS_AT: &str = "fn words_at(at: u32) -> u32 {
@@ -112,6 +117,7 @@ fn constants(out: &mut String) {
 const PIECE_TEXELS: u32 = {PIECE_TEXELS}u;
 const PIECE_SIZES: u32 = {PIECE_SIZES}u;
 const PIECE_DRAWS: u32 = {PIECE_DRAWS}u;
+const PIECE_GRIDS: u32 = {PIECE_GRIDS}u;
 const COPY_CELLS: u32 = {COPY_CELLS}u;
 // Behind the bits of which piece it is, and `LOD_MIRRORED`. A whole copy is no piece, and
 // has the number of its patches there.
@@ -190,7 +196,9 @@ pub fn draw_pieces(drawable: &Drawable, rows: PieceRows) -> Result<PieceShader, 
     );
     let _ = writeln!(
         out,
-        "// A patch of a copy, and of the copy how many patches it has and whether its place
+        "const COPY_STRIPS: array<u32, {}> = array<u32, {}>({});
+
+// A patch of a copy, and of the copy how many patches it has and whether its place
 // mirrors it.
 struct PieceCopy {{
     source: PieceSource,
@@ -199,7 +207,10 @@ struct PieceCopy {{
 }}
 
 fn piece_source(index: u32) -> PieceCopy {{\n{source}\n}}\n\n{}",
-        include_str!("wgsl/pieces.wgsl")
+        COPY_STRIPS.len(),
+        COPY_STRIPS.len(),
+        COPY_STRIPS.map(|steps| format!("{steps}u")).join(", "),
+        include_str!("wgsl/pieces.wgsl"),
     );
     validate(ty.name, &hand_over)?;
 
@@ -309,9 +320,8 @@ mod tests {
     fn every_part_of_the_mesh_covers_each_cell_once() {
         let (vertices, indices) = copy_mesh();
         let parts = indices.chunks((COPY_CELLS * 6) as usize);
-        assert_eq!(parts.len(), COPY_STRIPS.count());
-        for (part, level) in parts.zip(COPY_STRIPS) {
-            let long = 1 << level;
+        assert_eq!(parts.len(), COPY_STRIPS.len());
+        for (part, long) in parts.zip(COPY_STRIPS) {
             for (cell, corners) in (0..).zip(part.as_chunks::<6>().0) {
                 let corners = corners.map(|index| vertices[index as usize]);
                 // Within a strip, which is where a patch goes on.

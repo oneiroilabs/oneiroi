@@ -1,7 +1,9 @@
 //! Finding the copies worth drawing.
 
 use oneiroi_core::{node::ShapeQuad, wgsl::ShaderError};
-use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, Grids, NO_GRIDS, Sight, VISIBLE_HEADER};
+use oneiroi_shaders::{
+    CULL_WORDS, CullArgs, Culled, Grids, LOD_GRIDS, NO_GRIDS, Sight, VISIBLE_HEADER,
+};
 
 use super::{
     DrawStage,
@@ -250,6 +252,7 @@ impl DrawStage {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
             grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
             most_looked_at: most_looked_at(copied, grids),
+            finest_list: LOD_GRIDS as u32,
             viewport: preparing.viewport(),
             min_pixels: copied.min_pixels,
             rows_offset: copied.rows.1,
@@ -260,7 +263,7 @@ impl DrawStage {
             places_offset: copied.places_offset,
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
-            _padding: 0,
+            _padding: [0; 3],
             sight: Sight::of(preparing.view.view_projection),
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);

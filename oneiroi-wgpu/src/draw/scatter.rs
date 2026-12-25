@@ -8,8 +8,8 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
-    Grids, NO_GRIDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS, SCATTER_ITEM_WORDS,
-    SCATTER_TILES_ARGS, ScatterArgs, Sight, scatter_words,
+    Grids, LOD_GRIDS, NO_GRIDS, SCATTER_CELLS_ARGS, SCATTER_CLEARED, SCATTER_HEADER_WORDS,
+    SCATTER_ITEM_WORDS, SCATTER_TILES_ARGS, ScatterArgs, Sight, scatter_words,
 };
 
 use super::{
@@ -259,6 +259,7 @@ impl DrawStage {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
             grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
             most_looked_at: most_looked_at(copied, grids),
+            finest_list: LOD_GRIDS as u32,
             viewport: preparing.viewport(),
             fade: scattered.fade,
             min_pixels: scattered.min_pixels,
@@ -272,7 +273,7 @@ impl DrawStage {
             reach: reach(scattered.shape.spheres),
             cells_capacity: scattering.lists.0,
             tiles_capacity: scattering.lists.1,
-            _padding: [0; 3],
+            _padding: 0,
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.scatter[source.ty.name]

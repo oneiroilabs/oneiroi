@@ -9,7 +9,7 @@
 // Five words for each draw, of which the second is how many instances.
 @group(0) @binding(12) var<storage, read_write> piece_draws: array<u32>;
 // Where the pieces of each bucket start, then the workgroups of `cs_pieces`, and then
-// where the copies of each grid start.
+// where the copies of each grid start, and where the last ones end.
 @group(0) @binding(13) var<storage, read_write> piece_work: array<u32>;
 
 const PIECE_WORK_GRIDS: u32 = LOD_BUCKETS + 3u;
@@ -49,7 +49,8 @@ fn cs_piece_draws() {
         piece_draws[size * 5u + 1u] = min(first, room) - start;
         piece_store(size, vec2<u32>(start, copy_args.rows_each));
     }
-    for (var grid = 0u; grid < LOD_GRIDS; grid++) {
+    // Not the draws the prepass left for them: those are of a mesh with powers of two.
+    for (var grid = 0u; grid < PIECE_GRIDS; grid++) {
         let start = min(first, room);
         piece_work[PIECE_WORK_GRIDS + grid] = first;
         first += visible_copies[1u + grid];
@@ -58,9 +59,14 @@ fn cs_piece_draws() {
         piece_draws[draw * 5u] = copy_args.slots * steps.x * steps.y * 6u;
         piece_draws[draw * 5u + 1u] = min(first, room) - start;
         // The part of the mesh whose corners are shared along the longer side.
-        piece_draws[draw * 5u + 2u] = firstTrailingBit(max(max(steps.x, steps.y), 1u)) * COPY_CELLS * 6u;
+        var part = 0u;
+        while (COPY_STRIPS[part] < max(steps.x, steps.y)) {
+            part += 1u;
+        }
+        piece_draws[draw * 5u + 2u] = part * COPY_CELLS * 6u;
         piece_store(draw, vec2<u32>(start, copy_args.rows_each));
     }
+    piece_work[PIECE_WORK_GRIDS + PIECE_GRIDS] = first;
     let workgroups = (first + 63u) / 64u;
     piece_work[LOD_BUCKETS] = min(workgroups, WORKGROUPS_PER_ROW);
     piece_work[LOD_BUCKETS + 1u] = (workgroups + WORKGROUPS_PER_ROW - 1u) / WORKGROUPS_PER_ROW;
@@ -87,7 +93,7 @@ fn piece_bucket(at: u32) -> u32 {
 // behind them.
 fn piece_whole(at: u32) -> vec2<u32> {
     var grid = 0u;
-    for (var next = 1u; next < LOD_GRIDS; next++) {
+    for (var next = 1u; next < PIECE_GRIDS; next++) {
         grid = select(grid, next, piece_work[PIECE_WORK_GRIDS + next] <= at);
     }
     let copy = at - piece_work[PIECE_WORK_GRIDS + grid];
@@ -110,15 +116,13 @@ fn cs_pieces(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invo
     var levels = vec2<u32>(0u);
     var lod: Lod;
     if (whole) {
-        let copies = visible_copies[1] + visible_copies[2] + visible_copies[3];
-        if (at - sorted >= copies) {
+        if (at >= piece_work[PIECE_WORK_GRIDS + PIECE_GRIDS]) {
             return;
         }
         let first = piece_whole(at);
         index = first.x;
-        let steps = grid_steps(first.y);
-        let fine = vec2<f32>(steps);
-        levels = firstTrailingBit(steps);
+        // They are no powers of two: the vertices take them from here.
+        let fine = vec2<f32>(grid_steps(first.y));
         lod = Lod(fine.xx, fine.yy, fine);
         mirrored = grid_is_mirrored();
     } else {

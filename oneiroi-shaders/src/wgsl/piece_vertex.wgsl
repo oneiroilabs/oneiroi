@@ -1,3 +1,9 @@
+// `cell / by`, for less than 2^16: whole divisions are slow on a GPU, and half a cell more
+// is farther from the next whole number than the rounding is off.
+fn piece_quotient(cell: u32, by: u32) -> u32 {
+    return u32((f32(cell) + 0.5) / f32(by));
+}
+
 // A vertex of instance `piece` of draw `draw`: `corner` of its cell `cell`, 0 to 3. Of a
 // piece the first bit says across and the second along. The cells of a whole copy go on
 // from patch to patch, first along the longer side of each, where they share corners: the
@@ -11,7 +17,7 @@ fn piece_vertex(draw: u32, piece: u32, cell: u32, corner: u32) -> VertexOutput {
     let more = piece_texel(texel + 3u);
     let lod = Lod(piece_unpack(detail.y), piece_unpack(more.x), piece_unpack(more.y));
     let levels = vec2<u32>(detail.x >> PIECE_ALONG_SHIFT, detail.x >> PIECE_ACROSS_SHIFT) & vec2<u32>(7u);
-    let steps = vec2<u32>(1u) << levels;
+    var steps = vec2<u32>(1u) << levels;
     let bits = vec2<u32>(corner >> 1u, corner & 1u);
     let within = cell & (steps.x * steps.y - 1u);
     // First across.
@@ -20,16 +26,21 @@ fn piece_vertex(draw: u32, piece: u32, cell: u32, corner: u32) -> VertexOutput {
     var patch_index = 0u;
     var sub_bits = detail.x;
     if (draw >= PIECE_SIZES) {
-        patch_index = cell >> (levels.x + levels.y);
+        // Any number of steps, but few enough cells for `piece_quotient`.
+        steps = vec2<u32>(vec2<f32>(lod.along.x, lod.across.x));
+        patch_index = piece_quotient(cell, steps.x * steps.y);
         if (patch_index >= (detail.x & PIECE_PATCHES)) {
             // All corners of its triangles in the same place.
             var none: VertexOutput;
             return none;
         }
         sub_bits = 0u;
-        if (levels.x >= levels.y) {
-            index = vec2<u32>(within & (steps.x - 1u), within >> levels.x);
-        } else {
+        let inside = cell - patch_index * steps.x * steps.y;
+        let long = max(steps.x, steps.y);
+        let strip = piece_quotient(inside, long);
+        index = vec2<u32>(inside - strip * long, strip);
+        if (steps.x < steps.y) {
+            index = index.yx;
             // Turned, so that it goes around the same way.
             at = vec2<u32>(1u - bits.y, bits.x);
         }
@@ -42,7 +53,14 @@ fn piece_vertex(draw: u32, piece: u32, cell: u32, corner: u32) -> VertexOutput {
     }
     let element = piece_element(PieceSource(source.x, source.y, bitcast<f32>(copy.x), copy.y), patch_index, start.y);
     let sub = sub_of(element, sub_bits);
-    let uv = lod_uv(lod, levels, index);
+    var uv: vec2<f32>;
+    if (draw >= PIECE_SIZES) {
+        // All of a copy have the same steps, so no edge has other ones. One ends exactly
+        // where the next one starts.
+        uv = select(vec2<f32>(index) / vec2<f32>(steps), vec2<f32>(1.0), index == steps);
+    } else {
+        uv = lod_uv(lod, levels, index);
+    }
     let point = sub_point(sub, uv);
     var out: VertexOutput;
     out.normal = point.normal;

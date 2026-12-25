@@ -199,7 +199,7 @@ fn element_count() -> u32 {{
 fn grid_patches(grid: u32) -> vec2<u32> {{
     let copies = visible_copies[1u + grid];
     let half = (grid + 1u) / 2u * copy_args.rows;
-    let first = half + select(copy_args.rows - copies, 0u, grid == 1u);
+    let first = half + select(0u, copy_args.rows - copies, (grid & 1u) == 0u);
     if (grid_is_quads(grid)) {{
         return vec2<u32>(first, copies);
     }}
@@ -208,7 +208,7 @@ fn grid_patches(grid: u32) -> vec2<u32> {{
 
 // The steps of a grid, along and across.
 fn grid_steps(grid: u32) -> vec2<u32> {{
-    let steps = copy_args.grids[grid];
+    let steps = copy_args.grids[grid / 4u][grid % 4u];
     return vec2<u32>(steps & 0xffffu, steps >> 16u);
 }}
 
@@ -741,8 +741,9 @@ fn cull_inputs(out: &mut String, row: &TypeInfo) {
         "{FRUSTUM}
 struct CullArgs {{
     view_projection: mat4x4<f32>,
-    grid_scales: vec3<f32>,
+    grid_scales: array<vec4<f32>, 2>,
     most_looked_at: u32,
+    finest_list: u32,
     viewport: vec2<f32>,
     min_pixels: f32,
     rows_offset: u32,
@@ -801,8 +802,9 @@ struct BlockChunks {{
 struct BlockArgs {{
     view_projection: mat4x4<f32>,
     sight: Sight,
-    grid_scales: vec3<f32>,
+    grid_scales: array<vec4<f32>, 2>,
     most_looked_at: u32,
+    finest_list: u32,
     viewport: vec2<f32>,
     min_pixels: f32,
     thin_pixels: f32,
@@ -823,7 +825,7 @@ struct BlockArgs {{
     outer_list: u32,
     outer_room: u32,
     opened: u32,
-    chunks: BlockChunks,
+    @align(16) chunks: BlockChunks,
 }}
 
 @group(0) @binding(1) var<uniform> args: BlockArgs;"

@@ -51,18 +51,26 @@ the ones of our renderer. What differs is how their result gets to a draw.
   (`cs_pieces`) sorts the pieces by the grid they need and writes the 15 draws. A
   vertex only says which cell of the piece it is a corner of.
 - **A small copy is one instance** with all of its patches, at
-  [one detail](./drawing.md#one-detail-per-copy) which the culling picks. Three draws are
+  [one detail](./drawing.md#one-detail-per-copy) which the culling picks. Five draws are
   for those, one for each grid of steps, and `cs_pieces` puts the copies behind the pieces:
   the same 32 bytes, with how many patches the copy has instead of which piece it is. How
-  many cells each instance has is written into the draw, so one mesh of 8192 cells is
+  many cells each instance has is written into the draw, so one mesh of 4096 cells is
   enough for every shape. Shapes with more than that are looked at patch by patch.
-  - The mesh is there six times, one behind the other, with 1 to 32 cells in a row which
+  - The mesh is there nine times, one behind the other, with 1 to 16 cells in a row which
     share corners. A draw starts in the part which fits the longer side of a patch, so a
     blade of 8 steps has 18 corners instead of the 32 of cells on their own. It stays one
     mesh for all shapes, and Godot has no draw more for it.
   - What casts shadows picks its grid by how far away the camera is, as it does for pieces.
-  - The meadow is 80,000 instances instead of 367,000 like that. It has 21% more triangles,
-    since there are three grids to pick from instead of steps for each patch.
+  - Steps can be any number here, not only powers of two: the vertices divide by them, as
+    a float, and no patch next to them has other steps to fit. The CPU picks the up to
+    five grids (`GridChoice::Spread`) which take the fewest cells for copies spread evenly
+    over the ground, so far ones, which are the most, count the most.
+  - Three grids with powers of two, as our own renderer has them, made 2560×1440 of the
+    meadow 52% more triangles than looking at each patch, because a copy which needs 5
+    cells got 16. That cost more on the GPU than the compute passes saved while nothing
+    moved (`benchmarks/godot.md`). With five grids of any steps it is 21% more. Five grids
+    with powers of two are no better than three, and eight of any steps only 3% better than
+    five, for three more draws of every surface.
 - **Surfaces and pieces are read from images.** A spatial shader can't bind a storage
   buffer. Words are in `rgba16uint` images, two to a texel, since Godot refuses to share
   images of 32 bit integers with its materials. The arena has such an image next to it,

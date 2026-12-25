@@ -2,17 +2,17 @@
 //!
 //! Finding the detail of each patch takes a graphics card about 7 ns, far more
 //! than drawing the few triangles of a small one. So the culling picks a grid
-//! of steps for a whole copy, out of three which are known to be fine enough up
+//! of steps for a whole copy, out of a few which are known to be fine enough up
 //! to some size, and only copies which are larger have their patches looked at.
 
 use oneiroi_core::node::PatchDetail;
 
-use super::{LOD_GRID_CELLS, LOD_GRIDS};
+use super::{COPY_STRIPS, LOD_GRID_CELLS, LOD_GRIDS, MOST_GRIDS, PIECE_GRIDS};
 
 const GRIDS: usize = LOD_GRIDS as usize;
 
 /// [`Grids::scales`] where there are none.
-pub const NO_GRIDS: [f32; GRIDS] = [-1.0; GRIDS];
+pub const NO_GRIDS: [f32; MOST_GRIDS] = [-1.0; MOST_GRIDS];
 
 /// A shape with more patches than that is looked at patch by patch however
 /// small it is: there are few copies of it, and some of it may be out of view.
@@ -22,6 +22,9 @@ const MOST_SLOTS: u32 = 1 << 14;
 /// larger than the one before.
 const LEAST_GAIN: f32 = 2.0;
 
+/// What looking at a patch costs, in cells which could be drawn instead.
+const LOOK_CELLS: f32 = 25.0;
+
 /// Copies up to so many pixels across are drawn as a single quad each, if there is one
 /// for their shape. From 12 to 24 pixels on hardly any copy is left which costs much,
 /// and quads begin to show: see the design of drawing in the book.
@@ -30,7 +33,7 @@ const QUAD_PIXELS: f32 = 12.0;
 /// A grid of steps, and how large a copy it is fine enough for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grid {
-    /// Steps along and across every patch, powers of two.
+    /// Steps along and across every patch.
     pub steps: [u32; 2],
     /// How many pixels a unit of the shape may have on screen.
     pub scale: f32,
@@ -40,7 +43,7 @@ pub struct Grid {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grids {
     /// Where there are fewer, the last one is there again.
-    pub grids: [Grid; GRIDS],
+    pub grids: [Grid; MOST_GRIDS],
     /// Whether the triangles go around the other way than the grid does. Of no
     /// meaning where both sides are drawn.
     pub mirrored: bool,
@@ -70,6 +73,18 @@ pub struct Groups {
     pub slots: u32,
 }
 
+/// Which grids a view has.
+#[derive(Debug, Clone, Copy)]
+pub enum GridChoice {
+    /// Up to [`LOD_GRIDS`], each with twice the steps of the one before or more. All steps
+    /// are powers of two.
+    Doubled,
+    /// Up to [`PIECE_GRIDS`] with any of the steps of [`COPY_STRIPS`]: those which take
+    /// the fewest cells for copies spread evenly over the ground around the camera. The
+    /// farthest ones have `smallest` pixels for a unit of the shape.
+    Spread { smallest: f32 },
+}
+
 /// What the grids of a view have to be like.
 #[derive(Debug, Clone, Copy)]
 pub struct GridsFor {
@@ -81,6 +96,42 @@ pub struct GridsFor {
     pub most_cells: u32,
     /// Whether only the front is drawn.
     pub one_sided: bool,
+    pub choice: GridChoice,
+}
+
+impl Grid {
+    fn cells(&self) -> f32 {
+        (self.steps[0] * self.steps[1]) as f32
+    }
+}
+
+/// All grids with the steps of [`COPY_STRIPS`] which hold for larger copies than any with
+/// as few cells, from few to many.
+fn worth_having(detail: &PatchDetail, error: f32, most_cells: u32) -> Vec<Grid> {
+    let ways = COPY_STRIPS.into_iter();
+    let all = ways.flat_map(|along| COPY_STRIPS.map(|across| [along, across]));
+    let mut grids: Vec<_> = all
+        .filter(|[along, across]| {
+            let enough = *along >= detail.least[0] && *across >= detail.least[1];
+            enough && along * across <= most_cells && (!detail.crossed || along == across)
+        })
+        .map(|steps| Grid {
+            steps,
+            scale: finest_scale(detail, steps, error),
+        })
+        .collect();
+    grids.sort_by(|a, b| {
+        a.cells()
+            .total_cmp(&b.cells())
+            .then(b.scale.total_cmp(&a.scale))
+    });
+    let mut largest = 0.0;
+    grids.retain(|grid| {
+        let larger = grid.scale > largest;
+        largest = grid.scale.max(largest);
+        larger
+    });
+    grids
 }
 
 impl Grids {
@@ -94,9 +145,71 @@ impl Grids {
         let places = u64::from(groups.slots) * u64::from(groups.count.max(1));
         let full = u64::from(groups.elements) * 2 >= places;
         let most_cells = (wanted.most_cells / groups.slots.max(1)).min(LOD_GRID_CELLS);
-        (one_way && full && groups.slots <= MOST_SLOTS)
-            .then(|| Self::of(detail, wanted.error, wanted.most_steps, most_cells))
-            .flatten()
+        if !one_way || !full || groups.slots > MOST_SLOTS {
+            return None;
+        }
+        match wanted.choice {
+            GridChoice::Doubled => Self::of(detail, wanted.error, wanted.most_steps, most_cells),
+            GridChoice::Spread { smallest } => {
+                Self::spread(detail, wanted.error, most_cells, smallest)
+            }
+        }
+    }
+
+    /// `grids` from few steps to many, of which there is at least one.
+    fn made_of(grids: &[Grid], detail: &PatchDetail) -> Option<Self> {
+        let last = grids.last()?;
+        Some(Self {
+            grids: std::array::from_fn(|at| *grids.get(at).unwrap_or(last)),
+            mirrored: detail.mirrored.unwrap_or(false),
+            quads: false,
+        })
+    }
+
+    /// See [`GridChoice::Spread`].
+    fn spread(detail: &PatchDetail, error: f32, most_cells: u32, smallest: f32) -> Option<Self> {
+        let grids = worth_having(detail, error, most_cells);
+        // `least[at]`: what copies cost which are too large for the grid before `at`, with
+        // as many more grids as there were rounds, and which of them is the next. Without
+        // any more, their patches are looked at and drawn with about as many cells as the
+        // last grid has.
+        let before = |at: usize| match at {
+            0 => smallest,
+            at => grids[at - 1].scale.max(smallest),
+        };
+        // Farther copies are smaller and more, so of those which are at least `scale` there
+        // are about as many as this.
+        let copies = |scale: f32| scale.powi(-2);
+        let looked = |at: usize| match at {
+            0 => f32::INFINITY,
+            at => (LOOK_CELLS + grids[at - 1].cells()) * copies(before(at)),
+        };
+        let none = |at: usize| (looked(at), usize::MAX);
+        let mut rounds = vec![(0..=grids.len()).map(none).collect::<Vec<_>>()];
+        for round in 0..PIECE_GRIDS as usize {
+            let least = |at: usize| {
+                let with = |next: usize| {
+                    let drawn = copies(before(at)) - copies(before(next + 1));
+                    (
+                        grids[next].cells() * drawn + rounds[round][next + 1].0,
+                        next,
+                    )
+                };
+                let costs = (at..grids.len()).map(with);
+                costs.fold(none(at), |a, b| if b.0 < a.0 { b } else { a })
+            };
+            rounds.push((0..=grids.len()).map(least).collect());
+        }
+        let mut picked = Vec::new();
+        let mut at = 0;
+        for round in rounds.iter().skip(1).rev() {
+            let Some(&grid) = grids.get(round[at].1) else {
+                break;
+            };
+            picked.push(grid);
+            at = round[at].1 + 1;
+        }
+        Self::made_of(&picked, detail)
     }
 
     /// The grids for a shape of `detail` which may be `error` pixels off, with at
@@ -112,17 +225,12 @@ impl Grids {
             steps[0] * steps[1] <= most_cells && steps[0].max(steps[1]) <= most_steps
         };
         debug_assert!(steps.iter().all(|steps| steps.is_power_of_two()));
-        let mut grids = [None; GRIDS];
-        let mut found = 0;
-        while found < GRIDS && fits(steps) {
+        let mut grids: Vec<Grid> = Vec::with_capacity(GRIDS);
+        while grids.len() < GRIDS && fits(steps) {
             let scale = finest_scale(detail, steps, error);
-            let gain = match found {
-                0 => 0.0,
-                _ => scale / grids[found - 1].map_or(0.0, |grid: Grid| grid.scale),
-            };
-            if gain == 0.0 || gain >= LEAST_GAIN {
-                grids[found] = Some(Grid { steps, scale });
-                found += 1;
+            let worth = |last: &Grid| scale >= last.scale * LEAST_GAIN;
+            if grids.last().is_none_or(worth) {
+                grids.push(Grid { steps, scale });
             }
             if scale == f32::INFINITY {
                 break;
@@ -136,12 +244,7 @@ impl Grids {
                 (false, false) => twice[1],
             };
         }
-        let last = grids[found.checked_sub(1)?]?;
-        Some(Self {
-            grids: grids.map(|grid| grid.unwrap_or(last)),
-            mirrored: detail.mirrored.unwrap_or(false),
-            quads: false,
-        })
+        Self::made_of(&grids, detail)
     }
 
     /// The same, but copies of a shape of `radius` up to [`QUAD_PIXELS`] across are
@@ -150,8 +253,9 @@ impl Grids {
     /// last one.
     pub fn with_quads(self, radius: f32) -> Self {
         let scale = QUAD_PIXELS / (2.0 * radius);
-        let last = self.grids[GRIDS - 1];
+        let last = self.grids[MOST_GRIDS - 1];
         let next = self.grids.into_iter().find(|grid| grid.scale > scale);
+        let next = next.unwrap_or(last);
         let beyond = |grid: Grid| Grid {
             scale: grid.scale.max(scale),
             ..grid
@@ -161,19 +265,23 @@ impl Grids {
             scale,
         };
         Self {
-            grids: [quad, beyond(next.unwrap_or(last)), beyond(last)],
+            grids: std::array::from_fn(|at| match at {
+                0 => quad,
+                1 => beyond(next),
+                _ => beyond(last),
+            }),
             quads: true,
             ..self
         }
     }
 
     /// [`CullArgs::grid_scales`](super::CullArgs::grid_scales).
-    pub fn scales(&self) -> [f32; GRIDS] {
+    pub fn scales(&self) -> [f32; MOST_GRIDS] {
         self.grids.map(|grid| grid.scale)
     }
 
     /// [`CopyArgs::grids`](super::CopyArgs::grids).
-    pub fn steps(&self) -> [u32; GRIDS] {
+    pub fn steps(&self) -> [u32; MOST_GRIDS] {
         self.grids.map(|grid| grid.steps[0] | grid.steps[1] << 16)
     }
 }
@@ -240,6 +348,63 @@ mod tests {
     }
 
     #[test]
+    fn spread_grids_take_the_fewest_cells_there_are() {
+        let twisted = PatchDetail {
+            bend: [0.08, 0.02],
+            twist: 0.03,
+            least: [1, 1],
+            ..LEAF
+        };
+        let crossed = PatchDetail {
+            crossed: true,
+            ..twisted
+        };
+        let round = PatchDetail {
+            least: [2, 4],
+            ..twisted
+        };
+        for detail in [LEAF, twisted, crossed, round] {
+            for smallest in [1.0, 100.0] {
+                let all = worth_having(&detail, 0.5, LOD_GRID_CELLS);
+                // What all copies take with these, as `Grids::spread` has it.
+                let cost = |grids: &[Grid]| {
+                    let copies = |scale: f32| scale.max(smallest).powi(-2);
+                    let mut from = smallest;
+                    let mut cost = 0.0;
+                    for grid in grids {
+                        cost += grid.cells() * (copies(from) - copies(grid.scale));
+                        from = grid.scale;
+                    }
+                    let last = grids.last().map_or(f32::INFINITY, Grid::cells);
+                    cost + (LOOK_CELLS + last) * copies(from)
+                };
+                let least = (1u32..1 << all.len())
+                    .filter(|picked| picked.count_ones() <= PIECE_GRIDS)
+                    .map(|picked| {
+                        let grids = all.iter().enumerate();
+                        let grids = grids.filter(|(at, _)| picked >> at & 1 == 1);
+                        cost(&grids.map(|(_, grid)| *grid).collect::<Vec<_>>())
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                let grids = Grids::spread(&detail, 0.5, LOD_GRID_CELLS, smallest).unwrap();
+                let mut grids = grids.grids.to_vec();
+                grids.dedup();
+                assert!(grids.len() <= PIECE_GRIDS as usize);
+                assert!(cost(&grids) <= least * 1.0001, "{detail:?} {grids:?}");
+                for grid in grids {
+                    assert_eq!(grid.scale, finest_scale(&detail, grid.steps, 0.5));
+                    assert!((0..2).all(|way| grid.steps[way] >= detail.least[way]));
+                    assert!(!detail.crossed || grid.steps[0] == grid.steps[1]);
+                }
+            }
+        }
+        // Some steps no power of two has are among them.
+        let grids = Grids::spread(&twisted, 0.5, LOD_GRID_CELLS, 1.0).unwrap();
+        let odd = |grid: &Grid| grid.steps.iter().any(|steps| !steps.is_power_of_two());
+        assert!(grids.grids.iter().any(odd), "{grids:?}");
+    }
+
+    #[test]
     fn copies_too_large_for_quads_get_the_coarsest_grid_which_is_fine_enough() {
         let grids = Grids::of(&LEAF, 0.5, 64, LOD_GRID_CELLS).unwrap();
         // A small shape is still a quad where its second grid would do, a large one
@@ -284,7 +449,7 @@ mod tests {
             steps: [1, 1],
             scale: f32::INFINITY,
         };
-        assert_eq!(grids.grids, [all; GRIDS]);
+        assert_eq!(grids.grids, [all; MOST_GRIDS]);
     }
 
     #[test]
@@ -327,6 +492,7 @@ mod tests {
             most_steps: 64,
             most_cells: 1000,
             one_sided: true,
+            choice: GridChoice::Doubled,
         };
         // 2 cells for each patch are the least of a leaf.
         for (slots, there) in [(100, true), (500, true), (501, false)] {
@@ -358,6 +524,7 @@ mod tests {
                 most_steps: 64,
                 most_cells: u32::MAX,
                 one_sided,
+                choice: GridChoice::Doubled,
             };
             assert_eq!(Grids::new(&unknown, groups, wanted).is_none(), one_sided);
         }

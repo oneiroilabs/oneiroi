@@ -160,8 +160,11 @@ impl Surface {
             cull_args: rd.uniform_buffer_create(size_of::<CullArgs>() as u32),
             copy_args: rd.uniform_buffer_create(size_of::<CopyArgs>() as u32),
             spheres: storage(rd, u64::from(room.groups) * 4),
-            // Room for all of them in both halves, see `visible.wgsl`.
-            visible: storage(rd, VISIBLE_HEADER + 4 * u64::from(room.copies)),
+            // Every two lists have room for all of them, see `visible.wgsl`.
+            visible: storage(
+                rd,
+                VISIBLE_HEADER + VISIBLE_HEADER.div_ceil(2) * 2 * u64::from(room.copies),
+            ),
         };
         let rows = 1 + (pieces * PIECE_TEXELS).div_ceil(PIECE_WIDTH);
         let image = words::image(rd, rows);

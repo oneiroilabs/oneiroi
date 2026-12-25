@@ -5,6 +5,29 @@ What drawing our surfaces through Godot's own passes costs. Newest first.
 prototype are in `oneiroi-godot-spike/project` on the branch
 `claude/project-thread-ehlzpv`.
 
+## 2026-12-25: one detail for each small copy (#223)
+
+RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release, the clock held. Medians in ms, builds
+taking turns. Before is `24c0430`.
+
+### With three grids of steps, powers of two (`166e9ec`)
+
+| | Driver | Frame | GPU viewport | CPU viewport | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|---|---|---|
+| Meadow, moving | Vulkan | 17.31 → 13.63 | 10.66 → 12.52 | 0.249 → 0.285 | 6.33 → 0.82 | 1.79 → 2.72 | 4.59 → 4.91 | 4.16 → 4.77 |
+| | D3D12 | 17.38 → 13.76 | 10.58 → 12.28 | 0.250 → 0.283 | 6.42 → 1.04 | 1.75 → 2.59 | 4.54 → 4.78 | 4.11 → 4.73 |
+| Meadow, still | Vulkan | 10.97 → 12.69 | 10.66 → 12.45 | | - | 1.80 → 2.68 | 4.59 → 4.91 | 4.16 → 4.77 |
+| | D3D12 | 10.77 → 12.54 | | | - | | | |
+| Palace, moving | Vulkan | 1.505 → 1.472 | | | 0.177 → 0.127 | | 0.265 → 0.281 | |
+| | D3D12 | 1.787 → 1.758 | | | 0.184 → 0.130 | | 0.276 → 0.310 | |
+| 500 spheres | Vulkan | 1.001 → 0.981 | | | | | | |
+| | D3D12 | 1.118 → 1.128 | | | | | | |
+
+- The camera's passes of the meadow got 52% more triangles (2.81 → 4.26 million), the shadows
+  36% (1.93 → 2.63). In captures both builds draw about 1.6 triangles a nanosecond in the depth
+  pass with about 200 waves in flight, so it is the fixed hardware for triangles which limits
+  it, not the vertices. Rounding up to one of only three grids is where they come from.
+
 ## 2026-12-24: boxes around values (#202)
 
 RX 7800 XT, Godot 4.8 stable, Forward+, Vulkan, 2560×1440, release, the clock held. Before is

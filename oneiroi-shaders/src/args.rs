@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use super::MAX_LOD_LEVEL;
+use super::{MAX_LOD_LEVEL, PIECE_GRIDS};
 
 /// The uniform of a [`DrawShader`](super::DrawShader).
 #[repr(C)]
@@ -31,9 +31,9 @@ pub struct DrawArgs {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CopyArgs {
-    /// The grids of steps small copies are drawn with, see [`LOD_GRIDS`]: steps along
-    /// in the lower half, across in the upper one. Zeros if there are none.
-    pub grids: [u32; LOD_GRIDS as usize],
+    /// The grids of steps small copies are drawn with, see [`Grids`](super::Grids): steps
+    /// along in the lower half, across in the upper one. Zeros if there are none.
+    pub grids: [u32; MOST_GRIDS],
     /// Not zero if triangles of those go around the other way than their grid.
     pub grids_mirrored: u32,
     pub rows_offset: u32,
@@ -80,6 +80,7 @@ pub struct CopyArgs {
     /// Not zero if the first of the grids is a single quad for each copy instead, see
     /// [`ShapeQuad`](oneiroi_core::node::ShapeQuad).
     pub quads: u32,
+    pub _padding: [u32; 3],
     /// Where it is looked at from, see [`eye_of`](crate::eye_of).
     pub eye: [f32; 4],
 }
@@ -171,10 +172,12 @@ pub struct CullArgs {
     /// How many pixels a unit of the shape may have on screen for each grid of
     /// [`CopyArgs::grids`] to be fine enough, from few steps to many. Less than 0
     /// if there are none.
-    pub grid_scales: [f32; LOD_GRIDS as usize],
+    pub grid_scales: [f32; MOST_GRIDS],
     /// For how many copies there is room to look at their patches. All, unless
     /// there are grids to draw the rest with.
     pub most_looked_at: u32,
+    /// The list of the finest grid, where the rest goes: only read if there are grids.
+    pub finest_list: u32,
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
     /// Copies smaller than this many pixels across are not drawn.
@@ -194,7 +197,7 @@ pub struct CullArgs {
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
-    pub _padding: u32,
+    pub _padding: [u32; 3],
     pub sight: Sight,
 }
 
@@ -206,9 +209,11 @@ pub struct BlockArgs {
     pub view_projection: [[f32; 4]; 4],
     pub sight: Sight,
     /// See [`CullArgs::grid_scales`].
-    pub grid_scales: [f32; LOD_GRIDS as usize],
+    pub grid_scales: [f32; MOST_GRIDS],
     /// See [`CullArgs::most_looked_at`].
     pub most_looked_at: u32,
+    /// See [`CullArgs::finest_list`].
+    pub finest_list: u32,
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
     /// Copies smaller than this many pixels across are not drawn.
@@ -246,8 +251,10 @@ pub struct BlockArgs {
     /// How many places there is room for in the rows of the view, which those of the block
     /// are behind.
     pub opened: u32,
+    /// What is in a uniform itself starts at a multiple of 16 bytes.
+    pub _padding: [u32; 2],
     pub chunks: BlockChunks,
-    pub _padding: [u32; 3],
+    pub _rest: [u32; 3],
 }
 
 /// How a block of copies is cut into chunks, which [`cull_blocks`](super::cull_blocks)
@@ -400,18 +407,20 @@ pub struct ScatterArgs {
     /// Column-major, as WGSL wants it.
     pub view_projection: [[f32; 4]; 4],
     /// See [`CullArgs::grid_scales`].
-    pub grid_scales: [f32; LOD_GRIDS as usize],
+    pub grid_scales: [f32; MOST_GRIDS],
     /// See [`CullArgs::most_looked_at`].
     pub most_looked_at: u32,
+    /// See [`CullArgs::finest_list`].
+    pub finest_list: u32,
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
+    pub sight: Sight,
     /// How many pixels apart the points of a level are where the level
     /// is gone: a level grows in while its points come from `fade` to
     /// twice as far apart.
     pub fade: f32,
     /// Copies smaller than this many pixels across are not drawn.
     pub min_pixels: f32,
-    pub sight: Sight,
     /// The word the first element starts at in its page, and how many
     /// elements there are.
     pub offset: u32,
@@ -432,13 +441,19 @@ pub struct ScatterArgs {
     /// [`SCATTER_CELLS_ARGS`](super::SCATTER_CELLS_ARGS).
     pub cells_capacity: u32,
     pub tiles_capacity: u32,
-    pub _padding: [u32; 3],
+    pub _padding: u32,
 }
 
 /// How many words are in front of the lists of visible copies: how many there are
-/// of those whose patches are looked at, and with each of [`LOD_GRIDS`]. Then
-/// two for each copy, its row and how many times its size it is drawn at.
-pub const VISIBLE_HEADER: u64 = 1 + LOD_GRIDS;
+/// of those whose patches are looked at, and with each grid, of which the host
+/// with the most has [`PIECE_GRIDS`]. Then two for each copy, its row and how many times
+/// its size it is drawn at.
+pub const VISIBLE_HEADER: u64 = 1 + PIECE_GRIDS as u64;
+
+/// How many grids there are places for in what the shaders take: two vectors of four.
+pub const MOST_GRIDS: usize = 8;
+
+const _: () = assert!(PIECE_GRIDS as usize <= MOST_GRIDS && LOD_GRIDS <= PIECE_GRIDS as u64);
 
 /// How many words [`cull`](super::cull) writes: the arguments of an indirect draw.
 pub const CULL_WORDS: u64 = 4;

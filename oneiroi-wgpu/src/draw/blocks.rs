@@ -11,8 +11,8 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
-    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, Grids, MOST_SEEN,
-    NO_GRIDS, Sight, block_list_words,
+    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, Grids, LOD_GRIDS,
+    MOST_SEEN, NO_GRIDS, Sight, block_list_words,
 };
 
 use super::{
@@ -487,6 +487,7 @@ impl DrawStage {
             sight: Sight::of(preparing.view.view_projection),
             grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
             most_looked_at: most_looked_at(copied, grids),
+            finest_list: LOD_GRIDS as u32,
             viewport: preparing.viewport(),
             min_pixels: copied.min_pixels,
             thin_pixels: thin_pixels(preparing, copied),
@@ -507,7 +508,8 @@ impl DrawStage {
             outer_list: outer.as_ref().map_or(0, |&(.., list)| list),
             outer_room: outer.as_ref().map_or(0, |&(.., room, _)| room),
             opened: opened_at,
-            _padding: [0; 3],
+            _padding: [0; 2],
+            _rest: [0; 3],
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.block_shaders(device, outer.is_some()).clone();

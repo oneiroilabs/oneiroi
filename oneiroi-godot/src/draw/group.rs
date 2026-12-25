@@ -15,8 +15,9 @@ use oneiroi::{
     material::{ColorSpace, Faces, reads_coordinates},
     node::Drawable,
     shaders::{
-        COPY_CELLS, CopyArgs, CullArgs, Grids, GridsFor, Groups, LodArgs, LodShader, MAX_LOD_LEVEL,
-        NO_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place, ScatterArgs, Sight, around_of, eye_of,
+        COPY_CELLS, CopyArgs, CullArgs, GridChoice, Grids, GridsFor, Groups, LodArgs, LodShader,
+        MAX_LOD_LEVEL, NO_GRIDS, PIECE_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place,
+        ScatterArgs, Sight, around_of, eye_of,
         items::{DrawItem, ItemMaterial, JoinedShapes},
         share_of,
     },
@@ -375,6 +376,7 @@ impl Group {
             full: 0,
             share: share_of(shapes.rows_each),
             quads: 0,
+            _padding: [0; 3],
             eye: [0.0; 4],
         };
         let elements = shapes.groups.iter().map(|[start, end]| end - start);
@@ -385,6 +387,8 @@ impl Group {
         };
         // Shadows have no side, see `shader::of`.
         let one_sided = [self.faces == Faces::Front, false];
+        // Smaller ones are drawn larger, or not at all.
+        let smallest = THIN_PIXELS / (2.0 * reach(&shapes.spheres)).max(f32::MIN_POSITIVE);
         let surfaces = self.surfaces.iter_mut().flatten().enumerate();
         for (at, surface) in surfaces {
             let wanted = GridsFor {
@@ -392,6 +396,7 @@ impl Group {
                 most_steps: 1 << MAX_LOD_LEVEL,
                 most_cells: COPY_CELLS,
                 one_sided: one_sided[at],
+                choice: GridChoice::Spread { smallest },
             };
             let grids = detail.and_then(|detail| Grids::new(&detail, groups, wanted));
             let args = CopyArgs {
@@ -603,6 +608,7 @@ impl Group {
                     view_projection: args.view_projection,
                     grid_scales,
                     most_looked_at: u32::MAX,
+                    finest_list: PIECE_GRIDS,
                     viewport: args.viewport,
                     // A value on its own is seen however small it is.
                     min_pixels: match shapes.rows_each > 1 {
@@ -620,7 +626,7 @@ impl Group {
                     places_offset: 0,
                     values_offset: self.values.len() as u32 * PLACE_WORDS,
                     rows_each: shapes.rows_each,
-                    _padding: 0,
+                    _padding: [0; 3],
                     sight: sights[at],
                 },
             );
@@ -632,6 +638,7 @@ impl Group {
                         view_projection: args.view_projection,
                         grid_scales,
                         most_looked_at: u32::MAX,
+                        finest_list: PIECE_GRIDS,
                         viewport: args.viewport,
                         fade: scatter::FADE,
                         min_pixels: MIN_PIXELS,
@@ -645,7 +652,7 @@ impl Group {
                         reach: reach(&shapes.spheres),
                         cells_capacity,
                         tiles_capacity,
-                        _padding: [0; 3],
+                        _padding: 0,
                     },
                 );
             }

@@ -1,6 +1,6 @@
 //! Which copies a view draws with one grid of steps for all of their patches.
 
-use oneiroi_shaders::{Grids, GridsFor, Groups};
+use oneiroi_shaders::{GridChoice, Grids, GridsFor, Groups};
 
 use super::{copies::Copied, cull::THIN_COPIES, lod::MOST_LOOKED_AT};
 
@@ -25,6 +25,7 @@ pub(super) fn grids_of(
         most_steps: 1 << max_level,
         most_cells: u32::MAX,
         one_sided,
+        choice: GridChoice::Doubled,
     };
     let grids = numbered
         .then(|| Grids::new(detail, groups, wanted))
