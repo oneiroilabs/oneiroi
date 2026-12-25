@@ -13,11 +13,13 @@ use godot::{
 use oneiroi::graph::{Library, NodeId};
 use oneiroi_document::{CurveDrawing, Document, Link, NodeView, Side, Target};
 
+use self::click::Click;
 use self::handles::Handles;
 use self::names::{Names, Renamed, Subject};
 use super::{node, palette::Palette, values::OneiroiNodeValues};
 use crate::library::{Nobody, OneiroiLibrary};
 
+mod click;
 mod copies;
 mod handles;
 mod names;
@@ -62,6 +64,7 @@ pub struct OneiroiGraphEditor {
     /// The only node of the open graph which is shown in the scene.
     preview: Option<NodeId>,
     handles: Handles,
+    click: Click,
     /// Shows all of the graph again.
     whole: Option<Gd<Button>>,
     /// What a graph was called and is called now, for when the library is followed.
@@ -209,14 +212,16 @@ impl IGraphEdit for OneiroiGraphEditor {
     }
 
     fn process(&mut self, _: f64) {
+        let awaits = self.await_click();
         // Not before the dock is shown, as it has no size until then.
-        if !self.base().is_visible_in_tree() {
-            return;
+        if self.look_in > 0 && self.base().is_visible_in_tree() {
+            self.look_in -= 1;
+            if self.look_in == 0 {
+                self.center();
+            }
         }
-        self.look_in = self.look_in.saturating_sub(1);
-        if self.look_in == 0 {
+        if !awaits && self.look_in == 0 {
             self.base_mut().set_process(false);
-            self.center();
         }
     }
 
