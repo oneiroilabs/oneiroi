@@ -155,9 +155,9 @@ fn surface_at(shape: Particle, row: f32, uv: vec2<f32>) -> SurfacePoint {
 /// Checks that `$ty` has every member of the WGSL struct of the same name in
 /// `$wgsl` at the same place, and nothing but padding besides.
 macro_rules! assert_same_layout {
-    ($wgsl:expr, $ty:ident { $($field:ident),+ $(; $padding:ident)? }) => {{
+    ($wgsl:expr, $ty:ident { $($field:ident),+ $(; $($padding:ident),+)? }) => {{
         // Does not compile where a field is missing from the list.
-        let $ty { $($field: _,)+ $($padding: _)? } = <$ty as bytemuck::Zeroable>::zeroed();
+        let $ty { $($field: _,)+ $($($padding: _),+)? } = <$ty as bytemuck::Zeroable>::zeroed();
         let fields: Vec<(String, usize)> = vec![
             $((stringify!($field).to_owned(), std::mem::offset_of!($ty, $field)),)+
         ];
@@ -224,7 +224,8 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             full,
             share,
             quads,
-            eye
+            eye;
+            _padding
         }
     );
     assert_same_layout!(
@@ -233,6 +234,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             view_projection,
             grid_scales,
             most_looked_at,
+            finest_list,
             viewport,
             min_pixels,
             rows_offset,
@@ -254,6 +256,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             sight,
             grid_scales,
             most_looked_at,
+            finest_list,
             viewport,
             min_pixels,
             thin_pixels,
@@ -274,12 +277,13 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             outer_room,
             opened,
             chunks;
-            _padding
+            _padding,
+            _rest
         }
     );
     assert_same_layout!(&cull(Culled::Rows).unwrap(), Sight { sides, lengths; _padding });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
-        view_projection, grid_scales, most_looked_at, viewport, fade, min_pixels, sight, offset, elements, capacity, groups, slots,
+        view_projection, grid_scales, most_looked_at, finest_list, viewport, sight, fade, min_pixels, offset, elements, capacity, groups, slots,
         vertices, reach, cells_capacity, tiles_capacity; _padding
     });
     let lod = draw_lod(&PATCH, LodMethod::VertexPulling).unwrap();

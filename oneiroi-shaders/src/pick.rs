@@ -7,10 +7,10 @@ use oneiroi_core::{
     wgsl::{ShaderError, validate_with},
 };
 
-use super::{PIECE_SIZES, PieceRows, draw_pieces, mirrors};
+use super::{PIECE_DRAWS, PieceRows, draw_pieces, mirrors};
 
-/// How many words `cs_pick_args` of [`pick_pieces`] writes: the workgroups for each size.
-pub const PICK_WORK_WORDS: u64 = PIECE_SIZES as u64 * 3;
+/// How many words `cs_pick_args` of [`pick_pieces`] writes: the workgroups for each draw.
+pub const PICK_WORK_WORDS: u64 = PIECE_DRAWS as u64 * 3;
 
 /// Binding 18 of [`pick_pieces`].
 #[repr(C)]
@@ -58,7 +58,7 @@ pub fn picked_at(clip_from_world: Mat4, ndc: Vec2, depth: f32) -> Vec3 {
 /// - 20 [`PICK_WORK_WORDS`], which `cs_pick_args` writes, a single invocation,
 /// - 21 the draws from binding 12 of `hand_over`.
 ///
-/// `cs_pick` runs once for each size of grid, indirect from binding 20, with the size as
+/// `cs_pick` runs once for each draw, indirect from binding 20, with its number as
 /// the first of four immediate words.
 pub fn pick_pieces(drawable: &Drawable, rows: PieceRows) -> Result<String, ShaderError> {
     let mut wgsl = draw_pieces(drawable, rows)?.vertex;

@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use godot::{
     classes::{
-        ArrayMesh, RenderingDevice, RenderingServer, ShaderMaterial, Texture2Drd,
+        RenderingDevice, RenderingServer, ShaderMaterial, Texture2Drd,
         rendering_device::{DataFormat, TextureUsageBits},
         rendering_server::ShadowCastingSetting,
     },
@@ -12,11 +12,12 @@ use godot::{
 };
 use oneiroi::{
     glam::{Affine3A, Mat4, Vec3},
-    material::{ColorSpace, Faces},
+    material::{ColorSpace, Faces, reads_coordinates},
     node::Drawable,
     shaders::{
-        CopyArgs, CullArgs, LodArgs, LodShader, MAX_LOD_LEVEL, PLACED_VALUE_WORDS, PLACES_ACROSS,
-        Place, ScatterArgs, Sight, around_of, eye_of,
+        COPY_CELLS, CopyArgs, CullArgs, GridChoice, Grids, GridsFor, Groups, LodArgs, LodShader,
+        MAX_LOD_LEVEL, NO_GRIDS, PIECE_GRIDS, PLACED_VALUE_WORDS, PLACES_ACROSS, Place,
+        ScatterArgs, Sight, around_of, eye_of,
         items::{DrawItem, ItemMaterial, JoinedShapes},
         share_of,
     },
@@ -25,7 +26,8 @@ use oneiroi::{
 };
 
 use super::{
-    ERROR, SHADOW_ERROR, ShownId,
+    ERRORS, ShownId,
+    grid::Meshes,
     images::Images,
     looks::Looks,
     passes::{Passes, Steps},
@@ -43,6 +45,9 @@ const MIN_PIXELS: f32 = 1.0;
 /// Copies fewer pixels across are thinned out where there are many, as in all hosts.
 const THIN_PIXELS: f32 = 6.0;
 const THIN_COPIES: u32 = 1 << 13;
+
+/// How many pixels high a view may be for the grids of whole copies to be the best ones.
+const MOST_PIXELS: f32 = 4096.0;
 
 /// What a frame is seen by.
 pub(super) struct View {
@@ -238,7 +243,7 @@ impl Group {
     pub fn show(
         &mut self,
         rd: &mut Gd<RenderingDevice>,
-        grids: &Gd<ArrayMesh>,
+        meshes: &Meshes,
         likeness: Likeness,
         members: &[Member<'_>],
     ) {
@@ -305,6 +310,40 @@ impl Group {
         let material = members[0].value.material.as_ref();
         self.images = material.map_or(Vec::new(), shader::images_of);
 
+        // A grid which bends an image has to be finer.
+        let laid = material.is_some_and(|material| reads_coordinates(&material.wgsl));
+        let detail = shapes.detail.map(|detail| detail.drawn_with(laid));
+        let elements = shapes.groups.iter().map(|[start, end]| end - start);
+        let groups = Groups {
+            count: shapes.groups.len() as u32,
+            elements: elements.sum::<u32>() / words,
+            slots: shapes.slots,
+        };
+        // Shadows have no side, see `shader::of`.
+        let one_sided = [self.faces == Faces::Front, false];
+        // Smaller ones are drawn larger, or not at all.
+        let smallest = THIN_PIXELS / (2.0 * reach(&shapes.spheres)).max(f32::MIN_POSITIVE);
+        // Larger ones reach so far beside what is seen that they are looked at, see
+        // `visible_list`.
+        let radii = shapes.spheres.iter().map(|sphere| sphere[3]);
+        let least = radii
+            .filter(|radius| *radius >= 0.0)
+            .fold(f32::INFINITY, f32::min);
+        let choice = GridChoice::Spread {
+            smallest,
+            largest: 0.75 * MOST_PIXELS / least,
+        };
+        let grids = [0, 1].map(|at| {
+            let wanted = GridsFor {
+                error: ERRORS[at],
+                most_steps: 1 << MAX_LOD_LEVEL,
+                most_cells: COPY_CELLS,
+                one_sided: one_sided[at],
+                choice,
+            };
+            detail.and_then(|detail| Grids::new(&detail, groups, wanted))
+        });
+
         let places = members.len() as u32;
         let copies = places * shapes.rows_each;
         // Some more than there are, so that not every new one needs new buffers.
@@ -322,6 +361,10 @@ impl Group {
             Some(rows) => rows.map(room),
             None => [room(shapes.rows_each); 2],
         };
+        let rooms = [0, 1].map(|at| Room {
+            grids: Meshes::grids(grids[at].as_ref()),
+            ..rooms[at]
+        });
         let fits = |surfaces: &[Surface; 2]| {
             let mut both = surfaces.iter().zip(&rooms);
             both.all(|(surface, room)| surface.room.fits(room))
@@ -338,7 +381,7 @@ impl Group {
                 (casts, ShadowCastingSetting::SHADOWS_ONLY),
             ];
             let surfaces =
-                surfaces.map(|(room, casts)| Surface::new(rd, grids, room, scenario, casts));
+                surfaces.map(|(room, casts)| Surface::new(rd, meshes, room, scenario, casts));
             for (surface, look) in surfaces.iter().zip(&mut self.materials) {
                 look.set_shader_parameter(shader::PIECES, &surface.texture().to_variant());
                 if let Some(scatter) = &surface.scatter {
@@ -350,7 +393,7 @@ impl Group {
         }
         self.likeness = likeness;
 
-        let detail = shapes.detail.and_then(|detail| detail.single_step());
+        let step = detail.and_then(|detail| detail.single_step());
         let values_offset = places * PLACE_WORDS;
         let args = CopyArgs {
             grids: [0; _],
@@ -362,8 +405,8 @@ impl Group {
             elements: 0,
             slots: shapes.slots,
             reach: reach(&shapes.spheres),
-            single_step_error: detail.map_or(-1.0, |step| step.error),
-            longest_line: detail.map_or(0.0, |step| step.longest_line),
+            single_step_error: step.map_or(-1.0, |step| step.error),
+            longest_line: step.map_or(0.0, |step| step.longest_line),
             numbered: 0,
             places_offset: 0,
             values_offset,
@@ -371,10 +414,16 @@ impl Group {
             full: 0,
             share: share_of(shapes.rows_each),
             quads: 0,
+            _padding: [0; 3],
             eye: [0.0; 4],
         };
-        for surface in self.surfaces.iter().flatten() {
-            surface.set_copies(rd, &args, &shapes.spheres);
+        let surfaces = self.surfaces.iter_mut().flatten().enumerate();
+        for (at, surface) in surfaces {
+            let args = CopyArgs {
+                rows: made.map_or(copies, |made| made[at]),
+                ..args
+            };
+            surface.set_copies(rd, args, grids[at], &shapes.spheres);
         }
         self.table.clear();
         self.table.resize(values_offset as usize, 0);
@@ -524,10 +573,9 @@ impl Group {
             true => eye_of(camera),
             false => [0.0; 4],
         };
-        let views = [
-            (camera, eye, ERROR),
-            (around_of(camera), [0.0; 4], SHADOW_ERROR),
-        ];
+        let around = around_of(camera);
+        let sights = [Sight::of(camera), Sight::around(around)];
+        let views = [(camera, eye, ERRORS[0]), (around, [0.0; 4], ERRORS[1])];
         let mut args = views.map(|(clip, eye, error)| LodArgs {
             view_projection: clip.to_cols_array_2d(),
             light: [0.0; 4],
@@ -572,15 +620,15 @@ impl Group {
         let steps = [&passes.camera, &passes.shadows];
         let shapes = &self.shapes;
         for (at, (surface, args)) in surfaces.iter_mut().zip(args).enumerate() {
+            let grid_scales = surface.grids.map_or(NO_GRIDS, |grids| grids.scales());
             surface.look(
                 rd,
                 &args,
                 &CullArgs {
                     view_projection: args.view_projection,
-                    // Small copies are looked at like all others: their pieces go to
-                    // Godot in an image, so a grid for a whole copy saves little.
-                    grid_scales: [-1.0; _],
+                    grid_scales,
                     most_looked_at: u32::MAX,
+                    finest_list: PIECE_GRIDS,
                     viewport: args.viewport,
                     // A value on its own is seen however small it is.
                     min_pixels: match shapes.rows_each > 1 {
@@ -598,8 +646,8 @@ impl Group {
                     places_offset: 0,
                     values_offset: self.values.len() as u32 * PLACE_WORDS,
                     rows_each: shapes.rows_each,
-                    _padding: 0,
-                    sight: Sight::of(Mat4::from_cols_array_2d(&args.view_projection)),
+                    _padding: [0; 3],
+                    sight: sights[at],
                 },
             );
             if let (Some(scatter), Some((spread, made))) = (&mut surface.scatter, self.scattered) {
@@ -608,12 +656,13 @@ impl Group {
                     rd,
                     &ScatterArgs {
                         view_projection: args.view_projection,
-                        grid_scales: [-1.0; _],
+                        grid_scales,
                         most_looked_at: u32::MAX,
+                        finest_list: PIECE_GRIDS,
                         viewport: args.viewport,
                         fade: scatter::FADE,
                         min_pixels: MIN_PIXELS,
-                        sight: Sight::of(Mat4::from_cols_array_2d(&args.view_projection)),
+                        sight: sights[at],
                         offset: spread.start,
                         elements: spread.elements,
                         capacity: made[at],
@@ -623,7 +672,7 @@ impl Group {
                         reach: reach(&shapes.spheres),
                         cells_capacity,
                         tiles_capacity,
-                        _padding: [0; 3],
+                        _padding: 0,
                     },
                 );
             }
@@ -655,9 +704,9 @@ impl Group {
         free(rd, &mut self.image);
     }
 
-    /// How many pieces of each size it draws, for the camera and for the shadows.
+    /// What [`Surface::drawn`] says, for the camera and for the shadows.
     #[cfg(feature = "check")]
-    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<Vec<u32>> {
+    pub fn drawn(&self, rd: &mut Gd<RenderingDevice>) -> Vec<Vec<[u32; 2]>> {
         let surfaces = self.surfaces.iter().flatten();
         surfaces.map(|surface| surface.drawn(rd)).collect()
     }

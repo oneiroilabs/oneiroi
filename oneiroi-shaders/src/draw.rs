@@ -199,16 +199,19 @@ fn element_count() -> u32 {{
 fn grid_patches(grid: u32) -> vec2<u32> {{
     let copies = visible_copies[1u + grid];
     let half = (grid + 1u) / 2u * copy_args.rows;
-    let first = half + select(copy_args.rows - copies, 0u, grid == 1u);
+    let first = half + select(0u, copy_args.rows - copies, (grid & 1u) == 0u);
     if (grid_is_quads(grid)) {{
         return vec2<u32>(first, copies);
     }}
     return vec2<u32>(first, copies) * copy_args.slots;
 }}
 
-// The steps of a grid, along and across.
+// The steps of a grid, along and across. Picked without an index: with one, the Vulkan
+// driver of AMD puts all of them into memory (scratch) in `cs_buckets`.
 fn grid_steps(grid: u32) -> vec2<u32> {{
-    let steps = copy_args.grids[grid];
+    let four = select(copy_args.grids[0], copy_args.grids[1], grid >= 4u);
+    let two = select(four.xy, four.zw, (grid & 2u) != 0u);
+    let steps = select(two.x, two.y, (grid & 1u) != 0u);
     return vec2<u32>(steps & 0xffffu, steps >> 16u);
 }}
 
@@ -550,7 +553,7 @@ pub fn cull(culled: Culled) -> Result<String, ShaderError> {
 
 /// [`cull`] for [`Culled::Placed`] copies which cast shadows into what the camera sees:
 /// only those too small to see are left out, as `view_projection` is
-/// [`around_of`](super::around_of) the camera. Those thinned out are the same the
+/// [`around_of`](super::around_of) the camera, and `sight` [`Sight::around`] that. Those thinned out are the same the
 /// camera sees fewer of, so that their shadows fit them.
 pub fn cull_around() -> Result<String, ShaderError> {
     let wgsl = cull_with(Culled::Placed, AROUND, SEEN_FROM_ALL_SIDES);
@@ -559,9 +562,10 @@ pub fn cull_around() -> Result<String, ShaderError> {
 }
 
 /// How `cs_cull` finds how far away a copy is, `depth`, and `across`, how much of half
-/// the height of the screen something of length 1 takes at a depth of 1, and whether all
-/// of the copy is `in_front`. Without perspective everything is at a depth of 1.
-const SEEN_FROM_FRONT: &str = "    if (outside(seen_at, radius)) {
+/// the height of the screen something of length 1 takes at a depth of 1, whether all
+/// of the copy is `in_front`, and `seen_at` for `visible_list`. Without perspective everything is at a depth of 1.
+const SEEN_FROM_FRONT: &str = "    let seen_at = sight_of(center);
+    if (outside(seen_at, radius)) {
         return none;
     }
     // How large it is on screen, where its center is in front.
@@ -569,6 +573,7 @@ const SEEN_FROM_FRONT: &str = "    if (outside(seen_at, radius)) {
     let across = args.sight.lengths.y;
     let in_front = depth > radius * args.sight.lengths.z;";
 const SEEN_FROM_ALL_SIDES: &str = "    let depth = around_away(args.view_projection, center);
+    let seen_at = vec3<f32>(0.0, 0.0, depth);
     let across = args.sight.lengths.y;
     let in_front = depth > radius;";
 
@@ -583,7 +588,6 @@ const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;
 {VISIBLE}
 fn visible_of(center: vec3<f32>, radius: f32, scale: f32, place: f32) -> Visible {{
     let none = Visible(NOT_VISIBLE, 0.0);
-    let seen_at = sight_of(center);
 {sight}
     var size = 1.0;
     if (in_front) {{
@@ -740,8 +744,9 @@ fn cull_inputs(out: &mut String, row: &TypeInfo) {
         "{FRUSTUM}
 struct CullArgs {{
     view_projection: mat4x4<f32>,
-    grid_scales: vec3<f32>,
+    grid_scales: array<vec4<f32>, 2>,
     most_looked_at: u32,
+    finest_list: u32,
     viewport: vec2<f32>,
     min_pixels: f32,
     rows_offset: u32,
@@ -800,8 +805,9 @@ struct BlockChunks {{
 struct BlockArgs {{
     view_projection: mat4x4<f32>,
     sight: Sight,
-    grid_scales: vec3<f32>,
+    grid_scales: array<vec4<f32>, 2>,
     most_looked_at: u32,
+    finest_list: u32,
     viewport: vec2<f32>,
     min_pixels: f32,
     thin_pixels: f32,
@@ -822,7 +828,7 @@ struct BlockArgs {{
     outer_list: u32,
     outer_room: u32,
     opened: u32,
-    chunks: BlockChunks,
+    @align(16) chunks: BlockChunks,
 }}
 
 @group(0) @binding(1) var<uniform> args: BlockArgs;"
