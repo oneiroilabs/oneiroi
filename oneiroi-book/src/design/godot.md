@@ -68,7 +68,8 @@ the ones of our renderer. What differs is how their result gets to a draw.
   - Three grids with powers of two, as our own renderer has them, made 2560×1440 of the
     meadow 52% more triangles than looking at each patch, because a copy which needs 5
     cells got 16. That cost more on the GPU than the compute passes saved while nothing
-    moved (`benchmarks/godot.md`). With five grids of any steps it is 21% more. Five grids
+    moved (`benchmarks/godot.md`). With five grids of any steps it is 21% more, and faster than before also while nothing
+    moves. Five grids
     with powers of two are no better than three, and eight of any steps only 3% better than
     five, for three more draws of every surface.
 - **Surfaces and pieces are read from images.** A spatial shader can't bind a storage

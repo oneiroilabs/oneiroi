@@ -10,6 +10,34 @@ prototype are in `oneiroi-godot-spike/project` on the branch
 RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release, the clock held. Medians in ms, builds
 taking turns. Before is `24c0430`.
 
+### With five grids of any steps (`ead461f`)
+
+3 rounds. The meadow's frames spread by up to 0.09 between starts and its passes by 0.03, those of
+the others by 0.01 and 0.004. "Detail" is not part of the viewport.
+
+| | Driver | Frame | GPU viewport | CPU viewport | Detail | Depth | Shadow maps | Opaque |
+|---|---|---|---|---|---|---|---|---|
+| Meadow, moving | Vulkan | 17.30 → 11.05 | 10.67 → 10.34 | 0.250 → 0.307 | 6.37 → 0.45 | 1.78 → 2.08 | 4.59 → 4.14 | 4.17 → 4.00 |
+| | D3D12 | 17.38 → 11.20 | 10.57 → 10.10 | 0.249 → 0.304 | 6.42 → 0.68 | 1.75 → 1.95 | 4.53 → 3.98 | 4.11 → 3.98 |
+| Meadow, still | Vulkan | 10.89 → 10.52 | 10.68 → 10.31 | 0.246 → 0.303 | - | 1.84 → 2.07 | 4.57 → 4.12 | 4.16 → 4.01 |
+| | D3D12 | 10.82 → 10.25 | 10.56 → 10.06 | 0.255 → 0.300 | - | 1.75 → 1.94 | 4.52 → 3.98 | 4.10 → 3.96 |
+| Palace, moving | Vulkan | 1.478 → 1.444 | 1.103 → 1.140 | 0.195 → 0.238 | 0.177 → 0.109 | 0.133 → 0.134 | 0.265 → 0.276 | 0.573 → 0.634 |
+| | D3D12 | 1.797 → 1.782 | 1.265 → 1.313 | 0.215 → 0.261 | 0.184 → 0.120 | 0.125 → 0.136 | 0.276 → 0.323 | 0.712 → 0.705 |
+| 500 spheres | Vulkan | 0.983 → 0.971 | 0.755 → 0.739 | 0.072 → 0.076 | 0.060 → 0.065 | 0.109 → 0.113 | 0.153 → 0.152 | 0.364 → 0.339 |
+| | D3D12 | 1.132 → 1.137 | 0.850 → 0.859 | 0.079 → 0.070 | 0.072 → 0.076 | 0.109 → 0.114 | 0.148 → 0.148 | 0.441 → 0.446 |
+| 500 spheres, coloured | Vulkan | 0.997 → 0.978 | 0.769 → 0.746 | 0.068 → 0.075 | 0.060 → 0.064 | 0.109 → 0.113 | 0.153 → 0.153 | 0.377 → 0.344 |
+| | D3D12 | 1.140 → 1.151 | 0.864 → 0.874 | 0.072 → 0.074 | 0.073 → 0.076 | 0.109 → 0.114 | 0.148 → 0.148 | 0.454 → 0.460 |
+
+| | Instances, camera | Triangles, camera | Instances, shadows | Triangles, shadows |
+|---|---|---|---|---|
+| Meadow | 431,412 → 139,198 | 2,809,620 → 3,396,228 | 444,992 → 125,886 | 1,931,264 → 2,258,162 |
+| Palace | 1265 → 588 | 142,316 → 140,490 | 6280 → 603 | 107,984 → 117,416 |
+
+- The depth pass of the meadow is the only one there which is slower: its 587,000 more triangles.
+- The CPU takes 0.05 ms more for the draws, 260 instead of 195 in the meadow.
+- Our own renderer, whose culling reads the same uniforms, takes as long as before: whole frames of
+  the meadow, palace, forest and city are within 0.2%.
+
 ### With three grids of steps, powers of two (`166e9ec`)
 
 | | Driver | Frame | GPU viewport | CPU viewport | Detail | Depth | Shadow maps | Opaque |

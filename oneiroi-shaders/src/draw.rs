@@ -206,9 +206,12 @@ fn grid_patches(grid: u32) -> vec2<u32> {{
     return vec2<u32>(first, copies) * copy_args.slots;
 }}
 
-// The steps of a grid, along and across.
+// The steps of a grid, along and across. Picked without an index: with one, the Vulkan
+// driver of AMD puts all of them into memory (scratch) in `cs_buckets`.
 fn grid_steps(grid: u32) -> vec2<u32> {{
-    let steps = copy_args.grids[grid / 4u][grid % 4u];
+    let four = select(copy_args.grids[0], copy_args.grids[1], grid >= 4u);
+    let two = select(four.xy, four.zw, (grid & 2u) != 0u);
+    let steps = select(two.x, two.y, (grid & 1u) != 0u);
     return vec2<u32>(steps & 0xffffu, steps >> 16u);
 }}
 
