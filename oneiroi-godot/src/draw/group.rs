@@ -371,7 +371,7 @@ impl Group {
             let groups = shapes.spheres.len().next_power_of_two() as u32;
             [0, 1].map(|at| {
                 let grids = Meshes::grids(grids[at].as_ref());
-                Room::of_block(&block, shapes.slots, self.split, groups, grids)
+                Room::of_block(&block, shapes.slots, self.split, groups, grids, at)
             })
         });
         self.block = looked_at.map(|rooms| rooms.map(|(_, looked_at)| looked_at));

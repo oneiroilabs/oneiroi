@@ -148,7 +148,7 @@ impl BlockRoom {
     pub fn grown(&self) -> Self {
         let grown = |count: u32| count + count / 4;
         Self {
-            copies: self.copies.next_power_of_two(),
+            copies: self.copies.next_multiple_of(1 << 14),
             units: grown(self.units),
             outer: grown(self.outer),
             opened: grown(self.opened),

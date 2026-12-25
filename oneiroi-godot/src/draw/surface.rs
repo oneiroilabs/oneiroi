@@ -32,12 +32,23 @@ const MOST_SPLIT: u64 = 1 << 16;
 /// nothing reads, and there is no way around that. One in three dimensions has 48.
 pub(super) const MOST_PIECES: u64 = 1 << 18;
 
+/// How many copies of a block are drawn as a whole at most, for the camera and for the
+/// shadows: a wall of bricks is only closed if enough of them stay. Each takes 88 bytes, as
+/// nothing is kept of its patches.
+const MOST_WHOLE: [u32; 2] = [3 << 17, 3 << 16];
+
+/// How many patches of a block are looked at one by one at most.
+const MOST_LOOKED_AT: u32 = 1 << 16;
+
 /// How much a surface has room for.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Room {
     /// How many patches there are in all, seen or not.
     pub patches: u32,
     pub split: u32,
+    /// How many pieces there are besides, each a copy of a block as a whole. Others take
+    /// room of their patches.
+    pub whole: u32,
     /// How many copies there are.
     pub copies: u32,
     pub groups: u32,
@@ -60,6 +71,7 @@ impl Room {
         Self {
             patches: patches as u32,
             split: split as u32,
+            whole: 0,
             copies,
             groups,
             scattered: false,
@@ -70,27 +82,35 @@ impl Room {
 
     /// For copies which are places of a block, however many there are: `slots` patches
     /// each. Most of the room is for whole copies if there are grids to draw them with, and
-    /// as many as fit into the rest have their patches looked at. Returns how many.
+    /// only a few have their patches looked at. Returns how many. `which` is 0 for the
+    /// camera and 1 for the shadows.
     pub fn of_block(
         block: &blocks::Block,
         slots: u32,
         splits: bool,
         groups: u32,
         grids: u32,
+        which: usize,
     ) -> (Self, u32) {
-        let slots = slots.max(1);
-        let looked_at = |pieces: u64| (pieces as u32 / slots).max(1);
-        let (whole, looked_at) = match grids {
-            0 => (0, looked_at(MOST_PIECES)),
-            _ => (MOST_PIECES / 4 * 3, looked_at(MOST_PIECES / 4)),
+        let looked_at = |pieces: u32| (pieces / slots.max(1)).max(1);
+        let (most, looked_at) = match grids {
+            0 => {
+                let all = looked_at(MOST_PIECES as u32);
+                (all, all)
+            }
+            _ => {
+                let looked_at = looked_at(MOST_LOOKED_AT);
+                (MOST_WHOLE[which].max(looked_at), looked_at)
+            }
         };
-        let needs = block.room((whole as u32).max(looked_at));
+        let needs = block.room(most);
         let looked_at = looked_at.min(needs.copies);
-        let mut patches = u64::from(looked_at) * u64::from(slots);
-        if grids > 0 {
-            patches += u64::from(needs.copies);
-        }
+        let patches = u64::from(looked_at) * u64::from(slots);
         let room = Self {
+            whole: match grids {
+                0 => 0,
+                _ => needs.copies,
+            },
             grids,
             block: Some(needs),
             ..Self::new(patches, splits, needs.copies, groups)
@@ -106,6 +126,10 @@ impl Room {
         let block = block.grown();
         Self {
             patches: self.patches.next_power_of_two().min(MOST_PIECES as u32),
+            whole: match self.whole {
+                0 => 0,
+                _ => block.copies,
+            },
             copies: block.copies,
             block: Some(block),
             ..self
@@ -118,6 +142,7 @@ impl Room {
         let each = [
             (self.patches, room.patches),
             (self.split, room.split),
+            (self.whole, room.whole),
             (self.copies, room.copies),
             (self.groups, room.groups),
         ];
@@ -134,8 +159,13 @@ impl Room {
                 .all(|(has, needs)| (*needs..=needs.saturating_mul(4)).contains(has))
     }
 
-    fn pieces(&self) -> u32 {
+    /// How many are looked at one by one.
+    fn looked_at(&self) -> u32 {
         self.patches + self.split
+    }
+
+    fn pieces(&self) -> u32 {
+        self.looked_at() + self.whole
     }
 }
 
@@ -221,8 +251,8 @@ impl Surface {
         let pieces = room.pieces();
         let buffers = Buffers {
             args: rd.uniform_buffer_create(size_of::<LodArgs>() as u32),
-            records: storage(rd, u64::from(pieces) * LOD_RECORD_WORDS),
-            order: storage(rd, u64::from(pieces)),
+            records: storage(rd, u64::from(room.looked_at()) * LOD_RECORD_WORDS),
+            order: storage(rd, u64::from(room.looked_at())),
             state: storage(rd, LOD_STATE_WORDS),
             views: storage(rd, LOD_VIEWS_WORDS),
             dispatch: indirect(rd, LOD_VIEWS_WORDS),
