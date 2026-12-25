@@ -9,7 +9,7 @@ use godot::{
 use oneiroi::{
     glam::{Mat4, Vec2},
     node::Drawable,
-    shaders::{PICK_WORK_WORDS, PIECE_SIZES, PickArgs, PieceRows, pick_pieces, picked_at},
+    shaders::{PICK_WORK_WORDS, PIECE_DRAWS, PickArgs, PieceRows, pick_pieces, picked_at},
 };
 
 use super::{
@@ -188,9 +188,9 @@ impl Picker {
         for group in &dispatched {
             rd.compute_list_bind_compute_pipeline(list, group.passes[1].pipeline);
             rd.compute_list_bind_uniform_set(list, group.sets[1], 0);
-            for size in 0..PIECE_SIZES {
-                set_size(rd, list, size);
-                rd.compute_list_dispatch_indirect(list, group.indirect, size * 12);
+            for draw in 0..PIECE_DRAWS {
+                set_draw(rd, list, draw);
+                rd.compute_list_dispatch_indirect(list, group.indirect, draw * 12);
             }
         }
         rd.compute_list_end();
@@ -228,8 +228,8 @@ impl Picker {
     }
 }
 
-fn set_size(rd: &mut Gd<RenderingDevice>, list: i64, size: u32) {
-    let words = [size, 0, 0, 0];
+fn set_draw(rd: &mut Gd<RenderingDevice>, list: i64, draw: u32) {
+    let words = [draw, 0, 0, 0];
     let bytes = PackedByteArray::from(bytemuck::cast_slice::<u32, u8>(&words));
     rd.compute_list_set_push_constant(list, &bytes, bytes.len() as u32);
 }

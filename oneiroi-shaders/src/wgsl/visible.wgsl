@@ -2,13 +2,13 @@
 // for each grid of steps small copies are drawn with, see `Grids`. Which copies
 // go where is only known once all are culled, so nothing says where a list could
 // start. But two of them fill the same buffer from both ends and never meet, as
-// each copy is in one list, and four fill two such buffers one behind the other,
-// each with `rows` places. What is drawn finds a list without any gap in it.
+// each copy is in one list, and the next two fill another such buffer behind it, each
+// with `rows` places. What is drawn finds a list without any gap in it.
 
 // Which list a copy goes to of which `radius` around its center is a sphere, `size`
 // times as large as its shape: 0 if its patches have to be looked at. Those which
 // reach far beside what the camera sees are, since that leaves out what is there.
-// `at` is the `sight_of` its center.
+// `at` is the `sight_of` its center, or `(0, 0, away)` for what casts shadows.
 fn visible_list(at: vec3<f32>, radius: f32, size: f32) -> u32 {
     let nearest = at.z - radius * args.sight.lengths.z;
     let beside = abs(at.xy) + radius * args.sight.lengths.xy;
@@ -18,8 +18,10 @@ fn visible_list(at: vec3<f32>, radius: f32, size: f32) -> u32 {
     // Pixels for a unit of the shape where it is nearest, with room for rounding.
     let scale = size * args.sight.lengths.y * 0.5 * args.viewport.y / nearest * 1.001;
     // From few steps to many, so each grid which is not enough counts as one.
-    let short = dot(vec3<u32>(vec3<f32>(scale) > args.grid_scales), vec3<u32>(1u));
-    return select(short + 1u, 0u, short == 3u);
+    // Where there are fewer the last one is there again, so none is enough or one of them is.
+    let few = dot(vec4<u32>(vec4<f32>(scale) > args.grid_scales[0]), vec4<u32>(1u));
+    let short = few + dot(vec4<u32>(vec4<f32>(scale) > args.grid_scales[1]), vec4<u32>(1u));
+    return select(short + 1u, 0u, short == 8u);
 }
 
 // Which list a copy goes to and at how many times its size it is drawn, where
@@ -29,7 +31,7 @@ struct Visible {
     size: f32,
 }
 
-const VISIBLE_LISTS: u32 = 4u;
+const VISIBLE_LISTS: u32 = VISIBLE_HEADER;
 const NOT_VISIBLE: u32 = VISIBLE_LISTS;
 
 // How many places a workgroup takes in each list, and which is its first. All of
@@ -63,10 +65,10 @@ fn visible_put(row: u32, wanted: Visible, taken: u32, rows: u32) {
     var list = wanted.list;
     var count = taken;
     if (list == 0u && count >= args.most_looked_at) {
-        list = 3u;
-        count = atomicAdd(&visible[3], 1u);
+        list = args.finest_list;
+        count = atomicAdd(&visible[list], 1u);
     }
-    // Lists 0 and 1 share the first buffer, 2 and 3 the second.
+    // Lists 0 and 1 share the first buffer, 2 and 3 the second, and so on.
     let half = (list >> 1u) * rows;
     let place = half + select(count, rows - 1u - count, (list & 1u) == 1u);
     atomicStore(&visible[VISIBLE_HEADER + place * 2u], row);

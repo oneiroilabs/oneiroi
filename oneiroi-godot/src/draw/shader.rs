@@ -9,7 +9,7 @@ use oneiroi::{
         TextureFilter, TextureWrap, default_material, sampler_of,
     },
     node::Drawable,
-    shaders::{PIECE_SIZES, PieceRows, draw_pieces, items::ItemMaterial},
+    shaders::{PIECE_DRAWS, PieceRows, draw_pieces, items::ItemMaterial},
     wgsl::ShaderError,
 };
 
@@ -153,8 +153,8 @@ pub fn of(
 /// The spatial shader which draws `drawable` with `material`.
 ///
 /// A vertex says in `VERTEX` which cell of its grid it is of, which corner of that
-/// it is, and how many cells the grid has, see [`PIECE_SIZES`]: every instance is a
-/// piece of the surface of the size, in the order of the image of pieces.
+/// it is, and which draw it is for, see [`PIECE_DRAWS`]: every instance is a piece of
+/// the surface or a whole copy, in the order of the image of pieces.
 pub fn spatial(
     drawable: &Drawable,
     rows: PieceRows,
@@ -210,7 +210,7 @@ varying flat uint at_look;
 
 {functions}
 void vertex() {{
-    // The size comes from the mesh: with D3D12 an instance does not know at which
+    // Which draw it is comes from the mesh: with D3D12 an instance does not know at which
     // one its draw starts.
     uvec3 at = uvec3(VERTEX + 0.5);
     VertexOutput point = piece_vertex(at.z, uint(INSTANCE_ID), at.x, at.y);
@@ -256,7 +256,7 @@ fn functions(
     rows: PieceRows,
     material: &Material<'_>,
 ) -> Result<String, ShaderError> {
-    const { assert!(PIECE_SIZES < 256) };
+    const { assert!(PIECE_DRAWS < 256) };
     let mut wgsl = draw_pieces(drawable, rows)?.vertex;
     let _ = writeln!(
         wgsl,

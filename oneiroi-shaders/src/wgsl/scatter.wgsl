@@ -343,7 +343,7 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
         hash,
     );
     let number = candidate.hash;
-    let list = visible_list(sight_of(frame.position), radius, abs(scale));
+    let list = visible_list(scatter_at(frame.position), radius, abs(scale));
     for (var g = 0u; g < args.groups; g++) {
         write_row(first + g, rotation, frame.position, scale, g, number + g);
     }
