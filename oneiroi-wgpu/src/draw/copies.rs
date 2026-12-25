@@ -239,7 +239,7 @@ impl<'a> Copied<'a> {
                 let block = rows - inner;
                 // Without a detail of their own, they are not thinned out either.
                 let most = match auto {
-                    true => *MOST_SEEN,
+                    true => MOST_SEEN,
                     false => Copies::MOST,
                 };
                 // Those a view puts together have a row there each, and every copy of one of

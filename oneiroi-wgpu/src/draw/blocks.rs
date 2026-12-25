@@ -33,10 +33,7 @@ use crate::background::PipelineCache;
 /// with four words for each and the header of the lists. A picture of 2560 by 1440 is
 /// covered more than twice by as many copies of the 6 pixels they are thinned out from
 /// without that.
-pub(super) static MOST_SEEN: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
-    let bits = std::env::var("ROOM_BITS").map_or(19, |bits| bits.parse().unwrap());
-    (1u32 << bits) - 1
-});
+pub(super) const MOST_SEEN: u32 = (1 << 19) - 1;
 
 /// How many times 64 units in outer places a view looks at, of places which are in places
 /// themselves: 4 MiB, and as many units as fit into a view many times over.
