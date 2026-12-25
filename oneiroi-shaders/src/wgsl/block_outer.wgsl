@@ -86,8 +86,7 @@ fn cs_open(
     if (at >= args.units) {
         return;
     }
-    work.list[at * 2u] = unit;
-    work.list[at * 2u + 1u] = bitcast<u32>(seen.pixels);
+    list_unit(at, unit, seen.pixels);
     atomicAdd(&work.bins[bin], 1u);
 }
 
