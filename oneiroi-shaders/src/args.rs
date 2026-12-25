@@ -326,7 +326,7 @@ pub const BLOCK_BINS: u32 = 64;
 
 /// How many words of what [`cull_blocks`](super::cull_blocks) keeps between its steps are
 /// zero before, and are there besides its list.
-pub const BLOCK_CLEARED: u64 = 9 + BLOCK_BINS as u64;
+pub const BLOCK_CLEARED: u64 = 10 + BLOCK_BINS as u64;
 
 /// How many words the list of [`cull_blocks`](super::cull_blocks) takes for `units` units
 /// if `room` copies are drawn at most.

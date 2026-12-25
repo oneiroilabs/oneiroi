@@ -32,7 +32,7 @@ fn cs_outer(
     if (at < args.outer_room) {
         work.list[args.outer_list + at] = index;
         atomicAdd(&work.outer_units, min(args.inner_units - group * 64u, 64u));
-        ask_for(0u, at + 1u);
+        ask_for(at + 1u);
     }
 }
 
