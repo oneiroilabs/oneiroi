@@ -339,7 +339,8 @@ at a held clock, against the same places folded:
 | Inside | 11.81 ms | 11.11 ms |
 | From above, culling only | 9.32 ms | 5.78 ms |
 
-From above every brick is too small to be drawn, so that is what it takes to find out.
+From above every brick was too small to be drawn then, so that is what it took to find
+out. Now [they do not vanish](#fixed-room-for-what-is-seen).
 
 *Outer* takes 4 µs of that. *Fit* and *Spread* take 23 to 36 µs more than before, *Units* and
 *Copies* milliseconds less. A value with fewer places than that is folded: a billion bricks
@@ -358,7 +359,7 @@ more are seen it thins them out until they fit. Four passes do that:
 2. **Fit.** From these counts follows how many copies stay. 64 threads try 64 ways to
    thin them out, from the most copies to the fewest, and the picture takes the first
    which fits, in between two of them so that nothing jumps. While all fits it is as ever:
-   from 6 pixels on, and to a sixteenth at least.
+   from 6 pixels on, and to a sixteenth at least while those can be seen.
 3. **Spread.** Units are cut into groups of 64 copies. A near one has all its clusters. A
    far one has as many groups as copies of it stay, and **the others are never read**.
    Up to 16 copies of a far one are no group but listed one by one, or most threads of a
@@ -383,6 +384,25 @@ more are seen it thins them out until they fit. Four passes do that:
   On an RX 7800 XT a billion bricks from above take 2.9 instead of 7.1 ms, as few copies
   of many blocks no longer take a workgroup each. From inside they take 13.7 instead of
   11.7 ms: the near bricks which were missing are drawn again. Forests stay the same.
+- **What is too small does not vanish.** Of rows without places a sixteenth stays at
+  least, four times as large, so below a quarter of a pixel they are gone. From far above
+  that was all of a city at once, bare ground where every house was a third of a pixel.
+  Here those which stay are 1.5 pixels at least, and as many as cover the same: there can
+  only be as many as fill the picture. A test sees the same part covered down to copies of
+  a hundredth of a pixel. It ends at a thousandth.
+  The city above shows as one again, in 2.1 ms, and a billion bricks from above take
+  2.6 instead of 2.9 ms. Only the largest forest from above takes 2% longer, with leaves
+  which were left out before. In motion such a city may shimmer, as each house has a
+  brick or none.
+- **Twice the room is no answer for all.** It closes gaps in walls some houses away, but
+  also draws more leaves nobody can tell apart:
+
+  | RX 7800 XT, held clock | 2^19 | 2^20 | 2^21 |
+  |---|---:|---:|---:|
+  | Billion bricks, inside | 13.6 ms | 10.5 ms | 14.0 ms |
+  | 9.4 million bricks, inside | 7.2 ms | 6.9 ms | 7.5 ms |
+  | 100 by 100 trees of each kind, across | 4.9 ms | 7.3 ms | 8.1 ms |
+  | The same from above | 3.2 ms | 3.3 ms | 3.3 ms |
 - **The rows of each 64 are mixed.** Ranks are evenly apart along the rows, and bricks are
   laid in rows of their own: together those made diagonal stripes of missing ones. So
   each cluster of a unit has its rows in another order, which can be turned around like

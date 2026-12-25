@@ -37,7 +37,7 @@ fn thinned_out(place: f32, pixels: f32) -> bool {
 // `thin_pixels` across. A bit more than all where it starts, so that the last
 // ones are grown in by then.
 fn thin_part(pixels: f32) -> f32 {
-    return thin_part_of(pixels, thin_pixels(), thin_least());
+    return thin_part_of(pixels, thin_pixels(), thin_least(pixels));
 }
 
 fn thin_part_of(pixels: f32, from_pixels: f32, least: f32) -> f32 {

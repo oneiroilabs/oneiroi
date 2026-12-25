@@ -322,7 +322,7 @@ static STEPS: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
 });
 
 /// How many sizes [`cull_blocks`](super::cull_blocks) tells apart.
-pub const BLOCK_BINS: u32 = 64;
+pub const BLOCK_BINS: u32 = 88;
 
 /// How many words of what [`cull_blocks`](super::cull_blocks) keeps between its steps are
 /// zero before, and are there besides its list.
