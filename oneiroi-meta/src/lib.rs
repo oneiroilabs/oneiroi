@@ -71,6 +71,36 @@ impl Hue {
         Hue::Stone,
     ];
 
+    /// Its shade 300 as red, green and blue of a screen: light enough to read on a dark
+    /// node, and still telling the hues apart.
+    pub fn rgb(self) -> [u8; 3] {
+        let rgb: u32 = match self {
+            Hue::Red => 0xfca5a5,
+            Hue::Orange => 0xfdba74,
+            Hue::Amber => 0xfcd34d,
+            Hue::Yellow => 0xfde047,
+            Hue::Lime => 0xbef264,
+            Hue::Green => 0x86efac,
+            Hue::Emerald => 0x6ee7b7,
+            Hue::Teal => 0x5eead4,
+            Hue::Cyan => 0x67e8f9,
+            Hue::Sky => 0x7dd3fc,
+            Hue::Blue => 0x93c5fd,
+            Hue::Indigo => 0xa5b4fc,
+            Hue::Violet => 0xc4b5fd,
+            Hue::Purple => 0xd8b4fe,
+            Hue::Fuchsia => 0xf0abfc,
+            Hue::Pink => 0xf9a8d4,
+            Hue::Rose => 0xfda4af,
+            Hue::Slate => 0xcbd5e1,
+            Hue::Gray => 0xd1d5db,
+            Hue::Zinc => 0xd4d4d8,
+            Hue::Neutral => 0xd4d4d4,
+            Hue::Stone => 0xd6d3d1,
+        };
+        [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8]
+    }
+
     /// The name in the palette, like `sky`.
     pub fn name(self) -> &'static str {
         match self {
