@@ -41,7 +41,12 @@ const MOST_LOOSE: u32 = 16u;
 
 // Copies may be thinned out to this part of them where there is no room for more. Less than
 // one of a unit is one of some units, see `offset_of`.
-const LEAST_OF_ALL: f32 = 1.0 / 65536.0;
+const LEAST_OF_ALL: f32 = 1.0 / 1048576.0;
+
+// So many pixels across are at least those which stay of far copies. With `THIN_LEAST` of
+// them alone they would get smaller again, and all of a city be gone from one step to the
+// next while it still covers much of the picture.
+const LEAST_DRAWN: f32 = 1.5;
 
 @group(0) @binding(5) var<storage, read_write> work: Work;
 @group(0) @binding(6) var<storage, read> clusters: array<Cluster>;
@@ -62,18 +67,23 @@ fn thin_pixels() -> f32 {
     return work.thin_pixels;
 }
 
-fn thin_least() -> f32 {
-    return work.thin_least;
+fn thin_least(pixels: f32) -> f32 {
+    return least_for(pixels, work.thin_least);
+}
+
+fn least_for(pixels: f32, least: f32) -> f32 {
+    let side = pixels / LEAST_DRAWN;
+    return max(min(least, (1.0 + THIN_GROWING) * side * side), LEAST_OF_ALL);
 }
 
 // Four bins for each time the size doubles. The last ones are for all which are larger.
 fn bin_of(pixels: f32) -> u32 {
-    return u32(clamp(floor(log2(max(pixels, 1e-6)) * 4.0) + 20.0, 0.0, f32(BINS - 1u)));
+    return u32(clamp(floor(log2(max(pixels, 1e-9)) * 4.0) + 44.0, 0.0, f32(BINS - 1u)));
 }
 
 // How large the largest copies of a bin are.
 fn bin_pixels(bin: u32) -> f32 {
-    return exp2((f32(bin) - 19.0) * 0.25);
+    return exp2((f32(bin) - 43.0) * 0.25);
 }
 
 // `value % args.chunks.rows`, for less than 2^22.
@@ -111,7 +121,7 @@ var<workgroup> left: atomic<u32>;
 const STEPS_FAR: f32 = 24.0;
 
 fn least_of(step: f32) -> f32 {
-    return max(THIN_LEAST * exp2(-0.5 * step), LEAST_OF_ALL);
+    return THIN_LEAST * exp2(-0.5 * min(step, STEPS_FAR));
 }
 
 fn pixels_of(step: f32) -> f32 {
@@ -119,7 +129,7 @@ fn pixels_of(step: f32) -> f32 {
 }
 
 fn part_of(pixels: f32, step: f32) -> f32 {
-    return min(thin_part_of(pixels, pixels_of(step), least_of(step)), 1.0);
+    return min(thin_part_of(pixels, pixels_of(step), least_for(pixels, least_of(step))), 1.0);
 }
 
 @compute @workgroup_size(64)
@@ -264,7 +274,7 @@ fn unmixed(row: u32, mixing: u32) -> u32 {
 // How far rank 0 of a unit is from staying always, against the next rank: so where less
 // than one copy of each unit stays on average, as many units have one as it takes.
 fn offset_of(unit: u32) -> f32 {
-    return (f32(pcg(unit) >> 16u) + 0.5) / 65536.0;
+    return (f32(pcg(unit) >> 8u) + 0.5) / 16777216.0;
 }
 
 @compute @workgroup_size(64)

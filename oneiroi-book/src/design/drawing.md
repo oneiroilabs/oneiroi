@@ -356,7 +356,7 @@ more are seen it thins them out until they fit. Four passes do that:
 2. **Fit.** From these counts follows how many copies stay. 64 threads try 64 ways to
    thin them out, from the most copies to the fewest, and the picture takes the first
    which fits, in between two of them so that nothing jumps. While all fits it is as ever:
-   from 6 pixels on, and to a sixteenth at least.
+   from 6 pixels on, and to a sixteenth at least while those can be seen.
 3. **Spread.** Units are cut into groups of 64 copies. A near one has all its clusters. A
    far one has as many groups as copies of it stay, and **the others are never read**.
    Up to 16 copies of a far one are no group but listed one by one, or most threads of a
@@ -376,6 +376,12 @@ more are seen it thins them out until they fit. Four passes do that:
   no larger. Only then the size they are thinned out from grows. First both changed
   together, and in a view of a billion bricks walls 35 m away lost half of theirs to
   what was a kilometre behind them.
+- **What is too small does not vanish.** Of rows without places a sixteenth stays at
+  least, four times as large, so below a quarter of a pixel they are gone. From far above
+  that was all of a city at once, bare ground where every house was a third of a pixel.
+  Here those which stay are 1.5 pixels at least, and as many as cover the same: there can
+  only be as many as fill the picture. A test sees the same part covered down to copies of
+  a hundredth of a pixel. It ends at a thousandth.
 - **The rows of each 64 are mixed.** Ranks are evenly apart along the rows, and bricks are
   laid in rows of their own: together those made diagonal stripes of missing ones. So
   each cluster of a unit has its rows in another order, which can be turned around like
