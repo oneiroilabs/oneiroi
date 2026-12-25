@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use colors::{Picker, Picking};
 use graphs::{Graphs, Panel};
@@ -50,6 +51,17 @@ const COLORS: [(&str, LodColors); 4] = [
     ("detail", LodColors::Detail),
     ("meshlets", LodColors::Meshlets),
     ("facing", LodColors::Facing),
+];
+
+/// How many frames a second the preview holds by drawing coarser while something moves.
+/// Without one it always draws as fine as can be seen.
+const RATES: [(&str, Option<u32>); 6] = [
+    ("as it comes", None),
+    ("30 fps", Some(30)),
+    ("60 fps", Some(60)),
+    ("120 fps", Some(120)),
+    ("165 fps", Some(165)),
+    ("240 fps", Some(240)),
 ];
 
 /// What a pane of the editor shows.
@@ -288,6 +300,8 @@ enum Message {
     Frame,
     /// How surfaces are coloured, by the name of one of [`COLORS`].
     Colors(String),
+    /// Picks one of [`RATES`].
+    Rate(String),
     /// Something about the file of the document.
     File(File),
     /// Takes the last step back.
@@ -504,6 +518,8 @@ struct Editor {
     /// What the last save, load or edit had to say.
     note: Option<String>,
     colors: LodColors,
+    /// How many frames a second the preview holds, one of [`RATES`].
+    rate: Option<u32>,
     edit_notes: bool,
     /// Whether the performance monitor is shown over the preview.
     monitor: bool,
@@ -644,6 +660,7 @@ impl Editor {
             frame: 0,
             note: None,
             colors: LodColors::Shaded,
+            rate: None,
             edit_notes: false,
             monitor: true,
             docs: HashMap::new(),
@@ -1093,6 +1110,7 @@ impl Editor {
                 | Message::Graphs(Graphs::Search(..) | Graphs::Typed(..) | Graphs::Keep)
                 | Message::Frame
                 | Message::Colors(..)
+                | Message::Rate(..)
                 | Message::GizmoDragged(..)
                 | Message::LightPicked(..)
                 | Message::Sky
@@ -1146,7 +1164,7 @@ impl Editor {
     /// the preview close up, quit.
     /// Screenshots are saved of the whole graph and of the close up.
     fn script(&mut self) -> Task<Message> {
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
         const PAN: u32 = 240;
         const ZOOM: u32 = 120;
         const DRAG: u32 = 120;
@@ -1409,6 +1427,11 @@ impl Editor {
             Message::Colors(name) => {
                 if let Some((_, colors)) = COLORS.iter().find(|(known, _)| *known == name) {
                     self.colors = *colors;
+                }
+            }
+            Message::Rate(name) => {
+                if let Some((_, rate)) = RATES.iter().find(|(known, _)| *known == name) {
+                    self.rate = *rate;
                 }
             }
             Message::Undo => {
@@ -1839,6 +1862,7 @@ impl Editor {
                 true => Metrics::Gpu,
                 false => Metrics::Off,
             },
+            budget: self.rate.map(|rate| Duration::from_secs(1) / rate),
         })
         .width(Fill)
         .height(Fill);
@@ -1886,9 +1910,23 @@ impl Editor {
             .iter()
             .find(|(_, colors)| *colors == self.colors)
             .map(|(name, _)| name.to_string());
+        let rates: Vec<String> = RATES.iter().map(|(name, _)| name.to_string()).collect();
+        let rate = RATES
+            .iter()
+            .find(|(_, rate)| *rate == self.rate)
+            .map(|(name, _)| name.to_string());
         let shows = row![
             style::body("Colours"),
             style::picker(picked, names, |name: &String| name.clone()).on_select(Message::Colors),
+            style::body("Frame rate"),
+            tooltip(
+                style::picker(rate, rates, |name: &String| name.clone()).on_select(Message::Rate),
+                style::floating(style::body(
+                    "Draws coarser while something moves, if it would be slower than this",
+                ))
+                .width(Length::Fit.max(320)),
+            )
+            .position(tooltip::Position::Top),
             checkbox(self.monitor)
                 .label("performance monitor")
                 .text_size(style::BODY)

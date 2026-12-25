@@ -380,7 +380,10 @@ pub fn lines(summary: &Summary, counts: &Counts, nodes: usize) -> [String; LINES
         Compute::CpuOnly => format!("{} ran on CPU (no kernels)", counts.ran),
     };
     let nodes = format!("nodes  {nodes} in graph, {ran}");
-    let draw = format!("draw   {}", counts.drawn_with.unwrap_or("-"));
+    let mut draw = format!("draw   {}", counts.drawn_with.unwrap_or("-"));
+    if counts.strain > 1.0 {
+        draw += &format!("  {:.2}x coarser", counts.strain);
+    }
     [frame, cpu, triangles, nodes, draw]
 }
 
@@ -657,6 +660,7 @@ mod test {
                     ran_on_gpu: 0,
                     compute: Compute::Gpu,
                     drawn_with: None,
+                    strain: 1.0,
                     triangles: None,
                 },
                 0
@@ -786,6 +790,7 @@ mod test {
             ran_on_gpu: 2,
             compute: Compute::Gpu,
             drawn_with: Some("mesh shaders"),
+            strain: 1.0,
             triangles: Some((20_480, 8)),
         };
         assert_eq!(
@@ -802,6 +807,7 @@ mod test {
             compute: Compute::CpuOnly,
             triangles: None,
             drawn_with: None,
+            strain: 1.25,
             ..counts
         };
         let idle = Summary {
@@ -812,7 +818,7 @@ mod test {
         assert_eq!(frame, "frame  idle, was 3.25 ms");
         assert_eq!(triangles, "tris   -");
         assert_eq!(nodes, "nodes  4 in graph, 3 ran on CPU (no kernels)");
-        assert_eq!(draw, "draw   -");
+        assert_eq!(draw, "draw   -  1.25x coarser");
     }
 
     #[test]
