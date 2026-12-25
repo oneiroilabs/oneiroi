@@ -362,20 +362,23 @@ pub struct CopyRow {
 ///
 /// Many copies of many copies are not written out: with
 /// `places` the value holds that many rows which each put a whole block somewhere, and
-/// behind them the rows of a single block. See [`CopyTable`].
+/// behind them the rows of a single block. With `outer` those places are in places
+/// themselves, whose rows are in front of theirs. See [`CopyTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CopyTotal {
-    /// Of all copies. `u32::MAX` if there are more: a billion bricks of a dozen elements
-    /// are drawn all the same, only nothing can repeat the brick for each of them.
     pub elements: u32,
     pub block_rows: u32,
     pub block_elements: u32,
     /// How many rows in front are the places of blocks, 0 if every copy has a row.
     pub places: u32,
+    /// How many rows in front of those are places of all of them together, 0 if each of
+    /// `places` is there once. Three levels are enough for any nesting: which ones are
+    /// folded together says Instance on Points.
+    pub outer: u32,
 }
 
 impl CopyTotal {
-    pub const WORDS: usize = 4;
+    pub const WORDS: usize = 5;
 
     /// Copies which are a single block.
     pub fn single(rows: u32, elements: u32) -> Self {
@@ -384,6 +387,7 @@ impl CopyTotal {
             block_rows: rows,
             block_elements: elements,
             places: 0,
+            outer: 0,
         }
     }
 
@@ -394,6 +398,7 @@ impl CopyTotal {
             block_rows: rows,
             block_elements: block.elements,
             places: 0,
+            outer: 0,
         }
     }
 
@@ -401,8 +406,15 @@ impl CopyTotal {
     pub fn copies(&self, rows: u32) -> u32 {
         match self.places {
             0 => rows,
-            places => places.saturating_mul(self.block_rows),
+            places => (self.outer.max(1))
+                .saturating_mul(places)
+                .saturating_mul(self.block_rows),
         }
+    }
+
+    /// How many rows are in front of those of the block.
+    pub fn place_rows(&self) -> u32 {
+        self.outer + self.places
     }
 
     pub fn words(&self) -> Vec<u32> {
@@ -411,6 +423,7 @@ impl CopyTotal {
             self.block_rows,
             self.block_elements,
             self.places,
+            self.outer,
         ]
     }
 
@@ -421,14 +434,18 @@ impl CopyTotal {
             block_rows: word(1),
             block_elements: word(2),
             places: word(3),
+            outer: word(4),
         }
     }
 }
 
 /// The rows of copies, whichever way they are kept, see [`CopyTotal::places`]: copy
-/// `index` is the one of row `index % block` in place `index / block`.
+/// `index` is the one of row `index % block` in place `index / block`. That is a row of
+/// `places`, or with `outer` place `index / block % places` in the outer one before it.
 #[derive(Debug, Clone, Copy)]
 pub struct CopyTable<'a> {
+    /// Where all of `places` are, if they are in places themselves.
+    pub outer: &'a [CopyRow],
     /// Where each block is. The [`first`](CopyRow::first) of a place is the first element
     /// of its block, its [`group`](CopyRow::group) means nothing.
     pub places: &'a [CopyRow],
@@ -438,15 +455,20 @@ pub struct CopyTable<'a> {
 
 impl<'a> CopyTable<'a> {
     pub fn new(rows: &'a [CopyRow], total: CopyTotal) -> Self {
+        let (outer, rows) = rows.split_at((total.outer as usize).min(rows.len()));
         let (places, rows) = rows.split_at((total.places as usize).min(rows.len()));
-        Self { places, rows }
+        Self {
+            outer,
+            places,
+            rows,
+        }
     }
 
     /// How many copies there are.
     pub fn len(&self) -> usize {
         match self.places {
             [] => self.rows.len(),
-            places => places.len() * self.rows.len(),
+            places => self.outer.len().max(1) * places.len() * self.rows.len(),
         }
     }
 
@@ -458,7 +480,14 @@ impl<'a> CopyTable<'a> {
     pub fn copy(&self, index: usize) -> CopyRow {
         match self.places {
             [] => self.rows[index],
-            places => places[index / self.rows.len()].put(&self.rows[index % self.rows.len()]),
+            places => {
+                let (place, row) = (index / self.rows.len(), index % self.rows.len());
+                let copy = places[place % places.len()].put(&self.rows[row]);
+                match self.outer {
+                    [] => copy,
+                    outer => outer[place / places.len()].put(&copy),
+                }
+            }
         }
     }
 
@@ -473,7 +502,7 @@ impl CopyRow {
         CopyRow {
             transform: self.transform.then(&row.transform),
             group: row.group,
-            // Goes around for more elements than can be counted, as on the GPU.
+            // More elements than a number counts are never made into any.
             first: self.first.wrapping_add(row.first),
         }
     }

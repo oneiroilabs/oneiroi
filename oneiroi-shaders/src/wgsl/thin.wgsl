@@ -37,7 +37,7 @@ fn thinned_out(place: f32, pixels: f32) -> bool {
 // `thin_pixels` across. A bit more than all where it starts, so that the last
 // ones are grown in by then.
 fn thin_part(pixels: f32) -> f32 {
-    return thin_part_of(pixels, thin_pixels(), thin_least());
+    return thin_part_of(pixels, thin_pixels(), thin_least(pixels));
 }
 
 fn thin_part_of(pixels: f32, from_pixels: f32, least: f32) -> f32 {
@@ -45,9 +45,10 @@ fn thin_part_of(pixels: f32, from_pixels: f32, least: f32) -> f32 {
     return max((1.0 + THIN_GROWING) * side * side, least);
 }
 
-// The place of copy `index` of those which have no order of their own.
+// The place of copy `index` of those which have no order of their own. Not `pcg(index)`: a
+// material colours copies by that number, and only those of some colours would stay.
 fn thin_place(index: u32) -> f32 {
-    return (f32(pcg(index) >> 8u) + 0.5) / 16777216.0;
+    return (f32(pcg(~index) >> 8u) + 0.5) / 16777216.0;
 }
 
 // What `(1 / x - 1)^2` adds up to, up to `x`.

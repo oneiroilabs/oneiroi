@@ -20,3 +20,13 @@ fn copy_sphere(t: Similarity, sphere: vec4<f32>) -> vec4<f32> {
     let center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
     return vec4<f32>(center, sphere.w * abs(t.scale) * 1.1 + 1e-4);
 }
+
+// Where the cluster of a block is in one of its places.
+fn cluster_at(cluster: Cluster, t: Similarity) -> Cluster {
+    let scale = abs(t.scale);
+    return Cluster(
+        quat_rotate(t.rotation, cluster.center) * t.scale + t.offset,
+        select(cluster.radius * scale + 1e-4, -1.0, cluster.radius < 0.0),
+        cluster.largest * scale + 1e-4,
+    );
+}

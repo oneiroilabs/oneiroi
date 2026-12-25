@@ -213,12 +213,41 @@ impl OneiroiInstance {
         true
     }
 
+    /// The property for the parameter `name`.
+    pub fn property(name: &str) -> String {
+        format!("{PREFIX}{name}")
+    }
+
+    /// The parameters which are set here.
+    pub fn set_params(&self) -> &BTreeMap<String, Variant> {
+        &self.set
+    }
+
+    /// [`OneiroiInstance::set_params`] which the graph has, as words.
+    pub fn set_words(&self) -> BTreeMap<String, Vec<u32>> {
+        let params = self.face.iter().flat_map(|face| &face.params);
+        params
+            .filter_map(|param| {
+                Some((param.name.clone(), param.words(self.set.get(&param.name)?)?))
+            })
+            .collect()
+    }
+
+    /// Sets the parameter `name`, if the graph has it.
+    pub fn put_words(&mut self, name: &str, words: &[u32]) {
+        let mut params = self.face.iter().flat_map(|face| &face.params);
+        let param = params.find(|param| param.name == name);
+        if let Some(value) = param.map(|param| param.variant(words)) {
+            self.set_param(name, value);
+        }
+    }
+
     fn has(&self, name: &str) -> bool {
         let mut params = self.face.iter().flat_map(|face| &face.params);
         params.any(|param| param.name == name)
     }
 
-    fn default_of(&self, name: &str) -> Option<Variant> {
+    pub fn default_of(&self, name: &str) -> Option<Variant> {
         let mut params = self.face.iter().flat_map(|face| &face.params);
         let param = params.find(|param| param.name == name)?;
         Some(param.default())

@@ -199,6 +199,7 @@ impl DrawStage {
             DrawSource::Scattered(scattered) => {
                 made = self.fit_scattering(preparing, scattered);
                 let copies = Copies {
+                    outer: 0,
                     rows: (&made.0, made.1),
                     places: 0,
                     shape: scattered.shape,

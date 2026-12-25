@@ -218,17 +218,34 @@ pub struct BlockArgs {
     /// The word the rows of the block start at in their page, and how many there are.
     pub rows_offset: u32,
     pub rows: u32,
-    /// The word the first place starts at in the same page.
+    /// The word the first place starts at in the same page: of those which are in places
+    /// themselves the first inner one.
     pub places_offset: u32,
     /// How many copies are drawn at most.
     pub room: u32,
     /// See [`CullArgs::slots`] and [`CullArgs::vertices`].
     pub slots: u32,
     pub vertices: u32,
-    /// How many chunks all places have together.
+    /// How many units there is room for: the chunks of all places, or fewer if those are in
+    /// places themselves.
     pub units: u32,
     /// How many clusters the block has: those of the chunks are behind them.
     pub clusters: u32,
+    /// Of places which are in places themselves, and zero of others: the word the first
+    /// outer one starts at, and how many there are.
+    pub outer_offset: u32,
+    pub outer: u32,
+    /// How many inner places there are, how many units those are together, and how many times 64 those are.
+    pub inner: u32,
+    pub inner_units: u32,
+    pub inner_groups: u32,
+    /// Which word of the list the ones which are seen start at, and how many there is room
+    /// for.
+    pub outer_list: u32,
+    pub outer_room: u32,
+    /// How many places there is room for in the rows of the view, which those of the block
+    /// are behind.
+    pub opened: u32,
     pub chunks: BlockChunks,
     pub _padding: [u32; 3],
 }
@@ -304,18 +321,26 @@ static STEPS: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
         .collect()
 });
 
+/// How many copies of one value a view draws at most, if they are places of a block:
+/// where more are seen, they are thinned out earlier. The number is what fits into 16 MiB,
+/// with four words for each and the header of the lists. Half of them of the 6 pixels they
+/// are thinned out from without that cover a picture of 2560 by 1440 more than twice, so
+/// `cs_fit` only takes more where large ones would be missing.
+pub const MOST_SEEN: u32 = (1 << 20) - 1;
+
 /// How many sizes [`cull_blocks`](super::cull_blocks) tells apart.
-pub const BLOCK_BINS: u32 = 64;
+pub const BLOCK_BINS: u32 = 88;
 
 /// How many words of what [`cull_blocks`](super::cull_blocks) keeps between its steps are
 /// zero before, and are there besides its list.
-pub const BLOCK_CLEARED: u64 = 5 + BLOCK_BINS as u64;
+pub const BLOCK_CLEARED: u64 = 10 + BLOCK_BINS as u64;
 
 /// How many words the list of [`cull_blocks`](super::cull_blocks) takes for `units` units
 /// if `room` copies are drawn at most.
 pub fn block_list_words(units: u32, room: u32) -> u64 {
-    let groups = u64::from(room.div_ceil(CLUSTER_COPIES)) + u64::from(units);
-    u64::from(units) * 2 + groups * 3
+    // Fewer than 17 copies are no group, but listed one by one.
+    let groups = room.div_ceil(CLUSTER_COPIES) + units.min(room.div_ceil(17));
+    (u64::from(room) + u64::from(units)) * 2 + u64::from(groups) * 3
 }
 
 /// What culling asks about every sphere, of the matrix which is the same for all: found
