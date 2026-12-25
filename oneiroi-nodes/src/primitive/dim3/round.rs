@@ -6,7 +6,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     cost,
     node::{GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
-    types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
+    types::{Bounds, DataType, Field, FieldType, Layout, Scalar, TypeInfo},
     wgsl, wgsl_words,
 };
 
@@ -617,6 +617,7 @@ node! {
             port PortDecl::new::<Cylinder>("surface").one();
         }
         cpu: cylinder_node,
+        bounds: |known| Some(standing(known.value(0, 0.0)?, known.value(1, 0.0)?)),
         gpu: &[GpuKernel {
             wgsl: wgsl!(ROUND_FACE, "
 fn cylinder(index: u32) -> Cylinder {
@@ -670,6 +671,10 @@ node! {
             port PortDecl::new::<Cone>("surface").one();
         }
         cpu: cone_node,
+        bounds: |known| {
+            let (bottom, top) = (known.value(0, 0.0f32)?, known.value(1, 0.0f32)?);
+            Some(standing(bottom.abs().max(top.abs()), known.value(2, 0.0)?))
+        },
         gpu: &[GpuKernel {
             wgsl: wgsl!(ROUND_FACE, "
 fn cone(index: u32) -> Cone {
@@ -702,6 +707,15 @@ fn cone(index: u32) -> Cone {
 
 fn words<T: bytemuck::Pod>(values: &[T]) -> Vec<u32> {
     bytemuck::cast_slice(values).to_vec()
+}
+
+/// The box around what stands on the origin, `radius` around `y`.
+fn standing(radius: f32, height: f32) -> Bounds {
+    let (radius, height) = (radius.abs(), height.abs());
+    Bounds {
+        min: Vec3::new(-radius, 0.0, -radius),
+        max: Vec3::new(radius, height, radius),
+    }
 }
 
 fn cylinder_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {

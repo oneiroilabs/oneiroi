@@ -333,6 +333,7 @@ pub fn register_surface<S: Surface>(registry: &mut NodeRegistry) {
         outputs: OUTPUTS,
         version: 2,
         cpu: tessellate::<S>,
+        bounds: Some(crate::bounds::as_given),
         gpu: &[],
     });
     registry.register_variant(&MESH, node);

@@ -3,7 +3,7 @@
 
 use crate::{
     engine::{
-        Engine, Executor,
+        Engine, Executor, bounds,
         keys::Keys,
         planner::{Planner, Scope},
     },
@@ -139,6 +139,7 @@ impl<E: Executor> Engine<E> {
         self.executor.execute(&mut self.store, &[]);
         for (index, parts) in parts.iter().enumerate() {
             self.executor.gather(&mut self.store, parts, outputs[index]);
+            bounds::of_parts(&mut self.store, parts, outputs[index]);
 
             // One group for what every run gave.
             let words = words[index];

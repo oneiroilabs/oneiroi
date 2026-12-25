@@ -5,6 +5,21 @@ first. Both commits built with `cargo build --release -p oneiroi-bench`, as
 `oneiroi-perf build` leaves out the optimization over all crates, and run with
 `--backends gpu`, starts taking turns.
 
+## 2026-12-24: boxes around values (#202)
+
+RX 7800 XT with Vulkan. `a132cee` (main) against `35d640b`, 3 starts each, clock free. What
+finding the box of every value costs, in ms, medians of the medians of each start.
+
+| Case | Executor | flush before | #202 | total before | #202 |
+|---|---|---:|---:|---:|---:|
+| town 64 × 4 | CPU | 6.07 | 6.67 | 7.63 | 8.28 |
+| | GPU | 6.35 | 6.05 | 8.30 | 7.87 |
+| town 256 × 4 | CPU | 47.08 | 48.93 | 56.00 | 57.53 |
+| | GPU | 44.98 | 45.41 | 55.11 | 55.12 |
+
+That is about 2.5 µs for each graph which ran, and 8% of the smaller town on the CPU, where the
+starts do not overlap. With the GPU, as in the editor and in Bevy, it is within how much the starts vary.
+
 ## 2026-12-24: joins share dispatches, and one wait for what the CPU reads (#189)
 
 RX 7800 XT with Vulkan, driver 26.12.1. `6d653f6` (main with the scenario

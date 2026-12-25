@@ -333,6 +333,12 @@ impl DrawStage {
         self.views.iter().any(|view| view.prepared.is_some())
     }
 
+    /// Whether anything is prepared to be drawn into view `index`.
+    pub fn is_prepared(&self, index: usize) -> bool {
+        let view = self.views.get(index);
+        view.is_some_and(|view| view.prepared.is_some())
+    }
+
     /// Draws nothing into view `index` until it is prepared again.
     pub fn clear_view(&mut self, index: usize) {
         if let Some(view) = self.views.get_mut(index) {
@@ -341,8 +347,10 @@ impl DrawStage {
         }
     }
 
-    /// Draws nothing into any view until something is prepared again.
+    /// Draws nothing into any view until something is prepared again. Takes the
+    /// shaders which were compiled by now, also if nothing is.
     pub fn clear(&mut self) {
+        self.receive_pipelines();
         for view in &mut self.views {
             view.prepared = None;
             view.lacks_shader = false;

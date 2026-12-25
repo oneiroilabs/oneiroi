@@ -13,12 +13,12 @@ use oneiroi::{
         scatter_words,
     },
     store::{ContentKey, Store},
-    types::{CopyRow, DataType, DistributeRecipe},
+    types::{Bounds, CopyRow, DataType, DistributeRecipe},
 };
 
 use crate::device::GodotExecutor;
 
-/// How far something reaches of which only the device knows how large it is.
+/// How far something reaches whose node can not say, and only the device knows.
 const UNKNOWN: f32 = 1000.0;
 
 /// What is known of the shapes which are drawn. Many values have the same one.
@@ -35,8 +35,7 @@ pub(super) struct Ready {
     /// The copies are made where they are drawn.
     pub scattered: Option<Spread>,
     pub summary: Arc<ShapeSummary>,
-    /// Center and radius.
-    pub bounds: (Vec3, f32),
+    pub bounds: Bounds,
     /// The words each constant of its material starts at.
     pub constants: Vec<u32>,
     /// The words it reads, where each starts and how many.
@@ -171,13 +170,17 @@ fn ready(
     if summary.slots == 0 || count == Some(0) {
         return None;
     }
-    let bounds = match rows {
+    let looked_at = || match rows {
         _ if let Some(source) = &item.source => {
             words(item.key).and_then(|words| beyond(source, words, &summary.spheres))
         }
         Some(_) => words(item.key).and_then(|rows| around(rows, &summary.spheres)),
         None => words(item.key).and_then(|words| (item.drawable.bounds)(words)),
     };
+    let bounds = store.bounds(item.key).or_else(|| {
+        let (center, radius) = looked_at()?;
+        Some(Bounds::centered(Vec3::splat(radius)).plus(Bounds::around([center])))
+    });
     let constants: Vec<_> = constants
         .iter()
         .map(|key| place(*key))
@@ -188,7 +191,7 @@ fn ready(
         groups,
         scattered,
         summary,
-        bounds: bounds.unwrap_or((Vec3::ZERO, UNKNOWN)),
+        bounds: bounds.unwrap_or(Bounds::centered(Vec3::splat(UNKNOWN))),
         constants: constants.iter().map(|(start, _)| *start).collect(),
         ranges,
     })
@@ -247,6 +250,17 @@ fn beyond(source: &Drawable, words: &[u32], spheres: &[[f32; 4]]) -> Option<(Vec
         .collect();
     let (center, radius) = (source.bounds)(&all)?;
     Some((center, radius + reach(spheres) * largest))
+}
+
+/// What Godot culls by, `EMPTY` at the origin. Never flat, or there is nothing to
+/// cull by.
+pub(super) fn aabb(bounds: Bounds) -> Aabb {
+    let bounds = match bounds.is_empty() {
+        true => Bounds::around([Vec3::ZERO]),
+        false => bounds.grown(1e-3),
+    };
+    let [corner, size] = [bounds.min, bounds.size()].map(|of| Vector3::from_array(of.to_array()));
+    Aabb::new(corner, size)
 }
 
 /// How far what is in `spheres` is from its origin at most.

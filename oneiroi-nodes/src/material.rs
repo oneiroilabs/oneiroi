@@ -309,6 +309,7 @@ pub static OUTPUT_PIXELS: NodeDef = NodeDef {
     ]),
     outputs: &[PortDecl::of("material", MATERIAL)],
     cpu: per_pixel,
+    bounds: None,
     gpu: &[],
 };
 
@@ -463,6 +464,7 @@ pub fn register(registry: &mut NodeRegistry) {
             ])),
             outputs: Box::leak(Box::new([PortDecl::of("shape", ty).follows(&[0])])),
             cpu: per_pixel,
+            bounds: None,
             gpu: &[],
         });
         registry.register_variant(&SET, node);

@@ -37,6 +37,7 @@ use crate::{
     copies::{self, Copies, Group, images_of},
     light::BevyLight,
     shown::{Drawn, DrawnMaterial, DrawnView},
+    sight::{Complete, Sight},
     textures::{GpuTextures, ImageOf, StageTextures},
 };
 
@@ -167,6 +168,7 @@ struct Stage {
     /// What lights it, see [`HostLight::id`].
     light: u64,
     target: Target,
+    complete: Complete,
     /// How many of the errors of `stage` were logged.
     logged: usize,
 }
@@ -206,6 +208,7 @@ impl Stage {
             textures: StageTextures::default(),
             light: light.id(),
             target,
+            complete: Complete::default(),
             logged: 0,
         }
     }
@@ -296,6 +299,7 @@ pub fn prepare(
         }
         if stage.light != light.id() {
             stage.light = light.id();
+            stage.complete.clear();
             stage.stage.use_host_light(Some(light));
         }
 
@@ -308,6 +312,7 @@ pub fn prepare(
         let Stage {
             stage,
             textures: known,
+            complete,
             ..
         } = stage;
         let mut image = |stage: &mut DrawStage, image: ImageOf| {
@@ -322,8 +327,10 @@ pub fn prepare(
             from: &from,
             kind: ViewKind::Camera,
             bakes: &bakes,
+            sight: sight_of(&from, size),
         };
-        extracted.prepare(stage, &mut 0, on, &seen, from, &mut image);
+        complete.drop_unused();
+        extracted.prepare(stage, (&mut 0, complete), on, &seen, from, &mut image);
         known.drop_unused(stage.images(device.wgpu_device(), &queue));
     }
 }
@@ -352,6 +359,11 @@ pub fn seen_from(view: &ExtractedView, size: UVec2, error: f32) -> DrawView {
     }
 }
 
+/// What is in the picture of `view`, which has `size` pixels.
+pub fn sight_of(view: &DrawView, size: UVec2) -> Sight {
+    Sight::new(view.view_projection, (size.x as f32, size.y as f32))
+}
+
 /// What a view of a stage draws into.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ViewKind {
@@ -377,9 +389,16 @@ pub struct Seen<'a> {
     pub from: &'a DrawView,
     pub kind: ViewKind,
     pub bakes: &'a Bakes,
+    pub sight: Sight,
 }
 
 impl Seen<'_> {
+    /// Whether anything of `instance` may be in the picture.
+    fn sees(&self, instance: &Placement) -> bool {
+        let bounds = instance.drawn.bounds.as_ref();
+        bounds.is_none_or(|bounds| self.sight.sees(bounds, &instance.world))
+    }
+
     /// Whether anything reads the images of `material`: a shadow map only for where
     /// its holes are.
     fn reads_images(&self, material: Option<&DrawnMaterial>) -> bool {
@@ -420,6 +439,21 @@ impl Extracted {
         group.parts.len() + one_by_one
     }
 
+    /// How many of [`Extracted::views_of`] a view of `kind` draws.
+    fn views_drawn(&self, group: &Group, kind: ViewKind) -> usize {
+        let parts = group.parts.iter();
+        let parts = parts.filter(|part| kind.draws(&part.values.drawable));
+        let plain = self.copies.of(group).iter();
+        let plain = plain.flat_map(|&at| self.instances[at].drawn.plain_views());
+        let one_by_one = match group.together {
+            true => 0,
+            false => plain
+                .filter(|view| kind.draws(&view.placed.drawable))
+                .count(),
+        };
+        parts.count() + one_by_one
+    }
+
     /// How many views it takes to draw what is no copies one by one.
     fn plain_views(&self, group: &Group) -> usize {
         let drawn = self.copies.of(group).iter();
@@ -427,21 +461,34 @@ impl Extracted {
         views.sum()
     }
 
-    /// Prepares every view of what is `seen`, from `index` on.
+    /// Prepares every view of what is `seen`, from `index` on. What is out of the
+    /// picture has nothing prepared, but keeps its views: if they moved up, all
+    /// after them would have to set up theirs again whenever the camera turns.
     pub fn prepare(
         &self,
         stage: &mut DrawStage,
-        index: &mut usize,
+        (index, complete): (&mut usize, &mut Complete),
         on: (&RenderDevice, &RenderQueue),
         seen: &impl Fn(&Placement) -> bool,
         from: Seen<'_>,
         image: &mut impl StageImage,
     ) {
         for &at in &self.copies.alone {
-            if seen(&self.instances[at]) {
-                let instance = &self.instances[at];
-                let views = instance.drawn.views.iter();
-                instance.prepare(stage, index, on, views, from, image);
+            let instance = &self.instances[at];
+            if !seen(instance) {
+                continue;
+            }
+            let views = instance.drawn.views.iter();
+            if !from.sees(instance) && complete.has(instance) {
+                let drawn = views.filter(|view| from.kind.draws(&view.placed.drawable));
+                *index += drawn.count();
+                instance.keep_images(stage, from, image);
+                continue;
+            }
+            let first = *index;
+            instance.prepare(stage, index, on, views, from, image);
+            if (first..*index).all(|index| stage.is_complete(index)) {
+                complete.add(instance);
             }
         }
         for group in &self.copies.groups {
@@ -450,6 +497,17 @@ impl Extracted {
             if !seen(instance) {
                 continue;
             }
+            // Those out of the picture among others in it cost the GPU little: they
+            // are in the same view.
+            let sees = same.iter().any(|&at| from.sees(&self.instances[at]));
+            if !sees && complete.has(instance) {
+                *index += self.views_drawn(group, from.kind);
+                for &at in same {
+                    self.instances[at].keep_images(stage, from, image);
+                }
+                continue;
+            }
+            let start = *index;
             let (copies, plain): (Vec<_>, Vec<_>) =
                 group.parts.iter().partition(|part| part.values.is_copies());
             for part in copies {
@@ -469,6 +527,9 @@ impl Extracted {
             prepare_parts(stage, index, on, instance, plain, from, image);
             if group.together {
                 if (first..*index).all(|index| stage.is_complete(index)) {
+                    if (start..first).all(|index| stage.is_complete(index)) {
+                        complete.add(instance);
+                    }
                     continue;
                 }
                 // One by one until the shaders for drawing them together are there.
@@ -482,6 +543,9 @@ impl Extracted {
                 let instance = &self.instances[at];
                 let views = instance.drawn.plain_views();
                 instance.prepare(stage, index, on, views, from, image);
+            }
+            if !group.together && (start..*index).all(|index| stage.is_complete(index)) {
+                complete.add(instance);
             }
         }
     }
@@ -553,6 +617,18 @@ impl Extracted {
 }
 
 impl Placement {
+    /// Asks for the images it reads, or the stage would let go of them and set up all
+    /// others again.
+    fn keep_images(&self, stage: &mut DrawStage, from: Seen<'_>, image: &mut impl StageImage) {
+        for of in self.drawn.materials.iter().flatten() {
+            if from.reads_images(Some(of)) {
+                for of in images_of(of, self.baked) {
+                    image(stage, of);
+                }
+            }
+        }
+    }
+
     /// Prepares `views` of it on their own, from `index` on.
     fn prepare<'a>(
         &'a self,

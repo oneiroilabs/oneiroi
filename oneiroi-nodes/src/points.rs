@@ -10,6 +10,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
+    types::Bounds,
     wgsl,
     wgsl::PCG,
 };
@@ -45,6 +46,7 @@ node! {
             port PortDecl::new::<EvaluatedFrame>("points");
         }
         cpu: line,
+        bounds: |known| Some(Bounds::around([known.value(0, Vec3::ZERO)?, known.value(1, Vec3::ZERO)?])),
         gpu: &[GpuKernel {
             wgsl: wgsl!(FRAMES, "
 fn line_points(index: u32) -> EvaluatedFrame {
@@ -103,6 +105,13 @@ node! {
             port PortDecl::new::<EvaluatedFrame>("points");
         }
         cpu: grid,
+        bounds: |known| {
+            let cells = |index: usize| Some(known.value(index, 0u32)?.saturating_sub(1) as f32);
+            // Points move up to half a cell off their place.
+            let jitter = known.value(3, 0.0f32)?.clamp(0.0, 1.0);
+            let size = Vec3::new(cells(0)? + jitter, 0.0, cells(1)? + jitter);
+            Some(Bounds::centered(size * 0.5 * known.value(2, 0.0)?))
+        },
         gpu: &[GpuKernel {
             wgsl: wgsl!(FRAMES, PCG, "
 fn grid_points(index: u32) -> EvaluatedFrame {
@@ -157,6 +166,10 @@ node! {
             port PortDecl::new::<EvaluatedFrame>("points");
         }
         cpu: circle,
+        bounds: |known| {
+            let radius = known.value(0, 0.0)?;
+            Some(Bounds::centered(Vec3::new(radius, 0.0, radius)))
+        },
         gpu: &[GpuKernel {
             wgsl: wgsl!(FRAMES, "
 fn circle_points(index: u32) -> EvaluatedFrame {

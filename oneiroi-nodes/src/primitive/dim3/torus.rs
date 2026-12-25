@@ -3,7 +3,7 @@ use glam::{Vec2, Vec3};
 use oneiroi_core::{
     cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
-    types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
+    types::{Bounds, DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
 use super::{Frame, corners, turn};
@@ -178,6 +178,11 @@ node! {
             port PortDecl::new::<Torus>("surface").one();
         }
         cpu: torus_node,
+        bounds: |known| {
+            let (major, minor) = (known.value(0, 0.0f32)?.abs(), known.value(1, 0.0f32)?.abs());
+            let out = major + minor;
+            Some(Bounds::centered(Vec3::new(out, minor, out)))
+        },
         gpu: &[GpuKernel {
             wgsl: "
 fn torus(index: u32) -> Torus {

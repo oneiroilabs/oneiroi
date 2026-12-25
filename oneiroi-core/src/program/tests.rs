@@ -28,6 +28,7 @@ static SHAPE: NodeDef = NodeDef {
     inputs: &[PortDecl::new::<f32>("size").one()],
     outputs: &[PortDecl::new::<Part>("shape").one()],
     cpu: nothing,
+    bounds: None,
     gpu: &[],
 };
 
@@ -38,6 +39,7 @@ static SHAPES: NodeDef = NodeDef {
     inputs: &[PortDecl::new::<f32>("sizes")],
     outputs: &[PortDecl::new::<Part>("shapes").grouped()],
     cpu: nothing,
+    bounds: None,
     gpu: &[],
 };
 
@@ -47,6 +49,7 @@ static TAKE_ONE: NodeDef = NodeDef {
     inputs: &[PortDecl::new::<Part>("shape").one()],
     outputs: &[PortDecl::new::<f32>("size").one()],
     cpu: nothing,
+    bounds: None,
     gpu: &[],
 };
 
@@ -57,6 +60,7 @@ static DOUBLE: NodeDef = NodeDef {
     inputs: &[PortDecl::new::<f32>("values")],
     outputs: &[PortDecl::new::<f32>("values").follows(&[0])],
     cpu: nothing,
+    bounds: None,
     gpu: &[],
 };
 

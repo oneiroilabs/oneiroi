@@ -77,6 +77,23 @@ impl View {
     }
 }
 
+/// What the camera looks at in `graph`: a sphere around it, as large as it was once
+/// measured from the copies. A tighter one would look from closer by, and no
+/// time would compare with those from before.
+fn around(graph: &str) -> Option<(Vec3, f32)> {
+    let (height, back, radius) = match graph {
+        "fence" => (0.785, 0.0, 6.732),
+        "palace" => (7.814, -4.289, 60.05),
+        "meadow" => (0.0, 0.0, 32.59),
+        FOREST => (1.356, 0.0, 195.0),
+        "forest50" => (1.378, 0.0, 489.5),
+        "forest100" => (1.376, 0.0, 979.5),
+        _ => return None,
+    };
+    let aside = if graph == "fence" { 2.0 } else { 0.0 };
+    Some((Vec3::new(aside, height, back), radius))
+}
+
 struct Case {
     graph: String,
     view: View,
@@ -216,8 +233,8 @@ impl Bench {
     }
 
     /// Draws until every shader is compiled and everything baked, and then
-    /// from `view`.
-    fn settle(&mut self, view: View) {
+    /// from the view of `case`.
+    fn settle(&mut self, case: &Case) {
         let start = Instant::now();
         // The first frame starts compiling the kernels. They are only picked
         // up while a graph runs, which a still picture does not.
@@ -241,8 +258,9 @@ impl Bench {
         let errors = self.pipeline.shader_errors();
         assert!(errors.is_empty(), "shaders did not compile: {errors:?}");
         let mut session = self.preview.session.lock().unwrap();
-        let (center, radius) = session.bounds().expect("the graph shows something");
-        session.framed = Some((self.preview.frame, view.camera(center, radius)));
+        let found = session.bounds().expect("the graph shows something");
+        let (center, radius) = around(&case.graph).unwrap_or(found);
+        session.framed = Some((self.preview.frame, case.view.camera(center, radius)));
         drop(session);
         for _ in 0..WARM {
             self.frame();
@@ -314,23 +332,18 @@ impl Bench {
 }
 
 fn main() {
-    let Some(Case {
-        graph,
-        view,
-        size,
-        params,
-    }) = case()
-    else {
+    let Some(case) = case() else {
         eprintln!("{USAGE}");
         std::process::exit(2);
     };
+    let (graph, size) = (&case.graph, case.size);
     let hold = Hold::asked();
-    let Some(mut document) = open(&graph) else {
+    let Some(mut document) = open(graph) else {
         let graphs = Document::example().graphs();
         eprintln!("there is no graph `{graph}`: {FOREST:?}, {graphs:?}");
         std::process::exit(2);
     };
-    for (name, value) in &params {
+    for (name, value) in &case.params {
         if !document.set_param(name, value) {
             eprintln!("`{graph}` has no parameter `{name}` which can be `{value}`");
             std::process::exit(2);
@@ -370,7 +383,7 @@ fn main() {
         device,
         queue,
     };
-    bench.settle(view);
+    bench.settle(&case);
     if let Some(hold) = hold {
         hold.draw(|| bench.frame());
         return;

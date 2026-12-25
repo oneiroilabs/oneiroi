@@ -7,11 +7,12 @@ use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use oneiroi_core::{
     cost,
     node::{DeviceCaps, GpuKernel, GpuOutput, Inputs, NodeRegistry, Outputs, PortDecl},
-    types::{DataType, Field, FieldType, Layout, Scalar, TypeInfo},
+    types::{Bounds, DataType, Field, FieldType, Layout, Scalar, TypeInfo},
     wgsl, wgsl_words,
 };
 
 use crate::{
+    bounds,
     curve::{nurbs::CurveSegment, shapes::beziers_to_curve},
     instance::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
@@ -517,8 +518,28 @@ node! {
             port PortDecl::new::<CurveSegment>("curve").one();
         }
         cpu: arc_node,
+        bounds: |known| {
+            let [radius, start, end] = [0, 1, 2].map(|index| known.value(index, 0.0));
+            Some(arc_bounds(radius?, start?, end?))
+        },
         gpu: &[],
     }
+}
+
+/// The box around the [`arc`]: its ends, and where it is the furthest out along
+/// an axis, if it gets there.
+fn arc_bounds(radius: f32, start: f32, end: f32) -> Bounds {
+    let (from, to) = (start.min(end), start.max(end));
+    // A whole turn passes all four axes, and more of them say no more.
+    let first = (from / 90.0).ceil();
+    let axes = (0..4)
+        .map(|step| (first + step as f32) * 90.0)
+        .take_while(|degrees| *degrees <= to);
+    let at = |degrees: f32| {
+        let (y, x) = degrees.to_radians().sin_cos();
+        Vec3::new(x, y, 0.0) * radius
+    };
+    Bounds::around([from, to].into_iter().chain(axes).map(at))
 }
 
 fn arc_node(inputs: &Inputs<'_>, outputs: &mut Outputs) {
@@ -549,6 +570,14 @@ node! {
             port PortDecl::new::<NurbsPatch>("surface").grouped();
         }
         cpu: revolve_node,
+        bounds: |known| {
+            let profile = bounds::given(known, 0)?;
+            // Around another axis it is only known how far away it gets.
+            Some(match known.value(1, Vec3::ZERO)?.normalize_or_zero().abs() == Vec3::Y {
+                true => bounds::around_y(profile),
+                false => bounds::around_origin(profile),
+            })
+        },
         gpu: &[GpuKernel {
             wgsl: concat!(include_str!("nurbs_kernels.wgsl"), include_str!("nurbs_arc.wgsl"), "
 fn revolve_turns() -> u32 {
@@ -670,6 +699,16 @@ node! {
             port PortDecl::new::<NurbsPatch>("surface").one();
         }
         cpu: loft_node,
+        bounds: |known| {
+            let curves = bounds::given(known, 0)?;
+            Some(match LoftMode::from_choice(known.choice(1)?) {
+                LoftMode::Ruled => curves,
+                // Heading for the curve after the next one, it goes past one by at most
+                // a sixth of how far apart they are.
+                LoftMode::Smooth if curves.is_empty() => curves,
+                LoftMode::Smooth => curves.plus(Bounds::centered(curves.size() / 6.0)),
+            })
+        },
         gpu: &[GpuKernel {
             wgsl: wgsl!(LoftMode::WGSL, include_str!("nurbs_kernels.wgsl"), include_str!("nurbs_arc.wgsl"), "
 const MAX_LOFT_PIECES: u32 = 1024u;

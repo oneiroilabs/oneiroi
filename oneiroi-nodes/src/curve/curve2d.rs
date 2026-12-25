@@ -3,7 +3,10 @@
 //! of `x` and `y`.
 
 use glam::{Vec2, Vec3, Vec4};
-use oneiroi_core::node::{Inputs, Outputs, PortDecl};
+use oneiroi_core::{
+    node::{Inputs, Outputs, PortDecl},
+    types::Bounds,
+};
 
 use super::{
     nurbs::{CurveSegment, clamped_uniform_knots, extract_segments},
@@ -67,6 +70,11 @@ node! {
             port PortDecl::new::<CurveSegment>("curve").one();
         }
         cpu: curve_2d,
+        // Smooth or not, it never goes beyond its points.
+        bounds: |known| {
+            let points = known.get::<Vec2>(0)?.iter().filter(|point| point.is_finite());
+            Some(Bounds::around(points.map(|point| point.extend(0.0))))
+        },
         gpu: &[],
     }
 }

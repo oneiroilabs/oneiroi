@@ -283,6 +283,7 @@ pub static MATH_VALUES: NodeDef = NodeDef {
     inputs: &MATH.inputs_of::<3>(&[f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<f32>("values").follows(&[0, 1])],
     cpu: math,
+    bounds: None,
     gpu: &[GpuKernel {
         wgsl: wgsl!(
             MATH_WGSL,
@@ -347,6 +348,7 @@ pub static MATH_PIXELS: NodeDef = NodeDef {
     inputs: &MATH.inputs_of::<3>(&[NUMBER_PIXELS, NUMBER_PIXELS]),
     outputs: &[PortDecl::of("values", NUMBER_PIXELS)],
     cpu: per_pixel,
+    bounds: None,
     gpu: &[],
 };
 
@@ -388,6 +390,7 @@ pub static COMBINE_XYZ_VALUES: NodeDef = NodeDef {
     inputs: &COMBINE_XYZ.inputs_of::<3>(&[f32::INFO, f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<Vec3>("vectors").follows(&[0, 1, 2])],
     cpu: combine_xyz,
+    bounds: None,
     gpu: &[GpuKernel {
         wgsl: "
 fn combine(index: u32) -> vec3<f32> {
@@ -428,6 +431,7 @@ pub static COMBINE_XYZ_PIXELS: NodeDef = NodeDef {
     inputs: &COMBINE_XYZ.inputs_of::<3>(&[NUMBER_PIXELS, NUMBER_PIXELS, NUMBER_PIXELS]),
     outputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
     cpu: per_pixel,
+    bounds: None,
     gpu: &[],
 };
 
@@ -482,6 +486,7 @@ pub static SEPARATE_XYZ_VALUES: NodeDef = NodeDef {
         PortDecl::new::<f32>("z").follows(&[0]),
     ],
     cpu: separate_xyz,
+    bounds: None,
     gpu: &[GpuKernel {
         wgsl: "
 fn separate_x(index: u32) -> f32 { return in_vectors(index).x; }
@@ -531,6 +536,7 @@ pub static SEPARATE_XYZ_PIXELS: NodeDef = NodeDef {
         PortDecl::of("z", NUMBER_PIXELS),
     ],
     cpu: per_pixel,
+    bounds: None,
     gpu: &[],
 };
 
@@ -577,6 +583,7 @@ pub static MIX_VALUES: NodeDef = NodeDef {
     inputs: &MIX.inputs_of::<3>(&[f32::INFO, Vec3::INFO, Vec3::INFO]),
     outputs: &[PortDecl::new::<Vec3>("vectors").follows(&[0, 1, 2])],
     cpu: mix,
+    bounds: None,
     gpu: &[GpuKernel {
         wgsl: concat!(
             mix_wgsl!(),
@@ -620,6 +627,7 @@ pub static MIX_PIXELS: NodeDef = NodeDef {
     inputs: &MIX.inputs_of::<3>(&[NUMBER_PIXELS, VECTOR_PIXELS, VECTOR_PIXELS]),
     outputs: &[PortDecl::of("vectors", VECTOR_PIXELS)],
     cpu: per_pixel,
+    bounds: None,
     gpu: &[],
 };
 
@@ -670,6 +678,7 @@ static TO_WHOLE_F32: NodeDef = NodeDef {
         let whole: Vec<u32> = values.iter().map(|value| value.round() as u32).collect();
         outputs.set(0, &whole);
     },
+    bounds: None,
     gpu: &[],
 };
 
@@ -706,6 +715,7 @@ static TO_NUMBER_U32: NodeDef = NodeDef {
             .collect();
         outputs.set(0, &values);
     },
+    bounds: None,
     gpu: &[],
 };
 

@@ -5,6 +5,7 @@
 //! [`Store`] does not have becomes [`Work`]. Only that work is handed to the
 //! [`Executor`], which is the part that can run on the CPU or the GPU.
 
+mod bounds;
 mod constant;
 mod executor;
 mod fold;

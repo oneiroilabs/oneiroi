@@ -25,6 +25,7 @@ static SUMS: NodeDef = NodeDef {
         outputs.set(0, &sums);
         outputs.set(1, &lengths);
     },
+    bounds: None,
     gpu: &[],
 };
 
@@ -47,6 +48,7 @@ pub(super) static SPLIT: NodeDef = NodeDef {
             .collect();
         outputs.set_groups(0, &offsets);
     },
+    bounds: None,
     gpu: &[],
 };
 
@@ -60,6 +62,7 @@ static DOUBLE: NodeDef = NodeDef {
         let doubled: Vec<f32> = inputs.get::<f32>(0).iter().map(|v| v * 2.0).collect();
         outputs.set(0, &doubled);
     },
+    bounds: None,
     gpu: &[],
 };
 

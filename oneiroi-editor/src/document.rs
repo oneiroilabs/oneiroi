@@ -149,7 +149,7 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use glam::{Vec2, Vec3};
-    use oneiroi_core::{node::Cardinality, types::DataType};
+    use oneiroi_core::{node::Cardinality, store::ContentKey, types::DataType};
     use oneiroi_graph::{EnvironmentImage, NodeKind};
     use oneiroi_nodes::{curve::nurbs::clamped_uniform_knots, meta::Kind};
     use oneiroi_wgpu::DrawItem;
@@ -224,9 +224,9 @@ mod tests {
         assert!(radius > 3.0 && (center.y - 3.5).abs() < 0.5);
     }
 
-    /// Bounds are asked for in every frame which casts shadows: only a value
-    /// which was not shown before is looked at, and the sphere is around
-    /// those which were as well.
+    /// Bounds are asked for in every frame which casts shadows: of values nobody
+    /// knows the box of only one which was not shown before is looked at, and the
+    /// sphere is around those which were as well.
     #[test]
     fn bounds_look_at_each_value_once() {
         use std::cell::Cell;
@@ -252,6 +252,13 @@ mod tests {
             };
             let mut drawn = drawn[0];
             drawn.drawable.bounds = bounds;
+            // The same value from somewhere which says no box.
+            let session = document.session();
+            let mut session = session.lock().unwrap();
+            let engine = session.engine_mut();
+            let words = engine.fetch_key::<u32>(drawn.key).unwrap().to_vec();
+            drawn.key = ContentKey::derive("elsewhere", 0, &[drawn.key]);
+            engine.parts_mut().0.insert(drawn.key, &words);
             drawn
         };
         let curve = drawn(curve, segments);
@@ -437,13 +444,26 @@ mod tests {
             return;
         };
         let [curve, _, sweep] = nodes(&document);
-        let expected = |node| {
+        // Around what the CPU made, as if no node had said a box.
+        let read = |node| {
+            let mut document = Document::example();
+            document.set_display(Some(node));
+            let PreviewContent::Items(drawn) = document.shown() else {
+                panic!("it can be drawn");
+            };
+            let mut session = document.host().lock();
+            session.run();
+            let words = session.engine_mut().fetch_key::<u32>(drawn[0].key);
+            let (center, radius) = (drawn[0].drawable.bounds)(words.unwrap()).unwrap();
+            (center, radius * 3.0f32.sqrt())
+        };
+        let known = |node| {
             let mut document = Document::example();
             document.set_display(Some(node));
             document.host().lock().bounds().unwrap()
         };
-        let close = |found: Option<Sphere>, node| {
-            let ((a, r), (b, s)) = (found.expect("it arrived"), expected(node));
+        let close = |found: Option<Sphere>, expected: Sphere| {
+            let ((a, r), (b, s)) = (found.expect("it arrived"), expected);
             assert!(
                 a.distance(b) < 1e-2 && (r - s).abs() < 1e-2,
                 "{a} {r}, {b} {s}"
@@ -454,18 +474,19 @@ mod tests {
             (session.bounds(), session.last_bounds(), session.awaiting())
         };
 
+        // Its points are numbers in the graph, so nothing is waited for.
         document.set_display(Some(curve));
-        assert_eq!(bounds(&document), (None, None, true));
-        document.set_display(Some(sweep));
-        finish_frame(&document);
         let (now, last, awaiting) = bounds(&document);
-        assert!(now.is_none() && awaiting);
-        close(last, curve);
+        assert!(now == last && !awaiting);
+        close(now, known(curve));
+        // The curve it follows is only on the GPU.
+        document.set_display(Some(sweep));
+        assert_eq!(bounds(&document), (None, now, true));
         finish_frame(&document);
         let (now, last, awaiting) = bounds(&document);
         assert!(now == last && !awaiting);
-        close(now, sweep);
-        assert!((expected(curve).1 - expected(sweep).1).abs() > 0.1);
+        close(now, read(sweep));
+        assert!((known(curve).1 - read(sweep).1).abs() > 0.1);
     }
 
     #[test]
@@ -1327,6 +1348,7 @@ mod tests {
                     .collect();
                 outputs.set(0, &circles);
             },
+            bounds: None,
             gpu: &[],
         };
         let mut document = Document::example();

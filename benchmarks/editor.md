@@ -9,6 +9,25 @@ The interval of the frames is held at that of the display, here 165 Hz or
 CPU to build the interface. What iced takes to lay it out and to draw it is only
 part of the time on the CPU of a whole start.
 
+## Boxes around values (`35d640b` against `a132cee`, #202)
+
+RX 7800 XT, Vulkan, 2560x1440, clock free, 3 starts of each build taking turns. A drag
+of a number in 80 steps: `EDITS=1 frames <graph> across` on the branches
+`boxes-bench-main` and `boxes-bench-boxes`. Milliseconds, medians of the median of each start.
+
+| Graph | First picture | Until camera and shadow map fit | Not read back |
+| --- | --- | --- | --- |
+| fence | 0.99 → 1.01 | 0.99 → 1.01 | 0 MB |
+| palace | 1.95 → 1.95 | 1.95 → 1.95 | 0 MB |
+| meadow | 2.36 → 2.62 | 2.91 → 2.62 | 0.75 MB |
+| forest | 4.39 → 4.72 | 9.11 → 4.73 | 1.45 MB |
+
+- The values of the fence and the palace are made on the CPU, so there was nothing to
+  read back.
+- The first picture of the others takes longer, in every start. Before, the shadow map
+  only fitted once the values had been read. It probably is fitted in that picture now.
+- `frames` without edits takes the same time to 0.3%, with the same camera.
+
 ## iced's master of December 2026 (5aa2879 against e6ef726)
 
 RX 7800 XT, Vulkan, Windows, 2560x1440. Five starts of each build, three for the

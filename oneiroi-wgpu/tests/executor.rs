@@ -508,6 +508,7 @@ mod staying_on_the_gpu {
         inputs: INPUTS,
         outputs: OUTPUTS,
         cpu: positions,
+        bounds: None,
         gpu: &[GpuKernel {
             wgsl: "fn positions(index: u32) -> vec3<f32> { return in_frames(index).position; }",
             outputs: &[GpuOutput {
@@ -531,6 +532,7 @@ mod staying_on_the_gpu {
         inputs: INPUTS,
         outputs: OUTPUTS,
         cpu: positions,
+        bounds: None,
         gpu: &[],
     };
 

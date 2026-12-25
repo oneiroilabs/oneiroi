@@ -34,6 +34,17 @@ macro_rules! __or_empty {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __or_none {
+    () => {
+        None
+    };
+    ($value:expr) => {
+        Some($value)
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __quantity {
     () => {
         $crate::__meta::Quantity::Number
@@ -68,6 +79,8 @@ macro_rules! __quantity {
 ///             port PortDecl::new::<CurveSegment>("segments").grouped_like(0);
 ///         }
 ///         cpu: translate,
+///         // Where it is, left out if the node can not say.
+///         bounds: |known| Some(known.bounds(0)?.plus(moved)),
 ///         gpu: &[],
 ///     }
 /// }
@@ -83,6 +96,7 @@ macro_rules! node {
             inputs { $( $(#[doc = $idoc:literal])* port $input:expr $(, $ilabel:literal)? $(=> $quantity:ident $(in $section:literal)?)? ; )* }
             outputs { $( $(#[doc = $odoc:literal])* port $output:expr $(, $olabel:literal)? ; )* }
             cpu: $cpu:expr,
+            $(bounds: $bounds:expr,)?
             gpu: $gpu:expr $(,)?
         }
     ) => {
@@ -93,6 +107,7 @@ macro_rules! node {
             inputs: &[$($input),*],
             outputs: &[$($output),*],
             cpu: $cpu,
+            bounds: $crate::__or_none!($($bounds)?),
             gpu: $gpu,
         };
         $crate::__if_meta! {

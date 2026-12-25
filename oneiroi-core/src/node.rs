@@ -3,6 +3,7 @@
 //! A node is plain static data: its ports and one kernel per backend.
 //! The CPU kernel is mandatory, GPU kernels are optional.
 
+mod bounds;
 mod io;
 mod kernel;
 mod port;
@@ -10,6 +11,7 @@ mod registry;
 #[cfg(test)]
 mod tests;
 
+pub use bounds::{BoundsRule, Known};
 pub use io::{Inputs, Outputs};
 pub use kernel::{CpuKernel, DeviceCaps, GpuKernel, GpuOutput, GpuStage};
 pub use port::{Cardinality, Groups, Items, PortDecl};
@@ -31,6 +33,10 @@ pub struct NodeDef {
     pub inputs: &'static [PortDecl],
     pub outputs: &'static [PortDecl],
     pub cpu: CpuKernel,
+    /// Which box the first output is in, known without looking at it. `None`
+    /// for a node which makes nothing that is anywhere, like a number, and for
+    /// one which can not say.
+    pub bounds: Option<BoundsRule>,
     /// Variants of the same kernel, the first one the device satisfies wins.
     pub gpu: &'static [GpuKernel],
 }

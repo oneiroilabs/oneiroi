@@ -34,6 +34,7 @@ const fn binary(id: &'static str, cpu: crate::node::CpuKernel) -> NodeDef {
         outputs: BINARY_OUT,
         version: 0,
         cpu,
+        bounds: None,
         gpu: &[],
     }
 }
@@ -53,6 +54,7 @@ static SUM: NodeDef = NodeDef {
         outputs.set(0, &sum);
         outputs.set(1, &[sum.len() as u32]);
     },
+    bounds: None,
     gpu: &[],
 };
 

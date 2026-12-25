@@ -7,11 +7,11 @@ use glam::{Vec2, Vec3, Vec3Swizzles, Vec4};
 use oneiroi_core::{
     cost::{self, ElementCost, Work},
     node::{
-        DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
-        Outputs, PortDecl,
+        DeviceCaps, GenericNode, GenericPort, GpuKernel, GpuOutput, Inputs, Known, NodeDef,
+        NodeRegistry, Outputs, PortDecl,
     },
     program::{BuildError, Program, ProgramBuilder, SlotId},
-    types::{DataType, Field, FieldType, Layout, Scalar},
+    types::{Bounds, DataType, Field, FieldType, Layout, Scalar},
     wgsl, wgsl_words,
 };
 
@@ -21,6 +21,7 @@ use super::{
     profile::{PROFILE, Profile},
 };
 use crate::{
+    bounds,
     generic::variant,
     instance::Placement,
     primitive::CIRCLE,
@@ -522,6 +523,19 @@ impl Surface for SweptPatch {
     );
 }
 
+/// Whether a curve from `start` to `end` ends where it starts.
+fn closes(start: Vec3, end: Vec3, curve: &[CurveSegment]) -> bool {
+    let length = curve.last().map_or(0.0, CurveSegment::cumulative_length);
+    curve.len() > 1 && start.distance(end) <= 1e-5 * (1.0 + length)
+}
+
+/// Whether a curve which came `from` one way and goes on `to` another is cut there.
+/// Not where it goes straight on, nor where it goes right back.
+fn corner(from: Vec3, to: Vec3) -> bool {
+    let turn = from.dot(to);
+    (-1.0 + 1e-4..=1.0 - 1e-4).contains(&turn)
+}
+
 /// Where each segment of one curve is cut at its ends: across where it meets
 /// the one before or after at an angle, so that both meet on the plane
 /// between them. A curve which ends where it starts is cut there too, and
@@ -536,13 +550,10 @@ pub(crate) fn miters(spine: &[CurveSegment]) -> (bool, Vec<[[f32; 4]; 2]>) {
         ((start, from), (end, to))
     };
     let (((start, first_from), (_, first_to)), (_, (end, last_to))) = (ends(first), ends(last));
-    let closed = spine.len() > 1 && start.distance(end) <= 1e-5 * (1.0 + last.cumulative_length());
-    let between = |from: Vec3, to: Vec3| {
-        let turn = from.dot(to);
-        match turn > 1.0 - 1e-4 || turn < -1.0 + 1e-4 {
-            true => [0.0; 4],
-            false => (from + to).normalize().extend(0.0).to_array(),
-        }
+    let closed = closes(start, end, spine);
+    let between = |from: Vec3, to: Vec3| match corner(from, to) {
+        true => (from + to).normalize().extend(0.0).to_array(),
+        false => [0.0; 4],
     };
     let mut cuts = Vec::with_capacity(spine.len());
     // How the one before ends, and how this one starts and ends.
@@ -945,6 +956,7 @@ pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
         outputs: Ports::<P>::SINGLE_OUTPUTS,
         version: 4,
         cpu: sweep::<P>,
+        bounds: Some(sweep_bounds),
         gpu: Ports::<P>::SINGLE_GPU,
     });
     registry.register_variant(&SWEEP, node);
@@ -954,11 +966,57 @@ pub fn register_profile<P: Profile>(registry: &mut NodeRegistry) {
         outputs: Ports::<P>::OUTPUTS,
         version: 3,
         cpu: sweep::<P>,
+        bounds: Some(sweep_bounds),
         gpu: Ports::<P>::GPU,
     });
     registry.register_variant(&SWEEP_BATCH, node);
     registry.hide(SWEEP_BATCH.id);
     register_surface::<P::Patch>(registry);
+}
+
+/// The box of a sweep: the spine, and around it the profile as far as it reaches,
+/// at its largest.
+fn sweep_bounds(known: &Known<'_>) -> Option<Bounds> {
+    let spine = bounds::given(known, 0)?;
+    let reach = bounds::given(known, 1)?.farthest().length();
+    // The scale is smoothed along each piece of the spine, so it may go a little
+    // over the curve it follows.
+    const OVER: f32 = 1.25;
+    let scale = match known.is_empty(3) {
+        true => 1.0,
+        false => bounds::given(known, 3)?.farthest().y * OVER,
+    };
+    let segments = known.get::<CurveSegment>(0)?;
+    let corners = match known.offsets(0)? {
+        [] => sharpest(segments),
+        offsets => (offsets.windows(2))
+            .map(|curve| sharpest(&segments[curve[0] as usize..curve[1] as usize]))
+            .fold(1.0, f32::max),
+    };
+    Some(spine.grown(reach * scale * corners))
+}
+
+/// How much further than the profile reaches the corners of a spine stick out,
+/// where both sides of one are cut on the plane between them, see [`miters`]: the
+/// sharper, the more.
+fn sharpest(curve: &[CurveSegment]) -> f32 {
+    let (Some(first), Some(last)) = (curve.first(), curve.last()) else {
+        return 1.0;
+    };
+    let mut before =
+        closes(first.evaluate(0.0).0, last.evaluate(1.0).0, curve).then(|| last.end_tangents().1);
+    let mut sharpest = 1.0f32;
+    for segment in curve {
+        let (from, to) = segment.end_tangents();
+        if let Some(before) = before
+            && corner(before, from)
+        {
+            // One over the cosine of half of the turn.
+            sharpest = sharpest.max((2.0 / (1.0 + before.dot(from))).sqrt());
+        }
+        before = Some(to);
+    }
+    sharpest
 }
 
 /// Every curve of the spine is swept on its own, into a group of patches:

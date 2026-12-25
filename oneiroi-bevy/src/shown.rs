@@ -21,6 +21,7 @@ use oneiroi::{
     program::ProgramId,
     shaders::Images,
     store::{self, ContentKey, Store},
+    types::Bounds,
 };
 
 use crate::bakes;
@@ -107,6 +108,8 @@ pub struct Drawn {
     pub look: Option<DrawnLook>,
     /// Whether any of the materials has a [`DrawnMaterial::bake`].
     pub can_be_baked: bool,
+    /// The box all of it is in, if the nodes which made it can say.
+    pub bounds: Option<Bounds>,
     _holder: Arc<()>,
 }
 
@@ -339,9 +342,12 @@ fn place(
     let parts = parts.collect::<Option<Vec<_>>>();
     let look = parts.map(|parts| look_of(known, parts, (&materials, &constants)));
     let can_be_baked = materials.iter().flatten().any(|of| of.bake.is_some());
+    let mut bounds = items.drawn.iter().map(|item| store.bounds(item.key));
+    let bounds = bounds.try_fold(Bounds::EMPTY, |all, bounds| Some(all.union(bounds?)));
     Some(Drawn {
         look,
         can_be_baked,
+        bounds,
         views,
         materials,
         constants,

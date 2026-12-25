@@ -5,6 +5,22 @@ What drawing our surfaces through Godot's own passes costs. Newest first.
 prototype are in `oneiroi-godot-spike/project` on the branch
 `claude/project-thread-ehlzpv`.
 
+## 2026-12-24: boxes around values (#202)
+
+RX 7800 XT, Godot 4.8 stable, Forward+, Vulkan, 2560×1440, release, the clock held. Before is
+`a132cee`, after `35d640b`. Medians of 3 rounds in ms, builds taking turns. "Away" has all of it
+behind the camera.
+
+| Moving | Frame | GPU viewport | CPU viewport | Detail | Shadow maps |
+|---|---|---|---|---|---|
+| Meadow | 19.876 → 19.773 | 12.704 → 12.698 | 0.354 → 0.387 | 6.792 → 6.741 | 5.437 → 5.388 |
+| Meadow, away | 0.932 → 0.926 | 0.143 → 0.143 | 0.055 → 0.058 | 0.574 → 0.573 | under 0.05 |
+| Palace | 1.608 → 1.574 | 1.216 → 1.179 | 0.230 → 0.209 | 0.189 → 0.190 | 0.411 → 0.375 |
+| Palace, away | 0.635 → 0.585 | 0.101 → 0.101 | 0.059 → 0.054 | 0.122 → 0.122 | under 0.03 |
+
+- Godot only uses the box to leave out draws. Our compute passes ("Detail") run whether
+  anything is seen or not, which is most of what is left when looking away.
+
 ## 2026-12-24: no steps for the tips of blades
 
 RX 7800 XT, Godot 4.8 stable, Forward+, 2560×1440, release. Before is `3268d70`, after

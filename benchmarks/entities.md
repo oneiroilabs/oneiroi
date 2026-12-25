@@ -4,10 +4,36 @@ What drawing many entities costs in the Bevy plugin, before and after a change.
 Newest first. The scenes are in the example `light_bench` on the branches
 `entities-bench-main` and `entities-bench-copies`, with colours on
 `colours-bench-main` and `colours-bench-colours`, with trees on `trees-bench-main`
-and `trees-bench-places`, and with one detail per copy on `copies-bench-main` and
-`copies-bench-copies`: spheres in a grid, all of one radius, each with its own,
+and `trees-bench-places`, with one detail per copy on `copies-bench-main` and
+`copies-bench-copies`, and with most of them out of the picture on `boxes-bench-main`
+and `boxes-bench-boxes`: spheres in a grid, all of one radius, each with its own,
 each in its own colour, or each stretched another way. A tree is a trunk with 64
 leaves, which are copies on points.
+
+## 2026-12-24: what no view sees is left out (#202)
+
+RX 7800 XT, Vulkan, 2560×1440, release, the clock held. `a132cee` (main) against `35d640b`,
+3 starts each taking turns, medians of the medians of each start in ms. 500 entities and a sun with
+shadows. The camera is above all of them, among them, or looks away from them. "Alone"
+have a view each, as if their materials were built differently. The others share one.
+
+| Scene | CPU frame | CPU camera | CPU shadows | compute | main pass | compute for shadows | shadow maps |
+|---|---|---|---|---|---|---|---|
+| Above, alone | 14.448 → 10.138 | 0.798 → 0.812 | 2.886 → 1.847 | 0.207 → 0.204 | 0.290 → 0.286 | 0.773 → 0.488 | 1.087 → 0.739 |
+| Among, alone | 14.289 → 8.896 | 0.804 → 0.231 | 2.858 → 1.828 | 0.462 → 0.069 | 0.389 → 0.348 | 0.781 → 0.493 | 1.150 → 0.777 |
+| Away, alone | 14.257 → 3.859 | 0.820 → 0.023 | 2.891 → 0.645 | 0.517 → 0 | 0.244 → 0 | 0.765 → 0.194 | 1.033 → 0.276 |
+| Above, spheres | 1.858 → 1.815 | 0.013 → 0.013 | 0.034 → 0.038 | 0.052 → 0.052 | 0.209 → 0.209 | 0.066 → 0.066 | 0.249 → 0.249 |
+| Among, spheres | 1.806 → 1.820 | 0.013 → 0.016 | 0.032 → 0.035 | 0.050 → 0.050 | 0.361 → 0.361 | 0.066 → 0.065 | 0.288 → 0.288 |
+| Away, spheres | 1.824 → 1.723 | 0.013 → 0.013 | 0.032 → 0.055 | 0.038 → 0 | 0.001 → 0 | 0.063 → 0.060 | 0.072 → 0.063 |
+| Above, trees | 1.872 → 1.833 | 0.016 → 0.017 | 0.041 → 0.045 | 0.055 → 0.056 | 0.231 → 0.232 | 0.101 → 0.101 | 0.557 → 0.557 |
+| Among, trees | 2.027 → 2.033 | 0.015 → 0.020 | 0.041 → 0.044 | 0.074 → 0.076 | 0.739 → 0.739 | 0.118 → 0.120 | 0.656 → 0.656 |
+| Away, trees | 1.970 → 1.728 | 0.018 → 0.013 | 0.040 → 0.062 | 0.041 → 0 | 0.002 → 0 | 0.078 → 0.072 | 0.179 → 0.170 |
+
+- Seen from above everything is in the picture, but not in every shadow map.
+- What shares a view gains only once none of it is seen. Looking for that costs up to
+  0.02 ms for each camera or all shadow maps, which no whole frame shows.
+- **A trap:** Bevy keeps the last time of a pass which does not run anymore. The first series added
+  those up, and the shadow maps looked 0.32 ms slower in half of the starts.
 
 ## 2026-12-23: one detail per copy (#179)
 

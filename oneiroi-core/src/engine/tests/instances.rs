@@ -52,6 +52,7 @@ static INSTANCE: NodeDef = NodeDef {
             ),
         );
     },
+    bounds: None,
     gpu: &[],
 };
 
@@ -82,6 +83,7 @@ static MOVE: NodeDef = NodeDef {
             .copy_from_slice(&rows);
         outputs.set_total(0, inputs.total(0));
     },
+    bounds: None,
     gpu: &[],
 };
 
@@ -110,6 +112,7 @@ static REALIZE: NodeDef = NodeDef {
         );
         outputs.set(0, &values);
     },
+    bounds: None,
     gpu: &[],
 };
 
@@ -254,6 +257,7 @@ fn the_shape_of_an_output_is_planned_with_it() {
 #[test]
 fn kernels_read_the_shape() {
     static GPU_REALIZE: NodeDef = NodeDef {
+        bounds: None,
         gpu: &[GpuKernel {
             wgsl: "
 fn realize(index: u32) -> f32 {

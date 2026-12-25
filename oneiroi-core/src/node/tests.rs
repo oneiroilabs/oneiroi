@@ -10,6 +10,7 @@ static PICK: NodeDef = NodeDef {
     inputs: &[PortDecl::new::<u32>("mode").choices(&["a", "b", "c"])],
     outputs: &[PortDecl::new::<u32>("mode")],
     cpu: |inputs, outputs| outputs.set(0, &[inputs.choice(0) as u32]),
+    bounds: None,
     gpu: &[],
 };
 
@@ -85,6 +86,7 @@ fn a_conversion_is_found_by_what_it_makes() {
         inputs: &[PortDecl::new::<f32>("values")],
         outputs: &[PortDecl::new::<u32>("values")],
         cpu: |_, _| {},
+        bounds: None,
         gpu: &[],
     };
     let mut registry = NodeRegistry::new();
@@ -114,6 +116,7 @@ fn only_a_single_u32_has_choices() {
         inputs: &[PortDecl::new::<f32>("mode").choices(&["a"])],
         outputs: &[],
         cpu: |_, _| {},
+        bounds: None,
         gpu: &[],
     };
     NodeRegistry::new().register(&WRONG);

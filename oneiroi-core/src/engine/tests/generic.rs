@@ -22,6 +22,7 @@ static DOUBLE_F32: NodeDef = NodeDef {
             &i.get::<f32>(0).iter().map(|v| v * 2.).collect::<Vec<_>>(),
         )
     },
+    bounds: None,
     gpu: &[],
 };
 static DOUBLE_U32: NodeDef = NodeDef {
@@ -35,6 +36,7 @@ static DOUBLE_U32: NodeDef = NodeDef {
             &i.get::<u32>(0).iter().map(|v| v * 2).collect::<Vec<_>>(),
         )
     },
+    bounds: None,
     gpu: &[],
 };
 

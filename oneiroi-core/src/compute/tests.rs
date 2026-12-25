@@ -37,6 +37,7 @@ fn node(wgsl: &'static str) -> (NodeDef, GpuKernel) {
         outputs: OUTPUTS,
         version: 0,
         cpu: |_, _| {},
+        bounds: None,
         gpu: &[],
     };
     let kernel = GpuKernel {
@@ -117,6 +118,7 @@ fn structs_can_be_made_of_structs() {
         outputs: OUTPUTS,
         version: 0,
         cpu: |_, _| {},
+        bounds: None,
         gpu: &[],
     };
     let kernel = GpuKernel {
@@ -195,6 +197,7 @@ fn groups_can_be_read_and_made() {
         inputs: INPUTS,
         outputs: OUTPUTS,
         cpu: |_, _| {},
+        bounds: None,
         gpu: &[],
     };
     let kernel = GpuKernel {

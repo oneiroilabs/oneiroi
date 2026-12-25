@@ -147,6 +147,7 @@ pub static NOISE_VALUES: NodeDef = NodeDef {
     inputs: &NOISE.inputs_of::<5>(&[Vec3::INFO, f32::INFO, f32::INFO, f32::INFO, f32::INFO]),
     outputs: &[PortDecl::new::<f32>("values").follows(&[0])],
     cpu: noise_kernel,
+    bounds: None,
     gpu: &[GpuKernel {
         wgsl: concat!(
             noise_wgsl!(),
@@ -211,6 +212,7 @@ pub static NOISE_PIXELS: NodeDef = NodeDef {
     ]),
     outputs: &[PortDecl::of("values", Shaded::F32_INFO)],
     cpu: per_pixel,
+    bounds: None,
     gpu: &[],
 };
 

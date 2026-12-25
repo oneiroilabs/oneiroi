@@ -47,6 +47,7 @@ mod pictures;
 mod render;
 mod shadows;
 mod shown;
+mod sight;
 mod textures;
 
 pub use graph::{GraphLibrary, GraphLibraryLoader, LoadError, OneiroiGraph};

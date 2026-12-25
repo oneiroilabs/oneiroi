@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use crate::{
-    engine::{Engine, Executor, GatherRange},
+    engine::{Engine, Executor, GatherRange, bounds},
     store::ContentKey,
     types::{DataType, TypeInfo},
 };
@@ -80,6 +80,7 @@ impl<E: Executor> Engine<E> {
             starts,
         } = join;
         self.executor.gather(&mut self.store, &inputs, output);
+        bounds::of_parts(&mut self.store, &inputs, output);
         if let Some(starts) = starts {
             let mut at = 0;
             let mut firsts: Vec<u32> = inputs
