@@ -258,6 +258,11 @@ func nested() -> void:
 			var kept: Vector3i = ClassDB.class_call_static("OneiroiCheck", "kept", shown)
 			if kept != (Vector3i(0, 300, 300) if in_places else Vector3i(0, 0, 90000)):
 				fail("%s is kept in %s rows" % [graph, kept])
+			# Godot has other pipelines for what is mirrored, and leaves it out until they are
+			# compiled.
+			shown.transform = places[2]
+			await look(Vector3(0, 0, 6), Vector3.ZERO)
+			await create_timer(0.5).timeout
 			pictures[in_places] = []
 			for at in places:
 				shown.transform = at
