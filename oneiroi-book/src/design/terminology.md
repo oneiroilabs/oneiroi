@@ -81,6 +81,7 @@ and in what artists read.
 | Generic node | A node with a trait at a port |
 | Variant | A generic node for certain types |
 | Slice | What some inputs of a join have in the joined value |
+| Shard | One of several cuts of a value which is too large to bind at once |
 | Member | A value in a join which stays beside the others, as it has another type or is made of references |
 | Patch | A region of a surface with its own `u` and `v` from 0 to 1 |
 | Segment | A stretch of a curve with its own `u` from 0 to 1 |
