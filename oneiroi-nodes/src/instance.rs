@@ -304,9 +304,16 @@ fn realize_copy(index: u32) -> CopyRow {
     if (places == 0u) {
         return in_instances(index);
     }
-    let block = in_instances_len() - places;
-    let place = in_instances(index / block);
-    let row = in_instances(places + index % block);
+    let outer = in_instances_outer();
+    let block = in_instances_len() - outer - places;
+    let at = index / block;
+    var place = in_instances(outer + at % places);
+    if (outer != 0u) {
+        let around = in_instances(at / places);
+        place.transform = similarity_then(around.transform, place.transform);
+        place.first += around.first;
+    }
+    let row = in_instances(outer + places + index % block);
     return CopyRow(similarity_then(place.transform, row.transform), row.group, place.first + row.first);
 }
 
@@ -680,10 +687,36 @@ pub(crate) fn many_copies_example<S: Shape>(
         block_rows: block as u32,
         block_elements: first,
         places: places.len() as u32,
+        outer: 0,
     };
     let mut table = words(&places);
     table.extend(words(&rows));
     (table, words(&shape), offsets, total.words())
+}
+
+/// `copies` of [`many_copies_example`] in `outer` places.
+pub(crate) fn in_outer_places(
+    outer: usize,
+    (table, shape, offsets, total): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>),
+) -> (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) {
+    let given = CopyTotal::of_words(&total);
+    let places: Vec<CopyRow> = example_frames(outer)
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| CopyRow {
+            transform: onto_frame(frame, 0.7),
+            group: 0,
+            first: index as u32 * given.elements,
+        })
+        .collect();
+    let mut rows = words(&places);
+    rows.extend(table);
+    let total = CopyTotal {
+        elements: given.elements * outer as u32,
+        outer: outer as u32,
+        ..given
+    };
+    (rows, shape, offsets, total.words())
 }
 
 /// The rows of copies of a shape on every point: one per point and
@@ -755,11 +788,19 @@ fn copy_total(inputs: &Inputs<'_>) -> CopyTotal {
 /// row is less work than putting two together.
 const LEAST_IN_PLACES: u64 = 1 << 16;
 
+/// More places than that are kept as places in places. A view puts those together which
+/// it sees, and has room for about as many: with fewer, that would be more memory than the
+/// rows. It also leaves less than 2^13 rows for a block, as copies are counted with 32
+/// bits, so a view can count the copies of the places it has with as many.
+const MOST_PLACES: u64 = 1 << 19;
+
 /// How many copies the copies of an input are on every point together, and how those are
 /// kept. With `PLACES` many of them are the places of a block: the given places on every
 /// point, or the points with all given copies in the block, whichever takes fewer rows.
-/// A block is never in places which are in places themselves, so however copies are
-/// nested, drawing one reads two rows at most.
+///
+/// Where the places of all points together would be more than [`MOST_PLACES`], the points
+/// are kept as outer places, in which the given ones are. Copies of such copies only
+/// get more outer places, so however copies are nested, there are three levels at most.
 ///
 /// Only from what is known without a row, as the GPU has to be told how much it writes.
 fn copies_of_copies_total<const PLACES: bool>(inputs: &Inputs<'_>) -> CopyTotal {
@@ -767,9 +808,19 @@ fn copies_of_copies_total<const PLACES: bool>(inputs: &Inputs<'_>) -> CopyTotal 
     let given = inputs.total(1);
     let copies = inputs.copies(1) as u32;
     let written_out = CopyTotal::repeated(points, given, copies);
+    let of_all = |given: CopyTotal| CopyTotal {
+        elements: written_out.elements,
+        ..given
+    };
     let all = u64::from(points) * u64::from(copies);
     if !PLACES || (given.places == 0 && all <= LEAST_IN_PLACES) || points == 0 {
         return written_out;
+    }
+    if given.outer > 0 {
+        return CopyTotal {
+            outer: points.saturating_mul(given.outer),
+            ..of_all(given)
+        };
     }
     let on_points = CopyTotal {
         places: points,
@@ -777,16 +828,22 @@ fn copies_of_copies_total<const PLACES: bool>(inputs: &Inputs<'_>) -> CopyTotal 
     };
     let given_places = (given.places > 0).then(|| CopyTotal {
         places: points.saturating_mul(given.places),
-        block_rows: given.block_rows,
-        block_elements: given.block_elements,
-        ..written_out
+        ..of_all(given)
     });
-    let rows = |total: &CopyTotal| u64::from(total.places) + u64::from(total.block_rows);
+    let rows = |total: &CopyTotal| u64::from(total.place_rows()) + u64::from(total.block_rows);
     let total = given_places
         .into_iter()
         .chain([on_points])
         .min_by_key(rows)
         .expect("there is one");
+    let places = u64::from(points) * u64::from(given.places);
+    let in_places = CopyTotal {
+        outer: points,
+        ..of_all(given)
+    };
+    if places > MOST_PLACES && rows(&total) > MOST_PLACES && rows(&in_places) < rows(&total) {
+        return in_places;
+    }
     // A table which can not be bound at once is only drawn if it is plain rows.
     let fits = rows(&total) * u64::from(CopyRow::INFO.words) <= u64::from(MOST_BOUND_WORDS);
     match given.places > 0 || (fits && rows(&total) < all) {
@@ -799,7 +856,7 @@ fn copies_of_copies_total<const PLACES: bool>(inputs: &Inputs<'_>) -> CopyTotal 
 fn copies_of_copies_rows(inputs: &Inputs<'_>, total: CopyTotal) -> usize {
     match total.places {
         0 => inputs.len(0) * inputs.copies(1),
-        places => places as usize + total.block_rows as usize,
+        _ => total.place_rows() as usize + total.block_rows as usize,
     }
 }
 
@@ -844,18 +901,32 @@ fn copies_of_copies<const PLACES: bool>(inputs: &Inputs<'_>, outputs: &mut Outpu
     debug_assert!(PLACES || given.places.is_empty(), "nobody made places");
     let total = copies_of_copies_total::<PLACES>(inputs);
     let rows = outputs.alloc_unset::<CopyRow>(0, copies_of_copies_rows(inputs, total));
-    let (places, rows) = rows.split_at_mut(total.places as usize);
+    // The rows which follow from the points, and those which stay as they were given.
+    let moved = match total.outer {
+        0 => total.places,
+        outer => outer,
+    };
+    let (places, rows) = rows.split_at_mut(moved as usize);
     let of_point = |point: usize, transform: Similarity| CopyRow {
         transform,
         group: 0,
         first: (point as u32).wrapping_mul(elements),
     };
-    // What is on every point: the places of the given blocks, all given copies, or only
-    // the point itself with all of them in its block.
-    let (on_points, each) = match (places.len(), given.places) {
+    // What is on every point: the outermost places given, all given copies, or only the
+    // point itself with all of them in its block or in its places.
+    let given_rows = inputs.get::<CopyRow>(1);
+    let given_places = match given.outer {
+        [] => given.places,
+        outer => outer,
+    };
+    let (on_points, each) = match (places.len(), given_places) {
         (0, _) => (rows, Some(given.rows)),
+        _ if total.outer > 0 && given.outer.is_empty() => {
+            rows.copy_from_slice(given_rows);
+            (places, None)
+        }
         (count, given_places @ [_, ..]) if count == points.len() * given_places.len() => {
-            rows.copy_from_slice(given.rows);
+            rows.copy_from_slice(&given_rows[given_places.len()..]);
             (places, Some(given_places))
         }
         _ => {
@@ -916,14 +987,15 @@ fn transform(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 }
 
 /// Copies put further: the transform on top of where they are. Of copies in places only
-/// those move.
+/// the outermost of those move.
 fn transform_copies(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let transform = given_transform(inputs);
     let given = inputs.get::<CopyRow>(0);
     let table = inputs.copy_table(0);
-    let moved = match table.places {
-        [] => table.rows,
-        places => places,
+    let moved = match (table.outer, table.places) {
+        ([], []) => table.rows,
+        ([], places) => places,
+        (outer, _) => outer,
     };
     let rows = outputs.alloc_unset::<CopyRow>(0, given.len());
     for (row, given) in rows.iter_mut().zip(moved) {
@@ -1119,7 +1191,8 @@ fn copy_offsets(point: u32) -> u32 {
             ]
         },
         // So many that they are kept as places: rows on points, places on few points,
-        // and on so many that all copies are the block.
+        // on so many places that those are kept in places, and on so many points that all
+        // copies are the block.
         || {
             let (rows, shape, offsets, total) = many_copies_example::<S>(0, 300);
             vec![
@@ -1146,6 +1219,39 @@ fn copy_offsets(point: u32) -> u32 {
                 words(&[0.4f32]),
                 Vec::new(),
                 vec![2],
+                Vec::new(),
+                shape,
+                offsets,
+                total,
+            ]
+        },
+        || {
+            let (rows, shape, offsets, total) = many_copies_example::<S>(700, 3);
+            vec![
+                words(&example_frames(800)),
+                rows,
+                words(&[2.0f32]),
+                vec![Align::Frame as u32],
+                words(&[0.4f32]),
+                Vec::new(),
+                vec![3],
+                Vec::new(),
+                shape,
+                offsets,
+                total,
+            ]
+        },
+        // Copies which are in outer places already.
+        || {
+            let (rows, shape, offsets, total) = in_outer_places(5, many_copies_example::<S>(6, 7));
+            vec![
+                words(&example_frames(4)),
+                rows,
+                Vec::new(),
+                vec![Align::Upright as u32],
+                Vec::new(),
+                words(&[25.0f32]),
+                vec![4],
                 Vec::new(),
                 shape,
                 offsets,
@@ -1191,14 +1297,18 @@ fn point_place(point: u32) -> CopyRow {
 
 fn copy_rows(index: u32) -> CopyRow {
     let points = in_points_len();
-    // Of the given copies: how many places there are, and rows of a block.
+    // Of the given copies: how many places there are, those of them which are outer ones,
+    // and rows of a block.
+    let outer = in_shape_outer();
     let places = in_shape_places();
-    let block = in_shape_len() - places;
+    let block = in_shape_len() - outer - places;
     // Which of the ways of `copies_of_copies_total` it is follows from how many rows
     // there are: every copy has one, or the given places are on every point.
     let rows = output_len();
     var each = 0u;
-    if (places == 0u && rows == points * block) {
+    if (outer != 0u) {
+        each = outer;
+    } else if (places == 0u && rows == points * block) {
         each = block;
     } else if (places != 0u && rows == points * places + block) {
         each = places;
@@ -1208,21 +1318,27 @@ fn copy_rows(index: u32) -> CopyRow {
         if (point < points) {
             return put(point_place(point), in_shape(index - point * each));
         }
-        return in_shape(places + index - points * each);
+        // What was behind those stays as it is.
+        return in_shape(index - points * each + each);
     }
     // Or a place for every point, and the block is all given copies.
     if (index < points) {
         return point_place(index);
     }
     let copy = index - points;
-    if (places == 0u) {
+    // Those are kept as they are if they are in places of their own there. Two places of
+    // two rows would be as many either way, and are never kept like that.
+    let kept = rows == points + places + block && places + block != places * block;
+    if (places == 0u || kept) {
         return in_shape(copy);
     }
     return put(in_shape(copy / block), in_shape(places + copy % block));
 }
 
 fn copy_offsets(point: u32) -> u32 {
-    return point * max(in_shape_places(), 1u) * (in_shape_len() - in_shape_places());
+    let places = in_shape_places();
+    let outer = in_shape_outer();
+    return point * max(outer, 1u) * max(places, 1u) * (in_shape_len() - outer - places);
 }
 "
         ),
@@ -1331,7 +1447,8 @@ fn transform_offsets(group: u32) -> u32 {
             "
 fn transform_rows(index: u32) -> CopyRow {
     let row = in_shape(index);
-    let places = in_shape_places();
+    let outer = in_shape_outer();
+    let places = select(outer, in_shape_places(), outer == 0u);
     if (places != 0u && index >= places) {
         return row;
     }
@@ -1375,6 +1492,24 @@ fn transform_rows(index: u32) -> CopyRow {
             },
             || {
                 let (rows, shape, offsets, total) = many_copies_example::<S>(4, 3);
+                let (translate, rotate) = (
+                    words(&[Vec3::new(2.0, 0.0, -1.0)]),
+                    words(&[Vec3::new(0.0, 30.0, 0.0)]),
+                );
+                vec![
+                    rows,
+                    translate,
+                    rotate,
+                    words(&[0.5f32]),
+                    Vec::new(),
+                    shape,
+                    offsets,
+                    total,
+                ]
+            },
+            || {
+                let (rows, shape, offsets, total) =
+                    in_outer_places(5, many_copies_example::<S>(4, 3));
                 let (translate, rotate) = (
                     words(&[Vec3::new(2.0, 0.0, -1.0)]),
                     words(&[Vec3::new(0.0, 30.0, 0.0)]),
@@ -1462,6 +1597,11 @@ impl<P: Placeable> Ports<P> {
                 let (rows, shape, offsets, total) = many_copies_example::<P>(4, 3);
                 vec![rows, shape, offsets, total]
             },
+            || {
+                let (rows, shape, offsets, total) =
+                    in_outer_places(5, many_copies_example::<P>(4, 3));
+                vec![rows, shape, offsets, total]
+            },
         ],
         work: cost::place,
         stages: &[],
@@ -1494,7 +1634,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
                 true => Ports::<S>::COPIES_IN_PLACES_GPU,
                 false => Ports::<S>::COPIES_OF_COPIES_GPU,
             },
-            3,
+            4,
         ),
         (
             &TRANSFORM,
@@ -1512,7 +1652,7 @@ pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
             Ports::<S>::TRANSFORM_COPIES_OUT,
             transform_copies,
             Ports::<S>::TRANSFORM_COPIES_GPU,
-            2,
+            3,
         ),
     ];
     for (generic, ty, inputs, outputs, cpu, gpu, version) in variants {
@@ -1543,7 +1683,7 @@ pub fn register_placeable<P: Placeable>(registry: &mut NodeRegistry) {
         id,
         inputs: Ports::<P>::REALIZE,
         outputs: Ports::<P>::REALIZE_OUT,
-        version: 3,
+        version: 4,
         cpu: realize::<P>,
         gpu: Ports::<P>::REALIZE_GPU,
     });

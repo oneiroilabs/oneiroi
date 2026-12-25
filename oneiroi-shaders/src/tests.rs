@@ -247,10 +247,36 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             _padding
         }
     );
-    assert_same_layout!(&cull_blocks().unwrap(), BlockArgs {
-        view_projection, sight, grid_scales, most_looked_at, viewport, min_pixels, thin_pixels, rows_offset, rows,
-        places_offset, room, slots, vertices, units, clusters, chunks; _padding
-    });
+    assert_same_layout!(
+        &cull_blocks(true).unwrap(),
+        BlockArgs {
+            view_projection,
+            sight,
+            grid_scales,
+            most_looked_at,
+            viewport,
+            min_pixels,
+            thin_pixels,
+            rows_offset,
+            rows,
+            places_offset,
+            room,
+            slots,
+            vertices,
+            units,
+            clusters,
+            outer_offset,
+            outer,
+            inner,
+            inner_units,
+            inner_groups,
+            outer_list,
+            outer_room,
+            opened,
+            chunks;
+            _padding
+        }
+    );
     assert_same_layout!(&cull(Culled::Rows).unwrap(), Sight { sides, lengths; _padding });
     assert_same_layout!(&scatter(&PATCH).unwrap(), ScatterArgs {
         view_projection, grid_scales, most_looked_at, viewport, fade, min_pixels, sight, offset, elements, capacity, groups, slots,
@@ -366,8 +392,10 @@ fn all_copies_can_be_culled() {
         cull(culled).unwrap_or_else(|error| panic!("{culled:?}: {error}"));
     }
     clusters().unwrap();
-    cull_blocks().unwrap();
-    block_clusters().unwrap();
+    for outer in [false, true] {
+        cull_blocks(outer).unwrap_or_else(|error| panic!("{outer}: {error}"));
+        block_clusters(outer).unwrap_or_else(|error| panic!("{outer}: {error}"));
+    }
 }
 
 /// One copy taken for the neighbour of the block next to it would be a copy in the wrong

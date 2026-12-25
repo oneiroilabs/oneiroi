@@ -247,7 +247,7 @@ Instance on Points gave each copy of each of them a row of 40 bytes: 129 MB for 
 leaves of 800 trees, 3.2 GB for 20,000. Now it keeps **the rows of one block and a row
 for each place it is put**. This is for copies of anything, nothing asks what they are.
 - **A value is still one table of rows,** the places first and then the rows of one
-  block. How many are places is the fourth word of the total, which every value of
+  block. How many are places are words of the total, which every value of
   copies has had before. No new type, no port an artist could see, and nodes which
   only pass copies on did not change.
 - **Copy `i` is row `i % block` in place `i / block`.** That is the row it had
@@ -256,9 +256,9 @@ for each place it is put**. This is for copies of anything, nothing asks what th
   each: at most 3 pixels differ, by rounding.
 - **From 65,536 copies on, and only if it takes fewer rows.** Smaller values keep a
   row for each copy: it is one read instead of two, and there is little to save.
-- **Never more than two levels.** Copies of places are either more places of the same
+- **A copy never reads more than two rows.** Copies of places are either more places of the same
   block, or places of a block which is all of the given copies, whichever has fewer
-  rows. So however a graph nests its copies, a copy reads two rows at most.
+  rows. Only where that is still very many, there are [places in places](#places-in-places).
 - **The choice follows from lengths alone,** which the CPU knows before a kernel
   runs. Nothing is read back for it.
 - **Transform moves only the places,** so dragging all of them writes a row for each place.
@@ -295,6 +295,36 @@ The split and the look of the palace take 0.5 µs longer each. Captures show the
 waves, but up to 4 more registers. That is most likely the branch for places in the
 shaders which draw, which is there whether copies are places or not. The culling
 saves three times as much in the palace.
+
+## Places in places
+
+Bricks in walls, walls in houses, houses in districts: folded into two levels, a thousand
+walls in each of a thousand districts are a million places again. So where that would be
+more than 2^19, the outermost places stay rows of their own, **in front of the inner ones,
+which are there once**. 1000 bricks in 1000 walls in 1000 districts are 3000 rows instead
+of 1,001,000, 120 KB instead of 40 MB, and to move a district changes one of them.
+
+- **Each level is paid for only where there is one.** A view of such a value has one more
+  pass, *Outer*, which finds the outer places it sees, 64 of the inner chunks at a time.
+  *Units* then opens those: it puts outer and inner place together, and looks at the chunks
+  as ever. Values with one or two levels run the shaders they had, and even the pipelines
+  are only compiled once a view needs them.
+- **The view makes the places it draws.** Units of which a copy stays get a row, in a buffer
+  with the rows of the block behind them. So for the draw it is a value of two levels, and
+  no shader which draws knows of a third. That is room for up to 2^19 places, 21 MB for each
+  view, which is why fewer places than that are folded: their rows are less.
+- **Three levels are enough for any nesting.** Copies of places in places only get more
+  outer places. Copies are counted with 32 bits, so with 2^19 places of a block or more in
+  front of them, there can't be many.
+- **A block has less than 2^13 rows then,** as there are more than 2^19 places of it and
+  less than 2^32 copies. So the copies of all places of a view can be counted as well.
+- **Random numbers stay.** A place of the view keeps the number its first copy has among
+  all, wherever its row ends up in this frame. A test compares pictures, with a colour for
+  each number, with those of folded places: at most 2 pixels differ, by rounding.
+- **More units may be seen than are listed.** Then those whose copy would stay last are
+  left out at once, and the ones which are listed count for them. A view of 2.25 million
+  blocks is covered as evenly as one of a quarter of a million.
+- **Which levels there are follows from lengths,** like for places. Nothing is read back.
 
 ## Fixed room for what is seen
 
@@ -440,7 +470,8 @@ saves about 1 ms per frame in the meadow.
 | The random number of each copy for which ones stay of far places | It can not be turned around, so every copy in every far place has to be looked at |
 | Room for the count of the last frame | It takes a readback, and the first frame after a cut would have holes |
 | Dispatches of all steps one after the other in one pass | Each view would wait for the one before it at every step |
-| Any number of levels of places | A copy would read a row for each level, and the shader would loop. Two levels are at most a few rows more for what artists nest |
+| A row for each level in the shaders which draw | A copy which reads three rows instead of two takes 166 instead of 97 vector instructions and 14 instead of 10 reads (compiler statistics), in every corner, and the shader loops or branches for everyone. [Places in places](#places-in-places) are put together before instead |
+| The finished transform of each visible copy | More than 20 MB for each view and value, also for those with few levels |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
 **A trap:** an edge which ends where it starts takes at least 4 steps, or nothing would be

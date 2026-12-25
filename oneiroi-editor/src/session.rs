@@ -262,19 +262,44 @@ fn copies_around(copies: CopyTable, spheres: &[[f32; 4]]) -> Option<Sphere> {
     // As close as around every single copy. But only the blocks at the border say
     // anything about that: those whose sphere is within what is known are left out.
     let whole = around(block.iter().copied())?;
-    let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
-    for place in copies.places {
-        let (center, radius) = put(place, whole);
-        if min.cmple(center - radius).all() && max.cmpge(center + radius).all() {
-            continue;
+    let all_places = around(copies.places.iter().map(|place| put(place, whole)))?;
+    let mut known = Known(Vec3::MAX, Vec3::MIN);
+    let blocks = |known: &mut Known, place: &CopyRow| {
+        if !known.has(put(place, whole)) {
+            block
+                .iter()
+                .for_each(|sphere| known.add(put(place, *sphere)));
         }
-        for sphere in &block {
-            let (center, radius) = put(place, *sphere);
-            min = min.min(center - radius);
-            max = max.max(center + radius);
+    };
+    if copies.outer.is_empty() {
+        copies
+            .places
+            .iter()
+            .for_each(|place| blocks(&mut known, place));
+    }
+    for outer in copies.outer {
+        if !known.has(put(outer, all_places)) {
+            for place in copies.places {
+                blocks(&mut known, &outer.put(place));
+            }
         }
     }
+    let Known(min, max) = known;
     Some(((min + max) * 0.5, (max - min).length() * 0.5))
+}
+
+/// The box around the spheres which were added.
+struct Known(Vec3, Vec3);
+
+impl Known {
+    fn has(&self, (center, radius): Sphere) -> bool {
+        self.0.cmple(center - radius).all() && self.1.cmpge(center + radius).all()
+    }
+
+    fn add(&mut self, (center, radius): Sphere) {
+        self.0 = self.0.min(center - radius);
+        self.1 = self.1.max(center + radius);
+    }
 }
 
 /// Where `row` puts what is in a sphere.
@@ -888,13 +913,25 @@ mod tests {
             block_rows: 40,
             ..Default::default()
         };
-        let table = CopyTable::new(&rows, total);
+        same_around(&rows, total, &spheres);
+        // The same places in a few others.
+        let mut nested: Vec<CopyRow> = (0..12).map(|index| row(index, 200.0)).collect();
+        nested.extend(rows);
+        same_around(&nested, CopyTotal { outer: 12, ..total }, &spheres);
+    }
+
+    /// The copies of `rows` are as close within a sphere as with a row for each.
+    fn same_around(rows: &[CopyRow], total: CopyTotal, spheres: &[[f32; 4]]) {
+        let table = CopyTable::new(rows, total);
         let copies: Vec<CopyRow> = table.iter().collect();
-        let (center, radius) = copies_around(table, &spheres).unwrap();
+        let (center, radius) = copies_around(table, spheres).unwrap();
         let written_out = CopyTable::new(&copies, CopyTotal::default());
-        let (expected_center, expected) = copies_around(written_out, &spheres).unwrap();
+        let (expected_center, expected) = copies_around(written_out, spheres).unwrap();
         assert!(expected > 50.0);
-        assert!(center.distance(expected_center) < 1e-3);
-        assert!((radius - expected).abs() < 1e-3, "{radius}, not {expected}");
+        assert!(center.distance(expected_center) < 1e-5 * expected);
+        assert!(
+            (radius - expected).abs() < 1e-5 * expected,
+            "{radius}, not {expected}"
+        );
     }
 }

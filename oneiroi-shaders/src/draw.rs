@@ -51,6 +51,9 @@ const CLUSTER_FIND: &str = include_str!("wgsl/cluster_find.wgsl");
 const CLUSTER_SEEN: &str = include_str!("wgsl/cluster_seen.wgsl");
 const CHUNK_FIND: &str = include_str!("wgsl/chunk_find.wgsl");
 const BLOCKS: &str = include_str!("wgsl/blocks.wgsl");
+const BLOCK_UNITS: &str = include_str!("wgsl/block_units.wgsl");
+const BLOCK_OUTER: &str = include_str!("wgsl/block_outer.wgsl");
+const BLOCK_GROUPS: &str = include_str!("wgsl/block_groups.wgsl");
 /// The lists of visible copies, see [`VISIBLE_HEADER`].
 pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
 const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
@@ -326,6 +329,7 @@ fn copy_row_at(base: u32) -> {row} {{
 
 // Copy `index`, whose row may be one of a block which is in many places. That takes a
 // branch and no shader of its own, which every material would need another one for.
+// If `first` is the number of the copy, that of a place is the one of its first.
 fn copy_row(index: u32) -> {row} {{
     let block = copy_args.rows_each;
     if (block == 0u) {{
@@ -341,7 +345,11 @@ fn copy_row(index: u32) -> {row} {{
     }}
     let place = copy_row_at(copy_args.places_offset + at * {row_words}u);
     let row = copy_row_at(copy_args.rows_offset + within * {row_words}u);
-    return {row}(similarity_then(place.transform, row.transform), row.group, 0u);
+    var number = 0u;
+    if (copy_args.numbered != 0u) {{
+        number = place.first + within;
+    }}
+    return {row}(similarity_then(place.transform, row.transform), row.group, number);
 }}
 
 // Every visible copy has `slots` places for elements, as many as the
@@ -805,6 +813,15 @@ struct BlockArgs {{
     vertices: u32,
     units: u32,
     clusters: u32,
+    // Of places which are in places themselves.
+    outer_offset: u32,
+    outer: u32,
+    inner: u32,
+    inner_units: u32,
+    inner_groups: u32,
+    outer_list: u32,
+    outer_room: u32,
+    opened: u32,
     chunks: BlockChunks,
 }}
 
@@ -828,7 +845,16 @@ struct BlockArgs {{
 /// `cs_units`, `ceil(units / 64)` workgroups, wrapped at [`WORKGROUPS_PER_ROW`], `cs_fit`,
 /// a single one, `cs_spread` and `cs_copies`, by the arguments of the one before. For a
 /// draw which does not look at patches `cs_finish` writes its arguments, a single one.
-pub fn cull_blocks() -> Result<String, ShaderError> {
+///
+/// Places which are [in places themselves](oneiroi_core::types::CopyTotal::outer) have a
+/// shader of their own, with `outer`, and nobody else pays for it. It has `cs_outer`, a
+/// workgroup for each 64 of the outer places times [`BlockArgs::inner_groups`], and then
+/// `cs_open` by the arguments that wrote, instead of `cs_units`. Binding 7 are the rows of
+/// the view, room for [`BlockArgs::opened`] places and those of the block behind them.
+///
+/// [`BlockArgs::inner_groups`]: super::BlockArgs::inner_groups
+/// [`BlockArgs::opened`]: super::BlockArgs::opened
+pub fn cull_blocks(outer: bool) -> Result<String, ShaderError> {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     declare(&mut wgsl, &mut Vec::new(), row);
@@ -841,8 +867,13 @@ pub fn cull_blocks() -> Result<String, ShaderError> {
 const BINS: u32 = {BLOCK_BINS}u;
 {}
 {CLUSTER_SEEN}
-{BLOCKS}",
-        visible_of(SEEN_FROM_FRONT)
+{BLOCKS}
+{}",
+        visible_of(SEEN_FROM_FRONT),
+        match outer {
+            true => format!("{SIMILARITY_WGSL}\n{BLOCK_OUTER}"),
+            false => BLOCK_UNITS.into(),
+        }
     );
     validate("blocks", &wgsl)?;
     Ok(wgsl)
@@ -856,7 +887,12 @@ const BINS: u32 = {BLOCK_BINS}u;
 ///
 /// Entry points: `cs_clusters`, a workgroup for each cluster, wrapped at
 /// [`WORKGROUPS_PER_ROW`], and then `cs_chunks`, `ceil(chunks / 64)`.
-pub fn block_clusters() -> Result<String, ShaderError> {
+///
+/// With `outer` it is for places which are in places themselves. Then there are also
+/// `cs_groups` after those, [`BlockArgs::inner_groups`](super::BlockArgs::inner_groups)
+/// workgroups, wrapped as well, and `cs_rows`, `ceil(rows / 64)`, which writes the rows of
+/// the block into binding 7 of [`cull_blocks`].
+pub fn block_clusters(outer: bool) -> Result<String, ShaderError> {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     declare(&mut wgsl, &mut Vec::new(), row);
@@ -868,6 +904,12 @@ pub fn block_clusters() -> Result<String, ShaderError> {
 {CLUSTER_FIND}
 {CHUNK_FIND}"
     );
+    if outer {
+        let _ = writeln!(
+            wgsl,
+            "@group(0) @binding(7) var<storage, read_write> opened: array<u32>;\n\n{BLOCK_GROUPS}"
+        );
+    }
     validate("block clusters", &wgsl)?;
     Ok(wgsl)
 }
