@@ -32,7 +32,7 @@ fn cs_outer(
     if (at < args.outer_room) {
         work.list[args.outer_list + at] = index;
         atomicAdd(&work.outer_units, min(args.inner_units - group * 64u, 64u));
-        ask_for(at + 1u);
+        ask_for(0u, at + 1u);
     }
 }
 
@@ -86,8 +86,7 @@ fn cs_open(
     if (at >= args.units) {
         return;
     }
-    work.list[at * 2u] = unit;
-    work.list[at * 2u + 1u] = bitcast<u32>(seen.pixels);
+    list_unit(at, unit, seen.pixels);
     atomicAdd(&work.bins[bin], 1u);
 }
 

@@ -326,14 +326,14 @@ pub const BLOCK_BINS: u32 = 64;
 
 /// How many words of what [`cull_blocks`](super::cull_blocks) keeps between its steps are
 /// zero before, and are there besides its list.
-pub const BLOCK_CLEARED: u64 = 8 + BLOCK_BINS as u64;
+pub const BLOCK_CLEARED: u64 = 9 + BLOCK_BINS as u64;
 
 /// How many words the list of [`cull_blocks`](super::cull_blocks) takes for `units` units
 /// if `room` copies are drawn at most.
 pub fn block_list_words(units: u32, room: u32) -> u64 {
-    // Each unit in groups has a copy at least.
-    let groups = u64::from(room.div_ceil(CLUSTER_COPIES)) + u64::from(units.min(room));
-    u64::from(units) * 2 + groups * 3
+    // Fewer than 17 copies are no group, but listed one by one.
+    let groups = room.div_ceil(CLUSTER_COPIES) + units.min(room.div_ceil(17));
+    (u64::from(room) + u64::from(units)) * 2 + u64::from(groups) * 3
 }
 
 /// What culling asks about every sphere, of the matrix which is the same for all: found
