@@ -38,11 +38,6 @@
     said to maybe be slower, to be measured again on an idle PC.
   - The panel counts dispatches and not frames. A capture is taken again with
     more of them until it has every pass the timestamps have.
-- **The city has every brick,** and each count of it is a parameter: 1024 bricks a wall,
-  1024 walls a district, and `districts` by `districts` of those. `frames city inside
-  districts=32` draws a billion bricks from between the houses. That view is 40 meters
-  from the middle whatever the counts are, so what is close stays the same while the city
-  around it grows.
   - A benchmark says when its shaders are compiled, and is captured again later
     if it was too early. The profiler slows compiling down: twice the time of a
     start was not enough for the meadow, whose two captures then showed
@@ -52,6 +47,11 @@
     either.
   - The times go to `benchmarks/frames` and into git. Small losses, each below
     what a check reports, add up there where they can be seen.
+- **The city has every brick,** and each count of it is a parameter: 1024 bricks a wall,
+  1024 walls a district, and `districts` by `districts` of those. `frames city inside
+  districts=32` draws a billion bricks from between the houses. That view is 40 meters
+  from the middle whatever the counts are, so what is close stays the same while the city
+  around it grows.
 - **Benchmarks are built without fat LTO,** with `oneiroi-perf build`. In the
   profile for releases it took 8 to 12 min of each build of a Bevy example,
   whatever had changed. Both sides of a comparison are built the same way.
