@@ -255,6 +255,8 @@ which shows such a value is drawn **on its own**, with the same culling and the 
 - **What the editor draws faster is faster here as well:** clusters of 64 copies which are
   left out at once, and flat quads for what is smaller than 12 pixels. Both need a value of
   its own in each view, so entities which are drawn at once have neither.
+  On an RX 7800 XT forests take 28 to 55% less time for all of our passes with shadows, and a
+  city of 9 million bricks 77% (`benchmarks/copies.md`).
 - **The quads of a shape are only worked out for places of a block.** That takes the CPU a
   while, and nothing else draws them here. Balls which are all turned the same way are up
   to 15 of 255 off as quads, since the same few of 16 points light all of them. A forest in
