@@ -325,6 +325,23 @@ of 1,001,000, 120 KB instead of 40 MB, and to move a district changes one of the
   left out at once, and the ones which are listed count for them. A view of 2.25 million
   blocks is covered as evenly as one of a quarter of a million.
 - **Which levels there are follows from lengths,** like for places. Nothing is read back.
+- **The box around it all looks at few places.** The editor asks for it to aim the camera.
+  Only places whose box, turned with them, reaches further than what is known are looked at
+  row by row. With a sphere for each block instead, every house on a plane seemed to reach
+  higher than the others, and the CPU went through the rows of 920,000 houses, over 20
+  seconds.
+
+3.8 billion bricks in 48 by 48 districts, with 921,600 houses of each kind, on an RX 7800 XT
+at a held clock, against the same places folded:
+
+| | Folded | Three levels |
+|---|---:|---:|
+| From above | 9.50 ms | 5.96 ms |
+| Inside | 11.81 ms | 11.11 ms |
+
+*Outer* takes 4 µs of that. *Fit* and *Spread* take 23 to 36 µs more than before, *Units* and
+*Copies* milliseconds less. A value with fewer places than that is folded: a billion bricks
+still are 16,384 houses with the bricks of one.
 
 ## Fixed room for what is seen
 
