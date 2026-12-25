@@ -131,10 +131,31 @@ of the whole time between two frames that did not happen. The clock was only low
 the passes took less than about 60% of it, and there the budget has nothing to do anyway. Where
 they needed all of it, at 7680 by 4320 with 240 frames a second, the clock stayed up.
 
+Going around a forest of 800 trees and closer to it on the same card, its clock free,
+a minute for each row, in turns without and with a budget (`RATE`, see
+[the benchmarks](https://github.com/oneiroilabs/oneiroi/blob/main/benchmarks/README.md)):
+
+| Picture | Frames a second | Too long without | With | Slowest 1% without, ms | With | Coarser, median |
+|---|---:|---:|---:|---:|---:|---:|
+| 3840 by 2160 | 60 | 0% | 0% | 6.26 | 6.26 | 1.00 |
+| | 165 | 0% | 0% | 4.22 | 4.21 | 1.00 |
+| | 480 | 56.1% | 0% | 4.06 | 2.03 | 1.34 |
+| 7680 by 4320 | 60 | 18.1% | 0% | 19.04 | 16.16 | 1.00 |
+| | 165 | 29.3% | 0.1% | 18.80 | 5.93 | 1.23 |
+| | 240 | 100% | 22.3% | 18.79 | 5.00 | 1.81 |
+
+The frames which are still too long at 240 are all at the limit of twice as coarse. With 20,000
+trees and 408 frames a second, where 3.06 ms had to become 2.45, almost every frame was at the limit and 73% were
+still too long. The strain never went up and down from one frame to the next, and its
+largest step was 0.017. Without a budget no frame takes longer than before.
+
 What it can't do:
 - It never saves the first slow frame, as it only learns of it afterwards.
 - What does not depend on detail stays: culling, and all the host draws itself. If that
   alone is over the budget, everything of ours is drawn twice as coarse for little.
+- Detail comes back slowly on purpose. After a close look it was still 1.76 times coarser
+  where the frame already had a third of its time left.
+- **Not in Godot yet.**
 - A budget much shorter than the time between frames draws coarser for nothing.
 - The picture depends on the speed of the machine. So nothing which has to look the same
   twice, such as a picture which is saved or a benchmark, should have one.
