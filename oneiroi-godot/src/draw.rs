@@ -417,8 +417,9 @@ impl SurfaceStage {
         self.images.retain(textures.map(|texture| &texture.path));
     }
 
-    /// Finds what `camera` sees, before Godot draws the frame.
-    pub fn prepare(&mut self, executor: &GodotExecutor, camera: &Gd<Camera3D>, viewport: Vector2) {
+    /// Finds what `camera` sees, before Godot draws the frame. `area` is the size of the
+    /// picture in pixels of a usual screen: what is smaller than those can't be seen.
+    pub fn prepare(&mut self, executor: &GodotExecutor, camera: &Gd<Camera3D>, area: Vector2) {
         // What moved since the last change was followed, like in a signal of this frame.
         self.settle();
         let arena = executor.arena();
@@ -429,7 +430,7 @@ impl SurfaceStage {
         let anew = self.words.fit(rd, arena, executor.arena_words());
         let view = View {
             clip_from_world: clip_from_world(camera),
-            viewport: [viewport.x, viewport.y],
+            viewport: [area.x, area.y],
         };
         let due = self.groups.iter().any(|group| group.looks.is_due());
         if due {

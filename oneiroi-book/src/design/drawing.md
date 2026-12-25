@@ -71,9 +71,11 @@ surface, 18 for a copy which becomes a quad and 9 for one which is thinned out.
   fade out by the same limit, and the blades which stay are not made wider as thinned
   out copies are. With twice the pixels at 200% that is easy to see in a meadow.
 - **A picture which is enlarged,** as with DLSS, has larger pixels than the screen.
-  Bevy takes that into account, so nothing is finer than what is drawn and nothing is
+  Bevy and Godot take that into account, so nothing is finer than what is drawn and nothing is
   made coarser twice.
-- **Not in Godot yet,** which reports the scale of the screen on some systems only.
+- **In Godot** it is the scale of the screen the main window is on. A project which is
+  stretched to its window is as fine as the pixels it really has, not as the size it was made
+  for.
 
 On an RX 7800 XT with the clock held, a picture of 3840 by 2160, in µs:
 
