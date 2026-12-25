@@ -189,6 +189,20 @@ impl OneiroiCheck {
             }
             "palace" => library = examples::palace(),
             "meadow" => library = examples::meadow(),
+            "city" => library = examples::city(),
+            // As many trees along both sides.
+            name if let Some(trees) = name.strip_prefix("forest") => {
+                library = examples::meadow();
+                let trees: u32 = trees.parse().ok()?;
+                let meadow = library.get_mut("meadow")?;
+                let grid = NodeKind::Node("points.grid".into());
+                let grids = meadow.nodes().filter(|(_, node)| node.kind == grid);
+                for grid in grids.map(|(id, _)| id).collect::<Vec<_>>() {
+                    for count in ["count_x", "count_z"] {
+                        meadow.set(grid, count, trees).ok()?;
+                    }
+                }
+            }
             name => {
                 library.insert(nested(name)?);
             }
