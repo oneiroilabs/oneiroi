@@ -123,7 +123,7 @@ pub struct Oneiroi {
 
 impl Default for Oneiroi {
     fn default() -> Self {
-        let mut registry = NodeRegistry::new();
+        let mut registry = NodeRegistry::with_places();
         oneiroi::nodes::register(&mut registry);
         Self {
             engine: Engine::new(DeferredExecutor::default()),
