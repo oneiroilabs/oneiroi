@@ -84,7 +84,9 @@ On an RX 7800 XT with the clock held, a picture of 3840 by 2160, in µs:
 | Meadow | 1695 | 962 | 2.2 M | 0.7 M |
 | Palace | 264 | 258 | 59 k | 51 k |
 
-So a frame at 4K takes little longer than one at 1440p, where the forest takes 1667.
+So a frame at 4K takes little longer than one at 1440p, where the forest took 1667. All of
+this was timed before there was a [fixed room](#fixed-room-for-what-is-seen), which makes
+the culling faster.
 
 Judged with [FLIP](https://research.nvidia.com/publication/flip), half a pixel
 changes 0.4% of a palace in a way one may see, a pixel 1.4%: round arches begin to show
