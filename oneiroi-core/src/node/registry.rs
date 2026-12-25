@@ -261,12 +261,17 @@ pub struct ShapeQuad {
     pub center: [f32; 4],
     /// The way it is longest, and how much of its area each of `points` stands for.
     pub axis: [f32; 4],
-    /// The way it is widest across `axis`, as long as the shape reaches there, and how
-    /// many times as far it reaches across both.
+    /// The way it is widest across `axis`, as long as the shape reaches there. Then how
+    /// far it may be in front of the plane of the point it is seen by: not at all if it is
+    /// flat, and further the closer it is to being as thick as wide.
     pub across: [f32; 4],
+    /// The way across both, as long as the shape reaches there: `w` is not used.
+    pub through: [f32; 4],
     /// Points spread evenly over its area: the bits of the normal, then the number of
     /// the patch in the upper half, and `u` and `v` on it in 256ths.
     pub points: [[u32; 4]; QUAD_POINTS],
+    /// How far the plane of each of `points` is from `center`, the way its normal points.
+    pub planes: [[f32; 4]; QUAD_POINTS / 4],
     /// What is seen of it from [`QUAD_VIEWS`] by as many directions, a word for each,
     /// see [`Self::seen_from`].
     pub seen: [[u32; 4]; QUAD_SEEN],

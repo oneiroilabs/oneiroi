@@ -294,6 +294,11 @@ colour of their shape.
   of the picture instead of a hundredth. How far in front of that plane a quad may be follows
   from how thick the shape is against its width, so a brick stays in front of its mortar.
   One which stands for many others is no further in front than at its own size.
+- **All of it is worked out as the shape is turned itself,** where its axes, points and
+  planes are known, and only the corner is turned into the world. The first version turned
+  each of them, and found the plane from the point the surface gave: 160 more vector
+  instructions and 2 more registers for each vertex, and forests and the city took 2.4 to
+  2.9% longer on an RX 7800 XT. Now there are fewer instructions than without the plane.
 - **Its colour is the one of a single point.** The shape has 16 points spread over its
   area, and the number of the copy picks one of those which are seen. So nothing is
   averaged, no material needs a second shader, and the light is worked out as for any
@@ -306,7 +311,7 @@ colour of their shape.
   pixels.
 - **Quads for the sun are behind the shape.** They face the sun and not the camera, so
   they would stick out of the quads of the camera and shade half of each.
-- **640 bytes for each shape,** worked out when the shape changes, and uploaded then.
+- **720 bytes for each shape,** worked out when the shape changes, and uploaded then.
   That took 2 to 10 ms at first, which is a lot while someone drags a slider. Now
   it is about 1 ms on a slow machine: 32 pixels each way are enough to see what
   hides what, and the picture from behind is the one from the front.

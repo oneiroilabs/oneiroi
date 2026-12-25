@@ -196,10 +196,6 @@ const NO_QUAD: &str = "
 fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
     return QuadCorner();
 }
-
-fn quad_settled(corner: QuadCorner, sub: Sub, point: SurfacePoint) -> vec3<f32> {
-    return corner.position;
-}
 ";
 
 /// Where a uniform of a [`ShapeQuad`] is bound, for what [`draws_quads`].

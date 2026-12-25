@@ -71,10 +71,7 @@ fn vs_main(@location(0) corner: u32, @builtin(instance_index) instance: u32) -> 
     }
     uv = select(uv, quad.uv, quads);
     let point = sub_point(sub, uv);
-    var position = point.position;
-    if (quads) {
-        position = quad_settled(quad, sub, point);
-    }
+    let position = select(point.position, quad.position, quads);
     var out: VertexOutput;
     out.position = args.view_projection * vec4<f32>(position, 1.0);
     out.normal = point.normal;

@@ -62,9 +62,9 @@ fn copy_size(index: u32) -> f32 {
     return bitcast<f32>(visible_copies[VISIBLE_HEADER + 1u + index / copy_args.slots * 2u]);
 }
 
-// Where a copy is once it is `size` times as large. Its middle stays where it is: around
-// its origin, what is far from that would move away, like a chimney from its house.
-fn copy_enlarged(t: Similarity, size: f32) -> Similarity {
-    let middle = quat_rotate(t.rotation, copy_args.middle.xyz) * t.scale;
-    return Similarity(t.rotation, t.offset + middle * (1.0 - size), t.scale * size);
+// How far to move a shape before it is made `size` times as large, so that its middle
+// stays where it is: around its origin, what is far from that would move away, like a
+// chimney from its house.
+fn copy_shift(size: f32) -> vec3<f32> {
+    return copy_args.middle.xyz * (1.0 / size - 1.0);
 }
