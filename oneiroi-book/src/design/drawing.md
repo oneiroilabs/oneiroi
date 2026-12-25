@@ -401,10 +401,10 @@ behind the nearest one are all in view, as nothing leaves out what is hidden. Th
   diagonal bands of mortar. With 2^21 that starts at about 130 and 60 meters. More room
   only moves it away: evenly spaced ranks line up with the rows of bricks, and every far
   block keeps a sixteenth of its copies, which near walls make room for.
-- **With both of that changed, 2^20 is the fastest** (pull request 215, the same card, in
-  the order of the table): 7.1, 6.9 and 7.5 ms among 9.4 million bricks, 13.7, 10.5 and
-  14.0 among a billion, and 2.9, 1.7 and 2.0 from above. The room is chosen again with it,
-  once forests are timed with more room as well.
+- **With both of that changed, 2^20 is right for the city and wrong for forests** (pull
+  requests 215 and 216, the same card, in the order of the table): 7.2, 6.9 and 7.5 ms among
+  9.4 million bricks, 13.6, 10.5 and 14.0 among a billion, and about 2.5 from above. 100 by
+  100 trees of each kind take 4.9, 7.3 and 8.1 ms close by.
 - **More room can take less time,** as fewer copies are enlarged beyond the 12 pixels up to
   which they are quads.
 - **A billion bricks from above are limited by culling:** 4.4 of the 7.1 ms go into looking
