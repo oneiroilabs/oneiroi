@@ -108,9 +108,10 @@ pub struct Oneiroi {
     known: Known,
     textures: Textures,
     stats: OneiroiStats,
-    /// How far surfaces may be drawn off what they are on screen, in pixels.
-    /// The less it is, the more triangles everything curved gets.
-    pub error: f32,
+    /// How much coarser everything is drawn than what can be seen at arm's length.
+    /// That already follows the scale of the window a camera draws into, so this is
+    /// 1 for a desk. Who looks at a television from the sofa sees less: 2 to 3.
+    pub coarseness: f32,
     /// How many 32-bit words of results are kept around before the ones
     /// nobody uses anymore are dropped.
     pub budget_words: u64,
@@ -133,7 +134,7 @@ impl Default for Oneiroi {
             known: Known::default(),
             textures: Textures::default(),
             stats: OneiroiStats::default(),
-            error: 0.5,
+            coarseness: 1.0,
             // 256 MiB
             budget_words: 1 << 26,
             bake_bytes: oneiroi::gpu::bake::BAKE_BUDGET,

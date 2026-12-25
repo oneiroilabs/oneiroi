@@ -83,13 +83,30 @@ pub struct AutoDetail {
     /// side. Where a patch needs more and its type allows it, it is cut
     /// into pieces, see [`Drawable::split`](oneiroi_core::node::Drawable::split).
     pub max_level: u32,
-    /// The size in pixels of the area which is drawn into.
+    /// The size of the area which is drawn into, in the pixels someone sees, see
+    /// [`AutoDetail::area`]. All limits are in these: how far off a surface may be,
+    /// and how small a copy is to be a quad, thinned out or left out.
     pub viewport: (f32, f32),
     /// How the surfaces are coloured: by how fine they are drawn, or by
     /// what they are drawn in.
     pub colors: LodColors,
     /// Counts the triangles this makes, see [`DrawStage::triangles`].
     pub count: bool,
+}
+
+impl AutoDetail {
+    /// The [`error`](Self::error) which nobody notices on a screen: half a pixel.
+    pub const ERROR: f32 = 0.5;
+
+    /// The size of an area of `drawn` pixels on a screen whose windows have this
+    /// `scale`: 1.5 where a pixel is a third smaller than one at arm's length on a
+    /// usual screen. What is too small to see there is as much larger in pixels.
+    ///
+    /// On a scale below 1 pixels stay what they are, as nothing smaller is drawn.
+    pub fn area(drawn: (f32, f32), scale: f32) -> (f32, f32) {
+        let scale = scale.max(1.0);
+        (drawn.0 / scale, drawn.1 / scale)
+    }
 }
 
 /// Draws the elements of a [`Drawable`](oneiroi_core::node::Drawable) type

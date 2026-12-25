@@ -167,9 +167,6 @@ pub struct Session {
     /// How many triangles the pieces in view which face away would have
     /// had, counted with `triangles`. They are not drawn.
     pub turned_away: Option<u32>,
-    /// How many more frames the preview wants, to find the detail of its
-    /// budget of triangles.
-    pub settling: u32,
     /// Whether a material waits for its bake, which is drawn the first
     /// frame after its shader is made: drawn again until then.
     pub baking: bool,
@@ -398,7 +395,6 @@ impl Session {
             drawn_with: None,
             triangles: None,
             turned_away: None,
-            settling: 0,
             baking: false,
             overflows: Vec::new(),
             summaries: Vec::new(),

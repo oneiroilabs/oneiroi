@@ -50,6 +50,48 @@ It used to be a fixed length of a step in pixels. The change made the palace
 41,000 instead of 167,000 triangles, and a close view of a million copies 34%
 faster.
 
+### One limit for every screen
+
+What is too small to see does not depend on pixels but on the angle they have for
+the eye. So all limits are **in pixels of a usual screen** at arm's length, and are as
+much larger as the window is scaled. On a 4K screen at 150% that is 0.75 pixels for a
+surface, 18 for a copy which becomes a quad and 9 for one which is thinned out.
+- **The system knows the scale already,** and nobody has to be asked for a distance.
+  Only a television reports nothing useful: there a game sets `Oneiroi::coarseness`.
+- **There is one number, not one per limit.** The size of the view which the shaders
+  measure with is divided by the scale once, so no shader has more to do. At 100% the
+  picture is the same as before, bit for bit.
+- **The editor had a picker** from *finest* to *coarsest*, and one for 20,000 triangles.
+  It moved the first limit only. *Finest* cost up to 29% more GPU time close to a
+  meadow, with nothing to see for it. *Coarsest* saved nothing in a forest, where small
+  copies are at their fewest steps already. Who wants to look closer zooms in.
+- **An artist can still see the steps** with the *detail* colours.
+- **The shadow map keeps its own limit,** a texel. It is not on the screen.
+- **Grass gets sparser on a dense screen,** as sparse as it is on a usual one. Its points
+  fade out by the same limit, and the blades which stay are not made wider as thinned
+  out copies are. With twice the pixels at 200% that is easy to see in a meadow.
+- **A picture which is enlarged,** as with DLSS, has larger pixels than the screen.
+  Bevy takes that into account, so nothing is finer than what is drawn and nothing is
+  made coarser twice.
+- **Not in Godot yet,** which reports the scale of the screen on some systems only.
+
+On an RX 7800 XT with the clock held, a picture of 3840 by 2160, in µs:
+
+| Scene | As at 100% | At 150% | Triangles as at 100% | At 150% |
+|---|---:|---:|---:|---:|
+| Forest of 800 trees, from within | 2999 | 1733 | 4.3 M | 1.7 M |
+| The same from above | 1398 | 1279 | 1.3 M | 1.2 M |
+| Meadow | 1695 | 962 | 2.2 M | 0.7 M |
+| Palace | 264 | 258 | 59 k | 51 k |
+
+So a frame at 4K takes little longer than one at 1440p, where the forest took 1667. All of
+this was timed before there was a [fixed room](#fixed-room-for-what-is-seen), which makes
+the culling faster.
+
+Judged with [FLIP](https://research.nvidia.com/publication/flip), half a pixel
+changes 0.4% of a palace in a way one may see, a pixel 1.4%: round arches begin to show
+straight pieces.
+
 ## One side
 
 Surfaces have one side, where their normals point. Pieces which face away are
@@ -563,6 +605,8 @@ saves about 1 ms per frame in the meadow.
 | Dispatches of all steps one after the other in one pass | Each view would wait for the one before it at every step |
 | A row for each level in the shaders which draw | A copy which reads three rows instead of two takes 166 instead of 97 vector instructions and 14 instead of 10 reads (compiler statistics), in every corner, and the shader loops or branches for everyone. [Places in places](#places-in-places) are put together before instead |
 | The finished transform of each visible copy | More than 20 MB for each view and value, also for those with few levels |
+| A detail for each view which holds a number of triangles | Triangles are not time, and it only changed how far surfaces may be off, which does nothing for a forest |
+| Finer limits for outlines than for what is inside | From 0.5 to 2 pixels everywhere saves only 7% in a palace, so this saves less |
 | A light and a shadow map inside of `DrawStage` | A host with its own light carried ours along: 16 MB of shadow map for each camera, and a sky nobody saw. See [Materials](./materials.md) for how a light is plugged in |
 
 **A trap:** an edge which ends where it starts takes at least 4 steps, or nothing would be
@@ -579,6 +623,8 @@ with `select` now.
 
 ## Next
 
+- **A budget for the time of a frame.** While it takes longer than a host wants, the same
+  limits grow by one factor, and go back once there is room.
 - **[Places](#places-of-a-block) in Bevy and Godot.**
 - **Quads for values in many places,** as in Bevy and Godot: a table with what is known
   of each shape instead of a uniform.

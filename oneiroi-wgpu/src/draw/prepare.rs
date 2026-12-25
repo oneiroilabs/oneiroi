@@ -98,7 +98,7 @@ impl Preparing<'_> {
             .filter(|_| self.drawable.topology == Topology::Surface)
     }
 
-    /// The size of the area which is drawn into, in pixels.
+    /// The size of the area which is drawn into, see [`AutoDetail::viewport`].
     pub(super) fn viewport(&self) -> [f32; 2] {
         let (width, height) = match self.view.auto {
             Some(auto) => auto.viewport,

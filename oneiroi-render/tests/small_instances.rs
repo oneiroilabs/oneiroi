@@ -104,6 +104,8 @@ struct Scene<'a> {
     quads: bool,
     /// How many times as many pixels the picture has each way.
     finer: u32,
+    /// See [`AutoDetail::area`].
+    scale: f32,
 }
 
 impl<'a> Scene<'a> {
@@ -140,6 +142,7 @@ impl<'a> Scene<'a> {
             material: MATERIAL.into(),
             quads: false,
             finer: 1,
+            scale: 1.0,
         }
     }
 
@@ -188,7 +191,7 @@ impl<'a> Scene<'a> {
             auto: Some(AutoDetail {
                 error: self.error,
                 max_level: 6,
-                viewport: (width as f32, height as f32),
+                viewport: AutoDetail::area((width as f32, height as f32), self.scale),
                 colors: LodColors::Shaded,
                 count: true,
             }),
@@ -1016,6 +1019,65 @@ fn material(input: MaterialInput) -> MaterialSurface {{
 ",
         library.concat()
     )
+}
+
+/// A screen with twice the pixels on the same size, whose windows are scaled by two,
+/// shows everything with the same steps, as the same quads and with as much thinned out.
+/// Without the scale it takes more triangles for what nobody can see.
+#[test]
+fn a_finer_screen_of_the_same_size_shows_the_same() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let perspective = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1);
+    let ball: Vec<u32> = bytemuck::pod_collect_to_vec(&[Sphere::new(Vec3::ONE)]);
+    let leaf: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
+    let mut middle: CopyRow = bytemuck::Zeroable::zeroed();
+    middle.transform = Similarity {
+        rotation: Quat::IDENTITY.into(),
+        offset: Vec3::ZERO,
+        scale: 1.0,
+    };
+    // 810 leaves in 90 places, which are culled as a whole first.
+    let mut trees: Vec<CopyRow> = twigs(90 * 50).into_iter().step_by(50).collect();
+    trees.extend(twigs(810).into_iter().map(|mut row| {
+        row.transform.offset *= 0.15;
+        row
+    }));
+    // From close by to so far that they are thinned out.
+    for (drawable, shape, rows, in_places, eyes) in [
+        (&Sphere::COPIES, ball, vec![middle], 0, &[3.0, 12.0][..]),
+        (
+            &Plane::COPIES,
+            leaf.clone(),
+            twigs(70_000),
+            0,
+            &[32.0, 150.0],
+        ),
+        (&Plane::COPIES, leaf, trees, 90, &[32.0, 150.0]),
+    ] {
+        let drawable = registry.drawable(drawable).unwrap();
+        let detail = (drawable.detail)(&shape);
+        let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+        (scene.quads, scene.in_places) = (true, in_places);
+        for eye in eyes {
+            let view = Mat4::look_at_rh(Vec3::new(0.7, 0.3, 0.6) * eye, Vec3::ZERO, Vec3::Y);
+            let mut triangles = |finer, scale| {
+                (scene.finer, scene.scale) = (finer, scale);
+                scene.draw(perspective * view, detail).triangles
+            };
+            let (usual, scaled, unscaled) =
+                (triangles(1, 1.0), triangles(2, 2.0), triangles(2, 1.0));
+            assert!(usual > 0);
+            assert_eq!(scaled, usual, "from {eye}");
+            assert!(
+                unscaled > usual,
+                "from {eye}: {unscaled} instead of {usual}"
+            );
+        }
+    }
 }
 
 /// `count` leaves, in twigs all around the origin.

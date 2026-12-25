@@ -77,8 +77,10 @@ pub fn build(app: &mut App) {
 pub struct Extracted {
     pub instances: Vec<Placement>,
     copies: Copies,
-    /// See [`Oneiroi::error`].
-    error: f32,
+    /// See [`Oneiroi::coarseness`].
+    coarseness: f32,
+    /// The scale of the window or image each camera draws into.
+    scales: Vec<(Entity, f32)>,
     /// See [`Oneiroi::bake_bytes`].
     pub bake_bytes: u64,
     /// Every type there is to draw, whose shaders a new camera compiles.
@@ -108,6 +110,7 @@ pub fn extract(
             Has<NotShadowCaster>,
         )>,
     >,
+    cameras: Extract<Query<(Entity, &Camera), With<Camera3d>>>,
 ) {
     let extracted = &mut *extracted;
     let instances = instances
@@ -124,7 +127,12 @@ pub fn extract(
         });
     extracted.instances.clear();
     extracted.instances.extend(instances);
-    extracted.error = oneiroi.error;
+    extracted.coarseness = oneiroi.coarseness;
+    extracted.scales.clear();
+    let scales = cameras
+        .iter()
+        .filter_map(|(entity, camera)| Some((entity, camera.target_scaling_factor()?)));
+    extracted.scales.extend(scales);
     extracted.bake_bytes = oneiroi.bake_bytes;
     let drawables = || oneiroi.registry().drawables();
     if drawables().count() != extracted.drawables.len() {
@@ -304,11 +312,12 @@ pub fn prepare(
         }
 
         stage.log_errors();
-        let size = match resolution {
-            Some(resolution) => resolution.0,
-            None => view.viewport.zw(),
-        };
-        let from = seen_from(view, size, extracted.error);
+        let shown = view.viewport.zw();
+        let size = resolution.map_or(shown, |resolution| resolution.0);
+        let scale = extracted.scales.iter().find(|(camera, _)| *camera == main);
+        let scale = scale.map_or(1.0, |(_, scale)| *scale);
+        let area = area(size, shown, scale, extracted.coarseness);
+        let from = seen_from(view, area, AutoDetail::ERROR);
         let Stage {
             stage,
             textures: known,
@@ -335,9 +344,17 @@ pub fn prepare(
     }
 }
 
-/// What is seen from `view`, which has `size` pixels, `error` of them off what
-/// it is.
-pub fn seen_from(view: &ExtractedView, size: UVec2, error: f32) -> DrawView {
+/// See [`AutoDetail::viewport`]. What is enlarged from `size` to `shown` pixels has
+/// larger ones than the screen.
+fn area(size: UVec2, shown: UVec2, scale: f32, coarseness: f32) -> (f32, f32) {
+    let enlarged = shown.y as f32 / size.y.max(1) as f32;
+    let area = AutoDetail::area((size.x as f32, size.y as f32), scale / enlarged);
+    (area.0 / coarseness, area.1 / coarseness)
+}
+
+/// What is seen from `view`, whose [`AutoDetail::viewport`] is `area`, `error` of its
+/// pixels off what it is.
+pub fn seen_from(view: &ExtractedView, area: (f32, f32), error: f32) -> DrawView {
     let clip_from_world = view
         .clip_from_world
         .unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
@@ -352,7 +369,7 @@ pub fn seen_from(view: &ExtractedView, size: UVec2, error: f32) -> DrawView {
         auto: Some(AutoDetail {
             error,
             max_level: MAX_LEVEL,
-            viewport: (size.x as f32, size.y as f32),
+            viewport: area,
             colors: LodColors::Shaded,
             count: false,
         }),
@@ -832,4 +849,22 @@ pub fn views(app: &App) -> usize {
         drawn.count()
     };
     stages.cameras.values().map(views).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A picture which is enlarged for the screen has pixels which are easier to see
+    /// than those of the screen. None are finer than what is drawn.
+    #[test]
+    fn enlarged_pixels_count_as_what_they_are_on_the_screen() {
+        let screen = UVec2::new(2560, 1440);
+        let half = screen / 2;
+        assert_eq!(area(screen, screen, 1.0, 1.0), (2560.0, 1440.0));
+        assert_eq!(area(screen, screen, 2.0, 1.0), (1280.0, 720.0));
+        assert_eq!(area(half, screen, 2.0, 1.0), (1280.0, 720.0));
+        assert_eq!(area(half, screen, 1.0, 1.0), (1280.0, 720.0));
+        assert_eq!(area(half, screen, 2.0, 2.0), (640.0, 360.0));
+    }
 }

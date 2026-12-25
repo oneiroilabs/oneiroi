@@ -30,7 +30,7 @@ use oneiroi_editor::look::{self, PinLook};
 use oneiroi_editor::monitor::Monitor;
 use oneiroi_editor::number_field::{Number, number_field};
 use oneiroi_editor::presses::presses;
-use oneiroi_editor::preview::{Detail, Preview};
+use oneiroi_editor::preview::Preview;
 use oneiroi_editor::profile;
 use oneiroi_editor::rows::{self, rows};
 use oneiroi_editor::style;
@@ -43,16 +43,6 @@ mod colors;
 mod graphs;
 mod saving;
 use saving::{Entry, File, Saving};
-
-/// How finely the preview draws surfaces, from fine to coarse, and last
-/// as fine as a budget of triangles allows.
-const DETAIL: [(&str, Detail); 5] = [
-    ("finest", Detail::Error(0.25)),
-    ("fine", Detail::Error(0.5)),
-    ("coarse", Detail::Error(1.0)),
-    ("coarsest", Detail::Error(2.0)),
-    ("20k triangles", Detail::Triangles(20_000)),
-];
 
 /// How the preview can colour surfaces, by what the editor calls it.
 const COLORS: [(&str, LodColors); 4] = [
@@ -296,7 +286,6 @@ enum Message {
     Chosen(u32, String, String),
     Reset(u32, String),
     Frame,
-    Detail(usize),
     /// How surfaces are coloured, by the name of one of [`COLORS`].
     Colors(String),
     /// Something about the file of the document.
@@ -514,8 +503,6 @@ struct Editor {
     frame: u64,
     /// What the last save, load or edit had to say.
     note: Option<String>,
-    /// Which of [`DETAIL`] the preview uses.
-    detail: usize,
     colors: LodColors,
     edit_notes: bool,
     /// Whether the performance monitor is shown over the preview.
@@ -656,7 +643,6 @@ impl Editor {
             scrolled: HashMap::new(),
             frame: 0,
             note: None,
-            detail: 1,
             colors: LodColors::Shaded,
             edit_notes: false,
             monitor: true,
@@ -1106,7 +1092,6 @@ impl Editor {
                 | Message::Color(..)
                 | Message::Graphs(Graphs::Search(..) | Graphs::Typed(..) | Graphs::Keep)
                 | Message::Frame
-                | Message::Detail(..)
                 | Message::Colors(..)
                 | Message::GizmoDragged(..)
                 | Message::LightPicked(..)
@@ -1167,7 +1152,7 @@ impl Editor {
         const DRAG: u32 = 120;
         const EDIT: u32 = 120;
         const ORBIT: u32 = 360;
-        /// Frames to wait before a screenshot, for the detail to settle.
+        /// Frames to wait before a screenshot, for the preview to settle.
         const HOLD: u32 = 60;
         let graph = std::env::var("ONEIROI_PROFILE_GRAPH").unwrap_or_else(|_| "fence".into());
         let script = &mut self.script;
@@ -1421,11 +1406,6 @@ impl Editor {
                 self.document.reset(node.into(), &input);
             }
             Message::Frame => self.frame += 1,
-            Message::Detail(detail) => {
-                self.detail = detail;
-                // A budget needs some frames to find its detail.
-                self.document.session().lock().unwrap().settling = 30;
-            }
             Message::Colors(name) => {
                 if let Some((_, colors)) = COLORS.iter().find(|(known, _)| *known == name) {
                     self.colors = *colors;
@@ -1852,7 +1832,6 @@ impl Editor {
         let preview = shader(Preview {
             session: self.document.session(),
             frame: self.frame,
-            detail: DETAIL[self.detail].1,
             colors: self.colors,
             orbit: self.script.orbit,
             // Measured only while the monitor shows it.
@@ -1901,36 +1880,24 @@ impl Editor {
             None => preview,
         };
 
-        let mut detail = row![style::body("Detail")]
-            .spacing(style::NEAR)
-            .align_y(Center);
-        for (index, (label, _)) in DETAIL.into_iter().enumerate() {
-            let picked = index == self.detail;
-            detail = detail.push(style::choice(label, picked, Message::Detail(index))._boxed());
-        }
         // Coloured by how fine a patch is drawn, or by what it is drawn in.
         let names: Vec<String> = COLORS.iter().map(|(name, _)| name.to_string()).collect();
         let picked = COLORS
             .iter()
             .find(|(_, colors)| *colors == self.colors)
             .map(|(name, _)| name.to_string());
-        let detail = detail.push(
-            style::picker(picked, names, |name: &String| name.clone())
-                .on_select(Message::Colors)
-                ._boxed(),
-        );
-        // The row is full, so the toggle of the monitor says what it is
-        // on hover.
-        let detail = detail.push(
-            tooltip(
-                checkbox(self.monitor).on_toggle(Message::Monitor),
-                style::floating(style::body("performance monitor")),
-            )
-            .position(tooltip::Position::Top)
-            ._boxed(),
-        );
+        let shows = row![
+            style::body("Colours"),
+            style::picker(picked, names, |name: &String| name.clone()).on_select(Message::Colors),
+            checkbox(self.monitor)
+                .label("performance monitor")
+                .text_size(style::BODY)
+                .on_toggle(Message::Monitor),
+        ]
+        .spacing(style::NEAR)
+        .align_y(Center);
 
-        column![preview, detail, self.light()]
+        column![preview, shows, self.light()]
             .spacing(style::NEAR)
             ._boxed()
     }
