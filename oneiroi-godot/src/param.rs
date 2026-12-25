@@ -10,7 +10,7 @@ use oneiroi::{
     nodes::meta::{Quantity, label_of},
     types::{FieldType, Layout, Scalar, TypeInfo},
 };
-use oneiroi_document::{PinType, PortView};
+use oneiroi_document::PortView;
 
 /// What an element of a parameter is in Godot.
 #[repr(u32)]
@@ -86,9 +86,7 @@ pub struct Param {
 impl Param {
     /// `None` for what can't be typed in.
     pub fn new(view: PortView) -> Option<Self> {
-        let PinType::Exact(ty) = view.ty else {
-            return None;
-        };
+        let ty = view.typed()?;
         let many = match view.cardinality {
             Cardinality::One => false,
             Cardinality::Many => true,

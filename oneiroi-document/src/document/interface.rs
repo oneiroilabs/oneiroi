@@ -1,6 +1,6 @@
 //! The parameters and outputs of the open graph, which is what other graphs see of it.
 
-use oneiroi_graph::{Input, NodeId, NodeKind};
+use oneiroi_graph::{EditError, Input, Library, NodeId, NodeKind, history::Part};
 
 use crate::{
     Host, Side,
@@ -10,12 +10,33 @@ use crate::{
 use super::Document;
 
 impl<H: Host> Document<H> {
-    /// Gives a parameter of the open graph another name. Returns whether
-    /// it could have it.
+    /// Gives a parameter of the open graph another name, here and wherever the graph
+    /// is a node. Returns whether it could have it.
     pub fn rename_param(&mut self, name: &str, to: &str) -> bool {
-        let renamed =
-            !to.trim().is_empty() && self.graph_mut().rename_param(name, to.trim()).is_ok();
+        self.rename_port(to, |library, graph, to| {
+            library.rename_param(graph, name, to)
+        })
+    }
+
+    fn rename_port(
+        &mut self,
+        to: &str,
+        rename: impl FnOnce(&mut Library, &str, &str) -> Result<(), EditError>,
+    ) -> bool {
+        let to = to.trim();
+        if to.is_empty() {
+            return false;
+        }
+        self.keep_all(|library, open| {
+            let users = library
+                .iter()
+                .filter(|graph| graph.dependencies().any(|used| used == open));
+            let users = users.map(|graph| graph.name.as_str()).chain([open]);
+            users.map(|name| Part::graph(library, name)).collect()
+        });
+        let renamed = rename(&mut self.library, &self.current, to).is_ok();
         if renamed {
+            self.forget_views();
             self.refresh();
         }
         renamed
@@ -42,15 +63,12 @@ impl<H: Host> Document<H> {
         self.refresh();
     }
 
-    /// Gives an output of the open graph another name. Returns whether it
-    /// could have it.
+    /// Gives an output of the open graph another name, here and wherever the graph is
+    /// a node. Returns whether it could have it.
     pub fn rename_output(&mut self, name: &str, to: &str) -> bool {
-        let renamed =
-            !to.trim().is_empty() && self.graph_mut().rename_output(name, to.trim()).is_ok();
-        if renamed {
-            self.refresh();
-        }
-        renamed
+        self.rename_port(to, |library, graph, to| {
+            library.rename_output(graph, name, to)
+        })
     }
 
     /// Moves an output up (`-1`) or down (`1`) among them.
