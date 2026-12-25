@@ -311,8 +311,8 @@ of 1,001,000, 120 KB instead of 40 MB, and to move a district changes one of the
   are only compiled once a view needs them.
 - **The view makes the places it draws.** Units of which a copy stays get a row, in a buffer
   with the rows of the block behind them. So for the draw it is a value of two levels, and
-  no shader which draws knows of a third. That is room for up to 2^19 places, 21 MB for each
-  view, which is why fewer places than that are folded: their rows are less.
+  no shader which draws knows of a third. That is room for as many places as copies are
+  drawn, 42 MB for each view, which is why few places are folded: their rows are less.
 - **Three levels are enough for any nesting.** Copies of places in places only get more
   outer places. Copies are counted with 32 bits, so with 2^19 places of a block or more in
   front of them, there can't be many.
@@ -407,7 +407,6 @@ more are seen it thins them out until they fit. Four passes do that:
   | 100 by 100 trees of each kind, across | 4.9 ms | 7.3 ms | 8.1 ms | 4.9 ms |
   | The same from above | 3.2 ms | 3.3 ms | 3.3 ms | 3.2 ms |
 
-  Places in places have 2^19 for all, as each may need a row of the view.
   It is not a smooth curve. Where the additional room started at 8.5 or at 17 pixels
   instead, the billion bricks took longer than without it, so another view may gain less.
 - **The rows of each 64 are mixed.** Ranks are evenly apart along the rows, and bricks are
