@@ -193,7 +193,7 @@ pub fn spatial(
     };
     Ok(format!(
         "shader_type spatial;
-render_mode {faces}, diffuse_burley{light};
+render_mode {faces}, skip_vertex_transform, diffuse_burley{light};
 
 uniform usampler2D {WORDS} : filter_nearest, repeat_disable;
 uniform usampler2D {PIECES} : filter_nearest, repeat_disable;
@@ -214,25 +214,26 @@ void vertex() {{
     // one its draw starts.
     uvec3 at = uvec3(VERTEX + 0.5);
     VertexOutput point = piece_vertex(at.z, uint(INSTANCE_ID), at.x, at.y);
+    vec3 origin = (MODEL_MATRIX * vec4(point.origin, 1.0)).xyz;
+    vec3 normal = MODEL_NORMAL_MATRIX * point.normal;
+    vec3 world = (MODEL_MATRIX * vec4(point.world, 1.0)).xyz;
     if (point.position.w > 1.0) {{
-        // The camera, or in shadow maps the sun, which has no perspective, where the surface
-        // is itself. Cheaper than `inverse`, and only for copies which are enlarged.
-        mat3 model = mat3(MODEL_MATRIX);
-        mat3 back = mat3(cross(model[1], model[2]), cross(model[2], model[0]), cross(model[0], model[1]));
+        // Seen by the camera, or in shadow maps by the sun, which has no perspective.
         vec4 eye = PROJECTION_MATRIX[3][3] == 0.0
-            ? vec4(INV_VIEW_MATRIX[3].xyz - MODEL_MATRIX[3].xyz, 1.0)
+            ? vec4(INV_VIEW_MATRIX[3].xyz, 1.0)
             : vec4(INV_VIEW_MATRIX[2].xyz, 0.0);
-        eye.xyz = (eye.xyz * back) / dot(model[0], back[0]);
-        point.world = settled(point.world, point.normal, point.origin, point.position.w, eye);
+        world = settled(world, normal, origin, point.position.w, eye);
     }}
-    VERTEX = point.world;
-    NORMAL = point.normal;
-    at_world = (MODEL_MATRIX * vec4(point.world, 1.0)).xyz;
+    // Godot is not to put it anywhere, see `skip_vertex_transform`: it would do so where the
+    // surface is itself, and there the camera is another one for each vertex.
+    VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
+    NORMAL = (VIEW_MATRIX * vec4(normal, 0.0)).xyz;
+    at_world = world;
     at_rest = point.rest;
     at_rest_normal = point.rest_normal;
     at_uv = point.uv;
     at_meters = point.meters;
-    at_origin = (MODEL_MATRIX * vec4(point.origin, 1.0)).xyz;
+    at_origin = origin;
     at_number = point.instance_0;
     at_look = point.look;
 }}
