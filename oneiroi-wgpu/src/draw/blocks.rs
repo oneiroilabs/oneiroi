@@ -11,7 +11,8 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
-    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, Sight, block_list_words,
+    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, MOST_SEEN, Sight,
+    block_list_words,
 };
 
 use super::{
@@ -27,13 +28,6 @@ use super::{
     work::wrapped,
 };
 use crate::background::PipelineCache;
-
-/// How many copies of one value a view draws at most, if they are places of a block:
-/// where more are seen, they are thinned out earlier. The number is what fits into 8 MiB,
-/// with four words for each and the header of the lists. A picture of 2560 by 1440 is
-/// covered more than twice by as many copies of the 6 pixels they are thinned out from
-/// without that.
-pub(super) const MOST_SEEN: u32 = (1 << 19) - 1;
 
 /// How many times 64 units in outer places a view looks at, of places which are in places
 /// themselves: 4 MiB, and as many units as fit into a view many times over.
@@ -403,13 +397,14 @@ pub(super) fn room_for(places: u32, rows: u32, most: u32) -> u32 {
 }
 
 /// How many units of `copied` there are, or are listed at most if its places are in places
-/// themselves: then it may be far more than a view has copies for.
+/// themselves: then it may be far more than a view has copies for. No more than
+/// [`MOST_SEEN`], which all take time while only those with small copies are thinned out.
 fn units_listed(copied: &Copied<'_>) -> u32 {
     let block = copied.rows_each;
     let units = (copied.count / block.max(1)).saturating_mul(BlockChunks::of(block).count);
     match copied.outer {
         None => units,
-        Some(_) => units.min(copied.room.saturating_mul(2)),
+        Some(_) => units.min(copied.room.saturating_mul(2)).min(MOST_SEEN),
     }
 }
 

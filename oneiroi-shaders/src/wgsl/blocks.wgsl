@@ -132,6 +132,18 @@ fn part_of(pixels: f32, step: f32) -> f32 {
     return min(thin_part_of(pixels, pixels_of(step), least_for(pixels, least_of(step))), 1.0);
 }
 
+// How many copies are drawn at most with `step`. As long as only small ones are thinned
+// out, half of the room is enough: more of those can't be told apart, but each takes time.
+// More is for views in which larger copies would be missing, and all of it from where those
+// of twice `thin_pixels` would be, `STEPS_NEAR` steps on.
+const STEPS_NEAR: f32 = 6.0;
+
+fn room_of(step: f32) -> f32 {
+    let near = clamp((step - STEPS_FAR) / STEPS_NEAR, 0.0, 1.0);
+    // Some room for what is rounded and in between two steps.
+    return min(f32(args.room), f32(MOST_SEEN) * mix(0.5, 1.0, near)) * 0.95;
+}
+
 @compute @workgroup_size(64)
 fn cs_fit(@builtin(local_invocation_index) lane: u32) {
     var sum = 0.0;
@@ -142,12 +154,12 @@ fn cs_fit(@builtin(local_invocation_index) lane: u32) {
             sum += f32(units) / part_listed(bin) * part * f32(args.chunks.rows);
         }
     }
-    // Some room for what is rounded and in between two steps.
-    let room = f32(args.room) * 0.95;
-    wanted[lane] = sum;
+    // How many too many they are.
+    let over = sum - room_of(f32(lane));
+    wanted[lane] = over;
     // Not a loop over `wanted`, which DXC makes a shader of that its own validation
     // turns down.
-    if (sum <= room) {
+    if (over <= 0.0) {
         atomicMax(&left, 63u - lane);
     }
     workgroupBarrier();
@@ -156,11 +168,10 @@ fn cs_fit(@builtin(local_invocation_index) lane: u32) {
     }
     let step = 63u - atomicLoad(&left);
     var at = f32(step);
-    if (step > 0u && wanted[step] < room) {
+    if (step > 0u && wanted[step] < 0.0) {
         // In between, so that nothing jumps while the camera moves.
         let more = wanted[step - 1u];
-        let along = (more - room) / (more - wanted[step]);
-        at = f32(step - 1u) + along;
+        at = f32(step - 1u) + more / (more - wanted[step]);
     }
     work.thin_pixels = pixels_of(at);
     work.thin_least = least_of(at);
