@@ -380,7 +380,8 @@ impl DrawStage {
             full: (copied.in_groups == copied.slots * copied.group_count.max(1)) as u32,
             share: share_of(copied.rows_each),
             quads: grids.is_some_and(|grids| grids.quads) as u32,
-            _padding: [0; 3],
+            settles: 0,
+            _padding: [0; 2],
             eye: eye_of(preparing.view.view_projection),
         };
         let args = self.set_args(preparing.index, UniformSlot::Copies, &args);

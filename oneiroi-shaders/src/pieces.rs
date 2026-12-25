@@ -125,6 +125,8 @@ const COPY_CELLS: u32 = {COPY_CELLS}u;
 const PIECE_ACROSS_SHIFT: u32 = 25u;
 const PIECE_ALONG_SHIFT: u32 = 28u;
 const PIECE_PATCHES: u32 = 0xffffffu;
+// Its copy is enlarged, and is to be `settled`.
+const PIECE_SETTLES: u32 = 1u << 31u;
 
 // Where the element of a piece is: the word its shape starts at, the one of the row of
 // its copy or `NO_ROWS`, how many times its size that is drawn at, and which copy it is

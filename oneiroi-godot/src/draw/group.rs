@@ -43,7 +43,7 @@ const MIN_PIXELS: f32 = 1.0;
 
 /// Copies fewer pixels across are thinned out where there are many, as in all hosts.
 const THIN_PIXELS: f32 = 6.0;
-const THIN_COPIES: u32 = 1 << 13;
+pub(super) const THIN_COPIES: u32 = 1 << 13;
 
 /// How many pixels high a view may be for the grids of whole copies to be the best ones.
 const MOST_PIXELS: f32 = 4096.0;
@@ -443,7 +443,8 @@ impl Group {
             full: 0,
             share: share_of(shapes.rows_each),
             quads: 0,
-            _padding: [0; 3],
+            settles: all.iter().any(|ready| ready.summary.is_thick()) as u32,
+            _padding: [0; 2],
             eye: [0.0; 4],
         };
         let surfaces = self.surfaces.iter_mut().flatten().enumerate();

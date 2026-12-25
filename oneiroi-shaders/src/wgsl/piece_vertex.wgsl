@@ -72,16 +72,18 @@ fn piece_vertex(
     } else {
         uv = lod_uv(lod, levels, index);
     }
-    let point = sub_point(sub, uv);
+    // One evaluation or the other, never both: a pass which only writes depth needs no normal
+    // for the other copies, and it is most of what a vertex costs there.
+    var point: SurfacePoint;
     var out: VertexOutput;
-    out.position = model * vec4<f32>(point.position, 1.0);
-    let size = bitcast<f32>(copy.x);
-    if (size > 1.0) {
-        // Worked out again only here: a pass which only writes depth needs no normal for the
-        // other copies, and it is most of what a vertex costs there.
-        let normal = normals * sub_point(sub, uv).normal;
+    if ((detail.x & PIECE_SETTLES) != 0u) {
+        point = sub_point(sub, uv);
+        let at = (model * vec4<f32>(point.position, 1.0)).xyz;
         let origin = (model * vec4<f32>(place_point(element.world, element.transform.offset), 1.0)).xyz;
-        out.position = vec4<f32>(settled(out.position.xyz, normal, origin, size, eye), 1.0);
+        out.position = vec4<f32>(settled(at, normals * point.normal, origin, bitcast<f32>(copy.x), eye), 1.0);
+    } else {
+        point = sub_point(sub, uv);
+        out.position = model * vec4<f32>(point.position, 1.0);
     }
     out.normal = point.normal;
     material_vertex(&out, sub.shape, sub_uv(sub, uv), point);

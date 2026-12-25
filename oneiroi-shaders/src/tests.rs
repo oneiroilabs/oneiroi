@@ -224,6 +224,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             full,
             share,
             quads,
+            settles,
             eye;
             _padding
         }

@@ -80,7 +80,10 @@ pub struct CopyArgs {
     /// Not zero if the first of the grids is a single quad for each copy instead, see
     /// [`ShapeQuad`](oneiroi_core::node::ShapeQuad).
     pub quads: u32,
-    pub _padding: [u32; 3],
+    /// Not zero if copies which are enlarged are to stay in the planes of their surfaces, see
+    /// `settle.wgsl`: only for what is drawn in [pieces](super::draw_pieces).
+    pub settles: u32,
+    pub _padding: [u32; 2],
     /// Where it is looked at from, see [`eye_of`](crate::eye_of).
     pub eye: [f32; 4],
 }

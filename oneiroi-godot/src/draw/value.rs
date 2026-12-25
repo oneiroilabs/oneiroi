@@ -16,7 +16,7 @@ use oneiroi::{
     types::{Bounds, CopyRow, CopyTable, CopyTotal, DataType, DistributeRecipe, Similarity},
 };
 
-use super::blocks::Block;
+use super::{blocks::Block, group::THIN_COPIES};
 use crate::device::GodotExecutor;
 
 /// How far something reaches whose node can not say, and only the device knows.
@@ -155,12 +155,33 @@ fn ready(
         }
         None => None,
     };
+    // Fewer are never enlarged, and how thick the shape is takes a while to find out.
+    let many = match &block {
+        None if item.source.is_none() => copies.is_some_and(|(_, count)| count >= THIN_COPIES),
+        _ => true,
+    };
     let summary = match summaries.get(&key) {
+        // Of few copies before.
+        Some(summary)
+            if many
+                && summary.quad.is_none()
+                && let Some(words) = words(key.0) =>
+        {
+            let summary = Arc::new((**summary).clone().with_quad(drawable, words));
+            summaries.insert(key, summary.clone());
+            summary
+        }
         Some(summary) => summary.clone(),
         None => {
             let (offsets, groups) = offsets.unwrap_or((Some(&[]), 0));
             let summary = match (words(key.0), offsets) {
-                (Some(words), Some(offsets)) => ShapeSummary::new(drawable, key, words, offsets)?,
+                (Some(words), Some(offsets)) => {
+                    let summary = ShapeSummary::new(drawable, key, words, offsets)?;
+                    match many {
+                        true => summary.with_quad(drawable, words),
+                        false => summary,
+                    }
+                }
                 (None, Some(offsets)) => unknown_in(key, elements.1 / stride, offsets),
                 (_, None) if groups <= 2 => ShapeSummary::unknown(key, elements.1 / stride),
                 _ => {

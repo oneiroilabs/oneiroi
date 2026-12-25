@@ -1,7 +1,8 @@
 // Where to draw a point of a copy which is `size` times as large as it is, as it stands for
 // others which are left out: what is seen of its surface stays in the planes it is in at its own
 // size. Without this, a brick four times as large would stick out of its wall, cover the windows
-// next to it and shade the wall.
+// next to it and shade the wall. What is thin sticks out of nothing, however large it is, and
+// is left as it is, see `CopyArgs::settles`.
 //
 // The point only moves away from `eye`, so the picture of the copy is the same, and only what
 // it hides changes. `origin` is where the copy grows from. `eye.w` is 1, or 0 without

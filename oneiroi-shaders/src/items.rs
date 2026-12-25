@@ -203,6 +203,19 @@ impl ShapeSummary {
     }
 }
 
+/// From how thick a shape is on, see [`ShapeQuad::thickness`], enlarged copies would stick out
+/// of what they are set into so far that it is worth the time to keep them in it. A brick is
+/// 0.3, blossoms, leaves and twigs are thinner.
+const THICK: f32 = 0.25;
+
+impl ShapeSummary {
+    /// Whether enlarged copies of it are to stay in the planes of their surfaces, see
+    /// [`CopyArgs::settles`](crate::CopyArgs::settles). So they do if that is not known.
+    pub fn is_thick(&self) -> bool {
+        (self.quad.as_ref()).is_none_or(|quad| quad.thickness() > THICK)
+    }
+}
+
 /// The radius around something nobody knows the size of.
 const EVERYWHERE: f32 = 1e18;
 

@@ -362,6 +362,7 @@ mod tests {
         let across = Vec4::from(quad.across);
         assert!((across.z.abs() - 0.5).abs() < 1e-3, "{across}");
         assert!(across.w < 1e-3, "it is flat: {across}");
+        assert!(quad.thickness() < 1e-3, "{}", quad.thickness());
         // All points together stand for all of it.
         let area = quad.axis[3] * QUAD_POINTS as f32;
         assert!((area - 3.0).abs() < 1e-3, "{area}");
@@ -396,6 +397,24 @@ mod tests {
             assert!(
                 (covers / disc - 1.0).abs() < 0.2,
                 "from {looking}: {covers}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shape_is_as_thick_as_its_shortest_side() {
+        let of = |radii| quad_of(&[Sphere::at(Frame::IDENTITY, radii)]).thickness();
+        for (radii, expected) in [
+            (Vec3::splat(3.0), 1.0),
+            (Vec3::new(1.0, 4.0, 2.0), 0.25),
+            (Vec3::new(0.1, 2.0, 0.1), 0.05),
+            (Vec3::new(2.0, 2.0, 0.2), 0.1),
+        ] {
+            // Cut into flat pieces it is a bit smaller.
+            let thickness = of(radii);
+            assert!(
+                (thickness / expected - 1.0).abs() < 0.1,
+                "{radii}: {thickness}"
             );
         }
     }

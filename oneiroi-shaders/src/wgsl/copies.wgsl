@@ -36,6 +36,8 @@ struct CopyArgs {
     // Whether the first of the grids is a single quad for each copy instead, see
     // `quad.wgsl`, and where all of it is looked at from.
     quads: u32,
+    // Whether enlarged copies are `settled`, see `settle.wgsl`.
+    settles: u32,
     eye: vec4<f32>,
 }
 
