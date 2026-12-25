@@ -79,16 +79,15 @@ impl DrawStage {
             work.clear(encoder);
         }
         for step in BlockStep::ALL {
+            let works = works.clone().filter(|work| work.has(step));
+            if works.clone().next().is_none() {
+                continue;
+            }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(step.label()),
                 timestamp_writes: self.compute_times(PassKind::Cull, step.label()),
             });
-            if step == BlockStep::Units {
-                for work in works.clone() {
-                    work.record_clusters(&mut pass, pipelines);
-                }
-            }
-            for work in works.clone() {
+            for work in works {
                 work.record(step, &mut pass, pipelines);
             }
         }

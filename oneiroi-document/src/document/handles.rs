@@ -258,9 +258,19 @@ impl<H: Host> Document<H> {
     /// Drags several handles of the gizmo of `node` at once, like points of a
     /// curve: one edit, for which the graph runs once.
     pub fn drag_handles(&mut self, node: NodeId, moves: &[(&Handle, Move)]) -> bool {
-        let Some((meta, inputs, _)) = self.gizmo_inputs(node) else {
-            return false;
-        };
+        match self.dragged(node, moves) {
+            Some(edits) => self.set_all(&edits),
+            None => false,
+        }
+    }
+
+    /// What [`Document::drag_handles`] would set. `None` if some of it is calculated.
+    pub fn dragged(
+        &self,
+        node: NodeId,
+        moves: &[(&Handle, Move)],
+    ) -> Option<Vec<(Target, Vec<u32>)>> {
+        let (meta, inputs, _) = self.gizmo_inputs(node)?;
         // Each on top of the ones before it, since they can change the same input.
         let mut now = inputs.clone();
         let mut edits: Vec<Edit> = Vec::new();
@@ -274,13 +284,17 @@ impl<H: Host> Document<H> {
             }
         }
         let sources = edits.iter().map(|edit| self.sources(node, &inputs, edit));
-        let Some(sources) = sources.collect::<Option<Vec<_>>>() else {
-            return false;
-        };
+        let sources = sources.collect::<Option<Vec<_>>>()?;
+        Some(sources.into_iter().flatten().collect())
+    }
+
+    /// Sets several values at once, for which the graph runs once. Returns whether
+    /// anything changed.
+    pub fn set_all(&mut self, values: &[(Target, Vec<u32>)]) -> bool {
         let mut changed = false;
-        for (target, words) in sources.into_iter().flatten() {
-            if let Some((ty, cardinality, _)) = self.typed(&target) {
-                changed |= self.put(&target, ty, cardinality, &words);
+        for (target, words) in values {
+            if let Some((ty, cardinality, _)) = self.typed(target) {
+                changed |= self.put(target, ty, cardinality, words);
             }
         }
         if changed {

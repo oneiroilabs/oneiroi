@@ -56,6 +56,11 @@ impl OrbitCamera {
         Mat4::look_at_rh(self.position(), self.target, Vec3::Y)
     }
 
+    /// Where it is and how it is turned.
+    pub fn world_from_view(&self) -> Mat4 {
+        self.view_matrix().inverse()
+    }
+
     pub fn view_projection(&self, aspect_ratio: f32) -> Mat4 {
         let view = self.view_matrix();
         let projection =

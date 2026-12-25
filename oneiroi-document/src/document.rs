@@ -3,7 +3,7 @@
 
 use std::{
     cell::{OnceCell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     time::Instant,
 };
 
@@ -76,6 +76,8 @@ pub struct Document<H> {
     graphs: OnceCell<Vec<GraphEntry>>,
     /// Finds out where gizmos are shown.
     probe: RefCell<Probe>,
+    /// See [`Document::see_with`].
+    seen_with: BTreeMap<String, Vec<u32>>,
 }
 
 /// The name of the first graph no other one uses, or of the first of all if they
@@ -127,6 +129,7 @@ impl<H: Host> Document<H> {
             palette: OnceCell::new(),
             graphs: OnceCell::new(),
             probe: RefCell::default(),
+            seen_with: BTreeMap::new(),
         };
         document.refresh();
         document

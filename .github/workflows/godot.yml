@@ -62,11 +62,11 @@ jobs:
           godot() { timeout 300 xvfb-run -a "$RUNNER_TEMP/godot/$GODOT" --path check --rendering-driver vulkan --audio-driver Dummy "$@"; }
           godot --import
           godot -s check.gd
-      - name: Draw surfaces, graphs in scenes, and edit them
+      - name: Draw surfaces, graphs in scenes, pick and edit them
         # Bash as named here fails when any part of a pipe does.
         shell: bash
         run: |
-          for script in draw instance; do
+          for script in draw instance pick; do
             timeout 600 xvfb-run -a "$RUNNER_TEMP/godot/$GODOT" --path check --rendering-driver vulkan --audio-driver Dummy -s $script.gd 2>&1 | tee -a "$RUNNER_TEMP/draw.log"
           done
           timeout 600 xvfb-run -a -s "-screen 0 1920x1080x24" "$RUNNER_TEMP/godot/$GODOT" --editor --path check --rendering-driver vulkan --audio-driver Dummy --resolution 1900x1050 -- check-editor 2>&1 | tee -a "$RUNNER_TEMP/draw.log"

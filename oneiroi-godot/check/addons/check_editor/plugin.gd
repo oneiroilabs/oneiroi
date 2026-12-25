@@ -162,6 +162,9 @@ func run() -> void:
 
 	await names_and_copies(editor)
 	await curves(editor)
+	await handles(editor)
+	await clicks()
+	await sheet(editor)
 
 	DirAccess.remove_absolute(FILE)
 	DirAccess.remove_absolute("res://check_editor.tscn")
@@ -366,6 +369,258 @@ func curves(editor: GraphEdit) -> void:
 	same(values.get("Scale"), points, "taking a point out is a step of its own")
 
 
+# The handles of a node over the scene, with the mouse.
+func handles(editor: GraphEdit) -> void:
+	var instance: Node3D = EditorInterface.get_edited_scene_root().get_node("Fence")
+	var library: Resource = ClassDB.class_call_static("OneiroiCheck", "example", "fence")
+	instance.library = null
+	instance.graph = "fence"
+	instance.library = library
+	instance.transform = Transform3D(Basis(Vector3.UP, 0.5).scaled(Vector3(1.5, 1.5, 1.5)), Vector3(0.5, 0.2, -0.3))
+	editor.edit(library, "fence")
+	EditorInterface.edit_node(instance)
+	EditorInterface.get_selection().add_node(instance)
+	await frames(10)
+	same(editor.handle_at(0), Vector2.INF, "an instance in the inspector has no handles of ours")
+	var id: int = editor.add("Transform", Vector2(0, -400))
+	var saved: String = library.json
+	var node: GraphNode = editor.get_node(str(id))
+	await frames(5)
+	editor.set_selected(node)
+	await frames(10)
+	var values := EditorInterface.get_inspector().get_edited_object()
+	same(values.get_class(), "OneiroiNodeValues", "a node of the graph is in the inspector")
+	same(EditorInterface.get_selection().get_selected_nodes().size(), 0, "nothing of the scene is picked then")
+
+	var view := EditorInterface.get_editor_viewport_3d()
+	var camera := view.get_camera_3d()
+	var corner: Vector2 = view.get_parent().get_global_rect().position
+	var seen := func(at: Vector3) -> Vector2: return corner + camera.unproject_position(instance.global_transform * at)
+	var from: Vector2 = corner + editor.handle_at(0)
+	check(from.distance_to(seen.call(Vector3.ZERO)) < 1, "the first handle is where the shape is: %s, %s" % [from, seen.call(Vector3.ZERO)])
+	# Slower than what Godot joins to one step.
+	await drag(from, from + Vector2(90, -40), 1.0)
+	await frames(5)
+	var moved: Vector3 = values.get("Translate")
+	check(seen.call(moved).distance_to(from + Vector2(90, -40)) < 1, "it is dragged to the mouse: %s" % moved)
+	check(library.json != saved, "which the library has")
+	if OS.get_cmdline_user_args().size() > 1:
+		await hover(corner + editor.handle_at(0))
+		await frames(60)
+		get_viewport().get_texture().get_image().save_png(OS.get_cmdline_user_args()[1].replace(".png", "-handles.png"))
+	var history := EditorInterface.get_editor_undo_redo()
+	var undo := history.get_history_undo_redo(history.get_object_history_id(library))
+	undo.undo()
+	await frames(5)
+	same(library.json, saved, "the whole drag is one step")
+	same(values.get("Translate"), Vector3.ZERO, "also in the inspector")
+
+	# Taken back while it lasts, it was no edit.
+	var steps := undo.get_history_count()
+	await press_at(from, MOUSE_BUTTON_LEFT, true)
+	await hover(from + Vector2(50, 50), MOUSE_BUTTON_MASK_LEFT)
+	check(library.json != saved, "a drag is seen while it lasts")
+	await press_at(from + Vector2(50, 50), MOUSE_BUTTON_RIGHT, true)
+	await press_at(from + Vector2(50, 50), MOUSE_BUTTON_RIGHT, false)
+	await press_at(from + Vector2(50, 50), MOUSE_BUTTON_LEFT, false)
+	await frames(5)
+	same(library.json, saved, "the right button takes it back")
+	same(undo.get_history_count(), steps, "and leaves no step")
+
+	# A parameter this instance sets: the drag is one of the scene then.
+	editor.zoom = 1.0
+	editor.scroll_offset = node.position_offset - Vector2(200, 100)
+	await frames(5)
+	right_click(node, node.get_input_port_position(row_named(node, "Translate")))
+	await frames(2)
+	var pins: PopupMenu = editor.find_children("*", "PopupMenu", false, false)[0]
+	press(pins, "Make a parameter of it")
+	pins.hide()
+	await frames(5)
+	instance.set("parameters/translate", Vector3(0, 0.5, 0))
+	await frames(5)
+	saved = library.json
+	from = corner + editor.handle_at(0)
+	check(from.distance_to(seen.call(Vector3(0, 0.5, 0))) < 1, "the handle is where the instance has it")
+	await drag(from, from + Vector2(-60, 30))
+	await frames(5)
+	moved = instance.get("parameters/translate")
+	check(seen.call(moved).distance_to(from + Vector2(-60, 30)) < 1, "the instance gets the value: %s" % moved)
+	same(library.json, saved, "the graph stays as it is")
+	history.get_history_undo_redo(history.get_object_history_id(instance)).undo()
+	same(instance.get("parameters/translate"), Vector3(0, 0.5, 0), "it is a step of the scene")
+
+	# Back to the instance.
+	EditorInterface.edit_node(instance)
+	await frames(5)
+	same(editor.handle_at(0), Vector2.INF, "the instance is edited again")
+
+
+# What a click in the scene picks, which Godot can't know for our nodes.
+func clicks() -> void:
+	var root := EditorInterface.get_edited_scene_root()
+	var fence: Node3D = root.get_node("Fence")
+	fence.visible = false
+	var selection := EditorInterface.get_selection()
+	var view := EditorInterface.get_editor_viewport_3d()
+	var camera := view.get_camera_3d()
+	var towards := -camera.global_basis.z
+	var middle := camera.global_position + towards * 4
+	var side := camera.global_basis.x
+	var library: Resource = ClassDB.class_call_static("OneiroiCheck", "example", "sphere")
+	var made: Array[Node3D] = []
+	for at: Vector3 in [middle - side, middle + side]:
+		var sphere: Node3D = ClassDB.instantiate("OneiroiInstance")
+		sphere.library = library
+		sphere.transform = Transform3D(Basis.from_scale(Vector3.ONE * 0.5), at)
+		root.add_child(sphere)
+		sphere.owner = root
+		made.append(sphere)
+	var mesh := MeshInstance3D.new()
+	mesh.mesh = BoxMesh.new()
+	mesh.scale = Vector3.ONE * 0.2
+	mesh.position = camera.global_position.lerp(made[1].position, 0.7)
+	root.add_child(mesh)
+	mesh.owner = root
+	await frames(60)
+
+	var corner: Vector2 = view.get_parent().get_global_rect().position
+	var seen := func(node: Node3D) -> Vector2: return corner + camera.unproject_position(node.global_position)
+	var left: Vector2 = seen.call(made[0])
+	var beside: Vector2 = seen.call(made[1]) + Vector2(seen.call(made[1]) - left) * 0.18
+	selection.clear()
+	await click_scene(left)
+	same(selection.get_selected_nodes(), [made[0]], "a click picks what is under it")
+	await click_scene(beside)
+	same(selection.get_selected_nodes(), [made[1]], "and then only the next")
+	await click_scene(seen.call(made[1]))
+	same(selection.get_selected_nodes(), [mesh], "a mesh of Godot in front is what is picked")
+	mesh.position = camera.global_position.lerp(made[1].position, 1.3)
+	await frames(5)
+	await click_scene(seen.call(made[1]))
+	same(selection.get_selected_nodes(), [made[1]], "but not one behind it")
+	await click_scene(left, true)
+	same(selection.get_selected_nodes().size(), 2, "shift adds")
+	await click_scene(left, true)
+	same(selection.get_selected_nodes(), [made[1]], "and takes away")
+	await drag(left, left + Vector2(0, 60))
+	await frames(20)
+	check(made[0] not in selection.get_selected_nodes(), "a drag is no click")
+	await click_scene(left + (left - beside) * 0.6)
+	same(selection.get_selected_nodes(), [], "beside everything nothing is picked")
+
+	made[0].set_meta("_edit_lock_", true)
+	await click_scene(left)
+	same(selection.get_selected_nodes(), [], "what is locked can't be picked")
+	made[0].remove_meta("_edit_lock_")
+	# In a group, it is the group.
+	var group := Node3D.new()
+	root.add_child(group)
+	group.owner = root
+	made[0].reparent(group)
+	made[0].owner = root
+	group.set_meta("_edit_group_", true)
+	await frames(30)
+	await click_scene(left)
+	same(selection.get_selected_nodes(), [group], "a group is picked as a whole")
+	selection.clear()
+	for node: Node in [group, made[1], mesh]:
+		node.queue_free()
+	fence.visible = true
+	await frames(5)
+
+
+func click_scene(at: Vector2, shift := false) -> void:
+	for pressed in [true, false]:
+		await press_at(at, MOUSE_BUTTON_LEFT, pressed, shift)
+	# The answer comes frames later.
+	await frames(20)
+
+
+# The values of a node as a table.
+func sheet(editor: GraphEdit) -> void:
+	var library: Resource = ClassDB.class_call_static("OneiroiCheck", "example", "fence")
+	editor.edit(library, "fence")
+	await frames(10)
+	var table: Control = editor.get_parent().get_child(1)
+	var open: Button = null
+	for button: Node in editor.get_menu_hbox().get_children():
+		if button is Button and button.text == "Values":
+			open = button
+	check(not table.visible, "the table is closed at first")
+	var id: int = editor.add("Transform", Vector2(0, -400))
+	check(editor.link(editor.add("Circle", Vector2(-300, -400)), "circle", id, "shape"), "something is moved")
+	pick(editor, [str(id)])
+	open.button_pressed = true
+	await until(func() -> bool: return table.row_count() > 0)
+	check(table.visible, "it is opened")
+	same(table.row_count(), 1, "a shape which is moved is one copy")
+	var numbers := func() -> Array: return range(8).map(func(column: int) -> String: return table.text(0, column))
+	same(numbers.call(), ["0", "0", "0", "1.0000", "0", "0", "0", "1.0000"], "which stays where it is")
+	var inspector := EditorInterface.get_inspector()
+	inspector.get_edited_object().set("Translate", Vector3(0.5, 2, -1))
+	await until(func() -> bool: return table.text(0, 5) == "2.0000")
+	same(numbers.call(), ["0", "0", "0", "1.0000", "0.5000", "2.0000", "-1.0000", "1.0000"], "and follows an edit")
+	await frames(60)
+	var fields := inspector.find_children("*", "EditorSpinSlider", true, false).slice(0, 3)
+	same(fields.map(func(field: Range) -> float: return field.value), [0.5, 2.0, -1.0], "as does the inspector")
+	pick(editor, [])
+	await until(func() -> bool: return table.row_count() > 1)
+	check(table.row_count() > 1, "without a node it is the whole graph: %d" % table.row_count())
+	# The numbers are drawn, not only there.
+	await frames(5)
+	var seen := table.get_child(1) as Control
+	var drawn := get_viewport().get_texture().get_image().get_region(Rect2i(seen.get_global_rect()))
+	var light := 0
+	for x in drawn.get_width():
+		for y in drawn.get_height():
+			light += int(drawn.get_pixel(x, y).get_luminance() > 0.5)
+	check(light > 200, "its numbers are seen: %d" % light)
+	if OS.get_cmdline_user_args().size() > 1:
+		get_viewport().get_texture().get_image().save_png(OS.get_cmdline_user_args()[1].replace(".png", "-sheet.png"))
+	open.button_pressed = false
+	await frames(2)
+	check(not table.visible and table.row_count() == 0, "closed it keeps nothing")
+
+
+# Waits for what another thread does, but not for ever.
+func until(done: Callable) -> void:
+	for _frame in 300:
+		if done.call():
+			return
+		await frames(1)
+
+
+# Which input of a node is called `text`.
+func row_named(node: GraphNode, text: String) -> int:
+	var rows := node.get_children()
+	for at in rows.size():
+		if rows[at].find_children("*", "Label", true, false).any(func(label: Label) -> bool: return label.text == text) or (rows[at] is Label and rows[at].text == text):
+			return at
+	check(false, "there is an input `%s`" % text)
+	return 0
+
+
+func press_at(at: Vector2, button: MouseButton, pressed: bool, shift := false) -> void:
+	var event := InputEventMouseButton.new()
+	event.button_index = button
+	event.pressed = pressed
+	event.shift_pressed = shift
+	event.position = at
+	event.global_position = at
+	get_viewport().push_input(event)
+	await frames(1)
+
+
+func hover(at: Vector2, buttons := 0) -> void:
+	var event := InputEventMouseMotion.new()
+	event.button_mask = buttons
+	event.position = at
+	event.global_position = at
+	get_viewport().push_input(event)
+	await frames(1)
+
+
 func row_of(inspector: EditorInspector, property: String) -> EditorProperty:
 	for row: EditorProperty in inspector.find_children("*", "OneiroiCurveProperty", true, false):
 		if row.get_edited_property() == property:
@@ -375,13 +630,7 @@ func row_of(inspector: EditorInspector, property: String) -> EditorProperty:
 
 func click(at: Vector2, button: MouseButton) -> void:
 	for pressed in [true, false]:
-		var event := InputEventMouseButton.new()
-		event.button_index = button
-		event.pressed = pressed
-		event.position = at
-		event.global_position = at
-		get_viewport().push_input(event)
-		await frames(1)
+		await press_at(at, button, pressed)
 
 
 func pick(editor: GraphEdit, picked: Array) -> void:
