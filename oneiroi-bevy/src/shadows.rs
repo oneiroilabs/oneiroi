@@ -15,6 +15,7 @@ use bevy::{
     prelude::*,
     render::{
         Render, RenderApp, RenderSystems,
+        diagnostic::RecordDiagnostics,
         render_asset::RenderAssets,
         render_resource::{RenderPassDescriptor, StoreOp},
         renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery},
@@ -106,6 +107,7 @@ fn prepare(
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
     lights: Query<(Entity, &ExtractedView, Option<&RenderLayers>), With<ShadowView>>,
 ) {
+    let _time = crate::PrepareTime::start(&crate::SHADOW_NS);
     let shadows = &mut *shadows;
     shadows.maps.clear();
     *shadows.recorded.get_mut() = false;
@@ -184,9 +186,14 @@ impl Shadows {
         if !stage.has_prepared() {
             return;
         }
+        let diagnostics = context.diagnostic_recorder();
+        let diagnostics = diagnostics.as_deref();
         if !self.recorded.swap(true, Ordering::Relaxed) {
+            let span = diagnostics.time_span(context.command_encoder(), "oneiroi_shadow_compute");
             stage.record_before(context.command_encoder(), true);
+            span.end(context.command_encoder());
         }
+        let span = diagnostics.time_span(context.command_encoder(), shadow_span(light));
         let mut pass = context.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("Oneiroi Shadow Pass"),
             color_attachments: &[],
@@ -198,7 +205,13 @@ impl Shadows {
         let size = view.viewport.zw().as_vec2();
         pass.set_viewport(0.0, 0.0, size.x, size.y, 0.0, 1.0);
         stage.draw_depth_in(pass.wgpu_pass(), views.clone());
+        drop(pass);
+        span.end(context.command_encoder());
     }
+}
+
+fn shadow_span(light: Entity) -> String {
+    format!("oneiroi_shadow_map_{light}")
 }
 
 /// The maps all cameras share, of point and spot lights: each is a view of its
