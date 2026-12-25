@@ -97,6 +97,8 @@ void fragment() { ALBEDO = texture(painting, at.xy).rgb; ROUGHNESS = 0.5; }"""
 		await rings()
 	if asked("nested"):
 		await nested()
+	if asked("beneath"):
+		await beneath()
 	for graph in LOOK.keys().filter(asked):
 		var shown := show(graph)
 		var picture := await look(LOOK[graph][0], LOOK[graph][1])
@@ -301,6 +303,44 @@ func nested() -> void:
 		lattices[1].save_png("user://ours.png")
 		lattices[0].save_png("user://expected.png")
 		fail("places in places look different")
+
+
+# Far copies which are enlarged, as they stand for others, stay as low as they are: a plate
+# right above them is neither covered nor in their shadow.
+func beneath() -> void:
+	var plate := MeshInstance3D.new()
+	plate.mesh = PlaneMesh.new()
+	plate.mesh.size = Vector2(16, 16)
+	plate.position.y = 0.14
+	view.add_child(plate)
+	var eye := Vector3(5, 50, 10)
+	var alone := await look(eye, Vector3.ZERO)
+	var shown := show("deep")
+	var ours := await look(eye, Vector3.ZERO)
+	# Within the plate, and beside it.
+	var inside := Rect2i(SIZE / 2 - Vector2i(35, 35), Vector2i(70, 70))
+	var beside := Rect2i(20, 100, 70, 70)
+	var other := [inside, beside].map(func(part: Rect2i):
+		return 1.0 - same(ours.get_region(part), alone.get_region(part)))
+	print("beneath: %f of the plate and %f beside it look different, %s" % [other[0], other[1], shown.drawn()])
+	# A few pixels, where the detail of a cone is coarse.
+	if other[0] > 0.01 or other[1] < 0.1:
+		ours.save_png("user://ours.png")
+		alone.save_png("user://expected.png")
+		fail("copies come out of what is above them")
+	shown.free()
+	plate.queue_free()
+	await process_frame
+
+
+# The part of the pixels which are alike in two pictures.
+func same(a: Image, b: Image) -> float:
+	var alike := 0
+	for y in a.get_height():
+		for x in a.get_width():
+			if absf(a.get_pixel(x, y).get_luminance() - b.get_pixel(x, y).get_luminance()) < 0.05:
+				alike += 1
+	return float(alike) / (a.get_width() * a.get_height())
 
 
 # How far apart the brightness of the parts of two pictures is at most.

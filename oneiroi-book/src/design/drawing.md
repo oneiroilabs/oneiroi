@@ -255,6 +255,12 @@ much as before. This is the stochastic simplification of Cook et al. (2007).
   coming closer only adds some, which grow in. Nothing pops.
 - **At least one in 16 stays**, four times as large. Leaves used to vanish below
   a pixel and left bare trees. Now they do so at a quarter of the size.
+- **In Godot they stay in the planes they are in at their own size.** Four times as large is also
+  four times as thick: bricks stuck out of their wall, covered the windows next to them and
+  shaded the wall. Now each point is pushed away from the camera, or from the sun in its shadow
+  maps, until its face is where it is without that (`settle.wgsl`). That is along the line of
+  sight, so nothing moves on the screen, and only what is hidden changes. It takes one branch for
+  the other copies. Our own [quads](#quads-for-the-smallest-copies) solve the same in another way.
 - **Which ones stay has nothing to do with their colour.** It once followed from the same
   number which Random per Instance gives a material with seed 0, so far away only copies
   with low numbers were left, and with them only some of the colours.
@@ -666,6 +672,7 @@ saves about 1 ms per frame in the meadow.
 | Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
 | Quads as far in front as the shape is long | Nothing hides them, but bricks were drawn over the windows, which are two centimetres in front of them |
 | Quads in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall |
+| Pulling the back of enlarged copies towards the sun, to the planes it is in | It came out in front of the wall and shaded it worse than before. The back is pushed away as far as the front |
 | Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
 | Thinning out from 3 or 4 pixels on, now that a copy is cheap | A quad takes 1.4 ns, and there are many: 3.30 and 2.33 instead of 1.46 ms |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |

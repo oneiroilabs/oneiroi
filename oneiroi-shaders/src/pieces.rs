@@ -10,7 +10,7 @@ use oneiroi_core::{
 
 use super::{
     LOD_BUCKETS, MAX_LOD_LEVEL,
-    draw::{DrawMaterial, Images, Looks, PLACE_ROWS, PLACE_ROWS_SQUARE, vertex_output},
+    draw::{DrawMaterial, Images, Looks, PLACE_ROWS, PLACE_ROWS_SQUARE, SETTLE, vertex_output},
     lod::{LOD_DRAW_BINDINGS, declare_subs},
 };
 
@@ -298,6 +298,7 @@ fn piece_element(source: PieceSource, patch_index: u32, rows_each: u32) -> {elem
 {read}
 }}
 
+{SETTLE}
 {}",
         include_str!("wgsl/piece_vertex.wgsl")
     );

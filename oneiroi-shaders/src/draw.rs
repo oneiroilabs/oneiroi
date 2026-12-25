@@ -60,6 +60,8 @@ const BLOCK_GROUPS: &str = include_str!("wgsl/block_groups.wgsl");
 pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
 const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
 
+pub(super) const SETTLE: &str = include_str!("wgsl/settle.wgsl");
+
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
 
 /// What a draw shader of copies has besides the rest: where the rows

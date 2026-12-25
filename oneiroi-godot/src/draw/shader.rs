@@ -214,6 +214,17 @@ void vertex() {{
     // one its draw starts.
     uvec3 at = uvec3(VERTEX + 0.5);
     VertexOutput point = piece_vertex(at.z, uint(INSTANCE_ID), at.x, at.y);
+    if (point.position.w > 1.0) {{
+        // The camera, or in shadow maps the sun, which has no perspective, where the surface
+        // is itself. Cheaper than `inverse`, and only for copies which are enlarged.
+        mat3 model = mat3(MODEL_MATRIX);
+        mat3 back = mat3(cross(model[1], model[2]), cross(model[2], model[0]), cross(model[0], model[1]));
+        vec4 eye = PROJECTION_MATRIX[3][3] == 0.0
+            ? vec4(INV_VIEW_MATRIX[3].xyz - MODEL_MATRIX[3].xyz, 1.0)
+            : vec4(INV_VIEW_MATRIX[2].xyz, 0.0);
+        eye.xyz = (eye.xyz * back) / dot(model[0], back[0]);
+        point.world = settled(point.world, point.normal, point.origin, point.position.w, eye);
+    }}
     VERTEX = point.world;
     NORMAL = point.normal;
     at_world = (MODEL_MATRIX * vec4(point.world, 1.0)).xyz;
@@ -286,7 +297,8 @@ fn material_sample(image: u32, sampler_index: u32, uv: vec2<f32>) -> vec4<f32> {
 fn fs_main(@location(0) @interpolate(flat) at: vec4<u32>) -> @location(0) vec4<f32> {{
     let point = piece_vertex(at.x, at.y, at.z, at.w);
     var input: MaterialInput;
-    input.world_position = point.world + point.normal + point.rest + point.rest_normal + point.origin;
+    let settled_at = settled(point.world, point.normal, point.origin, point.position.w, vec4<f32>(at));
+    input.world_position = settled_at + point.world + point.normal + point.rest + point.rest_normal + point.origin;
     input.uv_meters = vec3<f32>(point.uv, f32(point.instance + point.look));
     input.surface_uv = vec3<f32>(point.meters, 0.0);
     return vec4<f32>(material(input).base_color, 1.0);

@@ -7,7 +7,8 @@ fn piece_quotient(cell: u32, by: u32) -> u32 {
 // A vertex of instance `piece` of draw `draw`: `corner` of its cell `cell`, 0 to 3. Of a
 // piece the first bit says across and the second along. The cells of a whole copy go on
 // from patch to patch, first along the longer side of each, where they share corners: the
-// second bit says along that side.
+// second bit says along that side. The host projects it: `position.w` is the size of the copy,
+// for `settled`.
 fn piece_vertex(draw: u32, piece: u32, cell: u32, corner: u32) -> VertexOutput {
     let start = piece_texel(draw);
     let texel = PIECE_WIDTH + (start.x + piece) * PIECE_TEXELS;
@@ -63,6 +64,7 @@ fn piece_vertex(draw: u32, piece: u32, cell: u32, corner: u32) -> VertexOutput {
     }
     let point = sub_point(sub, uv);
     var out: VertexOutput;
+    out.position = vec4<f32>(0.0, 0.0, 0.0, bitcast<f32>(copy.x));
     out.normal = point.normal;
     material_vertex(&out, sub.shape, sub_uv(sub, uv), point);
     return out;
