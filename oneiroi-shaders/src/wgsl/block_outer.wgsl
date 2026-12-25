@@ -5,11 +5,8 @@
 // 1. `cs_outer` finds which 64 inner units can be seen in which outer place.
 // 2. `cs_open` finds the units among those, instead of `cs_units`.
 //
-// The units of which copies stay get a row of their own for this view, in `opened`, with
-// the rows of the block behind all of those. So a draw reads two rows for each copy,
-// like for any other places.
-
-@group(0) @binding(7) var<storage, read_write> opened: array<u32>;
+// The units of which copies stay get a place of their own for this view, in `opened`: see
+// `unit_entry`.
 
 @compute @workgroup_size(64)
 fn cs_outer(
@@ -22,7 +19,7 @@ fn cs_outer(
     }
     let outer = index / args.inner_groups;
     let group = index - outer * args.inner_groups;
-    let place = row_at(args.outer_offset + outer * ROW_WORDS).transform;
+    let place = outer_place(outer);
     let around = clusters[args.clusters + args.chunks.count + group];
     let seen = cluster_seen(cluster_at(around, place));
     if (!seen.any || seen.pixels < args.min_pixels * sqrt(LEAST_OF_ALL)) {
@@ -51,9 +48,8 @@ fn part_listed(bin: u32) -> f32 {
 }
 
 fn place_at(outer: u32, inner: u32) -> Similarity {
-    let far = row_at(args.outer_offset + outer * ROW_WORDS).transform;
     let near = row_at(args.places_offset + inner * ROW_WORDS).transform;
-    return similarity_then(far, near);
+    return similarity_then(outer_place(outer), near);
 }
 
 @compute @workgroup_size(64)
@@ -88,39 +84,4 @@ fn cs_open(
     }
     list_unit(at, unit, seen.pixels);
     atomicAdd(&work.bins[bin], 1u);
-}
-
-// Puts a row for `unit` where the draw of the view finds it. It has room for as many as
-// copies stay, and each of these units has one.
-fn unit_entry(unit: u32) -> u32 {
-    let outer = unit / args.inner_units;
-    let within = unit - outer * args.inner_units;
-    let inner = within / args.chunks.count;
-    let place = place_at(outer, inner);
-    let at = atomicAdd(&work.opened, 1u);
-    let base = at * ROW_WORDS;
-    opened[base] = bitcast<u32>(place.rotation.x);
-    opened[base + 1u] = bitcast<u32>(place.rotation.y);
-    opened[base + 2u] = bitcast<u32>(place.rotation.z);
-    opened[base + 3u] = bitcast<u32>(place.rotation.w);
-    opened[base + 4u] = bitcast<u32>(place.offset.x);
-    opened[base + 5u] = bitcast<u32>(place.offset.y);
-    opened[base + 6u] = bitcast<u32>(place.offset.z);
-    opened[base + 7u] = bitcast<u32>(place.scale);
-    // The group of a place means nothing otherwise, and its `first` is the number of the
-    // first of its copies among all, which stays the same wherever this row goes.
-    opened[base + 8u] = unit;
-    opened[base + 9u] = (outer * args.inner + inner) * args.rows;
-    return at;
-}
-
-fn unit_of(entry: u32) -> Unit {
-    let base = entry * ROW_WORDS;
-    let place = Similarity(
-        bitcast<vec4<f32>>(vec4<u32>(opened[base], opened[base + 1u], opened[base + 2u], opened[base + 3u])),
-        bitcast<vec3<f32>>(vec3<u32>(opened[base + 4u], opened[base + 5u], opened[base + 6u])),
-        bitcast<f32>(opened[base + 7u]),
-    );
-    let unit = opened[base + 8u];
-    return Unit(unit, unit % args.chunks.count, entry, place);
 }

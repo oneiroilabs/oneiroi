@@ -6,15 +6,15 @@ use oneiroi_core::{
     types::{CopyRow, DataType},
 };
 use oneiroi_shaders::{
-    CLUSTER_COPIES, CopyArgs, Grids, Looks, MOST_SEEN, PLACE_WORDS, PLACED_VALUE_WORDS, eye_of,
-    share_of,
+    BlockChunks, CLUSTER_COPIES, CopyArgs, Grids, Looks, MOST_SEEN, PLACE_WORDS,
+    PLACED_VALUE_WORDS, eye_of, share_of,
 };
 
 use crate::images::ImageId;
 
 use super::{
     DrawStage,
-    blocks::{opened_places, room_for},
+    blocks::opened_places,
     bound::{bound, whole},
     clusters::CopiesKey,
     cull::Culling,
@@ -251,7 +251,7 @@ impl<'a> Copied<'a> {
                 (
                     CopiesAre::Blocks,
                     places.saturating_mul(block),
-                    room_for(places, block, most),
+                    BlockChunks::room(places, block, most),
                     start + inner * row_words,
                     start,
                     block,

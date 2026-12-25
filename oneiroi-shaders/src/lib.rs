@@ -26,16 +26,16 @@ pub use args::{
     LOD_GRID_CELLS, LOD_GRID_FIRST, LOD_GRID_MAX_LEVEL, LOD_GRIDS, LOD_LOOK_ARGS, LOD_LOOKED,
     LOD_MAX_BATCHES, LOD_MESH_ARGS, LOD_MESH_FIRST, LOD_PATCHES_TAKEN, LOD_RECORD_WORDS,
     LOD_SLICE_WORDS, LOD_SORT_ARGS, LOD_SPLIT_ARGS, LOD_SPLIT_TAKEN, LOD_STATE_WORDS, LOD_TOTAL,
-    LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, MOST_GRIDS, MOST_SEEN, PLACE_WORDS,
-    PLACED_VALUE_WORDS, Place, PlacedValue, ScatterArgs, Sight, VISIBLE_HEADER, around_of,
-    block_list_words, eye_of, lod_corners, lod_indices, mirrors, share_of,
+    LOD_TRIANGLES, LOD_TURNED_AWAY, LOD_VIEWS_WORDS, LodArgs, MOST_GRIDS, MOST_SEEN, NO_OUTER,
+    PLACE_WORDS, PLACED_VALUE_WORDS, Place, PlacedValue, ScatterArgs, Sight, VISIBLE_HEADER,
+    around_of, block_list_words, eye_of, lod_corners, lod_indices, mirrors, share_of,
 };
 pub use distribute::{DISTRIBUTE_PROBE_WORDS, probe_distribute};
 pub use draw::{
     Culled, DrawMaterial, DrawShader, HOST_LIGHT_GROUPS, IMAGE_SLOTS_BINDING, IMAGES_BINDING,
     Images, Looks, MATERIAL_BINDING, MATERIAL_PAGE_SLOTS, MATERIAL_PAGE_SLOTS_BINDING,
     MATERIAL_PAGES_BINDING, MATERIALS_GROUP, SAMPLERS_BINDING, bake, block_clusters, clusters,
-    cull, cull_around, cull_blocks, draw, draw_with, probe_surface,
+    cull, cull_around, cull_blocks, cull_blocks_in_pieces, draw, draw_with, probe_surface,
 };
 pub use grids::{Grid, GridChoice, Grids, GridsFor, Groups, NO_GRIDS};
 pub use lines::{NO_LINE_ROWS, draw_lines};

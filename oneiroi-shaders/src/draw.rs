@@ -16,8 +16,8 @@ use oneiroi_core::{
 };
 
 use super::{
-    AROUND, BLOCK_BINS, CLUSTER_COPIES, FRUSTUM, MOST_SEEN, PLACE_WORDS, PLACED_VALUE_WORDS,
-    VISIBLE_HEADER, WORKGROUPS_PER_ROW,
+    AROUND, BLOCK_BINS, CLUSTER_COPIES, FRUSTUM, MOST_SEEN, NO_OUTER, PLACE_WORDS,
+    PLACED_VALUE_WORDS, PLACES_ACROSS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
 /// A shader which draws the elements of a [`Drawable`] type straight out
@@ -53,6 +53,8 @@ const CHUNK_FIND: &str = include_str!("wgsl/chunk_find.wgsl");
 const BLOCKS: &str = include_str!("wgsl/blocks.wgsl");
 const BLOCK_UNITS: &str = include_str!("wgsl/block_units.wgsl");
 const BLOCK_OUTER: &str = include_str!("wgsl/block_outer.wgsl");
+const BLOCK_OPENED_ROWS: &str = include_str!("wgsl/block_opened_rows.wgsl");
+const BLOCK_OPENED_PLACES: &str = include_str!("wgsl/block_opened_places.wgsl");
 const BLOCK_GROUPS: &str = include_str!("wgsl/block_groups.wgsl");
 /// The lists of visible copies, see [`VISIBLE_HEADER`].
 pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
@@ -603,6 +605,23 @@ fn visible_of(center: vec3<f32>, radius: f32, scale: f32, place: f32) -> Visible
     )
 }
 
+/// `cluster_seen`, of what the camera sees or of all `around` it.
+fn cluster_seen(around: bool) -> String {
+    let (seen, unseen) = match around {
+        false => (
+            "    let at = sight_of(cluster.center);",
+            "outside(at, cluster.radius)",
+        ),
+        true => (
+            "    let at = vec3<f32>(0.0, 0.0, around_away(args.view_projection, cluster.center));",
+            "false",
+        ),
+    };
+    CLUSTER_SEEN
+        .replace("{seen}", seen)
+        .replace("{unseen}", unseen)
+}
+
 fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
@@ -618,7 +637,7 @@ fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
         Culled::Rows | Culled::Placed => ("", "", "", "", "", ""),
         Culled::Clustered => (
             "@group(1) @binding(0) var<storage, read> clusters: array<Cluster>;",
-            CLUSTER_SEEN,
+            &*cluster_seen(false),
             "    var cluster = NOT_IN_A_CLUSTER;
     if (index - lane < args.rows) {
         cluster = cluster_seen(clusters[workgroup]);
@@ -828,6 +847,7 @@ struct BlockArgs {{
     outer_list: u32,
     outer_room: u32,
     opened: u32,
+    opened_at: u32,
     @align(16) chunks: BlockChunks,
 }}
 
@@ -861,10 +881,46 @@ struct BlockArgs {{
 /// [`BlockArgs::inner_groups`]: super::BlockArgs::inner_groups
 /// [`BlockArgs::opened`]: super::BlockArgs::opened
 pub fn cull_blocks(outer: bool) -> Result<String, ShaderError> {
+    let units = match outer {
+        true => format!("{SIMILARITY_WGSL}\n{BLOCK_OUTER}\n{BLOCK_OPENED_ROWS}"),
+        false => BLOCK_UNITS.into(),
+    };
+    cull_blocks_with(&units, false)
+}
+
+/// [`cull_blocks`] for a view which draws copies in [pieces](super::draw_pieces), as those
+/// of a single value in many places: each unit which is seen gets a [`Place`](super::Place), and nothing
+/// but this knows of blocks. All places are taken for ones in outer places, a single one if
+/// [`BlockArgs::outer_offset`](super::BlockArgs::outer_offset) is [`NO_OUTER`], so the
+/// entry points are those of `outer`.
+///
+/// Binding 7 is the table of values of the view, with room for
+/// [`BlockArgs::opened`](super::BlockArgs::opened) places from the word
+/// [`BlockArgs::opened_at`](super::BlockArgs::opened_at) on and then a word for each. 8 is the image
+/// of those places, `rgba32float`, see [`PieceShader`](super::PieceShader).
+///
+/// With `around` it is for what casts shadows into what the camera sees, as in
+/// [`cull_around`].
+pub fn cull_blocks_in_pieces(around: bool) -> Result<String, ShaderError> {
+    let units = format!(
+        "const NO_OUTER: u32 = {NO_OUTER}u;
+const PLACE_WORDS: u32 = {PLACE_WORDS}u;
+const PLACES_ACROSS: u32 = {PLACES_ACROSS}u;
+{SIMILARITY_WGSL}\n{BLOCK_OUTER}\n{BLOCK_OPENED_PLACES}"
+    );
+    cull_blocks_with(&units, around)
+}
+
+/// The shader of [`cull_blocks`] which finds the units with `units`.
+fn cull_blocks_with(units: &str, around: bool) -> Result<String, ShaderError> {
     let row = &CopyRow::INFO;
     let mut wgsl = String::new();
     declare(&mut wgsl, &mut Vec::new(), row);
     block_inputs(&mut wgsl, row);
+    let (view, sight) = match around {
+        true => (AROUND, SEEN_FROM_ALL_SIDES),
+        false => ("", SEEN_FROM_FRONT),
+    };
     let _ = writeln!(
         wgsl,
         "@group(0) @binding(3) var<storage, read_write> visible: array<atomic<u32>>;
@@ -872,15 +928,13 @@ pub fn cull_blocks(outer: bool) -> Result<String, ShaderError> {
 
 const BINS: u32 = {BLOCK_BINS}u;
 const MOST_SEEN: u32 = {MOST_SEEN}u;
+{view}
 {}
-{CLUSTER_SEEN}
+{}
 {BLOCKS}
-{}",
-        visible_of(SEEN_FROM_FRONT),
-        match outer {
-            true => format!("{SIMILARITY_WGSL}\n{BLOCK_OUTER}"),
-            false => BLOCK_UNITS.into(),
-        }
+{units}",
+        visible_of(sight),
+        cluster_seen(around),
     );
     validate("blocks", &wgsl)?;
     Ok(wgsl)

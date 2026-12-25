@@ -8,8 +8,9 @@ struct PickArgs {
     first: u32,
     // 1 if only the front of a surface is seen, 2 if that turns the other way.
     front: u32,
+    // 0 if all places are one hit.
+    apart: u32,
     _a: u32,
-    _b: u32,
 }
 
 @group(0) @binding(18) var<uniform> pick_args: PickArgs;
@@ -94,7 +95,7 @@ fn cs_pick(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
     // though both numbers were right.
     let start = piece_texel(pick.draw);
     let copy = piece_texel(PIECE_WIDTH + (start.x + piece) * PIECE_TEXELS + 1u).y;
-    let place = pick_args.first + copy / start.y;
+    let place = pick_args.first + copy / start.y * pick_args.apart;
     var corners: array<vec4<f32>, 4>;
     for (var corner = 0u; corner < 4u; corner++) {
         let vertex = piece_vertex(pick.draw, piece, cell, corner);

@@ -251,11 +251,18 @@ pub struct BlockArgs {
     /// How many places there is room for in the rows of the view, which those of the block
     /// are behind.
     pub opened: u32,
+    /// The word those start at in the table of a view which draws in pieces, see
+    /// [`cull_blocks_in_pieces`](super::cull_blocks_in_pieces).
+    pub opened_at: u32,
     /// What is in a uniform itself starts at a multiple of 16 bytes.
-    pub _padding: [u32; 2],
+    pub _padding: u32,
     pub chunks: BlockChunks,
     pub _rest: [u32; 3],
 }
+
+/// [`BlockArgs::outer_offset`] of places which are in no others, for
+/// [`cull_blocks_in_pieces`](super::cull_blocks_in_pieces).
+pub const NO_OUTER: u32 = u32::MAX;
 
 /// How a block of copies is cut into chunks, which [`cull_blocks`](super::cull_blocks)
 /// looks at first, and in which order the copies of one are thinned out.
@@ -293,6 +300,16 @@ impl BlockChunks {
             step,
             step_back,
         }
+    }
+
+    /// How many copies a view keeps room for of a block of `rows` rows in `places` places:
+    /// at most `most`, but for all where that is less.
+    pub fn room(places: u32, rows: u32, most: u32) -> u32 {
+        let chunks = Self::of(rows);
+        let units = u64::from(places) * u64::from(chunks.count);
+        // As `cs_fit` counts them if none is thinned out, with some room to spare.
+        let all = units * u64::from(chunks.rows) * 20 / 19 + 1;
+        all.min(u64::from(most)) as u32
     }
 }
 

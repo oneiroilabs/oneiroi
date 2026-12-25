@@ -103,7 +103,8 @@ pub(super) const WORDS_AT: &str = "fn words_at(at: u32) -> u32 {
 /// They read `words_image`, an image of the words the elements are in, `piece_image`, and
 /// `places_image`, `rgba32float` and as wide: four texels for each
 /// [`Place`](super::Place), [`PLACES_ACROSS`] in a row, with the three rows of its world
-/// and then its growth.
+/// and then its growth, which material it has, and the lower and the upper half of the
+/// number its copies are counted from.
 #[derive(Debug, Clone)]
 pub struct PieceShader {
     pub hand_over: String,
@@ -268,6 +269,7 @@ fn row_word(at: u32) -> u32 {
         textureLoad(places_image, texel + vec2<u32>(2u, 0u), 0),
     );
     let rest = textureLoad(places_image, texel + vec2<u32>(3u, 0u), 0);
+    number += u32(rest.z) + (u32(rest.w) << 16u);
     return Placed(shape, transform, world, rest.x, number, u32(rest.y));",
         match rows {
             PieceRows::Values => words(read_element(ty, "words", "row")),

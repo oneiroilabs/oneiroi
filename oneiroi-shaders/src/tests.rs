@@ -276,6 +276,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             outer_list,
             outer_room,
             opened,
+            opened_at,
             chunks;
             _padding,
             _rest
@@ -399,6 +400,8 @@ fn all_copies_can_be_culled() {
     for outer in [false, true] {
         cull_blocks(outer).unwrap_or_else(|error| panic!("{outer}: {error}"));
         block_clusters(outer).unwrap_or_else(|error| panic!("{outer}: {error}"));
+        let pieces = cull_blocks_in_pieces(outer);
+        pieces.unwrap_or_else(|error| panic!("{outer}: {error}"));
     }
 }
 
