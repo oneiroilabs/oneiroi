@@ -224,6 +224,11 @@ impl Runtime {
         }
     }
 
+    /// Every node which shows something.
+    pub fn nodes(&self) -> Vec<InstanceId> {
+        self.shown.keys().copied().collect()
+    }
+
     pub fn place(&mut self, node: InstanceId, placed: Placed) {
         if let Some(shown) = self.shown.get_mut(&node) {
             shown.placed = placed;

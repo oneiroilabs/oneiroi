@@ -418,7 +418,22 @@ impl OneiroiGraphEditor {
         let Ok(event) = event.try_cast::<InputEventMouseButton>() else {
             return;
         };
-        if event.get_button_index() != MouseButton::RIGHT || !event.is_pressed() {
+        if !event.is_pressed() {
+            return;
+        }
+        if event.get_button_index() == MouseButton::LEFT {
+            // Godot says nothing of one which is selected already, but something else may
+            // be in the inspector by now.
+            if self
+                .shown
+                .get(&id)
+                .is_some_and(|shown| shown.node.is_selected())
+            {
+                self.inspect_node(id);
+            }
+            return;
+        }
+        if event.get_button_index() != MouseButton::RIGHT {
             return;
         }
         let Some((shown, document)) = self.shown.get(&id).zip(self.document()) else {

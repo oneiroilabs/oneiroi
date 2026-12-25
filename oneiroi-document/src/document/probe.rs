@@ -5,7 +5,7 @@
 //! numbers. The same graph gives the same values, so it only runs when it is
 //! another one than before.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{Quat, Vec3};
 use oneiroi_core::{
@@ -186,7 +186,8 @@ impl<H: Host> Document<H> {
                     let PinType::Exact(ty) = view.ty else {
                         return None;
                     };
-                    let value = words_to_value(&view.default, ty.scalar);
+                    let words = self.seen_with.get(output).unwrap_or(&view.default);
+                    let value = words_to_value(words, ty.scalar);
                     return to.graph.set(node, port, value).ok();
                 }
                 let from = self.copy_node(to, *from)?;
@@ -248,10 +249,10 @@ impl<H: Host> Document<H> {
 
     /// The nodes something is linked to on the way from `node` to what is shown,
     /// each with the input it comes in at.
-    fn way_to_shown(&self, node: NodeId) -> Vec<(NodeId, &str)> {
+    fn way_to_shown(&self, node: NodeId, shown: Option<NodeId>) -> Vec<(NodeId, &str)> {
         let graph = self.graph();
         // Everything which is shown depends on, up to `node`.
-        let mut open: Vec<NodeId> = match graph.display.or(graph.output_node()) {
+        let mut open: Vec<NodeId> = match shown.or(graph.output_node()) {
             Some(shown) if Some(shown) != graph.output_node() => vec![shown],
             _ => graph.outputs().iter().map(|output| output.node).collect(),
         };
@@ -279,15 +280,28 @@ impl<H: Host> Document<H> {
     /// shown: the first of its copies. Where it is if nothing moves it, or it
     /// takes too much to find out.
     pub fn placement(&self, node: NodeId) -> Similarity {
-        self.find_placement(node).unwrap_or(Similarity::IDENTITY)
+        self.placement_within(node, self.graph().display)
     }
 
-    fn find_placement(&self, node: NodeId) -> Option<Similarity> {
+    /// [`Document::placement`] where only the node `shown` is shown, or the whole graph.
+    pub fn placement_within(&self, node: NodeId, shown: Option<NodeId>) -> Similarity {
+        self.find_placement(node, shown)
+            .unwrap_or(Similarity::IDENTITY)
+    }
+
+    /// The graph is seen with other parameters than those it starts with, like where a
+    /// scene sets them. Handles go where they are with these, and a drag of one of these
+    /// is not one of the graph, see [`Document::dragged`].
+    pub fn see_with(&mut self, params: BTreeMap<String, Vec<u32>>) {
+        self.seen_with = params;
+    }
+
+    fn find_placement(&self, node: NodeId, shown: Option<NodeId>) -> Option<Similarity> {
         let mut copied = Copied::new();
         // Any shape will do, it is only about where it goes.
         let mut shape = None;
         let mut steps = Vec::new();
-        for (id, port) in self.way_to_shown(node) {
+        for (id, port) in self.way_to_shown(node, shown) {
             let node = self.graph().node(id)?;
             let Some(how) = placing(node, port) else {
                 continue;

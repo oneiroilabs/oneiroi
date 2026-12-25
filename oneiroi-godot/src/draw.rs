@@ -531,7 +531,7 @@ impl Drop for SurfaceStage {
 
 /// How `camera` sees the world, with reversed depth like everything the shaders are
 /// written for.
-fn clip_from_world(camera: &Gd<Camera3D>) -> Mat4 {
+pub fn clip_from_world(camera: &Gd<Camera3D>) -> Mat4 {
     let projection = camera.get_camera_projection();
     let columns = projection.cols.map(|column| {
         // From -1 near and 1 far to 1 near and 0 far.
@@ -540,7 +540,7 @@ fn clip_from_world(camera: &Gd<Camera3D>) -> Mat4 {
     Mat4::from_cols_array_2d(&columns) * matrix(camera.get_camera_transform()).inverse()
 }
 
-fn matrix(transform: Transform3D) -> Mat4 {
+pub fn matrix(transform: Transform3D) -> Mat4 {
     let basis = transform.basis;
     let (x, y, z) = (basis.col_a(), basis.col_b(), basis.col_c());
     let at = transform.origin;

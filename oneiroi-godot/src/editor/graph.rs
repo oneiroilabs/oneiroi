@@ -10,14 +10,16 @@ use godot::{
     },
     prelude::*,
 };
-use oneiroi::graph::NodeId;
+use oneiroi::graph::{Library, NodeId};
 use oneiroi_document::{CurveDrawing, Document, Link, NodeView, Side, Target};
 
+use self::handles::Handles;
 use self::names::{Names, Renamed, Subject};
 use super::{node, palette::Palette, values::OneiroiNodeValues};
 use crate::library::{Nobody, OneiroiLibrary};
 
 mod copies;
+mod handles;
 mod names;
 mod preview;
 
@@ -59,6 +61,7 @@ pub struct OneiroiGraphEditor {
     subject: Subject,
     /// The only node of the open graph which is shown in the scene.
     preview: Option<NodeId>,
+    handles: Handles,
     /// Shows all of the graph again.
     whole: Option<Gd<Button>>,
     /// What a graph was called and is called now, for when the library is followed.
@@ -304,6 +307,13 @@ impl OneiroiGraphEditor {
         Some(values)
     }
 
+    /// Where a handle of the node in the inspector is over the scene.
+    #[cfg(feature = "check")]
+    #[func]
+    fn handle_at(&mut self, index: i64) -> Vector2 {
+        self.handle_seen(index as usize).unwrap_or(Vector2::INF)
+    }
+
     /// Why the graph can't be shown, or nothing.
     #[func]
     fn problem(&self) -> GString {
@@ -377,34 +387,17 @@ impl OneiroiGraphEditor {
         renamed: Option<Renamed>,
         edit: impl FnOnce(&mut Document<Nobody>) -> R,
     ) -> Option<R> {
-        let editor = self.to_gd();
         let (library, document) = self.opened.as_mut()?;
-        let before = in_editor().then(|| library.bind().library().to_json());
+        let library = library.clone();
+        let before = in_editor().then(|| library.bind().library().clone());
         let open = document.current().to_string();
         let done = edit(document);
         let changed = library.bind().library() != document.library();
         if changed {
-            let library = library.clone();
-            if let Some(before) = before
-                && let Some(mut history) = EditorInterface::singleton().get_editor_undo_redo()
-            {
-                let after = document.to_json();
-                let create = history.create_action_ex(name);
-                create.custom_context(&library).done();
-                history.add_do_method(&library, "set_json", &[GString::from(&after).to_variant()]);
-                history.add_undo_method(
-                    &library,
-                    "set_json",
-                    &[GString::from(&before).to_variant()],
-                );
-                if let Some(renamed) = &renamed {
-                    let [there, back] = [renamed, &renamed.back()].map(|it| it.arguments(&library));
-                    history.add_do_method(&editor, "follow_names", &there);
-                    history.add_undo_method(&editor, "follow_names", &back);
-                }
-                history.commit_action_ex().execute(false).done();
-            }
             let other = document.current() != open;
+            if let Some(before) = &before {
+                self.remember(name, before, renamed.as_ref());
+            }
             self.publish();
             if other {
                 self.leave();
@@ -419,6 +412,28 @@ impl OneiroiGraphEditor {
         // Also if nothing changed: a node which was dragged goes back.
         self.sync();
         Some(done)
+    }
+
+    /// Makes what the document has now a step which Godot can take back as `name`.
+    fn remember(&self, name: &str, before: &Library, renamed: Option<&Renamed>) {
+        let Some((library, document)) = &self.opened else {
+            return;
+        };
+        let Some(mut history) = EditorInterface::singleton().get_editor_undo_redo() else {
+            return;
+        };
+        let create = history.create_action_ex(name);
+        create.custom_context(library).done();
+        let text = |library: &Library| GString::from(&library.to_json()).to_variant();
+        history.add_do_method(library, "set_json", &[text(document.library())]);
+        history.add_undo_method(library, "set_json", &[text(before)]);
+        if let Some(renamed) = renamed {
+            let editor = self.to_gd();
+            let [there, back] = [renamed, &renamed.back()].map(|it| it.arguments(library));
+            history.add_do_method(&editor, "follow_names", &there);
+            history.add_undo_method(&editor, "follow_names", &back);
+        }
+        history.commit_action_ex().execute(false).done();
     }
 
     /// Lets everybody who shows the library follow the document.
@@ -609,6 +624,7 @@ impl OneiroiGraphEditor {
         self.show_menu(&document);
         self.opened = Some((library, document));
         self.show_eyes();
+        self.draw_handles_again();
     }
 
     /// Takes a node out of the inspector, unless that has something else by now.
@@ -824,9 +840,21 @@ impl OneiroiGraphEditor {
     }
 
     fn on_selected(&mut self, node: Gd<Node>) {
-        let Some(id) = id_of(&node.get_name()) else {
-            return;
-        };
+        if let Some(id) = id_of(&node.get_name()) {
+            self.inspect_node(id);
+        }
+    }
+
+    /// Shows a node in the inspector, and its handles over the scene.
+    pub(super) fn inspect_node(&mut self, id: NodeId) {
+        let handles = self.document().and_then(|document| document.gizmo(id));
+        // The arrows of Godot which move an instance would be among them.
+        if handles.is_some_and(|gizmo| !gizmo.handles.is_empty())
+            && in_editor()
+            && let Some(mut picked) = EditorInterface::singleton().get_selection()
+        {
+            picked.clear();
+        }
         if let Some(values) = self.values_of(id.raw().into())
             && in_editor()
         {
