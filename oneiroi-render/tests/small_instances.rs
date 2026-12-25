@@ -779,6 +779,63 @@ fn quads_of_flat_shapes_are_hidden_by_what_is_in_front_of_them() {
     assert!(hidden < 0.1 * open, "{hidden} of {open}");
 }
 
+/// Bricks a little behind a pane of glass: the ones which are enlarged once came out in
+/// front of it, by as much as they are thick, and covered the windows of far houses.
+#[test]
+fn enlarged_copies_do_not_come_through_what_is_in_front_of_them() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&NurbsPatch::COPIES).unwrap();
+    let half = Vec3::new(1.0, 0.3, 0.45);
+    let shape: Vec<NurbsPatch> = [Vec3::X, Vec3::Y, Vec3::Z]
+        .into_iter()
+        .flat_map(|normal| [normal, -normal])
+        .map(|normal| {
+            let (x, y) = normal.any_orthonormal_pair();
+            let points = std::array::from_fn(|i| {
+                std::array::from_fn(|j| {
+                    let at = Vec2::new(i as f32, j as f32) / 1.5 - 1.0;
+                    ((normal + x * at.x + y * at.y) * half).extend(1.0)
+                })
+            });
+            NurbsPatch::new(points, [0.0, 1.0], [0.0, 1.0])
+        })
+        .collect();
+    let detail = (drawable.detail)(bytemuck::cast_slice(&shape));
+    let copy = |scale: f32, offset: Vec3| {
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity::new(Quat::IDENTITY, scale, offset);
+        row
+    };
+    let draw = |pane: f32| {
+        // The front of the pane is a tenth in front of those of the others.
+        let mut rows = vec![copy(pane, Vec3::Z * (0.1 - half.z * pane))];
+        rows.extend((0..200 * 200).map(|index| {
+            let at = Vec2::new((index % 200) as f32, (index / 200) as f32) - 99.5;
+            copy(1.0, Vec3::new(at.x * 2.1, at.y * 0.7, -half.z))
+        }));
+        let shape = bytemuck::pod_collect_to_vec(&shape);
+        let mut scene = Scene::new(&device, &queue, drawable, &rows, shape);
+        scene.material = FIRST_IS_BLUE.into();
+        scene.quads = true;
+        let eye = Vec3::new(0.7, 0.4, 1.0).normalize() * 330.0;
+        let view = Mat4::perspective_infinite_reverse_rh(0.7, WIDTH as f32 / HEIGHT as f32, 0.01)
+            * Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
+        let drawn = scene.draw(view, detail);
+        let red = drawn.pixels.iter().filter(|pixel| pixel[0] > 128).count();
+        (red as f32 / drawn.pixels.len() as f32, drawn.triangles)
+    };
+    let ((open, drawn), (hidden, _)) = (draw(0.001), draw(1000.0));
+    eprintln!("bricks cover {open:.3} in {drawn} triangles, behind a pane {hidden:.3}");
+    assert!(drawn < 200 * 200, "only some are drawn, enlarged: {drawn}");
+    assert!(open > 0.2, "{open}");
+    // A quad faces the camera and the pane does not, so some corners still reach through.
+    assert!(hidden < 0.5 * open, "{hidden} of {open}");
+}
+
 /// A copy which is enlarged to stand for others stays where it is, however far its
 /// shape is from its origin. Chimneys once rose above their houses.
 #[test]

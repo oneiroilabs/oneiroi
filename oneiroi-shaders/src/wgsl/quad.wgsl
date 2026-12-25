@@ -141,12 +141,14 @@ fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
         // But hardly in front of the plane of the picked point. What is flat lies in it,
         // however large it is: a floor inside of a house is hidden by the walls. What is
         // about as thick as it is wide stays in front, or a brick of which the top was
-        // picked would be gone. One which stands for many is no further in front than it is
-        // at its own size.
+        // picked would be gone. One which stands for many is as wide as several, and would
+        // come out of a wall over its windows, so it is in the plane as well.
         let faces = quad_facing(picked, local);
         let toward = bitcast<vec3<f32>>(shape_quad.points[picked].xyz) * sign(faces);
-        let plane = shape_quad.planes[picked / 4u][picked % 4u] * sign(faces) + shape_quad.across.w;
-        let before = dot(beside, toward) - plane * scale / copy_size(first);
+        let size = copy_size(first);
+        let plane = shape_quad.planes[picked / 4u][picked % 4u] * sign(faces)
+            + shape_quad.across.w * saturate(2.0 - size);
+        let before = dot(beside, toward) - plane * scale / size;
         // And not behind all of the shape, where the plane is seen from its edge.
         let settled = min(before / max(abs(faces), 1e-3), half_length);
         behind = max(place.x * deep - reach * scale, settled);

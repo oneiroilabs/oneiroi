@@ -293,7 +293,8 @@ colour of their shape.
   front is before them: in a city from above the stone bands of the floors covered a third
   of the picture instead of a hundredth. How far in front of that plane a quad may be follows
   from how thick the shape is against its width, so a brick stays in front of its mortar.
-  One which stands for many others is no further in front than at its own size.
+  One which stands for many others lies in the plane as well, whatever it is: it is as wide
+  as several, and bricks came out of the wall over the windows of far houses.
 - **All of it is worked out as the shape is turned itself,** where its axes, points and
   planes are known, and only the corner is turned into the world. The first version turned
   each of them, and found the plane from the point the surface gave: 160 more vector
@@ -681,7 +682,8 @@ saves about 1 ms per frame in the meadow.
 | The average colour of a material for quads | It needs a second shader for each material, or a readback, and a new average with every change. One point for each copy gives the same average |
 | Quads as wide as the average from all sides | Leaves and blossoms seen from their edge were far too large |
 | Quads as far in front as the shape is long | Nothing hides them, but bricks were drawn over the windows, which are two centimetres in front of them |
-| Quads of all shapes in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall. It is right for flat shapes |
+| Quads of all shapes in the plane of the point which gives them their colour | Exact where that is the front of a brick. A third of the points are on its top or its ends, and those quads were far behind or in front of the wall. It is right for flat shapes and enlarged copies |
+| Enlarged copies no closer than the closest point of the shape at its own size | Even fewer bricks over windows, but far walls lost a quarter of theirs to the mortar behind them |
 | Quads up to 24 pixels | 1.29 instead of 1.46 ms for a forest, and single leaves begin to look flat |
 | Thinning out from 3 or 4 pixels on, now that a copy is cheap | A quad takes 1.4 ns, and there are many: 3.30 and 2.33 instead of 1.46 ms |
 | Drawing copies from a mesh which was made once | It is as fast as working the points out: 1.20 ms each for a million leaves. [One detail per copy](#one-detail-per-copy) does make them faster |
