@@ -676,7 +676,7 @@ fn thin_pixels() -> f32 {{
     return args.thin_pixels;
 }}
 
-fn thin_least() -> f32 {{
+fn thin_least(pixels: f32) -> f32 {{
     return THIN_LEAST;
 }}
 

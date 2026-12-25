@@ -338,6 +338,23 @@ of 1,001,000, 120 KB instead of 40 MB, and to move a district changes one of the
   left out at once, and the ones which are listed count for them. A view of 2.25 million
   blocks is covered as evenly as one of a quarter of a million.
 - **Which levels there are follows from lengths,** like for places. Nothing is read back.
+- **The box around it all looks at few places.** The editor asks for it to aim the camera.
+  Only places whose box, turned with them, reaches further than what is known are looked at
+  row by row. With a sphere for each block instead, every house on a plane seemed to reach
+  higher than the others, and the CPU went through the rows of 920,000 houses, over 20
+  seconds.
+
+3.8 billion bricks in 48 by 48 districts, with 921,600 houses of each kind, on an RX 7800 XT
+at a held clock, against the same places folded:
+
+| | Folded | Three levels |
+|---|---:|---:|
+| From above | 9.50 ms | 5.96 ms |
+| Inside | 11.81 ms | 11.11 ms |
+
+*Outer* takes 4 µs of that. *Fit* and *Spread* take 23 to 36 µs more than before, *Units* and
+*Copies* milliseconds less. A value with fewer places than that is folded: a billion bricks
+still are 16,384 houses with the bricks of one.
 
 ## Fixed room for what is seen
 
@@ -349,12 +366,14 @@ more are seen it thins them out until they fit. Four passes do that:
 1. **Units.** The block is cut into chunks of up to 2048 rows. A chunk in one of the
    places is a unit. Those which can be seen are counted by how large their
    largest copy is on screen, four steps for each doubling.
-2. **Fit.** From these counts follows how many copies stay for any size
-   they are thinned out from. 64 threads try 64 of them, and the picture takes the
-   smallest which fits, in between two of them so that nothing jumps. It is 6 pixels as
-   ever while all fits.
+2. **Fit.** From these counts follows how many copies stay. 64 threads try 64 ways to
+   thin them out, from the most copies to the fewest, and the picture takes the first
+   which fits, in between two of them so that nothing jumps. While all fits it is as ever:
+   from 6 pixels on, and to a sixteenth at least while those can be seen.
 3. **Spread.** Units are cut into groups of 64 copies. A near one has all its clusters. A
    far one has as many groups as copies of it stay, and **the others are never read**.
+   Up to 16 copies of a far one are no group but listed one by one, or most threads of a
+   workgroup would have none.
 4. **Copies.** Each group is culled copy by copy as before.
 
 - **It is for any copies in places,** and nothing in it asks for more than that. Chunks
@@ -365,6 +384,24 @@ more are seen it thins them out until they fit. Four passes do that:
   pixels cover a picture of 2560 by 1440 more than twice. Where more large
   copies are seen than that, larger ones than 6 pixels are thinned out too, and that shows
   more on hard and regular things than on leaves: see the bricks below.
+  pixels cover a picture of 2560 by 1440 more than twice. It was only tried with
+  forests, though. Where more large copies are seen than that, larger ones than 6 pixels
+  are thinned out too, and that shows more on hard and regular things than on leaves.
+- **Far copies are thinned out before near ones.** The first 24 ways only let far ones go
+  below a sixteenth: those are a fraction of a pixel, and end up as large as 6 pixels and
+  no larger. Only then the size they are thinned out from grows. First both changed
+  together, and in a view of a billion bricks walls 35 m away lost half of theirs to
+  what was a kilometre behind them.
+- **What is too small does not vanish.** Of rows without places a sixteenth stays at
+  least, four times as large, so below a quarter of a pixel they are gone. From far above
+  that was all of a city at once, bare ground where every house was a third of a pixel.
+  Here those which stay are 1.5 pixels at least, and as many as cover the same: there can
+  only be as many as fill the picture. A test sees the same part covered down to copies of
+  a hundredth of a pixel. It ends at a thousandth.
+- **The rows of each 64 are mixed.** Ranks are evenly apart along the rows, and bricks are
+  laid in rows of their own: together those made diagonal stripes of missing ones. So
+  each cluster of a unit has its rows in another order, which can be turned around like
+  the rank itself. How many of each cluster stay is as even as before.
 - **Which copies stay follows from their rank,** `(row * step + turn) % rows`, and that
   can be turned around: the row of rank `i` is `(i - turn) * step_back % rows`. So the
   copies which stay are found without looking at the others, and no order is stored.

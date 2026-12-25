@@ -1342,10 +1342,10 @@ fn a_view_of_more_copies_than_it_has_room_for_is_thinned_out_evenly() {
     );
 }
 
-/// With more blocks in view than there is room for a few copies of each, some have none,
-/// but those are missing nowhere in particular.
+/// Where blocks are smaller than a pixel, most have no copy at all, but those are missing
+/// nowhere in particular.
 #[test]
-fn more_blocks_than_a_view_has_room_for_are_thinned_out_evenly() {
+fn blocks_without_any_copy_left_are_missing_evenly() {
     let Some((device, queue)) = device() else {
         return;
     };
@@ -1388,7 +1388,10 @@ fn more_blocks_than_a_view_has_room_for_are_thinned_out_evenly() {
         let drawn = scene.draw(view, detail);
         let copies = drawn.triangles / 2;
         eprintln!("{copies} copies of {places} blocks");
-        assert!((200_000..1 << 19).contains(&copies), "{copies} copies");
+        assert!(
+            (10_000..places as u32 / 5).contains(&copies),
+            "{copies} copies"
+        );
         let mut tiles = [0u32; 64];
         for (index, pixel) in drawn.pixels.iter().enumerate() {
             let (x, y) = (index as u32 % WIDTH, index as u32 / WIDTH);
@@ -1404,6 +1407,118 @@ fn more_blocks_than_a_view_has_room_for_are_thinned_out_evenly() {
             assert!((part / mean - 1.0).abs() < 0.2, "{part} against {mean}");
         }
     }
+}
+
+/// A field of blocks covers as much of itself from however far away it is seen, also where
+/// each of its copies is a hundredth of a pixel.
+#[test]
+fn blocks_of_tiny_copies_do_not_vanish() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    // Few enough that there is room for a sixteenth of all copies.
+    const ACROSS: usize = 80;
+    const BLOCK: usize = 1024;
+    let side = (0.25f32 / BLOCK as f32).sqrt();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(side, side)]);
+    let detail = (drawable.detail)(&shape);
+    let at = |across: usize, index: usize, apart: f32| {
+        let at = Vec2::new((index % across) as f32, (index / across) as f32);
+        let at = (at + 0.5 - across as f32 / 2.0) * apart;
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity {
+            rotation: Quat::IDENTITY.into(),
+            offset: Vec3::new(at.x, 0.0, at.y),
+            scale: 1.0,
+        };
+        row
+    };
+    let places = ACROSS * ACROSS;
+    let mut table: Vec<CopyRow> = (0..places).map(|index| at(ACROSS, index, 1.0)).collect();
+    table.extend((0..BLOCK).map(|index| at(32, index, 1.0 / 32.0)));
+    let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
+    scene.in_places = places as u32;
+    for times_as_far in [1, 2, 4, 8] {
+        let half = (ACROSS * times_as_far) as f32 / 2.0;
+        let view = Mat4::orthographic_rh(-half, half, -half, half, 200.0, 0.1)
+            * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
+        let drawn = scene.draw(view, detail);
+        let field = (WIDTH * HEIGHT) as f32 / (times_as_far * times_as_far) as f32;
+        let part = covered(&drawn) as f32 / field;
+        let pixels = side / (2.0 * half) * HEIGHT as f32;
+        eprintln!(
+            "{part} covered by {} copies of {pixels} pixels",
+            drawn.triangles / 2
+        );
+        assert!((0.15..0.3).contains(&part), "{part} at {pixels} pixels");
+    }
+}
+
+/// However many blocks are far away, one close by keeps all of its copies: far ones are
+/// thinned out first.
+#[test]
+fn far_blocks_do_not_thin_out_a_near_one() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    const ACROSS: usize = 32;
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(1.0, 1.0)]);
+    let detail = (drawable.detail)(&shape);
+    // A wall which faces the camera, without any gaps.
+    let row = |offset: Vec3| {
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity {
+            rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
+            offset,
+            scale: 1.0,
+        };
+        row
+    };
+    let block: Vec<CopyRow> = (0..ACROSS * ACROSS)
+        .map(|index| {
+            let at = Vec2::new((index % ACROSS) as f32, (index / ACROSS) as f32) + 0.5;
+            row((at - ACROSS as f32 / 2.0).extend(0.0))
+        })
+        .collect();
+    let place = |offset: Vec3| {
+        let mut place = row(offset);
+        place.transform.rotation = Quat::IDENTITY.into();
+        place
+    };
+    let near = place(Vec3::Z * -40.0);
+    // Next to each other and behind each other, far away.
+    let far = (0..200_000).map(|index| {
+        let (x, z) = ((index % 100) as f32, (index / 100) as f32);
+        place(Vec3::new((x - 49.5) * 40.0, 0.0, -2000.0 - z * 2.0))
+    });
+    let view = Mat4::perspective_infinite_reverse_rh(0.8, WIDTH as f32 / HEIGHT as f32, 0.1);
+    let draw = |places: Vec<CopyRow>| {
+        let table: Vec<CopyRow> = places.iter().chain(&block).copied().collect();
+        let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
+        scene.in_places = places.len() as u32;
+        scene.material = random_material(&registry, 0);
+        scene.draw(view, detail)
+    };
+    let alone = draw(vec![near]);
+    let among = draw(std::iter::once(near).chain(far).collect());
+    assert_eq!(alone.triangles, 2 * (ACROSS * ACROSS) as u32);
+    let far = (among.triangles - alone.triangles) / 2;
+    assert!(far > 100_000, "only {far} far copies are drawn");
+    let differ = |alone: &[u8; 4], among: &[u8; 4]| alone[..3] != [0; 3] && alone != among;
+    let differ = (alone.pixels.iter().zip(&among.pixels))
+        .filter(|(alone, among)| differ(alone, among))
+        .count();
+    let covered = covered(&alone);
+    eprintln!("{differ} of {covered} pixels differ in front of {far} copies");
+    assert!(covered > 20_000, "{covered} pixels");
+    // Only the border is mixed with what is behind.
+    assert!(differ * 50 <= covered, "{differ} of {covered}");
 }
 
 /// The workgroups of the culling are wrapped beyond a number of copies.
