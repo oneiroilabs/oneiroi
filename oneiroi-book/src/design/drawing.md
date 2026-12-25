@@ -394,11 +394,17 @@ behind the nearest one are all in view, as nothing leaves out what is hidden. Th
 | Between the houses | 1 billion | 16.1 M | 11.7 ms | 14.7 ms | 18.0 ms |
 | From above | 1 billion | 1.9 M | 7.1 ms | 5.6 ms | 5.4 ms |
 
-- **The room stays at 2^19.** More is slower where it is slowest, and takes 256 MiB more
-  with 9.4 million bricks.
+- **The room is 2^19 for now.** With this thinning more is slower where it is slowest, and
+  takes 256 MiB more with 9.4 million bricks.
 - **Walls thin out where it shows.** Among 9.4 million bricks the first ones are missing
   from about 40 meters on, among a billion from 34. What is left is larger and leaves
-  diagonal bands of mortar. With 2^21 that starts at about 130 and 60 meters.
+  diagonal bands of mortar. With 2^21 that starts at about 130 and 60 meters. More room
+  only moves it away: evenly spaced ranks line up with the rows of bricks, and every far
+  block keeps a sixteenth of its copies, which near walls make room for.
+- **With both of that changed, 2^20 is the fastest** (pull request 215, the same card, in
+  the order of the table): 7.1, 6.9 and 7.5 ms among 9.4 million bricks, 13.7, 10.5 and
+  14.0 among a billion, and 2.9, 1.7 and 2.0 from above. The room is chosen again with it,
+  once forests are timed with more room as well.
 - **More room can take less time,** as fewer copies are enlarged beyond the 12 pixels up to
   which they are quads.
 - **A billion bricks from above are limited by culling:** 4.4 of the 7.1 ms go into looking
