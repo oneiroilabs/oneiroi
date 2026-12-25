@@ -5,13 +5,13 @@ use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 
 /// All of them: a circle swept along a curve, called `tube`, and in a second
 /// graph small rings put onto points along the same curve; a fence, a meadow,
-/// and a palace of graphs which use each other.
+/// a palace and a city of graphs which use each other.
 pub fn library() -> Library {
     let mut library = Library::new();
     library.insert(tube());
     library.insert(copies());
     library.insert(examples::fence());
-    for example in [examples::meadow(), examples::palace()] {
+    for example in [examples::meadow(), examples::palace(), examples::city()] {
         for graph in example.iter() {
             library.insert(graph.clone());
         }

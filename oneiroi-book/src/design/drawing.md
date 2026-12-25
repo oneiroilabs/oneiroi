@@ -475,6 +475,21 @@ The editor took 9.5 GiB of GPU memory for 100 by 100 trees and takes 2.5 now. Fo
 20 it took 1.5 before and takes 1.25 or 1.5 after, from run to run: memory comes in blocks
 of 256 MiB.
 
+### A city of bricks
+
+The city of the examples asks for more than a forest: its copies are larger, and the walls
+behind the nearest one are all in view, as nothing leaves out what is hidden. It found most
+of what is said above about thinning out:
+- **Walls lost bricks from about 40 meters on,** in diagonal bands of bare mortar. More room
+  only moved that away, to about 130 meters with 2^21.
+- **More room can take less time,** as fewer copies are enlarged beyond the 12 pixels up to
+  which they are quads.
+- **Most of the frame was the flat caps of a brick,** see
+  [one detail per copy](#one-detail-per-copy): 23.4 instead of 7.2 ms between the houses, and
+  52.8 instead of 11.7 with a billion bricks, before any other change.
+- **Elements are counted up to 2^32,** and stay there: a brick has 12 patches, so more than
+  358 million of them have no true count, and are drawn all the same.
+
 ## Values larger than a binding
 
 A shader reads at most 128 MiB through one binding on the devices of the editor,
