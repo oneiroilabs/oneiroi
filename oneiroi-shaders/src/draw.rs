@@ -16,8 +16,8 @@ use oneiroi_core::{
 };
 
 use super::{
-    AROUND, BLOCK_BINS, CLUSTER_COPIES, FRUSTUM, PLACE_WORDS, PLACED_VALUE_WORDS, VISIBLE_HEADER,
-    WORKGROUPS_PER_ROW,
+    AROUND, BLOCK_BINS, CLUSTER_COPIES, FRUSTUM, MOST_SEEN, PLACE_WORDS, PLACED_VALUE_WORDS,
+    VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
 /// A shader which draws the elements of a [`Drawable`] type straight out
@@ -865,6 +865,7 @@ pub fn cull_blocks(outer: bool) -> Result<String, ShaderError> {
 @group(0) @binding(4) var<storage, read_write> indirect: array<u32>;
 
 const BINS: u32 = {BLOCK_BINS}u;
+const MOST_SEEN: u32 = {MOST_SEEN}u;
 {}
 {CLUSTER_SEEN}
 {BLOCKS}

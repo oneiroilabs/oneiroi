@@ -1201,7 +1201,7 @@ fn a_view_of_more_copies_than_it_has_room_for_is_thinned_out_evenly() {
     let mut scene = Scene::new(&device, &queue, drawable, &table, shape);
     scene.in_places = places as u32;
     let drawn = scene.draw(view, detail);
-    const ROOM: u32 = (1 << 19) - 1;
+    const ROOM: u32 = oneiroi_shaders::MOST_SEEN;
     eprintln!("{} and {} triangles", expected.triangles, drawn.triangles);
     assert!(expected.triangles > ROOM * 2 * 2, "there is room for all");
     assert!(drawn.triangles <= ROOM * 2, "{} triangles", drawn.triangles);
