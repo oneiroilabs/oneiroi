@@ -5,6 +5,7 @@ use std::{cell::RefCell, collections::HashMap};
 use godot::{
     classes::{
         Camera3D, EditorInterface, Engine as Godot, ProjectSettings, RenderingServer, SceneTree,
+        Viewport,
     },
     prelude::*,
 };
@@ -19,6 +20,7 @@ use crate::{
     device::GodotExecutor,
     draw::{ShownId, SurfaceStage},
     library::OneiroiLibrary,
+    screen::Screen,
 };
 
 /// How many words of results nobody shows anymore are kept: 256 MiB.
@@ -60,6 +62,7 @@ pub struct Runtime {
     /// Runs every frame while images are on their way, or something is left to compile.
     follow: Callable,
     awaiting: bool,
+    screen: Screen,
 }
 
 enum State {
@@ -114,6 +117,7 @@ impl Runtime {
                 Runtime::running(Runtime::follow);
             }),
             awaiting: false,
+            screen: Screen::default(),
         })
     }
 
@@ -314,18 +318,19 @@ impl Runtime {
 
     /// Finds what the camera sees, right before Godot draws.
     fn prepare(&mut self) {
-        let Some((camera, size)) = self.camera() else {
+        let Some((camera, viewport)) = self.camera() else {
             return;
         };
-        self.stage.prepare(self.engine.executor(), &camera, size);
+        let area = self.screen.area(&viewport);
+        self.stage.prepare(self.engine.executor(), &camera, area);
         if !self.awaiting && Godot::singleton().is_editor_hint() && !self.stage.is_ready_to_pick() {
             self.follow();
         }
     }
 
-    /// The one which is looked through, and how many pixels it has.
-    fn camera(&self) -> Option<(Gd<Camera3D>, Vector2)> {
-        let viewport = match Godot::singleton().is_editor_hint() {
+    /// The one which is looked through, and what it draws into.
+    fn camera(&self) -> Option<(Gd<Camera3D>, Gd<Viewport>)> {
+        let viewport: Gd<Viewport> = match Godot::singleton().is_editor_hint() {
             // The camera somebody edits with, and not the ones of the scene.
             true => EditorInterface::singleton()
                 .get_editor_viewport_3d()?
@@ -339,7 +344,7 @@ impl Runtime {
             }
         };
         let camera = viewport.get_camera_3d()?;
-        Some((camera, viewport.get_visible_rect().size))
+        Some((camera, viewport))
     }
 
     /// Finds the node which is seen at `at` by `camera`, and calls `found` with it and where

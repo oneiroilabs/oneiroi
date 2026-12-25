@@ -16,7 +16,13 @@
 //! With `PICTURE` it saves the frame as a png file of that name instead of
 //! measuring it.
 //!
-//! Every frame is the same, and waited for. Drives with `oneiroi-perf run`
+//! With `RATE` it goes around the graph for ten seconds instead, with that many frames a
+//! second, and tells how many took the device longer than that: in turns without and
+//! with a budget, see `HeldBudget`. The clock of the device should be free for that, since
+//! what it does to the budget is part of what is measured. With `PATH_TIMES` every frame
+//! is saved as a line of a csv file of that name.
+//!
+//! Otherwise every frame is the same, and waited for. Drives with `oneiroi-perf run`
 //! and is one of the cases of `oneiroi-perf check`.
 
 use std::time::{Duration, Instant};
@@ -47,6 +53,9 @@ const SIZE: (u32, u32) = (2560, 1440);
 /// frames late have settled by then.
 const WARM: usize = 30;
 const FRAMES: usize = 100;
+/// How long it goes around a graph, and how many times without and with a budget.
+const PATH: Duration = Duration::from_secs(10);
+const TURNS: usize = 3;
 /// The meadow with [`TREES`] by as many trees of each kind, or the number behind it.
 const FOREST: &str = "forest";
 const TREES: &str = "20";
@@ -344,6 +353,92 @@ impl Bench {
         }
         times
     }
+
+    /// Goes around the graph with `rate` frames a second, closer and further away.
+    fn go_around(&mut self, rate: f64, budget: bool) -> Vec<PathFrame> {
+        let interval = Duration::from_secs_f64(1.0 / rate);
+        self.preview.metrics = Metrics::Gpu;
+        self.preview.budget = budget.then_some(interval);
+        let mut frames = Vec::new();
+        let start = Instant::now();
+        let mut next = start;
+        while start.elapsed() < PATH {
+            // Sleeping is not exact enough for the last bit.
+            while let Some(left) = next.checked_duration_since(Instant::now()) {
+                match left > Duration::from_millis(2) {
+                    true => std::thread::sleep(left - Duration::from_millis(2)),
+                    false => std::hint::spin_loop(),
+                }
+            }
+            // One which is late does not make those after it hurry.
+            next = (next + interval).max(Instant::now());
+            // By time and not by frame, so that a slow run sees the same.
+            let at = start.elapsed().as_secs_f32() / PATH.as_secs_f32();
+            let closer = 0.25 - 0.25 * (at * 2.0 * std::f32::consts::TAU).cos();
+            self.preview.orbit = Some((at * std::f32::consts::TAU, closer));
+            self.frame();
+            let session = self.preview.session.lock().unwrap();
+            // Of the frame before, which was waited for.
+            let ends = session.draw_times.iter().map(|pass| pass.end);
+            frames.push(PathFrame {
+                at,
+                took: ends.max().unwrap_or_default(),
+                strain: session.strain,
+            });
+        }
+        self.preview.orbit = None;
+        // The first ones are of before the path.
+        frames.split_off(WARM.min(frames.len()))
+    }
+
+    /// Compares going around without and with a budget, see [`Bench::go_around`].
+    fn hold(&mut self, rate: f64) {
+        let interval = Duration::from_secs_f64(1.0 / rate);
+        let mut runs: [Vec<PathFrame>; 2] = Default::default();
+        let mut lines = String::from("budget,turn,at,ms,strain\n");
+        for turn in 0..TURNS {
+            // Taking turns also in who is first.
+            for budget in [turn % 2 == 1, turn % 2 == 0] {
+                let frames = self.go_around(rate, budget);
+                for PathFrame { at, took, strain } in &frames {
+                    let ms = took.as_secs_f64() * 1e3;
+                    lines += &format!("{budget},{turn},{at:.4},{ms:.3},{strain:.3}\n");
+                }
+                runs[usize::from(budget)].extend(frames);
+            }
+        }
+        println!("{rate} frames a second, {:.2} ms each", 1e3 / rate);
+        for (name, mut frames) in ["without a budget", "with a budget"].into_iter().zip(runs) {
+            let count = frames.len();
+            let late = frames.iter().filter(|frame| frame.took > interval).count();
+            let strain = frames.iter().map(|frame| frame.strain).sum::<f32>() / count as f32;
+            frames.sort_by_key(|frame| frame.took);
+            let share = |of: f32| {
+                frames[((count - 1) as f32 * of) as usize]
+                    .took
+                    .as_secs_f64()
+            };
+            println!(
+                "{name}: {:.1}% of {count} frames too long, median {:.2} ms, 99% in {:.2} ms, \
+                 longest {:.2} ms, {strain:.2}x coarser",
+                1e2 * late as f32 / count as f32,
+                share(0.5) * 1e3,
+                share(0.99) * 1e3,
+                share(1.0) * 1e3,
+            );
+        }
+        if let Some(path) = std::env::var_os("PATH_TIMES") {
+            std::fs::write(path, lines).expect("the times can be written");
+        }
+    }
+}
+
+struct PathFrame {
+    /// How much of the path is behind it.
+    at: f32,
+    /// What the device took from its first pass to its last.
+    took: Duration,
+    strain: f32,
 }
 
 fn main() {
@@ -390,6 +485,7 @@ fn main() {
             colors: LodColors::Shaded,
             orbit: None,
             metrics: Metrics::Off,
+            budget: None,
         },
         target: target.create_view(&Default::default()),
         texture: target,
@@ -405,6 +501,10 @@ fn main() {
     }
     if let Some(path) = std::env::var_os("PICTURE") {
         bench.save(&path);
+        return;
+    }
+    if let Ok(rate) = std::env::var("RATE") {
+        bench.hold(rate.parse().expect("a number"));
         return;
     }
     let times = bench.measure(format!("{} {:?}", info.name, info.backend));

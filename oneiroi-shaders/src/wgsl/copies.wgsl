@@ -2,7 +2,7 @@ struct CopyArgs {
     // The grids of steps small copies are drawn with, steps along in the lower
     // half of each and across in the upper one. Then whether triangles go around
     // the other way than those.
-    grids: vec3<u32>,
+    grids: array<vec4<u32>, 2>,
     grids_mirrored: u32,
     // The word the first row starts at, in `copy_rows`.
     rows_offset: u32,

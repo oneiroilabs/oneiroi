@@ -9,6 +9,7 @@ pub mod instance;
 pub mod library;
 mod param;
 mod runtime;
+mod screen;
 
 use std::cell::RefCell;
 

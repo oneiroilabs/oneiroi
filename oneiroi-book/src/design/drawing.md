@@ -71,9 +71,11 @@ surface, 18 for a copy which becomes a quad and 9 for one which is thinned out.
   fade out by the same limit, and the blades which stay are not made wider as thinned
   out copies are. With twice the pixels at 200% that is easy to see in a meadow.
 - **A picture which is enlarged,** as with DLSS, has larger pixels than the screen.
-  Bevy takes that into account, so nothing is finer than what is drawn and nothing is
+  Bevy and Godot take that into account, so nothing is finer than what is drawn and nothing is
   made coarser twice.
-- **Not in Godot yet,** which reports the scale of the screen on some systems only.
+- **In Godot** it is the scale of the screen the main window is on. A project which is
+  stretched to its window is as fine as the pixels it really has, not as the size it was made
+  for.
 
 On an RX 7800 XT with the clock held, a picture of 3840 by 2160, in µs:
 
@@ -91,6 +93,74 @@ the culling faster.
 Judged with [FLIP](https://research.nvidia.com/publication/flip), half a pixel
 changes 0.4% of a palace in a way one may see, a pixel 1.4%: round arches begin to show
 straight pieces.
+
+### A budget for the time of a frame
+
+A host can say how long the device may take for a frame. While it takes longer, everything
+is drawn coarser than what can be seen, up to twice, and finer again once there is time. It
+is off unless a host sets it: *Frame rate* under the preview of the editor, and
+`Oneiroi::frame_budget` in Bevy.
+
+- **It is one factor, the strain.** It divides the size of the view once more, like the
+  scale of the window. So it moves all limits together, and no shader knows of it.
+- **It is about the whole frame,** with everything the host draws, and is meant to be the
+  time between two frames. The next paragraph says why.
+- **It learns from timestamps,** two for each frame, which arrive some frames late. This is a
+  readback of 16 bytes, only with a budget, and nothing waits for it. The CPU
+  can't know the time in another way: what is drawn is only counted on the device.
+- **It stays between 80 and 95% of the budget** and changes nothing in there, so it does not
+  swing. It rises within a few frames, falls by one in a second, and one slow frame alone
+  does nothing.
+- **Shadow maps keep their detail.** Shadows which change with the load are easy to see.
+- **The editor refines what stands still:** 150 ms after the last change it draws once more as
+  fine as can be seen. That frame is not measured, and the next drag goes on with
+  the strain of the last one.
+
+**A device lowers its clock when it has time to spare,** and the same work takes longer
+then. This was measured before anything was built, on an RX 7800 XT with its clock free,
+going through a forest at 3840 by 2160:
+
+| Frames a second | Passes, ms | Fixed work next to them, µs |
+|---|---:|---:|
+| As many as it can | 1.58 | 92 |
+| 240 | 2.37 | 139 |
+| 60 | 2.46 | 142 |
+
+A budget of our own passes alone, 20% above what they take at the full clock, was
+misled by that: at 60 frames a second it drew the forest 1.3 times coarser at this size and
+1.75 times at 2560 by 1440, where each frame had more than 80% of its time left. With a budget
+of the whole time between two frames that did not happen. The clock was only low while
+the passes took less than about 60% of it, and there the budget has nothing to do anyway. Where
+they needed all of it, at 7680 by 4320 with 240 frames a second, the clock stayed up.
+
+Going around a forest of 800 trees and closer to it on the same card, its clock free,
+a minute for each row, in turns without and with a budget (`RATE`, see
+[the benchmarks](https://github.com/oneiroilabs/oneiroi/blob/main/benchmarks/README.md)):
+
+| Picture | Frames a second | Too long without | With | Slowest 1% without, ms | With | Coarser, median |
+|---|---:|---:|---:|---:|---:|---:|
+| 3840 by 2160 | 60 | 0% | 0% | 6.26 | 6.26 | 1.00 |
+| | 165 | 0% | 0% | 4.22 | 4.21 | 1.00 |
+| | 480 | 56.1% | 0% | 4.06 | 2.03 | 1.34 |
+| 7680 by 4320 | 60 | 18.1% | 0% | 19.04 | 16.16 | 1.00 |
+| | 165 | 29.3% | 0.1% | 18.80 | 5.93 | 1.23 |
+| | 240 | 100% | 22.3% | 18.79 | 5.00 | 1.81 |
+
+The frames which are still too long at 240 are all at the limit of twice as coarse. With 20,000
+trees and 408 frames a second, where 3.06 ms had to become 2.45, almost every frame was at the limit and 73% were
+still too long. The strain never went up and down from one frame to the next, and its
+largest step was 0.017. Without a budget no frame takes longer than before.
+
+What it can't do:
+- It never saves the first slow frame, as it only learns of it afterwards.
+- What does not depend on detail stays: culling, and all the host draws itself. If that
+  alone is over the budget, everything of ours is drawn twice as coarse for little.
+- Detail comes back slowly on purpose. After a close look it was still 1.76 times coarser
+  where the frame already had a third of its time left.
+- **Not in Godot yet.**
+- A budget much shorter than the time between frames draws coarser for nothing.
+- The picture depends on the speed of the machine. So nothing which has to look the same
+  twice, such as a picture which is saved or a benchmark, should have one.
 
 ## One side
 
@@ -590,6 +660,8 @@ saves about 1 ms per frame in the meadow.
 |---|---|
 | Task shaders | A compact payload of 32 or 16 pieces each took 3.55 to 4.4 ms, where the larger one took 3.07. Without task shaders it is 2.59 |
 | Submitting the compute work on its own | It hid a race of the AMD driver between compute and task shaders. Without task shaders it only cost time |
+| A budget for our own passes only | A low clock makes them look 1.6 times as slow as they are, see [above](#a-budget-for-the-time-of-a-frame) |
+| Fixed work in every frame to measure the clock by | It works: the passes divided by it stay the same within a few percent. But it is work in every frame, 0.09 ms in the test, for what a budget of the whole frame does not need |
 | Drawing only the visible part of a surface | By an estimate on the CPU, patches which face away as a whole are 42% of the area of the palace. Cutting exactly would find 45%, and bring cracks and patterns which swim |
 | `first_vertex` to tell draws apart | Wrong on DX12, see above. The palace was drawn as stretched triangles |
 | One draw after the other for each bucket | 64 draws per value and frame |
@@ -634,8 +706,6 @@ with `select` now.
 
 ## Next
 
-- **A budget for the time of a frame.** While it takes longer than a host wants, the same
-  limits grow by one factor, and go back once there is room.
 - **[Places](#places-of-a-block) in Bevy and Godot.**
 - **Quads for values in many places,** as in Bevy and Godot: a table with what is known
   of each shape instead of a uniform.

@@ -1,6 +1,10 @@
 // What `scatter_seen.wgsl` has for what the camera sees, for what casts shadows into
 // it, wherever it is. `args.view_projection` is a matrix of `around_of`.
 
+fn scatter_at(p: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(0.0, 0.0, depth_of(p));
+}
+
 fn depth_of(p: vec3<f32>) -> f32 {
     return around_away(args.view_projection, p);
 }
