@@ -11,7 +11,8 @@ use oneiroi_core::{
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
-    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, Sight, block_list_words,
+    BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, MOST_SEEN, Sight,
+    block_list_words,
 };
 
 use super::{
@@ -396,13 +397,14 @@ pub(super) fn room_for(places: u32, rows: u32, most: u32) -> u32 {
 }
 
 /// How many units of `copied` there are, or are listed at most if its places are in places
-/// themselves: then it may be far more than a view has copies for.
+/// themselves: then it may be far more than a view has copies for. No more than
+/// [`MOST_SEEN`], which all take time while only those with small copies are thinned out.
 fn units_listed(copied: &Copied<'_>) -> u32 {
     let block = copied.rows_each;
     let units = (copied.count / block.max(1)).saturating_mul(BlockChunks::of(block).count);
     match copied.outer {
         None => units,
-        Some(_) => units.min(copied.room.saturating_mul(2)),
+        Some(_) => units.min(copied.room.saturating_mul(2)).min(MOST_SEEN),
     }
 }
 
