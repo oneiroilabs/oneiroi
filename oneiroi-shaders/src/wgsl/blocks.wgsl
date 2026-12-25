@@ -101,6 +101,8 @@ fn group_at(group: u32) -> u32 {
 }
 
 var<workgroup> wanted: array<f32, 64>;
+// How many steps are left behind the first one that fits.
+var<workgroup> left: atomic<u32>;
 
 // What the threads of `cs_fit` try, from the most copies to the fewest. First far copies
 // are thinned out further than to `THIN_LEAST`: those are far smaller than `thin_pixels`,
@@ -130,17 +132,19 @@ fn cs_fit(@builtin(local_invocation_index) lane: u32) {
             sum += f32(units) / part_listed(bin) * part * f32(args.chunks.rows);
         }
     }
+    // Some room for what is rounded and in between two steps.
+    let room = f32(args.room) * 0.95;
     wanted[lane] = sum;
+    // Not a loop over `wanted`, which DXC makes a shader of that its own validation
+    // turns down.
+    if (sum <= room) {
+        atomicMax(&left, 63u - lane);
+    }
     workgroupBarrier();
     if (lane != 0u) {
         return;
     }
-    // Some room for what is rounded and in between two steps.
-    let room = f32(args.room) * 0.95;
-    var step = 0u;
-    while (step < 63u && wanted[step] > room) {
-        step++;
-    }
+    let step = 63u - atomicLoad(&left);
     var at = f32(step);
     if (step > 0u && wanted[step] < room) {
         // In between, so that nothing jumps while the camera moves.
