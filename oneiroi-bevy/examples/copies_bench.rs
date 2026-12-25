@@ -64,7 +64,7 @@ fn main() {
     app.cleanup();
     let world = app.world_mut();
 
-    // The same as `frames` of the editor looks at.
+    // Nearly what `frames` of the editor looks at, but never from below the ground.
     let mut library = match name {
         "city" => examples::city(),
         _ => examples::meadow(),
@@ -87,8 +87,8 @@ fn main() {
     };
     let (up, distance, pitch) = match &**view {
         "overview" => (0.0, 2.2, 0.45),
-        "across" => (-0.1, 1.2, 0.06),
-        "close" => (-0.2, 0.5, 0.2),
+        "across" => (0.0, 1.2, 0.06),
+        "close" => (0.0, 0.5, 0.2),
         "inside" => (0.0, 40.0 / radius, 0.3f32),
         _ => panic!("no such view"),
     };
