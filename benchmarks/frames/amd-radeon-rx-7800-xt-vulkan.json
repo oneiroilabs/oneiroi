@@ -2,78 +2,78 @@
   "device": "AMD Radeon RX 7800 XT Vulkan",
   "cases": {
     "frames forest across": {
-      "commit": "1202bc1",
-      "frame": 1569.5,
+      "commit": "0b8dc73",
+      "frame": 1572.1,
       "passes": {
         "Oneiroi Cull": 8.4,
-        "Oneiroi Cull Copies": 32.4,
-        "Oneiroi Cull Fit": 16.3,
-        "Oneiroi Cull Spread": 7.3,
-        "Oneiroi Cull Units": 2.3,
-        "Oneiroi Draw Pass": 1205.7,
+        "Oneiroi Cull Copies": 29.6,
+        "Oneiroi Cull Fit": 21.6,
+        "Oneiroi Cull Spread": 9.0,
+        "Oneiroi Cull Units": 2.4,
+        "Oneiroi Draw Pass": 1215.5,
         "Oneiroi Lod Look": 6.6,
         "Oneiroi Lod Sort": 24.7,
         "Oneiroi Lod Split": 12.1,
         "Oneiroi Lod Split Args": 1.8,
         "Oneiroi Scatter Cells": 47.6,
-        "Oneiroi Scatter Elements": 27.0,
-        "Oneiroi Scatter Points": 40.9
+        "Oneiroi Scatter Elements": 27.2,
+        "Oneiroi Scatter Points": 40.7
       }
     },
     "frames forest overview": {
-      "commit": "1202bc1",
-      "frame": 1118.9,
+      "commit": "0b8dc73",
+      "frame": 1117.5,
       "passes": {
         "Oneiroi Cull": 8.4,
-        "Oneiroi Cull Copies": 24.5,
-        "Oneiroi Cull Fit": 16.1,
-        "Oneiroi Cull Spread": 3.7,
-        "Oneiroi Cull Units": 2.4,
-        "Oneiroi Draw Pass": 782.1,
+        "Oneiroi Cull Copies": 20.5,
+        "Oneiroi Cull Fit": 21.2,
+        "Oneiroi Cull Spread": 6.1,
+        "Oneiroi Cull Units": 2.6,
+        "Oneiroi Draw Pass": 787.5,
         "Oneiroi Lod Look": 6.5,
-        "Oneiroi Lod Sort": 24.6,
+        "Oneiroi Lod Sort": 24.7,
         "Oneiroi Lod Split": 12.0,
         "Oneiroi Lod Split Args": 1.8,
-        "Oneiroi Scatter Cells": 39.6,
-        "Oneiroi Scatter Elements": 27.0,
-        "Oneiroi Scatter Points": 36.7
+        "Oneiroi Scatter Cells": 39.5,
+        "Oneiroi Scatter Elements": 27.2,
+        "Oneiroi Scatter Points": 36.6
       }
     },
     "frames meadow across": {
-      "commit": "1202bc1",
-      "frame": 789.5,
+      "commit": "0b8dc73",
+      "frame": 778.9,
       "passes": {
         "Oneiroi Cull": 5.3,
-        "Oneiroi Draw Pass": 478.5,
-        "Oneiroi Lod Look": 13.4,
-        "Oneiroi Lod Sort": 24.7,
-        "Oneiroi Lod Split": 14.9,
+        "Oneiroi Draw Pass": 480.8,
+        "Oneiroi Lod Look": 13.5,
+        "Oneiroi Lod Sort": 24.8,
+        "Oneiroi Lod Split": 14.8,
         "Oneiroi Lod Split Args": 1.8,
-        "Oneiroi Scatter Cells": 50.6,
-        "Oneiroi Scatter Elements": 26.8,
-        "Oneiroi Scatter Points": 52.5
+        "Oneiroi Scatter Cells": 50.8,
+        "Oneiroi Scatter Elements": 26.9,
+        "Oneiroi Scatter Points": 52.7
       }
     },
     "frames palace overview": {
-      "commit": "1202bc1",
-      "frame": 174.7,
+      "commit": "0b8dc73",
+      "frame": 145.6,
       "passes": {
-        "Oneiroi Cull": 3.3,
-        "Oneiroi Draw Pass": 64.8,
-        "Oneiroi Lod Look": 12.6,
-        "Oneiroi Lod Sort": 13.5,
-        "Oneiroi Lod Split": 13.0,
+        "Oneiroi Cull": 3.2,
+        "Oneiroi Draw Pass": 51.0,
+        "Oneiroi Lod Look": 12.1,
+        "Oneiroi Lod Sort": 13.6,
+        "Oneiroi Lod Split": 10.2,
         "Oneiroi Lod Split Args": 1.2
       }
     },
     "scatter_bench --case 1000 0": {
-      "commit": "1202bc1",
-      "frame": 1452.5,
+      "commit": "0b8dc73",
+      "frame": 1460.2,
       "passes": {
-        "Oneiroi Draw Pass": 1242.7,
-        "Oneiroi Lod Look": 61.8,
-        "Oneiroi Lod Sort": 12.6,
-        "Oneiroi Lod Split": 11.2,
+        "Oneiroi Draw Pass": 1251.1,
+        "Oneiroi Lod Look": 61.7,
+        "Oneiroi Lod Sort": 12.0,
+        "Oneiroi Lod Split": 11.3,
         "Oneiroi Lod Split Args": 1.1,
         "Oneiroi Scatter Cells": 11.0,
         "Oneiroi Scatter Elements": 14.7,
@@ -81,8 +81,8 @@
       }
     },
     "scatter_bench --case 1000 1": {
-      "commit": "1202bc1",
-      "frame": 173.1,
+      "commit": "0b8dc73",
+      "frame": 173.2,
       "passes": {
         "Oneiroi Draw Pass": 37.8,
         "Oneiroi Lod Look": 0.6,
@@ -90,15 +90,15 @@
         "Oneiroi Lod Split": 2.6,
         "Oneiroi Lod Split Args": 1.1,
         "Oneiroi Scatter Cells": 10.8,
-        "Oneiroi Scatter Elements": 14.8,
+        "Oneiroi Scatter Elements": 14.7,
         "Oneiroi Scatter Points": 47.1
       }
     },
     "sweeps draw 1000": {
-      "commit": "1202bc1",
-      "frame": 365.7,
+      "commit": "0b8dc73",
+      "frame": 365.4,
       "passes": {
-        "Oneiroi Draw Pass": 292.7,
+        "Oneiroi Draw Pass": 292.2,
         "Oneiroi Lod Look": 35.6,
         "Oneiroi Lod Sort": 6.3,
         "Oneiroi Lod Split": 3.8,
@@ -106,10 +106,10 @@
       }
     },
     "sweeps sweep 1000 one": {
-      "commit": "1202bc1",
-      "frame": 48.0,
+      "commit": "0b8dc73",
+      "frame": 47.9,
       "passes": {
-        "Oneiroi Compute": 48.0
+        "Oneiroi Compute": 47.9
       }
     }
   }

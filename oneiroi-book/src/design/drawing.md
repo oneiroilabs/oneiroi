@@ -394,9 +394,8 @@ more are seen it thins them out until they fit. Four passes do that:
   2.6 instead of 2.9 ms. Only the largest forest from above takes 2% longer, with leaves
   which were left out before. In motion such a city may shimmer, as each house has a
   brick or none.
-- **Twice the room is no answer for all.** It closes gaps in walls some houses away, and
-  larger bricks hide less of each other then, but it also draws more leaves nobody can
-  tell apart:
+- **Twice the room is no answer for all.** It closes gaps in walls some houses away, but
+  also draws more leaves nobody can tell apart:
 
   | RX 7800 XT, held clock | 2^19 | 2^20 | 2^21 |
   |---|---:|---:|---:|
