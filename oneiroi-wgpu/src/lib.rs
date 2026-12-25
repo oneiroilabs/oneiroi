@@ -1,5 +1,6 @@
 pub mod background;
 pub mod bake;
+mod budget;
 pub mod draw;
 pub mod executor;
 pub mod images;
@@ -7,6 +8,7 @@ pub mod items;
 mod timestamps;
 
 pub use background::PipelineCache;
+pub use budget::HeldBudget;
 pub use draw::{
     AutoDetail, CopiedShape, Copies, CopiesKey, DrawSource, DrawStage, DrawView, HostLight,
     PassKind, PassTime, Places, Scattered, SharedMaterial, SharedPipelines, ViewMaterial,

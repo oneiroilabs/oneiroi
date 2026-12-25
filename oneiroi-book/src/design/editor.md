@@ -188,6 +188,8 @@ line.
   only draws when something happens.
 - Measuring is a switch at run time, `Metrics`, and is off while the monitor is
   hidden. Timings of the GPU arrive some frames later and nothing waits for them.
+- With a *Frame rate* picked it shows how much coarser than usual the preview draws, see
+  [Drawing](./drawing.md#a-budget-for-the-time-of-a-frame).
 
 ## The fork of iced
 

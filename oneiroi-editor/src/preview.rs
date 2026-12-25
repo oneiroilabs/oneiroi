@@ -8,9 +8,10 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
     ops::Range,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
-use glam::{Affine3A, Vec2, Vec3};
+use glam::{Affine3A, Mat4, Vec2, Vec3};
 use iced::{
     Event, Rectangle, mouse,
     widget::shader::{self, Action, Pipeline, Primitive},
@@ -32,7 +33,8 @@ use oneiroi_render::{
 };
 use oneiroi_shaders::LodColors;
 use oneiroi_wgpu::{
-    AutoDetail, DrawStage, DrawView, PipelineCache, SharedMaterial, ViewMaterial, ViewSlice,
+    AutoDetail, DrawStage, DrawView, HeldBudget, PipelineCache, SharedMaterial, ViewMaterial,
+    ViewSlice,
     bake::{BakeMaterial, Baker},
     images::ImageId,
     items::{DrawItem, Placed, slices_of},
@@ -70,6 +72,8 @@ pub struct Preview {
     /// What the graph and the draw measure of themselves: only while the
     /// performance monitor shows it, it costs a little otherwise.
     pub metrics: Metrics,
+    /// How long the device may take for a frame, see [`HeldBudget`].
+    pub budget: Option<Duration>,
 }
 
 pub struct CameraState {
@@ -117,7 +121,7 @@ impl<Message> shader::Program<Message> for Preview {
             let mut session = self.session.lock().unwrap();
             // Where the frame starts, for the performance monitor.
             session.times.redraw(*at);
-            if session.baking || session.awaiting() {
+            if session.baking || session.awaiting() || session.refining {
                 return Some(Action::request_redraw());
             }
             return None;
@@ -203,6 +207,7 @@ impl<Message> shader::Program<Message> for Preview {
             frame,
             colors: self.colors,
             metrics: self.metrics,
+            budget: self.budget,
         }
     }
 }
@@ -215,6 +220,48 @@ pub struct Shot {
     frame: Option<u64>,
     colors: LodColors,
     metrics: Metrics,
+    budget: Option<Duration>,
+}
+
+/// Holds the budget while something moves, and draws as fine as can be seen when
+/// nothing did for a while.
+#[derive(Default)]
+struct Pace {
+    held: HeldBudget,
+    /// What the last frame showed: the camera, the scene, and what the graph had run.
+    shown: Option<(Mat4, u64, u64)>,
+    /// When that was something else for the last time.
+    moved: Option<Instant>,
+    /// Whether this frame is measured.
+    measured: bool,
+}
+
+impl Pace {
+    /// So long nothing moves before a picture is refined: a hand which stops during a
+    /// drag does not set it off.
+    const STILL: Duration = Duration::from_millis(150);
+
+    /// Whether what is `shown` now has not changed for a while.
+    fn is_still(&mut self, shown: (Mat4, u64, u64), now: Instant) -> bool {
+        if self.shown.replace(shown) != Some(shown) {
+            self.moved = Some(now);
+        }
+        self.moved.is_some_and(|moved| now - moved >= Self::STILL)
+    }
+
+    /// The strain to draw a frame with which shows `shown`, and whether to draw it
+    /// again.
+    fn strain(&mut self, held: f32, shown: (Mat4, u64, u64), now: Instant) -> (f32, bool) {
+        let still = self.is_still(shown, now);
+        let strained = held > 1.0;
+        // How long it takes without strain says nothing about the frames of the next
+        // drag, which go on with the strain of the last one.
+        self.measured = !(still && strained);
+        match still {
+            true => (1.0, false),
+            false => (held, strained),
+        }
+    }
 }
 
 impl std::fmt::Debug for Shot {
@@ -275,6 +322,8 @@ pub struct PreviewPipeline {
     bakes: Bakes,
     /// What materials are drawn with this frame.
     materials: FrameMaterials,
+    /// Behind a lock, since frames are recorded through `&PreviewPipeline`.
+    pace: Mutex<Pace>,
 }
 
 /// What became of the materials of the session which can be baked.
@@ -436,6 +485,7 @@ impl Pipeline for PreviewPipeline {
             textures: Textures::new(),
             bakes: Bakes::default(),
             materials: FrameMaterials::default(),
+            pace: Mutex::default(),
         }
     }
 }
@@ -464,6 +514,11 @@ impl Primitive for Shot {
         target: &iced::wgpu::TextureView,
         _clip_bounds: &Rectangle<u32>,
     ) {
+        let mut pace = pipeline.pace.lock().unwrap();
+        let measured = pace.measured;
+        if measured {
+            pace.held.begin(encoder);
+        }
         // Into light over the sky, then to the screen.
         pipeline.tonemapper.draw_sky(encoder);
         if let Some(hdr) = &pipeline.hdr {
@@ -479,6 +534,10 @@ impl Primitive for Shot {
         pipeline
             .tonemapper
             .resolve(encoder, target, Some(pipeline.bounds));
+        if measured {
+            pace.held.end(encoder);
+        }
+        drop(pace);
         // The frame is recorded; what is left is submitting and presenting.
         self.session.lock().unwrap().times.drawn();
     }
@@ -524,6 +583,12 @@ impl Shot {
         pipeline
             .tonemapper
             .prepare_sky(device, queue, &pipeline.environment, view_projection);
+        let pace = pipeline.pace.get_mut().unwrap();
+        let held = pace.held.update(device, queue, self.budget);
+        let shown = (view_projection, scene.generation, session.runs);
+        let (strain, again) = pace.strain(held, shown, Instant::now());
+        session.strain = strain;
+        session.refining = again;
         let view = DrawView {
             view_projection,
             world: Affine3A::IDENTITY,
@@ -537,7 +602,7 @@ impl Shot {
                 max_level: MAX_LEVEL,
                 viewport: AutoDetail::area(
                     (pipeline.bounds.2, pipeline.bounds.3),
-                    viewport.scale_factor(),
+                    viewport.scale_factor().max(1.0) * strain,
                 ),
                 colors: self.colors,
                 count: true,
@@ -1114,6 +1179,33 @@ fn compiled(session: &mut Session, stage: &DrawStage) {
 mod tests {
     use super::*;
 
+    /// While something moves the budget is held. What does not move is drawn once more
+    /// as fine as can be seen, and the next drag goes on where the last one was.
+    #[test]
+    fn a_picture_is_refined_once_nothing_moves() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let at = |x: f32| (Mat4::from_translation(Vec3::X * x), 1, 1);
+        let mut pace = Pace::default();
+        for frame in 0..60 {
+            let (strain, again) = pace.strain(1.5, at(frame as f32), after(frame * 16));
+            assert_eq!((strain, again, pace.measured), (1.5, true, true));
+        }
+        let still = |ms: u64| after(59 * 16 + ms);
+        assert_eq!(pace.strain(1.5, at(59.0), still(16)), (1.5, true));
+        assert_eq!(pace.strain(1.5, at(59.0), still(160)), (1.0, false));
+        assert!(!pace.measured);
+        // An edit moves something as well, whichever part of it shows.
+        for shown in [at(60.0), (at(60.0).0, 2, 1), (at(60.0).0, 2, 2)] {
+            assert_eq!(pace.strain(1.5, shown, still(170)), (1.5, true));
+            assert!(pace.measured);
+        }
+        // Without strain there is nothing to refine, and every frame is measured.
+        assert_eq!(pace.strain(1.0, at(60.0), still(900)), (1.0, false));
+        assert_eq!(pace.strain(1.0, at(60.0), still(1200)), (1.0, false));
+        assert!(pace.measured);
+    }
+
     /// What brings the camera closer adds to where it rests, once: drawn
     /// again and again, a preview nobody touches shows the same.
     #[test]
@@ -1128,6 +1220,7 @@ mod tests {
             colors: LodColors::Shaded,
             orbit: Some((0.5, 0.4)),
             metrics: Metrics::Off,
+            budget: None,
         };
         let distance = |camera: OrbitCamera| (camera.position() - camera.target()).length();
         let state = CameraState::default();
@@ -1222,6 +1315,7 @@ mod tests {
             colors: LodColors::Shaded,
             orbit: None,
             metrics: Metrics::Off,
+            budget: None,
         };
         let mut state = CameraState::default();
         let camera = state.camera;
@@ -1274,6 +1368,7 @@ mod tests {
             colors: LodColors::Shaded,
             orbit: None,
             metrics: Metrics::Off,
+            budget: None,
         };
         let seen = |camera: OrbitCamera| (camera.position(), camera.target());
         let mut state = CameraState::default();
