@@ -40,6 +40,27 @@ fn frame(app: &mut App) {
     device.poll(PollType::wait_indefinitely()).unwrap();
 }
 
+/// What a frame took which is not measured yet: what the device says is a few frames late.
+fn trace(app: &App, frame: u32, took: f64) {
+    let (mut times, mut triangles) = ([0.0; 2], [0.0; 2]);
+    for diagnostic in app.world().resource::<DiagnosticsStore>().iter() {
+        let path = diagnostic.path().as_str();
+        let Some(value) = diagnostic.value().filter(|_| path.contains("oneiroi_")) else {
+            continue;
+        };
+        let shadows = path.contains("shadow") as usize;
+        if path.ends_with("elapsed_gpu") {
+            times[shadows] += value;
+        } else if path.contains("clipper_inv") {
+            triangles[shadows] += value;
+        }
+    }
+    let [camera, maps] = times;
+    println!(
+        "frame {frame}: {took:.1} ms, gpu {camera:.1} and shadows {maps:.1}, triangles {triangles:?}"
+    );
+}
+
 fn main() {
     let number = |name: &str, or: u32| {
         let given = std::env::var(name).ok();
@@ -152,7 +173,11 @@ fn main() {
     let warm = number("WARM", 15) as f32;
     let mut frames = 0;
     while start.elapsed().as_secs_f32() < warm || frames < 30 {
+        let began = Instant::now();
         frame(&mut app);
+        if frames < number("TRACE", 0) {
+            trace(&app, frames, began.elapsed().as_secs_f64() * 1e3);
+        }
         frames += 1;
     }
 
