@@ -321,6 +321,13 @@ static STEPS: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
         .collect()
 });
 
+/// How many copies of one value a view draws at most, if they are places of a block:
+/// where more are seen, they are thinned out earlier. The number is what fits into 16 MiB,
+/// with four words for each and the header of the lists. Half of them of the 6 pixels they
+/// are thinned out from without that cover a picture of 2560 by 1440 more than twice, so
+/// `cs_fit` only takes more where large ones would be missing.
+pub const MOST_SEEN: u32 = (1 << 20) - 1;
+
 /// How many sizes [`cull_blocks`](super::cull_blocks) tells apart.
 pub const BLOCK_BINS: u32 = 88;
 

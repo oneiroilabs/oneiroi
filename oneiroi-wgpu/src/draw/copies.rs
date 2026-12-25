@@ -6,14 +6,14 @@ use oneiroi_core::{
     types::{CopyRow, DataType},
 };
 use oneiroi_shaders::{
-    CLUSTER_COPIES, CopyArgs, Looks, PLACE_WORDS, PLACED_VALUE_WORDS, eye_of, share_of,
+    CLUSTER_COPIES, CopyArgs, Looks, MOST_SEEN, PLACE_WORDS, PLACED_VALUE_WORDS, eye_of, share_of,
 };
 
 use crate::images::ImageId;
 
 use super::{
     DrawStage,
-    blocks::{MOST_SEEN, opened_places, room_for},
+    blocks::{opened_places, room_for},
     bound::{bound, whole},
     clusters::CopiesKey,
     cull::Culling,

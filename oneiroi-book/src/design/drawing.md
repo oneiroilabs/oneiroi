@@ -311,8 +311,8 @@ of 1,001,000, 120 KB instead of 40 MB, and to move a district changes one of the
   are only compiled once a view needs them.
 - **The view makes the places it draws.** Units of which a copy stays get a row, in a buffer
   with the rows of the block behind them. So for the draw it is a value of two levels, and
-  no shader which draws knows of a third. That is room for up to 2^19 places, 21 MB for each
-  view, which is why fewer places than that are folded: their rows are less.
+  no shader which draws knows of a third. That is room for as many places as copies are
+  drawn, 42 MB for each view, which is why few places are folded: their rows are less.
 - **Three levels are enough for any nesting.** Copies of places in places only get more
   outer places. Copies are counted with 32 bits, so with 2^19 places of a block or more in
   front of them, there can't be many.
@@ -351,7 +351,7 @@ still are 16,384 houses with the bricks of one.
 The lists of visible copies had room for all of them, 16 bytes for each and view: more
 than the rows once took, for the camera and the shadow map each. Of many copies most are
 never drawn, but which ones only the GPU knows. So a view of
-[places](#places-of-a-block) has **room for 2^19 copies of a value, 8 MiB**, and where
+[places](#places-of-a-block) has **room for 2^20 copies of a value, 16 MiB**, and where
 more are seen it thins them out until they fit. Four passes do that:
 1. **Units.** The block is cut into chunks of up to 2048 rows. A chunk in one of the
    places is a unit. Those which can be seen are counted by how large their
@@ -372,9 +372,9 @@ more are seen it thins them out until they fit. Four passes do that:
   leave out most where rows next to each other are close in space as well, as they mostly
   are after Instance on Points. Where they are not, more units are looked at, and the
   picture is the same.
-- **The room follows from memory and pixels,** not from a scene: as many copies of 6
-  pixels cover a picture of 2560 by 1440 more than twice. It was only tried with
-  forests, though. Where more large copies are seen than that, larger ones than 6 pixels
+- **The room follows from memory and pixels,** not from a scene: half as many copies
+  of 6 pixels cover a picture of 2560 by 1440 more than twice. It was only tried with
+  forests and a city of bricks, though. Where more large copies are seen than that, larger ones than 6 pixels
   are thinned out too, and that shows more on hard and regular things than on leaves.
 - **Far copies are thinned out before near ones.** The first 24 ways only let far ones go
   below a sixteenth: those are a fraction of a pixel, and end up as large as 6 pixels and
@@ -394,15 +394,21 @@ more are seen it thins them out until they fit. Four passes do that:
   2.6 instead of 2.9 ms. Only the largest forest from above takes 2% longer, with leaves
   which were left out before. In motion such a city may shimmer, as each house has a
   brick or none.
-- **Twice the room is no answer for all.** It closes gaps in walls some houses away, but
-  also draws more leaves nobody can tell apart:
+- **Half of the room is only for large copies.** While what is thinned out is small, 2^19
+  copies are the limit. From 6 pixels on more of them are allowed, and from 12 on all
+  2^20, so no picture jumps in between. That closes gaps in walls some houses away, and
+  what is behind them is hidden: the draw takes 6 to 27% fewer waves. With one limit for
+  all, either walls had holes or forests drew leaves nobody can tell apart:
 
-  | RX 7800 XT, held clock | 2^19 | 2^20 | 2^21 |
-  |---|---:|---:|---:|
-  | Billion bricks, inside | 13.6 ms | 10.5 ms | 14.0 ms |
-  | 9.4 million bricks, inside | 7.2 ms | 6.9 ms | 7.5 ms |
-  | 100 by 100 trees of each kind, across | 4.9 ms | 7.3 ms | 8.1 ms |
-  | The same from above | 3.2 ms | 3.3 ms | 3.3 ms |
+  | RX 7800 XT, held clock | 2^19 | 2^20 | 2^21 | 2^19, 2^20 for large ones |
+  |---|---:|---:|---:|---:|
+  | Billion bricks, inside | 13.6 ms | 10.5 ms | 14.0 ms | 10.3 ms |
+  | 9.4 million bricks, inside | 7.1 ms | 6.9 ms | 7.5 ms | 6.3 ms |
+  | 100 by 100 trees of each kind, across | 4.9 ms | 7.3 ms | 8.1 ms | 4.9 ms |
+  | The same from above | 3.2 ms | 3.3 ms | 3.3 ms | 3.2 ms |
+
+  It is not a smooth curve. Where the additional room started at 8.5 or at 17 pixels
+  instead, the billion bricks took longer than without it, so another view may gain less.
 - **The rows of each 64 are mixed.** Ranks are evenly apart along the rows, and bricks are
   laid in rows of their own: together those made diagonal stripes of missing ones. So
   each cluster of a unit has its rows in another order, which can be turned around like
