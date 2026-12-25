@@ -1,7 +1,10 @@
 //! Pictures of what oneiroi draws in Bevy's main pass, next to what Bevy
 //! draws itself.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
 
 use bevy::{
     asset::{RenderAssetUsages, io::embedded::EmbeddedAssetRegistry},
@@ -608,6 +611,47 @@ fn a_scaled_window_is_drawn_coarser() {
     let scaled = studio.picture();
     assert!(coarser != usual);
     assert!(scaled == coarser);
+}
+
+/// A frame which takes longer than its budget is drawn coarser, down to half of what can
+/// be seen, and finer again without one.
+#[test]
+fn a_frame_which_takes_too_long_is_drawn_coarser() {
+    let _one = one_at_a_time();
+    let mut studio = Studio::new(Msaa::Off);
+    let sphere = sphere(&mut studio.oneiroi());
+    studio.spawn(sphere, Transform::default());
+    studio.oneiroi().coarseness = 4.0;
+    let usual = studio.picture();
+    studio.oneiroi().coarseness = 8.0;
+    let coarser = studio.picture();
+    assert!(coarser != usual);
+
+    studio.oneiroi().coarseness = 4.0;
+    let strain = |studio: &Studio| {
+        let render = studio.app.sub_app(RenderApp);
+        render.world().resource::<render::Budget>().strain
+    };
+    // No device is done with one in this time, and any with one in an hour.
+    for (budget, settled, picture) in [
+        (Duration::from_nanos(1), 2.0, &coarser),
+        (Duration::from_secs(3600), 1.0, &usual),
+    ] {
+        studio.oneiroi().frame_budget = Some(budget);
+        let start = Instant::now();
+        while strain(&studio) != settled {
+            assert!(start.elapsed().as_secs() < 60, "{budget:?}");
+            studio.app.update();
+        }
+        assert!(studio.picture() == *picture, "{budget:?}");
+    }
+    studio.oneiroi().frame_budget = Some(Duration::from_nanos(1));
+    while strain(&studio) == 1.0 {
+        studio.app.update();
+    }
+    studio.oneiroi().frame_budget = None;
+    assert!(studio.picture() == usual);
+    assert_eq!(strain(&studio), 1.0);
 }
 
 /// A wall of Bevy in front of the left half of a sphere and one behind the
