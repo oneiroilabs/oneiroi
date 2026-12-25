@@ -244,6 +244,9 @@ pub struct ShapeQuad {
     pub center: [f32; 4],
     /// The way it is longest, and how much of its area each of `points` stands for.
     pub axis: [f32; 4],
+    /// The way it is widest across `axis`, as long as the shape reaches there, and how
+    /// many times as far it reaches across both.
+    pub across: [f32; 4],
     /// Points spread evenly over its area: the bits of the normal, then the number of
     /// the patch in the upper half, and `u` and `v` on it in 256ths.
     pub points: [[u32; 4]; QUAD_POINTS],

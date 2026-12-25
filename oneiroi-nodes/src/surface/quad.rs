@@ -1,6 +1,6 @@
 //! A shape as a single quad, for copies of it which are a few pixels large.
 
-use glam::{Mat3, UVec2, Vec2, Vec2Swizzles, Vec3, Vec3Swizzles};
+use glam::{Mat3, UVec2, Vec2, Vec2Swizzles, Vec3, Vec3Swizzles, Vec4};
 use oneiroi_core::node::{QUAD_POINTS, QUAD_VIEWS, ShapeQuad};
 
 use super::Surface;
@@ -48,6 +48,7 @@ pub(super) fn quad<S: Surface>(words: &[u32]) -> Option<ShapeQuad> {
         return None;
     }
     let (center, axis, half_length) = longest(&cells, total);
+    let across = widest(&cells, center, axis);
     cells.sort_by_key(|cell| facing(cell.normal));
     let points = spread(&cells, total);
     // Which hides which does not take as many, and there are pictures to draw of them.
@@ -85,6 +86,7 @@ pub(super) fn quad<S: Surface>(words: &[u32]) -> Option<ShapeQuad> {
     (half_length > 0.0).then(|| ShapeQuad {
         center: center.extend(half_length).to_array(),
         axis: axis.extend(total / QUAD_POINTS as f32).to_array(),
+        across: across.to_array(),
         points: points.map(|cell| {
             let [x, y, z] = cell.normal.to_array().map(f32::to_bits);
             [x, y, z, cell.at]
@@ -141,6 +143,24 @@ fn longest(cells: &[Cell], total: f32) -> (Vec3, Vec3, f32) {
             (low.min(along), high.max(along))
         });
     (mean + axis * (low + high) * 0.5, axis, (high - low) * 0.5)
+}
+
+/// How far `cells` reach from the line through `center` along `axis`, see
+/// [`ShapeQuad::across`].
+fn widest(cells: &[Cell], center: Vec3, axis: Vec3) -> Vec4 {
+    let (x, y) = axis.any_orthonormal_pair();
+    let flat = |point: Vec3| Vec2::new((point - center).dot(x), (point - center).dot(y));
+    // Twice the angle of the longer axis of how they are spread.
+    let twice = cells.iter().fold(Vec2::ZERO, |twice, cell| {
+        let at = flat(cell.middle());
+        twice + Vec2::new(at.x * at.x - at.y * at.y, 2.0 * at.x * at.y) * cell.area
+    });
+    let way = Vec2::from_angle(twice.to_angle() * 0.5);
+    let reach = (cells.iter().flat_map(|cell| cell.corners))
+        .map(|corner| Vec2::new(flat(corner).dot(way), flat(corner).perp_dot(way)).abs())
+        .fold(Vec2::ZERO, Vec2::max);
+    let wide = reach.x.max(1e-6);
+    ((x * way.x + y * way.y) * wide).extend(reach.y / wide)
 }
 
 /// Where to put a cell of `normal` among the others so that those next to each other
@@ -339,6 +359,9 @@ mod tests {
         assert!(Vec3::new(x, y, z).length() < 1e-4, "{:?}", quad.center);
         assert!((half_length - 1.5).abs() < 1e-3, "{half_length}");
         assert!(quad.axis[0].abs() > 0.999, "{:?}", quad.axis);
+        let across = Vec4::from(quad.across);
+        assert!((across.z.abs() - 0.5).abs() < 1e-3, "{across}");
+        assert!(across.w < 1e-3, "it is flat: {across}");
         // All points together stand for all of it.
         let area = quad.axis[3] * QUAD_POINTS as f32;
         assert!((area - 3.0).abs() < 1e-3, "{area}");
