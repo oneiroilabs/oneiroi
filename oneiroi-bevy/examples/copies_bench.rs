@@ -3,7 +3,8 @@
 //!
 //! `cargo run --release -p oneiroi-bevy --example copies_bench -- <forest20|city3|meadow..>
 //! <overview|across|close|inside> [shadows]`, with FRAMES, WIDTH, HEIGHT and WARM from the
-//! environment. With PICTURE it saves the last frame there as a png file.
+//! environment. NO_QUADS, NO_PLACES, ALONE and NO_BAKES turn one part off each, to find
+//! what a difference is from. With PICTURE it saves the last frame there as a png file.
 
 use std::{
     collections::BTreeMap,
@@ -127,6 +128,9 @@ fn main() {
         Transform::from_xyz(2.0, 3.0, 2.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
     let mut oneiroi = world.resource_mut::<Oneiroi>();
+    if std::env::var_os("NO_BAKES").is_some() {
+        oneiroi.bake_bytes = 0;
+    }
     let program = oneiroi.add_graph(&library, shown).unwrap();
     let mut instance = oneiroi.instantiate(program);
     if shown == "city" {

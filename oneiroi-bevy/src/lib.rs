@@ -152,7 +152,10 @@ pub struct Oneiroi {
 
 impl Default for Oneiroi {
     fn default() -> Self {
-        let mut registry = NodeRegistry::with_places();
+        let mut registry = match std::env::var_os("NO_PLACES") {
+            Some(_) => NodeRegistry::new(),
+            None => NodeRegistry::with_places(),
+        };
         oneiroi::nodes::register(&mut registry);
         Self {
             engine: Engine::new(DeferredExecutor::default()),

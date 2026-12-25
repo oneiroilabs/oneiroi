@@ -153,7 +153,11 @@ impl Grids {
             .then(|| Self::new(detail, error, 1 << max_level))
             .flatten()
             .map(|grids| match (copied.quad, copied.spheres) {
-                (Some(_), [sphere]) if sphere[3] > 0.0 && copied.together() >= THIN_COPIES => {
+                (Some(_), [sphere])
+                    if sphere[3] > 0.0
+                        && copied.together() >= THIN_COPIES
+                        && std::env::var_os("NO_QUADS").is_none() =>
+                {
                     grids.with_quads(sphere[3])
                 }
                 _ => grids,

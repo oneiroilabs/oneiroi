@@ -234,7 +234,9 @@ impl PlaceableValue {
             return None;
         }
         let total = item.total.and_then(|total| store.read(total));
-        if total.is_some_and(|total| CopyTotal::of_words(total).places > 0) {
+        if total.is_some_and(|total| CopyTotal::of_words(total).places > 0)
+            || (item.shape.is_some() && std::env::var_os("ALONE").is_some())
+        {
             return None;
         }
         if let Some((elements, _)) = item.shape {
