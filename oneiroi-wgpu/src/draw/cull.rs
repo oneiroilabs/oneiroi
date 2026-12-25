@@ -1,17 +1,18 @@
 //! Finding the copies worth drawing.
 
 use oneiroi_core::{node::ShapeQuad, wgsl::ShaderError};
-use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, Sight, VISIBLE_HEADER, share_of};
+use oneiroi_shaders::{CULL_WORDS, CullArgs, Culled, Sight, VISIBLE_HEADER};
 
 use super::{
     DrawStage,
+    blocks::BlockPipelines,
     bound::whole,
-    copies::Copied,
+    copies::{Copied, CopiesAre},
     grids::{Grids, NO_GRIDS, most_looked_at},
     pipelines::Job,
     prepare::Preparing,
     uniforms::UniformSlot,
-    view::{CullKey, CullWork},
+    view::{CullBy, CullKey, CullWork, Draw, EachWork},
 };
 use crate::background::PipelineCache;
 
@@ -22,6 +23,14 @@ const THIN_PIXELS: f32 = 6.0;
 /// Fewer copies than that are all drawn. They take little time, and are more
 /// often things of their own, like the posts of a fence, than leaves.
 pub(super) const THIN_COPIES: u32 = 1 << 13;
+
+/// See [`CullArgs::thin_pixels`].
+pub(super) fn thin_pixels(preparing: &Preparing<'_>, copied: &Copied<'_>) -> f32 {
+    match preparing.auto() {
+        Some(_) if copied.together() >= THIN_COPIES => THIN_PIXELS,
+        _ => 0.0,
+    }
+}
 
 /// The pipelines which find the copies worth drawing, see
 /// [`cull`](oneiroi_shaders::cull). The same for every type.
@@ -34,9 +43,8 @@ pub(super) struct CullPipelines {
     pub(super) finish: wgpu::ComputePipeline,
     /// For copies whose clusters are known.
     pub(super) cull_clustered: wgpu::ComputePipeline,
-    /// The same two for copies which are places of a block.
-    pub(super) cull_blocks: wgpu::ComputePipeline,
-    pub(super) cull_clustered_blocks: wgpu::ComputePipeline,
+    /// For copies which are places of a block.
+    pub(super) blocks: BlockPipelines,
     /// What `cull_clustered` reads besides: the clusters.
     pub(super) clusters_layout: wgpu::BindGroupLayout,
     /// Finds the clusters of copies.
@@ -71,8 +79,6 @@ impl CullPipelines {
         let plain = module(oneiroi_shaders::cull(Culled::Rows));
         let clustered = module(oneiroi_shaders::cull(Culled::Clustered));
         let placed = module(oneiroi_shaders::cull(Culled::Placed));
-        let blocks = module(oneiroi_shaders::cull(Culled::Blocks));
-        let clustered_blocks = module(oneiroi_shaders::cull(Culled::ClusteredBlocks));
         let find = module(oneiroi_shaders::clusters());
         let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -136,12 +142,7 @@ impl CullPipelines {
                 &[Some(&layout), Some(&clusters_layout)],
                 "cs_cull",
             ),
-            cull_blocks: pipeline(&blocks, &[Some(&layout)], "cs_cull"),
-            cull_clustered_blocks: pipeline(
-                &clustered_blocks,
-                &[Some(&layout), Some(&clusters_layout)],
-                "cs_cull",
-            ),
+            blocks: BlockPipelines::new(device, cache),
             finish: pipeline(&plain, &[Some(&layout)], "cs_finish"),
             find_clusters: pipeline(&find, &[Some(&find_layout)], "cs_clusters"),
             clusters_layout,
@@ -232,15 +233,17 @@ impl DrawStage {
         true
     }
 
-    /// What finds the ones worth drawing among `copied`, each
-    /// drawn with `vertices` if its detail is fixed.
+    /// What finds the ones worth drawing among `copied`, for `draw`.
     pub(super) fn cull_work(
         &mut self,
         preparing: &Preparing<'_>,
         copied: &Copied<'_>,
         grids: Option<&Grids>,
-        vertices: u32,
+        draw: &Draw,
     ) -> CullWork {
+        if copied.are == CopiesAre::Blocks {
+            return CullWork::Blocks(self.block_work(preparing, copied, grids, draw));
+        }
         let index = preparing.index;
         let clusters = self.clusters(preparing, copied);
         let args = CullArgs {
@@ -252,15 +255,12 @@ impl DrawStage {
             rows_offset: copied.rows.1,
             rows: copied.count,
             slots: copied.slots,
-            vertices,
-            thin_pixels: match preparing.auto() {
-                Some(_) if copied.together() >= THIN_COPIES => THIN_PIXELS,
-                _ => 0.0,
-            },
+            vertices: draw.vertices(),
+            thin_pixels: thin_pixels(preparing, copied),
             places_offset: copied.places_offset,
             values_offset: copied.values_offset,
             rows_each: copied.rows_each,
-            share: share_of(copied.rows_each),
+            _padding: 0,
             sight: Sight::of(preparing.view.view_projection),
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
@@ -291,13 +291,23 @@ impl DrawStage {
                     ],
                 })
         });
-        CullWork {
+        let by = match (copied.are, clusters) {
+            (CopiesAre::Placed, _) => CullBy::Places,
+            (CopiesAre::Rows, None) => CullBy::Rows,
+            (CopiesAre::Rows, Some(clusters)) => CullBy::Clusters(self.use_clusters(
+                preparing.device,
+                copied,
+                clusters,
+                &args,
+                &spheres,
+            )),
+            (CopiesAre::Blocks, _) => unreachable!("blocks have shaders of their own"),
+        };
+        CullWork::Each(EachWork {
             bind_group,
-            clusters: clusters.map(|clusters| {
-                self.use_clusters(preparing.device, copied, clusters, &args, &spheres)
-            }),
+            by,
             copies: copied.count,
-            are: copied.are,
-        }
+            finishes: draw.is_fixed(),
+        })
     }
 }

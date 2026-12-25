@@ -5,7 +5,8 @@
 //! <overview|across|close> [<width>x<height>]`
 //!
 //! Besides the graphs of the example there is `forest`: the meadow with 400
-//! trees of each kind, more copies than any of them has.
+//! trees of each kind, more copies than any of them has. `forest50` has 50 by 50 of
+//! each, and so on.
 //!
 //! With `PICTURE` it saves the frame as a png file of that name instead of
 //! measuring it.
@@ -38,7 +39,7 @@ const SIZE: (u32, u32) = (2560, 1440);
 /// frames late have settled by then.
 const WARM: usize = 30;
 const FRAMES: usize = 100;
-/// The meadow with [`TREES`] by as many trees of each kind.
+/// The meadow with [`TREES`] by as many trees of each kind, or the number behind it.
 const FOREST: &str = "forest";
 const TREES: &str = "20";
 /// How long shaders may take to compile. One which never gets done would
@@ -102,21 +103,25 @@ fn case() -> Option<Case> {
 /// The example with `graph` open. `None` if there is no such graph.
 fn open(graph: &str) -> Option<Document> {
     let mut document = Document::example();
-    let name = match graph {
-        FOREST => "meadow",
-        graph => graph,
+    let trees = graph.strip_prefix(FOREST).map(|trees| match trees {
+        "" => TREES,
+        trees => trees,
+    });
+    let name = match trees {
+        Some(_) => "meadow",
+        None => graph,
     };
     if document.current() != name && !document.open(name) {
         return None;
     }
-    if graph == FOREST {
+    if let Some(trees) = trees {
         let nodes = document.graph().nodes();
         let grids = nodes.filter(|(_, node)| node.kind == NodeKind::Node("points.grid".into()));
         let grids: Vec<_> = grids.map(|(id, _)| id).collect();
         assert_eq!(grids.len(), 2, "a grid for each kind of tree");
         for grid in grids {
             for input in ["count_x", "count_z"] {
-                assert!(document.set_input(grid, input, TREES));
+                assert!(document.set_input(grid, input, trees));
             }
         }
     }

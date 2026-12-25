@@ -4,6 +4,7 @@
 mod check;
 pub mod device;
 pub mod draw;
+pub mod editor;
 pub mod instance;
 pub mod library;
 mod param;

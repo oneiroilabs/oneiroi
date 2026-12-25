@@ -1069,6 +1069,9 @@ mod join {
         let remote = ContentKey::of_data(&u32::INFO, &[1]);
         gpu.gather(&mut store, &[known], remote);
         assert!(!store.is_resident(remote));
+        // As the engine does between a join and one which reads it. Without it
+        // both share a dispatch, and which goes first is up to the device.
+        gpu.execute(&mut store, &[]);
 
         let moved = ContentKey::of_data(&u32::INFO, &[2]);
         let ranges = [

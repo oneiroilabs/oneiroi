@@ -25,9 +25,7 @@ use oneiroi_nodes::{
 };
 use oneiroi_render::Renderer;
 use oneiroi_shaders::{LodColors, PLACE_WORDS, Place, PlacedValue};
-use oneiroi_wgpu::{
-    AutoDetail, Blocks, CopiedShape, Copies, DrawSource, DrawView, Places, ViewMaterial,
-};
+use oneiroi_wgpu::{AutoDetail, CopiedShape, Copies, DrawSource, DrawView, Places, ViewMaterial};
 use wgpu::util::DeviceExt;
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -90,12 +88,12 @@ struct Scene<'a> {
     error: f32,
     /// See [`Copies::key`]: with it, clusters of the copies are looked at first.
     known: bool,
+    /// See [`Copies::places`].
+    in_places: u32,
     /// Whether the smallest copies are a single quad each.
     quads: bool,
     /// How many times as many pixels the picture has each way.
     finer: u32,
-    /// If the first rows are places of a block which the others are.
-    blocks: Option<Blocks>,
 }
 
 impl<'a> Scene<'a> {
@@ -128,9 +126,9 @@ impl<'a> Scene<'a> {
             places: None,
             error: 1.0,
             known: false,
+            in_places: 0,
             quads: false,
             finer: 1,
-            blocks: None,
         }
     }
 
@@ -263,7 +261,7 @@ impl<'a> Scene<'a> {
             None => {
                 let rows = (&self.rows, handle(self.rows_len));
                 let copies = Copies {
-                    blocks: self.blocks,
+                    places: self.in_places,
                     rows,
                     shape,
                     min_pixels: 0.0,
@@ -989,8 +987,33 @@ fn clusters_leave_out_only_what_is_not_drawn() {
     assert!(left_out >= 3, "all were drawn from nearly everywhere");
 }
 
-/// Copies which are kept as places of a block are drawn like a row for each of them:
-/// the same ones are left out, and the others are as fine and where they would be.
+/// A block of `rows` twigs in `places` places `apart` from each other, first as a table of
+/// both and then with a row for each copy.
+fn placed_twice(places: usize, rows: usize, apart: f32) -> (Vec<CopyRow>, Vec<CopyRow>) {
+    let mut table: Vec<CopyRow> = twigs(places * 50).into_iter().step_by(50).collect();
+    for place in &mut table {
+        place.transform.offset *= Vec3::new(apart, 1.0, apart);
+    }
+    table.extend(twigs(rows).into_iter().map(|mut row| {
+        row.transform.offset *= 0.15;
+        row
+    }));
+    let total = CopyTotal {
+        places: places as u32,
+        block_rows: rows as u32,
+        ..Default::default()
+    };
+    let copies = CopyTable::new(&table, total).iter().collect();
+    (table, copies)
+}
+
+fn covered(drawn: &Drawn) -> usize {
+    drawn.pixels.iter().filter(|p| p[..3] != [0; 3]).count()
+}
+
+/// Copies which are kept as places of a block are drawn like a row for each of them: the
+/// same ones are left out, and the others are as fine and where they would be. Far away
+/// other ones are thinned out, but as many.
 #[test]
 fn places_of_a_block_are_drawn_like_their_copies() {
     let Some((device, queue)) = device() else {
@@ -1001,80 +1024,168 @@ fn places_of_a_block_are_drawn_like_their_copies() {
     let drawable = registry.drawable(&Plane::COPIES).unwrap();
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(0.6, 0.9)]);
     let detail = (drawable.detail)(&shape);
-    // No whole clusters in a block, so most have parts of two of them.
-    const PLACES: usize = 90;
-    const BLOCK: usize = 810;
-    let mut table = twigs(PLACES * 50);
-    table = table.into_iter().step_by(50).collect();
-    let block = twigs(BLOCK).into_iter().map(|mut row| {
-        row.transform.offset *= 0.15;
-        row
-    });
-    table.extend(block);
-    let all = Blocks {
-        places: PLACES as u32,
-        first: 0,
-        count: PLACES as u32,
-    };
-    let total = CopyTotal {
-        places: PLACES as u32,
-        block_rows: BLOCK as u32,
-        ..Default::default()
-    };
-    let copies: Vec<CopyRow> = CopyTable::new(&table, total).iter().collect();
     let aspect = WIDTH as f32 / HEIGHT as f32;
     let perspective = Mat4::perspective_infinite_reverse_rh(0.8, aspect, 0.1);
-    let mut left_out = 0;
-    let looks = [
-        (all, Vec3::new(0.0, 1.0, 0.0), Vec3::new(5.0, 0.0, 3.0)),
-        (all, Vec3::new(32.0, 4.0, 30.0), Vec3::ZERO),
-        // So far that they are thinned out.
-        (all, Vec3::new(150.0, 60.0, 90.0), Vec3::ZERO),
-        // Only some of the places.
-        (
-            Blocks {
-                first: 7,
-                count: 83,
-                ..all
-            },
-            Vec3::new(32.0, 4.0, 30.0),
-            Vec3::ZERO,
-        ),
-    ];
-    let quads = [false, true].into_iter();
-    for (quads, (blocks, eye, to)) in quads.flat_map(|quads| looks.map(|look| (quads, look))) {
-        let view = perspective * Mat4::look_at_rh(eye, to, Vec3::Y);
-        let drawn = blocks.first as usize * BLOCK..(blocks.first + blocks.count) as usize * BLOCK;
-        let mut expected = Scene::new(&device, &queue, drawable, &copies[drawn], shape.clone());
-        expected.quads = quads;
-        let expected = expected.draw(view, detail);
+    // No whole clusters in a block, and then more than a chunk.
+    for (places, block, quads) in [
+        (90, 810, false),
+        (30, 3000, false),
+        (90, 810, true),
+        (30, 3000, true),
+    ] {
+        let (table, copies) = placed_twice(places, block, 1.0);
+        let mut rows = Scene::new(&device, &queue, drawable, &copies, shape.clone());
         let mut scene = Scene::new(&device, &queue, drawable, &table, shape.clone());
-        (scene.blocks, scene.quads) = (Some(blocks), quads);
-        let each = scene.draw(view, detail);
-        scene.known = true;
-        let clustered = scene.draw(view, detail);
-        assert_eq!(clustered.triangles, each.triangles, "from {eye}");
-        assert!(clustered.pixels == each.pixels, "from {eye}");
-        // Put together where they are drawn, they are rounded differently.
-        let off = expected.triangles.abs_diff(each.triangles);
-        assert!(
-            off * 1000 <= expected.triangles,
-            "from {eye}: {} triangles, not {}",
-            each.triangles,
-            expected.triangles
-        );
-        let pixels = expected.pixels.iter().zip(&each.pixels);
-        let differ = pixels.filter(|(a, b)| a != b).count();
-        let covered = expected.pixels.iter().filter(|p| p[..3] != [0; 3]).count();
-        eprintln!(
-            "from {eye}, quads {quads}: {differ} of {covered} pixels differ, {} triangles",
-            each.triangles
-        );
-        assert!(covered > 1000, "from {eye}: {covered} pixels");
-        assert!(differ * 200 <= covered, "from {eye}: {differ} of {covered}");
-        left_out += (each.triangles < (blocks.count as usize * BLOCK * 2) as _) as u32;
+        scene.in_places = places as u32;
+        (rows.quads, scene.quads) = (quads, quads);
+        let mut left_out = 0;
+        // One of how many pixels may be off where few or none are thinned out.
+        for (one_of, eye, to) in [
+            (
+                Some(200),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(5.0, 0.0, 3.0),
+            ),
+            (Some(30), Vec3::new(32.0, 4.0, 30.0), Vec3::ZERO),
+            (None, Vec3::new(150.0, 60.0, 90.0), Vec3::ZERO),
+        ] {
+            let view = perspective * Mat4::look_at_rh(eye, to, Vec3::Y);
+            let expected = rows.draw(view, detail);
+            scene.known = false;
+            let each = scene.draw(view, detail);
+            scene.known = true;
+            let again = scene.draw(view, detail);
+            assert_eq!(again.triangles, each.triangles, "from {eye}");
+            assert!(again.pixels == each.pixels, "from {eye}");
+            let off = expected.triangles.abs_diff(each.triangles);
+            let pixels = expected.pixels.iter().zip(&each.pixels);
+            let differ = pixels.filter(|(a, b)| a != b).count();
+            let covered = covered(&expected);
+            eprintln!(
+                "from {eye}, quads {quads}: {differ} of {covered} pixels differ, {} and {} triangles",
+                expected.triangles, each.triangles
+            );
+            assert!(covered > 1000, "from {eye}: {covered} pixels");
+            if let Some(one_of) = one_of {
+                assert!(off * 200 <= expected.triangles, "from {eye}: {off} off");
+                assert!(
+                    differ * one_of <= covered,
+                    "from {eye}: {differ} of {covered}"
+                );
+            } else {
+                assert!(off * 25 <= expected.triangles, "from {eye}: {off} off");
+                let off = covered.abs_diff(self::covered(&each));
+                assert!(off * 25 <= covered, "from {eye}: {off} of {covered}");
+            }
+            left_out += (each.triangles < (places * block * 2) as _) as u32;
+        }
+        assert_eq!(left_out, 3, "all were drawn from somewhere");
     }
-    assert!(left_out >= 6, "all were drawn from nearly everywhere");
+}
+
+/// Where more copies are seen than a view has room for, fewer and larger ones are drawn,
+/// which cover as much: none are missing in some part of the picture.
+#[test]
+fn a_view_of_more_copies_than_it_has_room_for_is_thinned_out_evenly() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    // Large enough on screen that none would be thinned out for their size.
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(2.0, 2.0)]);
+    let detail = (drawable.detail)(&shape);
+    let (places, block) = (1000, 2000);
+    let (table, copies) = placed_twice(places, block, 2.0);
+    let view = Mat4::orthographic_rh(-80.0, 80.0, -60.0, 60.0, 200.0, 0.1)
+        * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
+    let expected = Scene::new(&device, &queue, drawable, &copies, shape.clone()).draw(view, detail);
+    let mut scene = Scene::new(&device, &queue, drawable, &table, shape);
+    scene.in_places = places as u32;
+    let drawn = scene.draw(view, detail);
+    const ROOM: u32 = (1 << 19) - 1;
+    eprintln!("{} and {} triangles", expected.triangles, drawn.triangles);
+    assert!(expected.triangles > ROOM * 2 * 2, "there is room for all");
+    assert!(drawn.triangles <= ROOM * 2, "{} triangles", drawn.triangles);
+    assert!(drawn.triangles > ROOM / 2, "{} triangles", drawn.triangles);
+    // In every part of the picture.
+    let tiles = |drawn: &Drawn| {
+        let mut tiles = [0u32; 64];
+        for (index, pixel) in drawn.pixels.iter().enumerate() {
+            let (x, y) = (index as u32 % WIDTH, index as u32 / WIDTH);
+            let tile = y * 8 / HEIGHT * 8 + x * 8 / WIDTH;
+            tiles[tile as usize] += (pixel[..3] != [0; 3]) as u32;
+        }
+        tiles
+    };
+    let size = WIDTH * HEIGHT / 64;
+    let tiles: Vec<_> = tiles(&expected).into_iter().zip(tiles(&drawn)).collect();
+    for &(expected, drawn) in &tiles {
+        // Fewer and larger ones do not close every gap where they all overlap.
+        let off = expected.abs_diff(drawn);
+        assert!(off * 5 <= size, "{drawn} pixels, not {expected}");
+    }
+    let (expected, drawn) = (covered(&expected), covered(&drawn));
+    assert!(
+        expected.abs_diff(drawn) * 20 <= expected,
+        "{drawn}, not {expected}"
+    );
+}
+
+/// With more blocks in view than there is room for a few copies of each, some have none,
+/// but those are missing nowhere in particular.
+#[test]
+fn more_blocks_than_a_view_has_room_for_are_thinned_out_evenly() {
+    let Some((device, queue)) = device() else {
+        return;
+    };
+    let mut registry = NodeRegistry::new();
+    oneiroi_nodes::register(&mut registry);
+    let drawable = registry.drawable(&Plane::COPIES).unwrap();
+    const ACROSS: usize = 500;
+    const BLOCK: usize = 1000;
+    // Each covers a quarter of its place, in pieces far smaller than a pixel.
+    let side = (0.25f32 / BLOCK as f32).sqrt();
+    let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(side, side)]);
+    let detail = (drawable.detail)(&shape);
+    let at = |across: usize, index: usize, apart: f32| {
+        let at = Vec2::new((index % across) as f32, (index / across) as f32);
+        let at = (at + 0.5 - across as f32 / 2.0) * apart;
+        let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+        row.transform = Similarity {
+            rotation: Quat::IDENTITY.into(),
+            offset: Vec3::new(at.x, 0.0, at.y),
+            scale: 1.0,
+        };
+        row
+    };
+    let places = ACROSS * ACROSS;
+    let mut table: Vec<CopyRow> = (0..places).map(|index| at(ACROSS, index, 1.0)).collect();
+    table.extend((0..BLOCK).map(|index| at(32, index, 1.0 / 32.0)));
+    let mut scene = Scene::new(&device, &queue, drawable, &table, shape);
+    scene.in_places = places as u32;
+    let half = ACROSS as f32 / 2.0;
+    let view = Mat4::orthographic_rh(-half, half, -half, half, 200.0, 0.1)
+        * Mat4::look_at_rh(Vec3::Y * 100.0, Vec3::ZERO, Vec3::Z);
+    let drawn = scene.draw(view, detail);
+    let copies = drawn.triangles / 2;
+    eprintln!("{copies} copies of {places} blocks");
+    assert!((200_000..1 << 19).contains(&copies), "{copies} copies");
+    let mut tiles = [0u32; 64];
+    for (index, pixel) in drawn.pixels.iter().enumerate() {
+        let (x, y) = (index as u32 % WIDTH, index as u32 / WIDTH);
+        tiles[(y * 8 / HEIGHT * 8 + x * 8 / WIDTH) as usize] += (pixel[..3] != [0; 3]) as u32;
+    }
+    let size = (WIDTH * HEIGHT / 64) as f32;
+    let parts = tiles.map(|covered| covered as f32 / size);
+    eprintln!("{parts:?}");
+    let mean = parts.iter().sum::<f32>() / 64.0;
+    // The larger ones hide some of each other.
+    assert!((0.15..0.3).contains(&mean), "{mean} covered");
+    for part in parts {
+        assert!((part / mean - 1.0).abs() < 0.2, "{part} against {mean}");
+    }
 }
 
 /// The workgroups of the culling are wrapped beyond a number of copies.

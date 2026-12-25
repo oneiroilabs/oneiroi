@@ -874,8 +874,14 @@ fn graphs_used_as_nodes_are_lowered_again_when_they_changed() {
     // One inside a graph it uses does, seen once it is open again.
     let shown = document.shown();
     assert!(document.open(&used));
-    let param = document.graph().params()[0].name.clone();
-    assert!(document.rename_param(&param, "renamed"));
+    let numbers = document.graph().nodes().find_map(|(id, node)| {
+        let mut inputs = node.inputs.iter();
+        let number = |input: &Input| matches!(input, Input::Value(Value::F32(v)) if v.len() == 1);
+        let (name, _) = inputs.find(|(_, input)| number(input))?;
+        Some((id, name.clone()))
+    });
+    let (node, input) = numbers.unwrap();
+    assert!(document.set_input(node, &input, "0.375"));
     assert_like_new(&document, "inside");
     assert!(document.open("palace"));
     assert_ne!(document.programs, before);
@@ -1185,4 +1191,175 @@ fn several_handles_are_one_edit() {
     let text = document.input_text(points, "values").unwrap().0;
     assert_eq!(text, "5, 0, 0, 1, 1, 1, 2, 7, 2");
     assert_eq!(document.edits(), edits + 1);
+}
+
+#[test]
+fn what_somebody_else_changed_is_taken_over() {
+    let mut document = Document::example();
+    let before = document.library().clone();
+    let shown = document.shown();
+    let circle = document.add_node("curve.circle", [0.0, 0.0]);
+    document.set_display(Some(circle));
+    assert_ne!(document.shown(), shown);
+    assert!(document.view(circle).is_some());
+
+    document.replace(before.clone());
+    assert_eq!(document.current(), "tube");
+    assert_eq!(document.shown(), shown);
+    assert!(document.view(circle).is_none());
+    assert!(!document.can_undo());
+    assert!(!document.is_changed());
+
+    // Without the open graph another one is opened.
+    let mut without = before;
+    without.remove("tube");
+    document.replace(without);
+    assert_ne!(document.current(), "tube");
+    assert!(!document.graphs().contains(&"tube".to_string()));
+}
+
+#[test]
+fn numbers_are_set_as_they_are() {
+    let mut document = Document::example();
+    let circle = document.add_node("curve.circle", [0.0, 0.0]);
+    let radius = Target::Input(circle, "radius".into());
+    let word = 2.5f32.to_bits();
+    assert!(document.set_words(&radius, &[word]));
+    assert_eq!(document.words(&radius), Some(vec![word]));
+    assert_eq!(document.fields(&radius).unwrap().text(0, 0), "2.5");
+    // One number is what it takes.
+    assert!(!document.set_words(&radius, &[word, word]));
+    // One to pick from is a number too.
+    let math = document.add_node("value.math", [0.0, 0.0]);
+    let view = document.view(math).unwrap();
+    let choice = view.inputs.iter().find(|port| !port.choices.is_empty());
+    let choice = Target::Input(math, choice.unwrap().name.clone());
+    assert!(document.fields(&choice).is_none());
+    assert!(document.set_words(&choice, &[1]));
+    assert_eq!(document.words(&choice), Some(vec![1]));
+}
+
+#[test]
+fn every_wire_is_a_link() {
+    let mut document = Document::example();
+    let links = document.links();
+    let output = document.graph().output_node().unwrap();
+    assert!(links.iter().any(|link| link.to == output));
+    for link in &links {
+        let [from, to] = [link.from, link.to].map(|id| document.view(id).unwrap());
+        assert!(from.outputs.iter().any(|port| port.name == link.output));
+        assert!(to.inputs.iter().any(|port| port.name == link.input));
+    }
+    let first = links[0].clone();
+    document.disconnect(first.from, &first.output, first.to, &first.input);
+    assert_eq!(document.links().len(), links.len() - 1);
+    assert!(!document.links().contains(&first));
+}
+
+#[test]
+fn copied_nodes_are_pasted_into_another_graph() {
+    let mut document = Document::example();
+    let output = document.graph().output_node().unwrap();
+    assert_eq!(document.copy(&[output]), None);
+    let all: Vec<_> = document.graph().nodes().map(|(id, _)| id).collect();
+    let text = document.copy(&all).unwrap();
+    let links = document.links();
+    let inside = links.iter().filter(|link| link.to != output).count();
+
+    document.new_graph();
+    let before = document.graph().nodes().count();
+    let pasted = document.paste(&text, [1000.0, 500.0]);
+    assert_eq!(pasted.len(), all.len() - 1);
+    assert_eq!(document.graph().nodes().count(), before + pasted.len());
+    assert_eq!(document.links().len(), inside);
+    // They are around the point, as far from each other as before.
+    let places = pasted.iter().map(|id| document.graph().node(*id).unwrap());
+    let places: Vec<_> = places.map(|node| node.meta.position).collect();
+    for axis in [0, 1] {
+        let place = places.iter().map(|place| place[axis]);
+        let ends = place.clone().fold(f32::MAX, f32::min) + place.fold(f32::MIN, f32::max);
+        assert!((ends * 0.5 - [1000.0, 500.0][axis]).abs() < 1e-2);
+    }
+    assert!(document.paste("no graph", [0.0; 2]).is_empty());
+    assert_like_new(&document, "paste");
+}
+
+#[test]
+fn a_graph_is_not_pasted_into_itself() {
+    let mut document = Document::example();
+    let tube = document.current().to_string();
+    let user = document.new_graph();
+    let node = document.add(NodeKind::Graph(tube.clone()), [0.0; 2]);
+    let circle = document.add_node("curve.circle", [0.0; 2]);
+    let text = document.copy(&[node, circle]).unwrap();
+    assert_eq!(document.paste(&text, [0.0; 2]).len(), 2);
+    assert!(document.open(&tube));
+    let pasted = document.paste(&text, [0.0; 2]);
+    assert_eq!(pasted.len(), 1);
+    assert_eq!(document.view(pasted[0]).unwrap().title, "Circle");
+    assert!(document.open(&user));
+}
+
+#[test]
+fn a_duplicated_node_is_next_to_the_original() {
+    let mut document = Document::example();
+    let link = document.links().into_iter().next().unwrap();
+    let place = |document: &Document, id| document.graph().node(id).unwrap().meta.position;
+    let at = place(&document, link.to);
+    let copy = document.duplicate_nodes(&[link.to], [30.0, 20.0]);
+    assert_eq!(copy.len(), 1);
+    assert_eq!(place(&document, copy[0]), [at[0] + 30.0, at[1] + 20.0]);
+    let same = document.links().into_iter().filter(|other| {
+        other.to == copy[0] && other.from == link.from && other.input == link.input
+    });
+    assert_eq!(same.count(), 1);
+    assert_like_new(&document, "duplicate");
+}
+
+#[test]
+fn a_renamed_pin_stays_linked_where_the_graph_is_a_node() {
+    let mut document = Document::example();
+    let circle = document
+        .graph()
+        .nodes()
+        .find_map(|(id, node)| (node.kind == NodeKind::Node("curve.circle".into())).then_some(id));
+    assert!(document.toggle_exposed(circle.unwrap(), "radius"));
+    let param = "radius";
+    let output = document.graph().outputs()[0].name.clone();
+    let user = document.new_graph();
+    let node = document.add(NodeKind::Graph("tube".into()), [0.0; 2]);
+    let [from, to] = [
+        document.graph().input_node(),
+        document.graph().output_node(),
+    ];
+    assert!(document.connect(from.unwrap(), NEW_PORT, node, param));
+    assert!(document.connect(node, &output, to.unwrap(), NEW_PORT));
+    let shown = document.shown();
+    assert!(shown.is_some());
+    let before = document.library().clone();
+
+    assert!(document.open("tube"));
+    document.begin(None);
+    assert!(document.rename_param(param, "how wide"));
+    assert!(document.rename_output(&output, "pipe"));
+    document.end();
+    assert!(document.open(&user));
+    assert_eq!(document.shown(), shown, "it runs the same");
+    let links = document.links();
+    assert!(
+        links
+            .iter()
+            .any(|link| link.to == node && link.input == "how wide")
+    );
+    assert!(
+        links
+            .iter()
+            .any(|link| link.from == node && link.output == "pipe")
+    );
+    assert_eq!(links.len(), 2);
+    assert_like_new(&document, "renamed pins");
+
+    // One step for all graphs.
+    assert!(document.undo());
+    assert_eq!(*document.library(), before);
 }

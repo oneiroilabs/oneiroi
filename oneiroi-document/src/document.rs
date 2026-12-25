@@ -30,8 +30,10 @@ mod problems;
 mod steps;
 #[cfg(test)]
 mod tests;
+mod tips;
 
 pub use graphs::GraphEntry;
+pub use links::Link;
 pub use palette::PaletteEntry;
 use probe::Probe;
 pub use steps::Edit;
@@ -232,6 +234,27 @@ impl<H: Host> Document<H> {
             self.refresh();
         }
         known
+    }
+
+    /// Takes over what somebody else made of the graphs, like the undo of an engine
+    /// or a program which wrote the file. The same graph stays open if it is still
+    /// there. The steps to take back are forgotten.
+    pub fn replace(&mut self, mut library: Library) {
+        if library.is_empty() {
+            library.insert(Graph::new("untitled"));
+        }
+        if library.get(&self.current).is_none() {
+            self.current = first_to_open(&library);
+        }
+        self.library = library;
+        self.history = History::default();
+        self.step = None;
+        self.saved = Some(0);
+        self.edits += 1;
+        self.lowered_for = None;
+        self.host.light(self.library.environment.as_ref());
+        self.forget_views();
+        self.refresh();
     }
 
     /// The image of the light around the preview is lit with, the sky if
