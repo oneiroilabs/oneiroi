@@ -212,3 +212,28 @@ not part of what Godot calls the time of the viewport. A dash is 0.03 ms or less
 - A mesh of Godot has 4224 triangles at any distance, it has no levels of detail here.
 - Both drivers draw the same picture: at most 3 pixels differ by more than 8 of 255.
 - Browser, Discord and Spotify were open, using at most 2 % of the GPU.
+
+## Clicking a surface and the table of values
+
+2026-12-25, RX 7800 XT, at 1613a89. The click is a debug build with the meadow at 1280x720.
+
+| Milliseconds | Vulkan | D3D12 |
+|---|---|---|
+| First click after a start, compiled then | 100 to 102 | 180 to 187 |
+| The same in an idle editor, compiled before | 0.5 | 0.6 |
+| Later clicks | 0.3 to 0.4 | 0.3 to 0.5 |
+| Until the answer, 2 to 3 frames | 5 to 7 | 5 to 7 |
+| Frame of the editor, table closed (debug) | 0.61 | 0.51 to 0.52 |
+| Table open, 15120 rows (debug) | 0.63 and 0.75 | 0.54 |
+
+The table on its thread, release build, the whole graph:
+
+| | Meadow | Palace |
+|---|---|---|
+| First answer | 3.1 to 4.0 ms | 3.4 to 3.5 ms |
+| After one changed number | 2.3 to 2.5 ms | 2.7 to 2.8 ms |
+| Of that on the thread which asks | 0.15 ms | 0.2 to 0.26 ms |
+| Most memory of the process, 7 MiB before | 17 MiB | 11 MiB |
+
+A number which changes nothing in the table takes almost as long as one which does, so most of
+it is not the kernels. Where it goes was not measured.

@@ -313,7 +313,7 @@ fn in_{name}_group_of(index: u32) -> u32 {{
 
     // Which word of the rows says where the row `middle` starts.
     let row_words = CopyRow::INFO.words;
-    let first_of_row = format!("(places + middle) * {row_words}u + {}u", row_words - 1);
+    let first_of_row = format!("(before + middle) * {row_words}u + {}u", row_words - 1);
     // The shapes copies refer to, and their groups, read like inputs.
     for (place, index) in prototypes.iter().enumerate() {
         let port = &node.inputs[*index];
@@ -376,11 +376,16 @@ fn in_{name}_places() -> u32 {{
     return in_{name}_total_word(3u);
 }}
 
+// How many rows in front of those are places of all of them: see `CopyTotal`.
+fn in_{name}_outer() -> u32 {{
+    return in_{name}_total_word(4u);
+}}
+
 // The copy the element `index` of all copies belongs to, which is its row unless
 // there are places: the block it is in by dividing, and then the row among the rows
 // of the first block.
 fn in_{name}_row_of(index: u32) -> u32 {{
-    let places = in_{name}_places();
+    let before = in_{name}_places() + in_{name}_outer();
     var rows = in_{name}_total_word(1u);
     var elements = in_{name}_total_word(2u);
     var block = 0u;

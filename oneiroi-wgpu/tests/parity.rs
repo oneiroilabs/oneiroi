@@ -296,6 +296,7 @@ fn copies_in_places_are_the_same_copies() {
             }
         }
     }
-    // Rows on many points, places on few and on many, and moved ones.
-    assert_eq!(kept, 4);
+    // Rows on many points, places on few, on many and on so many that they are in outer
+    // ones, those on points, and moved ones of both kinds.
+    assert_eq!(kept, 7);
 }

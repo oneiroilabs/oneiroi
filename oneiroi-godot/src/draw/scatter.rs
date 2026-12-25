@@ -119,6 +119,10 @@ impl Scatter {
         &self.texture
     }
 
+    pub fn image(&self) -> Rid {
+        self.image
+    }
+
     /// Where it is seen from, before the passes are recorded.
     pub fn look(&mut self, rd: &mut Gd<RenderingDevice>, args: &ScatterArgs) {
         self.elements = args.elements;

@@ -367,13 +367,14 @@ pub struct ScatterTypes {
     pub copies: TypeInfo,
 }
 
+#[derive(Clone)]
 struct Generic {
     node: &'static GenericNode,
     variants: Vec<&'static NodeDef>,
 }
 
 /// All nodes known to an application, by id.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct NodeRegistry {
     nodes: HashMap<&'static str, &'static NodeDef>,
     generics: HashMap<&'static str, Generic>,
