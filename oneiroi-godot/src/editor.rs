@@ -2,7 +2,9 @@
 
 use godot::{
     classes::{
-        Camera3D, Control, EditorDock, EditorInterface, EditorPlugin, IEditorPlugin, InputEvent,
+        Camera3D, Control, EditorDock, EditorInterface, EditorPlugin, HSplitContainer,
+        IEditorPlugin, InputEvent,
+        control::SizeFlags,
         editor_dock::{DockLayout, DockSlot},
         editor_plugin::AfterGuiInput,
     },
@@ -10,13 +12,14 @@ use godot::{
     prelude::*,
 };
 
-use self::{curve::OneiroiCurves, graph::OneiroiGraphEditor};
+use self::{curve::OneiroiCurves, graph::OneiroiGraphEditor, sheet::OneiroiSheet};
 use crate::{instance::OneiroiInstance, library::OneiroiLibrary};
 
 mod curve;
 mod graph;
 mod node;
 mod palette;
+mod sheet;
 mod values;
 
 /// Opens the library which is picked in Godot in a dock.
@@ -44,7 +47,15 @@ impl IEditorPlugin for OneiroiEditorPlugin {
         dock.set_available_layouts(
             DockLayout::HORIZONTAL | DockLayout::MAIN_SCREEN | DockLayout::FLOATING,
         );
-        dock.add_child(&editor);
+        let mut sheet = OneiroiSheet::new_alloc();
+        sheet.set_visible(false);
+        sheet.set_h_size_flags(SizeFlags::EXPAND_FILL);
+        sheet.set_stretch_ratio(0.5);
+        let mut beside = HSplitContainer::new_alloc();
+        beside.add_child(&editor);
+        beside.add_child(&sheet);
+        dock.add_child(&beside);
+        editor.clone().bind_mut().set_sheet(sheet);
         self.base_mut().add_dock(&dock);
         // The handles of a node are there without anything picked in the scene.
         self.base_mut().set_input_event_forwarding_always_enabled();

@@ -164,6 +164,7 @@ func run() -> void:
 	await curves(editor)
 	await handles(editor)
 	await clicks()
+	await sheet(editor)
 
 	DirAccess.remove_absolute(FILE)
 	DirAccess.remove_absolute("res://check_editor.tscn")
@@ -534,6 +535,56 @@ func click_scene(at: Vector2, shift := false) -> void:
 		await press_at(at, MOUSE_BUTTON_LEFT, pressed, shift)
 	# The answer comes frames later.
 	await frames(20)
+
+
+# The values of a node as a table.
+func sheet(editor: GraphEdit) -> void:
+	var library: Resource = ClassDB.class_call_static("OneiroiCheck", "example", "fence")
+	editor.edit(library, "fence")
+	await frames(10)
+	var table: Control = editor.get_parent().get_child(1)
+	var open: Button = null
+	for button: Node in editor.get_menu_hbox().get_children():
+		if button is Button and button.text == "Values":
+			open = button
+	check(not table.visible, "the table is closed at first")
+	var id: int = editor.add("Transform", Vector2(0, -400))
+	check(editor.link(editor.add("Circle", Vector2(-300, -400)), "circle", id, "shape"), "something is moved")
+	pick(editor, [str(id)])
+	open.button_pressed = true
+	await until(func() -> bool: return table.row_count() > 0)
+	check(table.visible, "it is opened")
+	same(table.row_count(), 1, "a shape which is moved is one copy")
+	var numbers := func() -> Array: return range(8).map(func(column: int) -> String: return table.text(0, column))
+	same(numbers.call(), ["0", "0", "0", "1.0000", "0", "0", "0", "1.0000"], "which stays where it is")
+	editor.values_of(id).set("Translate", Vector3(0.5, 2, -1))
+	await until(func() -> bool: return table.text(0, 5) == "2.0000")
+	same(numbers.call(), ["0", "0", "0", "1.0000", "0.5000", "2.0000", "-1.0000", "1.0000"], "and follows an edit")
+	pick(editor, [])
+	await until(func() -> bool: return table.row_count() > 1)
+	check(table.row_count() > 1, "without a node it is the whole graph: %d" % table.row_count())
+	# The numbers are drawn, not only there.
+	await frames(5)
+	var seen := table.get_child(1) as Control
+	var drawn := get_viewport().get_texture().get_image().get_region(Rect2i(seen.get_global_rect()))
+	var light := 0
+	for x in drawn.get_width():
+		for y in drawn.get_height():
+			light += int(drawn.get_pixel(x, y).get_luminance() > 0.5)
+	check(light > 200, "its numbers are seen: %d" % light)
+	if OS.get_cmdline_user_args().size() > 1:
+		get_viewport().get_texture().get_image().save_png(OS.get_cmdline_user_args()[1].replace(".png", "-sheet.png"))
+	open.button_pressed = false
+	await frames(2)
+	check(not table.visible and table.row_count() == 0, "closed it keeps nothing")
+
+
+# Waits for what another thread does, but not for ever.
+func until(done: Callable) -> void:
+	for _frame in 300:
+		if done.call():
+			return
+		await frames(1)
 
 
 # Which input of a node is called `text`.
