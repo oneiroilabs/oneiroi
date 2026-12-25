@@ -355,12 +355,16 @@ more are seen it thins them out until they fit. Four passes do that:
 1. **Units.** The block is cut into chunks of up to 2048 rows. A chunk in one of the
    places is a unit. Those which can be seen are counted by how large their
    largest copy is on screen, four steps for each doubling.
-2. **Fit.** From these counts follows how many copies stay for any size
-   they are thinned out from. 64 threads try 64 of them, and the picture takes the
-   smallest which fits, in between two of them so that nothing jumps. It is 6 pixels as
-   ever while all fits.
+2. **Fit.** From these counts follows how many copies stay. 64 threads try 64 ways to
+   thin them out, from the most copies to the fewest, and the picture takes the first
+   which fits, in between two of them so that nothing jumps. While all fits it is as ever:
+   from 6 pixels on, and to a sixteenth at least.
 3. **Spread.** Units are cut into groups of 64 copies. A near one has all its clusters. A
    far one has as many groups as copies of it stay, and **the others are never read**.
+   Up to 16 copies of a far one are no group but listed one by one, or most threads of a
+   workgroup would have none.
+   They go through the same dispatch as the groups. As one of their own it had to wait for
+   the groups, as both write the same lists, and small forests lost 1% of their frame.
 4. **Copies.** Each group is culled copy by copy as before.
 
 - **It is for any copies in places,** and nothing in it asks for more than that. Chunks
@@ -371,6 +375,18 @@ more are seen it thins them out until they fit. Four passes do that:
   pixels cover a picture of 2560 by 1440 more than twice. It was only tried with
   forests, though. Where more large copies are seen than that, larger ones than 6 pixels
   are thinned out too, and that shows more on hard and regular things than on leaves.
+- **Far copies are thinned out before near ones.** The first 24 ways only let far ones go
+  below a sixteenth: those are a fraction of a pixel, and end up as large as 6 pixels and
+  no larger. Only then the size they are thinned out from grows. First both changed
+  together, and in a view of a billion bricks walls 35 m away lost half of theirs to
+  what was a kilometre behind them.
+  On an RX 7800 XT a billion bricks from above take 2.9 instead of 7.1 ms, as few copies
+  of many blocks no longer take a workgroup each. From inside they take 13.7 instead of
+  11.7 ms: the near bricks which were missing are drawn again. Forests stay the same.
+- **The rows of each 64 are mixed.** Ranks are evenly apart along the rows, and bricks are
+  laid in rows of their own: together those made diagonal stripes of missing ones. So
+  each cluster of a unit has its rows in another order, which can be turned around like
+  the rank itself. How many of each cluster stay is as even as before.
 - **Which copies stay follows from their rank,** `(row * step + turn) % rows`, and that
   can be turned around: the row of rank `i` is `(i - turn) * step_back % rows`. So the
   copies which stay are found without looking at the others, and no order is stored.
