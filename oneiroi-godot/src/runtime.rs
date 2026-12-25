@@ -314,6 +314,9 @@ impl Runtime {
             return;
         };
         self.stage.prepare(self.engine.executor(), &camera, size);
+        if Godot::singleton().is_editor_hint() {
+            self.stage.get_ready_to_pick();
+        }
     }
 
     /// The one which is looked through, and how many pixels it has.

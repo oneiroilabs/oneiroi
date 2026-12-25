@@ -52,7 +52,10 @@ fn pick_triangle(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> f32 {
     let against = all(weights >= vec3<f32>(0.0));
     let along = all(weights <= vec3<f32>(0.0));
     let sum = weights.x + weights.y + weights.z;
-    if ((!against && !along) || sum == 0.0) {
+    // Where a patch ends in a point, some have equal corners. Their weights are only what
+    // rounding leaves, which can have one sign, so the area has to be more than that.
+    let far = max(max(dot(a.xy, a.xy), dot(b.xy, b.xy)), dot(c.xy, c.xy));
+    if ((!against && !along) || abs(sum) <= 1e-6 * far) {
         return 0.0;
     }
     let seen = select(against, !against, pick_args.front == 1u);
@@ -73,6 +76,11 @@ fn cs_pick(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
         return;
     }
     let cell = at & ((1u << pick.size) - 1u);
+    // Read before the corners: behind them, the place was wrong with D3D12 on an RX 7800 XT,
+    // though both numbers were right.
+    let start = piece_texel(pick.size);
+    let copy = piece_texel(PIECE_WIDTH + (start.x + piece) * PIECE_TEXELS + 1u).y;
+    let place = pick_args.first + copy / start.y;
     var corners: array<vec4<f32>, 4>;
     for (var corner = 0u; corner < 4u; corner++) {
         let vertex = piece_vertex(pick.size, piece, cell, corner);
@@ -85,7 +93,5 @@ fn cs_pick(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
     if (depth <= 0.0) {
         return;
     }
-    let start = piece_texel(pick.size);
-    let copy = piece_texel(PIECE_WIDTH + (start.x + piece) * PIECE_TEXELS + 1u).y;
-    atomicMax(&pick_hits[pick_args.first + copy / start.y], bitcast<u32>(depth));
+    atomicMax(&pick_hits[place], bitcast<u32>(depth));
 }

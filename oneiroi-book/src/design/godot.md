@@ -272,13 +272,23 @@ Nothing else which is drawn is read back, and this needs a reason, as we have
 
 - It is one word for each place, the depth of the closest hit. Which place it is and
   where that is in the world follow from it on the CPU.
-- It happens once for a click in the editor. Without one nothing is dispatched, and the
-  passes are not even compiled, so games never have them.
+- It happens once for a click in the editor. Without one nothing is dispatched, and games
+  don't even compile the passes. The editor does that when a type is first seen, one for
+  each frame: at the first click it took 100 ms with Vulkan and 180 ms with D3D12, in a debug build
+  with the meadow on an RX 7800 XT. A click takes 0.3 to 0.5 ms and its answer comes after 5 to 7 ms.
 - Nothing waits for it. Godot copies the words within the frame and hands them over some
   frames later, and the selection changes then.
 
 As the RDNA Performance Guide says, all groups are tested side by side with a single barrier
 after the counts, and each size of pieces fills its own workgroups, so hardly any threads are empty.
+
+Two things only a real card showed, not Mesa's software driver:
+
+- Where a patch ends in a point it has triangles whose corners are all the same. With what
+  rounding leaves of their area they were hit anywhere on the screen, so an area has to be
+  more than that.
+- With D3D12 the place of a hit was wrong while it was read behind the corners. Read before
+  them it is right. Both numbers it is made of were right each time, so this is most likely the compiler.
 
 Limits:
 

@@ -494,6 +494,12 @@ impl SurfaceStage {
         }
     }
 
+    /// For each frame of an editor, so that not the first [`SurfaceStage::pick`] has to wait
+    /// for what is compiled.
+    pub fn get_ready_to_pick(&mut self) {
+        self.picker.get_ready(&mut self.rd, &self.groups);
+    }
+
     /// Finds what is drawn at `at` in the picture of `camera` and hands the closest to
     /// `found` some frames later, with where in the world it was hit. Lines are not found.
     ///

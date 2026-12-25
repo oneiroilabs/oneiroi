@@ -29,8 +29,8 @@ pub(super) struct Point {
     pub ndc: Vec2,
 }
 
-/// The passes for each type, and whether the view makes its copies. They are made the first
-/// time something of it is clicked at, so a game never has them.
+/// The passes for each type, and whether the view makes its copies. The editor makes them
+/// ahead of the first click, a game never has them.
 #[derive(Default)]
 pub(super) struct Picker {
     passes: HashMap<(&'static str, bool), Option<[Pass; 2]>>,
@@ -64,6 +64,19 @@ impl Picker {
                 .inspect_err(|error| godot_error!("oneiroi: {error}"))
                 .ok()
         })
+    }
+
+    /// Makes the passes for one type of `groups` which has none yet, as each takes long
+    /// enough to be felt.
+    pub fn get_ready(&mut self, rd: &mut Gd<RenderingDevice>, groups: &[Group]) {
+        let drawn = groups.iter().filter_map(Group::drawn_by_camera);
+        let mut missing = drawn.filter(|drawn| {
+            let known = (drawn.drawable.ty.name, drawn.rows.is_some());
+            !self.passes.contains_key(&known)
+        });
+        if let Some(drawn) = missing.next() {
+            self.passes(rd, &drawn.drawable, drawn.rows.is_some());
+        }
     }
 
     /// See [`SurfaceStage::pick`](super::SurfaceStage::pick), of those of `seen`.
