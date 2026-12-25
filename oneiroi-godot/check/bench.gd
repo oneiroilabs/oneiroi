@@ -2,7 +2,9 @@ extends SceneTree
 # Times one scene and prints medians in ms, for the same spheres, camera and
 # sun as `light_bench` of oneiroi-bevy. For benchmarks/godot.md.
 #   Godot --path check --gpu-profile --disable-vsync --script bench.gd -- <scene> <who> <count> <shadows|sun> <still|moving|nodes> [picture.png]
-# scene: sphere, colored (each in a color of its own), fence, palace or meadow. who: ours (an OneiroiInstance each), meshes
+# scene: sphere, colored (each in a color of its own), fence, palace or meadow. Or
+# forest<trees a side>-<view> and city<districts a side>-<view>, looked at from as far as in
+# `copies_bench` of oneiroi-bevy: overview, across, close or inside. who: ours (an OneiroiInstance each), meshes
 # (a MeshInstance3D each, spheres only) or none (what Godot needs without them). moving:
 # the camera does a little, so the detail is found anew in every frame. nodes: all of
 # them do.
@@ -17,11 +19,19 @@ func median(values: Array) -> float:
 func color_of(index: int) -> Color:
 	return Color.from_hsv(fmod(index * 0.618, 1.0), 0.6, 0.8)
 
+# Where `overview`, `across`, `close` and `inside` look from, for something as large as `radius`.
+func eye_of(view: String, middle: Vector3, radius: float) -> Vector3:
+	var at = {"overview": [2.2, 0.45], "across": [1.2, 0.06], "close": [0.5, 0.2], "inside": [40 / radius, 0.3]}[view]
+	return middle + radius * at[0] * Vector3(cos(at[1]) * sin(0.6), sin(at[1]), cos(at[1]) * cos(0.6))
+
 func _init():
 	var a = OS.get_cmdline_user_args()
+	var of := a[0].split("-")
+	var scene := of[0].rstrip("0123456789")
+	var number := float(of[0].trim_prefix(scene))
 	var count := int(a[2])
 	var side := ceilf(sqrt(count))
-	var spacing := {"sphere": 2.5, "colored": 2.5, "fence": 6.0, "palace": 60.0, "meadow": 60.0}[a[0]] as float
+	var spacing := {"sphere": 2.5, "colored": 2.5, "fence": 6.0, "palace": 60.0, "meadow": 60.0}.get(a[0], 0.0) as float
 	# In a viewport of its own, so the size of the screen doesn't matter.
 	var view := SubViewport.new()
 	view.size = Vector2i(2560, 1440)
@@ -44,9 +54,13 @@ func _init():
 	sun.look_at_from_position(Vector3(2, 3, 2), Vector3.ZERO)
 	var camera := Camera3D.new()
 	camera.fov = 45
-	camera.far = 1000
+	camera.far = 1000 if of.size() == 1 else 100000
 	view.add_child(camera)
-	if a[0] == "palace":
+	if of.size() > 1:
+		var middle := Vector3(0, 1.37 if scene == "forest" else 7.0, 0)
+		var radius := number * (9.8 if scene == "forest" else 136.0)
+		camera.look_at_from_position(eye_of(of[1], middle, radius), middle)
+	elif a[0] == "palace":
 		camera.look_at_from_position(Vector3(6, 5, 16), Vector3(0, 3, 0))
 	elif a[0] == "meadow":
 		camera.look_at_from_position(Vector3(8, 5, 12), Vector3.ZERO)
@@ -64,12 +78,13 @@ func _init():
 	var shown := []
 	var moved := []
 	if a[1] == "ours":
-		var library = ClassDB.class_call_static("OneiroiCheck", "example", a[0])
+		var library = ClassDB.class_call_static("OneiroiCheck", "example", "city" if scene == "city" else of[0])
 		for at in places:
 			var node: Node3D = ClassDB.instantiate("OneiroiInstance")
 			node.library = library
 			node.position = at
 			if a[0] == "colored": node.set("parameters/color", color_of(shown.size()))
+			if scene == "city": node.set("parameters/districts", int(number))
 			view.add_child(node)
 			shown.append(node)
 			moved.append(node)
@@ -128,6 +143,7 @@ func _init():
 	var pieces := Vector4i.ZERO
 	# Those which look alike are drawn as one, and each counts all of them.
 	if shown: pieces = shown[0].drawn()
+	print("BENCH   video memory %.1f MiB" % (RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED) / 1048576.0))
 	print("BENCH   pieces %d, triangles of ours %d, of the shadows %d and %d" % [pieces.x, pieces.y, pieces.z, pieces.w])
 	if a.size() > 5: view.get_texture().get_image().save_png(a[5])
 	view.queue_free()
