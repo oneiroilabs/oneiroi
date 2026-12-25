@@ -22,18 +22,8 @@ idea which looks new may have been measured already.
 
 ## Words
 
-Each word means one thing in the code:
-
-| Word | Means |
-|---|---|
-| Instance | A running program with parameters of its own |
-| Copy | A shape put somewhere else, as Instance on Points makes them |
-| Piece | What a patch is cut into to draw it |
-| Chunk | A share of work for a thread |
-| Slice | The inputs of a join from one to another |
-| Kind | What people see a type as, like a curve |
-
-Names artists see, and names in saved graphs, stay as they are.
+Each term means one thing, in the code and in the book. All of them are defined in
+[Terminology](./terminology.md), and a new one is approved before it is used.
 
 ## Writing decisions down
 
@@ -53,6 +43,7 @@ made, and only compare within their own table.
 
 | Page | About |
 |---|---|
+| [Terminology](./terminology.md) | What each term means, and how a new one is added |
 | [Crates](./crates.md) | What hosts depend on, and how the engine is split |
 | [Files](./files.md) | Saving and loading graphs, and running what was loaded |
 | [Bevy](./bevy.md) | How a renderer of another engine draws our surfaces |
