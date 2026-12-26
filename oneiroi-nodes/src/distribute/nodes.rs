@@ -563,7 +563,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
         meta.add_type(TypeMeta {
             name: <Distributed<D> as DataType>::NAME,
             label: format!("Points on {}", D::META.label).leak(),
-            kind: crate::curve::EvaluatedFrame::META.kind,
+            kind: crate::curve::Pose::META.kind,
             note: "",
             many: true,
             doc: "Points spread over a shape, kept as how to make them: the shape, \

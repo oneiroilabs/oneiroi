@@ -43,7 +43,7 @@ a level, not once for each: with 256 fences and as many palaces that was 1024 wa
   and a backend may run joins of one list at the same time. wgpu hid this, as it
   puts a barrier between all dispatches. Others would read what is not there yet.
 - **Passes:** a level is one compute pass per stage. Kernels have stages where
-  one reads what the one before wrote, like carrying the frame along a curve.
+  one reads what the one before wrote, like carrying the pose along a curve.
 - **Submits:** a flush is handed over once, after all of its work lists. Joins
   of the same depth run after the same list, so many joins side by side do not
   split the work up.
@@ -141,6 +141,6 @@ the scales to find the longest.
 
 ## Open
 
-NURBS and Polyline carry their frame by walking over all segments before it, so
+NURBS and Polyline carry their pose by walking over all segments before it, so
 their time on the GPU grows with the square of the points. A parallel scan would
 fix both.

@@ -6,20 +6,20 @@ use oneiroi_core::{
     types::{Bounds, DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
-use super::{Frame, corners, turn};
+use super::{PrimitivePose, corners, turn};
 use crate::{
     instance::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
 
-/// A torus around the `y` axis of its frame, lying in its `x`-`z` plane:
+/// A torus around the `y` axis of its pose, lying in its `x`-`z` plane:
 /// a tube of radius `minor` around a ring of radius `major`. One element,
 /// `u` once around the ring, starting at `z` and turning towards `x`, and
 /// `v` once around the tube, starting outside and turning down.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct Torus {
-    frame: Frame,
+    pose: PrimitivePose,
     major: f32,
     minor: f32,
 }
@@ -28,22 +28,18 @@ impl Torus {
     /// A torus around the origin. Radii below `0` are their size.
     pub fn new(major: f32, minor: f32) -> Self {
         Self {
-            frame: Frame::IDENTITY,
+            pose: PrimitivePose::IDENTITY,
             major: major.abs(),
             minor: minor.abs(),
         }
     }
 
-    pub fn at(frame: Frame, major: f32, minor: f32) -> Self {
-        Self {
-            frame,
-            major,
-            minor,
-        }
+    pub fn at(pose: PrimitivePose, major: f32, minor: f32) -> Self {
+        Self { pose, major, minor }
     }
 
-    pub fn frame(&self) -> &Frame {
-        &self.frame
+    pub fn pose(&self) -> &PrimitivePose {
+        &self.pose
     }
 
     /// The radius of the ring, and of the tube around it.
@@ -54,7 +50,7 @@ impl Torus {
     /// Where `point` is relative to the torus: `0` on it, below inside
     /// and above outside. Its gradient is the direction of the normal.
     pub fn implicit(&self, point: Vec3) -> f32 {
-        let local = self.frame.rotation().inverse() * (point - self.frame.origin);
+        let local = self.pose.rotation().inverse() * (point - self.pose.origin);
         let ring = Vec2::new(local.x, local.z).length() - self.major.abs();
         ring * ring + local.y * local.y - self.minor * self.minor
     }
@@ -93,12 +89,12 @@ impl Surface for Torus {
         let local =
             outwards * (self.major + self.minor * tube_cos) - Vec3::Y * (self.minor * tube_sin);
         let normal = outwards * tube_cos - Vec3::Y * tube_sin;
-        (self.frame.point(local), self.frame.direction(normal))
+        (self.pose.point(local), self.pose.direction(normal))
     }
 
     /// Exact: the box around the ring, and the tube all around that.
     fn extent(&self) -> (Vec3, Vec3) {
-        let (center, half) = self.frame.disc_extent(Vec3::ZERO, self.major);
+        let (center, half) = self.pose.disc_extent(Vec3::ZERO, self.major);
         corners((center, half + Vec3::splat(self.minor.abs())))
     }
 
@@ -120,7 +116,7 @@ impl Surface for Torus {
     /// other: cut into as many pieces as it needs up close.
     const SPLIT: bool = true;
 
-    const WGSL: &'static str = concat!(include_str!("frame.wgsl"), include_str!("torus.wgsl"));
+    const WGSL: &'static str = concat!(include_str!("primitive.wgsl"), include_str!("torus.wgsl"));
 }
 
 impl Shape for Torus {
@@ -138,7 +134,7 @@ impl Shape for Torus {
 impl Placeable for Torus {
     fn placed(&self, place: &Placement) -> Self {
         Self {
-            frame: self.frame.placed(place),
+            pose: self.pose.placed(place),
             major: self.major * place.scale,
             minor: self.minor * place.scale,
         }
@@ -150,8 +146,8 @@ alias Shape = Torus;
 
 fn placed(value: Shape, place: Placement) -> Shape {
     return Torus(
-        frame_rotation_placed(value.rotation, place),
-        frame_origin_placed(value.origin, place),
+        pose_rotation_placed(value.rotation, place),
+        pose_origin_placed(value.origin, place),
         value.major * place.scale,
         value.minor * place.scale,
     );

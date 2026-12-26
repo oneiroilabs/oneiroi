@@ -25,7 +25,7 @@ because it is woken from outside.
 
 - Values are calculated in `Vec3A` and `Vec4`, but stored as `Vec3` and
   `[f32; 4]`.
-- Frames along curves turn the normal directly instead of building a quaternion.
+- Poses along curves turn the normal directly instead of building a quaternion.
   It is only used where two tangents are almost opposite.
 - Measuring a segment evaluates eight samples at once, in two registers of
   four, which every supported CPU has.

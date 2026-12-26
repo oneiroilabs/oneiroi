@@ -32,7 +32,7 @@ describe_trait! {
 /// or turned into a [mesh](MESH).
 pub trait Surface: DataType + Send + Sync {
     /// What all points at one `u` share, worked out once for all of them:
-    /// a ring of a sweep is one frame of its spine, whatever `v` is.
+    /// a ring of a sweep is one pose of its spine, whatever `v` is.
     type Row: Copy;
 
     /// The [`Surface::Row`] at `u` along the patch.

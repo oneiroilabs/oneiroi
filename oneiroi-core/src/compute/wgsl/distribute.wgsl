@@ -5,9 +5,9 @@
 //
 // Before this: `DISTRIBUTE_DIMS`, and of the element at `index`
 // `fn distribute_position(index: u32, p: vec3<f32>) -> vec3<f32>` and
-// `fn distribute_frame(index: u32, p: vec3<f32>) -> DistributeFrame`.
+// `fn distribute_pose(index: u32, p: vec3<f32>) -> DistributePose`.
 
-struct DistributeFrame {
+struct DistributePose {
     position: vec3<f32>,
     tangent: vec3<f32>,
     normal: vec3<f32>,

@@ -337,7 +337,7 @@ impl Meadow {
                     recipe,
                 },
                 scale: 1.0,
-                align: Align::Frame as u32,
+                align: Align::Pose as u32,
                 random_scale: 0.0,
                 random_turn: 0.0,
                 seed: 0,

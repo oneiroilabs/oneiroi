@@ -388,14 +388,14 @@ fn alike<S: Surface + Distributable>(
                     only_gpu += 1;
                     continue;
                 };
-                let frame = oneiroi_nodes::curve::nurbs::MovingFrame::from(reference.frame);
-                let off = frame.position.distance(point.position) / size;
+                let pose = reference.pose;
+                let off = pose.position.distance(point.position) / size;
                 assert!(
                     off < 1e-4,
                     "{what}: {:?} is {off:e} of the size off",
                     point.id
                 );
-                let turned = frame.normal.distance(point.normal);
+                let turned = pose.normal.distance(point.normal);
                 assert!(
                     turned < 1e-3,
                     "{what}: the normal of {:?} turned {turned:e}",

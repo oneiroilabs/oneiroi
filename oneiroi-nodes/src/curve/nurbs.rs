@@ -29,12 +29,12 @@ const GAUSS_LANES: [f32; LANES] = {
 /// At most this many Newton steps find where a segment is how long.
 pub const NEWTON_STEPS: u32 = 8;
 
-/// How many double reflection steps carry the frame across one segment.
+/// How many double reflection steps carry the pose across one segment.
 /// With the start they make 32 samples of each segment, on the GPU as well.
 pub const RMF_STEPS: u32 = 31;
 
 /// A cubic segment of a curve, with what evaluating it needs kept next to its
-/// coefficients: the normal of the rotation minimizing frame at both ends, its
+/// coefficients: the normal of the rotation minimizing pose at both ends, its
 /// length, and the length of the curve up to its end.
 ///
 /// Plain floats, so it can live in the word pages of the store. The layout is
@@ -48,8 +48,8 @@ pub struct CurveSegment {
     length: f32,
     cumulative_length: f32,
 
-    /// The normal of the rotation minimizing frame at the start and at
-    /// the end, as it is: no frame has to be rebuilt to read them.
+    /// The normal of the rotation minimizing pose at the start and at
+    /// the end, as it is: no pose has to be rebuilt to read them.
     rmf_start_normal: [f32; 3],
     rmf_end_normal: [f32; 3],
 }
@@ -75,7 +75,7 @@ describe_type! {
     CurveSegment { label: "Curve", kind: Curve }
 }
 
-/// The normal a frame starts out with: at right angles to `tangent`, and to
+/// The normal a pose starts out with: at right angles to `tangent`, and to
 /// the axis the tangent is furthest from.
 fn reference_normal(tangent: Vec3) -> Vec3 {
     let abs_t = tangent.abs();
@@ -98,7 +98,7 @@ impl CurveSegment {
     }
 
     /// The straight segment from `start` to `end`, which runs as fast
-    /// everywhere. Its frame does not turn, so both normals are the one
+    /// everywhere. Its pose does not turn, so both normals are the one
     /// the direction is stored relative to. Where `start` is `end` it
     /// stands still there, with a length of `0` and no direction. The GPU
     /// makes it the same way for every edge, see `curve.polyline`.
@@ -143,7 +143,7 @@ impl CurveSegment {
     }
 
     /// The same segment turned by `rotation`, scaled by `scale` and then moved by
-    /// `offset`, all about the origin. Its frames turn along. `rotation` must not
+    /// `offset`, all about the origin. Its poses turn along. `rotation` must not
     /// scale or mirror.
     pub fn placed(&self, rotation: Mat3, scale: f32, offset: Vec3) -> Self {
         let mut placed = *self;
@@ -318,18 +318,18 @@ impl CurveSegment {
         u
     }
 
-    /// The rotation minimizing frame at `u` in `0..=1`.
+    /// The rotation minimizing pose at `u` in `0..=1`.
     ///
     /// Only the normals at both ends of the segment are stored. Each one is
     /// carried to `u` by the shortest rotation between the tangents and the
-    /// two results are blended, so the frame is defined for every `u` and
+    /// two results are blended, so the pose is defined for every `u` and
     /// never depends on how finely the segment gets tessellated.
-    pub fn frame(&self, u: f32) -> MovingFrame {
-        self.frame_and_velocity(u).0
+    pub fn pose(&self, u: f32) -> Pose {
+        self.pose_and_velocity(u).0
     }
 
-    /// The frame at `u` and the velocity there, out of one evaluation.
-    pub fn frame_and_velocity(&self, u: f32) -> (MovingFrame, Vec3) {
+    /// The pose at `u` and the velocity there, out of one evaluation.
+    pub fn pose_and_velocity(&self, u: f32) -> (Pose, Vec3) {
         let (position, velocity, tangent) = self.evaluate_wide(u);
 
         let (start_tangent, end_tangent) = self.end_tangents_wide();
@@ -342,13 +342,13 @@ impl CurveSegment {
             .unwrap_or_else(|| reference_normal(tangent.into()).into());
         let binormal = tangent.cross(normal).normalize_or_zero();
 
-        let frame = MovingFrame {
+        let pose = Pose {
             position: position.into(),
             tangent: tangent.into(),
             normal: normal.into(),
             binormal: binormal.into(),
         };
-        (frame, velocity.into())
+        (pose, velocity.into())
     }
 }
 
@@ -402,7 +402,7 @@ pub fn extract_segments(points: &[Vec4], knots: &[f32]) -> Vec<CurveSegment> {
 
 /// What a segment is on its own, before it is joined with the segments
 /// of its curve: its shape, its length, its tangents at both ends, and how
-/// the rotation minimizing frame turns from its start to its end.
+/// the rotation minimizing pose turns from its start to its end.
 ///
 /// Each is made without looking at any other, so all of them can be
 /// made at once. The GPU makes them in a pass of their own.
@@ -539,8 +539,8 @@ impl Transport {
 }
 
 /// The segments of a curve out of its unjoined ones, in order: how long the curve
-/// is up to the end of each, and the rotation minimizing frame at both of
-/// its ends. The frame starts out from `reference_normal`,
+/// is up to the end of each, and the rotation minimizing pose at both of
+/// its ends. The pose starts out from `reference_normal`,
 /// turns with the tangent where segments meet at a corner, and is carried
 /// across each segment by its transport.
 pub fn join(segments: &[UnjoinedSegment]) -> Vec<CurveSegment> {
@@ -585,12 +585,12 @@ pub fn polyline_edges(points: usize, closed: bool) -> usize {
 
 /// The straight edges of a polyline through `points`, one segment each,
 /// see [`polyline_edges`]. A point which repeats the one before it makes
-/// an edge of no length, which stands still and keeps the frame of the
+/// an edge of no length, which stands still and keeps the pose of the
 /// edge before it. The GPU makes them the same way, see `curve.polyline`.
 pub fn polyline_segments(points: &[Vec3], closed: bool) -> Vec<CurveSegment> {
     let count = polyline_edges(points.len(), closed);
     let edge = |index: usize| (points[index], points[(index + 1) % points.len()]);
-    // The frame starts at the first edge which heads somewhere.
+    // The pose starts at the first edge which heads somewhere.
     let mut tangent = (0..count)
         .map(|index| {
             let (start, end) = edge(index);
@@ -734,9 +734,9 @@ impl CubicNurbs {
         self.segments[index].evaluate(u).0
     }
 
-    pub fn frame(&self, t: f32) -> MovingFrame {
+    pub fn pose(&self, t: f32) -> Pose {
         let (index, u) = locate(self.segments.len(), t);
-        self.segments[index].frame(u)
+        self.segments[index].pose(u)
     }
 
     /// The `t` at which the curve is `distance` long.
@@ -752,18 +752,20 @@ impl CubicNurbs {
         (index as f32 + segment.u_at_distance(local_distance)) / self.segments.len() as f32
     }
 
-    /// `count` frames with the same distance along the curve between them.
-    pub fn sample_equidistant(&self, count: usize) -> Vec<MovingFrame> {
+    /// `count` poses with the same distance along the curve between them.
+    pub fn sample_equidistant(&self, count: usize) -> Vec<Pose> {
         let step = self.length() / count.saturating_sub(1).max(1) as f32;
         (0..count)
-            .map(|i| self.frame(self.t_at_distance(i as f32 * step)))
+            .map(|i| self.pose(self.t_at_distance(i as f32 * step)))
             .collect()
     }
 }
 
-/// A stable coordinate frame tracking a point along the NURBS spline.
-#[derive(Debug, Clone, Copy)]
-pub struct MovingFrame {
+/// A position and the way it is turned, in the layout of the WGSL struct
+/// with the same name.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+pub struct Pose {
     pub position: Vec3,
     pub tangent: Vec3,
     pub normal: Vec3,
@@ -945,15 +947,15 @@ mod tests {
         }
     }
 
-    /// The frame at either end of a segment has the normal it keeps, so
-    /// where two segments meet their frames agree.
+    /// The pose at either end of a segment has the normal it keeps, so
+    /// where two segments meet their poses agree.
     #[test]
-    fn frames_start_and_end_at_the_kept_normals() {
+    fn poses_start_and_end_at_the_kept_normals() {
         let curve = curve();
         let segments = curve.segments();
         for (index, segment) in segments.iter().enumerate() {
-            let start = segment.frame(0.0).normal;
-            let end = segment.frame(1.0).normal;
+            let start = segment.pose(0.0).normal;
+            let end = segment.pose(1.0).normal;
             assert!(
                 start.distance(Vec3::from_array(segment.rmf_start_normal)) < 1e-4,
                 "segment {index}"
@@ -964,7 +966,7 @@ mod tests {
             );
             if let Some(next) = segments.get(index + 1) {
                 assert!(
-                    end.distance(next.frame(0.0).normal) < 1e-4,
+                    end.distance(next.pose(0.0).normal) < 1e-4,
                     "between {index} and the next"
                 );
             }
@@ -1052,36 +1054,36 @@ mod tests {
     }
 
     #[test]
-    fn frames_are_orthonormal_and_continuous() {
+    fn poses_are_orthonormal_and_continuous() {
         let curve = curve();
         for segment in curve.segments() {
             for step in 0..=16 {
-                let frame = segment.frame(step as f32 / 16.0);
-                assert!((frame.normal.length() - 1.0).abs() < 1e-4);
-                assert!(frame.normal.dot(frame.tangent).abs() < 1e-4);
-                assert!(frame.binormal.distance(frame.tangent.cross(frame.normal)) < 1e-4);
+                let pose = segment.pose(step as f32 / 16.0);
+                assert!((pose.normal.length() - 1.0).abs() < 1e-4);
+                assert!(pose.normal.dot(pose.tangent).abs() < 1e-4);
+                assert!(pose.binormal.distance(pose.tangent.cross(pose.normal)) < 1e-4);
             }
         }
         for pair in curve.segments().windows(2) {
-            let (end, start) = (pair[0].frame(1.0), pair[1].frame(0.0));
+            let (end, start) = (pair[0].pose(1.0), pair[1].pose(0.0));
             assert!(end.position.distance(start.position) < 1e-4);
             assert!(end.normal.distance(start.normal) < 1e-3);
         }
     }
 
     #[test]
-    fn interpolated_frames_stay_close_to_the_walked_ones() {
+    fn interpolated_poses_stay_close_to_the_walked_ones() {
         let curve = curve();
         let mut worst: f32 = 0.0;
         for segment in curve.segments() {
             let (mut position, _, mut tangent) = segment.evaluate(0.0);
-            let mut normal = segment.frame(0.0).normal;
+            let mut normal = segment.pose(0.0).normal;
             for step in 1..=RMF_STEPS {
                 let u = step as f32 / RMF_STEPS as f32;
                 let (next_position, _, next_tangent) = segment.evaluate(u);
                 normal = double_reflection(position, tangent, next_position, next_tangent) * normal;
                 (position, tangent) = (next_position, next_tangent);
-                worst = worst.max(normal.angle_between(segment.frame(u).normal));
+                worst = worst.max(normal.angle_between(segment.pose(u).normal));
             }
         }
         assert!(worst.to_degrees() < 8.0, "{} degrees", worst.to_degrees());
@@ -1095,7 +1097,7 @@ mod tests {
             .collect();
         let flat = CubicNurbs::new(flat, clamped_uniform_knots(8));
         for step in 0..=50 {
-            assert!(flat.frame(step as f32 / 50.0).normal.z.abs() < 1e-3);
+            assert!(flat.pose(step as f32 / 50.0).normal.z.abs() < 1e-3);
         }
     }
 
@@ -1108,8 +1110,8 @@ mod tests {
         assert!(corner.evaluate(0.5).distance(points()[3].xyz()) < 1e-4);
 
         let (end, start) = (
-            corner.segments()[0].frame(1.0),
-            corner.segments()[1].frame(0.0),
+            corner.segments()[0].pose(1.0),
+            corner.segments()[1].pose(0.0),
         );
         assert!(start.normal.dot(start.tangent).abs() < 1e-4);
         assert!(end.normal.dot(end.tangent).abs() < 1e-4);
@@ -1129,7 +1131,7 @@ mod tests {
             for step in 0..=8 {
                 let u = step as f32 / 8.0;
                 assert!((moved.evaluate(u).0 - segment.evaluate(u).0 - offset).length() < 1e-4);
-                assert!(moved.frame(u).normal.distance(segment.frame(u).normal) < 1e-4);
+                assert!(moved.pose(u).normal.distance(segment.pose(u).normal) < 1e-4);
             }
             assert_eq!(moved.length(), segment.length());
         }

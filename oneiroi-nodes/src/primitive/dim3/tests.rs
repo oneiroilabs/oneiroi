@@ -9,8 +9,8 @@ use crate::{
 
 /// Turned and moved somewhere awkward, so that nothing holds only because
 /// a primitive is around the origin.
-fn awkward() -> Frame {
-    Frame {
+fn awkward() -> PrimitivePose {
+    PrimitivePose {
         rotation: Quat::from_euler(glam::EulerRot::XYZ, 0.4, -1.1, 2.3).to_array(),
         origin: Vec3::new(3.0, -2.0, 0.5),
     }
@@ -29,9 +29,9 @@ fn grid<S: Surface>(patch: &S, steps: usize) -> Vec<(f32, f32, Vec3, Vec3)> {
         .collect()
 }
 
-/// Where `point` is in `frame`, around its origin and not turned.
-fn local(frame: &Frame, point: Vec3) -> Vec3 {
-    frame.rotation().inverse() * (point - frame.origin)
+/// Where `point` is in `pose`, around its origin and not turned.
+fn local(pose: &PrimitivePose, point: Vec3) -> Vec3 {
+    pose.rotation().inverse() * (point - pose.origin)
 }
 
 /// The gradient of `f` at `point`, by central differences.
@@ -91,7 +91,7 @@ fn torus_face(torus: Torus) -> Face {
         // The implicit form of the torus grows like the square of the
         // distance; its square root is the distance itself.
         implicit: Box::new(move |point| {
-            let local = local(torus.frame(), point);
+            let local = local(torus.pose(), point);
             let ring = Vec2::new(local.x, local.z).length() - major;
             Vec2::new(ring, local.y).length() - minor
         }),
@@ -100,12 +100,12 @@ fn torus_face(torus: Torus) -> Face {
     }
 }
 
-/// Face `face` of something round on `frame`.
-fn round_face(frame: Frame, bottom: f32, top: f32, height: f32, face: round::Face) -> Face {
+/// Face `face` of something round on `pose`.
+fn round_face(pose: PrimitivePose, bottom: f32, top: f32, height: f32, face: round::Face) -> Face {
     let size = bottom.max(top).max(height);
     let slack = 1e-4 * size;
     let radial = move |point: Vec3| {
-        let local = local(&frame, point);
+        let local = local(&pose, point);
         (Vec2::new(local.x, local.z).length(), local.y)
     };
     match face {
@@ -137,20 +137,20 @@ fn round_face(frame: Frame, bottom: f32, top: f32, height: f32, face: round::Fac
 
 fn cylinder_face(cylinder: Cylinder) -> Face {
     let (r, h) = (cylinder.radius(), cylinder.height());
-    round_face(*cylinder.frame(), r, r, h, cylinder.face())
+    round_face(*cylinder.pose(), r, r, h, cylinder.face())
 }
 
 fn cone_face(cone: Cone) -> Face {
     let (bottom, top, height) = cone.sizes();
-    round_face(*cone.frame(), bottom, top, height, cone.face())
+    round_face(*cone.pose(), bottom, top, height, cone.face())
 }
 
 fn disk_face(disk: Disk) -> Face {
-    let (frame, radius) = (*disk.frame(), disk.radius());
+    let (pose, radius) = (*disk.pose(), disk.radius());
     Face {
-        implicit: Box::new(move |point| local(&frame, point).y),
+        implicit: Box::new(move |point| local(&pose, point).y),
         covers: Box::new(move |point| {
-            let local = local(&frame, point);
+            let local = local(&pose, point);
             Vec2::new(local.x, local.z).length() < radius * (1.0 + 1e-4)
         }),
         size: radius,
@@ -158,11 +158,11 @@ fn disk_face(disk: Disk) -> Face {
 }
 
 fn plane_face(plane: Plane) -> Face {
-    let (frame, half) = (*plane.frame(), plane.size() * 0.5);
+    let (pose, half) = (*plane.pose(), plane.size() * 0.5);
     Face {
-        implicit: Box::new(move |point| local(&frame, point).y),
+        implicit: Box::new(move |point| local(&pose, point).y),
         covers: Box::new(move |point| {
-            let local = local(&frame, point);
+            let local = local(&pose, point);
             local.x.abs() <= half.x * (1.0 + 1e-4) && local.z.abs() <= half.y * (1.0 + 1e-4)
         }),
         size: half.max_element(),
