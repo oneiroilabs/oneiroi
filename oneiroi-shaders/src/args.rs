@@ -83,6 +83,9 @@ pub struct CopyArgs {
     pub _padding: [u32; 3],
     /// Where it is looked at from, see [`eye_of`](crate::eye_of).
     pub eye: [f32; 4],
+    /// The middle of the shape, which stays where it is when a copy is enlarged to stand
+    /// for others: `w` is not used. Its origin for shapes of several groups.
+    pub middle: [f32; 4],
 }
 
 /// Where one of the [placed](oneiroi_core::node::Drawable::placed) values is.

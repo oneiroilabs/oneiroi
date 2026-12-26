@@ -37,6 +37,8 @@ struct CopyArgs {
     // `quad.wgsl`, and where all of it is looked at from.
     quads: u32,
     eye: vec4<f32>,
+    // The middle of the shape, around which a copy is enlarged.
+    middle: vec4<f32>,
 }
 
 @group(0) @binding(3) var<storage, read> copy_rows: array<u32>;
@@ -58,4 +60,11 @@ fn copy_at(index: u32) -> u32 {
 // How many times its size that copy is drawn at.
 fn copy_size(index: u32) -> f32 {
     return bitcast<f32>(visible_copies[VISIBLE_HEADER + 1u + index / copy_args.slots * 2u]);
+}
+
+// How far to move a shape before it is made `size` times as large, so that its middle
+// stays where it is: around its origin, what is far from that would move away, like a
+// chimney from its house.
+fn copy_shift(size: f32) -> vec3<f32> {
+    return copy_args.middle.xyz * (1.0 / size - 1.0);
 }

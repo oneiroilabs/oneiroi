@@ -416,6 +416,7 @@ impl Group {
             quads: 0,
             _padding: [0; 3],
             eye: [0.0; 4],
+            middle: [0.0; 4],
         };
         let surfaces = self.surfaces.iter_mut().flatten().enumerate();
         for (at, surface) in surfaces {
