@@ -97,7 +97,7 @@ mod tests {
     struct Device {
         /// Milliseconds at the full clock which no detail changes.
         fixed: f32,
-        /// Milliseconds at the full clock without strain. Falls with the pixels a copy
+        /// Milliseconds at the full clock without strain. Falls with the pixels a reference
         /// is measured in, as it does for a forest.
         detail: f32,
         /// Milliseconds between two frames.

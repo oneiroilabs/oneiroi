@@ -1,13 +1,13 @@
-//! The steps small copies are drawn with, every patch of a copy the same.
+//! The steps small references are drawn with, every patch of a reference the same.
 //!
 //! Finding the detail of each patch takes a graphics card about 7 ns, far more
 //! than drawing the few triangles of a small one. So the culling picks a grid
-//! of steps for a whole copy, out of a few which are known to be fine enough up
-//! to some size, and only copies which are larger have their patches looked at.
+//! of steps for a whole reference, out of a few which are known to be fine enough up
+//! to some size, and only references which are larger have their patches looked at.
 
 use oneiroi_core::node::PatchDetail;
 
-use super::{COPY_STRIPS, LOD_GRID_CELLS, LOD_GRIDS, MOST_GRIDS, PIECE_GRIDS};
+use super::{LOD_GRID_CELLS, LOD_GRIDS, MOST_GRIDS, PIECE_GRIDS, REFERENCE_STRIPS};
 
 const GRIDS: usize = LOD_GRIDS as usize;
 
@@ -15,22 +15,22 @@ const GRIDS: usize = LOD_GRIDS as usize;
 pub const NO_GRIDS: [f32; MOST_GRIDS] = [-1.0; MOST_GRIDS];
 
 /// A shape with more patches than that is looked at patch by patch however
-/// small it is: there are few copies of it, and some of it may be out of view.
+/// small it is: there are few references to it, and some of it may be out of view.
 const MOST_SLOTS: u32 = 1 << 14;
 
-/// The next grid is not worth a list if it does not hold for copies this much
+/// The next grid is not worth a list if it does not hold for references this much
 /// larger than the one before.
 const LEAST_GAIN: f32 = 2.0;
 
 /// What looking at a patch costs, in cells which could be drawn instead.
 const LOOK_CELLS: f32 = 25.0;
 
-/// Copies up to so many pixels across are drawn as a single quad each, if there is one
-/// for their shape. From 12 to 24 pixels on hardly any copy is left which costs much,
+/// References up to so many pixels across are drawn as a single quad each, if there is one
+/// for their shape. From 12 to 24 pixels on hardly any reference is left which costs much,
 /// and quads begin to show: see the design of drawing in the book.
 const QUAD_PIXELS: f32 = 12.0;
 
-/// A grid of steps, and how large a copy it is fine enough for.
+/// A grid of steps, and how large a reference it is fine enough for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grid {
     /// Steps along and across every patch.
@@ -39,7 +39,7 @@ pub struct Grid {
     pub scale: f32,
 }
 
-/// What a view draws small copies with, from few steps to many.
+/// What a view draws small references with, from few steps to many.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grids {
     /// Where there are fewer, the last one is there again.
@@ -47,12 +47,12 @@ pub struct Grids {
     /// Whether the triangles go around the other way than the grid does. Of no
     /// meaning where both sides are drawn.
     pub mirrored: bool,
-    /// Whether the first grid is a single quad for each copy instead, see
+    /// Whether the first grid is a single quad for each reference instead, see
     /// [`ShapeQuad`](oneiroi_core::node::ShapeQuad).
     pub quads: bool,
 }
 
-/// How large a copy may be for `steps` to be no more than `error` pixels off:
+/// How large a reference may be for `steps` to be no more than `error` pixels off:
 /// for as many as `lod_look` of the shaders would ask for at most.
 fn finest_scale(detail: &PatchDetail, steps: [u32; 2], error: f32) -> f32 {
     let steps = steps.map(|steps| steps as f32);
@@ -79,8 +79,8 @@ pub enum GridChoice {
     /// Up to [`LOD_GRIDS`], each with twice the steps of the one before or more. All steps
     /// are powers of two.
     Doubled,
-    /// Up to [`PIECE_GRIDS`] with any of the steps of [`COPY_STRIPS`]: those which take
-    /// the fewest cells for copies spread evenly over the ground around the camera. The
+    /// Up to [`PIECE_GRIDS`] with any of the steps of [`REFERENCE_STRIPS`]: those which take
+    /// the fewest cells for references spread evenly over the ground around the camera. The
     /// farthest ones have `smallest` pixels for a unit of the shape, and the closest which
     /// are drawn as a whole `largest`.
     Spread { smallest: f32, largest: f32 },
@@ -93,7 +93,7 @@ pub struct GridsFor {
     pub error: f32,
     /// How many steps a patch can have each way.
     pub most_steps: u32,
-    /// How many cells all patches of a copy can have together.
+    /// How many cells all patches of a reference can have together.
     pub most_cells: u32,
     /// Whether only the front is drawn.
     pub one_sided: bool,
@@ -106,11 +106,11 @@ impl Grid {
     }
 }
 
-/// All grids with the steps of [`COPY_STRIPS`] which hold for larger copies than any with
+/// All grids with the steps of [`REFERENCE_STRIPS`] which hold for larger references than any with
 /// as few cells, from few to many.
 fn worth_having(detail: &PatchDetail, error: f32, most_cells: u32) -> Vec<Grid> {
-    let ways = COPY_STRIPS.into_iter();
-    let all = ways.flat_map(|along| COPY_STRIPS.map(|across| [along, across]));
+    let ways = REFERENCE_STRIPS.into_iter();
+    let all = ways.flat_map(|along| REFERENCE_STRIPS.map(|across| [along, across]));
     let mut grids: Vec<_> = all
         .filter(|[along, across]| {
             let enough = *along >= detail.least[0] && *across >= detail.least[1];
@@ -136,12 +136,12 @@ fn worth_having(detail: &PatchDetail, error: f32, most_cells: u32) -> Vec<Grid> 
 }
 
 impl Grids {
-    /// The grids for copies of a shape of `groups` with this `detail`, unless its patches
+    /// The grids for references to a shape of `groups` with this `detail`, unless its patches
     /// are better looked at one by one.
     pub fn new(detail: &PatchDetail, groups: Groups, wanted: GridsFor) -> Option<Self> {
         // Which way round is only known for all of them at once.
         let one_way = !wanted.one_sided || detail.mirrored.is_some();
-        // Every copy is drawn as if its group was the longest one: that is only
+        // Every reference is drawn as if its group was the longest one: that is only
         // cheap where they are about as long.
         let places = u64::from(groups.slots) * u64::from(groups.count.max(1));
         let full = u64::from(groups.elements) * 2 >= places;
@@ -175,7 +175,7 @@ impl Grids {
         [smallest, largest]: [f32; 2],
     ) -> Option<Self> {
         let grids = worth_having(detail, error, most_cells);
-        // `least[at]`: what copies cost which are too large for the grid before `at`, with
+        // `least[at]`: what references cost which are too large for the grid before `at`, with
         // as many more grids as there were rounds, and which of them is the next. Without
         // any more, their patches are looked at and drawn with about as many cells as the
         // last grid has.
@@ -183,22 +183,22 @@ impl Grids {
             0 => smallest,
             at => grids[at - 1].scale.max(smallest),
         };
-        // Farther copies are smaller and more, so of those which are at least `scale` there
+        // Farther references are smaller and more, so of those which are at least `scale` there
         // are about as many as this.
-        let copies = |scale: f32| match scale < largest {
+        let references = |scale: f32| match scale < largest {
             true => scale.powi(-2),
             false => 0.0,
         };
         let looked = |at: usize| match at {
             0 => f32::INFINITY,
-            at => (LOOK_CELLS + grids[at - 1].cells()) * copies(before(at)),
+            at => (LOOK_CELLS + grids[at - 1].cells()) * references(before(at)),
         };
         let none = |at: usize| (looked(at), usize::MAX);
         let mut rounds = vec![(0..=grids.len()).map(none).collect::<Vec<_>>()];
         for round in 0..PIECE_GRIDS as usize {
             let least = |at: usize| {
                 let with = |next: usize| {
-                    let drawn = copies(before(at)) - copies(before(next + 1));
+                    let drawn = references(before(at)) - references(before(next + 1));
                     (
                         grids[next].cells() * drawn + rounds[round][next + 1].0,
                         next,
@@ -256,7 +256,7 @@ impl Grids {
         Self::made_of(&grids, detail)
     }
 
-    /// The same, but copies of a shape of `radius` up to [`QUAD_PIXELS`] across are
+    /// The same, but references to a shape of `radius` up to [`QUAD_PIXELS`] across are
     /// quads. They take the list of the first grid, so nothing else has to know: what
     /// is larger gets the coarsest grid which is fine enough beyond them, and the
     /// last one.
@@ -295,7 +295,7 @@ impl Grids {
         self.grids.map(|grid| grid.scale)
     }
 
-    /// [`CopyArgs::grids`](super::CopyArgs::grids).
+    /// [`ReferenceArgs::grids`](super::ReferenceArgs::grids).
     pub fn steps(&self) -> [u32; MOST_GRIDS] {
         self.grids.map(|grid| grid.steps[0] | grid.steps[1] << 16)
     }
@@ -381,17 +381,17 @@ mod tests {
         for detail in [LEAF, twisted, crossed, round] {
             for smallest in [1.0, 100.0] {
                 let all = worth_having(&detail, 0.5, LOD_GRID_CELLS);
-                // What all copies take with these, as `Grids::spread` has it.
+                // What all references take with these, as `Grids::spread` has it.
                 let cost = |grids: &[Grid]| {
-                    let copies = |scale: f32| scale.max(smallest).powi(-2);
+                    let references = |scale: f32| scale.max(smallest).powi(-2);
                     let mut from = smallest;
                     let mut cost = 0.0;
                     for grid in grids {
-                        cost += grid.cells() * (copies(from) - copies(grid.scale));
+                        cost += grid.cells() * (references(from) - references(grid.scale));
                         from = grid.scale;
                     }
                     let last = grids.last().map_or(f32::INFINITY, Grid::cells);
-                    cost + (LOOK_CELLS + last) * copies(from)
+                    cost + (LOOK_CELLS + last) * references(from)
                 };
                 let least = (1u32..1 << all.len())
                     .filter(|picked| picked.count_ones() <= PIECE_GRIDS)
@@ -423,12 +423,12 @@ mod tests {
     }
 
     #[test]
-    fn spread_grids_leave_out_what_no_copy_is_large_enough_for() {
+    fn spread_grids_leave_out_what_no_reference_is_large_enough_for() {
         let spread =
             |detail, largest| Grids::spread(detail, 0.5, LOD_GRID_CELLS, [1.0, largest]).unwrap();
         let all = spread(&LEAF, f32::INFINITY);
         assert_eq!(all.count(), PIECE_GRIDS);
-        // Copies up to where the first grid is enough need no other.
+        // References up to where the first grid is enough need no other.
         let first = worth_having(&LEAF, 0.5, LOD_GRID_CELLS)[0];
         let one = spread(&LEAF, first.scale);
         assert_eq!((one.count(), one.grids[0]), (1, first));
@@ -449,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn copies_too_large_for_quads_get_the_coarsest_grid_which_is_fine_enough() {
+    fn references_too_large_for_quads_get_the_coarsest_grid_which_is_fine_enough() {
         let grids = Grids::of(&LEAF, 0.5, 64, LOD_GRID_CELLS).unwrap();
         // A small shape is still a quad where its second grid would do, a large one
         // only where the first one would.
@@ -525,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_never_has_more_cells_than_can_be_drawn_at_once() {
+    fn a_reference_never_has_more_cells_than_can_be_drawn_at_once() {
         let groups = |slots, elements| Groups {
             count: 2,
             elements,

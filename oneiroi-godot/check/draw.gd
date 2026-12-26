@@ -161,7 +161,7 @@ func spheres(what: String, places: Array, graph := "sphere", materials := [], co
 	await process_frame
 
 
-# Copies on points which only the view makes have to be where the CPU finds the points, also
+# References on points which only the view makes have to be where the CPU finds the points, also
 # of a node which is moved, turned and scaled, with their shadows.
 func scattered(what: String, eye := EYE) -> void:
 	var ground := MeshInstance3D.new()
@@ -185,7 +185,7 @@ func scattered(what: String, eye := EYE) -> void:
 		return node_at * Transform3D(Basis.from_scale(Vector3.ONE * 0.2), point)))
 	var expected := await look(eye, Vector3.ZERO)
 	print(points.size(), " points")
-	# Of 15 copies not one may be missing.
+	# Of 15 references not one may be missing.
 	compare(what, ours, without, expected, 0.12 if eye == EYE else 0.35, 0.05 if eye == EYE else 0.02)
 	for node in theirs:
 		node.queue_free()
@@ -193,7 +193,7 @@ func scattered(what: String, eye := EYE) -> void:
 	await process_frame
 
 
-# Lines have to be where lines of Godot are, on their own and as copies, also of a node
+# Lines have to be where lines of Godot are, on their own and as references, also of a node
 # which moved.
 func rings() -> void:
 	var node_at := Transform3D(Basis(Vector3(1, 0.5, 0).normalized(), 0.4), Vector3(0.2, -0.1, 0))
@@ -234,7 +234,7 @@ func rings() -> void:
 	await process_frame
 
 
-# Copies of copies have to look the same whether they are kept as places of a block or with
+# References to references have to look the same whether they are kept as places of a block or with
 # a row each, also of nodes which are turned, stretched and mirrored, and their shadows.
 func nested() -> void:
 	var ground := MeshInstance3D.new()
@@ -305,7 +305,7 @@ func nested() -> void:
 		fail("places in places look different")
 
 
-# Far copies which are enlarged, as they stand for others, stay as low as they are: a plate
+# Far references which are enlarged, as they stand for others, stay as low as they are: a plate
 # right above them is neither covered nor in their shadow.
 func beneath() -> void:
 	var plate := MeshInstance3D.new()
@@ -327,7 +327,7 @@ func beneath() -> void:
 	if other[0] > 0.01 or other[1] < 0.1:
 		ours.save_png("user://ours.png")
 		alone.save_png("user://expected.png")
-		fail("copies come out of what is above them")
+		fail("references come out of what is above them")
 	shown.free()
 	plate.queue_free()
 	await process_frame
@@ -345,7 +345,7 @@ func same(a: Image, b: Image) -> float:
 
 # How far apart the brightness of the parts of two pictures is at most.
 func unlike(a: Image, b: Image) -> float:
-	# Hundreds of copies each: others are left out in both.
+	# Hundreds of references each: others are left out in both.
 	const PART := 90
 	var most := 0.0
 	for y in range(0, SIZE.y - PART + 1, PART):

@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use oneiroi_core::{
     program::{Program, ProgramId, ProgramSet},
-    types::{CopyRow, DataType},
+    types::{DataType, ReferenceRow},
 };
 use oneiroi_graph::{Graph, Value};
 
@@ -110,12 +110,12 @@ fn the_parameters_of_a_scene_are_used() {
     );
 }
 
-/// Every node of the examples has values or says why it has none, with groups and copies which
+/// Every node of the examples has values or says why it has none, with groups and references which
 /// fit.
 #[test]
 fn every_node_of_the_examples_has_a_table() {
     let mut document = Document::new(examples::library(), "fence", Nowhere::default());
-    let (mut grouped, mut copied) = (0, 0);
+    let (mut grouped, mut referenced) = (0, 0);
     for graph in ["fence", "tube"] {
         assert!(document.open(graph));
         for node in document
@@ -133,16 +133,17 @@ fn every_node_of_the_examples_has_a_table() {
                     assert!(last < groups);
                     assert!((1..table.kept()).all(|row| table.group(row - 1) <= table.group(row)));
                 }
-                copied += usize::from(table.copies.is_some_and(|copies| copies > 0));
+                referenced +=
+                    usize::from(table.references.is_some_and(|references| references > 0));
             }
         }
     }
-    assert!(grouped > 0 && copied > 0, "{grouped} {copied}");
+    assert!(grouped > 0 && referenced > 0, "{grouped} {referenced}");
 }
 
 #[test]
 fn a_column_is_called_what_tells_it_from_the_others() {
-    let columns = columns(&CopyRow::INFO);
+    let columns = columns(&ReferenceRow::INFO);
     let labels: Vec<_> = columns.iter().map(|column| column.label.as_str()).collect();
     let rotation = ["rotation.x", "rotation.y", "rotation.z", "rotation.w"];
     let rest = [

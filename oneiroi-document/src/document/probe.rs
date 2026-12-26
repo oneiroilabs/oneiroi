@@ -85,7 +85,7 @@ fn run(
         let key = engine.output_key(&instance, name)?;
         let words = engine.store().read::<u32>(key)?;
         match of {
-            // Where the first copy goes, which is what its row starts with.
+            // Where the first reference goes, which is what its row starts with.
             Use::Place => {
                 let row = size_of::<Similarity>() / 4;
                 words
@@ -277,7 +277,7 @@ impl<H: Host> Document<H> {
     }
 
     /// Where what `node` makes is put by the nodes after it, on the way to what is
-    /// shown: the first of its copies. Where it is if nothing moves it, or it
+    /// shown: the first of its references. Where it is if nothing moves it, or it
     /// takes too much to find out.
     pub fn placement(&self, node: NodeId) -> Similarity {
         self.placement_within(node, self.graph().display)

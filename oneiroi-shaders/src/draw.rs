@@ -1,4 +1,4 @@
-//! The shaders which draw values, and cull copies before that.
+//! The shaders which draw values, and cull references before that.
 
 use std::fmt::Write;
 
@@ -8,7 +8,7 @@ use oneiroi_core::{
         MaterialSettings, SAMPLERS,
     },
     node::{Drawable, Topology},
-    types::{CopyRow, DataType, TypeInfo},
+    types::{DataType, ReferenceRow, TypeInfo},
     wgsl::{
         PCG, ROTATE_WGSL, SIMILARITY_WGSL, SURFACE_POINT, ShaderError, declare, read_element,
         validate, validate_with,
@@ -16,7 +16,7 @@ use oneiroi_core::{
 };
 
 use super::{
-    AROUND, BLOCK_BINS, CLUSTER_COPIES, FRUSTUM, MOST_SEEN, NO_OUTER, PLACE_WORDS,
+    AROUND, BLOCK_BINS, CLUSTER_REFERENCES, FRUSTUM, MOST_SEEN, NO_OUTER, PLACE_WORDS,
     PLACED_VALUE_WORDS, PLACES_ACROSS, VISIBLE_HEADER, WORKGROUPS_PER_ROW,
 };
 
@@ -43,9 +43,9 @@ const SURFACE_STAGES: &str = include_str!("wgsl/surface_stages.wgsl");
 
 const SURFACE_FRAGMENT: &str = include_str!("wgsl/surface_fragment.wgsl");
 const SEEN: &str = include_str!("wgsl/seen.wgsl");
-/// Fewer but larger copies far away.
+/// Fewer but larger references far away.
 const THIN: &str = include_str!("wgsl/thin.wgsl");
-/// Copies next to each other, see [`CLUSTER_COPIES`].
+/// References next to each other, see [`CLUSTER_REFERENCES`].
 const CLUSTER: &str = include_str!("wgsl/cluster.wgsl");
 const CLUSTER_FIND: &str = include_str!("wgsl/cluster_find.wgsl");
 const CLUSTER_SEEN: &str = include_str!("wgsl/cluster_seen.wgsl");
@@ -56,7 +56,7 @@ const BLOCK_OUTER: &str = include_str!("wgsl/block_outer.wgsl");
 const BLOCK_OPENED_ROWS: &str = include_str!("wgsl/block_opened_rows.wgsl");
 const BLOCK_OPENED_PLACES: &str = include_str!("wgsl/block_opened_places.wgsl");
 const BLOCK_INNER: &str = include_str!("wgsl/block_inner.wgsl");
-/// The lists of visible copies, see [`VISIBLE_HEADER`].
+/// The lists of visible references, see [`VISIBLE_HEADER`].
 pub(super) const VISIBLE: &str = include_str!("wgsl/visible.wgsl");
 const WORLD_NORMAL: &str = include_str!("wgsl/world_normal.wgsl");
 
@@ -64,11 +64,11 @@ pub(super) const SETTLE: &str = include_str!("wgsl/settle.wgsl");
 
 const LINE_STAGES: &str = include_str!("wgsl/line_stages.wgsl");
 
-/// What a draw shader of copies has besides the rest: where the rows
+/// What a draw shader of references has besides the rest: where the rows
 /// and the offsets of the groups of the shape are, and turning.
-const COPIES_WGSL: &str = include_str!("wgsl/copies.wgsl");
+const REFERENCES_WGSL: &str = include_str!("wgsl/references.wgsl");
 
-const COPY_GROUPS_WGSL: &str = include_str!("wgsl/copy_groups.wgsl");
+const REFERENCE_GROUPS_WGSL: &str = include_str!("wgsl/reference_groups.wgsl");
 
 /// What a shader has besides which goes over values in many places: a
 /// [`Place`] for each, and a [`PlacedValue`] for each of the values.
@@ -97,11 +97,11 @@ fn place_word(at: u32) -> u32 {{
 /// element(index: u32)` and the functions of the drawable. Returns the
 /// type of an element.
 ///
-/// An element of copies is one of the shape with the transform of its
-/// copy: the elements of all copies are counted one after the
+/// An element of references is one of the shape with the transform of its
+/// reference: the elements of all references are counted one after the
 /// other, and the row of one is found by where the rows start. Its points
 /// are the ones of the shape, turned, scaled and moved. Everything which
-/// works on elements, like choosing their detail, then sees each copy
+/// works on elements, like choosing their detail, then sees each reference
 /// where it is.
 pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool) -> &'static str {
     let _ = writeln!(out, "{ROTATE_WGSL}");
@@ -137,9 +137,9 @@ pub(super) fn declare_elements(out: &mut String, drawable: &Drawable, lod: bool)
             );
             let _ = writeln!(
                 out,
-                "fn element_has_single_step() -> bool {{\n    return false;\n}}\n\nconst DRAWS_COPIES: bool = false;\n"
+                "fn element_has_single_step() -> bool {{\n    return false;\n}}\n\nconst DRAWS_REFERENCES: bool = false;\n"
             );
-            // Only copies are ever drawn with a grid.
+            // Only references are ever drawn with a grid.
             let _ = writeln!(
                 out,
                 "fn element_mirrored(shape: {}) -> bool {{
@@ -181,55 +181,55 @@ fn grid_patch_present(index: u32) -> bool {{
     declare(out, &mut declared, ty);
     let _ = writeln!(
         out,
-        "const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;\n{COPIES_WGSL}"
+        "const VISIBLE_HEADER: u32 = {VISIBLE_HEADER}u;\n{REFERENCES_WGSL}"
     );
     match drawable.placed {
-        false => declare_copies(out, drawable, shape),
+        false => declare_references(out, drawable, shape),
         true => declare_placed(out, drawable, shape),
     }
     if lod {
         let _ = writeln!(
             out,
-            "const DRAWS_COPIES: bool = true;
+            "const DRAWS_REFERENCES: bool = true;
 
 // Never more than there is room for in the sorted list.
 fn element_count() -> u32 {{
-    return min(visible_copies[0], args.patches / copy_args.slots) * copy_args.slots;
+    return min(visible_references[0], args.patches / reference_args.slots) * reference_args.slots;
 }}
 
 // Which patch is the first drawn with grid `grid`, and how many are, see
-// `visible_put`: those of the copies in the list of the grid. The copies
+// `visible_put`: those of the references in the list of the grid. The references
 // themselves where they are quads.
 fn grid_patches(grid: u32) -> vec2<u32> {{
-    let copies = visible_copies[1u + grid];
-    let half = (grid + 1u) / 2u * copy_args.rows;
-    let first = half + select(0u, copy_args.rows - copies, (grid & 1u) == 0u);
+    let references = visible_references[1u + grid];
+    let half = (grid + 1u) / 2u * reference_args.rows;
+    let first = half + select(0u, reference_args.rows - references, (grid & 1u) == 0u);
     if (grid_is_quads(grid)) {{
-        return vec2<u32>(first, copies);
+        return vec2<u32>(first, references);
     }}
-    return vec2<u32>(first, copies) * copy_args.slots;
+    return vec2<u32>(first, references) * reference_args.slots;
 }}
 
 // The steps of a grid, along and across. Picked without an index: with one, the Vulkan
 // driver of AMD puts all of them into memory (scratch) in `cs_buckets`.
 fn grid_steps(grid: u32) -> vec2<u32> {{
-    let four = select(copy_args.grids[0], copy_args.grids[1], grid >= 4u);
+    let four = select(reference_args.grids[0], reference_args.grids[1], grid >= 4u);
     let two = select(four.xy, four.zw, (grid & 2u) != 0u);
     let steps = select(two.x, two.y, (grid & 1u) != 0u);
     return vec2<u32>(steps & 0xffffu, steps >> 16u);
 }}
 
 fn grid_is_mirrored() -> bool {{
-    return copy_args.grids_mirrored != 0u;
+    return reference_args.grids_mirrored != 0u;
 }}
 
 fn grid_is_quads(grid: u32) -> bool {{
-    return grid == 0u && copy_args.quads != 0u;
+    return grid == 0u && reference_args.quads != 0u;
 }}
 
 // Whether there is a patch at `index`: groups may differ in how many they have.
 fn grid_patch_present(index: u32) -> bool {{
-    if (copy_args.full != 0u) {{
+    if (reference_args.full != 0u) {{
         return true;
     }}
     return element_present(index);
@@ -237,20 +237,20 @@ fn grid_patch_present(index: u32) -> bool {{
 
 // Whether a patch can be drawn with a single step and still cover something.
 fn element_has_single_step() -> bool {{
-    return copy_args.single_step_error >= 0.0;
+    return reference_args.single_step_error >= 0.0;
 }}
 
-// Whether the copy of an element is known to be so small that every
+// Whether the reference to an element is known to be so small that every
 // patch of it takes a single step.
 fn element_is_small(index: u32) -> bool {{
-    let sphere = copy_sphere(index);
+    let sphere = reference_sphere(index);
     let scale = sphere.w;
     return element_has_single_step()
         && lod_is_small(
             sphere.xyz,
-            copy_args.reach * scale,
-            copy_args.single_step_error * scale,
-            copy_args.longest_line * scale,
+            reference_args.reach * scale,
+            reference_args.single_step_error * scale,
+            reference_args.longest_line * scale,
         );
 }}
 "
@@ -278,8 +278,8 @@ fn element_is_small(index: u32) -> bool {{
     return shape_surface_row(placed.shape, u);
 }
 
-// In meters on the shape as it is, before the copy scales it: an
-// image laid on in meters grows with the copy.
+// In meters on the shape as it is, before the reference scales it: an
+// image laid on in meters grows with the reference.
 fn surface_meters(placed: Placed, uv: vec2<f32>) -> vec2<f32> {
     return shape_surface_meters(placed.shape, uv);
 }
@@ -316,72 +316,72 @@ fn surface_at(placed: Placed, row: SurfaceRow, uv: vec2<f32>) -> SurfacePoint {
     "Placed"
 }
 
-/// The elements of copies, see [`declare_elements`].
-fn declare_copies(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
+/// The elements of references, see [`declare_elements`].
+fn declare_references(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
     let ty = &drawable.ty;
     let _ = writeln!(
         out,
         "{SIMILARITY_WGSL}
-{COPY_GROUPS_WGSL}
+{REFERENCE_GROUPS_WGSL}
 struct Placed {{
     shape: {shape},
     transform: Similarity,
-    // See `copy_shift`.
+    // See `reference_shift`.
     shift: vec3<f32>,
-    // Of the copy, the same from frame to frame.
+    // Of the reference, the same from frame to frame.
     number: u32,
 }}
 
-fn copy_row_at(base: u32) -> {row} {{
+fn reference_row_at(base: u32) -> {row} {{
     return {read_row};
 }}
 
-// Copy `index`, whose row may be one of a block which is in many places. That takes a
+// Reference `index`, whose row may be one of a block which is in many places. That takes a
 // branch and no shader of its own, which every material would need another one for.
-// If `first` is the number of the copy, that of a place is the one of its first.
-fn copy_row(index: u32) -> {row} {{
-    let block = copy_args.rows_each;
+// If `first` is the number of the reference, that of a place is the one of its first.
+fn reference_row(index: u32) -> {row} {{
+    let block = reference_args.rows_each;
     if (block == 0u) {{
-        return copy_row_at(copy_args.rows_offset + index * {row_words}u);
+        return reference_row_at(reference_args.rows_offset + index * {row_words}u);
     }}
-    // Off by one at most, as there may be more copies than an `f32` counts exactly.
-    var at = u32(f32(index) * copy_args.share);
+    // Off by one at most, as there may be more references than an `f32` counts exactly.
+    var at = u32(f32(index) * reference_args.share);
     var within = index - at * block;
     if (within >= block) {{
         let over = within < 0x80000000u;
         at = select(at - 1u, at + 1u, over);
         within = select(within + block, within - block, over);
     }}
-    let place = copy_row_at(copy_args.places_offset + at * {row_words}u);
-    let row = copy_row_at(copy_args.rows_offset + within * {row_words}u);
+    let place = reference_row_at(reference_args.places_offset + at * {row_words}u);
+    let row = reference_row_at(reference_args.rows_offset + within * {row_words}u);
     var number = 0u;
-    if (copy_args.numbered != 0u) {{
+    if (reference_args.numbered != 0u) {{
         number = place.first + within;
     }}
     return {row}(similarity_then(place.transform, row.transform), row.group, number);
 }}
 
-// Every visible copy has `slots` places for elements, as many as the
+// Every visible reference has `slots` places for elements, as many as the
 // longest group of the shape has. Those beyond its own group are empty.
 fn element_present(index: u32) -> bool {{
-    let row = copy_row(copy_at(index));
-    return copy_group_start(row.group) + index % copy_args.slots < copy_group_end(row.group);
+    let row = reference_row(reference_at(index));
+    return reference_group_start(row.group) + index % reference_args.slots < reference_group_end(row.group);
 }}
 
 fn element(index: u32) -> Placed {{
-    let at = copy_at(index);
-    var row = copy_row(at);
-    let size = copy_size(index);
+    let at = reference_at(index);
+    var row = reference_row(at);
+    let size = reference_size(index);
     row.transform.scale *= size;
-    let base = args.offset + (copy_group_start(row.group) + index % copy_args.slots) * {words}u;
-    let number = select(at, row.first, copy_args.numbered != 0u);
-    return Placed({read}, row.transform, copy_shift(size), number);
+    let base = args.offset + (reference_group_start(row.group) + index % reference_args.slots) * {words}u;
+    let number = select(at, row.first, reference_args.numbered != 0u);
+    return Placed({read}, row.transform, reference_shift(size), number);
 }}
 
-// Where the copy of an element is, and how much larger than its shape.
-fn copy_sphere(index: u32) -> vec4<f32> {{
-    let t = copy_row(copy_at(index)).transform;
-    return vec4<f32>(t.offset, abs(t.scale) * copy_size(index));
+// Where the reference to an element is, and how much larger than its shape.
+fn reference_sphere(index: u32) -> vec4<f32> {{
+    let t = reference_row(reference_at(index)).transform;
+    return vec4<f32>(t.offset, abs(t.scale) * reference_size(index));
 }}
 
 // Whether its triangles go around the other way than those of its shape.
@@ -390,7 +390,7 @@ fn element_mirrored(placed: Placed) -> bool {{
 }}
 
 fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
-    return copy_place(placed.transform, position + placed.shift);
+    return reference_place(placed.transform, position + placed.shift);
 }}
 
 fn placed_normal(placed: Placed, normal: vec3<f32>) -> vec3<f32> {{
@@ -400,34 +400,34 @@ fn placed_normal(placed: Placed, normal: vec3<f32>) -> vec3<f32> {{
         shape = shape.wgsl,
         row = ty.wgsl,
         row_words = ty.words,
-        read_row = read_element(ty, "copy_rows", "base"),
+        read_row = read_element(ty, "reference_rows", "base"),
         words = shape.words,
         read = read_element(shape, "page", "base"),
     );
 }
 
 /// The elements of [placed](Drawable::placed) values: a [`Place`] for each, and
-/// at each place the copies the value there is made of, or it itself. Which
-/// copy is `index` of all of them is `place * rows_each + row`, so that nothing
-/// has to be added up or searched, and nothing stores where a copy ends up.
+/// at each place the references the value there is made of, or it itself. Which
+/// reference is `index` of all of them is `place * rows_each + row`, so that nothing
+/// has to be added up or searched, and nothing stores where a reference ends up.
 fn declare_placed(out: &mut String, drawable: &Drawable, shape: &TypeInfo) {
     let ty = &drawable.ty;
-    declare_places(out, "copy_groups");
+    declare_places(out, "reference_groups");
     let _ = writeln!(
         out,
         "struct Placed {{
     shape: {shape},
-    // Of its copy on the value which is placed.
+    // Of its reference on the value which is placed.
     transform: Similarity,
     world: PlaceRows,
     growth: f32,
-    // Which copy of the value it is.
+    // Which reference to the value it is.
     number: u32,
     // Which value it is.
     own: u32,
 }}
 
-struct PlacedCopy {{
+struct PlacedReference {{
     place: Place,
     transform: Similarity,
     // Between which words its elements are.
@@ -435,41 +435,41 @@ struct PlacedCopy {{
     end: u32,
 }}
 
-fn placed_copy(at: u32) -> PlacedCopy {{
-    let place = place_at(copy_args.places_offset, at / copy_args.rows_each);
-    let value = placed_value(copy_args.values_offset, place.value);
+fn placed_reference(at: u32) -> PlacedReference {{
+    let place = place_at(reference_args.places_offset, at / reference_args.rows_each);
+    let value = placed_value(reference_args.values_offset, place.value);
     var transform = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
     var group = value.groups;
     if (value.rows != NO_ROWS) {{
-        let base = value.rows + at % copy_args.rows_each * {row_words}u;
+        let base = value.rows + at % reference_args.rows_each * {row_words}u;
         let row = {read_row};
         transform = row.transform;
         group += row.group;
     }}
-    let words = copy_args.groups_offset + group * 2u;
-    return PlacedCopy(place, transform, copy_groups[words], copy_groups[words + 1u]);
+    let words = reference_args.groups_offset + group * 2u;
+    return PlacedReference(place, transform, reference_groups[words], reference_groups[words + 1u]);
 }}
 
-// Every visible copy has `slots` places for elements, as many as the
+// Every visible reference has `slots` places for elements, as many as the
 // longest group of all values has. Those beyond its own group are empty.
 fn element_present(index: u32) -> bool {{
-    let copy = placed_copy(copy_at(index));
-    return copy.start + index % copy_args.slots * {words}u < copy.end;
+    let reference = placed_reference(reference_at(index));
+    return reference.start + index % reference_args.slots * {words}u < reference.end;
 }}
 
 fn element(index: u32) -> Placed {{
-    let at = copy_at(index);
-    var copy = placed_copy(at);
-    copy.transform.scale *= copy_size(index);
-    let base = copy.start + index % copy_args.slots * {words}u;
-    return Placed({read}, copy.transform, copy.place.world, copy.place.growth, at % copy_args.rows_each, copy.place.value);
+    let at = reference_at(index);
+    var reference = placed_reference(at);
+    reference.transform.scale *= reference_size(index);
+    let base = reference.start + index % reference_args.slots * {words}u;
+    return Placed({read}, reference.transform, reference.place.world, reference.place.growth, at % reference_args.rows_each, reference.place.value);
 }}
 
-// Where the copy of an element is, and how much larger than its shape.
-fn copy_sphere(index: u32) -> vec4<f32> {{
-    let copy = placed_copy(copy_at(index));
-    let center = place_point(copy.place.world, copy.transform.offset);
-    return vec4<f32>(center, abs(copy.transform.scale) * copy_size(index) * copy.place.growth);
+// Where the reference to an element is, and how much larger than its shape.
+fn reference_sphere(index: u32) -> vec4<f32> {{
+    let reference = placed_reference(reference_at(index));
+    let center = place_point(reference.place.world, reference.transform.offset);
+    return vec4<f32>(center, abs(reference.transform.scale) * reference_size(index) * reference.place.growth);
 }}
 
 // Whether its triangles go around the other way than those of its shape.
@@ -479,7 +479,7 @@ fn element_mirrored(placed: Placed) -> bool {{
 }}
 
 fn placed_position(placed: Placed, position: vec3<f32>) -> vec3<f32> {{
-    return place_point(placed.world, copy_place(placed.transform, position));
+    return place_point(placed.world, reference_place(placed.transform, position));
 }}
 
 // About as long as `normal`, or it would be taken for none at all on what is
@@ -491,7 +491,7 @@ fn placed_normal(placed: Placed, normal: vec3<f32>) -> vec3<f32> {{
 ",
         shape = shape.wgsl,
         row_words = ty.words,
-        read_row = read_element(ty, "copy_rows", "base"),
+        read_row = read_element(ty, "reference_rows", "base"),
         words = shape.words,
         read = read_element(shape, "page", "base"),
     );
@@ -523,7 +523,7 @@ fn surface_point(element: &str) -> String {
     )
 }
 
-/// Which copies [`cull`] goes over.
+/// Which references [`cull`] goes over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Culled {
     /// Rows, one by one.
@@ -534,18 +534,18 @@ pub enum Culled {
     Placed,
 }
 
-/// The shader which finds the copies which are worth drawing, before
-/// they are drawn. Copies are left out which are entirely beside what
+/// The shader which finds the references which are worth drawing, before
+/// they are drawn. References are left out which are entirely beside what
 /// the camera sees, or smaller on screen than `min_pixels`. The sphere
 /// around each group of the shape is known, and turned, scaled and moved
-/// with a copy it is around it as well.
+/// with a reference it is around it as well.
 ///
 /// Bound in group 0: binding 0 the page of the rows, 1 a uniform
 /// [`CullArgs`](super::CullArgs), 2 the spheres (`array<vec4<f32>>`, center and radius),
 /// 3 where the visible ones go (`array<atomic<u32>>`, see [`VISIBLE_HEADER`],
 /// whose words are zero before), 4 the indirect buffer, 5 the
 /// table of values in many places, see [`Place`], which only the shader of
-/// [`Culled::Placed`] copies reads. In group 1, binding 0 are the clusters which
+/// [`Culled::Placed`] references reads. In group 1, binding 0 are the clusters which
 /// [`clusters`] finds, for [`Culled::Clustered`] ones. Each has a shader of its own, so that
 /// others are culled with fewer registers and no wait for what they have not.
 ///
@@ -558,7 +558,7 @@ pub fn cull(culled: Culled) -> Result<String, ShaderError> {
     Ok(wgsl)
 }
 
-/// [`cull`] for [`Culled::Placed`] copies which cast shadows into what the camera sees:
+/// [`cull`] for [`Culled::Placed`] references which cast shadows into what the camera sees:
 /// only those too small to see are left out, as `view_projection` is
 /// [`around_of`](super::around_of) the camera, and `sight` [`Sight::around`] that. Those thinned out are the same the
 /// camera sees fewer of, so that their shadows fit them.
@@ -568,9 +568,9 @@ pub fn cull_around() -> Result<String, ShaderError> {
     Ok(wgsl)
 }
 
-/// How `cs_cull` finds how far away a copy is, `depth`, and `across`, how much of half
+/// How `cs_cull` finds how far away a reference is, `depth`, and `across`, how much of half
 /// the height of the screen something of length 1 takes at a depth of 1, whether all
-/// of the copy is `in_front`, and `seen_at` for `visible_list`. Without perspective everything is at a depth of 1.
+/// of the reference is `in_front`, and `seen_at` for `visible_list`. Without perspective everything is at a depth of 1.
 const SEEN_FROM_FRONT: &str = "    let seen_at = sight_of(center);
     if (outside(seen_at, radius)) {
         return none;
@@ -628,7 +628,7 @@ fn cluster_seen(around: bool) -> String {
 }
 
 fn cull_with(culled: Culled, view: &str, sight: &str) -> String {
-    let row = &CopyRow::INFO;
+    let row = &ReferenceRow::INFO;
     let mut wgsl = String::new();
     let out = &mut wgsl;
     declare(out, &mut Vec::new(), row);
@@ -711,7 +711,7 @@ fn thin_least(pixels: f32) -> f32 {{
 {view}
 {visible_of}
 {seen}
-// Whether copy `index` is drawn, and how.
+// Whether reference `index` is drawn, and how.
 fn look_for(index: u32{parameter}) -> Visible {{
     let none = Visible(NOT_VISIBLE, 0.0);
     if (index >= args.rows) {{
@@ -723,7 +723,7 @@ fn look_for(index: u32{parameter}) -> Visible {{
         // An empty group: there is nothing to draw.
         return none;
     }}
-    let around = copy_sphere(t, sphere);
+    let around = reference_sphere(t, sphere);
     var center = around.xyz;
     var radius = around.w;
     // How much larger it is than its shape.
@@ -760,7 +760,7 @@ fn cs_finish() {{
     wgsl
 }
 
-/// What the shaders which go over the rows of copies read: bindings 0 to 2 of
+/// What the shaders which go over the rows of references read: bindings 0 to 2 of
 /// [`cull`].
 fn cull_inputs(out: &mut String, row: &TypeInfo) {
     let _ = writeln!(
@@ -790,7 +790,7 @@ struct CullArgs {{
     row_inputs(out, row);
 }
 
-/// The rows of copies and the spheres around their shape, bindings 0 and 2.
+/// The rows of references and the spheres around their shape, bindings 0 and 2.
 fn row_inputs(out: &mut String, row: &TypeInfo) {
     let _ = writeln!(
         out,
@@ -798,7 +798,7 @@ fn row_inputs(out: &mut String, row: &TypeInfo) {
 @group(0) @binding(2) var<storage, read> spheres: array<vec4<f32>>;
 
 const WORKGROUPS_PER_ROW: u32 = {WORKGROUPS_PER_ROW}u;
-const CLUSTER_COPIES: u32 = {CLUSTER_COPIES}u;
+const CLUSTER_REFERENCES: u32 = {CLUSTER_REFERENCES}u;
 const ROW_WORDS: u32 = {words}u;
 
 fn row_at(base: u32) -> {name} {{
@@ -813,7 +813,7 @@ fn row_at(base: u32) -> {name} {{
     );
 }
 
-/// What the shaders of copies which are places of a block read: like [`cull_inputs`].
+/// What the shaders of references which are places of a block read: like [`cull_inputs`].
 fn block_inputs(out: &mut String, row: &TypeInfo) {
     let _ = writeln!(
         out,
@@ -861,8 +861,8 @@ struct BlockArgs {{
     row_inputs(out, row);
 }
 
-/// The shader which culls copies which are places of a block, see
-/// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places), and finds from which
+/// The shader which culls references which are places of a block, see
+/// [`ReferenceTotal::places`](oneiroi_core::types::ReferenceTotal::places), and finds from which
 /// size on they are thinned out so that those which are drawn fit into
 /// [`BlockArgs::room`](super::BlockArgs::room).
 ///
@@ -874,10 +874,10 @@ struct BlockArgs {{
 ///
 /// Entry points, each in a pass of its own as it reads what the one before wrote:
 /// `cs_units`, `ceil(units / 64)` workgroups, wrapped at [`WORKGROUPS_PER_ROW`], `cs_fit`,
-/// a single one, `cs_spread` and `cs_copies`, by the arguments of the one before. For a
+/// a single one, `cs_spread` and `cs_references`, by the arguments of the one before. For a
 /// draw which does not look at patches `cs_finish` writes its arguments, a single one.
 ///
-/// Places which are [in places themselves](oneiroi_core::types::CopyTotal::outer) have a
+/// Places which are [in places themselves](oneiroi_core::types::ReferenceTotal::outer) have a
 /// shader of their own, with `outer`, and nobody else pays for it. It has `cs_outer`, a
 /// workgroup for each 64 of the outer places times [`BlockArgs::inner_clusters`], and then
 /// `cs_open` by the arguments that wrote, instead of `cs_units`. Binding 7 are the rows of
@@ -893,7 +893,7 @@ pub fn cull_blocks(outer: bool) -> Result<String, ShaderError> {
     cull_blocks_with(&units, false)
 }
 
-/// [`cull_blocks`] for a view which draws copies in [pieces](super::draw_pieces), as those
+/// [`cull_blocks`] for a view which draws references in [pieces](super::draw_pieces), as those
 /// of a single value in many places: each unit which is seen gets a [`Place`](super::Place), and nothing
 /// but this knows of blocks. All places are taken for ones in outer places, a single one if
 /// [`BlockArgs::outer_offset`](super::BlockArgs::outer_offset) is [`NO_OUTER`], so the
@@ -918,7 +918,7 @@ const PLACES_ACROSS: u32 = {PLACES_ACROSS}u;
 
 /// The shader of [`cull_blocks`] which finds the units with `units`.
 fn cull_blocks_with(units: &str, around: bool) -> Result<String, ShaderError> {
-    let row = &CopyRow::INFO;
+    let row = &ReferenceRow::INFO;
     let mut wgsl = String::new();
     declare(&mut wgsl, &mut Vec::new(), row);
     block_inputs(&mut wgsl, row);
@@ -959,7 +959,7 @@ const MOST_SEEN: u32 = {MOST_SEEN}u;
 /// workgroups, wrapped as well, and `cs_rows`, `ceil(rows / 64)`, which writes the rows of
 /// the block into binding 7 of [`cull_blocks`].
 pub fn block_clusters(outer: bool) -> Result<String, ShaderError> {
-    let row = &CopyRow::INFO;
+    let row = &ReferenceRow::INFO;
     let mut wgsl = String::new();
     declare(&mut wgsl, &mut Vec::new(), row);
     block_inputs(&mut wgsl, row);
@@ -980,7 +980,7 @@ pub fn block_clusters(outer: bool) -> Result<String, ShaderError> {
     Ok(wgsl)
 }
 
-/// Finds the clusters of copies, see [`CLUSTER_COPIES`], which [`cull`] looks at
+/// Finds the clusters of references, see [`CLUSTER_REFERENCES`], which [`cull`] looks at
 /// before it reads a row: they hold for as long as the rows and the shape stay.
 ///
 /// Bound in group 0: bindings 0 to 2 are those of [`cull`], and 6 is where the
@@ -989,7 +989,7 @@ pub fn block_clusters(outer: bool) -> Result<String, ShaderError> {
 /// Entry point: `cs_clusters`, a workgroup for each cluster, wrapped at
 /// [`WORKGROUPS_PER_ROW`].
 pub fn clusters() -> Result<String, ShaderError> {
-    let row = &CopyRow::INFO;
+    let row = &ReferenceRow::INFO;
     let mut wgsl = String::new();
     declare(&mut wgsl, &mut Vec::new(), row);
     cull_inputs(&mut wgsl, row);
@@ -1254,8 +1254,8 @@ fn material_vertex(out: ptr<function, VertexOutput>, shape: {element}, uv: vec2<
         out,
         "{}",
         match drawable.ty.prototype.map(|_| drawable.placed) {
-            // The point on the shape before its copy put it somewhere:
-            // the same however the copy is placed.
+            // The point on the shape before its reference put it somewhere:
+            // the same however the reference is placed.
             Some(placed) => format!(
                 "{}
     let t = shape.transform;

@@ -11,8 +11,8 @@ pub struct PortDecl {
     pub cardinality: Cardinality,
     /// Only meaningful for grouped outputs.
     pub groups: Groups,
-    /// Only meaningful for outputs of copies: the input whose shape
-    /// they refer to. Either the input is the shape, or copies of it
+    /// Only meaningful for outputs of references: the input whose shape
+    /// they refer to. Either the input is the shape, or references to it
     /// and the shape is theirs.
     pub prototype: Option<usize>,
     /// Only meaningful for inputs: the names of what a single `u32` can
@@ -38,7 +38,7 @@ impl PortDecl {
         }
     }
 
-    /// A port of a type only known by its [`TypeInfo`], like copies.
+    /// A port of a type only known by its [`TypeInfo`], like references.
     pub const fn of(name: &'static str, ty: TypeInfo) -> Self {
         Self {
             name,
@@ -52,9 +52,9 @@ impl PortDecl {
         }
     }
 
-    /// An output of copies of the shape of input `input`, see
+    /// An output of references to the shape of input `input`, see
     /// [`PortDecl::prototype`].
-    pub const fn copies_of(mut self, input: usize) -> Self {
+    pub const fn references_to(mut self, input: usize) -> Self {
         self.prototype = Some(input);
         self
     }
@@ -163,7 +163,7 @@ pub enum Items {
 
 impl Cardinality {
     /// What a port of this cardinality carries of `ty`. All elements of a
-    /// composite type are one shape, and only offsets make them several. Copies
+    /// composite type are one shape, and only offsets make them several. References
     /// are a list of shapes: that they are kept in groups, one for each value
     /// they come from, is nothing to tell them apart by.
     pub fn items(self, ty: &TypeInfo) -> Items {
@@ -214,9 +214,9 @@ pub(crate) fn hidden_input(ports: &[PortDecl], index: usize) -> Option<usize> {
     })
 }
 
-/// Where the shape of input `index` of copies is handed over, its
-/// offsets right after and then the total of the copies: behind the
-/// offsets of all grouped inputs, in the order of the inputs of copies.
+/// Where the shape of input `index` of references is handed over, its
+/// offsets right after and then the total of the references: behind the
+/// offsets of all grouped inputs, in the order of the inputs of references.
 pub(crate) fn hidden_prototype(ports: &[PortDecl], index: usize) -> Option<usize> {
     ports[index].ty.prototype.map(|_| {
         let grouped = ports
@@ -231,9 +231,9 @@ pub(crate) fn hidden_prototype(ports: &[PortDecl], index: usize) -> Option<usize
     })
 }
 
-/// Where the total of output `index` of copies goes: behind the
+/// Where the total of output `index` of references goes: behind the
 /// offsets of the outputs with groups of their own, in the order of the
-/// outputs of copies.
+/// outputs of references.
 pub(crate) fn hidden_total(ports: &[PortDecl], index: usize) -> Option<usize> {
     let own =
         |port: &PortDecl| port.cardinality == Cardinality::Grouped && port.groups == Groups::Own;

@@ -11,11 +11,11 @@ use oneiroi_shaders::{DrawArgs, LodColors, LodMethod, QUAD_BINDING, draws_quads}
 use super::{
     AutoDetail, DrawStage, DrawView,
     bound::whole,
-    copies::{Copied, Copies, CopyBindings, OwnValuesTable, Places},
     grids::{grids_of, most_looked_at},
     lod::ViewPrepass,
     material::UsedMaterial,
     pipelines::{DrawKey, Kind, MaterialKey, Pass},
+    references::{OwnValuesTable, Places, ReferenceBindings, Referenced, References},
     scatter::Scattered,
     slices::DrawBatches,
     uniforms::{BufferRange, UniformSlot},
@@ -46,12 +46,12 @@ pub enum DrawSource<'a> {
     /// Elements of the type of the drawable, in the buffer which mirrors
     /// their page of the store.
     Elements(&'a wgpu::Buffer, Location),
-    /// Copies of a shape, of the type of the drawable. Each is drawn
+    /// References to a shape, of the type of the drawable. Each is drawn
     /// with the detail it needs where it is.
-    Copies(Copies<'a>),
-    /// Copies of a shape on points spread over another, whose drawable has
+    References(References<'a>),
+    /// References to a shape on points spread over another, whose drawable has
     /// [`Drawable::scatter`]. Every view makes its own, as many as can be
-    /// seen and its room allows, and draws them like [`Self::Copies`].
+    /// seen and its room allows, and draws them like [`Self::References`].
     Scattered(Scattered<'a>),
     /// Many values in places of their own, of a drawable which is
     /// [`Drawable::placed`].
@@ -64,7 +64,7 @@ impl<'a> DrawSource<'a> {
     fn elements(&self) -> (&'a wgpu::Buffer, Location) {
         match self {
             Self::Elements(page, location) => (page, *location),
-            Self::Copies(copies) => copies.shape.elements,
+            Self::References(references) => references.shape.elements,
             Self::Scattered(scattered) => scattered.shape.elements,
             // Each group says itself where it is.
             Self::Places(places) => (places.elements, Location::default()),
@@ -174,7 +174,7 @@ impl DrawStage {
                     values: places.own_values,
                     images: places.images,
                 },
-                DrawSource::Elements(..) | DrawSource::Copies(_) | DrawSource::Scattered(_) => {
+                DrawSource::Elements(..) | DrawSource::References(_) | DrawSource::Scattered(_) => {
                     OwnValuesTable::default()
                 }
             },
@@ -189,7 +189,7 @@ impl DrawStage {
         };
         let ready = match &source {
             DrawSource::Elements(..) => true,
-            DrawSource::Copies(_) | DrawSource::Places(_) => self.cull_ready(device),
+            DrawSource::References(_) | DrawSource::Places(_) => self.cull_ready(device),
             DrawSource::Scattered(scattered) => self.scatter_ready(device, scattered.source),
         };
         let key = DrawKey::new(&preparing.drawable, kind);
@@ -201,17 +201,20 @@ impl DrawStage {
         // The shader of a material may have been asked for right there.
         self.views[index].lacks_shader |= self.compiling();
 
-        // Copies on points are copies whose rows the view makes.
+        // References on points are references whose rows the view makes.
         let made;
         let words = preparing.drawable.ty.prototype.map_or(1, |ty| ty.words);
-        let mut copied = match &source {
+        let mut referenced = match &source {
             DrawSource::Elements(..) => None,
-            DrawSource::Copies(copies) => {
-                Some(Copied::of(copies, words, false, preparing.auto().is_some()))
-            }
+            DrawSource::References(references) => Some(Referenced::of(
+                references,
+                words,
+                false,
+                preparing.auto().is_some(),
+            )),
             DrawSource::Scattered(scattered) => {
                 made = self.fit_scattering(preparing, scattered);
-                let copies = Copies {
+                let references = References {
                     outer: 0,
                     rows: (&made.0, made.1),
                     places: 0,
@@ -219,18 +222,18 @@ impl DrawStage {
                     min_pixels: scattered.min_pixels,
                     key: None,
                 };
-                Some(Copied::of(&copies, words, true, true))
+                Some(Referenced::of(&references, words, true, true))
             }
-            DrawSource::Places(places) => Some(Copied::placed(places)),
+            DrawSource::Places(places) => Some(Referenced::placed(places)),
         };
-        if let Some(copied) = &mut copied {
+        if let Some(referenced) = &mut referenced {
             let laid = UsedMaterial::laid(self.used(index));
-            copied.detail = copied.detail.map(|detail| detail.drawn_with(laid));
+            referenced.detail = referenced.detail.map(|detail| detail.drawn_with(laid));
         }
         let (page, elements) = source.elements();
-        let count = match &copied {
-            Some(copied) if copied.slots == 0 => 0,
-            Some(copied) => copied.count,
+        let count = match &referenced {
+            Some(referenced) if referenced.slots == 0 => 0,
+            Some(referenced) => referenced.count,
             None => elements.len / preparing.drawable.ty.words,
         };
         if count == 0 {
@@ -240,8 +243,8 @@ impl DrawStage {
             // Nothing is shown until the shader which picks them is there, if there are too
             // many.
             (None, Some(_)) => {
-                let (drawn, slots) = match &copied {
-                    Some(copied) => (copied.room, copied.slots),
+                let (drawn, slots) = match &referenced {
+                    Some(referenced) => (referenced.room, referenced.slots),
                     None => (count, 1),
                 };
                 match stand_in_steps(u64::from(drawn) * u64::from(slots)) {
@@ -251,25 +254,25 @@ impl DrawStage {
             }
             _ => (view.rings.max(1), view.sides.max(1)),
         };
-        let grids = match (&copied, kind.lod(), preparing.auto()) {
-            (Some(copied), Some(LodMethod::VertexPulling), Some(auto)) => {
-                grids_of(copied, auto.error, auto.max_level, materials.one_sided)
+        let grids = match (&referenced, kind.lod(), preparing.auto()) {
+            (Some(referenced), Some(LodMethod::VertexPulling), Some(auto)) => {
+                grids_of(referenced, auto.error, auto.max_level, materials.one_sided)
             }
             _ => None,
         };
         let grids = grids.as_ref();
-        let copy_bindings = copied
+        let reference_bindings = referenced
             .as_ref()
-            .map(|copied| self.bind_copies(preparing, copied, grids));
+            .map(|referenced| self.bind_references(preparing, referenced, grids));
 
         let (args, draw) = match (kind.lod(), preparing.auto()) {
             (Some(method), Some(auto)) => {
-                let (count, slots, single_step) = match &copied {
-                    Some(copied) => {
-                        let detail = copied.detail.as_ref();
+                let (count, slots, single_step) = match &referenced {
+                    Some(referenced) => {
+                        let detail = referenced.detail.as_ref();
                         (
-                            most_looked_at(copied, grids),
-                            copied.slots,
+                            most_looked_at(referenced, grids),
+                            referenced.slots,
                             detail.is_some_and(|detail| detail.single_step().is_some()),
                         )
                     }
@@ -287,21 +290,23 @@ impl DrawStage {
             }
             _ => self.fixed_draw(preparing, elements.offset, count, (rings, sides)),
         };
-        let (cull, scatter) = match (&source, &copied) {
-            (DrawSource::Scattered(scattered), Some(copied)) => (
+        let (cull, scatter) = match (&source, &referenced) {
+            (DrawSource::Scattered(scattered), Some(referenced)) => (
                 None,
-                Some(self.scatter_work(preparing, (scattered, copied), grids, &draw)),
+                Some(self.scatter_work(preparing, (scattered, referenced), grids, &draw)),
             ),
-            (_, Some(copied)) => {
-                let cull = self.cull_work(preparing, copied, grids, &draw);
+            (_, Some(referenced)) => {
+                let cull = self.cull_work(preparing, referenced, grids, &draw);
                 (Some(cull), None)
             }
             (_, None) => (None, None),
         };
         let draw = match (draw, &self.views[index].culling) {
-            (Draw::Vertices { .. }, Some(culling)) if copy_bindings.is_some() => Draw::Indirect {
-                buffer: culling.indirect.clone(),
-            },
+            (Draw::Vertices { .. }, Some(culling)) if reference_bindings.is_some() => {
+                Draw::Indirect {
+                    buffer: culling.indirect.clone(),
+                }
+            }
             (draw, _) => draw,
         };
         let work = Work {
@@ -316,7 +321,7 @@ impl DrawStage {
             key,
             page,
             args,
-            copy_bindings,
+            reference_bindings,
             materials,
             draw,
             work,
@@ -460,7 +465,7 @@ impl DrawStage {
         key: DrawKey,
         page: &wgpu::Buffer,
         args: BufferRange,
-        copy_bindings: Option<CopyBindings>,
+        reference_bindings: Option<ReferenceBindings>,
         materials: ViewMaterials,
         draw: Draw,
         mut work: Work,
@@ -480,14 +485,14 @@ impl DrawStage {
             pipeline: key,
             page: page.clone(),
             args: args.clone(),
-            copy_bindings: copy_bindings.clone(),
+            reference_bindings: reference_bindings.clone(),
             records: lod_buffers
                 .as_ref()
                 .map(|buffers| (buffers.records.clone(), buffers.state.clone())),
         };
         let mut entries = vec![whole(0, page), args.entry(1)];
-        if let Some(copy_bindings) = &copy_bindings {
-            entries.extend(copy_bindings.entries());
+        if let Some(reference_bindings) = &reference_bindings {
+            entries.extend(reference_bindings.entries());
         }
         if let Some(buffers) = &lod_buffers {
             entries.extend(buffers.entries());
@@ -496,8 +501,8 @@ impl DrawStage {
             .kind
             .lod()
             .is_some_and(|method| draws_quads(&preparing.drawable, method));
-        if let Some(copy_bindings) = copy_bindings.as_ref().filter(|_| quads) {
-            entries.push(whole(QUAD_BINDING, &copy_bindings.quad));
+        if let Some(reference_bindings) = reference_bindings.as_ref().filter(|_| quads) {
+            entries.push(whole(QUAD_BINDING, &reference_bindings.quad));
         }
         let made = &mut self.bind_groups;
         let bind_group = slot.bound.get(bind_key.clone(), made, |_| {
@@ -529,7 +534,11 @@ impl DrawStage {
 
         work.prepass = lod_buffers.map(|buffers| {
             let mut bound = vec![args.clone()];
-            bound.extend(copy_bindings.iter().flat_map(CopyBindings::slices));
+            bound.extend(
+                reference_bindings
+                    .iter()
+                    .flat_map(ReferenceBindings::slices),
+            );
             bound.extend(buffers.buffers().map(BufferRange::whole));
             ViewPrepass {
                 page: page.clone(),

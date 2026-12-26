@@ -1,5 +1,5 @@
 // The places of a view as rows, like any others. The rows of the block are behind all of
-// those, so a draw reads two rows for each copy.
+// those, so a draw reads two rows for each reference.
 
 @group(0) @binding(7) var<storage, read_write> opened: array<u32>;
 
@@ -8,7 +8,7 @@ fn outer_place(outer: u32) -> Similarity {
 }
 
 // Puts a row for `unit` where the draw of the view finds it. It has room for as many as
-// copies stay, and each of these units has one.
+// references stay, and each of these units has one.
 fn unit_entry(unit: u32) -> u32 {
     let outer = unit / args.inner_units;
     let within = unit - outer * args.inner_units;
@@ -25,7 +25,7 @@ fn unit_entry(unit: u32) -> u32 {
     opened[base + 6u] = bitcast<u32>(place.offset.z);
     opened[base + 7u] = bitcast<u32>(place.scale);
     // The group of a place means nothing otherwise, and its `first` is the number of the
-    // first of its copies among all, which stays the same wherever this row goes.
+    // first of its references among all, which stays the same wherever this row goes.
     opened[base + 8u] = unit;
     opened[base + 9u] = (outer * args.inner + inner) * args.rows;
     return at;

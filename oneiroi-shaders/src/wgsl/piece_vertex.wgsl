@@ -5,7 +5,7 @@ fn piece_quotient(cell: u32, by: u32) -> u32 {
 }
 
 // A vertex of instance `piece` of draw `draw`: `corner` of its cell `cell`, 0 to 3. Of a
-// piece the first bit says across and the second along. The cells of a whole copy go on
+// piece the first bit says across and the second along. The cells of a whole reference go on
 // from patch to patch, first along the longer side of each, where they share corners: the
 // second bit says along that side.
 //
@@ -23,7 +23,7 @@ fn piece_vertex(
     let start = piece_texel(draw);
     let texel = PIECE_WIDTH + (start.x + piece) * PIECE_TEXELS;
     let source = piece_texel(texel);
-    let copy = piece_texel(texel + 1u);
+    let reference = piece_texel(texel + 1u);
     let detail = piece_texel(texel + 2u);
     let more = piece_texel(texel + 3u);
     let lod = Lod(piece_unpack(detail.y), piece_unpack(more.x), piece_unpack(more.y));
@@ -62,25 +62,25 @@ fn piece_vertex(
     if ((detail.x & LOD_MIRRORED) != 0u) {
         index.y = steps.y - index.y;
     }
-    let element = piece_element(PieceSource(source.x, source.y, bitcast<f32>(copy.x), copy.y), patch_index, start.y);
+    let element = piece_element(PieceSource(source.x, source.y, bitcast<f32>(reference.x), reference.y), patch_index, start.y);
     let sub = sub_of(element, sub_bits);
     var uv: vec2<f32>;
     if (draw >= PIECE_SIZES) {
-        // All of a copy have the same steps, so no edge has other ones. One ends exactly
+        // All of a reference have the same steps, so no edge has other ones. One ends exactly
         // where the next one starts.
         uv = select(vec2<f32>(index) / vec2<f32>(steps), vec2<f32>(1.0), index == steps);
     } else {
         uv = lod_uv(lod, levels, index);
     }
     // One evaluation or the other, never both: a pass which only writes depth needs no normal
-    // for the other copies, and it is most of what a vertex costs there.
+    // for the other references, and it is most of what a vertex costs there.
     var point: SurfacePoint;
     var out: VertexOutput;
     if ((detail.x & PIECE_SETTLES) != 0u) {
         point = sub_point(sub, uv);
         let at = (model * vec4<f32>(point.position, 1.0)).xyz;
         let origin = (model * vec4<f32>(place_point(element.world, element.transform.offset), 1.0)).xyz;
-        out.position = vec4<f32>(settled(at, normals * point.normal, origin, bitcast<f32>(copy.x), eye), 1.0);
+        out.position = vec4<f32>(settled(at, normals * point.normal, origin, bitcast<f32>(reference.x), eye), 1.0);
     } else {
         point = sub_point(sub, uv);
         out.position = model * vec4<f32>(point.position, 1.0);

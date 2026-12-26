@@ -422,9 +422,9 @@ const LOD_SINGLE: u32 = 1u << 31u;
 // patches.
 const LOD_SINGLE_MIRRORED: u32 = 1u << 30u;
 
-// Only copies are ever drawn without a record.
+// Only references are ever drawn without a record.
 fn lod_is_single(record: u32) -> bool {
-    return DRAWS_COPIES && (record & LOD_SINGLE) != 0u;
+    return DRAWS_REFERENCES && (record & LOD_SINGLE) != 0u;
 }
 
 fn lod_record_mirrored(record: u32) -> bool {

@@ -1,7 +1,7 @@
 // Where a shape put onto point `point` goes, turned as `align` says and
 // varied. The same as `Placing::onto` on the CPU. Needs `aligned_rotation`
 // and `varied_rotation`.
-fn copy_pose(point: u32) -> Similarity {
+fn reference_pose(point: u32) -> Similarity {
     let pose = in_points(point);
     var scale = 1.0;
     if (in_scale_len() > 0u) {

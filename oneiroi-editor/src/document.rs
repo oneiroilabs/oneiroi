@@ -329,7 +329,7 @@ mod tests {
         gpu.wait();
     }
 
-    /// Copies are drawn once the CPU knows the shape they refer to, and a
+    /// References are drawn once the CPU knows the shape they refer to, and a
     /// mesh once it has it. Until then the scene before is drawn, all of
     /// whose values stay in the store. Scenes a drag makes in the meantime
     /// do not keep the one on its way from being drawn.
@@ -342,10 +342,10 @@ mod tests {
         let plane = document.add_node("surface.plane", [0.0, 0.0]);
         let points = document.add_node("distribute.points", [0.0, 0.0]);
         let sphere = document.add_node("surface.sphere", [0.0, 0.0]);
-        let copies = document.add_node("instance.on_points", [0.0, 0.0]);
+        let references = document.add_node("instance.on_points", [0.0, 0.0]);
         assert!(document.connect(plane, "surface", points, "shape"));
-        assert!(document.connect(points, "points", copies, "points"));
-        assert!(document.connect(sphere, "surface", copies, "shape"));
+        assert!(document.connect(points, "points", references, "points"));
+        assert!(document.connect(sphere, "surface", references, "shape"));
 
         let drawn = |document: &Document| {
             let mut session = document.host().lock();
@@ -362,7 +362,7 @@ mod tests {
         let surface = document.shown();
         assert_eq!(drawn(&document), (surface.clone(), false));
 
-        document.set_display(Some(copies));
+        document.set_display(Some(references));
         let first = document.shown();
         assert_eq!(drawn(&document), (surface, true));
         assert!(document.set_input(sphere, "radius", "2"));
@@ -376,7 +376,7 @@ mod tests {
         {
             let mut session = document.host().lock();
             let PreviewContent::Items(drawn) = &second else {
-                panic!("copies are drawn");
+                panic!("references are drawn");
             };
             let (elements, groups) = drawn[0].shape.unwrap();
             let summary = session.shape_summary(&drawn[0].drawable, elements, groups);
@@ -387,7 +387,7 @@ mod tests {
         // A mesh node runs on the CPU, so any value only the GPU has stands
         // in for a mesh made there.
         let PreviewContent::Items(values) = &second else {
-            panic!("copies are drawn");
+            panic!("references are drawn");
         };
         let mesh = PreviewContent::Mesh {
             positions: values[0].key,
@@ -402,10 +402,10 @@ mod tests {
         assert_eq!(drawn(&document), (mesh, false));
     }
 
-    /// Around the ground and what stands on it, however the copies there are
+    /// Around the ground and what stands on it, however the references there are
     /// scaled and turned: the shadows are drawn for this sphere.
     #[test]
-    fn bounds_of_scattered_copies_go_as_far_as_they_do() {
+    fn bounds_of_scattered_references_go_as_far_as_they_do() {
         let mut document = Document::example();
         let plane = document.add_node("surface.plane", [0.0, 0.0]);
         let points = document.add_node("distribute.points", [0.0, 0.0]);
@@ -1367,7 +1367,7 @@ mod tests {
         let DrawItem { drawable, .. } = drawn[0];
         assert_eq!(drawable.ty, Circle::INFO);
         // A link into a port which takes circles goes through it as well.
-        // That makes no copies, so it looks like any link.
+        // That makes no references, so it looks like any link.
         let [_, _, sweep] = nodes(&document);
         assert!(document.accepts(value, "values", sweep, "profile"));
         assert!(!document.realizes(value, "values", sweep, "profile"));
@@ -1386,11 +1386,11 @@ mod tests {
         assert!(document.error().is_none());
     }
 
-    /// Spheres on points spread over a plane are drawn as copies a view
+    /// Spheres on points spread over a plane are drawn as references a view
     /// makes for itself, of the plane it says how to evaluate, and framed
     /// around the plane.
     #[test]
-    fn copies_on_spread_points_are_drawn_where_they_are_seen() {
+    fn references_on_spread_points_are_drawn_where_they_are_seen() {
         let mut document = Document::example();
         let plane = document.add_node("surface.plane", [0.0, 0.0]);
         assert!(document.set_input(plane, "width", "8"));
@@ -1403,7 +1403,7 @@ mod tests {
         document.set_display(Some(placed));
         assert!(document.error().is_none(), "{:?}", document.error());
         let PreviewContent::Items(drawn) = document.shown() else {
-            panic!("the copies are not drawn");
+            panic!("the references are not drawn");
         };
         let DrawItem {
             drawable,
@@ -1411,9 +1411,9 @@ mod tests {
             source,
             ..
         } = drawn[0];
-        let types = drawable.scatter.expect("drawn as copies on points");
+        let types = drawable.scatter.expect("drawn as references on points");
         assert_eq!(types.source.name, "plane");
-        assert_eq!(types.copies.name, "instances<sphere>");
+        assert_eq!(types.references.name, "instances<sphere>");
         assert_eq!(source.map(|source| source.ty.name), Some("plane"));
         assert!(shape.is_some());
 

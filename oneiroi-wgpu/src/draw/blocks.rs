@@ -1,5 +1,5 @@
-//! Culling copies which are places of a block, whatever they are of: sections of a block
-//! first, and then only as many copies as there is room for.
+//! Culling references which are places of a block, whatever they are of: sections of a block
+//! first, and then only as many references as there is room for.
 
 use std::sync::{
     Arc, OnceLock,
@@ -7,22 +7,22 @@ use std::sync::{
 };
 
 use oneiroi_core::{
-    types::{CopyRow, DataType},
+    types::{DataType, ReferenceRow},
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
-    BLOCK_CLEARED, BlockArgs, BlockSections, CLUSTER_COPIES, CLUSTER_WORDS, Grids, LOD_GRIDS,
+    BLOCK_CLEARED, BlockArgs, BlockSections, CLUSTER_REFERENCES, CLUSTER_WORDS, Grids, LOD_GRIDS,
     MOST_SEEN, NO_GRIDS, Sight, block_list_words,
 };
 
 use super::{
     DrawStage,
     bound::whole,
-    clusters::CopiesKey,
-    copies::Copied,
+    clusters::ReferencesKey,
     cull::thin_pixels,
     grids::most_looked_at,
     prepare::Preparing,
+    references::Referenced,
     uniforms::{BufferRange, UniformSlot},
     view::{BlockKey, BlockWork, Draw, OuterWork},
     work::wrapped,
@@ -55,7 +55,7 @@ struct BlockShaders {
     outer: Option<OuterShaders>,
     fit: wgpu::ComputePipeline,
     spread: wgpu::ComputePipeline,
-    copies: wgpu::ComputePipeline,
+    references: wgpu::ComputePipeline,
     finish: wgpu::ComputePipeline,
 }
 
@@ -74,12 +74,12 @@ pub(super) struct Blocks {
     clusters: wgpu::Buffer,
     /// What `clusters` were found of, with the place of the block in `opened`, and whether that was recorded. A view finds its
     /// own: that is a workgroup for 64 rows of a single block.
-    of: Option<(CopiesKey, u32)>,
+    of: Option<(ReferencesKey, u32)>,
     found: Arc<AtomicBool>,
     work: wgpu::Buffer,
     /// The rows a view makes for itself of places which are in places themselves.
     opened: Option<wgpu::Buffer>,
-    /// The arguments `cs_fit` writes for `cs_spread`, that for `cs_copies`, and `cs_outer`
+    /// The arguments `cs_fit` writes for `cs_spread`, that for `cs_references`, and `cs_outer`
     /// for `cs_open`.
     dispatches: [Dispatch; 3],
 }
@@ -239,7 +239,7 @@ impl BlockShaders {
             }),
             fit: pipeline(&blocks, &with_dispatch, "cs_fit"),
             spread: pipeline(&blocks, &with_dispatch, "cs_spread"),
-            copies: pipeline(&blocks, &[Some(&layout)], "cs_copies"),
+            references: pipeline(&blocks, &[Some(&layout)], "cs_references"),
             finish: pipeline(&blocks, &[Some(&layout)], "cs_finish"),
             layout,
             dispatch_layout,
@@ -312,7 +312,7 @@ impl BlockWork {
             self.record_clusters(pass, shaders);
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
-        let [spread, copies, open] = &self.dispatches;
+        let [spread, references, open] = &self.dispatches;
         match step {
             BlockStep::Outer => {
                 let (Some(work), Some(outer)) = (&self.outer, &shaders.outer) else {
@@ -339,13 +339,13 @@ impl BlockWork {
                 pass.dispatch_workgroups(1, 1, 1);
             }
             BlockStep::Spread => {
-                pass.set_bind_group(1, &copies.write, &[]);
+                pass.set_bind_group(1, &references.write, &[]);
                 pass.set_pipeline(&shaders.spread);
                 pass.dispatch_workgroups_indirect(&spread.args, 0);
             }
-            BlockStep::Copies => {
-                pass.set_pipeline(&shaders.copies);
-                pass.dispatch_workgroups_indirect(&copies.args, 0);
+            BlockStep::References => {
+                pass.set_pipeline(&shaders.references);
+                pass.dispatch_workgroups_indirect(&references.args, 0);
                 if self.finishes {
                     pass.set_pipeline(&shaders.finish);
                     pass.dispatch_workgroups(1, 1, 1);
@@ -363,7 +363,7 @@ pub(super) enum BlockStep {
     Units,
     Fit,
     Spread,
-    Copies,
+    References,
 }
 
 impl BlockStep {
@@ -372,7 +372,7 @@ impl BlockStep {
         Self::Units,
         Self::Fit,
         Self::Spread,
-        Self::Copies,
+        Self::References,
     ];
 
     pub(super) fn label(self) -> &'static str {
@@ -381,27 +381,27 @@ impl BlockStep {
             Self::Units => "Oneiroi Cull Units",
             Self::Fit => "Oneiroi Cull Fit",
             Self::Spread => "Oneiroi Cull Spread",
-            Self::Copies => "Oneiroi Cull Copies",
+            Self::References => "Oneiroi Cull References",
         }
     }
 }
 
-/// How many units of `copied` there are, or are listed at most if its places are in places
-/// themselves: then it may be far more than a view has copies for. No more than
-/// [`MOST_SEEN`], which all take time while only those with small copies are thinned out.
-fn units_listed(copied: &Copied<'_>) -> u32 {
-    let block = copied.rows_each;
-    let units = (copied.count / block.max(1)).saturating_mul(BlockSections::of(block).count);
-    match copied.outer {
+/// How many units of `referenced` there are, or are listed at most if its places are in places
+/// themselves: then it may be far more than a view has references for. No more than
+/// [`MOST_SEEN`], which all take time while only those with small references are thinned out.
+fn units_listed(referenced: &Referenced<'_>) -> u32 {
+    let block = referenced.rows_each;
+    let units = (referenced.count / block.max(1)).saturating_mul(BlockSections::of(block).count);
+    match referenced.outer {
         None => units,
-        Some(_) => units.min(copied.room.saturating_mul(2)).min(MOST_SEEN),
+        Some(_) => units.min(referenced.room.saturating_mul(2)).min(MOST_SEEN),
     }
 }
 
-/// How many places a view has room for of its own, if those of `copied` are in places
-/// themselves. Every one of them has a copy at least.
-pub(super) fn opened_places(copied: &Copied<'_>) -> u32 {
-    units_listed(copied).min(copied.room)
+/// How many places a view has room for of its own, if those of `referenced` are in places
+/// themselves. Every one of them has a reference at least.
+pub(super) fn opened_places(referenced: &Referenced<'_>) -> u32 {
+    units_listed(referenced).min(referenced.room)
 }
 
 impl DrawStage {
@@ -415,12 +415,12 @@ impl DrawStage {
         }
     }
 
-    /// Makes room for the rows a view makes of `copied`, whose places are in places
+    /// Makes room for the rows a view makes of `referenced`, whose places are in places
     /// themselves, and returns where those are.
     pub(super) fn fit_opened(
         &mut self,
         preparing: &Preparing<'_>,
-        copied: &Copied<'_>,
+        referenced: &Referenced<'_>,
     ) -> BufferRange {
         let device = preparing.device;
         if self.views[preparing.index].blocks.is_none() {
@@ -429,8 +429,8 @@ impl DrawStage {
         }
         let blocks = self.views[preparing.index].blocks.as_mut();
         let blocks = blocks.expect("made right before");
-        let rows = u64::from(opened_places(copied)) + u64::from(copied.rows_each);
-        let size = rows * u64::from(CopyRow::INFO.words) * 4;
+        let rows = u64::from(opened_places(referenced)) + u64::from(referenced.rows_each);
+        let size = rows * u64::from(ReferenceRow::INFO.words) * 4;
         let opened = match blocks.opened.take() {
             Some(opened) if opened.size() >= size => opened,
             _ => {
@@ -442,23 +442,23 @@ impl DrawStage {
         BufferRange::whole(blocks.opened.insert(opened))
     }
 
-    /// What finds the ones worth drawing among `copied`, which are places of a block, for
+    /// What finds the ones worth drawing among `referenced`, which are places of a block, for
     /// `draw`.
     pub(super) fn block_work(
         &mut self,
         preparing: &Preparing<'_>,
-        copied: &Copied<'_>,
+        referenced: &Referenced<'_>,
         grids: Option<&Grids>,
         draw: &Draw,
     ) -> BlockWork {
         let index = preparing.index;
         let device = preparing.device;
-        let block = copied.rows_each;
+        let block = referenced.rows_each;
         let sections = BlockSections::of(block);
-        let units = units_listed(copied);
-        let clusters = block.div_ceil(CLUSTER_COPIES);
-        let mut words = block_list_words(units, copied.room);
-        let outer = copied.outer.map(|outer| {
+        let units = units_listed(referenced);
+        let clusters = block.div_ceil(CLUSTER_REFERENCES);
+        let mut words = block_list_words(units, referenced.room);
+        let outer = referenced.outer.map(|outer| {
             let inner_units = outer.inner.saturating_mul(sections.count);
             let inner_clusters = inner_units.div_ceil(64);
             let work = OuterWork {
@@ -474,28 +474,28 @@ impl DrawStage {
             words += u64::from(room);
             (work, inner_units, room, list)
         });
-        let opened_at = opened_places(copied);
+        let opened_at = opened_places(referenced);
         let args = BlockArgs {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
             sight: Sight::of(preparing.view.view_projection),
             grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
-            most_looked_at: most_looked_at(copied, grids),
+            most_looked_at: most_looked_at(referenced, grids),
             finest_list: LOD_GRIDS as u32,
             viewport: preparing.viewport(),
-            min_pixels: copied.min_pixels,
-            thin_pixels: thin_pixels(preparing, copied),
-            rows_offset: copied.rows.1,
+            min_pixels: referenced.min_pixels,
+            thin_pixels: thin_pixels(preparing, referenced),
+            rows_offset: referenced.rows.1,
             rows: block,
-            places_offset: copied.places_offset,
-            room: copied.room,
-            slots: copied.slots,
+            places_offset: referenced.places_offset,
+            room: referenced.room,
+            slots: referenced.slots,
             vertices: draw.vertices(),
             units,
             clusters,
             sections,
-            outer_offset: copied.outer.map_or(0, |outer| outer.offset),
-            outer: copied.outer.map_or(0, |outer| outer.count),
-            inner: copied.outer.map_or(0, |outer| outer.inner),
+            outer_offset: referenced.outer.map_or(0, |outer| outer.offset),
+            outer: referenced.outer.map_or(0, |outer| outer.count),
+            inner: referenced.outer.map_or(0, |outer| outer.inner),
             inner_units: outer.as_ref().map_or(0, |&(_, units, ..)| units),
             inner_clusters: outer.as_ref().map_or(0, |(work, ..)| work.clusters),
             outer_list: outer.as_ref().map_or(0, |&(.., list)| list),
@@ -509,21 +509,21 @@ impl DrawStage {
         let pipelines = self.block_shaders(device, outer.is_some()).clone();
         let pipelines = &pipelines;
         let slot = &mut self.views[index];
-        let culling = slot.culling.as_ref().expect("made with the copies");
+        let culling = slot.culling.as_ref().expect("made with the references");
         let blocks = slot
             .blocks
             .get_or_insert_with(|| Blocks::new(device, pipelines));
         let inner_clusters = outer.as_ref().map_or(0, |(work, ..)| work.clusters);
         blocks.fit(device, clusters + sections.count + inner_clusters, words);
         let opened = outer.as_ref().and(blocks.opened.clone());
-        let of = copied.key.map(|key| (key, opened_at));
+        let of = referenced.key.map(|key| (key, opened_at));
         if of.is_none() || blocks.of != of {
             blocks.of = of;
             blocks.found = Default::default();
         }
         let find = (!blocks.found.load(Ordering::Relaxed)).then(|| {
             let mut entries = vec![
-                copied.rows.0.entry(0),
+                referenced.rows.0.entry(0),
                 args.entry(1),
                 whole(2, &culling.spheres),
                 whole(6, &blocks.clusters),
@@ -537,7 +537,7 @@ impl DrawStage {
             (bind_group, blocks.found.clone())
         });
         let key = BlockKey {
-            rows: copied.rows.0.clone(),
+            rows: referenced.rows.0.clone(),
             args,
             spheres: culling.spheres.clone(),
             visible: culling.visible.clone(),

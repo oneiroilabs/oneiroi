@@ -1,6 +1,6 @@
 // Points spread over shapes: the tree of cells every element is cut into,
 // and the one candidate each cell holds. The same as `distribute` of
-// oneiroi-nodes, which is the reference: every number here is computed in
+// oneiroi-nodes, which is the baseline: every number here is computed in
 // the same order there.
 //
 // Before this: `DISTRIBUTE_DIMS`, and of the element at `index`

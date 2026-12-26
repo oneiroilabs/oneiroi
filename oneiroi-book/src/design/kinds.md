@@ -9,8 +9,8 @@ people see says one of seven **kinds**:
 | Number | numbers, whole numbers, numbers per pixel |
 | Vector | vectors, 2D vectors, vectors per pixel |
 | Points | poses, control points, points spread over a surface |
-| Curve | segments, circles, rectangles, and copies of them |
-| Surface | primitives, tubes, swept and NURBS surfaces, and copies of them |
+| Curve | segments, circles, rectangles, and references to them |
+| Surface | primitives, tubes, swept and NURBS surfaces, and references to them |
 | Material | materials |
 | Image | images |
 
@@ -20,7 +20,7 @@ A pin which takes curves and surfaces alike takes a **Shape**.
 
 A detail is shown only if it does one of these:
 1. It changes the result, like how many there are.
-2. It costs something the artist can act on, like copies which are made into
+2. It costs something the artist can act on, like references which are made into
    surfaces.
 3. It decides whether a link is possible, like a value which only exists per
    pixel.
@@ -44,11 +44,11 @@ How a value is stored does none of them.
 - **Many parts are one pin.** The tooltip says how many, like *Surface, 7 parts,
   2 materials*, since each part is a draw of its own.
 - **The exact type is in one place:** small, next to the outputs in the inspector.
-- **Brackets say how many shapes there are.** Copies are a list, however they are
+- **Brackets say how many shapes there are.** References are a list, however they are
   grouped inside. Points spread over a surface are a list too, though all that is
   stored is how to make them.
-- **Only a link which makes shapes of copies is dotted**, as it takes memory for
-  every copy. A circle which becomes a curve looks like any other link.
+- **Only a link which makes shapes of references is dotted**, as it takes memory for
+  every reference. A circle which becomes a curve looks like any other link.
 - **Errors use the words of the sockets:** *Profile of Sweep takes a curve, and
   this is a surface.* `LowerError` itself keeps the ids, for code and for logs.
 - **What a graph shows is named after the label of the socket.** The curve of a
@@ -63,7 +63,7 @@ How a value is stored does none of them.
 |---|---|
 | Fewer types inside | Each one has kernels and shaders made for it. A sphere as a NURBS surface would take 2 KB instead of a few words |
 | One kind for curves and surfaces | A Sweep, a Loft and a Sample Curve only take curves. The color says so before a link is tried |
-| Copies as a kind of their own | A tree which was moved is still a tree. How many there are is what the brackets are for |
+| References as a kind of their own | A tree which was moved is still a tree. How many there are is what the brackets are for |
 | A color for each type, similar ones next to each other | Nobody can tell nine greens apart, and a curve and the profile it fits into had two colors |
 | Hiding that a value is per pixel | It can not make geometry, so links would be refused without a reason |
-| Showing how many copies a dotted link makes | The count is known only after it ran, and may only be known by the GPU |
+| Showing how many references a dotted link makes | The count is known only after it ran, and may only be known by the GPU |

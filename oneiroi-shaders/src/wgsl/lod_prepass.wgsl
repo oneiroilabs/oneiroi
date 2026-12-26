@@ -132,11 +132,11 @@ fn lod_skips_look(index: u32) -> bool {
 }
 
 // One invocation per patch: how many pieces it is cut into, a record for
-// each of them. A patch of a copy known to be too small for more than one
+// each of them. A patch of a reference known to be too small for more than one
 // step has nothing to look for and gets no record: it goes right into the
 // sorted list, whose first bucket is the one of a single step both ways.
 // There are far more of those than of any other in a scene of many small
-// copies. Where the records run out, a patch goes there as well if it can
+// references. Where the records run out, a patch goes there as well if it can
 // be drawn with a single step at all.
 @compute @workgroup_size(64)
 fn cs_split(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
@@ -555,7 +555,7 @@ fn cs_buckets(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_inv
         atomicStore(&lod_state[draw + 4u], 0u);
     }
     if (taking_part && bucket < LOD_GRIDS) {
-        // The copies drawn with a grid: they are of the first batch, as copies
+        // The references drawn with a grid: they are of the first batch, as references
         // have no other.
         let steps = grid_steps(bucket);
         let cells = steps.x * steps.y;

@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn small_work_is_not_split() {
-        // 10000 copy rows took 77 µs on one core: not worth a thread.
+        // 10000 reference rows took 77 µs on one core: not worth a thread.
         assert_eq!(chunks(&Backwards, 10_000, 10_000, ElementCost::Write), 1);
         // 25 chunks' worth, but no more than 4 a thread.
         assert_eq!(

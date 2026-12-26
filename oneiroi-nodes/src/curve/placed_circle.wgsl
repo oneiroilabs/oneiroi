@@ -30,7 +30,7 @@ fn unit_quarter(quarter: u32) -> CurveSegment {
     return segment;
 }
 
-fn circle_copy(index: u32) -> CopyRow {
+fn circle_reference(index: u32) -> ReferenceRow {
     let places = in_shape_places();
     if (places == 0u) {
         return in_shape(index);
@@ -38,12 +38,12 @@ fn circle_copy(index: u32) -> CopyRow {
     let block = in_shape_len() - places;
     let place = in_shape(index / block);
     let row = in_shape(places + index % block);
-    return CopyRow(similarity_then(place.transform, row.transform), row.group, place.first + row.first);
+    return ReferenceRow(similarity_then(place.transform, row.transform), row.group, place.first + row.first);
 }
 
 fn placed_circle(index: u32) -> CurveSegment {
     let element = index / 4u;
-    let row = circle_copy(in_shape_row_of(element));
+    let row = circle_reference(in_shape_row_of(element));
     let circle = in_shape_prototype(in_shape_prototype_start(row.group) + element - row.first);
     let t = row.transform;
     let rotation = mat3x3<f32>(

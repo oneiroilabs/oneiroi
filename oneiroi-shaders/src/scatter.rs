@@ -1,7 +1,7 @@
-//! The shader which makes the copies of a shape on points spread over
+//! The shader which makes the references to a shape on points spread over
 //! another, for one view, where they are drawn: see `Scattered` of
 //! oneiroi-nodes. It writes what [`cull`](super::cull) writes for
-//! copies, rows and which of them are seen, so they are drawn the same
+//! references, rows and which of them are seen, so they are drawn the same
 //! way after it.
 
 use std::fmt::Write;
@@ -9,7 +9,7 @@ use std::fmt::Write;
 use oneiroi_core::{
     compute::distribute_surface,
     node::{Drawable, Topology},
-    types::{CopyRow, DataType, DistributeRecipe, TypeInfo},
+    types::{DataType, DistributeRecipe, ReferenceRow, TypeInfo},
     wgsl::{
         ALIGNED_WGSL, SIMILARITY_WGSL, ShaderError, VARIED_WGSL, declare, read_element, validate,
     },
@@ -47,13 +47,13 @@ pub const SCATTER_HEADER_WORDS: u64 = 16;
 pub const SCATTER_ITEM_WORDS: u64 = 4;
 
 /// Words of an element after the source and its recipe: the scale and the
-/// align of its copies, how much smaller and how far turned they are at
+/// align of its references, how much smaller and how far turned they are at
 /// random, and the seed of that.
-pub const SCATTER_COPY_WORDS: u32 = 5;
+pub const SCATTER_REFERENCE_WORDS: u32 = 5;
 
 /// How many words an element of points spread over `source` has.
 pub fn scatter_words(source: &TypeInfo) -> u32 {
-    source.words + DistributeRecipe::INFO.words + SCATTER_COPY_WORDS
+    source.words + DistributeRecipe::INFO.words + SCATTER_REFERENCE_WORDS
 }
 
 /// How many cells of one level of a tree a tile holds.
@@ -61,13 +61,13 @@ pub const SCATTER_TILE: u32 = 64;
 
 /// The generator for points spread over `source`, a surface: the type of
 /// the elements is `Scattered` of it, the source with its recipe, and
-/// [`SCATTER_COPY_WORDS`] which say how each point gets its copy.
+/// [`SCATTER_REFERENCE_WORDS`] which say how each point gets its reference.
 ///
 /// Bound in group 0: binding 0 the page of the elements (`array<u32>`),
 /// 1 a uniform [`ScatterArgs`](super::ScatterArgs), 2 the spheres around
 /// the groups of the shape put on the points, 3 the work (see
 /// [`SCATTER_CELLS_ARGS`]), 4 the rows it writes (`array<u32>`,
-/// [`CopyRow`]s), 5 which rows are seen (as [`cull`](super::cull)
+/// [`ReferenceRow`]s), 5 which rows are seen (as [`cull`](super::cull)
 /// writes it) and 6 the indirect buffer, as `cull` writes it too.
 ///
 /// Entry points, in this order: `cs_elements`, wrapped workgroups for all
@@ -84,7 +84,7 @@ pub fn scatter(source: &Drawable) -> Result<String, ShaderError> {
 /// `view_projection` is [`around_of`](super::around_of) the camera, `sight` [`Sight::around`](super::Sight::around)
 /// that.
 pub fn scatter_pieces(source: &Drawable, around: bool) -> Result<String, ShaderError> {
-    const { assert!(CopyRow::INFO.words.is_multiple_of(2)) };
+    const { assert!(ReferenceRow::INFO.words.is_multiple_of(2)) };
     let sight = match around {
         true => SCATTER_AROUND,
         false => SCATTER_SEEN,
@@ -103,7 +103,7 @@ fn scatter_with(source: &Drawable, sight: &str, written: &str) -> Result<String,
         });
     }
     let recipe = &DistributeRecipe::INFO;
-    let row = &CopyRow::INFO;
+    let row = &ReferenceRow::INFO;
     let stride = scatter_words(ty);
     let mut wgsl = String::new();
     let out = &mut wgsl;
@@ -177,15 +177,15 @@ fn scale_of(index: u32) -> f32 {{
     return bitcast<f32>(page[base_of(index) + SOURCE_WORDS + RECIPE_WORDS]);
 }}
 
-struct CopyRandom {{
+struct ReferenceRandom {{
     scale: f32,
     turn: f32,
     seed: u32,
 }}
 
-fn random_of(index: u32) -> CopyRandom {{
+fn random_of(index: u32) -> ReferenceRandom {{
     let base = base_of(index) + SOURCE_WORDS + RECIPE_WORDS + 2u;
-    return CopyRandom(bitcast<f32>(page[base]), bitcast<f32>(page[base + 1u]), page[base + 2u]);
+    return ReferenceRandom(bitcast<f32>(page[base]), bitcast<f32>(page[base + 1u]), page[base + 2u]);
 }}
 
 fn align_of(index: u32) -> u32 {{

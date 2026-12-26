@@ -38,8 +38,8 @@ use oneiroi_render::{
 };
 use oneiroi_shaders::{Images as Access, LodColors};
 use oneiroi_wgpu::{
-    AutoDetail, CopiedShape, Copies, DeferredExecutor, DrawSource, DrawStage, DrawView,
-    GpuExecutor, HostLight, PassKind, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
+    AutoDetail, DeferredExecutor, DrawSource, DrawStage, DrawView, GpuExecutor, HostLight,
+    PassKind, Prototype, References, SharedMaterial, SharedPipelines, ViewMaterial, ViewSlice,
     bake::{BakeMaterial, Baker},
     images::{Image, ImageId, Images, image_access},
 };
@@ -1228,9 +1228,9 @@ fn renderers(scene: &Scene) -> Vec<(&'static str, Renderer)> {
 
 /// How many pixels are missing in the middle of what should be there: a
 /// gap between two patches shows up as background inside the surface.
-fn holes(drawn: &[[u8; 4]], reference: &[[u8; 4]]) -> usize {
+fn holes(drawn: &[[u8; 4]], baseline: &[[u8; 4]]) -> usize {
     let size = SIZE as usize;
-    let solid = |x: usize, y: usize| reference[y * size + x] != BACKGROUND;
+    let solid = |x: usize, y: usize| baseline[y * size + x] != BACKGROUND;
     let mut holes = 0;
     for y in 2..size - 2 {
         for x in 2..size - 2 {
@@ -1325,9 +1325,9 @@ fn there_are_no_cracks_between_patches() {
         scene.camera.frame(seam.position, 1.1);
 
         let mut fixed = shared_renderer(&scene.device);
-        let reference = scene.drawn(&mut fixed, scene.view(64, 64));
+        let baseline = scene.drawn(&mut fixed, scene.view(64, 64));
         assert_eq!(
-            open_in_the_middle(&reference),
+            open_in_the_middle(&baseline),
             0,
             "the surface covers the middle"
         );
@@ -1394,11 +1394,11 @@ fn what_is_out_of_view_is_not_drawn() {
         // Half of it in view is half of the fine picture.
         scene.camera.frame(Vec3::new(2.0, 0.0, 0.0), 3.0);
         let mut fixed = shared_renderer(&scene.device);
-        let reference = scene.drawn(&mut fixed, scene.view(64, 64));
+        let baseline = scene.drawn(&mut fixed, scene.view(64, 64));
         let partly = scene.drawn(&mut renderer, scene.auto(0.1, LodColors::Shaded));
-        let lit = covered(&reference);
+        let lit = covered(&baseline);
         assert!(lit > 500);
-        assert!(different(&partly, &reference) * 40 < lit, "{name}");
+        assert!(different(&partly, &baseline) * 40 < lit, "{name}");
     }
 }
 
@@ -1570,7 +1570,7 @@ fn several_views_draw_the_same_patches() {
         return;
     };
     for (name, mut renderer) in renderers(&scene) {
-        // Every view alone, as a reference.
+        // Every view alone, as a baseline.
         let front = scene.camera;
         let front_view = scene.auto(0.5, LodColors::Shaded);
         let alone_front = scene.drawn(&mut renderer, front_view);
@@ -1833,9 +1833,9 @@ fn instances_scene_on((device, queue): (wgpu::Device, wgpu::Queue)) -> Option<Sc
         &[poses, tube, scale],
     )
     .unwrap()[0];
-    let copies = b.generic(&registry, &instance::REALIZE, &[placed]).unwrap()[0];
+    let references = b.generic(&registry, &instance::REALIZE, &[placed]).unwrap()[0];
     b.output("instances", placed);
-    b.output("copies", copies);
+    b.output("references", references);
     material_values(&mut b);
 
     let mut engine = Engine::new(GpuExecutor::new(device.clone(), queue.clone()));
@@ -1873,7 +1873,7 @@ impl Scene {
             .unwrap();
         let drawable = *self
             .registry
-            .drawable(&<TubePatch as instance::Shape>::COPIES)
+            .drawable(&<TubePatch as instance::Shape>::REFERENCES)
             .unwrap();
 
         // What the editor knows of the shape: a sphere around each group.
@@ -1906,11 +1906,11 @@ impl Scene {
             store.get(groups).unwrap(),
         );
         let rows_page = executor.page(rows.page).unwrap();
-        let copies = Copies {
+        let references = References {
             outer: 0,
             places: 0,
             rows: (rows_page, rows),
-            shape: CopiedShape {
+            shape: Prototype {
                 elements: (executor.page(elements.page).unwrap(), elements),
                 groups: (executor.page(groups.page).unwrap_or(rows_page), groups),
                 spheres: &spheres,
@@ -1934,7 +1934,7 @@ impl Scene {
             &self.queue,
             (SIZE, SIZE),
             &drawable,
-            DrawSource::Copies(copies),
+            DrawSource::References(references),
             &view,
         );
         picture(&self.device, &self.queue, |encoder, target| {
@@ -1943,23 +1943,23 @@ impl Scene {
     }
 }
 
-/// Instances look like the copies of their shape where they are, drawn
+/// Instances look like the references to their shape where they are, drawn
 /// either way.
 #[test]
-fn instances_look_like_their_copies() {
+fn instances_look_like_their_references() {
     let Some(mut scene) = instances_scene() else {
         return;
     };
     for (name, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
         let instances = scene.instances(&mut renderer, view, 0.0);
-        let copies = scene.output(&mut renderer, "copies", view);
-        let lit = covered(&copies);
+        let references = scene.output(&mut renderer, "references", view);
+        let lit = covered(&references);
         assert!(lit > 300, "{name}: {lit}");
         assert!(
-            different(&instances, &copies) * 50 < lit,
+            different(&instances, &references) * 50 < lit,
             "{name}: {} of {lit}",
-            different(&instances, &copies)
+            different(&instances, &references)
         );
     }
 }
@@ -2448,7 +2448,7 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
     assert!(split > 0);
     for (name, mut renderer) in renderers(&scene) {
         let view = scene.auto(0.25, LodColors::Shaded);
-        // Apart, as a reference.
+        // Apart, as a baseline.
         renderer.stage.clear();
         scene.look(&mut renderer, &view);
         for (index, (output, color)) in ["a", "b"].iter().zip(["red", "green"]).enumerate() {
@@ -2548,7 +2548,7 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
     }
 }
 
-/// Instances and copies are coloured by their material all the same.
+/// Instances and references are coloured by their material all the same.
 #[test]
 fn a_material_colours_instances() {
     let red = [255, 0, 0, 255];
@@ -2559,16 +2559,16 @@ fn a_material_colours_instances() {
         for view in [scene.view(8, 8), scene.auto(0.25, LodColors::Shaded)] {
             let plain = [
                 scene.instances(&mut renderer, view, 0.0),
-                scene.output(&mut renderer, "copies", view),
+                scene.output(&mut renderer, "references", view),
             ];
             scene.material(&mut renderer, "red", Faces::Front);
             // Each type compiles the material for itself.
             scene.instances(&mut renderer, view, 0.0);
-            scene.output(&mut renderer, "copies", view);
+            scene.output(&mut renderer, "references", view);
             renderer.stage.wait_for_pipelines();
             let colored = [
                 scene.instances(&mut renderer, view, 0.0),
-                scene.output(&mut renderer, "copies", view),
+                scene.output(&mut renderer, "references", view),
             ];
             renderer.stage.use_material(0, None);
             assert!(
@@ -2808,10 +2808,10 @@ fn fixed_steps_stand_in_for_the_detail() {
     );
 }
 
-/// Copies of a standard material with a tint stray from its colour, each
+/// References to a standard material with a tint stray from its colour, each
 /// by its own amount, and without a tint have exactly it.
 #[test]
-fn a_standard_tint_varies_the_colour_of_copies() {
+fn a_standard_tint_varies_the_colour_of_references() {
     let Some(mut scene) = instances_scene() else {
         return;
     };
@@ -2855,7 +2855,7 @@ fn a_standard_tint_varies_the_colour_of_copies() {
             assert_eq!(off, 0, "{name}: {base}");
         }
         let tinted = colors(&mut renderer, &mut scene, "hue");
-        // Three copies, each fully saturated and bright in a hue of its own.
+        // Three references, each fully saturated and bright in a hue of its own.
         assert_eq!(tinted.len(), 3, "{name}: {tinted:?}");
         for color in &tinted {
             assert_eq!(color.iter().take(3).max(), Some(&255), "{name}: {tinted:?}");
@@ -3747,20 +3747,20 @@ fn shaders_compiled_in_the_background_draw_alike() {
             early.stage.errors()
         );
 
-        let (instances, copies) = (
+        let (instances, references) = (
             scene.instances(&mut early, view, 0.0),
-            scene.output(&mut early, "copies", view),
+            scene.output(&mut early, "references", view),
         );
-        assert!(covered(&copies) > 300, "{name}");
+        assert!(covered(&references) > 300, "{name}");
         assert_eq!(
             instances,
             scene.instances(&mut built, view, 0.0),
             "{name}: instances"
         );
         assert_eq!(
-            copies,
-            scene.output(&mut built, "copies", view),
-            "{name}: copies"
+            references,
+            scene.output(&mut built, "references", view),
+            "{name}: references"
         );
     }
 }
@@ -4408,11 +4408,11 @@ fn the_rest_normal_turns_with_the_shape() {
         let mut pictures = |input| {
             scene.shown(&mut renderer, input);
             scene.instances(&mut renderer, view, 0.0);
-            scene.output(&mut renderer, "copies", view);
+            scene.output(&mut renderer, "references", view);
             renderer.stage.wait_for_pipelines();
             let pictures = [
                 scene.instances(&mut renderer, view, 0.0),
-                scene.output(&mut renderer, "copies", view),
+                scene.output(&mut renderer, "references", view),
             ];
             assert!(
                 renderer.stage.errors().is_empty(),
@@ -4421,10 +4421,10 @@ fn the_rest_normal_turns_with_the_shape() {
             );
             pictures
         };
-        let [instances, copies] = pictures(ShadedInput::Normal);
-        let [rest_instances, rest_copies] = pictures(ShadedInput::RestNormal);
-        assert!(covered(&copies) > 300, "{name}");
-        assert_eq!(different(&copies, &rest_copies), 0, "{name}");
+        let [instances, references] = pictures(ShadedInput::Normal);
+        let [rest_instances, rest_references] = pictures(ShadedInput::RestNormal);
+        assert!(covered(&references) > 300, "{name}");
+        assert_eq!(different(&references, &rest_references), 0, "{name}");
         assert!(
             different(&instances, &rest_instances) > covered(&instances) / 4,
             "{name}"
@@ -4432,7 +4432,7 @@ fn the_rest_normal_turns_with_the_shape() {
     }
 }
 
-/// Copies with a material draw with it on a device of no more than the
+/// References with a material draw with it on a device of no more than the
 /// limits the editor asks for, where a stage has 8 storage buffers.
 #[test]
 fn instances_with_a_material_fit_the_limits_of_the_editor() {
@@ -4473,8 +4473,8 @@ fn instances_with_a_material_fit_the_limits_of_the_editor() {
 }
 
 /// A triplanar texture blends three reads of its image to one: an image of
-/// one colour is that colour everywhere. In the space of the shape copies
-/// of it look alike, and only the copies made from instances are turned.
+/// one colour is that colour everywhere. In the space of the shape references
+/// of it look alike, and only the references made from instances are turned.
 #[test]
 fn a_triplanar_texture_is_laid_on_from_three_sides() {
     let Some(mut scene) = instances_scene() else {
@@ -4493,11 +4493,11 @@ fn a_triplanar_texture_is_laid_on_from_three_sides() {
         let drawn = |scene: &mut Scene, renderer: &mut Renderer, image, space| {
             scene.triplanar(renderer, &[image], space);
             scene.instances(renderer, view, 0.0);
-            scene.output(renderer, "copies", view);
+            scene.output(renderer, "references", view);
             renderer.stage.wait_for_pipelines();
             let pictures = [
                 scene.instances(renderer, view, 0.0),
-                scene.output(renderer, "copies", view),
+                scene.output(renderer, "references", view),
             ];
             assert!(
                 renderer.stage.errors().is_empty(),
@@ -4528,9 +4528,12 @@ fn a_triplanar_texture_is_laid_on_from_three_sides() {
             }
         }
 
-        let [world_copies, world_realized] = drawn(&mut scene, &mut renderer, halved, 0);
-        let [rest_copies, rest_realized] = drawn(&mut scene, &mut renderer, halved, 1);
+        let [world_references, world_realized] = drawn(&mut scene, &mut renderer, halved, 0);
+        let [rest_references, rest_realized] = drawn(&mut scene, &mut renderer, halved, 1);
         assert_eq!(different(&world_realized, &rest_realized), 0, "{name}");
-        assert!(different(&world_copies, &rest_copies) > 100, "{name}");
+        assert!(
+            different(&world_references, &rest_references) > 100,
+            "{name}"
+        );
     }
 }

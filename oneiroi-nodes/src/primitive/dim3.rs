@@ -7,7 +7,7 @@
 //!
 //! All of them stand on the `x`-`z` plane with `y` up, like the profiles
 //! [`REVOLVE`](crate::nurbs_surface::REVOLVE) turns around `y`. Each has a
-//! [`PrimitivePose`] of its own, so that a realized copy of it is still the same
+//! [`PrimitivePose`] of its own, so that a realized reference to it is still the same
 //! exact shape, only somewhere else.
 //!
 //! A value is one element per face, `u` along a face and `v` around it:

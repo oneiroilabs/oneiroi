@@ -72,7 +72,7 @@ fn everything_drawable_has_its_shaders() {
             }
         }
     }
-    // The 11 shapes, 9 of them surfaces, and instances of each. Copies of each on
+    // The 11 shapes, 9 of them surfaces, and instances of each. References to each on
     // points of each of the 9 surfaces, drawn as their instances. And instances
     // which are placed.
     let expected = (11 + 11 + 9 * 11 + 11, (9 + 9 + 9 * 9 + 9) * 2);
@@ -86,18 +86,18 @@ fn every_line_can_be_drawn_without_buffers() {
     let registry = registry();
     let mut drawn = 0;
     for drawable in registry.drawables() {
-        let copies = match drawable.ty.prototype {
+        let references = match drawable.ty.prototype {
             Some(_) => Some(*drawable),
             None => placed_alone(&registry, &drawable.ty),
         };
-        let copies = copies.expect("copies of everything");
+        let references = references.expect("references to everything");
         let is_made = drawable.scatter.is_none();
         let is_line = drawable.topology == Topology::Line && is_made;
-        let shader = draw_lines(&copies);
+        let shader = draw_lines(&references);
         assert_eq!(shader.is_ok(), is_line, "{}: {shader:?}", drawable.ty.name);
         drawn += is_line as u32;
     }
-    // A curve and a circle, and copies of both.
+    // A curve and a circle, and references to both.
     assert_eq!(drawn, 4);
 }
 
@@ -112,10 +112,10 @@ fn every_surface_can_be_drawn_in_pieces() {
         .filter(|drawable| drawable.topology == Topology::Surface && drawable.scatter.is_none());
     let mut drawn = [0; 2];
     for drawable in surfaces {
-        let copies = drawable.ty.prototype.is_some();
-        let placed = match copies {
+        let references = drawable.ty.prototype.is_some();
+        let placed = match references {
             true => drawable.placed(),
-            false => placed_alone(&registry, &drawable.ty).expect("copies of every surface"),
+            false => placed_alone(&registry, &drawable.ty).expect("references to every surface"),
         };
         for rows in [PieceRows::Values, PieceRows::View] {
             let shader = draw_pieces(&placed, rows);
@@ -123,9 +123,9 @@ fn every_surface_can_be_drawn_in_pieces() {
             let shader = pick_pieces(&placed, rows);
             shader.unwrap_or_else(|error| panic!("{}: {error}", placed.ty.name));
         }
-        drawn[copies as usize] += 1;
+        drawn[references as usize] += 1;
     }
-    // Each surface on its own, and copies of it.
+    // Each surface on its own, and references to it.
     assert!(drawn[0] > 0 && drawn[0] == drawn[1]);
 }
 

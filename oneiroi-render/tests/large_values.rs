@@ -13,13 +13,13 @@ use oneiroi_core::{
     key::ContentKey,
     node::NodeRegistry,
     store::Store,
-    types::{CopyRow, CopyTotal, Similarity},
+    types::{ReferenceRow, ReferenceTotal, Similarity},
 };
 use oneiroi_nodes::{instance::Shape, primitive::dim3::Plane};
 use oneiroi_render::Renderer;
 use oneiroi_shaders::LodColors;
 use oneiroi_wgpu::{
-    AutoDetail, Copies, DrawView, GpuExecutor,
+    AutoDetail, DrawView, GpuExecutor, References,
     items::{DrawItem, Placed, ShapeSummary},
 };
 
@@ -43,8 +43,8 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
     device.ok()
 }
 
-fn row(offset: Vec3) -> CopyRow {
-    let mut row: CopyRow = bytemuck::Zeroable::zeroed();
+fn row(offset: Vec3) -> ReferenceRow {
+    let mut row: ReferenceRow = bytemuck::Zeroable::zeroed();
     row.transform = Similarity {
         rotation: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2).into(),
         offset,
@@ -57,12 +57,12 @@ fn row(offset: Vec3) -> CopyRow {
 fn draw(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    rows: &[CopyRow],
-    total: CopyTotal,
+    rows: &[ReferenceRow],
+    total: ReferenceTotal,
 ) -> (usize, Vec<[u8; 4]>) {
     let mut registry = NodeRegistry::new();
     oneiroi_nodes::register(&mut registry);
-    let drawable = *registry.drawable(&Plane::COPIES).unwrap();
+    let drawable = *registry.drawable(&Plane::REFERENCES).unwrap();
 
     let shape: Vec<u32> = bytemuck::pod_collect_to_vec(&[Plane::new(2.0, 2.0)]);
     let key = |name| ContentKey::derive(name, 0, &[]);
@@ -169,39 +169,39 @@ fn draw(
     (shards.len(), pixels)
 }
 
-/// More copies than one binding holds: the first and the last one, and those on both
+/// More references than one binding holds: the first and the last one, and those on both
 /// sides of where they are split, are there once each, and nothing else is.
 #[test]
-fn copies_which_do_not_fit_into_a_binding_are_all_drawn() {
+fn references_which_do_not_fit_into_a_binding_are_all_drawn() {
     let Some((device, queue)) = device() else {
         return;
     };
-    let most = Copies::MOST as usize;
-    let bytes = (most + 100) * size_of::<CopyRow>();
+    let most = References::MOST as usize;
+    let bytes = (most + 100) * size_of::<ReferenceRow>();
     assert!(bytes as u64 > device.limits().max_storage_buffer_binding_size);
     let mut rows = vec![row(Vec3::Z * 100.0); most + 100];
     let seen = [0, most - 1, most, most + 99];
     for (at, index) in seen.into_iter().enumerate() {
         rows[index] = row(Vec3::X * (at as f32 * 3.0 - 4.5));
     }
-    let (views, picture) = draw(&device, &queue, &rows, CopyTotal::default());
+    let (views, picture) = draw(&device, &queue, &rows, ReferenceTotal::default());
     assert_eq!(views, 2);
     let few = seen.map(|index| rows[index]);
-    let (views, expected) = draw(&device, &queue, &few, CopyTotal::default());
+    let (views, expected) = draw(&device, &queue, &few, ReferenceTotal::default());
     assert_eq!(views, 1);
     let covered = expected.iter().filter(|pixel| pixel[..3] != [0; 3]).count();
     assert!(covered > 1000, "{covered} pixels are covered");
     assert!(picture == expected);
 }
 
-/// As many copies as places of a block are few rows: one view draws them, from the first
+/// As many references as places of a block are few rows: one view draws them, from the first
 /// place to the last.
 #[test]
 fn many_places_are_drawn_in_one_view() {
     let Some((device, queue)) = device() else {
         return;
     };
-    // More copies than an `f32` counts, where a place is off by one if it is rounded.
+    // More references than an `f32` counts, where a place is off by one if it is rounded.
     const BLOCK: usize = 3000;
     const PLACES: usize = 10_000;
     let mut rows = vec![row(Vec3::Z * 100.0); PLACES + BLOCK];
@@ -217,17 +217,17 @@ fn many_places_are_drawn_in_one_view() {
         row.transform.scale = 0.0;
     }
     rows[PLACES + BLOCK - 1] = row(Vec3::ZERO);
-    let total = CopyTotal {
+    let total = ReferenceTotal {
         places: PLACES as u32,
         block_rows: BLOCK as u32,
         ..Default::default()
     };
     let (views, picture) = draw(&device, &queue, &rows, total);
     assert_eq!(views, 1);
-    let few: Vec<CopyRow> = (0..seen.len())
+    let few: Vec<ReferenceRow> = (0..seen.len())
         .map(|at| row(Vec3::X * (at as f32 * 3.0 - 4.5)))
         .collect();
-    let (_, expected) = draw(&device, &queue, &few, CopyTotal::default());
+    let (_, expected) = draw(&device, &queue, &few, ReferenceTotal::default());
     let covered = expected.iter().filter(|pixel| pixel[..3] != [0; 3]).count();
     assert!(covered > 1000, "{covered} pixels are covered");
     assert!(picture == expected);

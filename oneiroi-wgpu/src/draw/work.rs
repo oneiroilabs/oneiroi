@@ -31,7 +31,7 @@ pub(super) fn wrapped(count: u32, per: u32) -> (u32, u32) {
 }
 
 impl DrawStage {
-    /// Records the culling of copies one by one.
+    /// Records the culling of references one by one.
     fn record_each<'a>(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -57,7 +57,7 @@ impl DrawStage {
                     pass.set_pipeline(&pipelines.cull_clustered);
                 }
             }
-            let (x, y) = wrapped(work.copies, 64);
+            let (x, y) = wrapped(work.references, 64);
             pass.dispatch_workgroups(x, y, 1);
             // A prepass reads the lists themselves.
             if work.finishes {
@@ -95,7 +95,7 @@ impl DrawStage {
 
     /// Records what views compute before they are drawn: the culling of all of
     /// them in one pass, then each step of their LOD prepass in one pass, and the
-    /// copies of what they counted. Returns whether there was any.
+    /// references to what they counted. Returns whether there was any.
     ///
     /// Recorded into the encoder of the draw: a separate submit leaves the GPU
     /// idle between the two.
@@ -141,7 +141,7 @@ impl DrawStage {
             }
         }
 
-        // Copies on points are made where culling would be: the cells which
+        // References on points are made where culling would be: the cells which
         // can be seen, their tiles, and the points of those, each step of
         // all views in one pass, the arguments of the next copied out in
         // between.
@@ -159,7 +159,7 @@ impl DrawStage {
                 );
                 encoder.clear_buffer(&scatter.visible, 0, Some(4 * VISIBLE_HEADER));
             }
-            let copy_args = |encoder: &mut wgpu::CommandEncoder| {
+            let reference_args = |encoder: &mut wgpu::CommandEncoder| {
                 for (scatter, _) in scattered.clone() {
                     encoder.copy_buffer_to_buffer(
                         &scatter.work,
@@ -185,7 +185,7 @@ impl DrawStage {
                     pass.dispatch_workgroups(1, 1, 1);
                 }
             }
-            copy_args(encoder);
+            reference_args(encoder);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Oneiroi Scatter Cells"),
@@ -200,7 +200,7 @@ impl DrawStage {
                     pass.dispatch_workgroups(1, 1, 1);
                 }
             }
-            copy_args(encoder);
+            reference_args(encoder);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Oneiroi Scatter Points"),
@@ -296,7 +296,7 @@ impl DrawStage {
         for (_, _, _, args, _) in &prepasses_kept {
             encoder.clear_buffer(args, 0, None);
         }
-        let copy_args = |encoder: &mut wgpu::CommandEncoder| {
+        let reference_args = |encoder: &mut wgpu::CommandEncoder| {
             for (_, _, _, args, dispatch) in &prepasses_kept {
                 encoder.copy_buffer_to_buffer(args, 0, dispatch, 0, LOD_VIEWS_WORDS * 4);
             }
@@ -312,7 +312,7 @@ impl DrawStage {
                 pass.dispatch_workgroups(1, 1, *views);
             }
         }
-        copy_args(encoder);
+        reference_args(encoder);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Split"),
@@ -326,7 +326,7 @@ impl DrawStage {
                 pass.dispatch_workgroups(1, 1, *views);
             }
         }
-        copy_args(encoder);
+        reference_args(encoder);
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Oneiroi Lod Look"),

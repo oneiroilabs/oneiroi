@@ -27,11 +27,11 @@ pub struct DrawArgs {
     pub _padding: u32,
 }
 
-/// The uniform of a draw shader of copies, at binding 5.
+/// The uniform of a draw shader of references, at binding 5.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct CopyArgs {
-    /// The grids of steps small copies are drawn with, see [`Grids`](super::Grids): steps
+pub struct ReferenceArgs {
+    /// The grids of steps small references are drawn with, see [`Grids`](super::Grids): steps
     /// along in the lower half, across in the upper one. Zeros if there are none.
     pub grids: [u32; MOST_GRIDS],
     /// Not zero if triangles of those go around the other way than their grid.
@@ -47,29 +47,29 @@ pub struct CopyArgs {
     /// How far from its origin the shape reaches at scale 1.
     pub reach: f32,
     /// [`SingleStep::error`](oneiroi_core::node::SingleStep::error) of the shape,
-    /// or less than 0 if it has none: copies which are close enough with
+    /// or less than 0 if it has none: references which are close enough with
     /// a single step for every patch, or too small for more, are drawn like
     /// that, without looking at any.
     pub single_step_error: f32,
     /// [`SingleStep::longest_line`](oneiroi_core::node::SingleStep::longest_line)
     /// of the shape.
     pub longest_line: f32,
-    /// Not zero if [`CopyRow::first`] is the number of the copy, instead of
+    /// Not zero if [`ReferenceRow::first`] is the number of the reference, instead of
     /// where its row is: rows a view made for itself, see [`scatter`], are in
     /// another order every frame.
     ///
     /// [`scatter`]: fn@super::scatter
-    /// [`CopyRow::first`]: oneiroi_core::types::CopyRow::first
+    /// [`ReferenceRow::first`]: oneiroi_core::types::ReferenceRow::first
     pub numbered: u32,
     /// For [placed](oneiroi_core::node::Drawable::placed) values, the words the
     /// [`Place`]s and the [`PlacedValue`]s start at in the page of the groups, and
-    /// how many copies there is room for at each place. The groups are then the
+    /// how many references there is room for at each place. The groups are then the
     /// words each starts and ends at.
     ///
-    /// For copies which are kept as places of a block, see
-    /// [`CopyTotal::places`](oneiroi_core::types::CopyTotal::places), the word the first
+    /// For references which are kept as places of a block, see
+    /// [`ReferenceTotal::places`](oneiroi_core::types::ReferenceTotal::places), the word the first
     /// place starts at in the page of the rows, and how many rows the block at
-    /// `rows_offset` has: 0 if every copy has a row.
+    /// `rows_offset` has: 0 if every reference has a row.
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
@@ -77,16 +77,16 @@ pub struct CopyArgs {
     pub full: u32,
     /// [`share_of`] `rows_each`.
     pub share: f32,
-    /// Not zero if the first of the grids is a single quad for each copy instead, see
+    /// Not zero if the first of the grids is a single quad for each reference instead, see
     /// [`ShapeQuad`](oneiroi_core::node::ShapeQuad).
     pub quads: u32,
-    /// Not zero if copies which are enlarged are to stay in the planes of their surfaces, see
+    /// Not zero if references which are enlarged are to stay in the planes of their surfaces, see
     /// `settle.wgsl`: only for what is drawn in [pieces](super::draw_pieces).
     pub settles: u32,
     pub _padding: [u32; 2],
     /// Where it is looked at from, see [`eye_of`](crate::eye_of).
     pub eye: [f32; 4],
-    /// The middle of the shape, which stays where it is when a copy is enlarged to stand
+    /// The middle of the shape, which stays where it is when a reference is enlarged to stand
     /// for others: `w` is not used. Its origin for shapes of several groups.
     pub middle: [f32; 4],
 }
@@ -145,27 +145,27 @@ pub const PLACE_WORDS: usize = size_of::<Place>() / 4;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PlacedValue {
-    /// The word the rows of its copies start at, or [`NO_ROWS`](Self::NO_ROWS).
+    /// The word the rows of its references start at, or [`NO_ROWS`](Self::NO_ROWS).
     pub rows: u32,
-    /// How many there are: one of a value which is no copies.
+    /// How many there are: one of a value which is no references.
     pub count: u32,
     /// The number of its first group.
     pub groups: u32,
 }
 
 impl PlacedValue {
-    /// The [`rows`](Self::rows) of a value which is no copies of anything.
+    /// The [`rows`](Self::rows) of a value which is no references to anything.
     pub const NO_ROWS: u32 = u32::MAX;
 }
 
 /// The words of a [`PlacedValue`].
 pub const PLACED_VALUE_WORDS: usize = size_of::<PlacedValue>() / 4;
 
-/// How many copies with rows next to each other are a cluster: as many as a
+/// How many references with rows next to each other are a cluster: as many as a
 /// workgroup of the [culling](super::cull) goes over.
-pub const CLUSTER_COPIES: u32 = 64;
+pub const CLUSTER_REFERENCES: u32 = 64;
 
-/// The words the shaders take for a cluster: a sphere around all of its copies, the
+/// The words the shaders take for a cluster: a sphere around all of its references, the
 /// radius of the largest one, and what aligns it.
 pub const CLUSTER_WORDS: u64 = 8;
 
@@ -176,30 +176,30 @@ pub struct CullArgs {
     /// Column-major, as WGSL wants it.
     pub view_projection: [[f32; 4]; 4],
     /// How many pixels a unit of the shape may have on screen for each grid of
-    /// [`CopyArgs::grids`] to be fine enough, from few steps to many. Less than 0
+    /// [`ReferenceArgs::grids`] to be fine enough, from few steps to many. Less than 0
     /// if there are none.
     pub grid_scales: [f32; MOST_GRIDS],
-    /// For how many copies there is room to look at their patches. All, unless
+    /// For how many references there is room to look at their patches. All, unless
     /// there are grids to draw the rest with.
     pub most_looked_at: u32,
     /// The list of the finest grid, where the rest goes: only read if there are grids.
     pub finest_list: u32,
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
-    /// Copies smaller than this many pixels across are not drawn.
+    /// References smaller than this many pixels across are not drawn.
     pub min_pixels: f32,
     /// The word the first row starts at in its page, and how many there are.
     pub rows_offset: u32,
     pub rows: u32,
-    /// How many places for elements each visible copy gets: see
-    /// [`CopyArgs::slots`].
+    /// How many places for elements each visible reference gets: see
+    /// [`ReferenceArgs::slots`].
     pub slots: u32,
     /// How many vertices a draw without mesh shaders has per element.
     pub vertices: u32,
-    /// Of copies which are fewer pixels across, only some are drawn, and larger
+    /// Of references which are fewer pixels across, only some are drawn, and larger
     /// for it. 0 draws all.
     pub thin_pixels: f32,
-    /// See [`CopyArgs::places_offset`]: no `rows_each` if nothing is placed.
+    /// See [`ReferenceArgs::places_offset`]: no `rows_each` if nothing is placed.
     pub places_offset: u32,
     pub values_offset: u32,
     pub rows_each: u32,
@@ -222,7 +222,7 @@ pub struct BlockArgs {
     pub finest_list: u32,
     /// The size in pixels of what is drawn into.
     pub viewport: [f32; 2],
-    /// Copies smaller than this many pixels across are not drawn.
+    /// References smaller than this many pixels across are not drawn.
     pub min_pixels: f32,
     /// See [`CullArgs::thin_pixels`]: where there is no room, larger ones are thinned out.
     pub thin_pixels: f32,
@@ -232,7 +232,7 @@ pub struct BlockArgs {
     /// The word the first place starts at in the same page: of those which are in places
     /// themselves the first inner one.
     pub places_offset: u32,
-    /// How many copies are drawn at most.
+    /// How many references are drawn at most.
     pub room: u32,
     /// See [`CullArgs::slots`] and [`CullArgs::vertices`].
     pub slots: u32,
@@ -270,19 +270,19 @@ pub struct BlockArgs {
 /// [`cull_blocks_in_pieces`](super::cull_blocks_in_pieces).
 pub const NO_OUTER: u32 = u32::MAX;
 
-/// How a block of copies is cut into sections, which [`cull_blocks`](super::cull_blocks)
-/// looks at first, and in which order the copies of one are thinned out.
+/// How a block of references is cut into sections, which [`cull_blocks`](super::cull_blocks)
+/// looks at first, and in which order the references to one are thinned out.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct BlockSections {
     /// How many there are.
     pub count: u32,
-    /// How many rows each has, whole [clusters](CLUSTER_COPIES). The last ones of the last
+    /// How many rows each has, whole [clusters](CLUSTER_REFERENCES). The last ones of the last
     /// section may be beyond the block.
     pub rows: u32,
     /// [`share_of`] `rows`.
     pub share: f32,
-    /// Row `i` of a section is copy `i * step % rows` to stay, and copy `i` is row
+    /// Row `i` of a section is reference `i * step % rows` to stay, and reference `i` is row
     /// `i * step_back % rows`.
     pub step: u32,
     pub step_back: u32,
@@ -291,14 +291,17 @@ pub struct BlockSections {
 impl BlockSections {
     /// A sixteenth of them is a cluster, and that is the least which stays of far ones
     /// as long as there is room. Smaller sections are looked at more often, larger ones
-    /// say less of where their copies are.
+    /// say less of where their references are.
     pub const MOST: u32 = 2048;
 
     /// The sections of a block of `rows` rows.
     pub fn of(rows: u32) -> Self {
         let count = rows.div_ceil(Self::MOST).max(1);
-        let rows = rows.div_ceil(count).max(1).next_multiple_of(CLUSTER_COPIES);
-        let (step, step_back) = STEPS[(rows / CLUSTER_COPIES) as usize - 1];
+        let rows = rows
+            .div_ceil(count)
+            .max(1)
+            .next_multiple_of(CLUSTER_REFERENCES);
+        let (step, step_back) = STEPS[(rows / CLUSTER_REFERENCES) as usize - 1];
         Self {
             count,
             rows,
@@ -308,7 +311,7 @@ impl BlockSections {
         }
     }
 
-    /// How many copies a view keeps room for of a block of `rows` rows in `places` places:
+    /// How many references a view keeps room for of a block of `rows` rows in `places` places:
     /// at most `most`, but for all where that is less.
     pub fn room(places: u32, rows: u32, most: u32) -> u32 {
         let sections = Self::of(rows);
@@ -345,13 +348,13 @@ static STEPS: LazyLock<Vec<(u32, u32)>> = LazyLock::new(|| {
             .expect("it shares no factor");
         (step, step_back)
     };
-    let clusters = 1..=BlockSections::MOST / CLUSTER_COPIES;
+    let clusters = 1..=BlockSections::MOST / CLUSTER_REFERENCES;
     clusters
-        .map(|clusters| steps(clusters * CLUSTER_COPIES))
+        .map(|clusters| steps(clusters * CLUSTER_REFERENCES))
         .collect()
 });
 
-/// How many copies of one value a view draws at most, if they are places of a block:
+/// How many references to one value a view draws at most, if they are places of a block:
 /// where more are seen, they are thinned out earlier. The number is what fits into 16 MiB,
 /// with four words for each and the header of the lists. Half of them of the 6 pixels they
 /// are thinned out from without that cover a picture of 2560 by 1440 more than twice, so
@@ -366,15 +369,15 @@ pub const BLOCK_BINS: u32 = 88;
 pub const BLOCK_CLEARED: u64 = 10 + BLOCK_BINS as u64;
 
 /// How many words the list of [`cull_blocks`](super::cull_blocks) takes for `units` units
-/// if `room` copies are drawn at most.
+/// if `room` references are drawn at most.
 pub fn block_list_words(units: u32, room: u32) -> u64 {
-    // Fewer than 17 copies are no group, but listed one by one.
-    let groups = room.div_ceil(CLUSTER_COPIES) + units.min(room.div_ceil(17));
+    // Fewer than 17 references are no group, but listed one by one.
+    let groups = room.div_ceil(CLUSTER_REFERENCES) + units.min(room.div_ceil(17));
     (u64::from(room) + u64::from(units)) * 2 + u64::from(groups) * 3
 }
 
 /// What culling asks about every sphere, of the matrix which is the same for all: found
-/// once here, since a GPU which has no scalar unit for floats does it for every copy.
+/// once here, since a GPU which has no scalar unit for floats does it for every reference.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Sight {
@@ -412,9 +415,9 @@ impl Sight {
     }
 }
 
-/// What a shader multiplies the number of a copy with, half a copy further, to find
+/// What a shader multiplies the number of a reference with, half a reference further, to find
 /// which place of a block of `rows` rows it is in: whole divisions are slow on a GPU.
-/// That is exact for up to 2^22 copies, more than any page has room for, as both
+/// That is exact for up to 2^22 references, more than any page has room for, as both
 /// roundings together are off by less than the half. 0 for no rows.
 pub fn share_of(rows: u32) -> f32 {
     match rows {
@@ -442,7 +445,7 @@ pub struct ScatterArgs {
     /// is gone: a tier grows in while its points come from `fade` to
     /// twice as far apart.
     pub fade: f32,
-    /// Copies smaller than this many pixels across are not drawn.
+    /// References smaller than this many pixels across are not drawn.
     pub min_pixels: f32,
     /// The word the first element starts at in its page, and how many
     /// elements there are.
@@ -453,12 +456,12 @@ pub struct ScatterArgs {
     pub capacity: u32,
     /// How many groups the shape put on the points has.
     pub groups: u32,
-    /// See [`CopyArgs::slots`].
+    /// See [`ReferenceArgs::slots`].
     pub slots: u32,
     /// How many vertices a draw without mesh shaders has per element.
     pub vertices: u32,
     /// How far from its origin the shape reaches at scale 1: the radius of
-    /// a sphere around every copy of it, before it is scaled.
+    /// a sphere around every reference to it, before it is scaled.
     pub reach: f32,
     /// How many items the lists of the work have room for, see
     /// [`SCATTER_CELLS_ARGS`](super::SCATTER_CELLS_ARGS).
@@ -467,9 +470,9 @@ pub struct ScatterArgs {
     pub _padding: u32,
 }
 
-/// How many words are in front of the lists of visible copies: how many there are
+/// How many words are in front of the lists of visible references: how many there are
 /// of those whose patches are looked at, and with each grid, of which the host
-/// with the most has [`PIECE_GRIDS`]. Then two for each copy, its row and how many times
+/// with the most has [`PIECE_GRIDS`]. Then two for each reference, its row and how many times
 /// its size it is drawn at.
 pub const VISIBLE_HEADER: u64 = 1 + PIECE_GRIDS as u64;
 
@@ -510,12 +513,12 @@ pub struct LodArgs {
     pub max_level: u32,
     /// How surfaces are coloured, see [`LodColors`](super::LodColors).
     pub debug: u32,
-    /// How many patches there are. For copies the culling says how many, and
+    /// How many patches there are. For references the culling says how many, and
     /// this is how many the sorted list has room for.
     pub patches: u32,
     /// How many patches can be looked at. Each of those gets a
     /// [record](LOD_RECORD_WORDS), and the pieces it is cut into get records
-    /// behind all of those. Where they run out, patches of copies are drawn
+    /// behind all of those. Where they run out, patches of references are drawn
     /// with a single step, and left out if that is not enough for any of them.
     pub capacity: u32,
     /// How many records there are behind those, for the pieces of patches
@@ -615,7 +618,7 @@ pub const LOD_BUCKETS: u64 = (MAX_LOD_LEVEL as u64 + 1) * (MAX_LOD_LEVEL as u64 
 // in one workgroup of 64.
 const _: () = assert!(LOD_BUCKETS <= 64);
 
-/// How many grids of steps small copies are drawn with as a whole, none of their
+/// How many grids of steps small references are drawn with as a whole, none of their
 /// patches looked at. Each is a draw of its own behind those of the buckets.
 pub const LOD_GRIDS: u64 = 3;
 

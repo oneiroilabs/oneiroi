@@ -1,4 +1,4 @@
-// What stands for a copy of a few pixels, see `ShapeQuad`.
+// What stands for a reference to a few pixels, see `ShapeQuad`.
 struct ShapeQuad {
     // The middle of the shape, and half its length.
     center: vec4<f32>,
@@ -17,7 +17,7 @@ struct ShapeQuad {
     seen: array<vec4<u32>, (QUAD_VIEWS * QUAD_VIEWS + 3u) / 4u>,
 }
 
-// Another number for each copy than the one it is thinned out by.
+// Another number for each reference than the one it is thinned out by.
 fn quad_random(number: u32) -> u32 {
     let state = (number ^ 0x51ab1eu) * 747796405u + 2891336453u;
     let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
@@ -36,7 +36,7 @@ struct QuadSeen {
 }
 
 // What is seen of the shape from `looking`, out of the four directions around it. The
-// points are those of one of them, more often of a closer one, so that not all copies
+// points are those of one of them, more often of a closer one, so that not all references
 // which are turned alike change at once.
 fn quad_seen(looking: vec3<f32>, chance: vec2<f32>) -> QuadSeen {
     let flat_down = looking.xy / dot(abs(looking), vec3<f32>(1.0));
@@ -62,17 +62,17 @@ fn quad_facing(index: u32, looking: vec3<f32>) -> f32 {
     return -dot(bitcast<vec3<f32>>(shape_quad.points[index].xyz), looking);
 }
 
-// A corner of the quad of a copy. It leans like the axis of the shape and otherwise faces
+// A corner of the quad of a reference. It leans like the axis of the shape and otherwise faces
 // the camera, is as long as the shape seen from there and as wide as it takes to cover as
 // much. Its colour and normal are the
-// ones of one point of the shape, picked by the number of the copy among those which
-// are seen, more often one which faces the camera: together many copies look like
+// ones of one point of the shape, picked by the number of the reference among those which
+// are seen, more often one which faces the camera: together many references look like
 // the shape does, and nothing has to be averaged before.
-fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
-    let first = copy * copy_args.slots;
+fn quad_corner(reference: u32, corner: vec2<u32>) -> QuadCorner {
+    let first = reference * reference_args.slots;
     let shape = element(first);
     let center = placed_position(shape, shape_quad.center.xyz);
-    let looking = normalize(center * copy_args.eye.w - copy_args.eye.xyz);
+    let looking = normalize(center * reference_args.eye.w - reference_args.eye.xyz);
 
     // How much of the shape faces the camera, and how much of what is seen, looked at
     // from where the shape is itself. So is everything else, as that is where the shape is
@@ -133,7 +133,7 @@ fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
     // The quads the sun sees are turned another way than the ones the camera sees,
     // and would put half of each into its own shadow: they are behind the shape.
     var behind = half_length;
-    if (copy_args.eye.w != 0.0) {
+    if (reference_args.eye.w != 0.0) {
         // In front of the shape, as close as it gets: through its middle, half of a brick
         // would be behind the mortar it is set into.
         let normal = local - way * (deep / ends);
@@ -145,7 +145,7 @@ fn quad_corner(copy: u32, corner: vec2<u32>) -> QuadCorner {
         // come out of a wall over its windows, so it is in the plane as well.
         let faces = quad_facing(picked, local);
         let toward = bitcast<vec3<f32>>(shape_quad.points[picked].xyz) * sign(faces);
-        let size = copy_size(first);
+        let size = reference_size(first);
         let plane = shape_quad.planes[picked / 4u][picked % 4u] * sign(faces)
             + shape_quad.across.w * saturate(2.0 - size);
         let before = dot(beside, toward) - plane * scale / size;

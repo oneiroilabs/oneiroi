@@ -94,8 +94,8 @@ fn cs_pick(@builtin(workgroup_id) workgroup_id: vec3<u32>, @builtin(local_invoca
     // Read before the corners: behind them, the place was wrong with D3D12 on an RX 7800 XT,
     // though both numbers were right.
     let start = piece_texel(pick.draw);
-    let copy = piece_texel(PIECE_WIDTH + (start.x + piece) * PIECE_TEXELS + 1u).y;
-    let place = pick_args.first + copy / start.y * pick_args.apart;
+    let reference = piece_texel(PIECE_WIDTH + (start.x + piece) * PIECE_TEXELS + 1u).y;
+    let place = pick_args.first + reference / start.y * pick_args.apart;
     var corners: array<vec4<f32>, 4>;
     for (var corner = 0u; corner < 4u; corner++) {
         // Settled or not, it is at the same point of the picture, so nothing is known of the eye.

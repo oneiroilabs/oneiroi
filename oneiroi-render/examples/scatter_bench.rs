@@ -1,4 +1,4 @@
-//! How long a view takes to make and draw the copies of a meadow: spheres
+//! How long a view takes to make and draw the references to a meadow: spheres
 //! on points spread over a ground plane, from 10 thousand to a million,
 //! seen from close by and from above it all.
 //!
@@ -32,7 +32,7 @@ use oneiroi_nodes::{
 use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};
 use oneiroi_shaders::{LodColors, SCATTER_WANTED};
-use oneiroi_wgpu::{AutoDetail, CopiedShape, DrawSource, DrawView, Scattered};
+use oneiroi_wgpu::{AutoDetail, DrawSource, DrawView, Prototype, Scattered};
 use wgpu::util::DeviceExt;
 
 const WIDTH: u32 = 1920;
@@ -40,7 +40,7 @@ const HEIGHT: u32 = 1080;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// How wide and deep the ground is.
 const GROUND: f32 = 64.0;
-/// The radius of a copy.
+/// The radius of a reference.
 const FLOWER: f32 = 0.05;
 /// The rows a view may make, as the editor allows.
 const ROOM: u32 = 1 << 18;
@@ -200,7 +200,7 @@ fn main() {
             let [_, visible, work] = renderer
                 .stage
                 .scattered_buffers(0)
-                .expect("the view made copies");
+                .expect("the view made references");
             let rows = read(&device, &queue, &visible, 4)[0];
             let wanted =
                 read(&device, &queue, &work, (SCATTER_WANTED + 1) * 4)[SCATTER_WANTED as usize];
@@ -401,7 +401,7 @@ impl Meadow {
         let scattered = Scattered {
             source,
             elements: (&self.elements, location(self.elements_len)),
-            shape: CopiedShape {
+            shape: Prototype {
                 elements: (&self.shape, location(self.shape_len)),
                 groups: (&self.offsets, location(2)),
                 spheres: &self.spheres,

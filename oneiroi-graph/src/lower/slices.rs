@@ -76,7 +76,7 @@ impl Lowerer<'_> {
         for (ty, inputs) in groups {
             let material = inputs[0].1;
             let slots: Vec<SlotId> = inputs.iter().map(|(slot, _)| *slot).collect();
-            // Copies are of their shape, which a join cannot put together:
+            // References are of their shape, which a join cannot put together:
             // each input is a member of its own.
             if inputs.iter().all(|(_, other)| *other == material) || ty.prototype.is_some() {
                 joined.extend(self.by_material(inputs)?);
@@ -105,14 +105,14 @@ impl Lowerer<'_> {
     }
 
     /// `inputs` of one type, a member for each material, each joined in
-    /// the order they come. Copies are a member each.
+    /// the order they come. References are a member each.
     fn by_material(
         &mut self,
         inputs: Vec<(SlotId, Option<MaterialId>)>,
     ) -> Result<Vec<Arg>, LowerErrorKind> {
         let mut materials: Vec<(Option<MaterialId>, Vec<SlotId>)> = Vec::new();
         for (slot, material) in inputs {
-            // Copies refer to a shape of their own each, so they stay side by
+            // References stand for a shape of their own each, so they stay side by
             // side: a node after them is made once for each.
             if self.builder.slot_type(slot).prototype.is_some() {
                 materials.push((material, vec![slot]));

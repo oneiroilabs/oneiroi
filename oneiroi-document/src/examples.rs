@@ -9,7 +9,7 @@ use oneiroi_nodes::curve::nurbs::clamped_uniform_knots;
 pub fn library() -> Library {
     let mut library = Library::new();
     library.insert(tube());
-    library.insert(copies());
+    library.insert(references());
     library.insert(examples::fence());
     for example in [examples::meadow(), examples::palace(), examples::city()] {
         for graph in example.iter() {
@@ -73,7 +73,7 @@ pub fn tube() -> Graph {
 
 /// Small rings, a thin tube swept around a circle of a curve, put onto
 /// poses along the curve of the tube.
-pub fn copies() -> Graph {
+pub fn references() -> Graph {
     let mut graph = Graph::new("instances");
     let curve = example_curve(&mut graph);
     let around: Vec<f32> = (0..=12)

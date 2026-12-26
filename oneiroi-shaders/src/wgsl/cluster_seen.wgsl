@@ -1,4 +1,4 @@
-// What a cluster says of each copy in it before its row is read.
+// What a cluster says of each reference in it before its row is read.
 struct ClusterSeen {
     // Whether any can be seen.
     any: bool,

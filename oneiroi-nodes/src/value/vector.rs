@@ -277,7 +277,7 @@ generic_node! {
     /// the origin where nothing is given for it. The shorter list repeats its
     /// last point.
     ///
-    /// With a Map Range behind it, things change around a place: copies get
+    /// With a Map Range behind it, things change around a place: references get
     /// smaller away from it, or a color fades out.
     pub static DISTANCE = "value.distance" {
         label: "Distance",

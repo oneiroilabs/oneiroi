@@ -110,7 +110,7 @@ generic_node! {
     /// the same point, and close for points close together.
     ///
     /// Of a list of points, like the points of Distribute Points, it gives a
-    /// number for each, to scale or turn copies by. Of the position of a
+    /// number for each, to scale or turn references by. Of the position of a
     /// surface it gives a number for every pixel, which a material can blend
     /// colors with: details finer than a pixel are left out, so it does not
     /// shimmer far away.

@@ -17,7 +17,7 @@ use oneiroi::{
 pub const WORDS: &str = "words";
 pub const PIECES: &str = "pieces";
 pub const PLACES: &str = "places";
-/// The rows of copies on points, see [`Scatter`](super::scatter::Scatter).
+/// The rows of references on points, see [`Scatter`](super::scatter::Scatter).
 pub const ROWS: &str = "rows";
 /// The values of the material, see [`OwnValues`](super::own_values::OwnValues).
 pub const VALUES: &str = "values";
@@ -154,7 +154,7 @@ pub fn of(
 ///
 /// A vertex says in `VERTEX` which cell of its grid it is of, which corner of that
 /// it is, and which draw it is for, see [`PIECE_DRAWS`]: every instance is a piece of
-/// the surface or a whole copy, in the order of the image of pieces.
+/// the surface or a whole reference, in the order of the image of pieces.
 pub fn spatial(
     drawable: &Drawable,
     rows: PieceRows,

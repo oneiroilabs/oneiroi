@@ -1,5 +1,5 @@
 // The places of a view as a `Place` each, for draws of values in many places: they find a
-// copy in one of those as they do anyway, and know nothing of blocks.
+// reference in one of those as they do anyway, and know nothing of blocks.
 
 // From the word `args.opened_at` on a place each, and behind room for `args.opened` of
 // them the unit each is of.
@@ -30,8 +30,8 @@ fn opened_place(at: u32, texel: u32, value: vec4<f32>) {
 }
 
 // Puts a place for `unit` where the draw of the view finds it. It has room for as many as
-// copies stay, and each of these units has one, unless a block is so large that not all of
-// its copies could be numbered.
+// references stay, and each of these units has one, unless a block is so large that not all of
+// its references could be numbered.
 fn unit_entry(unit: u32) -> u32 {
     let outer = unit / args.inner_units;
     let within = unit - outer * args.inner_units;
@@ -53,7 +53,7 @@ fn unit_entry(unit: u32) -> u32 {
     opened[base + 12u] = bitcast<u32>(growth);
     opened[base + 13u] = 0u;
     opened[args.opened_at + args.opened * PLACE_WORDS + at] = unit;
-    // The number of the first of its copies among all, which stays the same wherever this
+    // The number of the first of its references among all, which stays the same wherever this
     // place goes. In halves, as an image of floats may not keep all bits of a word.
     let first = (outer * args.inner + inner) * args.rows;
     opened_place(at, 3u, vec4<f32>(growth, 0.0, f32(first & 0xffffu), f32(first >> 16u)));

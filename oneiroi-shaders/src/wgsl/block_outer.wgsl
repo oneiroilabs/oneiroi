@@ -5,7 +5,7 @@
 // 1. `cs_outer` finds which 64 inner units can be seen in which outer place.
 // 2. `cs_open` finds the units among those, instead of `cs_units`.
 //
-// The units of which copies stay get a place of their own for this view, in `opened`: see
+// The units of which references stay get a place of their own for this view, in `opened`: see
 // `unit_entry`.
 
 @compute @workgroup_size(64)
@@ -33,8 +33,8 @@ fn cs_outer(
     }
 }
 
-// The part of the units with small copies which are listed, where there may be more than
-// the list has room for. The others are those of which a copy stays last.
+// The part of the units with small references which are listed, where there may be more than
+// the list has room for. The others are those of which a reference stays last.
 fn part_listed(bin: u32) -> f32 {
     if (bin >= bin_of(args.thin_pixels)) {
         return 1.0;

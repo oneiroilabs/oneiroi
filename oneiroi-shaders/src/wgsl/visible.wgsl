@@ -1,11 +1,11 @@
-// The lists of visible copies: first those whose patches are looked at, then one
-// for each grid of steps small copies are drawn with, see `Grids`. Which copies
+// The lists of visible references: first those whose patches are looked at, then one
+// for each grid of steps small references are drawn with, see `Grids`. Which references
 // go where is only known once all are culled, so nothing says where a list could
 // start. But two of them fill the same buffer from both ends and never meet, as
-// each copy is in one list, and the next two fill another such buffer behind it, each
+// each reference is in one list, and the next two fill another such buffer behind it, each
 // with `rows` places. What is drawn finds a list without any gap in it.
 
-// Which list a copy goes to of which `radius` around its center is a sphere, `size`
+// Which list a reference goes to of which `radius` around its center is a sphere, `size`
 // times as large as its shape: 0 if its patches have to be looked at. Those which
 // reach far beside what the camera sees are, since that leaves out what is there.
 // `at` is the `sight_of` its center, or `(0, 0, away)` for what casts shadows.
@@ -24,7 +24,7 @@ fn visible_list(at: vec3<f32>, radius: f32, size: f32) -> u32 {
     return select(short + 1u, 0u, short == 8u);
 }
 
-// Which list a copy goes to and at how many times its size it is drawn, where
+// Which list a reference goes to and at how many times its size it is drawn, where
 // `list` is `NOT_VISIBLE` for one which is not drawn.
 struct Visible {
     list: u32,
@@ -58,7 +58,7 @@ fn visible_take(lane: u32, list: u32, count: u32) -> u32 {
     return visible_first[min(list, VISIBLE_LISTS - 1u)] + within;
 }
 
-// Puts the copy of `row` where `taken` in the list of `wanted` is. Where there is no
+// Puts the reference to `row` where `taken` in the list of `wanted` is. Where there is no
 // room to look at more, it is drawn with the finest grid instead: that is only done
 // where there is one.
 fn visible_put(row: u32, wanted: Visible, taken: u32, rows: u32) {
@@ -75,7 +75,7 @@ fn visible_put(row: u32, wanted: Visible, taken: u32, rows: u32) {
     atomicStore(&visible[VISIBLE_HEADER + 1u + place * 2u], bitcast<u32>(wanted.size));
 }
 
-// How many copies there are to look at.
+// How many references there are to look at.
 fn visible_looked_at() -> u32 {
     return min(atomicLoad(&visible[0]), args.most_looked_at);
 }

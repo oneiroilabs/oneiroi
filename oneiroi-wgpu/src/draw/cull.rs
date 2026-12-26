@@ -1,4 +1,4 @@
-//! Finding the copies worth drawing.
+//! Finding the references worth drawing.
 
 use oneiroi_core::{node::ShapeQuad, wgsl::ShaderError};
 use oneiroi_shaders::{
@@ -9,52 +9,52 @@ use super::{
     DrawStage,
     blocks::BlockPipelines,
     bound::whole,
-    copies::{Copied, CopiesAre},
     grids::most_looked_at,
     pipelines::Job,
     prepare::Preparing,
+    references::{Referenced, ReferencesAre},
     uniforms::UniformSlot,
     view::{CullBy, CullKey, CullWork, Draw, EachWork},
 };
 use crate::background::PipelineCache;
 
-/// Copies fewer pixels across are thinned out, see
-/// [`CullArgs::thin_pixels`]: about where copies on points fade out as well.
+/// References fewer pixels across are thinned out, see
+/// [`CullArgs::thin_pixels`]: about where references on points fade out as well.
 const THIN_PIXELS: f32 = 6.0;
 
-/// Fewer copies than that are all drawn. They take little time, and are more
+/// Fewer references than that are all drawn. They take little time, and are more
 /// often things of their own, like the posts of a fence, than leaves.
-pub(super) const THIN_COPIES: u32 = 1 << 13;
+pub(super) const THIN_REFERENCES: u32 = 1 << 13;
 
 /// See [`CullArgs::thin_pixels`].
-pub(super) fn thin_pixels(preparing: &Preparing<'_>, copied: &Copied<'_>) -> f32 {
+pub(super) fn thin_pixels(preparing: &Preparing<'_>, referenced: &Referenced<'_>) -> f32 {
     match preparing.auto() {
-        Some(_) if copied.together() >= THIN_COPIES => THIN_PIXELS,
+        Some(_) if referenced.together() >= THIN_REFERENCES => THIN_PIXELS,
         _ => 0.0,
     }
 }
 
-/// The pipelines which find the copies worth drawing, see
+/// The pipelines which find the references worth drawing, see
 /// [`cull`](oneiroi_shaders::cull). The same for every type.
 #[derive(Clone)]
 pub(super) struct CullPipelines {
     pub(super) layout: wgpu::BindGroupLayout,
     pub(super) cull: wgpu::ComputePipeline,
-    /// For [placed](oneiroi_core::node::Drawable::placed) copies.
+    /// For [placed](oneiroi_core::node::Drawable::placed) references.
     pub(super) cull_placed: wgpu::ComputePipeline,
     pub(super) finish: wgpu::ComputePipeline,
-    /// For copies whose clusters are known.
+    /// For references whose clusters are known.
     pub(super) cull_clustered: wgpu::ComputePipeline,
-    /// For copies which are places of a block.
+    /// For references which are places of a block.
     pub(super) blocks: BlockPipelines,
     /// What `cull_clustered` reads besides: the clusters.
     pub(super) clusters_layout: wgpu::BindGroupLayout,
-    /// Finds the clusters of copies.
+    /// Finds the clusters of references.
     pub(super) find_clusters: wgpu::ComputePipeline,
     pub(super) find_layout: wgpu::BindGroupLayout,
 }
 
-/// What a view needs to cull copies: where the visible ones go, the
+/// What a view needs to cull references: where the visible ones go, the
 /// arguments of the draw after it, and the spheres around the shape. Its
 /// own arguments are a slot of [`Uniforms`](super::uniforms::Uniforms).
 pub(super) struct Culling {
@@ -187,8 +187,8 @@ impl Culling {
         })
     }
 
-    /// Makes the buffers large enough for `rows` copies and `spheres`. With `grids`
-    /// there are twice as many places for copies, see `visible.wgsl`.
+    /// Makes the buffers large enough for `rows` references and `spheres`. With `grids`
+    /// there are twice as many places for references, see `visible.wgsl`.
     pub(super) fn fit(&mut self, device: &wgpu::Device, rows: u32, grids: bool, spheres: usize) {
         let places = u64::from(rows) * if grids { 2 } else { 1 };
         let visible = 4 * (VISIBLE_HEADER + 2 * places);
@@ -203,7 +203,7 @@ impl Culling {
     }
 
     /// Uploads the spheres of a shape, unless it still is the last one: it
-    /// seldom changes while its copies are drawn.
+    /// seldom changes while its references are drawn.
     pub(super) fn upload(&mut self, queue: &wgpu::Queue, spheres: &[[f32; 4]]) {
         if !spheres.is_empty() && self.uploaded != spheres {
             queue.write_buffer(&self.spheres, 0, bytemuck::cast_slice(spheres));
@@ -212,7 +212,7 @@ impl Culling {
         }
     }
 
-    /// The same for how the smallest copies of the shape are drawn.
+    /// The same for how the smallest references to the shape are drawn.
     pub(super) fn upload_quad(&mut self, queue: &wgpu::Queue, quad: &ShapeQuad) {
         if self.uploaded_quad.as_ref() != Some(quad) {
             queue.write_buffer(&self.quad, 0, bytemuck::bytes_of(quad));
@@ -222,7 +222,7 @@ impl Culling {
 }
 
 impl DrawStage {
-    /// Whether copies can be culled. Compiles what does it, at once if
+    /// Whether references can be culled. Compiles what does it, at once if
     /// no other thread is at it already.
     pub(super) fn cull_ready(&mut self, device: &wgpu::Device) -> bool {
         if self.cull.is_none() {
@@ -235,44 +235,44 @@ impl DrawStage {
         true
     }
 
-    /// What finds the ones worth drawing among `copied`, for `draw`.
+    /// What finds the ones worth drawing among `referenced`, for `draw`.
     pub(super) fn cull_work(
         &mut self,
         preparing: &Preparing<'_>,
-        copied: &Copied<'_>,
+        referenced: &Referenced<'_>,
         grids: Option<&Grids>,
         draw: &Draw,
     ) -> CullWork {
-        if copied.are == CopiesAre::Blocks {
-            return CullWork::Blocks(self.block_work(preparing, copied, grids, draw));
+        if referenced.are == ReferencesAre::Blocks {
+            return CullWork::Blocks(self.block_work(preparing, referenced, grids, draw));
         }
         let index = preparing.index;
-        let clusters = self.clusters(preparing, copied);
+        let clusters = self.clusters(preparing, referenced);
         let args = CullArgs {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
             grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
-            most_looked_at: most_looked_at(copied, grids),
+            most_looked_at: most_looked_at(referenced, grids),
             finest_list: LOD_GRIDS as u32,
             viewport: preparing.viewport(),
-            min_pixels: copied.min_pixels,
-            rows_offset: copied.rows.1,
-            rows: copied.count,
-            slots: copied.slots,
+            min_pixels: referenced.min_pixels,
+            rows_offset: referenced.rows.1,
+            rows: referenced.count,
+            slots: referenced.slots,
             vertices: draw.vertices(),
-            thin_pixels: thin_pixels(preparing, copied),
-            places_offset: copied.places_offset,
-            values_offset: copied.values_offset,
-            rows_each: copied.rows_each,
+            thin_pixels: thin_pixels(preparing, referenced),
+            places_offset: referenced.places_offset,
+            values_offset: referenced.values_offset,
+            rows_each: referenced.rows_each,
             _padding: [0; 3],
             sight: Sight::of(preparing.view.view_projection),
         };
         let args = self.set_args(index, UniformSlot::Cull, &args);
         let pipelines = self.cull.as_ref().expect("the view waited for it");
         let slot = &mut self.views[index];
-        let culling = slot.culling.as_ref().expect("made with the copies");
+        let culling = slot.culling.as_ref().expect("made with the references");
         let key = CullKey {
-            rows: copied.rows.0.clone(),
-            table: copied.groups.0.clone(),
+            rows: referenced.rows.0.clone(),
+            table: referenced.groups.0.clone(),
             args,
             spheres: culling.spheres.clone(),
             visible: culling.visible.clone(),
@@ -294,22 +294,22 @@ impl DrawStage {
                     ],
                 })
         });
-        let by = match (copied.are, clusters) {
-            (CopiesAre::Placed, _) => CullBy::Places,
-            (CopiesAre::Rows, None) => CullBy::Rows,
-            (CopiesAre::Rows, Some(clusters)) => CullBy::Clusters(self.use_clusters(
+        let by = match (referenced.are, clusters) {
+            (ReferencesAre::Placed, _) => CullBy::Places,
+            (ReferencesAre::Rows, None) => CullBy::Rows,
+            (ReferencesAre::Rows, Some(clusters)) => CullBy::Clusters(self.use_clusters(
                 preparing.device,
-                copied,
+                referenced,
                 clusters,
                 &args,
                 &spheres,
             )),
-            (CopiesAre::Blocks, _) => unreachable!("blocks have shaders of their own"),
+            (ReferencesAre::Blocks, _) => unreachable!("blocks have shaders of their own"),
         };
         CullWork::Each(EachWork {
             bind_group,
             by,
-            copies: copied.count,
+            references: referenced.count,
             finishes: draw.is_fixed(),
         })
     }

@@ -2120,7 +2120,7 @@ impl Editor {
                         format!("{}:{name}", id.raw()),
                     );
                     // A link a graph runs for each element of is dashed, one
-                    // which makes every copy a shape of its own dotted: both cost
+                    // which makes every reference a shape of its own dotted: both cost
                     // work for every element. Other conversions cost next to
                     // nothing, so nobody has to know of them.
                     let realizes = document.realizes(*node, output, id, name);

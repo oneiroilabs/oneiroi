@@ -554,7 +554,7 @@ func sheet(editor: GraphEdit) -> void:
 	open.button_pressed = true
 	await until(func() -> bool: return table.row_count() > 0)
 	check(table.visible, "it is opened")
-	same(table.row_count(), 1, "a shape which is moved is one copy")
+	same(table.row_count(), 1, "a shape which is moved is one reference")
 	var numbers := func() -> Array: return range(8).map(func(column: int) -> String: return table.text(0, column))
 	same(numbers.call(), ["0", "0", "0", "1.0000", "0", "0", "0", "1.0000"], "which stays where it is")
 	var inspector := EditorInterface.get_inspector()

@@ -1,10 +1,10 @@
-//! Making the copies of a shape on points spread over another, per view,
+//! Making the references to a shape on points spread over another, per view,
 //! where they are drawn: see [`scatter`](fn@oneiroi_shaders::scatter).
 
 use oneiroi_core::{
     node::Drawable,
     store::Location,
-    types::{CopyRow, DataType},
+    types::{DataType, ReferenceRow},
     wgsl::ShaderError,
 };
 use oneiroi_shaders::{
@@ -15,10 +15,10 @@ use oneiroi_shaders::{
 use super::{
     DrawStage,
     bound::whole,
-    copies::{Copied, CopiedShape},
     grids::most_looked_at,
     lod::MOST_LOOKED_AT,
     prepare::Preparing,
+    references::{Prototype, Referenced},
     uniforms::UniformSlot,
     view::{Draw, ScatterKey, ScatterWork},
 };
@@ -26,7 +26,7 @@ use crate::background::PipelineCache;
 
 /// What is drawn of points spread over a shape with a shape put on each:
 /// the elements they are spread over, each with its recipe, and the shape
-/// on them. The copies are made for every view anew, as
+/// on them. The references are made for every view anew, as
 /// many as can be seen from there, and never more than `room`.
 #[derive(Debug, Clone, Copy)]
 pub struct Scattered<'a> {
@@ -37,8 +37,8 @@ pub struct Scattered<'a> {
     /// the buffer of their page.
     pub elements: (&'a wgpu::Buffer, Location),
     /// The shape on the points.
-    pub shape: CopiedShape<'a>,
-    /// How many copies a view makes at most, a row for every group of
+    pub shape: Prototype<'a>,
+    /// How many references a view makes at most, a row for every group of
     /// the shape each. Where more would be seen, points are left out
     /// further away, see `fade`.
     pub room: u32,
@@ -46,14 +46,14 @@ pub struct Scattered<'a> {
     /// where the tier is gone. The GPU raises it where the room runs
     /// out, and lowers it back once there is room.
     pub fade: f32,
-    /// Copies smaller than this many pixels across are left out.
+    /// References smaller than this many pixels across are left out.
     pub min_pixels: f32,
 }
 
-/// How many words a row of a copy has.
-const ROW_WORDS: u32 = <CopyRow as DataType>::INFO.words;
+/// How many words a row of a reference has.
+const ROW_WORDS: u32 = <ReferenceRow as DataType>::INFO.words;
 
-/// How many rows a view has room for: a whole number of copies of `groups`
+/// How many rows a view has room for: a whole number of references to `groups`
 /// rows each within `room`, and fewer of a shape whose groups have many
 /// patches, up to `slots`: each of them can have a record of the LOD prepass. The generator fades points until they fit.
 fn scattered_rows(room: u32, groups: u32, slots: u32) -> u32 {
@@ -141,7 +141,7 @@ impl ScatterPipelines {
     }
 }
 
-/// What a view needs to make copies on points: the rows it makes, its
+/// What a view needs to make references on points: the rows it makes, its
 /// work, and where the arguments of its indirect passes are copied to.
 pub(super) struct Scattering {
     pub(super) work: wgpu::Buffer,
@@ -206,7 +206,7 @@ impl Scattering {
 }
 
 impl DrawStage {
-    /// Whether copies on points spread over `source` can be made, by
+    /// Whether references on points spread over `source` can be made, by
     /// pipelines compiled the first time they are needed.
     pub(super) fn scatter_ready(&mut self, device: &wgpu::Device, source: &Drawable) -> bool {
         let name = source.ty.name;
@@ -242,11 +242,11 @@ impl DrawStage {
         (scattering.rows.clone(), rows)
     }
 
-    /// What makes the copies, for `draw`.
+    /// What makes the references, for `draw`.
     pub(super) fn scatter_work(
         &mut self,
         preparing: &Preparing<'_>,
-        (scattered, copied): (&Scattered<'_>, &Copied<'_>),
+        (scattered, referenced): (&Scattered<'_>, &Referenced<'_>),
         grids: Option<&Grids>,
         draw: &Draw,
     ) -> ScatterWork {
@@ -258,7 +258,7 @@ impl DrawStage {
         let args = ScatterArgs {
             view_projection: preparing.view.view_projection.to_cols_array_2d(),
             grid_scales: grids.map_or(NO_GRIDS, Grids::scales),
-            most_looked_at: most_looked_at(copied, grids),
+            most_looked_at: most_looked_at(referenced, grids),
             finest_list: LOD_GRIDS as u32,
             viewport: preparing.viewport(),
             fade: scattered.fade,
@@ -340,7 +340,7 @@ mod tests {
     /// Every patch of a view can be looked at however many the shape on the
     /// points has, and a simple shape keeps all of its room.
     #[test]
-    fn copies_of_any_shape_can_be_looked_at() {
+    fn references_to_any_shape_can_be_looked_at() {
         let room = 1 << 18;
         for slots in [1, 2, 3, 19, 64, 1000] {
             for groups in [1, 3, 7] {

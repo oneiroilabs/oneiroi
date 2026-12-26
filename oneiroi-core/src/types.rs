@@ -135,35 +135,35 @@ pub struct TypeInfo {
     /// such shape is all elements of a value without offsets, and a list of
     /// them comes with offsets, a group for each. See [`Items`](crate::node::Items).
     pub composite: bool,
-    /// For copies of a shape: the type of the shape. A value of such a type is a
-    /// table of [`CopyRow`]s, and the shape is a companion of it, see
-    /// [`TypeInfo::copies`].
+    /// For references to a shape: the type of the shape. A value of such a type is a
+    /// table of [`ReferenceRow`]s, and the shape is a companion of it, see
+    /// [`TypeInfo::references`].
     pub prototype: Option<&'static TypeInfo>,
 }
 
 impl TypeInfo {
-    /// The type of copies of `prototype`: rows which each put a group of a value of
+    /// The type of references to `prototype`: rows which each put a group of a value of
     /// `prototype` somewhere. The shape is passed along by reference, behind the
     /// rows. `name` has to be unique like any other, by convention
     /// `instances<name of the prototype>`.
-    pub const fn copies(name: &'static str, prototype: &'static TypeInfo) -> TypeInfo {
+    pub const fn references(name: &'static str, prototype: &'static TypeInfo) -> TypeInfo {
         TypeInfo {
             name,
             prototype: Some(prototype),
-            ..CopyRow::INFO
+            ..ReferenceRow::INFO
         }
     }
 }
 
 impl TypeInfo {
     /// Whether values of this type are stored as elements of `element`:
-    /// of the type itself, or for a type with a prototype, copy rows or
+    /// of the type itself, or for a type with a prototype, reference rows or
     /// any other type which is laid out the same, which a type for every
-    /// shape is made of the way [`TypeInfo::copies`] makes copies.
+    /// shape is made of the way [`TypeInfo::references`] makes references.
     pub fn stored_as(&self, element: &TypeInfo) -> bool {
         self == element
             || (self.prototype.is_some()
-                && (*element == CopyRow::INFO
+                && (*element == ReferenceRow::INFO
                     || (self.words == element.words && self.layout == element.layout)))
     }
 }
@@ -337,41 +337,41 @@ impl Align {
     }
 }
 
-/// One copy of a shape: where a group of the shape goes.
+/// One reference to a shape: where a group of the shape goes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
-pub struct CopyRow {
+pub struct ReferenceRow {
     pub transform: Similarity,
     /// Which group of the shape.
     pub group: u32,
     /// How many elements of the shape all rows before this one have
-    /// together. Every element of all copies has an index of its own
+    /// together. Every element of all references has an index of its own
     /// that way, and the row of one is found by a binary search.
     ///
-    /// In the rows a view makes for itself, a number of the copy which
+    /// In the rows a view makes for itself, a number of the reference which
     /// stays the same from frame to frame.
     pub first: u32,
 }
 
-/// How many elements all copies have together, and how their
+/// How many elements all references have together, and how their
 /// rows repeat: in blocks of `block_rows` rows which cover `block_elements`
 /// elements each, every block with the same groups in the same order.
 ///
-/// Copies on points are a block per point, for example. The row of an
-/// element of all copies is then found by dividing, and by looking among
+/// References on points are a block per point, for example. The row of an
+/// element of all references is then found by dividing, and by looking among
 /// the rows of one block only. Without any blocks (`block_rows` of zero)
 /// all rows are a single one.
 ///
-/// Many copies of many copies are not written out: with
+/// Many references to many references are not written out: with
 /// `places` the value holds that many rows which each put a whole block somewhere, and
 /// behind them the rows of a single block. With `outer` those places are in places
-/// themselves, whose rows are in front of theirs. See [`CopyTable`].
+/// themselves, whose rows are in front of theirs. See [`ReferenceTable`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CopyTotal {
+pub struct ReferenceTotal {
     pub elements: u32,
     pub block_rows: u32,
     pub block_elements: u32,
-    /// How many rows in front are the places of blocks, 0 if every copy has a row.
+    /// How many rows in front are the places of blocks, 0 if every reference has a row.
     pub places: u32,
     /// How many rows in front of those are places of all of them together, 0 if each of
     /// `places` is there once. Three levels are enough for any nesting: which ones are
@@ -379,10 +379,10 @@ pub struct CopyTotal {
     pub outer: u32,
 }
 
-impl CopyTotal {
+impl ReferenceTotal {
     pub const WORDS: usize = 5;
 
-    /// Copies which are a single block.
+    /// References which are a single block.
     pub fn single(rows: u32, elements: u32) -> Self {
         Self {
             elements,
@@ -393,8 +393,8 @@ impl CopyTotal {
         }
     }
 
-    /// `count` times the copies of `block`, one after the other.
-    pub fn repeated(count: u32, block: CopyTotal, rows: u32) -> Self {
+    /// `count` times the references to `block`, one after the other.
+    pub fn repeated(count: u32, block: ReferenceTotal, rows: u32) -> Self {
         Self {
             elements: count.saturating_mul(block.elements),
             block_rows: rows,
@@ -404,8 +404,8 @@ impl CopyTotal {
         }
     }
 
-    /// How many copies a value of `rows` rows is.
-    pub fn copies(&self, rows: u32) -> u32 {
+    /// How many references a value of `rows` rows is.
+    pub fn references(&self, rows: u32) -> u32 {
         match self.places {
             0 => rows,
             places => (self.outer.max(1))
@@ -441,22 +441,22 @@ impl CopyTotal {
     }
 }
 
-/// The rows of copies, whichever way they are kept, see [`CopyTotal::places`]: copy
+/// The rows of references, whichever way they are kept, see [`ReferenceTotal::places`]: reference
 /// `index` is the one of row `index % block` in place `index / block`. That is a row of
 /// `places`, or with `outer` place `index / block % places` in the outer one before it.
 #[derive(Debug, Clone, Copy)]
-pub struct CopyTable<'a> {
+pub struct ReferenceTable<'a> {
     /// Where all of `places` are, if they are in places themselves.
-    pub outer: &'a [CopyRow],
-    /// Where each block is. The [`first`](CopyRow::first) of a place is the first element
-    /// of its block, its [`group`](CopyRow::group) means nothing.
-    pub places: &'a [CopyRow],
-    /// The rows of one block, or of all copies without any places.
-    pub rows: &'a [CopyRow],
+    pub outer: &'a [ReferenceRow],
+    /// Where each block is. The [`first`](ReferenceRow::first) of a place is the first element
+    /// of its block, its [`group`](ReferenceRow::group) means nothing.
+    pub places: &'a [ReferenceRow],
+    /// The rows of one block, or of all references without any places.
+    pub rows: &'a [ReferenceRow],
 }
 
-impl<'a> CopyTable<'a> {
-    pub fn new(rows: &'a [CopyRow], total: CopyTotal) -> Self {
+impl<'a> ReferenceTable<'a> {
+    pub fn new(rows: &'a [ReferenceRow], total: ReferenceTotal) -> Self {
         let (outer, rows) = rows.split_at((total.outer as usize).min(rows.len()));
         let (places, rows) = rows.split_at((total.places as usize).min(rows.len()));
         Self {
@@ -466,7 +466,7 @@ impl<'a> CopyTable<'a> {
         }
     }
 
-    /// How many copies there are.
+    /// How many references there are.
     pub fn len(&self) -> usize {
         match self.places {
             [] => self.rows.len(),
@@ -478,30 +478,30 @@ impl<'a> CopyTable<'a> {
         self.len() == 0
     }
 
-    /// The row of copy `index` as it would be written out.
-    pub fn copy(&self, index: usize) -> CopyRow {
+    /// The row of reference `index` as it would be written out.
+    pub fn reference(&self, index: usize) -> ReferenceRow {
         match self.places {
             [] => self.rows[index],
             places => {
                 let (place, row) = (index / self.rows.len(), index % self.rows.len());
-                let copy = places[place % places.len()].put(&self.rows[row]);
+                let reference = places[place % places.len()].put(&self.rows[row]);
                 match self.outer {
-                    [] => copy,
-                    outer => outer[place / places.len()].put(&copy),
+                    [] => reference,
+                    outer => outer[place / places.len()].put(&reference),
                 }
             }
         }
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = CopyRow> {
-        (0..self.len()).map(|index| self.copy(index))
+    pub fn iter(&self) -> impl Iterator<Item = ReferenceRow> {
+        (0..self.len()).map(|index| self.reference(index))
     }
 }
 
-impl CopyRow {
-    /// `row` of the block which `self` is the place of, see [`CopyTable`].
-    pub fn put(&self, row: &CopyRow) -> CopyRow {
-        CopyRow {
+impl ReferenceRow {
+    /// `row` of the block which `self` is the place of, see [`ReferenceTable`].
+    pub fn put(&self, row: &ReferenceRow) -> ReferenceRow {
+        ReferenceRow {
             transform: self.transform.then(&row.transform),
             group: row.group,
             // More elements than a number counts are never made into any.
@@ -510,9 +510,9 @@ impl CopyRow {
     }
 }
 
-impl DataType for CopyRow {
+impl DataType for ReferenceRow {
     const NAME: &'static str = "copy_row";
-    const WGSL: &'static str = "CopyRow";
+    const WGSL: &'static str = "ReferenceRow";
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::nested("transform", Similarity::INFO),

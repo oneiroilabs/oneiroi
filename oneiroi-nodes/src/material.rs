@@ -74,7 +74,7 @@ input_node! {
 
 input_node! {
     /// Where the origin of the instance is, for every pixel of it, in the
-    /// world: copies close together get close values.
+    /// world: references close together get close values.
     INSTANCE_POSITION = "material.instance_position", "Instance Position", "position": Shaded::VEC3_INFO
 }
 
@@ -132,7 +132,7 @@ fn material_position(world: vec3<f32>, rest: vec3<f32>, space: u32) -> vec3<f32>
 
 node! {
     /// A random number between `0` and `1` for every instance, the same for all
-    /// of its pixels: copies of one shape each get another color, say.
+    /// of its pixels: references to one shape each get another color, say.
     pub static RANDOM = "material.random" {
         label: "Random per Instance",
         category: "Material",
@@ -205,7 +205,7 @@ node! {
     /// stone, bark, dirt and anything else without a direction of its own.
     ///
     /// In `world` space the pattern stays where it is while the shape moves
-    /// through it; in `rest` space it sticks to the shape, so copies of it look
+    /// through it; in `rest` space it sticks to the shape, so references to it look
     /// alike however they are turned.
     pub static TRIPLANAR = "material.triplanar" {
         label: "Triplanar Texture",
@@ -315,7 +315,7 @@ pub static OUTPUT_PIXELS: NodeDef = NodeDef {
 
 node! {
     /// A material of single values, with what most surfaces of buildings and
-    /// of scattered things need besides: copies of slightly different color,
+    /// of scattered things need besides: references to slightly different color,
     /// and a second layer on top, like moss where the surface faces up.
     ///
     /// Every Standard Material with the same alpha mode, faces and lighting
@@ -345,8 +345,8 @@ node! {
             port PortDecl::new::<Vec3>("emissive").with_default(&[Vec3::ZERO]).one() => Light in "Light";
             /// How much of the light from around reaches the surface.
             port PortDecl::new::<f32>("occlusion").with_default(&[1.0f32]).one() => Fraction in "Light";
-            /// How far every copy strays from the color, at most: its hue in turns,
-            /// its saturation and its value as parts of what they are. Each copy
+            /// How far every reference strays from the color, at most: its hue in turns,
+            /// its saturation and its value as parts of what they are. Each reference
             /// strays by a random amount of its own.
             port PortDecl::new::<Vec3>("tint").with_default(&[Vec3::ZERO]).one() => Fraction;
             /// The color of the second layer.
@@ -382,7 +382,7 @@ node! {
 }
 
 generic_node! {
-    /// Draws shapes with a material, and everything made of them: copies,
+    /// Draws shapes with a material, and everything made of them: references,
     /// instances and shapes moved somewhere else keep it, until another one
     /// is set.
     ///

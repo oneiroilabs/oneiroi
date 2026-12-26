@@ -51,13 +51,13 @@ fn curve_tangent(segment: CurveSegment, u: f32) -> vec3<f32> {
 // The first of the two vectors a normal is stored relative to.
 fn curve_reference_normal(tangent: vec3<f32>) -> vec3<f32> {
     let a = abs(tangent);
-    var reference = vec3<f32>(0.0, 0.0, 1.0);
+    var axis = vec3<f32>(0.0, 0.0, 1.0);
     if (a.x < a.y && a.x < a.z) {
-        reference = vec3<f32>(1.0, 0.0, 0.0);
+        axis = vec3<f32>(1.0, 0.0, 0.0);
     } else if (a.y < a.z) {
-        reference = vec3<f32>(0.0, 1.0, 0.0);
+        axis = vec3<f32>(0.0, 1.0, 0.0);
     }
-    return curve_normalize_or_zero(cross(reference, tangent));
+    return curve_normalize_or_zero(cross(axis, tangent));
 }
 
 // The unit tangents at the start and at the end, as `end_tangents`: the

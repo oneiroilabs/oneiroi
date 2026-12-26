@@ -75,7 +75,7 @@ func _init() -> void:
 	var scattered := show("scattered", Transform3D())
 	await compare("scattered", Vector3(0, 2, 3), Vector3.ZERO)
 	scattered.free()
-	# Of copies in places each view has its own, and all of them are of one node.
+	# Of references in places each view has its own, and all of them are of one node.
 	var other := show("sphere", Transform3D(Basis.from_scale(Vector3.ONE * 0.5), Vector3(-0.8, 0.2, 0.8)))
 	var wall := show("wall", Transform3D(Basis.from_euler(Vector3(0.1, 0.3, 0)), Vector3.ZERO))
 	var hits := await compare("wall", Vector3(0, 0, 6), Vector3.ZERO)

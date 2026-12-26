@@ -1,4 +1,4 @@
-// Copies whose rows are next to each other, as many as a workgroup of the culling
+// References whose rows are next to each other, as many as a workgroup of the culling
 // goes over. What an instance is made of is made one after the other, so they are
 // mostly next to each other in space as well.
 struct Cluster {
@@ -14,9 +14,9 @@ fn sphere_within(t: Similarity, sphere: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset, sphere.w * abs(t.scale));
 }
 
-// The sphere around the copy `t` makes of what is in `sphere`, with some room for
+// The sphere around the reference `t` makes of what is in `sphere`, with some room for
 // what bulges out between the points that was found with.
-fn copy_sphere(t: Similarity, sphere: vec4<f32>) -> vec4<f32> {
+fn reference_sphere(t: Similarity, sphere: vec4<f32>) -> vec4<f32> {
     let center = quat_rotate(t.rotation, sphere.xyz) * t.scale + t.offset;
     return vec4<f32>(center, sphere.w * abs(t.scale) * 1.1 + 1e-4);
 }

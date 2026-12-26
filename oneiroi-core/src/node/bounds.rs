@@ -25,7 +25,7 @@ pub struct Known<'a> {
 }
 
 impl<'a> Known<'a> {
-    /// The box input `index` is in. Of copies, all that is copied is in it.
+    /// The box input `index` is in. Of references, the prototype is in it.
     pub fn bounds(&self, index: usize) -> Option<Bounds> {
         self.store.bounds(self.keys[index])
     }

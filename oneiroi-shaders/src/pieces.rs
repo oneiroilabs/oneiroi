@@ -27,26 +27,26 @@ pub const PIECE_SIZES: u32 = 2 * MAX_LOD_LEVEL + 1;
 /// [`PIECE_GRIDS`].
 pub const PIECE_DRAWS: u32 = PIECE_SIZES + PIECE_GRIDS;
 
-/// How many grids small copies are drawn with as a whole. More are hardly any better, and
+/// How many grids small references are drawn with as a whole. More are hardly any better, and
 /// each is a draw, also where it is empty: see the design of Godot in the book.
 pub const PIECE_GRIDS: u32 = 5;
 
-/// How many cells a copy which is drawn as a whole can have.
-pub const COPY_CELLS: u32 = 1 << 12;
+/// How many cells a reference which is drawn as a whole can have.
+pub const REFERENCE_CELLS: u32 = 1 << 12;
 
-/// How many cells next to each other share corners in the mesh for whole copies, for each
-/// of its parts: the steps a patch of such a copy can have. All parts have [`COPY_CELLS`],
+/// How many cells next to each other share corners in the mesh for whole references, for each
+/// of its parts: the steps a patch of such a reference can have. All parts have [`REFERENCE_CELLS`],
 /// so the last strip may be cut short.
-pub const COPY_STRIPS: [u32; 9] = [1, 2, 3, 4, 5, 6, 8, 12, 16];
+pub const REFERENCE_STRIPS: [u32; 9] = [1, 2, 3, 4, 5, 6, 8, 12, 16];
 
-/// The mesh of the draws for whole copies: cell and corner of each vertex, as `piece_vertex`
+/// The mesh of the draws for whole references: cell and corner of each vertex, as `piece_vertex`
 /// of a [`PieceShader`] takes them, and the indices, which go around with the clock.
-pub fn copy_mesh() -> (Vec<[u32; 2]>, Vec<u32>) {
+pub fn reference_mesh() -> (Vec<[u32; 2]>, Vec<u32>) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
-    for steps in COPY_STRIPS {
-        for start in (0..COPY_CELLS).step_by(steps as usize) {
-            let long = steps.min(COPY_CELLS - start);
+    for steps in REFERENCE_STRIPS {
+        for start in (0..REFERENCE_CELLS).step_by(steps as usize) {
+            let long = steps.min(REFERENCE_CELLS - start);
             let first = vertices.len() as u32;
             // Two corners at each step, the last ones of the cell before.
             for step in 0..=long {
@@ -65,7 +65,7 @@ pub fn copy_mesh() -> (Vec<[u32; 2]>, Vec<u32>) {
 pub const PLACES_ACROSS: u32 = PIECE_WIDTH / 4;
 
 /// The words `cs_piece_draws` leaves for `cs_pieces`: where each bucket goes, then
-/// its workgroups, from [`LOD_BUCKETS`] on, where the copies of each grid go, and where all end.
+/// its workgroups, from [`LOD_BUCKETS`] on, where the references to each grid go, and where all end.
 pub const PIECE_WORK_WORDS: u64 = LOD_BUCKETS + 4 + PIECE_GRIDS as u64;
 
 /// Reads a word of `words_image`.
@@ -91,9 +91,9 @@ pub(super) const WORDS_AT: &str = "fn words_at(at: u32) -> u32 {
 /// binding 4 of the prepass as ever.
 ///
 /// Those of the [`PIECE_SIZES`] draw their instances with a grid of `1 << size` cells. A
-/// copy which is small enough is one instance with all of its patches, see
+/// reference which is small enough is one instance with all of its patches, see
 /// [`Grids`](super::Grids), and those draws start in the part of their mesh whose cells
-/// share corners along the longer side of a patch, see [`COPY_STRIPS`].
+/// share corners along the longer side of a patch, see [`REFERENCE_STRIPS`].
 ///
 /// The image has a first row and then [`PIECE_TEXELS`] for each instance. All images
 /// are `rgba16uint`, [`PIECE_WIDTH`] wide, with two words in a texel.
@@ -104,7 +104,7 @@ pub(super) const WORDS_AT: &str = "fn words_at(at: u32) -> u32 {
 /// `places_image`, `rgba32float` and as wide: four texels for each
 /// [`Place`](super::Place), [`PLACES_ACROSS`] in a row, with the three rows of its world
 /// and then its growth, which material it has, and the lower and the upper half of the
-/// number its copies are counted from.
+/// number its references are counted from.
 #[derive(Debug, Clone)]
 pub struct PieceShader {
     pub hand_over: String,
@@ -119,23 +119,23 @@ const PIECE_TEXELS: u32 = {PIECE_TEXELS}u;
 const PIECE_SIZES: u32 = {PIECE_SIZES}u;
 const PIECE_DRAWS: u32 = {PIECE_DRAWS}u;
 const PIECE_GRIDS: u32 = {PIECE_GRIDS}u;
-const COPY_CELLS: u32 = {COPY_CELLS}u;
-// Behind the bits of which piece it is, and `LOD_MIRRORED`. A whole copy is no piece, and
+const REFERENCE_CELLS: u32 = {REFERENCE_CELLS}u;
+// Behind the bits of which piece it is, and `LOD_MIRRORED`. A whole reference is no piece, and
 // has the number of its patches there.
 const PIECE_ACROSS_SHIFT: u32 = 25u;
 const PIECE_ALONG_SHIFT: u32 = 28u;
 const PIECE_PATCHES: u32 = 0xffffffu;
-// Its copy is enlarged, and is to be `settled`.
+// Its reference is enlarged, and is to be `settled`.
 const PIECE_SETTLES: u32 = 1u << 31u;
 
 // Where the element of a piece is: the word its shape starts at, the one of the row of
-// its copy or `NO_ROWS`, how many times its size that is drawn at, and which copy it is
+// its reference or `NO_ROWS`, how many times its size that is drawn at, and which refer to it is
 // of those in all places.
 struct PieceSource {{
     shape: u32,
     row: u32,
     size: f32,
-    copy: u32,
+    reference: u32,
 }}
 
 // Two numbers of steps in a word. Whole ones stay as they are, so an edge which needs
@@ -152,7 +152,7 @@ fn piece_unpack(word: u32) -> vec2<f32> {{
     );
 }
 
-/// Where the rows of the copies which are drawn in pieces are.
+/// Where the rows of the references which are drawn in pieces are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PieceRows {
     /// Among all values, in the image of their words.
@@ -181,38 +181,38 @@ pub fn draw_pieces(drawable: &Drawable, rows: PieceRows) -> Result<PieceShader, 
     let _ = writeln!(out, "{LOD_DRAW_BINDINGS}");
     constants(out);
     let source = format!(
-        "    let at = copy_at(index);
-    let place = place_at(copy_args.places_offset, at / copy_args.rows_each);
-    let value = placed_value(copy_args.values_offset, place.value);
-    let copy = placed_copy(at);
-    let row = value.rows + at % copy_args.rows_each * {row_words}u;
+        "    let at = reference_at(index);
+    let place = place_at(reference_args.places_offset, at / reference_args.rows_each);
+    let value = placed_value(reference_args.values_offset, place.value);
+    let reference = placed_reference(at);
+    let row = value.rows + at % reference_args.rows_each * {row_words}u;
     let source = PieceSource(
-        copy.start + index % copy_args.slots * {words}u,
+        reference.start + index % reference_args.slots * {words}u,
         select(row, NO_ROWS, value.rows == NO_ROWS),
-        copy_size(index),
+        reference_size(index),
         at,
     );
     let turned = dot(place.world[0].xyz, cross(place.world[1].xyz, place.world[2].xyz)) < 0.0;
-    return PieceCopy(source, (copy.end - copy.start) / {words}u, turned);",
+    return PieceReference(source, (reference.end - reference.start) / {words}u, turned);",
         row_words = ty.words,
         words = shape.words,
     );
     let _ = writeln!(
         out,
-        "const COPY_STRIPS: array<u32, {}> = array<u32, {}>({});
+        "const REFERENCE_STRIPS: array<u32, {}> = array<u32, {}>({});
 
-// A patch of a copy, and of the copy how many patches it has and whether its place
+// A patch of a reference, and of the reference how many patches it has and whether its place
 // mirrors it.
-struct PieceCopy {{
+struct PieceReference {{
     source: PieceSource,
     patches: u32,
     mirrored: bool,
 }}
 
-fn piece_source(index: u32) -> PieceCopy {{\n{source}\n}}\n\n{}",
-        COPY_STRIPS.len(),
-        COPY_STRIPS.len(),
-        COPY_STRIPS.map(|steps| format!("{steps}u")).join(", "),
+fn piece_source(index: u32) -> PieceReference {{\n{source}\n}}\n\n{}",
+        REFERENCE_STRIPS.len(),
+        REFERENCE_STRIPS.len(),
+        REFERENCE_STRIPS.map(|steps| format!("{steps}u")).join(", "),
         include_str!("wgsl/pieces.wgsl"),
     );
     validate(ty.name, &hand_over)?;
@@ -237,7 +237,7 @@ fn piece_source(index: u32) -> PieceCopy {{\n{source}\n}}\n\n{}",
         PieceRows::Values => ("", ""),
         // Its row is another one in every frame.
         PieceRows::View => (
-            "        number = copy.first;\n",
+            "        number = reference.first;\n",
             "@group(0) @binding(17) var rows_image: texture_2d<u32>;
 
 fn row_word(at: u32) -> u32 {
@@ -254,16 +254,16 @@ fn row_word(at: u32) -> u32 {
     // load those in groups of 5 instead of 8, and wait more often (`benchmarks/godot.md`).
     let read = format!(
         "    var transform = Similarity(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec3<f32>(0.0), 1.0);
-    var number = source.copy % rows_each;
+    var number = source.reference % rows_each;
     if (source.row != NO_ROWS) {{
         let row = source.row;
-        let copy = {};
-        transform = copy.transform;
+        let reference = {};
+        transform = reference.transform;
 {numbered}    }}
     transform.scale *= source.size;
     let base = source.shape + patch_index * {}u;
     let shape = {};
-    let place = source.copy / rows_each;
+    let place = source.reference / rows_each;
     let texel = vec2<u32>(place % PLACES_ACROSS * 4u, place / PLACES_ACROSS);
     let world = place_rows(
         textureLoad(places_image, texel, 0),
@@ -323,10 +323,10 @@ mod tests {
 
     #[test]
     fn every_part_of_the_mesh_covers_each_cell_once() {
-        let (vertices, indices) = copy_mesh();
-        let parts = indices.chunks((COPY_CELLS * 6) as usize);
-        assert_eq!(parts.len(), COPY_STRIPS.len());
-        for (part, long) in parts.zip(COPY_STRIPS) {
+        let (vertices, indices) = reference_mesh();
+        let parts = indices.chunks((REFERENCE_CELLS * 6) as usize);
+        assert_eq!(parts.len(), REFERENCE_STRIPS.len());
+        for (part, long) in parts.zip(REFERENCE_STRIPS) {
             for (cell, corners) in (0..).zip(part.as_chunks::<6>().0) {
                 let corners = corners.map(|index| vertices[index as usize]);
                 // Within a strip, which is where a patch goes on.

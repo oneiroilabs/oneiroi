@@ -852,9 +852,10 @@ fn instances_are_copied_where_the_shape_is_needed() {
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     let segments = POINTS.len() - 3;
-    let copies = engine.read::<oneiroi_nodes::curve::nurbs::CurveSegment>(&instance, "segments");
-    assert_eq!(copies.map(<[_]>::len), Some(3 * segments));
-    let rows = engine.read::<oneiroi_core::types::CopyRow>(&instance, "instances");
+    let references =
+        engine.read::<oneiroi_nodes::curve::nurbs::CurveSegment>(&instance, "segments");
+    assert_eq!(references.map(<[_]>::len), Some(3 * segments));
+    let rows = engine.read::<oneiroi_core::types::ReferenceRow>(&instance, "instances");
     assert_eq!(rows.map(<[_]>::len), Some(3));
 }
 
@@ -1123,7 +1124,7 @@ fn the_output_node_holds_the_outputs() {
 
 #[test]
 fn the_fence_stands() {
-    use oneiroi_core::types::CopyRow;
+    use oneiroi_core::types::ReferenceRow;
     use oneiroi_nodes::curve::SweptPatch;
 
     let fence = oneiroi_graph::examples::fence();
@@ -1141,7 +1142,9 @@ fn the_fence_stands() {
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
     fn rows(engine: &Engine, instance: &oneiroi_core::engine::Instance, name: &str) -> usize {
-        engine.read::<CopyRow>(instance, name).map_or(0, <[_]>::len)
+        engine
+            .read::<ReferenceRow>(instance, name)
+            .map_or(0, <[_]>::len)
     }
     // A rail of 4 sides and 2 caps of 4 each, put at 3 heights; a post the
     // same, and its pointed cap, the tip of which is not there, put at
@@ -1240,14 +1243,14 @@ fn a_curve_drawn_at_an_input_is_the_node_it_would_be_linked_to() {
     );
 }
 
-/// Where the shapes of an output of the palace are, all copies of them
+/// Where the shapes of an output of the palace are, all references to them
 /// together: the lowest corner and the highest.
 fn palace_extent(
     engine: &Engine,
     instance: &oneiroi_core::engine::Instance,
     name: &str,
 ) -> (Vec3, Vec3) {
-    use oneiroi_core::types::{CopyRow, DataType, Similarity};
+    use oneiroi_core::types::{DataType, ReferenceRow, Similarity};
     use oneiroi_nodes::{curve::SweptPatch, nurbs_surface::NurbsPatch, surface::Surface};
 
     fn corners<S: Surface + DataType>(
@@ -1279,7 +1282,7 @@ fn palace_extent(
     let (rows, key) = match ty.starts_with("instances") {
         true => (
             engine
-                .read::<CopyRow>(instance, name)
+                .read::<ReferenceRow>(instance, name)
                 .unwrap()
                 .iter()
                 .map(|row| row.transform)
@@ -1305,7 +1308,7 @@ fn palace_extent(
 
 #[test]
 fn the_palace_stands() {
-    use oneiroi_core::types::CopyRow;
+    use oneiroi_core::types::ReferenceRow;
 
     let library = oneiroi_graph::examples::palace();
     assert_eq!(Library::from_json(&library.to_json()).unwrap(), library);
@@ -1323,7 +1326,9 @@ fn the_palace_stands() {
     engine.evaluate([&mut instance]);
     assert!(engine.overflows().is_empty());
     let rows = |engine: &Engine, instance: &oneiroi_core::engine::Instance, name: &str| {
-        engine.read::<CopyRow>(instance, name).map_or(0, <[_]>::len)
+        engine
+            .read::<ReferenceRow>(instance, name)
+            .map_or(0, <[_]>::len)
     };
 
     // Three wings of five bays, a window on each of two storeys of a bay,
@@ -1605,7 +1610,7 @@ fn at(pose: &Pose) -> Vec3 {
     pose.position
 }
 
-/// A copy of `shape` in each of two places.
+/// A reference to `shape` in each of two places.
 fn placed(graph: &mut Graph, shape: NodeId, port: &str, at: f32) -> NodeId {
     let points = graph.add("value.vec3");
     let two = vec![at, 0.0, 0.0, at, 1.0, 0.0];
@@ -1616,25 +1621,25 @@ fn placed(graph: &mut Graph, shape: NodeId, port: &str, at: f32) -> NodeId {
     placed
 }
 
-/// Two spheres of different sizes, two copies of each, and all of that put
+/// Two spheres of different sizes, two references to each, and all of that put
 /// in two more places. Through one join, or each on its own.
 fn placed_twice(joined: bool) -> Graph {
     let mut graph = Graph::new("placed twice");
-    let copies = [1.0f32, 2.0].map(|radius| {
+    let references = [1.0f32, 2.0].map(|radius| {
         let sphere = graph.add("surface.sphere");
         graph.set(sphere, "radius", radius).unwrap();
         placed(&mut graph, sphere, "surface", radius)
     });
     if joined {
         let join = graph.add_node(NodeKind::Join);
-        for copy in copies {
-            graph.connect(copy, "instances", join, "+").unwrap();
+        for reference in references {
+            graph.connect(reference, "instances", join, "+").unwrap();
         }
         let all = placed(&mut graph, join, JOINED, 9.0);
         graph.add_output("shapes", all, "instances").unwrap();
     } else {
-        for (index, copy) in copies.into_iter().enumerate() {
-            let all = placed(&mut graph, copy, "instances", 9.0);
+        for (index, reference) in references.into_iter().enumerate() {
+            let all = placed(&mut graph, reference, "instances", 9.0);
             graph
                 .add_output(&format!("shapes {index}"), all, "instances")
                 .unwrap();
@@ -1653,7 +1658,7 @@ fn shown(engine: &Engine, instance: &Instance, id: ProgramId) -> Vec<Option<Cont
 }
 
 #[test]
-fn copies_go_through_a_join_without_more_work() {
+fn references_go_through_a_join_without_more_work() {
     let mut engine = Engine::default();
     let apart = lower(&placed_twice(false), &mut engine);
     let joined = lower(&placed_twice(true), &mut engine);
@@ -1667,7 +1672,7 @@ fn copies_go_through_a_join_without_more_work() {
     assert_eq!(engine.evaluate([&mut b]), 0);
     assert_eq!(shown(&engine, &b, joined), expected);
     for index in 0..2 {
-        let rows: &[oneiroi_core::types::CopyRow] =
+        let rows: &[oneiroi_core::types::ReferenceRow] =
             engine.read(&a, &format!("shapes {index}")).unwrap();
         assert_eq!(rows.len(), 4);
     }
@@ -1885,7 +1890,7 @@ fn a_number_is_a_count_unless_it_is_measured() {
     );
 }
 
-/// Shapes on points spread over a plane which was moved. The copies are made
+/// Shapes on points spread over a plane which was moved. The references are made
 /// into surfaces by a node, or by the link.
 fn scattered_over_moved(realized: bool) -> Graph {
     let mut graph = Graph::new("scattered");
@@ -1897,10 +1902,10 @@ fn scattered_over_moved(realized: bool) -> Graph {
     let spread = graph.add("distribute.points");
     let scattered = graph.add("instance.on_points");
     if realized {
-        for (copies, to) in [(moved, spread), (shape, scattered)] {
+        for (references, to) in [(moved, spread), (shape, scattered)] {
             let realize = graph.add("instance.realize");
             graph
-                .connect(copies, "instances", realize, "instances")
+                .connect(references, "instances", realize, "instances")
                 .unwrap();
             graph.connect(realize, "shapes", to, "shape").unwrap();
         }
@@ -2028,7 +2033,7 @@ fn a_join_of_nothing_is_an_error() {
 
 #[test]
 fn the_meadow_grows() {
-    use oneiroi_core::types::CopyRow;
+    use oneiroi_core::types::ReferenceRow;
     use oneiroi_nodes::distribute::Scattered;
     use oneiroi_nodes::primitive::dim3::{Disk, Plane};
 
@@ -2054,11 +2059,16 @@ fn the_meadow_grows() {
 
     // Every tree stands upright on the ground, on a spot of its own with
     // room for the trunks, and they are not all turned alike.
-    let trees = |engine: &Engine, instance: &Instance| -> Vec<CopyRow> {
+    let trees = |engine: &Engine, instance: &Instance| -> Vec<ReferenceRow> {
         // The trunk is the first part of a tree.
         ["cherries", "apple trees"]
             .into_iter()
-            .flat_map(|trees| engine.read::<CopyRow>(instance, trees).unwrap().to_vec())
+            .flat_map(|trees| {
+                engine
+                    .read::<ReferenceRow>(instance, trees)
+                    .unwrap()
+                    .to_vec()
+            })
             .collect()
     };
     let stand = trees(&engine, &instance);
@@ -2072,13 +2082,13 @@ fn the_meadow_grows() {
             assert!(at.distance(other.transform.offset) > 2.0, "{at}");
         }
     }
-    let ahead = |tree: &CopyRow| tree.transform.rotation() * Vec3::X;
+    let ahead = |tree: &ReferenceRow| tree.transform.rotation() * Vec3::X;
     // Some are smaller than others.
     let mut sizes: Vec<_> = stand.iter().map(|tree| tree.transform.scale).collect();
     sizes.sort_by(f32::total_cmp);
     assert!(sizes[0] >= 0.6 && sizes[11] <= 1.0, "{sizes:?}");
     assert!(sizes[11] - sizes[0] > 0.2, "{sizes:?}");
-    let turned = |tree: &&CopyRow| ahead(tree).dot(ahead(&stand[0])) < 0.0;
+    let turned = |tree: &&ReferenceRow| ahead(tree).dot(ahead(&stand[0])) < 0.0;
     assert!((3..=9).contains(&stand.iter().filter(turned).count()));
 
     // Petals only fall onto the ground, under every grown cherry.
@@ -2143,7 +2153,7 @@ fn a_file_of_a_newer_version_says_so() {
 /// forest with a row for each leaf has it.
 #[test]
 fn a_forest_keeps_its_trees_once() {
-    use oneiroi_core::types::{CopyRow, CopyTable, CopyTotal};
+    use oneiroi_core::types::{ReferenceRow, ReferenceTable, ReferenceTotal};
 
     let mut library = oneiroi_graph::examples::meadow();
     let mut meadow = library.get("meadow").unwrap().clone();
@@ -2171,13 +2181,13 @@ fn a_forest_keeps_its_trees_once() {
         let outputs = engine.programs().get(instance.program()).outputs.len();
         let values = (0..outputs).filter_map(|index| {
             let total = engine.total_key_at(&instance, index)?;
-            let total = CopyTotal::of_words(engine.store().read::<u32>(total)?);
+            let total = ReferenceTotal::of_words(engine.store().read::<u32>(total)?);
             let rows = engine.output_key_at(&instance, index)?;
-            // Copies on points have none before they are drawn.
+            // References on points have none before they are drawn.
             let is_rows = total.block_rows > 0;
-            let rows = is_rows.then(|| engine.store().read::<CopyRow>(rows))??;
-            let copies: Vec<CopyRow> = CopyTable::new(rows, total).iter().collect();
-            Some((rows.len(), total, copies))
+            let rows = is_rows.then(|| engine.store().read::<ReferenceRow>(rows))??;
+            let references: Vec<ReferenceRow> = ReferenceTable::new(rows, total).iter().collect();
+            Some((rows.len(), total, references))
         });
         values.collect::<Vec<_>>()
     };
@@ -2187,21 +2197,24 @@ fn a_forest_keeps_its_trees_once() {
     );
     assert_eq!(kept.len(), written_out.len());
     let mut in_places = 0;
-    for ((rows, total, copies), (all, plain, expected)) in kept.iter().zip(&written_out) {
+    for ((rows, total, references), (all, plain, expected)) in kept.iter().zip(&written_out) {
         assert_eq!((plain.places, *all), (0, expected.len()));
-        assert_eq!(copies.len(), expected.len());
+        assert_eq!(references.len(), expected.len());
         assert_eq!(total.elements, plain.elements);
         if total.places == 0 {
             assert!(*all <= 1 << 16, "{all} rows");
-            assert_eq!(copies, expected);
+            assert_eq!(references, expected);
             continue;
         }
         in_places += 1;
         assert_eq!(total.places, 36);
         assert!(rows * 30 < *all, "{rows} rows instead of {all}");
-        for (copy, expected) in copies.iter().zip(expected) {
-            assert_eq!((copy.group, copy.first), (expected.group, expected.first));
-            let (a, b) = (copy.transform, expected.transform);
+        for (reference, expected) in references.iter().zip(expected) {
+            assert_eq!(
+                (reference.group, reference.first),
+                (expected.group, expected.first)
+            );
+            let (a, b) = (reference.transform, expected.transform);
             assert!(a.offset.distance(b.offset) < 1e-4);
             assert!((a.scale - b.scale).abs() < 1e-5);
         }
@@ -2239,18 +2252,18 @@ fn a_part_is_put_into_another_graph() {
 
     let mut to = Graph::new("to");
     let there = to.add("value.math");
-    let copies = to.insert(&graph.part(&[circle, input]));
-    assert_eq!(copies.len(), 2);
-    assert!(!copies.values().any(|copy| *copy == there));
+    let references = to.insert(&graph.part(&[circle, input]));
+    assert_eq!(references.len(), 2);
+    assert!(!references.values().any(|reference| *reference == there));
     assert_eq!(to.params(), [graph.param("size").unwrap().clone()]);
-    assert_eq!(to.exposed_as(copies[&circle], "radius"), Some("size"));
+    assert_eq!(to.exposed_as(references[&circle], "radius"), Some("size"));
 
     // One which is there already stays as it is.
     to.param_mut("size").unwrap().default = Some(7.0.into());
     let again = to.insert(&graph.part(&[circle, input]));
     assert_eq!(to.params().len(), 1);
     assert_eq!(to.param("size").unwrap().default, Some(7.0.into()));
-    assert_ne!(again[&circle], copies[&circle]);
+    assert_ne!(again[&circle], references[&circle]);
 }
 
 #[test]
@@ -2263,13 +2276,16 @@ fn a_duplicate_takes_what_the_original_does() {
     graph.connect(circle, "circle", sweep, "profile").unwrap();
     let before = graph.clone();
 
-    let copies = graph.duplicate(&[circle, sweep]);
+    let references = graph.duplicate(&[circle, sweep]);
     let from = |graph: &Graph, node, input| match graph.input_of(node, input) {
         Some(Input::Link { node, .. }) => *node,
         other => panic!("{other:?}"),
     };
-    assert_eq!(from(&graph, copies[&circle], "radius"), radius);
-    assert_eq!(from(&graph, copies[&sweep], "profile"), copies[&circle]);
+    assert_eq!(from(&graph, references[&circle], "radius"), radius);
+    assert_eq!(
+        from(&graph, references[&sweep], "profile"),
+        references[&circle]
+    );
     for (id, node) in before.nodes() {
         assert_eq!(graph.node(id), Some(node));
     }

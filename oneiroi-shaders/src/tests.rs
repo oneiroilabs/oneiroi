@@ -184,7 +184,7 @@ macro_rules! assert_same_layout {
 /// that is behind it without any error: the bytes are only copied.
 #[test]
 fn arguments_are_laid_out_as_the_shaders_read_them() {
-    static INSTANCES: TypeInfo = TypeInfo::copies("instances<particle>", &Particle::INFO);
+    static INSTANCES: TypeInfo = TypeInfo::references("instances<particle>", &Particle::INFO);
     let material = standard_material(&MaterialSettings::default());
     let material = DrawMaterial {
         wgsl: &material.wgsl,
@@ -205,7 +205,7 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
     });
     assert_same_layout!(
         &super::draw(&instances).unwrap().wgsl,
-        CopyArgs {
+        ReferenceArgs {
             grids,
             grids_mirrored,
             rows_offset,
@@ -392,9 +392,9 @@ fn shadows_are_as_fine_as_what_the_camera_sees() {
     assert!((around.y_axis.y - 1.0).abs() < 1e-6);
 }
 
-/// Each way to cull copies has a shader which compiles.
+/// Each way to cull references has a shader which compiles.
 #[test]
-fn all_copies_can_be_culled() {
+fn all_references_can_be_culled() {
     for culled in [Culled::Rows, Culled::Clustered, Culled::Placed] {
         cull(culled).unwrap_or_else(|error| panic!("{culled:?}: {error}"));
     }
@@ -407,31 +407,36 @@ fn all_copies_can_be_culled() {
     }
 }
 
-/// One copy taken for the neighbour of the block next to it would be a copy in the wrong
+/// One reference taken for the neighbour of the block next to it would be a reference in the wrong
 /// place, so the places are checked around every place a block starts at.
 #[test]
-fn shares_find_the_place_of_every_copy() {
+fn shares_find_the_place_of_every_reference() {
     const MOST: u32 = 1 << 22;
     for rows in (1..=300).chain([2520, 4680, 65_535, 65_537, 1_398_101, MOST - 1]) {
         let share = share_of(rows);
         // As the shaders have it.
-        let place = |copy: u32| ((copy as f32 + 0.5) * share) as u32;
+        let place = |reference: u32| ((reference as f32 + 0.5) * share) as u32;
         for first in (0..MOST).step_by(rows as usize) {
-            for copy in [first, (first + rows - 1).min(MOST - 1)] {
-                assert_eq!(place(copy), copy / rows, "copy {copy} of blocks of {rows}");
+            for reference in [first, (first + rows - 1).min(MOST - 1)] {
+                assert_eq!(
+                    place(reference),
+                    reference / rows,
+                    "reference {reference} of blocks of {rows}"
+                );
             }
         }
     }
 }
 
-/// A row which had no turn would be a copy no far block ever has, and one with two would
+/// A row which had no turn would be a reference no far block ever has, and one with two would
 /// be drawn twice.
 #[test]
 fn every_row_of_a_section_has_one_turn_to_stay() {
     for rows in [1, 50, 64, 65, 810, 1680, 2048, 2049, 2520, 4681, 100_000] {
         let sections = BlockSections::of(rows);
         assert!(
-            sections.rows <= BlockSections::MOST && sections.rows.is_multiple_of(CLUSTER_COPIES)
+            sections.rows <= BlockSections::MOST
+                && sections.rows.is_multiple_of(CLUSTER_REFERENCES)
         );
         assert!(sections.count * sections.rows >= rows);
         assert!(

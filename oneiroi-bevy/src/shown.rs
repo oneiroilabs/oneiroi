@@ -21,19 +21,19 @@ use oneiroi::{
     program::ProgramId,
     shaders::Images,
     store::{self, ContentKey, Store},
-    types::{Bounds, CopyTotal},
+    types::{Bounds, ReferenceTotal},
 };
 
 use crate::bakes;
 
-/// The elements and offsets of a shape which is copied.
+/// The elements and offsets of a shape which is referenced.
 type ShapeKey = (ContentKey, ContentKey);
 
-/// Such a shape, and whether it is copied by places of a block: only those are drawn as
+/// Such a shape, and whether it is referenced by places of a block: only those are drawn as
 /// quads, which take a while to work out.
-type CopiedAs = (ShapeKey, bool);
+type ReferencedAs = (ShapeKey, bool);
 
-/// The values an instance shows, and the shapes they copy.
+/// The values an instance shows, and the shapes they refer to.
 type ValueKeys = Vec<(Option<ContentKey>, Option<ShapeKey>)>;
 
 /// What entities have to have in common to be drawn in one view: all but where
@@ -70,8 +70,8 @@ pub struct LikenessId;
 /// What is drawn, for as long as anything draws it.
 #[derive(Default)]
 pub struct Known {
-    /// Of the shapes which are copied.
-    summaries: HashMap<CopiedAs, Weak<ShapeSummary>>,
+    /// Of the shapes which are referenced.
+    summaries: HashMap<ReferencedAs, Weak<ShapeSummary>>,
     /// The same for all instances which show the same. Another program with the
     /// same values can still have other materials.
     drawn: HashMap<(ProgramId, ValueKeys), Weak<Drawn>>,
@@ -85,9 +85,11 @@ impl Drawn {
         self.materials[at? as usize].as_ref()
     }
 
-    /// The views of what is no copies itself.
+    /// The views of what is no references itself.
     pub fn plain_views(&self) -> impl Iterator<Item = &DrawnView> {
-        self.views.iter().filter(|view| !view.placed.is_copies())
+        self.views
+            .iter()
+            .filter(|view| !view.placed.is_references())
     }
 }
 
@@ -230,9 +232,9 @@ impl Shown {
             return;
         };
         let shapes = scene.items.drawn.iter();
-        let shapes = shapes.filter_map(|item| copied_as(store, item));
+        let shapes = shapes.filter_map(|item| referenced_as(store, item));
         let keys: Vec<ContentKey> = shapes
-            .filter(|copied| !known.summaries.contains_key(copied))
+            .filter(|referenced| !known.summaries.contains_key(referenced))
             .flat_map(|((elements, groups), _)| [elements, groups])
             .collect();
         if !keys.is_empty() {
@@ -268,9 +270,9 @@ impl Shown {
     }
 }
 
-fn copied_as(store: &Store, item: &DrawItem) -> Option<CopiedAs> {
+fn referenced_as(store: &Store, item: &DrawItem) -> Option<ReferencedAs> {
     let total = item.total.and_then(|total| store.read(total));
-    let in_places = total.is_some_and(|total| CopyTotal::of_words(total).places > 0);
+    let in_places = total.is_some_and(|total| ReferenceTotal::of_words(total).places > 0);
     Some((item.shape?, in_places))
 }
 
@@ -285,10 +287,10 @@ fn place(
     let items = &scene.items;
     let mut found: Vec<Arc<ShapeSummary>> = Vec::new();
     for item in &items.drawn {
-        let Some(copied @ (key, in_places)) = copied_as(store, item) else {
+        let Some(referenced @ (key, in_places)) = referenced_as(store, item) else {
             continue;
         };
-        let same = known.summaries.get(&copied).and_then(Weak::upgrade);
+        let same = known.summaries.get(&referenced).and_then(Weak::upgrade);
         let summary = match same {
             Some(summary) => summary,
             None => {
@@ -300,7 +302,7 @@ fn place(
                 })
             }
         };
-        known.summaries.insert(copied, Arc::downgrade(&summary));
+        known.summaries.insert(referenced, Arc::downgrade(&summary));
         found.push(summary);
     }
 

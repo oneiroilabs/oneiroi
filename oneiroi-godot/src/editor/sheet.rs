@@ -336,8 +336,11 @@ fn about(table: &Table) -> String {
     };
     let mut said = vec![some(table.rows, "row", "rows")];
     said.extend(table.groups.map(|groups| some(groups, "group", "groups")));
-    if let Some(copies) = table.copies.filter(|copies| *copies as usize != table.rows) {
-        said.push(some(copies as usize, "copy", "copies"));
+    if let Some(references) = table
+        .references
+        .filter(|references| *references as usize != table.rows)
+    {
+        said.push(some(references as usize, "reference", "references"));
     }
     if table.kept() < table.rows {
         said.push(format!("the first {} are shown", table.kept()));

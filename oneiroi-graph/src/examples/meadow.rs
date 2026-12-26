@@ -35,7 +35,7 @@ enum VectorOperation {
     Multiply = 2,
 }
 
-/// How copies differ from each other, for `instance.on_points`.
+/// How references differ from each other, for `instance.on_points`.
 struct Varied {
     /// How much smaller the smallest is.
     scale: f32,
@@ -173,7 +173,7 @@ fn place(
     )
 }
 
-/// Lets the copies `placed` makes differ from each other.
+/// Lets the references `placed` makes differ from each other.
 fn vary(graph: &mut Graph, placed: NodeId, varied: Varied) {
     let done = [
         graph.set(placed, "random_scale", Value::F32(vec![varied.scale])),

@@ -16,7 +16,7 @@ use std::fmt::Write;
 
 use crate::{
     node::{GpuKernel, NodeDef},
-    types::{CopyRow, DataType, TypeInfo},
+    types::{DataType, ReferenceRow, TypeInfo},
     wgsl::{ShaderError, bindless, declare, read_element, validate_with, write_element},
 };
 
@@ -312,13 +312,13 @@ fn in_{name}_group_of(index: u32) -> u32 {{
     }
 
     // Which word of the rows says where the row `middle` starts.
-    let row_words = CopyRow::INFO.words;
+    let row_words = ReferenceRow::INFO.words;
     let first_of_row = format!("(before + middle) * {row_words}u + {}u", row_words - 1);
-    // The shapes copies refer to, and their groups, read like inputs.
+    // The shapes references stand for, and their groups, read like inputs.
     for (place, index) in prototypes.iter().enumerate() {
         let port = &node.inputs[*index];
         let name = port.name;
-        let shape = port.ty.prototype.expect("only copies have a shape");
+        let shape = port.ty.prototype.expect("only references have a shape");
         let (ty, words) = (shape.wgsl, shape.words);
         let at = (node.inputs.len() + hidden.len() + 3 * place) * 3;
         let groups = at + 3;
@@ -358,8 +358,8 @@ fn in_{name}_prototype_end(group: u32) -> u32 {{
     return min({next_group}, in_{name}_prototype_len());
 }}
 
-// How many elements all copies have together, and how
-// their rows repeat: see `CopyTotal`.
+// How many elements all references have together, and how
+// their rows repeat: see `ReferenceTotal`.
 fn in_{name}_total_word(word: u32) -> u32 {{
     if (calls[call + {total_len}u] <= word) {{
         return 0u;
@@ -371,17 +371,17 @@ fn in_{name}_total() -> u32 {{
     return in_{name}_total_word(0u);
 }}
 
-// How many rows in front are places of blocks: see `CopyTotal`.
+// How many rows in front are places of blocks: see `ReferenceTotal`.
 fn in_{name}_places() -> u32 {{
     return in_{name}_total_word(3u);
 }}
 
-// How many rows in front of those are places of all of them: see `CopyTotal`.
+// How many rows in front of those are places of all of them: see `ReferenceTotal`.
 fn in_{name}_outer() -> u32 {{
     return in_{name}_total_word(4u);
 }}
 
-// The copy the element `index` of all copies belongs to, which is its row unless
+// The reference the element `index` of all references belongs to, which is its row unless
 // there are places: the block it is in by dividing, and then the row among the rows
 // of the first block.
 fn in_{name}_row_of(index: u32) -> u32 {{

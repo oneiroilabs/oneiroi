@@ -250,10 +250,10 @@ pub const QUAD_VIEWS: usize = 9;
 /// How many vectors [`ShapeQuad::seen`] is.
 const QUAD_SEEN: usize = (QUAD_VIEWS * QUAD_VIEWS).div_ceil(4);
 
-/// A shape as a single quad, which stands for a copy of a few pixels: `quad.wgsl` of
+/// A shape as a single quad, which stands for a reference to a few pixels: `quad.wgsl` of
 /// the shaders reads it as it is. Its length is the one of the shape, its width what
 /// it takes to cover as much, and its colour the one of a point of the shape, another
-/// one for each copy.
+/// one for each reference.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ShapeQuad {
@@ -336,7 +336,7 @@ pub struct Drawable {
     /// `draw_lod` of oneiroi-shaders finds it for a single one. `None`
     /// where there is nothing to find.
     pub detail: fn(words: &[u32]) -> Option<PatchDetail>,
-    /// How a copy of all of `words` is drawn where it is a few pixels large. `None`
+    /// How a reference to all of `words` is drawn where it is a few pixels large. `None`
     /// where it has to be drawn as it is.
     pub quad: fn(words: &[u32]) -> Option<ShapeQuad>,
     /// Whether a patch of a surface may be drawn as several, as many as
@@ -351,24 +351,24 @@ pub struct Drawable {
     /// -> vec2<f32>`: where on the surface a point is, in meters along it,
     /// for images laid on in meters. Without, it is the surface UV.
     pub meters: bool,
-    /// For copies of a shape on points spread over another, which a view
+    /// For references to a shape on points spread over another, which a view
     /// makes for itself where it draws them: the types it needs for that.
-    /// `ty` is then the type of the points with their copies, whose
+    /// `ty` is then the type of the points with their references, whose
     /// prototype is the shape, and the rest of this is how to draw the
     /// shape.
     pub scatter: Option<ScatterTypes>,
-    /// Whether copies are of many values at once, each in places of its own, see
+    /// Whether references are of many values at once, each in places of its own, see
     /// [`Drawable::placed`].
     pub placed: bool,
 }
 
 impl Drawable {
-    /// What is drawn in the end: for scattered points the copies of the
+    /// What is drawn in the end: for scattered points the references to the
     /// shape a view makes of them, else itself.
     pub fn drawn(&self) -> Drawable {
         match self.scatter {
             Some(types) => Drawable {
-                ty: types.copies,
+                ty: types.references,
                 scatter: None,
                 ..*self
             },
@@ -376,9 +376,9 @@ impl Drawable {
         }
     }
 
-    /// The same copies, but of many values at once, each in places of its own a
-    /// host has for it: like the entities of a game. A value is what is copied
-    /// itself, or copies of it. Never registered: whoever draws asks for it.
+    /// The same references, but of many values at once, each in places of its own a
+    /// host has for it: like the entities of a game. A value is the prototype
+    /// itself, or references to it. Never registered: whoever draws asks for it.
     pub fn placed(&self) -> Drawable {
         Drawable {
             placed: true,
@@ -389,11 +389,11 @@ impl Drawable {
 
 /// What [`Drawable::scatter`] says: the type of the shape the points are
 /// spread over, whose drawable says how to evaluate it, and the type of
-/// copies of the shape put on them, which are drawn like any.
+/// references to the shape put on them, which are drawn like any.
 #[derive(Debug, Clone, Copy)]
 pub struct ScatterTypes {
     pub source: TypeInfo,
-    pub copies: TypeInfo,
+    pub references: TypeInfo,
 }
 
 #[derive(Clone)]
@@ -431,8 +431,8 @@ impl NodeRegistry {
         Self::default()
     }
 
-    /// One for whoever can draw copies which are kept as places of blocks, see
-    /// [`CopyTotal::places`](crate::types::CopyTotal::places). Without, every copy has a
+    /// One for whoever can draw references which are kept as places of blocks, see
+    /// [`ReferenceTotal::places`](crate::types::ReferenceTotal::places). Without, every reference has a
     /// row of its own, however many there are.
     pub fn with_places() -> Self {
         Self {
@@ -441,7 +441,7 @@ impl NodeRegistry {
         }
     }
 
-    /// Whether nodes may keep copies as places of blocks. Asked while they are
+    /// Whether nodes may keep references as places of blocks. Asked while they are
     /// registered.
     pub fn has_places(&self) -> bool {
         self.places
@@ -554,7 +554,7 @@ impl NodeRegistry {
     /// Lets `conversion` turn values into others implicitly: a value
     /// linked to a port which does not take it goes through the variant of
     /// `conversion` whose input is its type and whose output the port takes.
-    /// Realizing copies is one, making a curve of a circle another.
+    /// Realizing references is one, making a curve of a circle another.
     ///
     /// Panics unless `conversion` has a single input and a single output.
     pub fn add_conversion(&mut self, conversion: &'static GenericNode) {

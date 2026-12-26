@@ -5,7 +5,7 @@
 //! <overview|across|close|inside> [<width>x<height>] [<parameter>=<value>]...`
 //!
 //! Besides the graphs of the example there is `forest`: the meadow with 400
-//! trees of each kind, more copies than any of them has. `forest50` has 50 by 50 of
+//! trees of each kind, more references than any of them has. `forest50` has 50 by 50 of
 //! each, and so on.
 //!
 //! `SCALE` is the scale of the window it would be in, 1 without.
@@ -91,7 +91,7 @@ impl View {
 }
 
 /// What the camera looks at in `graph`: a sphere around it, as large as it was once
-/// measured from the copies. A tighter one would look from closer by, and no
+/// measured from the references. A tighter one would look from closer by, and no
 /// time would compare with those from before.
 fn around(graph: &str) -> Option<(Vec3, f32)> {
     let (height, back, radius) = match graph {

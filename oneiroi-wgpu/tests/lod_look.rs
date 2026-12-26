@@ -43,11 +43,11 @@ fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
 /// Appended to the prepass: `lod_look` of every record, one invocation
 /// each, in words of `REFERENCE_WORDS`: how fine, then whether it is
 /// hidden (1) and whether it faces away (2).
-const REFERENCE: &str = "
-@group(0) @binding(11) var<storage, read_write> reference: array<u32>;
+const BASELINE: &str = "
+@group(0) @binding(11) var<storage, read_write> baseline: array<u32>;
 
 @compute @workgroup_size(64)
-fn cs_reference(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+fn cs_baseline(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let index = (group.x + group.y * WORKGROUPS_PER_ROW) * 64u + local.x;
     if (index >= lod_records_used()) {
         return;
@@ -55,23 +55,23 @@ fn cs_reference(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocati
     let record = lod_record_of(index);
     let out = record * 7u;
     if (lod_records[record * LOD_RECORD_WORDS] == LOD_EMPTY) {
-        reference[out + 6u] = LOD_EMPTY;
+        baseline[out + 6u] = LOD_EMPTY;
         return;
     }
     let look = lod_look(lod_record_sub(record));
-    reference[out] = bitcast<u32>(look.lod.along.x);
-    reference[out + 1u] = bitcast<u32>(look.lod.along.y);
-    reference[out + 2u] = bitcast<u32>(look.lod.across.x);
-    reference[out + 3u] = bitcast<u32>(look.lod.across.y);
-    reference[out + 4u] = bitcast<u32>(look.lod.inside.x);
-    reference[out + 5u] = bitcast<u32>(look.lod.inside.y);
-    reference[out + 6u] = u32(look.hidden) | (u32(look.turned_away) << 1u);
+    baseline[out] = bitcast<u32>(look.lod.along.x);
+    baseline[out + 1u] = bitcast<u32>(look.lod.along.y);
+    baseline[out + 2u] = bitcast<u32>(look.lod.across.x);
+    baseline[out + 3u] = bitcast<u32>(look.lod.across.y);
+    baseline[out + 4u] = bitcast<u32>(look.lod.inside.x);
+    baseline[out + 5u] = bitcast<u32>(look.lod.inside.y);
+    baseline[out + 6u] = u32(look.hidden) | (u32(look.turned_away) << 1u);
 }
 ";
 
 const REFERENCE_WORDS: usize = 7;
 
-/// What a record was never written: `cs_reference` did not get to it.
+/// What a record was never written: `cs_baseline` did not get to it.
 const UNTOUCHED: u32 = 0xffff_fffe;
 const EMPTY: u32 = u32::MAX;
 const NO_BUCKET: u32 = u32::MAX;
@@ -300,16 +300,16 @@ fn compute_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The steps of the prepass, then `cs_reference`, in the order they run.
+/// The steps of the prepass, then `cs_baseline`, in the order they run.
 const STEPS: [&str; 5] = [
     "cs_split_args",
     "cs_split",
     "cs_split_done",
     "cs_look",
-    "cs_reference",
+    "cs_baseline",
 ];
 
-/// The prepass of a surface type with `cs_reference` appended, built once
+/// The prepass of a surface type with `cs_baseline` appended, built once
 /// and run from every camera. WARP compiles every new pipeline again the
 /// first time it runs, which took about 10 s a camera, so they share it.
 struct Prepass {
@@ -325,7 +325,7 @@ impl Prepass {
             .expect("every surface can be drawn");
         let LodShader { prepass_alone, .. } =
             draw_lod(drawable, LodMethod::VertexPulling).unwrap_or_else(|error| panic!("{error}"));
-        let wgsl = format!("{prepass_alone}\n{REFERENCE}");
+        let wgsl = format!("{prepass_alone}\n{BASELINE}");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(S::NAME),
             source: wgpu::ShaderSource::Wgsl(wgsl.into()),
@@ -431,9 +431,9 @@ fn compare<S: Surface>(
     let order = storage(device, "order", &vec![0; records]);
     let state = storage(device, "state", &vec![0; LOD_STATE_WORDS as usize]);
     let views = storage(device, "views", &[0; LOD_VIEWS_WORDS as usize]);
-    let reference = storage(
+    let baseline = storage(
         device,
-        "reference",
+        "baseline",
         &vec![UNTOUCHED; records * REFERENCE_WORDS],
     );
     let dispatch = device.create_buffer(&wgpu::BufferDescriptor {
@@ -452,7 +452,7 @@ fn compare<S: Surface>(
             (8, &order),
             (9, &state),
             (10, &views),
-            (11, &reference),
+            (11, &baseline),
         ]
         .map(|(binding, buffer)| wgpu::BindGroupEntry {
             binding,
@@ -476,11 +476,11 @@ fn compare<S: Surface>(
     step(&mut encoder, "cs_split_done", None);
     encoder.copy_buffer_to_buffer(&views, 0, &dispatch, 0, LOD_VIEWS_WORDS * 4);
     step(&mut encoder, "cs_look", Some(LOD_LOOK_ARGS));
-    step(&mut encoder, "cs_reference", Some(LOD_SORT_ARGS));
+    step(&mut encoder, "cs_baseline", Some(LOD_SORT_ARGS));
     queue.submit([encoder.finish()]);
 
     let found = read(device, queue, &record_buffer);
-    let wanted = read(device, queue, &reference);
+    let wanted = read(device, queue, &baseline);
     for record in 0..records {
         let want = &wanted[record * REFERENCE_WORDS..][..REFERENCE_WORDS];
         let flags = want[6];

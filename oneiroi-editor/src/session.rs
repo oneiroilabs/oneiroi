@@ -14,12 +14,12 @@ use oneiroi_core::{
     program::{Program, ProgramId, ProgramSet},
     store::{ContentKey, MOST_BOUND_WORDS},
     tasks::RayonPool,
-    types::{Bounds, CopyRow, CopyTable, CopyTotal, DataType, TypeInfo},
+    types::{Bounds, DataType, ReferenceRow, ReferenceTable, ReferenceTotal, TypeInfo},
 };
 use oneiroi_document::Host;
 use oneiroi_graph::EnvironmentImage;
 use oneiroi_render::orbit::OrbitCamera;
-use oneiroi_shaders::SCATTER_COPY_WORDS;
+use oneiroi_shaders::SCATTER_REFERENCE_WORDS;
 use oneiroi_wgpu::{
     DeferredExecutor, DrawItem, DrawItems, ItemMaterial, LevelStats, PassTime, ShapeSummary,
 };
@@ -253,30 +253,30 @@ fn around(spheres: impl Iterator<Item = Sphere>) -> Option<Sphere> {
     Some((found.center(), found.half().length()))
 }
 
-/// A sphere around the groups within `spheres` where `copies` put them.
-fn copies_around(copies: CopyTable, spheres: &[[f32; 4]]) -> Option<Sphere> {
-    let block: Vec<Sphere> = (copies.rows.iter())
+/// A sphere around the groups within `spheres` where `references` put them.
+fn references_around(references: ReferenceTable, spheres: &[[f32; 4]]) -> Option<Sphere> {
+    let block: Vec<Sphere> = (references.rows.iter())
         .filter_map(|row| {
             let [x, y, z, radius] = *spheres.get(row.group as usize)?;
             (radius >= 0.0).then(|| put(row, (Vec3::new(x, y, z), radius)))
         })
         .collect();
-    if copies.places.is_empty() {
+    if references.places.is_empty() {
         return around(block.into_iter());
     }
-    // As close as around every single copy, without looking at every one.
+    // As close as around every single reference, without looking at every one.
     let within = Box3::around(block.iter().copied())?;
-    let blocks = |known: &mut Box3, place: &CopyRow| {
+    let blocks = |known: &mut Box3, place: &ReferenceRow| {
         (block.iter()).for_each(|sphere| known.add(put(place, *sphere)));
     };
     let mut known = Box3::EMPTY;
-    if copies.outer.is_empty() {
-        reach(copies.places, within, &mut known, blocks);
+    if references.outer.is_empty() {
+        reach(references.places, within, &mut known, blocks);
     } else {
         let mut all_places = Box3::EMPTY;
-        (copies.places.iter()).for_each(|place| all_places.join(within.placed(place)));
-        reach(copies.outer, all_places, &mut known, |known, outer| {
-            let places: Vec<CopyRow> = (copies.places.iter())
+        (references.places.iter()).for_each(|place| all_places.join(within.placed(place)));
+        reach(references.outer, all_places, &mut known, |known, outer| {
+            let places: Vec<ReferenceRow> = (references.places.iter())
                 .map(|place| outer.put(place))
                 .collect();
             reach(&places, within, known, blocks);
@@ -291,10 +291,10 @@ fn copies_around(copies: CopyTable, spheres: &[[f32; 4]]) -> Option<Sphere> {
 /// box alone reaches further than what is known: many houses on a plane all reach as high,
 /// but one says so for all.
 fn reach(
-    rows: &[CopyRow],
+    rows: &[ReferenceRow],
     within: Box3,
     known: &mut Box3,
-    mut add: impl FnMut(&mut Box3, &CopyRow),
+    mut add: impl FnMut(&mut Box3, &ReferenceRow),
 ) {
     // Those which reach furthest come first, or a row of them would be looked at one after
     // the other, each a little further out.
@@ -356,7 +356,7 @@ impl Box3 {
     }
 
     /// Around the box where `row` puts it.
-    fn placed(self, row: &CopyRow) -> Self {
+    fn placed(self, row: &ReferenceRow) -> Self {
         let center = row.transform.point(self.center());
         let [x, y, z] = Mat3::from_quat(row.transform.rotation()).to_cols_array_2d();
         let half = self.half();
@@ -369,7 +369,7 @@ impl Box3 {
 }
 
 /// Where `row` puts what is in a sphere.
-fn put(row: &CopyRow, (center, radius): Sphere) -> Sphere {
+fn put(row: &ReferenceRow, (center, radius): Sphere) -> Sphere {
     (
         row.transform.point(center),
         radius * row.transform.scale.abs(),
@@ -535,7 +535,7 @@ impl Session {
         self.run();
         while !Arc::ptr_eq(&self.drawn, &self.scene) {
             let next = self.awaited.take().unwrap_or_else(|| self.scene.clone());
-            // Shapes copies refer to are summed up on the CPU, and meshes
+            // Shapes references stand for are summed up on the CPU, and meshes
             // are uploaded from there.
             let keys: Vec<ContentKey> = match &next.shown {
                 PreviewContent::Nothing => Vec::new(),
@@ -692,7 +692,7 @@ impl Session {
 
     /// A sphere around all instances: the one around each group of the
     /// shape, put where every instance is, and a sphere around those.
-    fn copies_bounds(
+    fn references_bounds(
         &mut self,
         rows: ContentKey,
         total: Option<ContentKey>,
@@ -704,13 +704,13 @@ impl Session {
             .shape_summary(drawable, elements, groups)?
             .spheres
             .clone();
-        let total = CopyTotal::of_words(self.engine.fetch_key::<u32>(total?)?);
-        let table = CopyTable::new(self.engine.fetch_key::<CopyRow>(rows)?, total);
-        copies_around(table, &spheres)
+        let total = ReferenceTotal::of_words(self.engine.fetch_key::<u32>(total?)?);
+        let table = ReferenceTable::new(self.engine.fetch_key::<ReferenceRow>(rows)?, total);
+        references_around(table, &spheres)
     }
 
-    /// A sphere around copies on points: around the shape the points are
-    /// spread over, as far out as the largest copy reaches.
+    /// A sphere around references on points: around the shape the points are
+    /// spread over, as far out as the largest reference reaches.
     fn scattered_bounds(
         &mut self,
         key: ContentKey,
@@ -728,10 +728,10 @@ impl Session {
             .fold(0.0, f32::max);
         let words = self.engine.fetch_key::<u32>(key)?;
         // Each element is its source, its recipe, and then what is said of its
-        // copies: the largest scale they have, first of all.
+        // references: the largest scale they have, first of all.
         let stride = drawable.ty.words as usize;
         let source_words = source.ty.words as usize;
-        let at = stride - SCATTER_COPY_WORDS as usize;
+        let at = stride - SCATTER_REFERENCE_WORDS as usize;
         let mut sources = Vec::with_capacity(words.len() / stride * source_words);
         let mut scale = 0.0f32;
         for element in words.chunks_exact(stride) {
@@ -761,7 +761,7 @@ impl Session {
                 self.scattered_bounds(drawn.key, drawable, &source, elements, groups)
             }
             (Some((elements, groups)), None) => {
-                self.copies_bounds(drawn.key, drawn.total, drawable, elements, groups)
+                self.references_bounds(drawn.key, drawn.total, drawable, elements, groups)
             }
         };
         let bounds = sphere.map_or(Bounds::EMPTY, |(center, radius)| Bounds {
@@ -861,11 +861,11 @@ impl Session {
         sizes.max()
     }
 
-    /// Whether `item` is copies which are kept as places of a block.
+    /// Whether `item` is references which are kept as places of a block.
     fn in_places(&self, item: &DrawItem) -> bool {
         let store = self.engine.store();
         let total = item.total.and_then(|key| store.read::<u32>(key));
-        total.is_some_and(|total| CopyTotal::of_words(total).places > 0)
+        total.is_some_and(|total| ReferenceTotal::of_words(total).places > 0)
     }
 
     /// How many nodes ran for what is shown, once all that is planned did.
@@ -974,13 +974,13 @@ mod tests {
 
     use super::*;
 
-    /// The sphere around places of a block is the one around each of the copies, however
+    /// The sphere around places of a block is the one around each of the references, however
     /// they are turned: it says how large the shadow map is and what the camera frames.
     #[test]
-    fn a_sphere_around_places_is_around_all_their_copies() {
+    fn a_sphere_around_places_is_around_all_their_references() {
         let row = |index: usize, spread: f32| {
             let at = |salt: f32| (index as f32 * salt).sin() * spread;
-            CopyRow {
+            ReferenceRow {
                 transform: Similarity::new(
                     glam::Quat::from_rotation_y(index as f32),
                     1.0 + at(0.7).abs() / spread,
@@ -992,26 +992,26 @@ mod tests {
         };
         // A group without anything in it as well.
         let spheres = [[0.5, 0.2, 0.0, 0.4], [0.0, 0.0, 0.0, -1.0]];
-        let mut rows: Vec<CopyRow> = (0..60).map(|index| row(index, 50.0)).collect();
+        let mut rows: Vec<ReferenceRow> = (0..60).map(|index| row(index, 50.0)).collect();
         rows.extend((0..40).map(|index| row(index, 3.0)));
-        let total = CopyTotal {
+        let total = ReferenceTotal {
             places: 60,
             block_rows: 40,
             ..Default::default()
         };
         same_around(&rows, total, &spheres);
         // The same places in a few others.
-        let mut nested: Vec<CopyRow> = (0..12).map(|index| row(index, 200.0)).collect();
+        let mut nested: Vec<ReferenceRow> = (0..12).map(|index| row(index, 200.0)).collect();
         nested.extend(rows);
-        same_around(&nested, CopyTotal { outer: 12, ..total }, &spheres);
+        same_around(&nested, ReferenceTotal { outer: 12, ..total }, &spheres);
     }
 
     /// Finding the sphere looks at few blocks of many which stand on a plane: each may have
     /// thousands of rows, and there may be a million of them.
     #[test]
     fn few_places_say_how_far_all_of_them_reach() {
-        let places: Vec<CopyRow> = (0..10_000)
-            .map(|index| CopyRow {
+        let places: Vec<ReferenceRow> = (0..10_000)
+            .map(|index| ReferenceRow {
                 transform: Similarity::new(
                     glam::Quat::from_rotation_y((index % 4) as f32 * std::f32::consts::FRAC_PI_2),
                     1.0,
@@ -1033,13 +1033,13 @@ mod tests {
         assert!(looked_at < 20, "{looked_at}");
     }
 
-    /// The copies of `rows` are as close within a sphere as with a row for each.
-    fn same_around(rows: &[CopyRow], total: CopyTotal, spheres: &[[f32; 4]]) {
-        let table = CopyTable::new(rows, total);
-        let copies: Vec<CopyRow> = table.iter().collect();
-        let (center, radius) = copies_around(table, spheres).unwrap();
-        let written_out = CopyTable::new(&copies, CopyTotal::default());
-        let (expected_center, expected) = copies_around(written_out, spheres).unwrap();
+    /// The references to `rows` are as close within a sphere as with a row for each.
+    fn same_around(rows: &[ReferenceRow], total: ReferenceTotal, spheres: &[[f32; 4]]) {
+        let table = ReferenceTable::new(rows, total);
+        let references: Vec<ReferenceRow> = table.iter().collect();
+        let (center, radius) = references_around(table, spheres).unwrap();
+        let written_out = ReferenceTable::new(&references, ReferenceTotal::default());
+        let (expected_center, expected) = references_around(written_out, spheres).unwrap();
         assert!(expected > 50.0);
         assert!(center.distance(expected_center) < 1e-5 * expected);
         assert!(

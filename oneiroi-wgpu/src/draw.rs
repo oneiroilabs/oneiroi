@@ -3,7 +3,6 @@
 mod blocks;
 mod bound;
 mod clusters;
-mod copies;
 mod counts;
 mod cull;
 mod grids;
@@ -11,6 +10,7 @@ mod lod;
 mod material;
 mod pipelines;
 mod prepare;
+mod references;
 mod render;
 mod scatter;
 mod slices;
@@ -19,11 +19,11 @@ mod uniforms;
 mod view;
 mod work;
 
-pub use clusters::CopiesKey;
-pub use copies::{CopiedShape, Copies, Places};
+pub use clusters::ReferencesKey;
 pub use material::{SharedMaterial, ViewMaterial};
 pub use pipelines::{HostLight, SharedPipelines};
 pub use prepare::DrawSource;
+pub use references::{Places, Prototype, References};
 pub use scatter::Scattered;
 pub use slices::ViewSlice;
 pub use times::{PassKind, PassTime};
@@ -85,7 +85,7 @@ pub struct AutoDetail {
     pub max_level: u32,
     /// The size of the area which is drawn into, in the pixels someone sees, see
     /// [`AutoDetail::area`]. All limits are in these: how far off a surface may be,
-    /// and how small a copy is to be a quad, thinned out or left out.
+    /// and how small a reference is to be a quad, thinned out or left out.
     pub viewport: (f32, f32),
     /// How the surfaces are coloured: by how fine they are drawn, or by
     /// what they are drawn in.
@@ -161,9 +161,9 @@ pub struct DrawStage {
     /// How many times where the values of materials are was written.
     table_writes: usize,
     cull: Option<CullPipelines>,
-    /// The clusters of the copies views show.
+    /// The clusters of the references views show.
     clusters: Vec<std::sync::Weak<clusters::Clusters>>,
-    /// The generators of copies on points, by the name of the type of
+    /// The generators of references on points, by the name of the type of
     /// surface they are spread over. `None` where it is broken.
     scatter: HashMap<&'static str, Option<ScatterPipelines>>,
     /// The types whose shaders are compiled on another thread, by their names.
@@ -285,11 +285,11 @@ impl DrawStage {
         self.mesh_shaders
     }
 
-    /// How surfaces which choose their own detail are drawn: `copies` of a shape
+    /// How surfaces which choose their own detail are drawn: `references` of a shape
     /// always with vertex shaders. Most of them are a few triangles, and mesh
     /// shaders take almost three times as long for those.
-    pub(crate) fn lod_method(&self, copies: bool) -> LodMethod {
-        match self.mesh_shaders && !copies {
+    pub(crate) fn lod_method(&self, references: bool) -> LodMethod {
+        match self.mesh_shaders && !references {
             true => LodMethod::MeshShader,
             false => LodMethod::VertexPulling,
         }
@@ -316,7 +316,7 @@ impl DrawStage {
         self.split_room = (LOD_SPLIT_CAPACITY / views.max(1)).max(LOD_LEAST_SPLIT);
     }
 
-    /// The rows a view made of copies on points, which of them are seen,
+    /// The rows a view made of references on points, which of them are seen,
     /// and the work it made them with, where tests can copy them from.
     #[doc(hidden)]
     pub fn scattered_buffers(&self, index: usize) -> Option<[wgpu::Buffer; 3]> {

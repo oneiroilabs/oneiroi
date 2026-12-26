@@ -76,7 +76,7 @@ follows the curve of a road:
 engine.link(&mut fence, "path", &road, "curve")?;
 ```
 
-**No copy:**
+**No reference:**
 - The parameter gets the key of the output.
 - Whatever the road makes is read by the fence where it is, on the GPU too.
 

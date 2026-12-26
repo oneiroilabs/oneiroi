@@ -15,7 +15,7 @@ use oneiroi_core::{
         DeviceCaps, Drawable, GenericPort, GpuKernel, GpuOutput, Inputs, NodeDef, NodeRegistry,
         Outputs, PortDecl, ScatterTypes,
     },
-    types::{CopyTotal, DataType, Field, FieldType, Layout, TypeInfo},
+    types::{DataType, Field, FieldType, Layout, ReferenceTotal, TypeInfo},
 };
 
 use super::{Distributable, Distributed, Domain, Settings, Spacing, Strategy, plan};
@@ -255,10 +255,10 @@ impl<S: Distributable + Shape> Examples<S> {
     ];
 }
 
-/// Copies on points which are only made where they are drawn: the
+/// References on points which are only made where they are drawn: the
 /// points of an element of the shape they are spread over, and how each
-/// gets its copy. A value of it refers to the shape which is put on the
-/// points the way copies do, see [`scattered_type`].
+/// gets its reference. A value of it refers to the shape which is put on the
+/// points the way references do, see [`scattered_type`].
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Scattered<D> {
@@ -266,7 +266,7 @@ pub struct Scattered<D> {
     pub scale: f32,
     /// An [`Align`], as a word.
     pub align: u32,
-    /// How the copies differ, see [`Variation`].
+    /// How the references differ, see [`Variation`].
     pub random_scale: f32,
     pub random_turn: f32,
     pub seed: u32,
@@ -343,8 +343,8 @@ fn scatter<D: Distributable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
         };
     }
     outputs.set_groups(0, &[0, points.len() as u32]);
-    // Only a view knows how many copies there are.
-    outputs.set_total(0, CopyTotal::default());
+    // Only a view knows how many references there are.
+    outputs.set_total(0, ReferenceTotal::default());
 }
 
 fn scatter_kernel<D: Distributable + Shape, S: Shape>() -> &'static [GpuKernel] {
@@ -391,7 +391,7 @@ fn scatter_kernel<D: Distributable + Shape, S: Shape>() -> &'static [GpuKernel] 
             GpuOutput {
                 entry: "",
                 len: |_| 1,
-                words: Some(|_| CopyTotal::default().words()),
+                words: Some(|_| ReferenceTotal::default().words()),
             },
         ],
         requires: DeviceCaps::NONE,
@@ -462,7 +462,7 @@ fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static
     }
     let output = PortDecl::of("instances", scattered_type::<D, S>())
         .grouped()
-        .copies_of(1);
+        .references_to(1);
     (Inputs::<D, S>::PORTS, Box::leak(Box::new([output])))
 }
 
@@ -513,13 +513,13 @@ fn register_scatter<D: Distributable + Shape, S: Shape>(registry: &mut NodeRegis
         }
     });
     registry.register_variant(&INSTANCE, node);
-    // Drawn as copies of the shape, which every view makes of them.
+    // Drawn as references to the shape, which every view makes of them.
     if let Some(shape) = registry.drawable(&S::INFO).copied() {
         registry.register_drawable(Drawable {
             ty: scattered_type::<D, S>(),
             scatter: Some(ScatterTypes {
                 source: D::INFO,
-                copies: S::COPIES,
+                references: S::REFERENCES,
             }),
             ..shape
         });
@@ -550,11 +550,11 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
     ) {
         meta.add_type(TypeMeta {
             name: scattered_type::<D, S>().name,
-            label: format!("{} on points of {}", S::COPIES_LABEL, D::META.label).leak(),
+            label: format!("{} on points of {}", S::REFERENCES_LABEL, D::META.label).leak(),
             kind: S::META.kind,
             note: "",
             many: true,
-            doc: "Copies of a shape on points spread over another, which are made only \
+            doc: "References to a shape on points spread over another, which are made only \
                   where they are drawn: as many as can be seen from there, the ones \
                   closest first. Nothing of them is stored.",
         });

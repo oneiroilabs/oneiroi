@@ -63,14 +63,14 @@ impl<H: Host> Document<H> {
         self.link(from, output, to, input).is_some()
     }
 
-    /// Whether every copy is made into a shape of its own for the link from
+    /// Whether every reference is made into a shape of its own for the link from
     /// `output` of `from` to `input` of `to`, which takes memory for each.
     pub fn realizes(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> bool {
         self.link(from, output, to, input) == Some(true)
     }
 
     /// Whether the link can be made, and if so whether it makes shapes of
-    /// copies.
+    /// references.
     fn link(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> Option<bool> {
         let port = |id, name: &str, outputs: bool| {
             let info = self.info(id)?;
@@ -108,8 +108,8 @@ impl<H: Host> Document<H> {
         }
     }
 
-    /// Whether the copies linked to `input` of a node are made into shapes as
-    /// the node takes each of its inputs, but not all of them together: copies
+    /// Whether the references linked to `input` of a node are made into shapes as
+    /// the node takes each of its inputs, but not all of them together: references
     /// on points spread over a surface.
     fn realized_together(&self, node: NodeId, input: &str) -> bool {
         let Some(NodeKind::Node(id)) = self.graph().node(node).map(|node| &node.kind) else {

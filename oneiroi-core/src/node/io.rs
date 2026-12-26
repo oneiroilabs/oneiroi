@@ -4,7 +4,7 @@ use crate::{
     node::{NodeDef, PortDecl, hidden_input, hidden_output, hidden_prototype, hidden_total},
     store::{ContentKey, Location, Store},
     tasks::{Inline, TaskPool},
-    types::{CopyTable, CopyTotal, DataType},
+    types::{DataType, ReferenceTable, ReferenceTotal},
 };
 
 /// The inputs handed to a [`CpuKernel`](super::CpuKernel), in the order of
@@ -152,25 +152,25 @@ impl<'a> Inputs<'a> {
         }
     }
 
-    /// The shape an input of copies refers to.
+    /// The shape an input of references refers to.
     pub fn prototype<T: DataType>(&self, index: usize) -> &'a [T] {
-        let hidden = hidden_prototype(self.ports, index).expect("only copies have a shape");
+        let hidden = hidden_prototype(self.ports, index).expect("only references have a shape");
         self.slice(hidden)
     }
 
-    /// How many elements the shape of an input of copies has.
+    /// How many elements the shape of an input of references has.
     pub fn prototype_len(&self, index: usize) -> usize {
-        let hidden = hidden_prototype(self.ports, index).expect("only copies have a shape");
+        let hidden = hidden_prototype(self.ports, index).expect("only references have a shape");
         let prototype = self.ports[index]
             .ty
             .prototype
-            .expect("only copies have a shape");
+            .expect("only references have a shape");
         (self.locations[hidden].len / prototype.words) as usize
     }
 
-    /// The groups of the shape an input of copies refers to.
+    /// The groups of the shape an input of references refers to.
     pub fn prototype_groups(&self, index: usize) -> Vec<std::ops::Range<usize>> {
-        let hidden = hidden_prototype(self.ports, index).expect("only copies have a shape");
+        let hidden = hidden_prototype(self.ports, index).expect("only references have a shape");
         let len = self.prototype_len(index);
         let offsets: &[u32] = self.slice(hidden + 1);
         match offsets.is_empty() {
@@ -182,23 +182,23 @@ impl<'a> Inputs<'a> {
         }
     }
 
-    /// How many elements an input of copies has with its shape repeated for each.
+    /// How many elements an input of references has with its shape repeated for each.
     /// Its producer says so without looking at any rows, so it is known on
     /// the CPU while the rows may be on the GPU only.
-    pub fn total(&self, index: usize) -> CopyTotal {
-        let hidden = hidden_prototype(self.ports, index).expect("only copies have a total");
-        CopyTotal::of_words(self.slice(hidden + 2))
+    pub fn total(&self, index: usize) -> ReferenceTotal {
+        let hidden = hidden_prototype(self.ports, index).expect("only references have a total");
+        ReferenceTotal::of_words(self.slice(hidden + 2))
     }
 
-    /// How many copies an input of them has, which may be more than it has rows, see
-    /// [`CopyTotal::places`]. Known on the CPU like [`Inputs::total`].
-    pub fn copies(&self, index: usize) -> usize {
-        self.total(index).copies(self.len(index) as u32) as usize
+    /// How many references an input of them has, which may be more than it has rows, see
+    /// [`ReferenceTotal::places`]. Known on the CPU like [`Inputs::total`].
+    pub fn references(&self, index: usize) -> usize {
+        self.total(index).references(self.len(index) as u32) as usize
     }
 
-    /// The rows of an input of copies.
-    pub fn copy_table(&self, index: usize) -> CopyTable<'a> {
-        CopyTable::new(self.get(index), self.total(index))
+    /// The rows of an input of references.
+    pub fn reference_table(&self, index: usize) -> ReferenceTable<'a> {
+        ReferenceTable::new(self.get(index), self.total(index))
     }
 
     /// How many groups an input has, without looking at its offsets: they
@@ -291,11 +291,11 @@ impl<'a> Outputs<'a> {
         bytemuck::cast_slice_mut(self.words(index, len * T::INFO.words as usize))
     }
 
-    /// How many elements the copies of an output have
+    /// How many elements the references to an output have
     /// together, see [`Inputs::total`].
-    pub fn set_total(&mut self, index: usize, total: CopyTotal) {
-        let hidden = hidden_total(self.ports, index).expect("only copies have a total");
-        self.words(hidden, CopyTotal::WORDS)
+    pub fn set_total(&mut self, index: usize, total: ReferenceTotal) {
+        let hidden = hidden_total(self.ports, index).expect("only references have a total");
+        self.words(hidden, ReferenceTotal::WORDS)
             .copy_from_slice(&total.words());
     }
 

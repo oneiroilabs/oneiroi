@@ -86,7 +86,7 @@ fn tree() -> Gd<SceneTree> {
 }
 
 impl Runtime {
-    /// With copies kept as `places` of a block where that takes less, or a row for each.
+    /// With references kept as `places` of a block where that takes less, or a row for each.
     fn new(places: bool) -> Result<Self, String> {
         let threads = ProjectSettings::singleton()
             .get_setting("rendering/driver/threads/thread_model")
@@ -138,7 +138,7 @@ impl Runtime {
         }
     }
 
-    /// Starts anew while nothing is shown, to compare both ways to keep copies.
+    /// Starts anew while nothing is shown, to compare both ways to keep references.
     #[cfg(feature = "check")]
     pub fn restart(places: bool) {
         Self::stop();

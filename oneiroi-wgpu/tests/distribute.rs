@@ -1,5 +1,5 @@
 //! The GPU spreads the same points over every surface as the CPU, which is
-//! the reference: the same cells of the same trees hold points, and those
+//! the baseline: the same cells of the same trees hold points, and those
 //! are in the same places. Distribute Points makes the same recipes there
 //! as well, which say what trees there are.
 //!
@@ -384,11 +384,11 @@ fn alike<S: Surface + Distributable>(
             let gpu = probed(gpu, &pipeline, patches, &groups, &settings);
             let mut only_gpu = 0;
             for point in &gpu {
-                let Some(reference) = cpu.get(&point.id) else {
+                let Some(baseline) = cpu.get(&point.id) else {
                     only_gpu += 1;
                     continue;
                 };
-                let pose = reference.pose;
+                let pose = baseline.pose;
                 let off = pose.position.distance(point.position) / size;
                 assert!(
                     off < 1e-4,

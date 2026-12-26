@@ -120,8 +120,9 @@ impl Surface for Torus {
 }
 
 impl Shape for Torus {
-    const COPIES: TypeInfo = TypeInfo::copies("instances<torus>", &<Torus as DataType>::INFO);
-    const COPIES_LABEL: &'static str = "Torus instances";
+    const REFERENCES: TypeInfo =
+        TypeInfo::references("instances<torus>", &<Torus as DataType>::INFO);
+    const REFERENCES_LABEL: &'static str = "Torus instances";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(

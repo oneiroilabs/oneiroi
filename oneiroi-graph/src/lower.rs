@@ -704,7 +704,7 @@ impl<'a> Lowerer<'a> {
             match groups
                 .iter_mut()
                 .find(|(other, other_ty, other_material, _)| {
-                    // Copies stay side by side, see `Lowerer::by_material`.
+                    // References stay side by side, see `Lowerer::by_material`.
                     *other == name
                         && *other_ty == ty
                         && *other_material == material

@@ -13,17 +13,17 @@ use oneiroi_core::{
 
 use super::PlacedValue;
 
-/// A value the GPU draws as it is. For copies, `key` is their rows and
+/// A value the GPU draws as it is. For references, `key` is their rows and
 /// `shape` the elements and offsets of the shape they refer to.
 #[derive(Debug, Clone, Copy)]
 pub struct DrawItem {
     pub key: ContentKey,
     pub drawable: Drawable,
     pub shape: Option<(ContentKey, ContentKey)>,
-    /// For copies, how their rows are to be read: the key of their
-    /// [`CopyTotal`](oneiroi_core::types::CopyTotal).
+    /// For references, how their rows are to be read: the key of their
+    /// [`ReferenceTotal`](oneiroi_core::types::ReferenceTotal).
     pub total: Option<ContentKey>,
-    /// For copies on points, how the shape the points are spread over is
+    /// For references on points, how the shape the points are spread over is
     /// drawn, which says how to evaluate it: see [`Drawable::scatter`].
     pub source: Option<Drawable>,
     /// The material it is drawn with.
@@ -130,7 +130,7 @@ impl DrawItems {
     }
 }
 
-/// What drawing copies needs to know of the shape they refer to, which is
+/// What drawing references needs to know of the shape they refer to, which is
 /// summed up on the CPU.
 #[derive(Debug, Clone)]
 pub struct ShapeSummary {
@@ -150,8 +150,8 @@ pub struct ShapeSummary {
 }
 
 impl ShapeSummary {
-    /// Of a shape copied by `drawable`, whose elements are `words` in groups
-    /// between `offsets`. `None` if `drawable` copies nothing.
+    /// Of the prototype `drawable` refers to, whose elements are `words` in groups
+    /// between `offsets`. `None` if `drawable` refers to nothing.
     pub fn new(
         drawable: &Drawable,
         key: (ContentKey, ContentKey),
@@ -191,9 +191,9 @@ impl ShapeSummary {
         })
     }
 
-    /// The same with how its smallest copies are drawn as a quad each, for the
+    /// The same with how its smallest references are drawn as a quad each, for the
     /// `words` it was made of: see [`Drawable::quad`]. Only for a shape of a single
-    /// group, and only of use where copies are drawn on their own: see
+    /// group, and only of use where references are drawn on their own: see
     /// [`draws_quads`](crate::draws_quads).
     pub fn with_quad(mut self, drawable: &Drawable, words: &[u32]) -> Self {
         if self.groups.len() == 1 {
@@ -203,14 +203,14 @@ impl ShapeSummary {
     }
 }
 
-/// From how thick a shape is on, see [`ShapeQuad::thickness`], enlarged copies would stick out
+/// From how thick a shape is on, see [`ShapeQuad::thickness`], enlarged references would stick out
 /// of what they are set into so far that it is worth the time to keep them in it. A brick is
 /// 0.3, blossoms, leaves and twigs are thinner.
 const THICK: f32 = 0.25;
 
 impl ShapeSummary {
-    /// Whether enlarged copies of it are to stay in the planes of their surfaces, see
-    /// [`CopyArgs::settles`](crate::CopyArgs::settles). So they do if that is not known.
+    /// Whether enlarged references to it are to stay in the planes of their surfaces, see
+    /// [`ReferenceArgs::settles`](crate::ReferenceArgs::settles). So they do if that is not known.
     pub fn is_thick(&self) -> bool {
         (self.quad.as_ref()).is_none_or(|quad| quad.thickness() > THICK)
     }
@@ -234,23 +234,23 @@ impl ShapeSummary {
     }
 }
 
-/// How a value of `ty`, which is no copies of anything, is drawn together with others,
-/// each where a host wants it: as what is copied by the copies of its type, see
+/// How a value of `ty`, which is no references to anything, is drawn together with others,
+/// each where a host wants it: as the prototype of the references to its type, see
 /// [`Drawable::placed`].
 pub fn placed_alone(registry: &NodeRegistry, ty: &TypeInfo) -> Option<Drawable> {
-    let copies = registry.drawables().find(|drawable| {
+    let references = registry.drawables().find(|drawable| {
         let shape = drawable.ty.prototype;
         drawable.scatter.is_none() && shape.is_some_and(|shape| shape.name == ty.name)
     })?;
-    Some(copies.placed())
+    Some(references.placed())
 }
 
 /// Where a value is which is drawn together with others, see [`JoinedShapes`].
 #[derive(Debug, Clone, Copy)]
 pub struct JoinedShape<'a> {
-    /// The word the elements start at, those of its shape if it is copies.
+    /// The word the elements start at, those of its shape if it is references.
     pub elements: u32,
-    /// The word the rows of its copies start at, and how many there are.
+    /// The word the rows of its references start at, and how many there are.
     pub rows: Option<(u32, u32)>,
     pub summary: &'a ShapeSummary,
 }
@@ -264,7 +264,7 @@ pub struct JoinedShapes {
     pub groups: Vec<[u32; 2]>,
     pub spheres: Vec<[f32; 4]>,
     pub detail: Option<PatchDetail>,
-    /// How many copies each place has room for, as many as the largest value has.
+    /// How many references each place has room for, as many as the largest value has.
     pub rows_each: u32,
     /// How many elements the longest group has.
     pub slots: u32,
