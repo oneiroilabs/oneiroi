@@ -13,7 +13,7 @@ here follow from that.
   changes.
 - **Once per frame:** a drag of a gizmo or a drawn curve is an edit right before
   a frame is drawn, not for every event of the mouse.
-- **Tooltips** are made when they are shown, and not for every socket in every
+- **Tooltips** are made when they are shown, and not for every pin in every
   frame.
 
 An edit in a gizmo drag of the palace went from about 2.8 to 0.3 ms.
@@ -106,8 +106,8 @@ for SSAO and generated environment maps.
 - The picker keeps the hue while a color is grey or black, which the graph can not.
   What gives off light has a strength beside its color, so one can change without the
   other.
-- The inputs of a node with many of them are under headings which fold. A folded one
-  stays folded in every node which has it. The pins keep their order.
+- The inputs of a node with many of them are under headings which close. A closed one
+  stays closed in every node which has it. The pins keep their order.
 - Of a list of more than twelve elements only the rows on the screen are made, like in
   the list of graphs, and it scrolls by itself.
 

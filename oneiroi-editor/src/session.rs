@@ -244,7 +244,7 @@ struct SceneBounds {
     values: HashMap<BoundsKey, Bounds>,
 }
 
-/// The keys of a value and of the shape its instances refer to.
+/// The keys of a value and of the shape its references refer to.
 type BoundsKey = (ContentKey, Option<(ContentKey, ContentKey)>);
 
 /// A sphere around the box around `spheres`.

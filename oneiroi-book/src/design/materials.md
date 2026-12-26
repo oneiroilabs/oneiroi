@@ -6,7 +6,7 @@ becomes part of a shape, so no edit of a material runs a geometry node again.
 ## Values per pixel
 
 - `shaded<f32>` and `shaded<vec3>` are a number or a vector for every pixel.
-  Position, Normal or Random per Instance give them.
+  Position, Normal or Random per Reference give them.
 - Math, Mix and Noise are generic. On a list they run as kernels. On a value per
   pixel they become part of a shader. A single value becomes a value of the
   material. A list never becomes a value per pixel, since nothing says which

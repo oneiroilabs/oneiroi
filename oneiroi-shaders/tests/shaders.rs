@@ -16,7 +16,7 @@ use oneiroi_shaders::{
 };
 
 /// Functions of a material which take what a pixel knows: where it is, and
-/// which instance.
+/// which reference.
 const POSITION_WGSL: &str = "
 fn material_position(world: vec3<f32>, rest: vec3<f32>, space: u32) -> vec3<f32> {
     return select(world, rest, space == 1u);
@@ -24,8 +24,8 @@ fn material_position(world: vec3<f32>, rest: vec3<f32>, space: u32) -> vec3<f32>
 ";
 
 const RANDOM_WGSL: &str = "
-fn material_random(instance: u32, seed: u32) -> f32 {
-    return fract(f32(instance ^ seed) * 0.618);
+fn material_random(reference: u32, seed: u32) -> f32 {
+    return fract(f32(reference ^ seed) * 0.618);
 }
 ";
 
@@ -72,7 +72,7 @@ fn everything_drawable_has_its_shaders() {
             }
         }
     }
-    // The 11 shapes, 9 of them surfaces, and instances of each. References to each on
+    // The 11 shapes, 9 of them surfaces, and references to each. References to each on
     // points of each of the 9 surfaces, drawn as their instances. And instances
     // which are placed.
     let expected = (11 + 11 + 9 * 11 + 11, (9 + 9 + 9 * 9 + 9) * 2);
@@ -150,7 +150,7 @@ fn everything(settings: &MaterialSettings) -> Generated {
     let exprs = vec![
         Expr::Input(RestPosition),
         Expr::Value(ValueKind::F32),
-        Expr::Input(Instance),
+        Expr::Input(Reference),
         Expr::Literal(3),
         Expr::Call {
             name: "material_random",
@@ -161,7 +161,7 @@ fn everything(settings: &MaterialSettings) -> Generated {
         },
         Expr::Input(SurfaceUv),
         Expr::Field { of: 5, field: "x" },
-        Expr::Input(InstancePosition),
+        Expr::Input(ReferencePosition),
         Expr::Field { of: 7, field: "y" },
         Expr::Input(Normal),
         Expr::Input(WorldPosition),
@@ -231,7 +231,7 @@ fn every_surface_can_be_drawn_with_a_material() {
             }
             drawn += 1;
         }
-        // The 9 surface types, instances of each, and each of the 9
+        // The 9 surface types, references to each, and each of the 9
         // scattered over the 9 kinds of points.
         assert_eq!(drawn, 9 + 9 + 9 * 9);
         // Many values can have values of their own each, and images as well.

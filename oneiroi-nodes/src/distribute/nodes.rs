@@ -1,4 +1,4 @@
-//! Distribute Points, and Instance on Points given what it makes: points
+//! Distribute Points, and Reference on Points given what it makes: points
 //! which are never stored, only made where they are drawn.
 
 use std::{
@@ -23,13 +23,13 @@ use crate::{
     bounds,
     curve::{SweptPatch, TubePatch, nurbs::CurveSegment},
     generic::variant,
-    instance::{Align, INSTANCE, POINTS, Placing, Shape, Variation, instance_bounds},
     nurbs_surface::NurbsPatch,
     parallel,
     primitive::{
         Circle,
         dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
     },
+    reference::{Align, POINTS, Placing, REFERENCE, Shape, Variation, reference_bounds},
     surface::Surface,
 };
 
@@ -42,7 +42,7 @@ describe_trait! {
 generic_node! {
     /// Points spread over a shape, which only say how: they are made where
     /// they are drawn, as many as can be seen from there, and never stored.
-    /// Give them to Instance on Points to put something on each.
+    /// Give them to Reference on Points to put something on each.
     ///
     /// Every point that can exist has a place of its own, which does not
     /// depend on how many are asked for: more density only adds points, the
@@ -322,7 +322,7 @@ impl<S: DataType> Prototype<S> {
     const INFO: &'static TypeInfo = &S::INFO;
 }
 
-/// Instance on Points of points which are spread: nothing is placed yet,
+/// Reference on Points of points which are spread: nothing is placed yet,
 /// how is only written next to every recipe.
 fn scatter<D: Distributable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<Distributed<D>>(0);
@@ -409,7 +409,7 @@ struct Pair<D, S>(PhantomData<(D, S)>);
 impl<D: Distributable + Shape, S: Shape> Pair<D, S> {
     fn scatter(scale: Option<f32>, align: Align, variation: Option<Variation>) -> Vec<Vec<u32>> {
         let (source, offsets) = D::examples().remove(0);
-        let groups = crate::instance::group_ranges(source.len(), &offsets);
+        let groups = crate::reference::group_ranges(source.len(), &offsets);
         let settings = Settings {
             domain: Domain::Outline,
             strategy: Strategy::Random,
@@ -452,13 +452,13 @@ impl<D: Distributable + Shape, S: Shape> Pair<D, S> {
     ];
 }
 
-/// The ports of the variant of [`INSTANCE`] for points of `D` and a shape
+/// The ports of the variant of [`REFERENCE`] for points of `D` and a shape
 /// `S`, whose output is of [`scattered_type`].
 fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static [PortDecl]) {
     struct Inputs<D, S>(PhantomData<(D, S)>);
     impl<D: Distributable, S: Shape> Inputs<D, S> {
         const PORTS: &'static [PortDecl] =
-            &INSTANCE.inputs_of::<7>(&[Distributed::<D>::INFO, S::INFO]);
+            &REFERENCE.inputs_of::<7>(&[Distributed::<D>::INFO, S::INFO]);
     }
     let output = PortDecl::of("instances", scattered_type::<D, S>())
         .grouped()
@@ -467,7 +467,7 @@ fn scatter_ports<D: Distributable, S: Shape>() -> (&'static [PortDecl], &'static
 }
 
 /// Makes points spread over `D` with Distribute Points, and every shape
-/// put onto them with Instance on Points.
+/// put onto them with Reference on Points.
 fn register_distributable<D: Surface + Distributable + Shape>(registry: &mut NodeRegistry) {
     struct Ports<D>(PhantomData<D>);
     impl<D: Distributable> Ports<D> {
@@ -500,7 +500,7 @@ fn register_distributable<D: Surface + Distributable + Shape>(registry: &mut Nod
 
 fn register_scatter<D: Distributable + Shape, S: Shape>(registry: &mut NodeRegistry) {
     let id = format!("{} on {}", S::NAME, D::DISTRIBUTION.0);
-    let node = variant(&INSTANCE, &id, |id| {
+    let node = variant(&REFERENCE, &id, |id| {
         let (inputs, outputs) = scatter_ports::<D, S>();
         NodeDef {
             id,
@@ -508,11 +508,11 @@ fn register_scatter<D: Distributable + Shape, S: Shape>(registry: &mut NodeRegis
             outputs,
             version: 1,
             cpu: scatter::<D>,
-            bounds: Some(instance_bounds),
+            bounds: Some(reference_bounds),
             gpu: scatter_kernel::<D, S>(),
         }
     });
-    registry.register_variant(&INSTANCE, node);
+    registry.register_variant(&REFERENCE, node);
     // Drawn as references to the shape, which every view makes of them.
     if let Some(shape) = registry.drawable(&S::INFO).copied() {
         registry.register_drawable(Drawable {

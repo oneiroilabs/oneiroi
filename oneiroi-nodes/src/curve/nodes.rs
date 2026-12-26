@@ -1185,7 +1185,7 @@ mod tests {
         // Points, Transform both ways and Realize for their patches. Each of
         // the 6 primitives has its node, the same 5 and To NURBS Surface.
         // Polyline came later, then Distribute Points for each of the 9
-        // surfaces and Instance on Points of each of the 11 shapes on them,
+        // surfaces and Reference on Points of each of the 11 shapes on them,
         // and Separate XYZ, Mix and Noise of lists. Then what links do on
         // their own: points of poses, control points of vectors and of
         // poses, and the curve of placed circles. Then points on a line, a
@@ -1205,13 +1205,13 @@ mod tests {
         // 8 nodes of curves and the batches of 2 of them, poses of points,
         // a curve of each of the 2 outlines, a mesh for each of the 2
         // surfaces, a sweep and its batch for each of the 2 profiles and 4
-        // values. For each of the 4 shapes Instance on Points and
-        // Transform, given the shape or instances of it, and Realize for
+        // values. For each of the 4 shapes Reference on Points and
+        // Transform, given the shape or references to it, and Realize for
         // the 3 which can be copied. And for NURBS surfaces Arc, Revolve,
-        // Loft, a mesh, Instance on Points and Transform both ways, and
+        // Loft, a mesh, Reference on Points and Transform both ways, and
         // Realize. And for each of the 6 primitives its node, a mesh, the
         // same 5 as well and To NURBS Surface. And for each of the 9
-        // surfaces Distribute Points, and Instance on Points of each of the
+        // surfaces Distribute Points, and Reference on Points of each of the
         // 11 shapes on its points. Math, Combine XYZ, Separate XYZ, Mix and
         // Noise come of lists and per pixel, which adds 8 values, and there
         // are 7 inputs of materials, Material Output, Standard Material,

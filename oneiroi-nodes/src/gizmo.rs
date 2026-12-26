@@ -15,13 +15,13 @@ use oneiroi_meta::{
 
 use crate::{
     curve::{CURVE_2D, ControlPoint, NURBS, POLYLINE, TRANSLATE},
-    instance::{TRANSFORM, quat_from_degrees},
     nurbs_surface::ARC,
     points,
     primitive::{
         CIRCLE, RECTANGLE,
         dim3::{CONE, CYLINDER, DISK, PLANE, SPHERE, TORUS},
     },
+    reference::{TRANSFORM, quat_from_degrees},
     value::{COMBINE_XYZ, VEC3},
 };
 

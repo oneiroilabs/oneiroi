@@ -13,8 +13,8 @@ use oneiroi::{
     nodes::{
         self,
         distribute::{Domain, Settings, Spacing, Strategy, distribute},
-        instance::Align,
         primitive::dim3::Plane,
+        reference::Align,
     },
     program::{ProgramBuilder, ProgramId, groups_param, prototype_param, total_param},
     store::Store,

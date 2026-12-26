@@ -21,13 +21,13 @@ mod generic;
 pub use generic::with_defaults;
 #[cfg(feature = "meta")]
 pub mod gizmo;
-pub mod instance;
 mod lanes;
 pub mod material;
 pub mod nurbs_surface;
 mod parallel;
 pub mod points;
 pub mod primitive;
+pub mod reference;
 pub mod surface;
 pub mod value;
 
@@ -36,7 +36,7 @@ pub fn register(registry: &mut NodeRegistry) {
     curve::register(registry);
     value::register(registry);
     points::register(registry);
-    instance::register(registry);
+    reference::register(registry);
     nurbs_surface::register(registry);
     primitive::dim3::register(registry);
     distribute::register(registry);
@@ -87,9 +87,9 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
         &points::LINE_META,
         &points::GRID_META,
         &points::CIRCLE_META,
-        &instance::INSTANCE_META,
-        &instance::TRANSFORM_META,
-        &instance::REALIZE_META,
+        &reference::REFERENCE_META,
+        &reference::TRANSFORM_META,
+        &reference::REALIZE_META,
         &distribute::DISTRIBUTE_META,
         &nurbs_surface::ARC_META,
         &nurbs_surface::REVOLVE_META,
@@ -132,11 +132,11 @@ pub fn describe(meta: &mut oneiroi_meta::MetaRegistry) {
     meta.add_trait(curve::OUTLINE_META);
     meta.add_trait(curve::LOCATED_META);
     meta.add_trait(surface::SURFACE_META);
-    meta.add_trait(instance::PLACEABLE_META);
-    meta.add_trait(instance::POINTS_META);
+    meta.add_trait(reference::PLACEABLE_META);
+    meta.add_trait(reference::POINTS_META);
     meta.add_trait(distribute::DISTRIBUTABLE_META);
     meta.add_trait(primitive::dim3::PRIMITIVE_META);
-    instance::describe(meta);
+    reference::describe(meta);
     material::describe(meta);
     distribute::describe(meta);
     gizmo::describe(meta);

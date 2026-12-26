@@ -1789,7 +1789,7 @@ fn many_patches_are_drawn_alike_both_ways() {
     }
 }
 
-/// Tubes put onto three points along a line, as instances and copied.
+/// Tubes put onto three points along a line, as references and copied.
 fn instances_scene() -> Option<Scene> {
     instances_scene_on(device()?)
 }
@@ -1829,11 +1829,13 @@ fn instances_scene_on((device, queue): (wgpu::Device, wgpu::Queue)) -> Option<Sc
     let placed = oneiroi_nodes::with_defaults(
         &mut b,
         &registry,
-        &instance::INSTANCE,
+        &reference::REFERENCE,
         &[poses, tube, scale],
     )
     .unwrap()[0];
-    let references = b.generic(&registry, &instance::REALIZE, &[placed]).unwrap()[0];
+    let references = b
+        .generic(&registry, &reference::REALIZE, &[placed])
+        .unwrap()[0];
     b.output("instances", placed);
     b.output("references", references);
     material_values(&mut b);
@@ -1855,10 +1857,10 @@ fn instances_scene_on((device, queue): (wgpu::Device, wgpu::Queue)) -> Option<Sc
     })
 }
 
-use oneiroi_nodes::instance;
+use oneiroi_nodes::reference;
 
 impl Scene {
-    /// The instances drawn where they are, from their rows and the shape
+    /// The references drawn where they are, from their rows and the shape
     /// they refer to. Those smaller than `min_pixels` are left out.
     fn instances(
         &mut self,
@@ -1873,7 +1875,7 @@ impl Scene {
             .unwrap();
         let drawable = *self
             .registry
-            .drawable(&<TubePatch as instance::Shape>::REFERENCES)
+            .drawable(&<TubePatch as reference::Shape>::REFERENCES)
             .unwrap();
 
         // What the editor knows of the shape: a sphere around each group.
@@ -2548,7 +2550,7 @@ fn runs_drawn_in_one_view_look_like_their_parts() {
     }
 }
 
-/// Instances and references are coloured by their material all the same.
+/// References and copies are coloured by their material all the same.
 #[test]
 fn a_material_colours_instances() {
     let red = [255, 0, 0, 255];

@@ -579,7 +579,7 @@ fn save_screenshot(window: window::Id, name: &'static str) -> Task<Message> {
 /// What the looks of pins and links say.
 fn legend<'a>() -> Element<'a, Message> {
     style::cut(style::hint(
-        "●  one     [●]  a list     {●}  a list of lists     filled: exactly this type     ring: any type of a trait     dotted link: instances copied",
+        "●  one     [●]  a list     {●}  a list of lists     filled: exactly this type     ring: any type of a trait     dotted link: references realized",
     ))
     ._boxed()
 }

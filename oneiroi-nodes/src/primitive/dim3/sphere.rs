@@ -10,7 +10,7 @@ use oneiroi_core::{
 
 use super::{PrimitivePose, columns, turn};
 use crate::{
-    instance::{Placeable, Placement, Shape, register_placeable},
+    reference::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
 
@@ -143,7 +143,7 @@ impl Surface for Sphere {
 impl Shape for Sphere {
     const REFERENCES: TypeInfo =
         TypeInfo::references("instances<sphere>", &<Sphere as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "Sphere instances";
+    const REFERENCES_LABEL: &'static str = "Sphere references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(
@@ -164,7 +164,7 @@ impl Placeable for Sphere {
         }
     }
 
-    const REALIZE_WGSL: &'static str = crate::instance::realize_wgsl!(
+    const REALIZE_WGSL: &'static str = crate::reference::realize_wgsl!(
         primitive "
 alias Shape = Sphere;
 

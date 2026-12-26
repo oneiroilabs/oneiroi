@@ -236,7 +236,7 @@ impl<E: Executor> Engine<E> {
         Some(instance.keys.as_ref()?.slots[groups.0 as usize])
     }
 
-    /// The keys of the shape an output of instances refers to, and of its
+    /// The keys of the shape an output of references refers to, and of its
     /// offsets.
     pub fn prototype_keys(
         &self,

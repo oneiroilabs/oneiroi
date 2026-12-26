@@ -2,7 +2,7 @@
 //! turned, scaled and moved. The shape itself is not repeated, the rows
 //! refer to it, see [`TypeInfo::references`].
 //!
-//! - [`INSTANCE`] puts a shape onto points,
+//! - [`REFERENCE`] puts a shape onto points,
 //! - [`TRANSFORM`] puts it somewhere else, or moves references further,
 //! - [`REALIZE`] repeats the shape for each reference, for nodes which need the
 //!   shapes themselves. Lowering puts it in front of a port which takes a
@@ -37,7 +37,7 @@ use crate::{
 
 describe_trait! {
     /// Something which can be put somewhere else without changing it, like a
-    /// curve, a surface or a circle, and instances of it.
+    /// curve, a surface or a circle, and references of it.
     pub const PLACEABLE = "placeable" { kinds: [Curve, Surface] }
 }
 
@@ -181,7 +181,7 @@ impl Variation {
     }
 }
 
-/// How each point gets its reference, as the inputs of [`INSTANCE`] say.
+/// How each point gets its reference, as the inputs of [`REFERENCE`] say.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Placing {
     pub scale: f32,
@@ -266,11 +266,11 @@ macro_rules! realize_wgsl {
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/curve/curve.wgsl")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/curve/place.wgsl")),
-            $crate::instance::realize_wgsl!(@entries $body)
+            $crate::reference::realize_wgsl!(@entries $body)
         )
     };
     (without_curves $body:literal) => {
-        oneiroi_core::wgsl!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")), $crate::instance::realize_wgsl!(@entries $body))
+        oneiroi_core::wgsl!(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")), $crate::reference::realize_wgsl!(@entries $body))
     };
     // A primitive, which has `pose_rotation_placed` and
     // `pose_origin_placed` to place its pose with.
@@ -278,7 +278,7 @@ macro_rules! realize_wgsl {
         oneiroi_core::wgsl!(
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/placement.wgsl")),
             include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/primitive/dim3/placed.wgsl")),
-            $crate::instance::realize_wgsl!(@entries $body)
+            $crate::reference::realize_wgsl!(@entries $body)
         )
     };
     (@entries $body:literal) => {
@@ -341,7 +341,7 @@ impl Shape for CurveSegment {
         "instances<cubic_nurbs_segment>",
         &<CurveSegment as DataType>::INFO,
     );
-    const REFERENCES_LABEL: &'static str = "Curve instances";
+    const REFERENCES_LABEL: &'static str = "Curve references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![
@@ -392,7 +392,7 @@ pub(crate) fn swept_example<P: Profile>(
 impl Shape for TubePatch {
     const REFERENCES: TypeInfo =
         TypeInfo::references("instances<tube_patch>", &<TubePatch as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "Tube instances";
+    const REFERENCES_LABEL: &'static str = "Tube references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![swept_example(&[6, 5], &[Circle::new(0.25)])]
@@ -424,7 +424,7 @@ fn placed(value: Shape, place: Placement) -> Shape {
 impl Shape for SweptPatch {
     const REFERENCES: TypeInfo =
         TypeInfo::references("instances<swept_patch>", &<SweptPatch as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "Swept surface instances";
+    const REFERENCES_LABEL: &'static str = "Swept surface references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         let (profile, _) = crate::curve::example_curves(&[4]);
@@ -467,7 +467,7 @@ fn placed(value: Shape, place: Placement) -> Shape {
 impl Shape for Circle {
     const REFERENCES: TypeInfo =
         TypeInfo::references("instances<circle>", &<Circle as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "Circle instances";
+    const REFERENCES_LABEL: &'static str = "Circle references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(
@@ -487,17 +487,17 @@ generic_node! {
     ///
     /// Nothing of the shape is copied: the references only refer to
     /// it, however many there are.
-    pub static INSTANCE = "instance.on_points" {
-        label: "Instance on Points",
-        category: "Instance",
+    pub static REFERENCE = "instance.on_points" {
+        label: "Reference on Points",
+        category: "Reference",
         inputs {
             /// Where the references go, like the poses of Sample Curve. Every point
             /// gets a reference to all of the shape. Points of Distribute Points
             /// give references which are only made where they are drawn, as many as
             /// can be seen from there.
             port GenericPort::implementing("points", POINTS).required();
-            /// What is placed: a shape, or instances, which are then put onto
-            /// every point together. Each group of the shape is an instance of
+            /// What is placed: a shape, or references, which are then put onto
+            /// every point together. Each group of the shape is a reference to
             /// its own.
             port GenericPort::implementing("shape", PLACEABLE).grouped();
             /// How large the references are: all of them, or the largest where
@@ -521,21 +521,21 @@ generic_node! {
         }
         outputs {
             /// The references, a group of them per point.
-            port GenericPort::implementing("instances", PLACEABLE).grouped();
+            port GenericPort::implementing("instances", PLACEABLE).grouped(), "References";
         }
     }
 }
 
 generic_node! {
     /// Puts a shape somewhere else: scaled, turned and then moved. Given
-    /// instances, it does that to all of them, on top of where they are.
+    /// references, it does that to all of them, on top of where they are.
     ///
     /// Nothing of the shape is copied, it is only said where it goes.
     pub static TRANSFORM = "instance.transform" {
         label: "Transform",
-        category: "Instance",
+        category: "Reference",
         inputs {
-            /// What is put somewhere else, a shape or instances.
+            /// What is put somewhere else, a shape or references.
             port GenericPort::implementing("shape", PLACEABLE).grouped();
             /// How far it is moved.
             port GenericPort::exact::<Vec3>("translate").with_default(&[Vec3::ZERO]).one() => Length;
@@ -545,28 +545,28 @@ generic_node! {
             port GenericPort::exact::<f32>("scale").with_default(&[1.0f32]).one() => Factor;
         }
         outputs {
-            /// Where it is now, an instance per group of the shape.
-            port GenericPort::implementing("instances", PLACEABLE).grouped();
+            /// Where it is now, a reference per group of the shape.
+            port GenericPort::implementing("instances", PLACEABLE).grouped(), "References";
         }
     }
 }
 
 generic_node! {
-    /// References to the shape where its instances are, for whatever needs the
+    /// Copies of the shape where its references are, for whatever needs the
     /// shapes themselves.
     ///
     /// This costs work and room for every element of every reference, which
-    /// instances do not. It happens on its own where instances are linked to
+    /// references do not. It happens on its own where references are linked to
     /// a port which takes a shape.
     pub static REALIZE = "instance.realize" {
-        label: "Realize Instances",
-        category: "Instance",
+        label: "Realize References",
+        category: "Reference",
         inputs {
-            /// The instances to make a shape of each of.
-            port GenericPort::implementing("instances", PLACEABLE);
+            /// The references to make a shape of each of.
+            port GenericPort::implementing("instances", PLACEABLE), "References";
         }
         outputs {
-            /// The references, a group per instance.
+            /// The copies, a group per reference.
             port GenericPort::implementing("shapes", PLACEABLE).grouped();
         }
     }
@@ -692,9 +692,9 @@ pub(crate) fn many_references_example<S: Shape>(
     (table, words(&shape), offsets, total.words())
 }
 
-/// The box of what [`INSTANCE`] makes, of a shape and of references alike: the shape
+/// The box of what [`REFERENCE`] makes, of a shape and of references alike: the shape
 /// as it can be on a point, on any place in the box of the points.
-pub(crate) fn instance_bounds(known: &Known<'_>) -> Option<Bounds> {
+pub(crate) fn reference_bounds(known: &Known<'_>) -> Option<Bounds> {
     let points = bounds::given(known, 0)?;
     let scale = known.value(2, 1.0f32)?;
     // The smallest references are nearer to the points than the largest ones.
@@ -746,7 +746,7 @@ pub(crate) fn in_outer_places(
 
 /// The rows of references to a shape on every point: one per point and
 /// group of the shape.
-fn instance(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+fn reference(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let points = inputs.get::<Pose>(0);
     let groups = inputs.groups(1);
     let covered = covered(inputs, 1);
@@ -1081,10 +1081,10 @@ fn realize<P: Placeable>(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 struct Ports<S>(PhantomData<S>);
 
 impl<S: Shape> Ports<S> {
-    const INSTANCE: &'static [PortDecl] = &INSTANCE.inputs_of::<7>(&[Pose::INFO, S::INFO]);
+    const REFERENCE: &'static [PortDecl] = &REFERENCE.inputs_of::<7>(&[Pose::INFO, S::INFO]);
     const REFERENCES_TO_REFERENCES: &'static [PortDecl] =
-        &INSTANCE.inputs_of::<7>(&[Pose::INFO, S::REFERENCES]);
-    const INSTANCE_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::REFERENCES)
+        &REFERENCE.inputs_of::<7>(&[Pose::INFO, S::REFERENCES]);
+    const REFERENCE_OUT: &'static [PortDecl] = &[PortDecl::of("instances", S::REFERENCES)
         .grouped()
         .references_to(1)];
 
@@ -1099,14 +1099,14 @@ impl<S: Shape> Ports<S> {
             .grouped_like(0)
             .references_to(0)];
 
-    const INSTANCE_GPU: &'static [GpuKernel] = &[GpuKernel {
+    const REFERENCE_GPU: &'static [GpuKernel] = &[GpuKernel {
         wgsl: wgsl!(
             ROTATE_WGSL,
             SIMILARITY_WGSL,
             ALIGNED_WGSL,
             PCG,
             VARIED_WGSL,
-            include_str!("instance/pose.wgsl"),
+            include_str!("reference/pose.wgsl"),
             "
 fn reference_rows(index: u32) -> ReferenceRow {
     let groups = in_shape_groups();
@@ -1316,7 +1316,7 @@ fn reference_offsets(point: u32) -> u32 {
             ALIGNED_WGSL,
             PCG,
             VARIED_WGSL,
-            include_str!("instance/pose.wgsl"),
+            include_str!("reference/pose.wgsl"),
             "
 // `row` of what is in `place`.
 fn put(place: ReferenceRow, row: ReferenceRow) -> ReferenceRow {
@@ -1411,7 +1411,7 @@ fn reference_offsets(point: u32) -> u32 {
         wgsl: wgsl!(
             ROTATE_WGSL,
             SIMILARITY_WGSL,
-            include_str!("instance/given.wgsl"),
+            include_str!("reference/given.wgsl"),
             "
 fn transform_rows(group: u32) -> ReferenceRow {
     // Where the groups before this one end, together.
@@ -1475,7 +1475,7 @@ fn transform_offsets(group: u32) -> u32 {
         wgsl: wgsl!(
             ROTATE_WGSL,
             SIMILARITY_WGSL,
-            include_str!("instance/given.wgsl"),
+            include_str!("reference/given.wgsl"),
             "
 fn transform_rows(index: u32) -> ReferenceRow {
     let row = in_shape(index);
@@ -1601,7 +1601,7 @@ impl<P: Placeable> Ports<P> {
                     ReferenceTotal::default().words(),
                 ]
             },
-            // A block of rows for each of three points, as Instance on
+            // A block of rows for each of three points, as Reference on
             // Points makes them: the row of an element is found by dividing.
             || {
                 let examples = P::examples();
@@ -1645,30 +1645,30 @@ impl<P: Placeable> Ports<P> {
     }];
 }
 
-/// Makes `S` something which can be placed: by [`INSTANCE`] and
+/// Makes `S` something which can be placed: by [`REFERENCE`] and
 /// [`TRANSFORM`], given itself or references to it.
 pub fn register_shape<S: Shape>(registry: &mut NodeRegistry) {
     let variants = [
         (
-            &INSTANCE,
+            &REFERENCE,
             S::NAME,
-            Ports::<S>::INSTANCE,
-            Ports::<S>::INSTANCE_OUT,
-            instance as fn(&Inputs<'_>, &mut Outputs),
-            instance_bounds as BoundsRule,
-            Ports::<S>::INSTANCE_GPU,
+            Ports::<S>::REFERENCE,
+            Ports::<S>::REFERENCE_OUT,
+            reference as fn(&Inputs<'_>, &mut Outputs),
+            reference_bounds as BoundsRule,
+            Ports::<S>::REFERENCE_GPU,
             2,
         ),
         (
-            &INSTANCE,
+            &REFERENCE,
             S::REFERENCES.name,
             Ports::<S>::REFERENCES_TO_REFERENCES,
-            Ports::<S>::INSTANCE_OUT,
+            Ports::<S>::REFERENCE_OUT,
             match registry.has_places() {
                 true => references_to_references::<true>,
                 false => references_to_references::<false>,
             },
-            instance_bounds,
+            reference_bounds,
             match registry.has_places() {
                 true => Ports::<S>::REFERENCES_IN_PLACES_GPU,
                 false => Ports::<S>::REFERENCES_TO_REFERENCES_GPU,
@@ -1976,7 +1976,7 @@ mod tests {
         let shape_slot = b.param_grouped("shape", CurveSegment::INFO, &[]);
         let scale = b.constant(&[0.5f32]);
         let placed =
-            crate::with_defaults(&mut b, &registry, &INSTANCE, &[poses, shape_slot, scale])
+            crate::with_defaults(&mut b, &registry, &REFERENCE, &[poses, shape_slot, scale])
                 .unwrap()[0];
         assert_eq!(b.slot(placed).prototype.unwrap().elements, shape_slot);
         let references = b.generic(&registry, &REALIZE, &[placed]).unwrap()[0];

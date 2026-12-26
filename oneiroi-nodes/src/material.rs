@@ -73,9 +73,9 @@ input_node! {
 }
 
 input_node! {
-    /// Where the origin of the instance is, for every pixel of it, in the
+    /// Where the origin of the reference is, for every pixel of it, in the
     /// world: references close together get close values.
-    INSTANCE_POSITION = "material.instance_position", "Instance Position", "position": Shaded::VEC3_INFO
+    REFERENCE_POSITION = "material.instance_position", "Reference Position", "position": Shaded::VEC3_INFO
 }
 
 /// The names of the spaces [`POSITION`] gives positions in.
@@ -131,18 +131,18 @@ fn material_position(world: vec3<f32>, rest: vec3<f32>, space: u32) -> vec3<f32>
 ";
 
 node! {
-    /// A random number between `0` and `1` for every instance, the same for all
+    /// A random number between `0` and `1` for every reference, the same for all
     /// of its pixels: references to one shape each get another color, say.
     pub static RANDOM = "material.random" {
-        label: "Random per Instance",
+        label: "Random per Reference",
         category: "Material",
         version: 1,
         inputs {
-            /// Other seeds give other numbers to the same instances.
+            /// Other seeds give other numbers to the same references.
             port PortDecl::new::<u32>("seed").with_default(&[0u32]).one() => Seed;
         }
         outputs {
-            /// The number of the instance, for every pixel of it.
+            /// The number of the reference, for every pixel of it.
             port PortDecl::of("value", Shaded::F32_INFO);
         }
         cpu: per_pixel,
@@ -151,8 +151,8 @@ node! {
 }
 
 const RANDOM_WGSL: &str = "
-fn material_random(instance: u32, seed: u32) -> f32 {
-    var h = (instance ^ (seed * 2654435769u)) * 747796405u + 2891336453u;
+fn material_random(reference: u32, seed: u32) -> f32 {
+    var h = (reference ^ (seed * 2654435769u)) * 747796405u + 2891336453u;
     h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
     h = (h >> 22u) ^ h;
     return f32(h >> 8u) / 16777216.0;
@@ -383,7 +383,7 @@ node! {
 
 generic_node! {
     /// Draws shapes with a material, and everything made of them: references,
-    /// instances and shapes moved somewhere else keep it, until another one
+    /// references and shapes moved somewhere else keep it, until another one
     /// is set.
     ///
     /// Nothing of the shapes is copied or changed, and changing the material
@@ -422,7 +422,7 @@ pub fn register(registry: &mut NodeRegistry) {
         (&SURFACE_UV, ShaderOp::Input(SurfaceUv)),
         (&UV_METERS, ShaderOp::Input(UvMeters)),
         (&PART, ShaderOp::Input(Part)),
-        (&INSTANCE_POSITION, ShaderOp::Input(InstancePosition)),
+        (&REFERENCE_POSITION, ShaderOp::Input(ReferencePosition)),
         (
             &POSITION,
             ShaderOp::Function {
@@ -438,7 +438,7 @@ pub fn register(registry: &mut NodeRegistry) {
             ShaderOp::Function {
                 name: "material_random",
                 library: &[RANDOM_WGSL],
-                inputs: &[Instance],
+                inputs: &[Reference],
                 fineness: Fineness::unknown,
                 cost: cheap,
             },
@@ -481,7 +481,7 @@ pub fn describe(meta: &mut crate::meta::MetaRegistry) {
         &SURFACE_UV_META,
         &UV_METERS_META,
         &PART_META,
-        &INSTANCE_POSITION_META,
+        &REFERENCE_POSITION_META,
         &POSITION_META,
         &RANDOM_META,
         &OUTPUT_META,

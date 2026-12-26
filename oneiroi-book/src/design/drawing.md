@@ -267,7 +267,7 @@ much as before. This is the stochastic simplification of Cook et al. (2007).
   thicker than a quarter of their length get it, like bricks, and of those only enlarged
   references. Leaves and twigs stick out of nothing. Our own [quads](#quads-for-the-smallest-references) solve the same in another way.
 - **Which ones stay has nothing to do with their colour.** It once followed from the same
-  number which Random per Instance gives a material with seed 0, so far away only references
+  number which Random per Reference gives a material with seed 0, so far away only references
   with low numbers were left, and with them only some of the colours.
 - **Only in values of 8192 references or more.** Fewer cost little, and are more
   often things of their own, like the posts of a fence. Of entities which are
@@ -393,7 +393,7 @@ Forest close by, the culling reads 48 instead of 215 MB per frame.
 ## Places of a block
 
 What references stand for is often references itself: windows of houses, stones of walls, leaves of trees.
-Instance on Points gave each reference to each of them a row of 40 bytes: 129 MB for the
+Reference on Points gave each reference to each of them a row of 40 bytes: 129 MB for the
 leaves of 800 trees, 3.2 GB for 20,000. Now it keeps **the rows of one block and a row
 for each place it is put**. This is for references to anything, nothing asks what they are.
 - **A value is still one table of rows,** the places first and then the rows of one
@@ -520,7 +520,7 @@ more are seen it thins them out until they fit. Four passes do that:
 
 - **It is for any references in places,** and nothing in it asks for more than that. Sections
   leave out most where rows next to each other are close in space as well, as they mostly
-  are after Instance on Points. Where they are not, more units are looked at, and the
+  are after Reference on Points. Where they are not, more units are looked at, and the
   picture is the same.
 - **The room follows from memory and pixels,** not from a scene: half as many references
   of 6 pixels cover a picture of 2560 by 1440 more than twice. It was only tried with
@@ -586,7 +586,7 @@ more are seen it thins them out until they fit. Four passes do that:
   of one block. So they are there even while its places are dragged.
 - **Places are no longer drawn in parts,** as their rows fit into a binding.
 - **The colours of far references are no longer biased.** The number which said which ones
-  stay was also the one Random per Instance gives a material with seed 0, so those with
+  stay was also the one Random per Reference gives a material with seed 0, so those with
   low numbers were left. A rank knows nothing of that number. Seen on the forest: leaves
   are now 7% too light and blossoms 2%, against a picture with nine times the pixels.
   Before, leaves were 7% and blossoms 13% too dark.

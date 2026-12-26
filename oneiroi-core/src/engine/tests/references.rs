@@ -9,7 +9,7 @@ use crate::{
 const NUMBERS: TypeInfo = TypeInfo::references("instances<f32>", &f32::INFO);
 
 /// Puts every group of the numbers at every one of `offsets`.
-static INSTANCE: NodeDef = NodeDef {
+static REFERENCE: NodeDef = NodeDef {
     id: "test.instance",
     version: 0,
     inputs: &[
@@ -147,7 +147,7 @@ fn instances_refer_to_their_shape() {
     let mut b = ProgramBuilder::new("instances");
     let shape = make_shape(&mut b);
     let offsets = b.constant(&[10f32, 20.]);
-    let placed = b.node(&INSTANCE, &[shape, offsets]).unwrap()[0];
+    let placed = b.node(&REFERENCE, &[shape, offsets]).unwrap()[0];
     let prototype = b.slot(placed).prototype.unwrap();
     assert_eq!(prototype.elements, shape);
     assert_eq!(Some(prototype.groups), b.slot(shape).groups);
@@ -182,7 +182,7 @@ fn instances_refer_to_their_shape() {
     assert_eq!(engine.store.read::<u32>(groups), Some(&[0u32, 2, 3][..]));
 }
 
-/// A program can take instances and give them back, their shape
+/// A program can take references and give them back, their shape
 /// passed along in hidden parameters and outputs.
 #[test]
 fn instances_go_into_and_out_of_programs() {
@@ -199,7 +199,7 @@ fn instances_go_into_and_out_of_programs() {
     let mut b = ProgramBuilder::new("outer");
     let shape = make_shape(&mut b);
     let offsets = b.constant(&[1f32]);
-    let placed = b.node(&INSTANCE, &[shape, offsets]).unwrap()[0];
+    let placed = b.node(&REFERENCE, &[shape, offsets]).unwrap()[0];
     let called = b.call(engine.programs(), inner, &[Some(placed)]).unwrap()[0];
     assert!(b.slot(called).prototype.is_some());
     let values = b.node(&REALIZE, &[called]).unwrap()[0];
@@ -224,21 +224,21 @@ fn instances_go_into_and_out_of_programs() {
     let mut b = ProgramBuilder::new("each");
     let values = b.constant(&[1f32, 2.]);
     let shape = make_shape(&mut b);
-    let placed = b.node(&INSTANCE, &[shape, values]).unwrap()[0];
+    let placed = b.node(&REFERENCE, &[shape, values]).unwrap()[0];
     assert!(matches!(
         b.for_each(engine.programs(), inner, &[Some(placed)], 0, 4),
         Err(BuildError::References { .. })
     ));
 }
 
-/// What instances refer to is kept with them: planning them again
+/// What references refer to is kept with them: planning them again
 /// brings their shape back if it was dropped.
 #[test]
 fn the_shape_of_an_output_is_planned_with_it() {
     let mut b = ProgramBuilder::new("kept");
     let shape = make_shape(&mut b);
     let offsets = b.constant(&[1f32]);
-    let placed = b.node(&INSTANCE, &[shape, offsets]).unwrap()[0];
+    let placed = b.node(&REFERENCE, &[shape, offsets]).unwrap()[0];
     b.output("instances", placed);
     let mut engine = Engine::default();
     let id = engine.add_program(b.finish());

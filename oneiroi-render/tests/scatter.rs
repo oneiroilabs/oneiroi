@@ -20,8 +20,8 @@ use oneiroi_nodes::{
         Distributed, Domain, Scattered as ScatteredElement, Settings, Spacing, Strategy,
         distribute, pcg, plan_all, scattered_type,
     },
-    instance::{Align, Shape, Variation, aligned},
     primitive::dim3::{Plane, Sphere},
+    reference::{Align, Shape, Variation, aligned},
 };
 use oneiroi_render::{Renderer, light::our_light, orbit::OrbitCamera};
 use oneiroi_shaders::{LodColors, SCATTER_TILES, SCATTER_WANTED};
@@ -688,7 +688,7 @@ fn the_parts_of_a_large_cell_are_seen_on_their_own() {
 
 /// Colours every instance by its number, and nothing black.
 const NUMBER_WGSL: &str = "fn material(input: MaterialInput) -> MaterialSurface {
-    let bits = input.instance * 2654435769u;
+    let bits = input.reference * 2654435769u;
     var surface: MaterialSurface;
     surface.base_color = vec3<f32>(vec3<u32>(bits >> 24u, bits >> 16u, bits >> 8u) & vec3<u32>(255u)) / 255.0;
     surface.base_color.x = 0.5 + 0.5 * surface.base_color.x;

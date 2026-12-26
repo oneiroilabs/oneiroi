@@ -20,8 +20,8 @@ use super::nurbs::{CurveSegment, extract_segments, polyline_edges, polyline_segm
 use crate::{
     bounds,
     generic::variant,
-    instance::{Placement, Shape, many_references_example, references_example},
     primitive::{Circle, Rectangle},
+    reference::{Placement, Shape, many_references_example, references_example},
 };
 
 /// Cubic Bézier pieces, each its four homogeneous control points, as the

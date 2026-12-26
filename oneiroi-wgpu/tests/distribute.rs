@@ -22,9 +22,9 @@ use oneiroi_nodes::{
         Distributable, Distributed, Domain, PointId, Recipe, Settings, Spacing, Strategy,
         distribute,
     },
-    instance::{Placeable, Placement},
     nurbs_surface::NurbsPatch,
     primitive::dim3::{Cone, Cylinder, Disk, Plane, Sphere, Torus},
+    reference::{Placeable, Placement},
     surface::Surface,
 };
 use oneiroi_shaders::{DISTRIBUTE_PROBE_WORDS, probe_distribute};

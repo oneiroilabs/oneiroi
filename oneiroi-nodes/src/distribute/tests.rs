@@ -344,7 +344,7 @@ fn every_part_of_an_id_changes_its_hash() {
     assert_ne!(id.hash(7), id.hash(8));
 }
 
-/// Distribute Points and then Instance on Points make no point at all: every
+/// Distribute Points and then Reference on Points make no point at all: every
 /// element of the shape carries its recipe, and the shape put on the points is
 /// passed by reference, as for references. Only a view can make the references, so a
 /// node which wants them as values is refused.
@@ -353,7 +353,7 @@ fn instances_on_spread_points_are_a_recipe_per_part() {
     use oneiroi_core::{engine::Engine, node::NodeRegistry, program::ProgramBuilder};
 
     use crate::{
-        instance::{Align, INSTANCE, Shape, TRANSFORM},
+        reference::{Align, REFERENCE, Shape, TRANSFORM},
         with_defaults,
     };
 
@@ -381,7 +381,7 @@ fn instances_on_spread_points_are_a_recipe_per_part() {
     let placed = with_defaults(
         &mut b,
         &registry,
-        &INSTANCE,
+        &REFERENCE,
         &[points, sphere, scale, align],
     )
     .unwrap()[0];
@@ -405,7 +405,7 @@ fn instances_on_spread_points_are_a_recipe_per_part() {
     let placed = engine
         .read::<Scattered<Plane>>(&instance, "placed")
         .unwrap();
-    let groups = crate::instance::group_ranges(planes.len(), &offsets);
+    let groups = crate::reference::group_ranges(planes.len(), &offsets);
     let settings = Settings {
         domain: Domain::Outline,
         strategy: Strategy::GridRandom,
@@ -492,7 +492,7 @@ fn recipes_are_the_same_on_any_pool() {
         .read::<Distributed<Plane>>(&instance, "points")
         .unwrap();
 
-    let groups = crate::instance::group_ranges(planes.len(), &offsets);
+    let groups = crate::reference::group_ranges(planes.len(), &offsets);
     assert!(
         crate::parallel::chunks(
             &Backwards,

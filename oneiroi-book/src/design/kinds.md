@@ -49,9 +49,9 @@ How a value is stored does none of them.
   stored is how to make them.
 - **Only a link which makes shapes of references is dotted**, as it takes memory for
   every reference. A circle which becomes a curve looks like any other link.
-- **Errors use the words of the sockets:** *Profile of Sweep takes a curve, and
+- **Errors use the words of the pins:** *Profile of Sweep takes a curve, and
   this is a surface.* `LowerError` itself keeps the ids, for code and for logs.
-- **What a graph shows is named after the label of the socket.** The curve of a
+- **What a graph shows is named after the label of the pin.** The curve of a
   NURBS node comes out as `curve` and not as `segments`. Names in saved graphs stay.
 - **Conversions are not in the palette:** To Curve, Points to Poses, Realize
   Instances and To NURBS Surface happen at the link. Files which have them still

@@ -229,7 +229,7 @@ void vertex() {{
     at_uv = point.uv;
     at_meters = point.meters;
     at_origin = (MODEL_MATRIX * vec4(point.origin, 1.0)).xyz;
-    at_number = point.instance_0;
+    at_number = point.reference;
     at_own = point.own;
 }}
 
@@ -243,8 +243,8 @@ void fragment() {{
     pixel.surface_uv = vec3(at_uv, 0.0);
     pixel.uv_meters = vec3(at_meters, 0.0);
     pixel.part = 0.0;
-    pixel.instance_0 = at_number;
-    pixel.instance_position = at_origin;
+    pixel.reference = at_number;
+    pixel.reference_position = at_origin;
     MaterialSurface surface = material(pixel);
     ALBEDO = surface.base_color;
     METALLIC = surface.metallic;
@@ -298,7 +298,7 @@ fn fs_main(@location(0) @interpolate(flat) at: vec4<u32>) -> @location(0) vec4<f
     var input: MaterialInput;
     input.world_position =
         point.position.xyz + point.world + point.normal + point.rest + point.rest_normal + point.origin;
-    input.uv_meters = vec3<f32>(point.uv, f32(point.instance + point.own));
+    input.uv_meters = vec3<f32>(point.uv, f32(point.reference + point.own));
     input.surface_uv = vec3<f32>(point.meters, 0.0);
     return vec4<f32>(material(input).base_color, 1.0);
 }}",

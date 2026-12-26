@@ -26,8 +26,8 @@ use oneiroi_nodes::{
         Distributed, Domain, Scattered as ScatteredElement, Settings, Spacing, Strategy, plan_all,
         scattered_type,
     },
-    instance::Align,
     primitive::dim3::{Plane, Sphere},
+    reference::Align,
 };
 use oneiroi_perf::times::{Hold, TIMES, Times};
 use oneiroi_render::{Renderer, orbit::OrbitCamera};

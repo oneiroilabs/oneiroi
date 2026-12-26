@@ -17,8 +17,8 @@ use super::{Cone, Cylinder, Disk, Plane, PrimitivePose, Sphere, Torus, rotate, r
 use crate::{
     bounds,
     generic::variant,
-    instance::{Placeable, Placement},
     nurbs_surface::{NurbsPatch, arc_around},
+    reference::{Placeable, Placement},
     surface::Surface,
 };
 

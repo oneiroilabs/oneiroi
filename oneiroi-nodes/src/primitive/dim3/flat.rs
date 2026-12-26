@@ -11,7 +11,7 @@ use oneiroi_core::{
 
 use super::{PrimitivePose, corners, turn};
 use crate::{
-    instance::{Placeable, Placement, Shape, register_placeable},
+    reference::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
 
@@ -241,7 +241,7 @@ fn surface_at(shape: Plane, row: f32, uv: vec2<f32>) -> SurfacePoint {
 
 impl Shape for Disk {
     const REFERENCES: TypeInfo = TypeInfo::references("instances<disk>", &<Disk as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "Disk instances";
+    const REFERENCES_LABEL: &'static str = "Disk references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(vec![Disk::new(0.5), Disk::new(2.0)], vec![0, 1, 2])]
@@ -256,7 +256,7 @@ impl Placeable for Disk {
         }
     }
 
-    const REALIZE_WGSL: &'static str = crate::instance::realize_wgsl!(
+    const REALIZE_WGSL: &'static str = crate::reference::realize_wgsl!(
         primitive "
 alias Shape = Disk;
 
@@ -274,7 +274,7 @@ fn placed(value: Shape, place: Placement) -> Shape {
 impl Shape for Plane {
     const REFERENCES: TypeInfo =
         TypeInfo::references("instances<plane>", &<Plane as DataType>::INFO);
-    const REFERENCES_LABEL: &'static str = "Plane instances";
+    const REFERENCES_LABEL: &'static str = "Plane references";
 
     fn examples() -> Vec<(Vec<Self>, Vec<u32>)> {
         vec![(
@@ -292,7 +292,7 @@ impl Placeable for Plane {
         }
     }
 
-    const REALIZE_WGSL: &'static str = crate::instance::realize_wgsl!(
+    const REALIZE_WGSL: &'static str = crate::reference::realize_wgsl!(
         primitive "
 alias Shape = Plane;
 

@@ -1,4 +1,4 @@
-//! Points on simple shapes, to put references on with Instance on Points: along
+//! Points on simple shapes, to put references on with Reference on Points: along
 //! a line, in a grid and around a circle.
 //!
 //! They are the points people place things by, so they can be made without a
