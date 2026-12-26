@@ -144,6 +144,10 @@ about the whole frame is in [Drawing](./drawing.md#a-budget-for-the-time-of-a-fr
 - **Not in the editor.** It only draws when something changes, and what somebody works on
   there should be as fine as it can.
 
+On an RX 7800 XT the moving meadow takes 5.7 ms. It holds a budget of 4.9 ms with a third fewer
+triangles, but not one of 3.4: twice as coarse takes 3.7. At 60 frames a second the card lowers its clock and the
+frame takes 8.7 ms, and nothing gets coarser for it.
+
 ## Graphs in scenes
 
 A file of our editor whose name ends with `.oni` is a resource of Godot, an
