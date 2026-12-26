@@ -585,9 +585,13 @@ impl Extracted {
                 .map(|member| self.images_of(stage, (group, member), from, image));
             let ids: Vec<Vec<ImageId>> = ids.collect();
             let plain = plain.into_iter().zip(&ids).filter_map(|(member, ids)| {
-                let source =
-                    self.references
-                        .source(group, member, 0..same.len(), &member.own_values, ids)?;
+                let source = self.references.source(
+                    group,
+                    member,
+                    0..same.len(),
+                    &member.own_values,
+                    ids,
+                )?;
                 Some(Member::whole(
                     &member.values.drawable,
                     source,
