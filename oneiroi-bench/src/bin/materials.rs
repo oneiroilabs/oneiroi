@@ -344,7 +344,7 @@ struct Shown {
     wgsl: std::sync::Arc<str>,
     structure: u64,
     settings: MaterialSettings,
-    constants: Vec<Location>,
+    values: Vec<Location>,
 }
 
 fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Vec<Shown> {
@@ -356,15 +356,11 @@ fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Ve
         };
         let key = engine.output_key_at(&ran.instance, index).unwrap();
         let keys: Vec<_> = material
-            .constants
+            .values
             .iter()
-            .map(|&constant| {
-                engine
-                    .output_key_at(&ran.instance, constant as usize)
-                    .unwrap()
-            })
+            .map(|&value| engine.output_key_at(&ran.instance, value as usize).unwrap())
             .collect();
-        let constants = keys
+        let values = keys
             .iter()
             .map(|key| engine.store().get(*key).unwrap())
             .collect();
@@ -376,7 +372,7 @@ fn shown(engine: &Engine<GpuExecutor>, registry: &NodeRegistry, ran: &Ran) -> Ve
             wgsl: material.wgsl.clone(),
             structure: material.structure,
             settings: material.settings,
-            constants,
+            values,
         });
     }
     shown
@@ -430,7 +426,7 @@ impl Bench {
                     wgsl: default.wgsl.clone(),
                     structure: default.structure,
                     settings: default.settings,
-                    constants: 0,
+                    values: 0,
                     textures: 0,
                 },
                 SharedMaterial::new(&standard, MaterialSettings::default()),
@@ -472,11 +468,11 @@ impl Bench {
             }
         }
         for (index, slices) in views.iter().enumerate() {
-            let constants: Vec<Vec<_>> = slices
+            let values: Vec<Vec<_>> = slices
                 .iter()
                 .map(|shown| {
                     shown
-                        .constants
+                        .values
                         .iter()
                         .map(|location| (executor.page(location.page).unwrap(), *location))
                         .collect()
@@ -486,14 +482,14 @@ impl Bench {
             let words = first.drawable.ty.words;
             let materials: Vec<_> = slices
                 .iter()
-                .zip(&constants)
-                .map(|(shown, constants)| ViewSlice {
+                .zip(&values)
+                .map(|(shown, values)| ViewSlice {
                     first: (shown.location.offset - first.location.offset) / words,
                     material: Some(ViewMaterial {
                         wgsl: &shown.wgsl,
                         structure: shown.structure,
                         settings: shown.settings,
-                        constants,
+                        values,
                         images: &[],
                     }),
                 })
@@ -592,7 +588,7 @@ impl Bench {
     }
 }
 
-/// `shown` with the constants of every material those of the next one of
+/// `shown` with the values of every material those of the next one of
 /// the same shader: each somewhere else, the shaders the same. And how many
 /// moved.
 fn moved(shown: &[Shown]) -> (Vec<Shown>, usize) {
@@ -605,7 +601,7 @@ fn moved(shown: &[Shown]) -> (Vec<Shown>, usize) {
     for ats in by.values().filter(|ats| ats.len() > 1) {
         for (i, &at) in ats.iter().enumerate() {
             let from = &shown[ats[(i + 1) % ats.len()]];
-            moved[at].constants = from.constants.clone();
+            moved[at].values = from.values.clone();
             moving += 1;
         }
     }
@@ -704,7 +700,7 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &
                 ms(frame.gpu),
                 ms(frame.wall)
             );
-            // Every frame all constants somewhere else: like a value which
+            // Every frame all values somewhere else: like a value which
             // all materials read, dragged.
             let (moved, moving) = moved(&shown);
             if moving > 0 {
@@ -715,7 +711,7 @@ fn materials(bench: &Bench, options: &Options, kind: Kind, joined: bool, name: &
                     options.frames,
                 );
                 println!(
-                    "  frame, constants of {moving} materials moving: prepare {}, record {}, submit {}, gpu {}, wall {}",
+                    "  frame, values of {moving} materials moving: prepare {}, record {}, submit {}, gpu {}, wall {}",
                     ms(frame.prepare),
                     ms(frame.record),
                     ms(frame.submit),
@@ -785,7 +781,7 @@ fn edit(bench: &Bench, options: &Options) {
 /// value does while it is dragged.
 fn bake(bench: &Bench) {
     use oneiroi_core::material::{
-        ConstantKind, Expr, ExprId, Generated, ShadedInput, ShaderOp, bake_plan, generate,
+        Expr, ExprId, Generated, ShadedInput, ShaderOp, ValueKind, bake_plan, generate,
     };
     use oneiroi_nodes::value::{COMBINE_XYZ_PIXELS, NOISE_PIXELS};
     use oneiroi_wgpu::{
@@ -811,10 +807,10 @@ fn bake(bench: &Bench) {
     // Scales whose finest octave takes about a quarter of the texels of
     // each size.
     for (key, scale) in [(1u64, 0.6f32), (2, 2.5), (3, 10.0), (4, 40.0)] {
-        // uv, scale, detail, roughness, tile, noise, colour, constants of
+        // uv, scale, detail, roughness, tile, noise, colour, values of
         // the other fields.
         let mut exprs = vec![Expr::Input(ShadedInput::SurfaceUv)];
-        exprs.extend((0..4).map(|_| Expr::Constant(ConstantKind::F32)));
+        exprs.extend((0..4).map(|_| Expr::Value(ValueKind::F32)));
         exprs.push(Expr::Call {
             name: noise,
             library: noise_library,
@@ -829,8 +825,8 @@ fn bake(bench: &Bench) {
             fineness: combine_fineness,
             cost: combine_cost,
         });
-        exprs.push(Expr::Constant(ConstantKind::F32));
-        exprs.push(Expr::Constant(ConstantKind::Vec3));
+        exprs.push(Expr::Value(ValueKind::F32));
+        exprs.push(Expr::Value(ValueKind::Vec3));
         let one: ExprId = 7;
         let fields = [6, one, one, 5, 5, one, 8, one];
         let values = |expr: ExprId| match expr {
@@ -845,7 +841,7 @@ fn bake(bench: &Bench) {
         let plan = bake_plan(&exprs, &fields, values).expect("noise of the uv bakes");
         let generated: Generated = generate(&exprs, &fields, &MaterialSettings::default());
         let words: Vec<f32> = generated
-            .constants
+            .values
             .iter()
             .flat_map(|expr| {
                 let value = values(*expr).unwrap_or(Vec3::ZERO);
@@ -859,7 +855,7 @@ fn bake(bench: &Bench) {
             mapped_at_creation: false,
         });
         queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&words));
-        let constants: Vec<(&wgpu::Buffer, Location)> = (0..generated.constants.len() as u32)
+        let values: Vec<(&wgpu::Buffer, Location)> = (0..generated.values.len() as u32)
             .map(|at| {
                 let location = Location {
                     page: 0,
@@ -874,7 +870,7 @@ fn bake(bench: &Bench) {
             wgsl: &generated.wgsl,
             structure: generated.structure,
             plan,
-            constants: &constants,
+            values: &values,
             images: &[],
         };
         assert!(baker.admit(&mut images, &[(key, plan)])[0]);

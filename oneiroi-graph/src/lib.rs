@@ -32,7 +32,7 @@ mod numbers;
 
 pub use file::{FileError, FileErrorKind};
 pub use library::{EnvironmentImage, Library, LibraryError};
-pub use lower::{Carried, Context, LowerError, LowerErrorKind};
+pub use lower::{Context, LowerError, LowerErrorKind, Member};
 
 /// The version of the file format this crate writes.
 ///

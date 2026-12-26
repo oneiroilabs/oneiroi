@@ -12,7 +12,7 @@ fn outer_place(outer: u32) -> Similarity {
 fn unit_entry(unit: u32) -> u32 {
     let outer = unit / args.inner_units;
     let within = unit - outer * args.inner_units;
-    let inner = within / args.chunks.count;
+    let inner = within / args.sections.count;
     let place = place_at(outer, inner);
     let at = atomicAdd(&work.opened, 1u);
     let base = at * ROW_WORDS;
@@ -39,5 +39,5 @@ fn unit_of(entry: u32) -> Unit {
         bitcast<f32>(opened[base + 7u]),
     );
     let unit = opened[base + 8u];
-    return Unit(unit, unit % args.chunks.count, entry, place);
+    return Unit(unit, unit % args.sections.count, entry, place);
 }

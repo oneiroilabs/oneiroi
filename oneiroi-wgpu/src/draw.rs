@@ -145,7 +145,7 @@ pub struct DrawStage {
     images: Option<Images>,
     /// The bind group of [`MATERIALS_GROUP`](oneiroi_shaders::MATERIALS_GROUP).
     materials_bound: Option<(material::MaterialsKey, wgpu::BindGroup)>,
-    /// Every page constants of materials are read from, which that group binds
+    /// Every page values of materials are read from, which that group binds
     /// for devices with binding arrays.
     pages: material::Pages,
     /// Which views are drawn into a shadow map, see
@@ -158,7 +158,7 @@ pub struct DrawStage {
     /// What the prepass of every view counted.
     counts: Counts,
     bind_groups: usize,
-    /// How many times where the constants of materials are was written.
+    /// How many times where the values of materials are was written.
     table_writes: usize,
     cull: Option<CullPipelines>,
     /// The clusters of the copies views show.
@@ -243,10 +243,10 @@ impl DrawStage {
         self.bind_groups
     }
 
-    /// How many times a view wrote where the constants of its materials
-    /// are. Materials read their constants right where they are, so this
-    /// grows only when a constant moves, a new value of it computed, or the
-    /// images of a material change; never for what a constant holds.
+    /// How many times a view wrote where the values of its materials
+    /// are. Materials read their values right where they are, so this
+    /// grows only when a value moves, a new value of it computed, or the
+    /// images of a material change; never for what a value holds.
     pub fn table_writes(&self) -> usize {
         self.table_writes
     }

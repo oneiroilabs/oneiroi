@@ -6,7 +6,7 @@ use oneiroi_core::{
     types::{CopyRow, DataType},
 };
 use oneiroi_shaders::{
-    BlockChunks, CLUSTER_COPIES, CopyArgs, Grids, Looks, MOST_SEEN, PLACE_WORDS,
+    BlockSections, CLUSTER_COPIES, CopyArgs, Grids, MOST_SEEN, OwnValues, PLACE_WORDS,
     PLACED_VALUE_WORDS, eye_of, share_of,
 };
 
@@ -18,7 +18,7 @@ use super::{
     bound::{bound, whole},
     clusters::CopiesKey,
     cull::Culling,
-    material::ConstantRef,
+    material::ValueRef,
     prepare::Preparing,
     scatter::reach,
     uniforms::{BufferRange, UniformSlot},
@@ -85,11 +85,11 @@ pub struct Places<'a> {
     pub slots: u32,
     /// See [`Copies::min_pixels`].
     pub min_pixels: f32,
-    /// Where the constants of the material are for each value, one after the
+    /// Where the values of the material are for each value, one after the
     /// other: the words they start at, in the pages the ones of its
     /// [`ViewMaterial`](super::ViewMaterial) are in. Empty where the material is
     /// the same for all.
-    pub looks: &'a [u32],
+    pub own_values: &'a [u32],
     /// The images of the material of each value, one after the other in the order
     /// it reads them. Empty where they are the same for all, as they have to be
     /// without [`Images::Bindless`](oneiroi_shaders::Images::Bindless).
@@ -98,31 +98,31 @@ pub struct Places<'a> {
 
 /// What each value of [`Places`] has of its own in the material of a view.
 #[derive(Clone, Copy, Default)]
-pub(super) struct OwnLooks<'a> {
-    pub(super) constants: &'a [u32],
+pub(super) struct OwnValuesTable<'a> {
+    pub(super) values: &'a [u32],
     pub(super) images: &'a [ImageId],
 }
 
-impl OwnLooks<'_> {
-    pub(super) fn kind(&self) -> Looks {
-        match (self.constants, self.images) {
-            ([], []) => Looks::Same,
-            (_, []) => Looks::Constants,
-            _ => Looks::Images,
+impl OwnValuesTable<'_> {
+    pub(super) fn kind(&self) -> OwnValues {
+        match (self.values, self.images) {
+            ([], []) => OwnValues::Same,
+            (_, []) => OwnValues::Values,
+            _ => OwnValues::Images,
         }
     }
 
     /// Adds them to the table of a view, four words to an entry, for a material
-    /// whose constants are at `constants` where they are the same for all.
-    pub(super) fn write(&self, constants: &[u32], textures: usize, table: &mut Vec<ConstantRef>) {
+    /// whose values are at `values` where they are the same for all.
+    pub(super) fn write(&self, values: &[u32], textures: usize, table: &mut Vec<ValueRef>) {
         let mut words = Vec::new();
         let words = match self.kind() {
-            Looks::Same => return,
-            Looks::Constants => self.constants,
-            Looks::Images => {
+            OwnValues::Same => return,
+            OwnValues::Values => self.values,
+            OwnValues::Images => {
                 for (value, images) in self.images.chunks_exact(textures).enumerate() {
-                    let own = value * constants.len()..(value + 1) * constants.len();
-                    words.extend(self.constants.get(own).unwrap_or(constants));
+                    let own = value * values.len()..(value + 1) * values.len();
+                    words.extend(self.values.get(own).unwrap_or(values));
                     words.extend(images.iter().map(|image| image.index()));
                 }
                 &words
@@ -251,7 +251,7 @@ impl<'a> Copied<'a> {
                 (
                     CopiesAre::Blocks,
                     places.saturating_mul(block),
-                    BlockChunks::room(places, block, most),
+                    BlockSections::room(places, block, most),
                     start + inner * row_words,
                     start,
                     block,

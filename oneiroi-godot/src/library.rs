@@ -19,7 +19,7 @@ use oneiroi::{
     nodes::meta::Quantity,
     program::{Program, ProgramId, ProgramSet},
 };
-use oneiroi_document::{Document, Host, NEW_PORT, PortView, Target};
+use oneiroi_document::{Document, Host, NEW_PORT, PinInfo, Target};
 
 use crate::param::Param;
 
@@ -60,12 +60,12 @@ impl Face {
     /// The one of the open graph.
     pub fn of<H: Host>(document: &Document<H>) -> Self {
         let input = document.graph().input_node();
-        let ports = input.and_then(|input| document.view(input));
+        let ports = input.and_then(|input| document.info(input));
         let ports = ports.into_iter().flat_map(|view| &view.outputs);
-        let param = |port: &PortView| {
+        let param = |port: &PinInfo| {
             let fields = document.fields(&Target::Param(port.name.clone()));
             let quantity = fields.map_or(Quantity::Number, |fields| fields.quantity);
-            Param::new(PortView {
+            Param::new(PinInfo {
                 quantity,
                 ..port.clone()
             })

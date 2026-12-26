@@ -30,8 +30,8 @@ use super::{
     blocks::Blocks,
     grid::Meshes,
     images::Images,
-    looks::Looks,
-    scatter::{self, BUDGETS, Scatter},
+    own_values::OwnValues,
+    scatter::{self, ROOMS, Scatter},
     shader,
     surface::{Finds, MOST_PIECES, Room, Surface},
     value::{Spread, Value, aabb, reach},
@@ -139,12 +139,12 @@ pub(super) struct Member<'a> {
     pub world: Transform3D,
 }
 
-/// What of a group the camera sees, see [`Group::drawn_by_camera`].
+/// What of a group the camera sees, see [`DrawGroup::drawn_by_camera`].
 pub(super) struct Drawn {
     pub pieces: Rid,
     pub draws: Rid,
     pub places: Rid,
-    /// Whether each of them is one of [`Group::shown`]. Else all are of the only one.
+    /// Whether each of them is one of [`DrawGroup::shown`]. Else all are of the only one.
     pub apart: bool,
     /// Of the copies the view makes itself.
     pub rows: Option<Rid>,
@@ -161,7 +161,7 @@ struct Kept {
     len: u32,
 }
 
-pub(super) struct Group {
+pub(super) struct DrawGroup {
     pub likeness: Likeness,
     pub shown: Vec<(ShownId, usize)>,
     split: bool,
@@ -172,9 +172,9 @@ pub(super) struct Group {
     materials: [Gd<ShaderMaterial>; 2],
     /// The parameters for its images, and which image each is for.
     images: Vec<(String, usize)>,
-    /// The constants of its materials, and which of them each place has.
-    pub looks: Looks,
-    look_of: Vec<u32>,
+    /// The values of its materials, and which of them each place has.
+    pub own_values: OwnValues,
+    own_of: Vec<u32>,
     /// What the camera sees, and what casts shadows: that is hidden from no side, and
     /// next to what the camera sees it may still cast one into it.
     surfaces: Option<[Surface; 2]>,
@@ -207,7 +207,7 @@ pub(super) struct Group {
     settling: u32,
 }
 
-impl Group {
+impl DrawGroup {
     pub fn new(likeness: Likeness, materials: [Gd<ShaderMaterial>; 2]) -> Self {
         Self {
             likeness,
@@ -217,8 +217,8 @@ impl Group {
             faces: Faces::Front,
             materials,
             images: Vec::new(),
-            looks: Looks::default(),
-            look_of: Vec::new(),
+            own_values: OwnValues::default(),
+            own_of: Vec::new(),
             surfaces: None,
             values: Vec::new(),
             bounds: Vec::new(),
@@ -288,33 +288,33 @@ impl Group {
         let made = all[0].scattered.map(|spread| {
             let summary = &all[0].summary;
             let (groups, slots) = (summary.spheres.len() as u32, summary.slots);
-            let points = spread.most.unwrap_or(u64::MAX).min(u64::from(BUDGETS[0]));
+            let points = spread.most.unwrap_or(u64::MAX).min(u64::from(ROOMS[0]));
             let rows = (points as u32 * groups).next_power_of_two();
-            BUDGETS.map(|budget| scatter::rows(budget.min(rows), groups, slots, MOST_PIECES as u32))
+            ROOMS.map(|room| scatter::rows(room.min(rows), groups, slots, MOST_PIECES as u32))
         });
         self.scattered = all[0].scattered.zip(made);
         let most = made.map(|[camera, _]| camera);
         let shapes = JoinedShapes::new(all.iter().map(|ready| ready.joined(most)), words);
 
-        // Each look once, however many have it.
+        // Each once, however many have them.
         let mut known: HashMap<&[ContentKey], u32> = HashMap::new();
         let mut starts = Vec::new();
-        self.look_of.clear();
+        self.own_of.clear();
         for member in members {
             let material = member.value.material.as_ref();
-            let keys = material.map_or(&[][..], |material| &material.constants);
+            let keys = material.map_or(&[][..], |material| &material.values);
             let next = known.len() as u32;
             let at = *known.entry(keys).or_insert(next);
             if at == next {
                 let ready = member.value.ready.as_ref().expect("only what is ready");
-                starts.extend(&ready.constants);
+                starts.extend(&ready.values);
             }
-            self.look_of.push(at);
+            self.own_of.push(at);
         }
-        self.looks.set(rd, starts);
+        self.own_values.set(rd, starts);
         for material in &mut self.materials {
-            let constants = self.looks.texture().to_variant();
-            material.set_shader_parameter(shader::CONSTANTS, &constants);
+            let values = self.own_values.texture().to_variant();
+            material.set_shader_parameter(shader::VALUES, &values);
         }
         let material = members[0].value.material.as_ref();
         self.images = material.map_or(Vec::new(), shader::images_of);
@@ -401,16 +401,16 @@ impl Group {
             ];
             let surfaces = surfaces
                 .map(|(room, casts)| Surface::new(rd, meshes, room.grown(), scenario, casts));
-            for (surface, look) in surfaces.iter().zip(&mut self.materials) {
-                look.set_shader_parameter(shader::PIECES, &surface.texture().to_variant());
+            for (surface, material) in surfaces.iter().zip(&mut self.materials) {
+                material.set_shader_parameter(shader::PIECES, &surface.texture().to_variant());
                 if let Some(scatter) = &surface.scatter {
-                    look.set_shader_parameter(shader::ROWS, &scatter.texture().to_variant());
+                    material.set_shader_parameter(shader::ROWS, &scatter.texture().to_variant());
                 }
                 // Those of a block are what each view finds.
                 let places = surface.blocks.as_ref().map(Blocks::texture);
                 let places = places.unwrap_or(&self.texture).to_variant();
-                look.set_shader_parameter(shader::PLACES, &places);
-                surface.set_material(look);
+                material.set_shader_parameter(shader::PLACES, &places);
+                surface.set_material(material);
             }
             self.surfaces = Some(surfaces);
         }
@@ -555,15 +555,15 @@ impl Group {
                 rid: Some(image),
                 len,
             };
-            for look in &mut self.materials {
-                look.set_shader_parameter(shader::PLACES, &self.texture.to_variant());
+            for material in &mut self.materials {
+                material.set_shader_parameter(shader::PLACES, &self.texture.to_variant());
             }
         }
         let mut texels = vec![[0f32; 4]; (self.image.len * PLACES_ACROSS * 4) as usize];
         let texels_of = texels.as_chunks_mut::<4>().0.iter_mut();
-        for ((texels, place), look) in texels_of.zip(places).zip(&self.look_of) {
+        for ((texels, place), own) in texels_of.zip(places).zip(&self.own_of) {
             let [x, y, z] = place.world;
-            *texels = [x, y, z, [place.growth, *look as f32, 0.0, 0.0]];
+            *texels = [x, y, z, [place.growth, *own as f32, 0.0, 0.0]];
         }
         let bytes = PackedByteArray::from(bytemuck::cast_slice::<[f32; 4], u8>(&texels));
         rd.texture_update(self.image.rid.expect("made before"), 0, &bytes);
@@ -771,7 +771,7 @@ impl Group {
     pub fn free(&mut self, rd: &mut Gd<RenderingDevice>) {
         self.hide(rd);
         self.texture.set_texture_rd_rid(Rid::Invalid);
-        self.looks.free(rd);
+        self.own_values.free(rd);
         free(rd, &mut self.buffer);
         free(rd, &mut self.image);
     }

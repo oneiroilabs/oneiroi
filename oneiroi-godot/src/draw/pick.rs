@@ -14,7 +14,7 @@ use oneiroi::{
 
 use super::{
     ShownId,
-    group::{Drawn, Group},
+    draw_group::{DrawGroup, Drawn},
     surface::{indirect, storage},
 };
 use crate::device::{
@@ -89,21 +89,21 @@ impl Picker {
     }
 
     /// One of `groups` of a type which has no passes yet.
-    fn missing(&self, groups: &[Group]) -> Option<Drawn> {
-        let mut drawn = groups.iter().filter_map(Group::drawn_by_camera);
+    fn missing(&self, groups: &[DrawGroup]) -> Option<Drawn> {
+        let mut drawn = groups.iter().filter_map(DrawGroup::drawn_by_camera);
         drawn.find(|drawn| {
             let known = (drawn.drawable.ty.name, drawn.rows.is_some());
             !self.passes.contains_key(&known)
         })
     }
 
-    pub fn is_ready(&self, groups: &[Group]) -> bool {
+    pub fn is_ready(&self, groups: &[DrawGroup]) -> bool {
         self.missing(groups).is_none()
     }
 
     /// Makes the passes for one type of `groups` which has none yet, as each takes long
     /// enough to be felt.
-    pub fn get_ready(&mut self, rd: &mut Gd<RenderingDevice>, groups: &[Group]) {
+    pub fn get_ready(&mut self, rd: &mut Gd<RenderingDevice>, groups: &[DrawGroup]) {
         if let Some(drawn) = self.missing(groups) {
             self.passes(rd, &drawn.drawable, drawn.rows.is_some());
         }
@@ -113,7 +113,7 @@ impl Picker {
     pub fn pick(
         &mut self,
         rd: &mut Gd<RenderingDevice>,
-        groups: &[Group],
+        groups: &[DrawGroup],
         seen: &HashSet<ShownId>,
         words: Rid,
         point: Point,

@@ -37,7 +37,7 @@ use oneiroi::{
 use crate::{
     Oneiroi, OneiroiInstance,
     bakes::Bakes,
-    copies::{self, Copies, Group, images_of},
+    copies::{self, Copies, DrawGroup, images_of},
     light::BevyLight,
     shown::{Drawn, DrawnMaterial, DrawnView},
     sight::{Complete, Sight},
@@ -252,7 +252,7 @@ impl Stage {
                     wgsl: default.wgsl.clone(),
                     structure: default.structure,
                     settings: default.settings,
-                    constants: 0,
+                    values: 0,
                     textures: 0,
                 },
                 SharedMaterial::new(&standard_material(&settings), settings),
@@ -486,7 +486,7 @@ impl Extracted {
     pub fn views(&self, seen: &impl Fn(&Placement) -> bool) -> u32 {
         let alone = self.copies.alone.iter().map(|&at| &self.instances[at]);
         let alone = alone.filter(|instance| seen(instance));
-        let groups = self.copies.groups.iter();
+        let groups = self.copies.draw_groups.iter();
         let groups = groups.filter(|group| seen(&self.instances[self.copies.of(group)[0]]));
         let views = alone
             .map(|instance| instance.drawn.views.len())
@@ -495,18 +495,18 @@ impl Extracted {
         views as u32
     }
 
-    fn views_of(&self, group: &Group) -> usize {
+    fn views_of(&self, group: &DrawGroup) -> usize {
         let one_by_one = match group.together {
             true => 0,
             false => self.plain_views(group),
         };
-        group.parts.len() + one_by_one
+        group.members.len() + one_by_one
     }
 
     /// How many of [`Extracted::views_of`] a view of `kind` draws.
-    fn views_drawn(&self, group: &Group, kind: ViewKind) -> usize {
-        let parts = group.parts.iter();
-        let parts = parts.filter(|part| kind.draws(&part.values.drawable));
+    fn views_drawn(&self, group: &DrawGroup, kind: ViewKind) -> usize {
+        let members = group.members.iter();
+        let members = members.filter(|member| kind.draws(&member.values.drawable));
         let plain = self.copies.of(group).iter();
         let plain = plain.flat_map(|&at| self.instances[at].drawn.plain_views());
         let one_by_one = match group.together {
@@ -515,11 +515,11 @@ impl Extracted {
                 .filter(|view| kind.draws(&view.placed.drawable))
                 .count(),
         };
-        parts.count() + one_by_one
+        members.count() + one_by_one
     }
 
     /// How many views it takes to draw what is no copies one by one.
-    fn plain_views(&self, group: &Group) -> usize {
+    fn plain_views(&self, group: &DrawGroup) -> usize {
         let drawn = self.copies.of(group).iter();
         let views = drawn.map(|&at| self.instances[at].drawn.plain_views().count());
         views.sum()
@@ -555,7 +555,7 @@ impl Extracted {
                 complete.add(instance);
             }
         }
-        for group in &self.copies.groups {
+        for group in &self.copies.draw_groups {
             let same = self.copies.of(group);
             let instance = &self.instances[same[0]];
             if !seen(instance) {
@@ -572,23 +572,29 @@ impl Extracted {
                 continue;
             }
             let start = *index;
-            let (copies, plain): (Vec<_>, Vec<_>) =
-                group.parts.iter().partition(|part| part.values.is_copies());
-            for part in copies {
-                self.prepare_copies(stage, index, on, (group, part), from, image);
+            let (copies, plain): (Vec<_>, Vec<_>) = group
+                .members
+                .iter()
+                .partition(|member| member.values.is_copies());
+            for member in copies {
+                self.prepare_copies(stage, index, on, (group, member), from, image);
             }
             let first = *index;
             let ids = plain
                 .iter()
-                .map(|part| self.images_of(stage, (group, part), from, image));
+                .map(|member| self.images_of(stage, (group, member), from, image));
             let ids: Vec<Vec<ImageId>> = ids.collect();
-            let plain = plain.into_iter().zip(&ids).filter_map(|(part, ids)| {
-                let source = self
-                    .copies
-                    .source(group, part, 0..same.len(), &part.looks, ids)?;
-                Some(Part::whole(&part.values.drawable, source, part.material))
+            let plain = plain.into_iter().zip(&ids).filter_map(|(member, ids)| {
+                let source =
+                    self.copies
+                        .source(group, member, 0..same.len(), member.own_values, ids)?;
+                Some(Member::whole(
+                    &member.values.drawable,
+                    source,
+                    member.material,
+                ))
             });
-            prepare_parts(stage, index, on, instance, plain, from, image);
+            prepare_members(stage, index, on, instance, plain, from, image);
             if group.together {
                 if (first..*index).all(|index| stage.is_complete(index)) {
                     if (start..first).all(|index| stage.is_complete(index)) {
@@ -614,23 +620,23 @@ impl Extracted {
         }
     }
 
-    /// The images each value of `part` of `group` reads, if they have other ones and
+    /// The images each value of `member` of `group` reads, if they have other ones and
     /// anything reads them.
     fn images_of(
         &self,
         stage: &mut DrawStage,
-        (group, part): (&Group, &copies::Part),
+        (group, member): (&DrawGroup, &copies::Member),
         from: Seen<'_>,
         image: &mut impl StageImage,
     ) -> Vec<ImageId> {
         let drawn = &self.instances[self.copies.of(group)[0]].drawn;
-        match from.reads_images(drawn.material(part.material)) {
-            true => part.images.iter().map(|&of| image(stage, of)).collect(),
+        match from.reads_images(drawn.material(member.material)) {
+            true => member.images.iter().map(|&of| image(stage, of)).collect(),
             false => Vec::new(),
         }
     }
 
-    /// Prepares the view of `part` of `group`, which is copies, at `index`. As long
+    /// Prepares the view of `member` of `group`, which is copies, at `index`. As long
     /// as the shader for the materials of all its values is missing, each value has
     /// a view if the shader for a single material is there: another tree does not
     /// take the material of those which were there before.
@@ -639,28 +645,28 @@ impl Extracted {
         stage: &mut DrawStage,
         index: &mut usize,
         on: (&RenderDevice, &RenderQueue),
-        (group, part): (&Group, &copies::Part),
+        (group, member): (&DrawGroup, &copies::Member),
         from: Seen<'_>,
         image: &mut impl StageImage,
     ) {
         let same = self.copies.of(group);
-        let ids = self.images_of(stage, (group, part), from, image);
+        let ids = self.images_of(stage, (group, member), from, image);
         type Own<'a> = (&'a [u32], &'a [ImageId]);
         let mut prepare =
             |stage: &mut DrawStage, index: &mut usize, run: Range<usize>, own: Own| {
                 let instance = &self.instances[same[run.start]];
-                let look = instance.drawn.look.as_ref();
-                let material = look.and_then(|look| look.parts[part.at].material);
-                let source = self.copies.source(group, part, run, own.0, own.1);
-                let drawable = &part.values.drawable;
-                let parts = source.map(|source| Part::whole(drawable, source, material));
-                let parts = parts.into_iter();
-                prepare_parts(stage, index, on, instance, parts, from, image);
+                let likeness = instance.drawn.likeness.as_ref();
+                let material = likeness.and_then(|likeness| likeness.members[member.at].material);
+                let source = self.copies.source(group, member, run, own.0, own.1);
+                let drawable = &member.values.drawable;
+                let members = source.map(|source| Member::whole(drawable, source, material));
+                let members = members.into_iter();
+                prepare_members(stage, index, on, instance, members, from, image);
             };
         let first = *index;
-        let own = (&*part.looks, &*ids);
+        let own = (&*member.own_values, &*ids);
         prepare(stage, index, 0..same.len(), own);
-        let is_same = part.looks.is_empty() && ids.is_empty();
+        let is_same = member.own_values.is_empty() && ids.is_empty();
         if is_same || *index == first || stage.is_complete(first) {
             return;
         }
@@ -711,20 +717,20 @@ impl Placement {
             from: &placed,
             ..from
         };
-        let parts = views.map(Part::of);
-        prepare_parts(stage, index, on, self, parts, from, image);
+        let members = views.map(Member::of);
+        prepare_members(stage, index, on, self, members, from, image);
     }
 }
 
 /// What a single view draws.
-struct Part<'a> {
+struct Member<'a> {
     drawable: &'a Drawable,
     source: DrawSource<'a>,
     /// Where each slice starts, and its material in [`Drawn::materials`].
     slices: Vec<(u32, Option<u32>)>,
 }
 
-impl<'a> Part<'a> {
+impl<'a> Member<'a> {
     /// All of `source` with one material.
     fn whole(drawable: &'a Drawable, source: DrawSource<'a>, material: Option<u32>) -> Self {
         Self {
@@ -744,27 +750,27 @@ impl<'a> Part<'a> {
     }
 }
 
-/// Prepares a view for each of `parts` of what `instance` shows, from `index` on.
-fn prepare_parts<'a>(
+/// Prepares a view for each of `members` of what `instance` shows, from `index` on.
+fn prepare_members<'a>(
     stage: &mut DrawStage,
     index: &mut usize,
     (device, queue): (&RenderDevice, &RenderQueue),
     instance: &Placement,
-    parts: impl Iterator<Item = Part<'a>>,
+    members: impl Iterator<Item = Member<'a>>,
     seen: Seen<'_>,
     image: &mut impl StageImage,
 ) {
     let (drawn, baked) = (&*instance.drawn, instance.baked);
-    let constants = drawn.constants.iter();
-    let constants: Vec<_> = constants.map(|(page, at)| (page, *at)).collect();
+    let values = drawn.values.iter();
+    let values: Vec<_> = values.map(|(page, at)| (page, *at)).collect();
     let default = default_material();
-    for part in parts.filter(|part| seen.kind.draws(part.drawable)) {
-        // The images of the material of each slice, and the constant of a baked one.
-        let read = part.slices.iter().map(|&(_, material)| {
+    for member in members.filter(|member| seen.kind.draws(member.drawable)) {
+        // The images of the material of each slice, and the value of a baked one.
+        let read = member.slices.iter().map(|&(_, material)| {
             let of = drawn.material(material);
             let images = of.iter().flat_map(|of| images_of(of, baked));
             let images: Vec<ImageId> = images.map(|of| image(stage, of)).collect();
-            (images, of.and_then(|of| seen.bakes.constant(of)))
+            (images, of.and_then(|of| seen.bakes.value(of)))
         });
         let read: Vec<_> = read.collect();
         let periods = read.iter().map(|(_, period)| period.as_ref());
@@ -772,7 +778,7 @@ fn prepare_parts<'a>(
             .map(|period| period.map(|(page, at)| (page, *at)))
             .collect();
         let material = |slice: usize, material: Option<u32>| {
-            if part.drawable.topology != Topology::Surface {
+            if member.drawable.topology != Topology::Surface {
                 return None;
             }
             let Some(of) = drawn.material(material) else {
@@ -780,7 +786,7 @@ fn prepare_parts<'a>(
                     wgsl: &default.wgsl,
                     structure: default.structure,
                     settings: default.settings,
-                    constants: &[],
+                    values: &[],
                     images: &[],
                 });
             };
@@ -791,19 +797,19 @@ fn prepare_parts<'a>(
                     wgsl: &shader.wgsl,
                     structure: shader.structure,
                     settings: shader.settings,
-                    constants: periods[slice].as_slice(),
+                    values: periods[slice].as_slice(),
                     images,
                 },
                 None => ViewMaterial {
                     wgsl: &of.wgsl,
                     structure: of.structure,
                     settings: of.settings,
-                    constants: &constants[of.constants.clone()],
+                    values: &values[of.values.clone()],
                     images,
                 },
             })
         };
-        let slices = part.slices.iter().enumerate();
+        let slices = member.slices.iter().enumerate();
         let slices = slices.map(|(slice, &(first, of))| ViewSlice {
             first,
             material: material(slice, of),
@@ -817,8 +823,8 @@ fn prepare_parts<'a>(
             queue,
             // Only for what does not pick its own detail.
             (1, 1),
-            part.drawable,
-            part.source,
+            member.drawable,
+            member.source,
             seen.from,
         );
         *index += 1;

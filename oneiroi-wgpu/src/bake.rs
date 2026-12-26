@@ -25,8 +25,8 @@ use oneiroi_shaders::{
 /// the images of automatic bakes only, not images read from files.
 pub const BAKE_BUDGET: u64 = 256 << 20;
 
-/// How many bytes a constant of a material takes, a `vec4<f32>`.
-const CONSTANT_BYTES: u64 = 16;
+/// How many bytes a value of a material takes, a `vec4<f32>`.
+const VALUE_BYTES: u64 = 16;
 
 /// The format of each image of a bake, by [`BakeImage`].
 pub fn bake_format(image: BakeImage) -> wgpu::TextureFormat {
@@ -48,8 +48,8 @@ pub struct BakeMaterial<'a> {
     /// See [`Generated::structure`](oneiroi_core::material::Generated::structure).
     pub structure: u64,
     pub plan: BakePlan,
-    /// Where its constants are, in the order it reads them.
-    pub constants: &'a [(&'a wgpu::Buffer, Location)],
+    /// Where its values are, in the order it reads them.
+    pub values: &'a [(&'a wgpu::Buffer, Location)],
     /// The images it reads, in the order it reads them.
     pub images: &'a [ImageId],
 }
@@ -60,28 +60,28 @@ pub struct BakeMaterial<'a> {
 struct Job {
     structure: u64,
     wgsl: Arc<str>,
-    constants: u32,
+    values: u32,
     textures: u32,
 }
 
 struct Pipelines {
-    constants: wgpu::BindGroupLayout,
+    values: wgpu::BindGroupLayout,
     /// By [`BakeImage`].
     pipelines: [wgpu::RenderPipeline; 3],
 }
 
-/// The images of one bake, and the buffer its constants are copied into.
+/// The images of one bake, and the buffer its values are copied into.
 struct Baked {
     plan: BakePlan,
     /// Made the first time it is baked, by [`BakeImage`].
     images: Option<([wgpu::Texture; 3], [ImageId; 3])>,
-    constants: Option<wgpu::Buffer>,
+    values: Option<wgpu::Buffer>,
     /// Which of [`Periods`] is its own.
     period: u32,
 }
 
 /// The periods of the tiles of all bakes, in a single buffer: what is drawn at once
-/// reads its constants from the same one.
+/// reads its values from the same one.
 #[derive(Default)]
 struct Periods {
     buffer: Option<wgpu::Buffer>,
@@ -106,7 +106,7 @@ impl Periods {
     /// Hands them to the GPU: the ones of `changed`, or all if they have
     /// outgrown the buffer.
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, changed: &[u32]) {
-        let bytes = |slots: usize| slots as u64 * CONSTANT_BYTES;
+        let bytes = |slots: usize| slots as u64 * VALUE_BYTES;
         let fits = |buffer: &wgpu::Buffer| buffer.size() >= bytes(self.values.len());
         let write = |buffer: &wgpu::Buffer, slot: usize| {
             let period = [self.values[slot], 0.0, 0.0, 0.0];
@@ -184,7 +184,7 @@ impl Baker {
     }
 
     /// Where the period of the tile of bake `key` is once it is baked:
-    /// the one constant a baked material of
+    /// the one value a baked material of
     /// [`BakeDomain::Meters`](oneiroi_core::material::BakeDomain::Meters)
     /// reads, see [`baked_material`](oneiroi_core::material::baked_material).
     pub fn period(&self, key: u64) -> Option<(wgpu::Buffer, Location)> {
@@ -193,7 +193,7 @@ impl Baker {
         let buffer = self.periods.buffer.clone()?;
         let location = Location {
             page: 0,
-            offset: baked.period * (CONSTANT_BYTES / 4) as u32,
+            offset: baked.period * (VALUE_BYTES / 4) as u32,
             len: 1,
         };
         Some((buffer, location))
@@ -267,7 +267,7 @@ impl Baker {
             self.baked.entry(key).or_insert(Baked {
                 plan,
                 images: None,
-                constants: None,
+                values: None,
                 period: self.periods.add(plan.period),
             });
         }
@@ -331,44 +331,44 @@ impl Baker {
                 baked.images = Some((textures, ids));
             }
             let (textures, ids) = baked.images.clone().expect("made above");
-            // Its constants, and behind them the period of its tile.
-            let needed = (material.constants.len() as u64 + 1) * CONSTANT_BYTES;
-            let constants = match &baked.constants {
+            // Its values, and behind them the period of its tile.
+            let needed = (material.values.len() as u64 + 1) * VALUE_BYTES;
+            let values = match &baked.values {
                 Some(buffer) if buffer.size() >= needed => buffer.clone(),
                 _ => {
                     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("Oneiroi Bake Constants"),
+                        label: Some("Oneiroi Bake Values"),
                         size: needed.next_power_of_two(),
                         usage: wgpu::BufferUsages::STORAGE
                             | wgpu::BufferUsages::COPY_DST
                             | wgpu::BufferUsages::COPY_SRC,
                         mapped_at_creation: false,
                     });
-                    baked.constants = Some(buffer.clone());
+                    baked.values = Some(buffer.clone());
                     buffer
                 }
             };
-            for (at, (page, location)) in material.constants.iter().enumerate() {
+            for (at, (page, location)) in material.values.iter().enumerate() {
                 let size = u64::from(location.len.min(4)) * 4;
                 if size > 0 {
                     encoder.copy_buffer_to_buffer(
                         page,
                         u64::from(location.offset) * 4,
-                        &constants,
-                        at as u64 * CONSTANT_BYTES,
+                        &values,
+                        at as u64 * VALUE_BYTES,
                         size,
                     );
                 }
             }
             periods.push(baked.period);
             queue.write_buffer(
-                &constants,
-                material.constants.len() as u64 * CONSTANT_BYTES,
+                &values,
+                material.values.len() as u64 * VALUE_BYTES,
                 bytemuck::cast_slice(&[baked.plan.period, 0.0, 0.0, 0.0]),
             );
             let mut entries = vec![wgpu::BindGroupEntry {
                 binding: MATERIAL_BINDING,
-                resource: constants.as_entire_binding(),
+                resource: values.as_entire_binding(),
             }];
             entries.extend(material.images.iter().enumerate().map(|(at, id)| {
                 wgpu::BindGroupEntry {
@@ -378,7 +378,7 @@ impl Baker {
             }));
             let read = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Oneiroi Bake"),
-                layout: &pipelines.constants,
+                layout: &pipelines.values,
                 entries: &entries,
             });
             let sampler_entries: Vec<_> = images
@@ -476,7 +476,7 @@ impl Baker {
         let job = Job {
             structure: material.structure,
             wgsl: material.wgsl.clone(),
-            constants: material.constants.len() as u32,
+            values: material.values.len() as u32,
             textures: material.images.len() as u32,
         };
         if let Some(background) = &mut self.background {
@@ -516,7 +516,7 @@ fn build(
 ) -> Result<Pipelines, String> {
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let source = bake(&job.wgsl, job.constants, job.textures);
+    let source = bake(&job.wgsl, job.values, job.textures);
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Oneiroi Bake"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -542,13 +542,13 @@ fn build(
         },
         count: None,
     }));
-    let constants = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    let values = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Oneiroi Bake"),
         entries: &entries,
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Oneiroi Bake"),
-        bind_group_layouts: &[Some(&constants), Some(samplers)],
+        bind_group_layouts: &[Some(&values), Some(samplers)],
         immediate_size: 0,
     });
     let pipelines = BakeImage::ALL.map(|image| {
@@ -584,9 +584,6 @@ fn build(
     ];
     match errors.into_iter().flatten().next() {
         Some(error) => Err(error.to_string()),
-        None => Ok(Pipelines {
-            constants,
-            pipelines,
-        }),
+        None => Ok(Pipelines { values, pipelines }),
     }
 }

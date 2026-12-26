@@ -43,8 +43,8 @@ const GROUND: f32 = 64.0;
 /// The radius of a copy.
 const FLOWER: f32 = 0.05;
 /// The rows a view may make, as the editor allows.
-const BUDGET: u32 = 1 << 18;
-/// The pixels between points where a level is all there, as in the editor.
+const ROOM: u32 = 1 << 18;
+/// The pixels between points where a tier is all there, as in the editor.
 const FADE: f32 = 6.0;
 const WARM: usize = 30;
 const FRAMES: usize = 100;
@@ -126,7 +126,7 @@ fn main() {
     };
 
     println!();
-    println!("{WIDTH}×{HEIGHT}, budget {BUDGET} rows, release build: medians of {FRAMES} frames");
+    println!("{WIDTH}×{HEIGHT}, room {ROOM} rows, release build: medians of {FRAMES} frames");
     println!();
     println!("| points | view | frame | of which prepare (cpu) | rows made | points wanted |");
     println!("|---:|---|---:|---:|---:|---:|");
@@ -409,7 +409,7 @@ impl Meadow {
                 quad: None,
                 slots: 1,
             },
-            budget: BUDGET,
+            room: ROOM,
             fade: FADE,
             min_pixels: 1.0,
         };

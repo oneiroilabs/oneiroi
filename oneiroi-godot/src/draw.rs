@@ -1,11 +1,11 @@
 //! Draws what graphs make with the light, the shadows and the passes of Godot.
 
 mod blocks;
+mod draw_group;
 mod grid;
-mod group;
 mod images;
 mod lines;
-mod looks;
+mod own_values;
 mod passes;
 mod pick;
 mod scatter;
@@ -32,8 +32,8 @@ use oneiroi::{
 };
 
 use self::{
+    draw_group::{DrawGroup, Likeness, Member, ShaderKey, View},
     grid::Meshes,
-    group::{Group, Likeness, Member, ShaderKey, View},
     images::Images,
     lines::Lines,
     passes::Passes,
@@ -83,7 +83,7 @@ pub struct SurfaceStage {
     /// In the order they were added, so that the same are drawn together again.
     shown: BTreeMap<ShownId, Shown>,
     summaries: Summaries,
-    groups: Vec<Group>,
+    groups: Vec<DrawGroup>,
     /// What changed since [`SurfaceStage::settle`].
     changed: Changed,
     next: u32,
@@ -120,7 +120,7 @@ impl SurfaceStage {
             words: Words::new(&mut rd)?,
             cull: passes::culling(&mut rd)?,
             blocks: None,
-            gather: looks::gather(&mut rd)?,
+            gather: own_values::gather(&mut rd)?,
             images: Images::default(),
             picker: Picker::default(),
             passes: HashMap::new(),
@@ -393,10 +393,10 @@ impl SurfaceStage {
             .into_iter()
             .map(Some)
             .collect();
-        let mut kept: Vec<Option<Group>> = alike
+        let mut kept: Vec<Option<DrawGroup>> = alike
             .iter()
             .map(|(likeness, members)| {
-                let same = |group: &&mut Option<Group>| {
+                let same = |group: &&mut Option<DrawGroup>| {
                     group.as_ref().is_some_and(|group| {
                         group.likeness == *likeness && group.shown[0] == members[0].shown
                     })
@@ -406,21 +406,22 @@ impl SurfaceStage {
             .collect();
         for ((likeness, members), kept) in alike.into_iter().zip(&mut kept) {
             let kept = kept.take().or_else(|| {
-                let same = |group: &&mut Option<Group>| {
+                let same = |group: &&mut Option<DrawGroup>| {
                     let group = group.as_ref();
                     group.is_some_and(|group| group.likeness.shader == likeness.shader)
                 };
                 before.iter_mut().find(same)?.take()
             });
             let mut group = kept.unwrap_or_else(|| {
-                let looks = [false, true].map(|shadows| {
+                let materials = [false, true].map(|shadows| {
                     let shader = self.shaders[&(likeness.shader, shadows)].as_ref();
-                    let mut look = ShaderMaterial::new_gd();
-                    look.set_shader(shader.expect("checked before"));
-                    look.set_shader_parameter(shader::WORDS, &self.words.texture().to_variant());
-                    look
+                    let mut material = ShaderMaterial::new_gd();
+                    material.set_shader(shader.expect("checked before"));
+                    material
+                        .set_shader_parameter(shader::WORDS, &self.words.texture().to_variant());
+                    material
                 });
-                Group::new(likeness.clone(), looks)
+                DrawGroup::new(likeness.clone(), materials)
             });
             group.show(&mut self.rd, &self.grids, likeness, &members);
             group.set_images(&self.images);
@@ -453,12 +454,14 @@ impl SurfaceStage {
             clip_from_world: clip_from_world(camera),
             viewport: [area.x, area.y],
         };
-        let due = self.groups.iter().any(|group| group.looks.is_due());
+        let due = self.groups.iter().any(|group| group.own_values.is_due());
         if due {
             let words = executor.arena_words();
             let list = rd.compute_list_begin();
             for group in &mut self.groups {
-                group.looks.record(rd, list, &self.gather, arena, words);
+                group
+                    .own_values
+                    .record(rd, list, &self.gather, arena, words);
             }
             rd.compute_list_end();
         }
@@ -583,7 +586,7 @@ impl SurfaceStage {
     pub fn drawn(&mut self, id: ShownId) -> [u32; 4] {
         self.settle();
         let mut sum = [0; 4];
-        let shows = |group: &&Group| group.shown.iter().any(|(shown, _)| *shown == id);
+        let shows = |group: &&DrawGroup| group.shown.iter().any(|(shown, _)| *shown == id);
         for group in self.groups.iter().filter(shows) {
             for (sums, drawn) in sum.chunks_mut(2).zip(group.drawn(&mut self.rd)) {
                 for [count, triangles] in drawn {

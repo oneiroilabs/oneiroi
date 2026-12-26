@@ -23,7 +23,7 @@ use oneiroi::{
     },
     material::{AlphaMode, BAKED_ORDER, BakeDomain, BakePlan, MaterialSettings, baked_material},
     node::{Drawable, Topology},
-    shaders::{self, Looks},
+    shaders::{self, OwnValues},
     store,
 };
 
@@ -100,7 +100,7 @@ struct Baked {
 struct Shader {
     drawable: (&'static str, bool),
     material: (MaterialSettings, BakeDomain),
-    looks: Looks,
+    own_values: OwnValues,
 }
 
 impl Bakes {
@@ -116,9 +116,9 @@ impl Bakes {
         self.shaders.get(&(material.settings, domain))
     }
 
-    /// Where the constant the shader of a baked `material` reads is, if it reads
+    /// Where the value the shader of a baked `material` reads is, if it reads
     /// one.
-    pub fn constant(&self, material: &DrawnMaterial) -> Option<(wgpu::Buffer, store::Location)> {
+    pub fn value(&self, material: &DrawnMaterial) -> Option<(wgpu::Buffer, store::Location)> {
         let bake = material.bake.as_ref()?;
         match bake.plan.domain {
             BakeDomain::SurfaceUv => None,
@@ -205,7 +205,7 @@ impl Bakes {
         struct Todo<'a> {
             key: u64,
             of: (&'a Drawn, &'a DrawnMaterial),
-            constants: Vec<(&'a wgpu::Buffer, store::Location)>,
+            values: Vec<(&'a wgpu::Buffer, store::Location)>,
             images: Vec<ImageId>,
             from: Vec<u64>,
         }
@@ -248,11 +248,11 @@ impl Bakes {
                     continue;
                 }
                 texels += more;
-                let constants = drawn.constants[material.constants.clone()].iter();
+                let values = drawn.values[material.values.clone()].iter();
                 todo.push(Todo {
                     key: bake.key,
                     of: (drawn, material),
-                    constants: constants.map(|(page, at)| (page, *at)).collect(),
+                    values: values.map(|(page, at)| (page, *at)).collect(),
                     images: ids,
                     from,
                 });
@@ -266,7 +266,7 @@ impl Bakes {
                     wgsl: &todo.of.1.wgsl,
                     structure: todo.of.1.structure,
                     plan: todo.of.1.bake.expect("only those which can be").plan,
-                    constants: &todo.constants,
+                    values: &todo.values,
                     images: &todo.images,
                 })
                 .collect();
@@ -317,23 +317,24 @@ impl Bakes {
         if bakes.peek().is_none() || !bakes.all(baked) {
             return false;
         }
-        let one = |drawable: &Drawable, material| (*drawable, material, Looks::Same);
+        let one = |drawable: &Drawable, material| (*drawable, material, OwnValues::Same);
         let alone = drawn.views.iter().flat_map(|view| {
             let drawable = view.placed.drawable.drawn();
             // Copies only have shaders for places, unless they are on points.
-            let drawable = match drawn.look.is_some() && drawable.ty.prototype.is_some() {
+            let drawable = match drawn.likeness.is_some() && drawable.ty.prototype.is_some() {
                 true => drawable.placed(),
                 false => drawable,
             };
             view.materials.iter().map(move |&of| one(&drawable, of))
         });
-        let together = drawn.look.iter().flat_map(|look| &look.parts);
-        let together = together.flat_map(|part| {
-            [Looks::Same, Looks::Images].map(|looks| (part.value.drawable, part.material, looks))
+        let together = drawn.likeness.iter().flat_map(|likeness| &likeness.members);
+        let together = together.flat_map(|member| {
+            [OwnValues::Same, OwnValues::Images]
+                .map(|own_values| (member.value.drawable, member.material, own_values))
         });
         let slots = image_access(device) == shaders::Images::Slots;
         let mut all = true;
-        for (drawable, material, looks) in alone.chain(together) {
+        for (drawable, material, own_values) in alone.chain(together) {
             let material = material.and_then(|at| drawn.materials[at as usize].as_ref());
             let Some((material, bake)) = material.and_then(|of| Some((of, of.bake?))) else {
                 continue;
@@ -345,7 +346,7 @@ impl Bakes {
             let shader = Shader {
                 drawable: (drawable.ty.name, drawable.placed),
                 material: key,
-                looks,
+                own_values,
             };
             if self.ready.contains(&shader) {
                 continue;
@@ -356,8 +357,8 @@ impl Bakes {
                 .or_insert_with(|| SharedMaterial::new(&baked_material(&key.0, key.1), key.0));
             let ready = |stage: &mut oneiroi::gpu::DrawStage, shadow| {
                 // Each has its images bound with it, so nothing is different.
-                (looks == Looks::Images && slots)
-                    || stage.is_material_ready(device, &drawable, shared, looks, shadow)
+                (own_values == OwnValues::Images && slots)
+                    || stage.is_material_ready(device, &drawable, shared, own_values, shadow)
             };
             let mut some = false;
             let mut there = true;
@@ -384,12 +385,12 @@ impl Bakes {
 /// What a material is baked as: the same wherever it reads the same.
 pub fn key(
     structure: u64,
-    constants: &[store::ContentKey],
+    values: &[store::ContentKey],
     images: &[Option<Handle<Image>>],
     plan: &BakePlan,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
-    (structure, constants, images, plan).hash(&mut hasher);
+    (structure, values, images, plan).hash(&mut hasher);
     hasher.finish()
 }
 

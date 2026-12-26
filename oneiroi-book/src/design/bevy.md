@@ -16,7 +16,7 @@ while a game runs: see [Files](./files.md).
    where it is. That `Arc` holds the values in the store, so the render world can
    be a frame behind on a thread of its own.
 3. **Prepare:** each camera has a `DrawStage` of its own, with a view for every
-   look, however many entities have it, see [below](#many-entities).
+   draw group, however many entities have it, see [below](#many-entities).
 4. **Main pass:** the compute work of the stage is recorded, then a render pass
    into Bevy's colour and depth, right **before** the pass of Bevy's meshes.
    What surfaces hide of the skybox is not shaded then, and Bevy's pass resolves
@@ -91,7 +91,7 @@ not know its number, so Bevy's own are bound as they are, without a copy.
 
 ### Images
 
-They stay ours. The generated `fn material` reads images and constants from our
+They stay ours. The generated `fn material` reads images and material values from our
 groups, and only what comes out goes into `host_light`. Bevy never knows that
 there was an image, so nothing has to become a `StandardMaterial`.
 
@@ -150,8 +150,8 @@ By AMD's RDNA Performance Guide:
 - *Avoid just in time compilation of PSOs*: cameras and shadow maps share their
   pipelines, so each is compiled once.
 
-**What it costs:** a view in each map for every look, as many entities as have
-it. A sun with four cascades makes four of them, a point light six, see
+**What it costs:** a view in each map for every draw group, as many entities as are
+in it. A sun with four cascades makes four of them, a point light six, see
 [many entities](#many-entities). With hundreds of materials that is
 what gets expensive first. Keeping a map while neither its light nor anything in it
 moves, as the editor does, would help those.
@@ -203,7 +203,7 @@ camera and shadow map:
 - **Who looks alike:** entities which show the same types of values, with materials
   which only differ in values, like a colour, or in the images they read. The shapes may differ as well, and so
   may what they are copies of and how many there are, like the leaves of trees. Each
-  look is found once when an entity changes, so that comparing two of them in a
+  likeness is found once when an entity changes, so that comparing two of them in a
   frame is comparing pointers. Entities also have to throw shadows alike and be on
   the same layers.
 - **A place for each entity:** 14 words, three rows of its transform, how much that
@@ -271,7 +271,7 @@ which shows such a value is drawn **on its own**, with the same culling and the 
   copies on distributed points.
 
 **What no camera or light sees** is left out before any of its passes: an entity on its
-own by its [box](./boxes.md), and a look if none of its entities are in the picture.
+own by its [box](./boxes.md), and a draw group if none of its entities are in the picture.
 - Each shadow map asks for itself. A sun also sees what is behind it, so what throws a
   shadow into the picture is always there.
 - Entities out of the picture among others which are in it stay in their view. The GPU
@@ -285,7 +285,7 @@ own by its [box](./boxes.md), and a look if none of its entities are in the pict
   they are, and lines have a width in pixels.
 
 By AMD's RDNA Performance Guide:
-- *Minimize the number of barriers*: a look has one set of buffers which its passes
+- *Minimize the number of barriers*: a draw group has one set of buffers which its passes
   write and read in turn, instead of one for each entity.
 - *Avoid just in time compilation of PSOs*: the shader for this is compiled on another
   thread when a camera appears, and nothing waits for it.
@@ -319,7 +319,7 @@ the editor, but what is around it is not the same:
 
 **Each value has images of its own.** Otherwise every colour of a baked pattern would
 be a view again. The table of a view has where the images of each value are, behind
-where its constants are, and each pixel reads out of the array by that. Materials which
+where its values are, and each pixel reads out of the array by that. Materials which
 were built differently share a view too once they are baked: one shader draws all of
 them which have the same settings. The same way, live materials which only read other
 images share one.
@@ -327,9 +327,9 @@ images share one.
 An image which is not the same for a whole draw costs more: AMD's hardware reads one
 image at a time, so the compiler puts a loop around each read, once for each image in a
 wave. Where nearly every wave sees one image, that loop costs nothing. What does is
-that each pixel waits for where its images and its constants are, and then for the
-constants. So there are three shaders, for materials which are the same for all values,
-have other constants, or other images as well.
+that each pixel waits for where its images and its values are, and then for the
+values. So there are three shaders, for materials which are the same for all values,
+have other values, or other images as well.
 
 By AMD's RDNA Performance Guide, *avoid just in time compilation of PSOs*: they are
 compiled on another thread, and only used once they are there.
@@ -469,7 +469,7 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | Reading image files with the loader of the editor | It only knows files on disk, so nothing packed into a game, and each camera would hold every image again |
 | An asset type of our own for images | No second copy, but only PNG and JPEG, and nothing of what Bevy does for images |
 | A `StandardMaterial` for each of our materials | Its values are uniforms and images. Ours are worked out for each pixel by the graph |
-| Numbering the copies of a group for materials | Each entity would get a random value of its own, but another one whenever one before it appears or goes, and a single entity has none |
+| Numbering the copies of a draw group for materials | Each entity would get a random value of its own, but another one whenever one before it appears or goes, and a single entity has none |
 | Stretched entities as rows of copies | A row has one scale, and shapes are worked out for that. Now they have a transform of their own, which comes after the one of the row |
 | A row for each leaf of each tree | 500 trees with 64 leaves are 32,000 rows of 40 bytes, written again whenever a tree moves. Both transforms are put together where a leaf is drawn instead |
 | Adding up how many copies come before each entity | No room is empty, but each copy has to search for its entity |
@@ -480,7 +480,7 @@ don't compare the light. The shadow maps of Bevy's sun were not measured.
 | Sharing a view only from a dozen entities on | By our estimate the GPU breaks even there: a view of its own costs it about 5 µs for each entity with shadows, sharing one 70 µs at most. But the CPU gains 20 µs with each entity, and the picture would switch shaders whenever one appears or goes |
 | Baking in every camera | Each would bake the same again and hold it, 21 MB for one of 1024² |
 | Baking right when a material appears, as the editor does | Something has to stand in until its shader is there. In the editor that is a grey material, in a game it would be seen |
-| A fourth shader, for other images with the same constants | It would save up to half of the 0.035 ms which 500 entities with other images cost more in the main pass, for one more shader to compile for each material. Not tried |
+| A fourth shader, for other images with the same material values | It would save up to half of the 0.035 ms which 500 entities with other images cost more in the main pass, for one more shader to compile for each material. Not tried |
 | Baking everything which can be | A material of one image file would take three times the memory, and could be coarser |
 | One shader which culls copies in the editor and entities in Bevy | It took 30 registers instead of 20, and 2.5 µs more in the palace, where nothing has places. They are two now |
 | Entities as outer places of [places in places](./drawing.md#places-in-places) | Many equal forests would be one view. But places of a graph have one scale and entities three, each value would need a block of its own in the culling, and there are few entities with that many copies |

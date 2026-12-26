@@ -13,7 +13,7 @@ use godot::{
 };
 use oneiroi::{
     shaders::{
-        BLOCK_CLEARED, BlockArgs, BlockChunks, CLUSTER_COPIES, CLUSTER_WORDS, MOST_SEEN,
+        BLOCK_CLEARED, BlockArgs, BlockSections, CLUSTER_COPIES, CLUSTER_WORDS, MOST_SEEN,
         NO_LINE_ROWS, NO_OUTER, PLACE_WORDS, PLACED_VALUE_WORDS, PLACES_ACROSS, WORKGROUPS_PER_ROW,
         block_clusters, block_list_words, cull_blocks_in_pieces,
     },
@@ -86,12 +86,12 @@ impl Block {
     /// How much a view keeps room for which draws at most `most` of its copies.
     pub fn room(&self, most: u32) -> BlockRoom {
         let (_, rows) = self.rows;
-        let chunks = BlockChunks::of(rows);
+        let sections = BlockSections::of(rows);
         let places = self.places.1.saturating_mul(self.outer.1.max(1));
-        let copies = BlockChunks::room(places, rows, most);
-        let units = places.saturating_mul(chunks.count);
+        let copies = BlockSections::room(places, rows, most);
+        let units = places.saturating_mul(sections.count);
         let units = units.min(copies.saturating_mul(2)).min(MOST_SEEN);
-        let groups = self.groups();
+        let inner_clusters = self.inner_clusters();
         BlockRoom {
             copies,
             units,
@@ -99,22 +99,22 @@ impl Block {
                 .outer
                 .1
                 .max(1)
-                .saturating_mul(groups)
+                .saturating_mul(inner_clusters)
                 .min(MOST_OUTER_SEEN),
             // Each has a copy at least, and every copy of one of them a number.
             opened: units.min(copies).min(u32::MAX / rows.max(1)),
-            clusters: rows.div_ceil(CLUSTER_COPIES) + chunks.count + groups,
+            clusters: rows.div_ceil(CLUSTER_COPIES) + sections.count + inner_clusters,
         }
     }
 
     /// How many units there are in one of the outer places.
     fn inner_units(&self) -> u32 {
-        let chunks = BlockChunks::of(self.rows.1);
-        self.places.1.saturating_mul(chunks.count)
+        let sections = BlockSections::of(self.rows.1);
+        self.places.1.saturating_mul(sections.count)
     }
 
     /// How many times 64 units those are.
-    fn groups(&self) -> u32 {
+    fn inner_clusters(&self) -> u32 {
         self.inner_units().div_ceil(64)
     }
 }
@@ -163,15 +163,15 @@ pub(super) type Passes = [Pass; 8];
 /// The passes for what the camera sees, and then those for the shadows, which share those
 /// for the clusters.
 pub(super) fn passes(rd: &mut Gd<RenderingDevice>) -> Result<[Passes; 2], ShaderError> {
-    let entries = ["cs_clusters", "cs_chunks", "cs_groups"];
-    let [clusters, chunks, groups] =
+    let entries = ["cs_clusters", "cs_sections", "cs_inner"];
+    let [clusters, sections, inner] =
         pipelines::entries_alone(rd, "block clusters", &block_clusters(true)?, entries)?;
     let mut make = |around| {
         let wgsl = cull_blocks_in_pieces(around)?;
         let entries = ["cs_outer", "cs_open", "cs_fit", "cs_spread", "cs_copies"];
         let cull = pipelines::entries_alone(rd, "blocks", &wgsl, entries)?;
         let [outer, open, fit, spread, copies] = cull;
-        Ok([clusters, chunks, groups, outer, open, fit, spread, copies])
+        Ok([clusters, sections, inner, outer, open, fit, spread, copies])
     };
     Ok([make(false)?, make(true)?])
 }
@@ -199,8 +199,8 @@ const BOUND: [&[i32]; 8] = [
 pub(super) enum BlockStep {
     /// Find what is around the block, once.
     Clusters,
-    Chunks,
-    Groups,
+    Sections,
+    InnerClusters,
     Outer,
     Open,
     Fit,
@@ -330,12 +330,12 @@ impl Blocks {
             outer: block.outer.1.max(1),
             inner: block.places.1,
             inner_units: block.inner_units(),
-            inner_groups: block.groups(),
+            inner_clusters: block.inner_clusters(),
             outer_list: block_list_words(room.units, room.copies) as u32,
             outer_room: room.outer,
             opened: room.opened,
             opened_at: *values,
-            chunks: BlockChunks::of(rows),
+            sections: BlockSections::of(rows),
             ..args
         };
         write(rd, self.args, &[args]);
@@ -387,7 +387,7 @@ impl Blocks {
     ) {
         let finds = matches!(
             step,
-            BlockStep::Clusters | BlockStep::Chunks | BlockStep::Groups
+            BlockStep::Clusters | BlockStep::Sections | BlockStep::InnerClusters
         );
         // What was found in another arena is the same: only where the rows are changed.
         if finds && self.found.get() {
@@ -412,10 +412,10 @@ impl Blocks {
         let (_, rows) = block.rows;
         let groups = match step {
             BlockStep::Clusters => rows.div_ceil(CLUSTER_COPIES),
-            BlockStep::Chunks => BlockChunks::of(rows).count.div_ceil(64),
-            BlockStep::Groups => block.groups(),
+            BlockStep::Sections => BlockSections::of(rows).count.div_ceil(64),
+            BlockStep::InnerClusters => block.inner_clusters(),
             BlockStep::Outer => {
-                let looked_at = block.outer.1.max(1).saturating_mul(block.groups());
+                let looked_at = block.outer.1.max(1).saturating_mul(block.inner_clusters());
                 looked_at.div_ceil(64)
             }
             BlockStep::Fit => 1,

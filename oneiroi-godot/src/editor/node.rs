@@ -10,7 +10,7 @@ use oneiroi::{
     graph::NodeId,
     nodes::meta::{Hue, Kind},
 };
-use oneiroi_document::{Document, Host, NEW_PORT, NodeView, PortView, Side};
+use oneiroi_document::{Document, Host, NEW_PORT, NodeInfo, PinInfo, Side};
 
 /// Every pin has the same type for Godot: whether two go together is asked of the
 /// document.
@@ -27,25 +27,25 @@ fn color(hue: Hue) -> Color {
     Color::from_rgba8(r, g, b, 255)
 }
 
-fn pin_color<H: Host>(document: &Document<H>, port: &PortView) -> Color {
+fn pin_color<H: Host>(document: &Document<H>, port: &PinInfo) -> Color {
     let faint = port.optional() && port.name != NEW_PORT;
     let color = color(Kind::text_of(&document.kinds(port)).hue);
     color.with_alpha(if faint { 0.45 } else { 1.0 })
 }
 
 /// The inputs which have to be linked and are not.
-pub fn missing<H: Host>(document: &Document<H>, id: NodeId, view: &NodeView) -> Vec<usize> {
-    let ports = view.inputs.iter().enumerate();
+pub fn missing<H: Host>(document: &Document<H>, id: NodeId, info: &NodeInfo) -> Vec<usize> {
+    let ports = info.inputs.iter().enumerate();
     let missing = ports.filter(|(_, port)| port.required && !document.is_set(id, &port.name));
     missing.map(|(at, _)| at).collect()
 }
 
-/// Makes the rows of `node` as `view` says: the inputs first, then the outputs, as in our
+/// Makes the rows of `node` as `info` says: the inputs first, then the outputs, as in our
 /// own editor. So the port of an input or an output is where it is among them.
 pub fn fill<H: Host>(
     node: &mut Gd<GraphNode>,
     document: &Document<H>,
-    view: &NodeView,
+    info: &NodeInfo,
     missing: &[usize],
     scale: f32,
 ) {
@@ -54,16 +54,16 @@ pub fn fill<H: Host>(
         node.remove_child(&row);
         row.queue_free();
     }
-    node.set_title(&view.title);
+    node.set_title(&info.title);
     // Graphs are laid out for the nodes of our own editor, which are small.
     node.set_custom_minimum_size(Vector2::new(WIDTH * scale, 0.0));
     node.add_theme_constant_override("separation", 0);
-    node.set_tooltip_text(&view.doc);
-    tint(node, document, view, scale);
+    node.set_tooltip_text(&info.doc);
+    tint(node, document, info, scale);
 
     let size = (TEXT * scale).round() as i32;
     let bare = StyleBoxEmpty::new_gd();
-    let mut add = |port: &PortView, tip: String, side: Side, wrong: bool| {
+    let mut add = |port: &PinInfo, tip: String, side: Side, wrong: bool| {
         let mut label = Label::new_alloc();
         label.set_text(match &*port.label {
             "" => &port.name,
@@ -86,7 +86,7 @@ pub fn fill<H: Host>(
         let input = side == Side::Input;
         node.set_slot(row, input, ANY, color, !input, ANY, color);
     };
-    for (at, port) in view.inputs.iter().enumerate() {
+    for (at, port) in info.inputs.iter().enumerate() {
         add(
             port,
             document.input_tip(port),
@@ -94,15 +94,15 @@ pub fn fill<H: Host>(
             missing.contains(&at),
         );
     }
-    for port in &view.outputs {
+    for port in &info.outputs {
         add(port, document.port_tip(port), Side::Output, false);
     }
     node.reset_size();
 }
 
 /// Colors the title like what the node makes.
-fn tint<H: Host>(node: &mut Gd<GraphNode>, document: &Document<H>, view: &NodeView, scale: f32) {
-    let of = view.outputs.first().or(view.inputs.first());
+fn tint<H: Host>(node: &mut Gd<GraphNode>, document: &Document<H>, info: &NodeInfo, scale: f32) {
+    let of = info.outputs.first().or(info.inputs.first());
     let color = of.map_or(color(Hue::Slate), |port| pin_color(document, port));
     for (name, darker) in [("titlebar", 0.65), ("titlebar_selected", 0.45)] {
         node.remove_theme_stylebox_override(name);

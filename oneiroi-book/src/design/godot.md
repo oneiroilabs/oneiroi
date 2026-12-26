@@ -83,7 +83,7 @@ the ones of our renderer. What differs is how their result gets to a draw.
   buffer. Words are in `rgba16uint` images, two to a texel, since Godot refuses to share
   images of 32 bit integers with its materials. The arena has such an image next to it,
   and only the values which are drawn and changed are copied over, on the device.
-- **Constants of materials are uniforms**, so dragging one does not compile anything.
+- **Material values are uniforms**, so dragging one does not compile anything.
   Shaders are shared by all surfaces of a type whose materials are built the same.
 - **Two instances for each surface.** Godot draws an instance with the same vertices in
   the camera and in shadow maps, but what the camera does not see still throws
@@ -97,10 +97,10 @@ the ones of our renderer. What differs is how their result gets to a draw.
   20.7 ms if everything is as fine as its closest part has to be
   (`benchmarks/godot.md`).
 - **Copies which are [places of a block](./drawing.md#places-of-a-block) stay that.** The
-  passes of our renderer find which chunks of the block are seen in which place, and which
+  passes of our renderer find which sections of the block are seen in which place, and which
   copies stay of those. Then they differ:
   - A material can't bind one more buffer, and one more branch in `cs_pieces` crashed the
-    driver of AMD before. So the view writes a place for each chunk which is seen into a
+    driver of AMD before. So the view writes a place for each section which is seen into a
     table and an image of its own, laid out as those of
     [values which look alike](#graphs-in-scenes) are. Whatever comes after the
     culling takes them for such places and knows nothing of blocks: no shader of a surface
@@ -200,13 +200,13 @@ other graph uses.
   shapes are, as entities are in Bevy
   (Design > Bevy > Many entities). A table says where each is and which surface it
   shows, the passes read it as a buffer and the vertex shader as an image. Moving nodes
-  only writes the table. A group has room for as many pieces as one surface may have, and
+  only writes the table. A draw group has room for as many pieces as one surface may have, and
   values of very different sizes are not put together, since each place has room for the
   largest.
-- **The constants of materials are gathered on the device.** A material of Godot reads no
-  buffers, so a compute pass copies the constants of each look into an image of the group,
+- **Material values are gathered on the device.** A material of Godot reads no
+  buffers, so a compute pass copies the values of each material into an image of the draw group,
   one behind the other: a pixel reads two texels for each, and nothing has to say where they
-  are. It runs when a constant changes, and nothing goes through the CPU.
+  are. It runs when a value changes, and nothing goes through the CPU.
 - **Images are textures of the project**, by the path a texture node names, relative to
   `res://`. So they are imported, compressed, get mips and are packed into a game like all
   others, and follow when their file changes. Another thread loads them, and until then
@@ -220,7 +220,7 @@ other graph uses.
   draw of its own, since its points are found for where it is.
 - **There is room for as many copies as there can be points.** The recipe on the CPU says
   so (`DistributeRecipe::most_points`), up to 2^17 for the camera and 2^16 for the shadows.
-  Where more are wanted, the device leaves out points of the finest levels far away until
+  Where more are wanted, the device leaves out points of the finest tiers far away until
   they fit. It takes a few frames to find that, so the passes run for 24 frames after the
   last change, also in the editor, which else would not draw them.
 - **Lines are drawn without any pass.** Curves and circles have no detail to choose, so the
@@ -274,7 +274,7 @@ to the front, only a library does.
   property. Taking back one in a graph which is not open opens it, as in our editor.
 - **Curves are drawn in the inspector,** where an input takes one: a property which is a list of
   points, with an editor of its own. A drag is one edit a frame and one step to take back.
-  Where its points are and what a click does is in `oneiroi-document` (`CurveView`), so it is
+  Where its points are and what a click does is in `oneiroi-document` (`CurveInfo`), so it is
   the same as in our own editor. Reverting takes the curve away.
 - **The inspector never asks the document.** It asks for every property a few times each second,
   also after another graph was opened. When it asked the editor, that opened
@@ -339,7 +339,7 @@ where it is.
 ## Clicking a surface
 
 Only the device knows where a surface is: patches with their steps, displaced and scattered.
-So the device finds what is under the mouse too. For each group of nodes which are drawn as
+So the device finds what is under the mouse too. For each draw group, nodes which are drawn as
 one, a pass runs over the pieces which are drawn right now, works out their points with the
 same functions as the vertex shader, and tests the triangles against the point which was
 clicked. What is hit is what is seen: with the same detail, without back faces which are not
@@ -357,7 +357,7 @@ Nothing else which is drawn is read back, and this needs a reason, as we have
 - Nothing waits for it. Godot copies the words within the frame and hands them over some
   frames later, and the selection changes then.
 
-As the RDNA Performance Guide says, all groups are tested side by side with a single barrier
+As the RDNA Performance Guide says, all draw groups are tested side by side with a single barrier
 after the counts, and each size of pieces fills its own workgroups, so hardly any threads are empty.
 
 The device hands its answer to an object of Godot. A closure of ours stayed with the device if
@@ -475,7 +475,7 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | Writing the points of all pieces into a mesh | Fills memory with what the vertex shader computes from a few words |
 | Shadows as fine as the closest part of a surface needs | One view without perspective around all of it, which needed no other passes. Fine for a sphere, but the palace had 16 times the triangles in shadow maps it has on screen, and the meadow took 23 ms |
 | Shadows as exact as what is seen, half a pixel | It takes 47 % more triangles in the meadow and 0.7 to 0.9 ms (`benchmarks/godot.md`). At a pixel the shadow of a sphere on a flat floor has faint corners (0.44 % of the pixels differ from Godot's sphere, 0.34 % at half a pixel). The fence looks the same, in the palace 0.06 % of the pixels change. `SHADOW_ERROR` in `draw.rs` sets it |
-| A table of where the constants of each look start | As on wgpu, where a pixel reads them right where the graph left them. In Godot they have to be in an image anyway, and a pixel would read a third texel for each constant |
+| A table of where the values of each material start | As on wgpu, where a pixel reads them right where the graph left them. In Godot they have to be in an image anyway, and a pixel would read a third texel for each constant |
 | Hiding what the camera does not see in the shadow maps too | Shadows of what is behind the camera would vanish |
 | Two instances of Godot for each node | 500 spheres took 17 ms, and 1.2 ms as meshes of Godot: 7500 draws, and 5 ms on the CPU |
 | The place of a node in the transform of its piece in the MultiMesh | A pass could write them there, but that is 48 bytes for each piece instead of 56 for each node. It would not help motion vectors either: which piece is at which index changes with the camera |
@@ -483,5 +483,5 @@ not show there. Where barriers go is tested with the plan, in `oneiroi_core::dev
 | A shader without the table for a node which is alone | It would save the meadow these 4 % and 5 % of Detail. But a second node which looks the same would need another shader, compiled while someone places it |
 | Saving every parameter, also one which was not set | A default which changes in the graph would never reach a scene. Godot does this for properties it has no default of, so those which are not set are only shown and not saved |
 | Room for all copies which are kept as places | As others have it. A forest of 20 by 20 trees has 3.2 million copies, and room for each takes about 100 bytes, for the camera and again for the shadows |
-| Which chunk a piece is of, and its place found by the vertex shader | It would read three rows for each corner instead of two, from two images, and `cs_pieces` would need a third way to find a row |
+| Which section a piece is of, and its place found by the vertex shader | It would read three rows for each corner instead of two, from two images, and `cs_pieces` would need a third way to find a row |
 | Libraries imported by Godot, like images | An import is a copy in a format of Godot, made for what is slow to read. Reading a graph is not, and the editor has to write the same file |

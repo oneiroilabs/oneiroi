@@ -15,30 +15,30 @@ fn cs_rows(
 
 var<workgroup> units: array<Cluster, 64>;
 
-// Puts a cluster around each 64 inner units, behind those of the chunks.
+// Puts a cluster around each 64 inner units, behind those of the sections.
 @compute @workgroup_size(64)
-fn cs_groups(
+fn cs_inner(
     @builtin(workgroup_id) id: vec3<u32>,
     @builtin(local_invocation_index) lane: u32,
 ) {
-    let group = id.x + id.y * WORKGROUPS_PER_ROW;
-    if (group >= args.inner_groups) {
+    let cluster = id.x + id.y * WORKGROUPS_PER_ROW;
+    if (cluster >= args.inner_clusters) {
         return;
     }
-    let unit = group * 64u + lane;
+    let unit = cluster * 64u + lane;
     var around = Cluster(vec3<f32>(0.0), -1.0, 0.0);
     if (unit < args.inner_units) {
-        let inner = unit / args.chunks.count;
-        let chunk = unit - inner * args.chunks.count;
+        let inner = unit / args.sections.count;
+        let section = unit - inner * args.sections.count;
         let place = row_at(args.places_offset + inner * ROW_WORDS).transform;
-        around = cluster_at(clusters[args.clusters + chunk], place);
+        around = cluster_at(clusters[args.clusters + section], place);
     }
     units[lane] = around;
     workgroupBarrier();
     if (lane != 0u) {
         return;
     }
-    let at = args.clusters + args.chunks.count + group;
+    let at = args.clusters + args.sections.count + cluster;
     var low = vec3<f32>(3e38);
     var high = vec3<f32>(-3e38);
     var largest = -1.0;

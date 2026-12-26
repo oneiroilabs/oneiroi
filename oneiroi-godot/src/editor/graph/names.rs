@@ -448,12 +448,12 @@ impl OneiroiGraphEditor {
             let row = row.try_cast::<Control>();
             row.is_ok_and(|row| row.get_rect().contains_point(at))
         });
-        let view = &shown.view;
+        let info = &shown.info;
         let subject = match row {
             Some(row) => {
-                let (side, port) = match row.checked_sub(view.inputs.len()) {
-                    None => (Side::Input, view.inputs.get(row)),
-                    Some(row) => (Side::Output, view.outputs.get(row)),
+                let (side, port) = match row.checked_sub(info.inputs.len()) {
+                    None => (Side::Input, info.inputs.get(row)),
+                    Some(row) => (Side::Output, info.outputs.get(row)),
                 };
                 port.and_then(|port| Subject::of_pin(document, id, side, &port.name))
             }
@@ -590,10 +590,10 @@ impl OneiroiGraphEditor {
         let (name, doc) = self.subject.text(document);
         let called = match &self.subject {
             Subject::Pin(node, side, port) => {
-                let view = document.view(*node);
-                let ports = view.map(|view| match side {
-                    Side::Input => &view.inputs,
-                    Side::Output => &view.outputs,
+                let info = document.info(*node);
+                let ports = info.map(|info| match side {
+                    Side::Input => &info.inputs,
+                    Side::Output => &info.outputs,
                 });
                 let mut ports = ports.into_iter().flatten();
                 let port = ports.find(|other| other.name == *port);

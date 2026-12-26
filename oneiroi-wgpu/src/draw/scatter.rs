@@ -27,7 +27,7 @@ use crate::background::PipelineCache;
 /// What is drawn of points spread over a shape with a shape put on each:
 /// the elements they are spread over, each with its recipe, and the shape
 /// on them. The copies are made for every view anew, as
-/// many as can be seen from there, and never more than `budget`.
+/// many as can be seen from there, and never more than `room`.
 #[derive(Debug, Clone, Copy)]
 pub struct Scattered<'a> {
     /// How the surface the points are spread over is drawn, which says how
@@ -41,9 +41,9 @@ pub struct Scattered<'a> {
     /// How many copies a view makes at most, a row for every group of
     /// the shape each. Where more would be seen, points are left out
     /// further away, see `fade`.
-    pub budget: u32,
-    /// How many pixels apart the points of a level of their tree are
-    /// where the level is gone. The GPU raises it where the budget runs
+    pub room: u32,
+    /// How many pixels apart the points of a tier of their tree are
+    /// where the tier is gone. The GPU raises it where the room runs
     /// out, and lowers it back once there is room.
     pub fade: f32,
     /// Copies smaller than this many pixels across are left out.
@@ -54,11 +54,11 @@ pub struct Scattered<'a> {
 const ROW_WORDS: u32 = <CopyRow as DataType>::INFO.words;
 
 /// How many rows a view has room for: a whole number of copies of `groups`
-/// rows each within `budget`, and fewer of a shape whose groups have many
+/// rows each within `room`, and fewer of a shape whose groups have many
 /// patches, up to `slots`: each of them can have a record of the LOD prepass. The generator fades points until they fit.
-fn scattered_rows(budget: u32, groups: u32, slots: u32) -> u32 {
+fn scattered_rows(room: u32, groups: u32, slots: u32) -> u32 {
     let groups = groups.max(1);
-    budget.min(MOST_LOOKED_AT / slots.max(1)) / groups * groups
+    room.min(MOST_LOOKED_AT / slots.max(1)) / groups * groups
 }
 
 /// How large the lists of the work are, for `capacity` rows.
@@ -229,7 +229,7 @@ impl DrawStage {
         scattered: &Scattered<'_>,
     ) -> (wgpu::Buffer, Location) {
         let shape = &scattered.shape;
-        let capacity = scattered_rows(scattered.budget, shape.spheres.len() as u32, shape.slots);
+        let capacity = scattered_rows(scattered.room, shape.spheres.len() as u32, shape.slots);
         let scattering = self.views[preparing.index]
             .scattering
             .get_or_insert_with(|| Scattering::new(preparing.device));
@@ -338,20 +338,20 @@ mod tests {
     use super::*;
 
     /// Every patch of a view can be looked at however many the shape on the
-    /// points has, and a simple shape keeps all of its budget.
+    /// points has, and a simple shape keeps all of its room.
     #[test]
     fn copies_of_any_shape_can_be_looked_at() {
-        let budget = 1 << 18;
+        let room = 1 << 18;
         for slots in [1, 2, 3, 19, 64, 1000] {
             for groups in [1, 3, 7] {
-                let rows = scattered_rows(budget, groups, slots);
-                assert!(rows > 0 && rows <= budget && rows.is_multiple_of(groups));
+                let rows = scattered_rows(room, groups, slots);
+                assert!(rows > 0 && rows <= room && rows.is_multiple_of(groups));
                 assert!(
                     rows * slots <= MOST_LOOKED_AT,
                     "{slots} patches: {rows} rows"
                 );
             }
         }
-        assert_eq!(scattered_rows(budget, 1, 3), budget);
+        assert_eq!(scattered_rows(room, 1, 3), room);
     }
 }

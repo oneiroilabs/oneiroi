@@ -3,7 +3,7 @@
 //! The LOD prepass finds the slice of every patch in a table behind its
 //! records and sorts it into the batch of that slice, and every batch is one
 //! draw. Slices share a batch if they have the same pipeline, images and
-//! constants, see [`DrawBatch`].
+//! values, see [`DrawBatch`].
 
 use std::ops::Range;
 
@@ -14,7 +14,7 @@ use super::{
     DrawStage,
     bound::Bound,
     material::{
-        CONSTANT_REF_BYTES, ConstantRef, MaterialRead, UsedMaterial, ViewMaterial, image_slots,
+        MaterialRead, UsedMaterial, VALUE_REF_BYTES, ValueRef, ViewMaterial, image_slots,
         page_slots,
     },
     pipelines::{Kind, MaterialKey, Pass},
@@ -38,15 +38,15 @@ pub(super) struct UsedSlice {
 
 /// Slices of a view which are one draw: with the same pipeline (`None` for the
 /// one of the type), the images and pages the draw binds, and where its
-/// constants are in the table.
+/// values are in the table.
 ///
-/// The constants have to be the same ones, not only alike: what is the same
+/// The values have to be the same ones, not only alike: what is the same
 /// for all pixels of a draw, a GPU loads once, instead of for each of them.
 struct DrawBatch {
     key: Option<MaterialKey>,
     images: Vec<ImageId>,
     pages: Vec<wgpu::Buffer>,
-    constants: Range<u32>,
+    values: Range<u32>,
 }
 
 /// How the slices of a view are drawn this frame: the batches and the slice
@@ -57,9 +57,9 @@ pub(super) struct DrawBatches {
     pub(super) table: Vec<u32>,
     /// How many slices there are.
     slices: u32,
-    /// Where the constants of all batches are, see
+    /// Where the values of all batches are, see
     /// [`MATERIAL_BINDING`], each batch's where a binding may start.
-    constants: Vec<ConstantRef>,
+    values: Vec<ValueRef>,
 }
 
 impl DrawBatches {
@@ -100,12 +100,12 @@ pub(super) struct BatchBindKey {
     read: Option<BatchRead>,
 }
 
-/// What a batch reads its constants and images from.
+/// What a batch reads its values and images from.
 #[derive(PartialEq)]
 struct BatchRead {
     material: MaterialRead,
     /// Which of the table are its own.
-    constants: Range<u32>,
+    values: Range<u32>,
 }
 
 impl DrawStage {
@@ -180,21 +180,21 @@ impl DrawStage {
             .collect();
         let access = self.image_access(device);
         self.pages.room = page_count(device);
-        // Where a binding of the table may start, in constants.
+        // Where a binding of the table may start, in values.
         let align = (device.limits().min_storage_buffer_offset_alignment as usize)
-            .div_ceil(CONSTANT_REF_BYTES as usize)
+            .div_ceil(VALUE_REF_BYTES as usize)
             .max(1);
         let all = &mut self.pages;
         let mut batches = DrawBatches {
             draws: Vec::new(),
             table: Vec::with_capacity(keys.len() * 2),
             slices: keys.len() as u32,
-            constants: Vec::new(),
+            values: Vec::new(),
         };
-        let (mut pages, mut constants) = (Vec::new(), Vec::new());
+        let (mut pages, mut values) = (Vec::new(), Vec::new());
         for (slice, key) in self.slices[index].iter().zip(keys) {
             let material = slice.material.as_ref();
-            // What reads no constants: the type's own pipeline, and the
+            // What reads no values: the type's own pipeline, and the
             // depth every opaque material shares.
             let reads = key.is_some_and(|key| key.reads_material());
             let images = match (access, material) {
@@ -202,39 +202,36 @@ impl DrawStage {
                 _ => Vec::new(),
             };
             pages.clear();
-            constants.clear();
+            values.clear();
             let read = match (reads, material) {
-                (true, Some(material)) => {
-                    material.constant_refs(access, all, &mut pages, &mut constants)
-                }
+                (true, Some(material)) => material.value_refs(access, all, &mut pages, &mut values),
                 _ => true,
             };
             let found = batches.draws.iter().position(|batch| {
                 batch.key == key
                     && batch.images == images
                     && batch.pages == pages
-                    && batches.constants
-                        [batch.constants.start as usize..batch.constants.end as usize]
-                        == constants[..]
+                    && batches.values[batch.values.start as usize..batch.values.end as usize]
+                        == values[..]
             });
             let batch = match found {
                 Some(batch) => batch,
-                // Constants in more pages than a draw binds.
+                // Values in more pages than a draw binds.
                 None if !read => own_batch(&mut batches.draws),
                 None if (batches.draws.len() as u32) < LOD_MAX_BATCHES => {
-                    let start = batches.constants.len().next_multiple_of(align);
-                    batches.constants.resize(start, [0; 4]);
-                    batches.constants.extend_from_slice(&constants);
-                    let end = batches.constants.len();
+                    let start = batches.values.len().next_multiple_of(align);
+                    batches.values.resize(start, [0; 4]);
+                    batches.values.extend_from_slice(&values);
+                    let end = batches.values.len();
                     // A binding holds at least one.
                     if end == start {
-                        batches.constants.push([0; 4]);
+                        batches.values.push([0; 4]);
                     }
                     batches.draws.push(DrawBatch {
                         key,
                         images,
                         pages: pages.clone(),
-                        constants: start as u32..end as u32,
+                        values: start as u32..end as u32,
                     });
                     batches.draws.len() - 1
                 }
@@ -249,7 +246,7 @@ impl DrawStage {
 
     /// The draws of the batches of view `index`, `entries` the bindings it
     /// has without a material and `base` what they were made for. Where
-    /// the constants of its slices are is written into its table.
+    /// the values of its slices are is written into its table.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn batch_draws(
         &mut self,
@@ -265,7 +262,7 @@ impl DrawStage {
             .images
             .get_or_insert_with(|| Images::new(device, queue))
             .access();
-        let table = self.write_table(index, device, queue, batches.constants.clone());
+        let table = self.write_table(index, device, queue, batches.values.clone());
         let images = self.images.as_ref().expect("made above");
         let slot = &mut self.views[index];
         let own = base.pipeline;
@@ -282,7 +279,7 @@ impl DrawStage {
                 key,
                 images: slots,
                 pages,
-                constants: range,
+                values: range,
             } = batch;
             let block = at as u64 * LOD_BATCH_WORDS * 4;
             let reads = key.is_some_and(|key| key.reads_material());
@@ -306,7 +303,7 @@ impl DrawStage {
                         images: slots.clone(),
                         version: images.version(),
                     },
-                    constants: range.clone(),
+                    values: range.clone(),
                 }),
             };
             let bind_group = bound.get(bind_key, &mut self.bind_groups, |_| {
@@ -330,9 +327,9 @@ impl DrawStage {
                         binding: MATERIAL_BINDING,
                         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                             buffer: &table,
-                            offset: u64::from(range.start) * CONSTANT_REF_BYTES,
+                            offset: u64::from(range.start) * VALUE_REF_BYTES,
                             size: wgpu::BufferSize::new(
-                                u64::from((range.end - range.start).max(1)) * CONSTANT_REF_BYTES,
+                                u64::from((range.end - range.start).max(1)) * VALUE_REF_BYTES,
                             ),
                         }),
                     });
@@ -367,7 +364,7 @@ fn own_batch(batches: &mut Vec<DrawBatch>) -> usize {
                 key: None,
                 images: Vec::new(),
                 pages: Vec::new(),
-                constants: 0..0,
+                values: 0..0,
             });
             batches.len() - 1
         }

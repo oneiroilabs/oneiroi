@@ -19,8 +19,8 @@ pub const PIECES: &str = "pieces";
 pub const PLACES: &str = "places";
 /// The rows of copies on points, see [`Scatter`](super::scatter::Scatter).
 pub const ROWS: &str = "rows";
-/// The constants of the material, see [`Looks`](super::looks::Looks).
-pub const CONSTANTS: &str = "constants";
+/// The values of the material, see [`OwnValues`](super::own_values::OwnValues).
+pub const VALUES: &str = "values";
 
 /// The parameter for image `image` of a material as sampler `sampler` reads it: how an
 /// image is read is part of the parameter in Godot.
@@ -35,7 +35,7 @@ const NAMES: [(&str, &str); 7] = [
     ("_group_0_binding_14_fs", WORDS),
     ("_group_0_binding_11_fs", PIECES),
     ("_group_0_binding_15_fs", PLACES),
-    ("_group_0_binding_16_fs", CONSTANTS),
+    ("_group_0_binding_16_fs", VALUES),
     ("_group_0_binding_17_fs", ROWS),
 ];
 
@@ -55,7 +55,7 @@ pub struct Material<'a> {
     /// `fn material(input: MaterialInput) -> MaterialSurface` and what it calls.
     pub wgsl: &'a str,
     pub settings: MaterialSettings,
-    pub constants: usize,
+    pub values: usize,
     pub textures: &'a [TextureDecl],
 }
 
@@ -117,7 +117,7 @@ impl<'a> From<&'a ItemMaterial> for Material<'a> {
         Self {
             wgsl: &material.wgsl,
             settings: material.settings,
-            constants: material.constants.len(),
+            values: material.values.len(),
             textures: &material.textures,
         }
     }
@@ -133,21 +133,21 @@ pub fn of(
     shadows: bool,
 ) -> Result<String, ShaderError> {
     let plain = default_material();
-    let mut look = match material {
+    let mut drawn = match material {
         Some(material) if !shadows || material.settings.alpha_mode == AlphaMode::Mask => {
             Material::from(material)
         }
         _ => Material {
             wgsl: &plain.wgsl,
             settings: plain.settings,
-            constants: 0,
+            values: 0,
             textures: &[],
         },
     };
     if shadows {
-        look.settings.faces = Faces::Both;
+        drawn.settings.faces = Faces::Both;
     }
-    spatial(drawable, rows, &look)
+    spatial(drawable, rows, &drawn)
 }
 
 /// The spatial shader which draws `drawable` with `material`.
@@ -178,10 +178,10 @@ pub fn spatial(
     ALPHA_SCISSOR_THRESHOLD = surface.alpha_cutoff;"
         }
     };
-    let constants = match material.constants {
+    let values = match material.values {
         0 => String::new(),
         _ => {
-            format!("uniform usampler2D {CONSTANTS} : filter_nearest, repeat_disable;\n")
+            format!("uniform usampler2D {VALUES} : filter_nearest, repeat_disable;\n")
         }
     };
     let (images, _) = material.images();
@@ -198,7 +198,7 @@ render_mode {faces}, skip_vertex_transform, diffuse_burley{light};
 uniform usampler2D {WORDS} : filter_nearest, repeat_disable;
 uniform usampler2D {PIECES} : filter_nearest, repeat_disable;
 uniform sampler2D {PLACES} : filter_nearest, repeat_disable;
-{own_rows}{constants}{images}
+{own_rows}{values}{images}
 varying vec3 at_world;
 varying vec3 at_rest;
 varying vec3 at_rest_normal;
@@ -206,7 +206,7 @@ varying vec2 at_uv;
 varying vec2 at_meters;
 varying flat vec3 at_origin;
 varying flat uint at_number;
-varying flat uint at_look;
+varying flat uint at_own;
 
 {functions}
 void vertex() {{
@@ -230,7 +230,7 @@ void vertex() {{
     at_meters = point.meters;
     at_origin = (MODEL_MATRIX * vec4(point.origin, 1.0)).xyz;
     at_number = point.instance_0;
-    at_look = point.look;
+    at_own = point.own;
 }}
 
 void fragment() {{
@@ -268,17 +268,17 @@ fn functions(
     let _ = writeln!(
         wgsl,
         "{MATERIAL_INTERFACE}
-@group(0) @binding(16) var constants_image: texture_2d<u32>;
+@group(0) @binding(16) var values_image: texture_2d<u32>;
 
 // Which of the values a pixel is of, and an image: only Godot has them.
-fn material_look() -> u32 {{
+fn material_own() -> u32 {{
     return 0u;
 }}
 
-fn material_constant(index: u32) -> vec4<f32> {{
-    let texel = (material_look() * {constants}u + index) * 2u;
-    let a = textureLoad(constants_image, vec2<u32>(texel % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
-    let b = textureLoad(constants_image, vec2<u32>((texel + 1u) % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
+fn material_value(index: u32) -> vec4<f32> {{
+    let texel = (material_own() * {values}u + index) * 2u;
+    let a = textureLoad(values_image, vec2<u32>(texel % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
+    let b = textureLoad(values_image, vec2<u32>((texel + 1u) % PIECE_WIDTH, texel / PIECE_WIDTH), 0);
     return bitcast<vec4<f32>>(vec4<u32>(a.xz | (a.yw << vec2<u32>(16u)), b.xz | (b.yw << vec2<u32>(16u))));
 }}
 
@@ -298,12 +298,12 @@ fn fs_main(@location(0) @interpolate(flat) at: vec4<u32>) -> @location(0) vec4<f
     var input: MaterialInput;
     input.world_position =
         point.position.xyz + point.world + point.normal + point.rest + point.rest_normal + point.origin;
-    input.uv_meters = vec3<f32>(point.uv, f32(point.instance + point.look));
+    input.uv_meters = vec3<f32>(point.uv, f32(point.instance + point.own));
     input.surface_uv = vec3<f32>(point.meters, 0.0);
     return vec4<f32>(material(input).base_color, 1.0);
 }}",
         material.wgsl,
-        constants = material.constants,
+        values = material.values,
     );
     let (_, sample) = material.images();
     translate(&wgsl, &sample).map_err(|message| ShaderError::Invalid {
@@ -381,8 +381,8 @@ fn godot(glsl: &str, sample: &str) -> Result<String, String> {
         }
         let own = [
             (
-                "uint material_look(",
-                "uint material_look() {\n    return at_look;\n}",
+                "uint material_own(",
+                "uint material_own() {\n    return at_own;\n}",
             ),
             ("vec4 material_sample(", sample),
         ];
@@ -542,7 +542,7 @@ mod tests {
         let material = Material {
             wgsl: &standard.wgsl,
             settings,
-            constants: standard.constants.len(),
+            values: standard.values.len(),
             textures: &[],
         };
         let mut surfaces = 0;
@@ -559,7 +559,7 @@ mod tests {
                 ] {
                     assert!(!code.contains(wrong), "{}: {wrong}", drawable.ty.name);
                 }
-                assert!(code.contains("texelFetch(constants, "));
+                assert!(code.contains("texelFetch(values, "));
                 assert_eq!(code.contains("texelFetch(rows, "), rows == PieceRows::View);
             }
         }

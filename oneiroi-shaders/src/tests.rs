@@ -188,11 +188,11 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
     let material = standard_material(&MaterialSettings::default());
     let material = DrawMaterial {
         wgsl: &material.wgsl,
-        constants: material.constants.len() as u32,
+        values: material.values.len() as u32,
         textures: material.textures.len() as u32,
         settings: MaterialSettings::default(),
         images: Images::Slots,
-        looks: Looks::Same,
+        own_values: OwnValues::Same,
         host: None,
     };
     let instances = Drawable {
@@ -274,12 +274,12 @@ fn arguments_are_laid_out_as_the_shaders_read_them() {
             outer,
             inner,
             inner_units,
-            inner_groups,
+            inner_clusters,
             outer_list,
             outer_room,
             opened,
             opened_at,
-            chunks;
+            sections;
             _padding,
             _rest
         }
@@ -343,11 +343,11 @@ fn host_light(base_color: vec3<f32>, metallic: f32, perceptual_roughness: f32,
         let material = standard_material(&settings);
         let material = DrawMaterial {
             wgsl: &material.wgsl,
-            constants: material.constants.len() as u32,
+            values: material.values.len() as u32,
             textures: material.textures.len() as u32,
             settings,
             images,
-            looks: Looks::Same,
+            own_values: OwnValues::Same,
             host: Some(host),
         };
         // Validated as it is made.
@@ -427,25 +427,27 @@ fn shares_find_the_place_of_every_copy() {
 /// A row which had no turn would be a copy no far block ever has, and one with two would
 /// be drawn twice.
 #[test]
-fn every_row_of_a_chunk_has_one_turn_to_stay() {
+fn every_row_of_a_section_has_one_turn_to_stay() {
     for rows in [1, 50, 64, 65, 810, 1680, 2048, 2049, 2520, 4681, 100_000] {
-        let chunks = BlockChunks::of(rows);
-        assert!(chunks.rows <= BlockChunks::MOST && chunks.rows.is_multiple_of(CLUSTER_COPIES));
-        assert!(chunks.count * chunks.rows >= rows);
+        let sections = BlockSections::of(rows);
         assert!(
-            (chunks.count - 1) * chunks.rows < rows,
+            sections.rows <= BlockSections::MOST && sections.rows.is_multiple_of(CLUSTER_COPIES)
+        );
+        assert!(sections.count * sections.rows >= rows);
+        assert!(
+            (sections.count - 1) * sections.rows < rows,
             "{rows}: none is empty"
         );
-        let mut turns = vec![None; chunks.rows as usize];
-        for row in 0..chunks.rows {
-            let turn = row * chunks.step % chunks.rows;
+        let mut turns = vec![None; sections.rows as usize];
+        for row in 0..sections.rows {
+            let turn = row * sections.step % sections.rows;
             assert_eq!(turns[turn as usize].replace(row), None, "{rows}");
-            assert_eq!(turn * chunks.step_back % chunks.rows, row, "{rows}");
+            assert_eq!(turn * sections.step_back % sections.rows, row, "{rows}");
         }
-        // Whichever part stays is from all over the chunk: no gap is much longer than
+        // Whichever part stays is from all over the section: no gap is much longer than
         // the others are.
         for part in [4, 16, 64] {
-            let mut stay: Vec<_> = turns[..(chunks.rows / part) as usize]
+            let mut stay: Vec<_> = turns[..(sections.rows / part) as usize]
                 .iter()
                 .flatten()
                 .collect();

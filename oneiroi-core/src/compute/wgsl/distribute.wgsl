@@ -18,7 +18,7 @@ struct DistributeId {
     group: u32,
     element: u32,
     base: vec3<u32>,
-    level: u32,
+    tier: u32,
     cell: vec3<u32>,
 }
 
@@ -32,13 +32,13 @@ struct DistributeMeasure {
     extent: vec3<f32>,
     // How many cells its base grid has along each parameter.
     base: vec3<u32>,
-    // How deep its tree goes, and how much of the deepest level is kept.
+    // How deep its tree goes, and how much of the deepest tier is kept.
     deepest: u32,
     fraction: f32,
 }
 
 const DISTRIBUTE_STEP: f32 = 1e-3;
-const DISTRIBUTE_MAX_LEVEL: u32 = 16u;
+const DISTRIBUTE_MAX_TIER: u32 = 16u;
 const DISTRIBUTE_MAX_BASE: u32 = 256u;
 const DISTRIBUTE_INTERVALS: u32 = 4u;
 
@@ -54,7 +54,7 @@ fn distribute_hash(id: DistributeId, seed: u32) -> u32 {
     hash = distribute_mix(hash, id.base.x);
     hash = distribute_mix(hash, id.base.y);
     hash = distribute_mix(hash, id.base.z);
-    hash = distribute_mix(hash, id.level);
+    hash = distribute_mix(hash, id.tier);
     hash = distribute_mix(hash, id.cell.x);
     hash = distribute_mix(hash, id.cell.y);
     hash = distribute_mix(hash, id.cell.z);
@@ -107,7 +107,7 @@ fn distribute_gauss(index: u32) -> vec2<f32> {
     return vec2<f32>((f32(interval) + at) / f32(DISTRIBUTE_INTERVALS), weight / f32(DISTRIBUTE_INTERVALS));
 }
 
-// How many candidates of the deepest level are kept, and how deep the
+// How many candidates of the deepest tier are kept, and how deep the
 // tree goes, for `wanted` candidates in a cell of the base grid.
 fn distribute_depth(measure: ptr<function, DistributeMeasure>, wanted: f32) {
     if (wanted <= 1.0) {
@@ -116,13 +116,13 @@ fn distribute_depth(measure: ptr<function, DistributeMeasure>, wanted: f32) {
         return;
     }
     let children = f32(1u << DISTRIBUTE_DIMS);
-    var level = 1u;
+    var tier = 1u;
     var above = 1.0;
-    while (level < DISTRIBUTE_MAX_LEVEL && above * children < wanted) {
-        level += 1u;
+    while (tier < DISTRIBUTE_MAX_TIER && above * children < wanted) {
+        tier += 1u;
         above *= children;
     }
-    (*measure).deepest = level;
+    (*measure).deepest = tier;
     (*measure).fraction = clamp((wanted - above) / (above * (children - 1.0)), 0.0, 1.0);
 }
 
@@ -196,15 +196,15 @@ fn distribute_measure(index: u32, density: f32, strategy: u32, spacing: u32) -> 
     return measure;
 }
 
-// Where in its cell of the base grid the candidate of `cell` at `level` is.
-fn distribute_place(cell: vec3<u32>, level: u32, hash: u32, strategy: u32, jitter: f32) -> vec3<f32> {
-    let size = 1.0 / f32(1u << level);
+// Where in its cell of the base grid the candidate of `cell` at `tier` is.
+fn distribute_place(cell: vec3<u32>, tier: u32, hash: u32, strategy: u32, jitter: f32) -> vec3<f32> {
+    let size = 1.0 / f32(1u << tier);
     var local = vec3<f32>(0.0);
     for (var axis = 0u; axis < DISTRIBUTE_DIMS; axis++) {
         let corner = f32(cell[axis]) * size;
         let random = distribute_unit(pcg(hash ^ (2u + axis)));
         if (strategy == Strategy_Random) {
-            if (level == 0u) {
+            if (tier == 0u) {
                 local[axis] = random;
             } else {
                 local[axis] = f32(cell[axis] >> 1u) * size * 2.0 + random * size * 2.0;
@@ -236,7 +236,7 @@ fn distribute_candidate(
     jitter: f32,
 ) -> DistributeCandidate {
     var candidate = DistributeCandidate(false, 0u, vec3<f32>(0.0));
-    if (id.level > 0u) {
+    if (id.tier > 0u) {
         // The first child of a cell has the place of its parent.
         var first = true;
         for (var axis = 0u; axis < DISTRIBUTE_DIMS; axis++) {
@@ -247,10 +247,10 @@ fn distribute_candidate(
         }
     }
     let hash = distribute_hash(id, seed);
-    if (id.level == measure.deepest && distribute_unit(pcg(hash ^ 1u)) >= measure.fraction) {
+    if (id.tier == measure.deepest && distribute_unit(pcg(hash ^ 1u)) >= measure.fraction) {
         return candidate;
     }
-    let local = distribute_place(id.cell, id.level, hash, strategy, jitter);
+    let local = distribute_place(id.cell, id.tier, hash, strategy, jitter);
     var p = vec3<f32>(0.0);
     for (var axis = 0u; axis < DISTRIBUTE_DIMS; axis++) {
         p[axis] = clamp((f32(id.base[axis]) + local[axis]) / f32(measure.base[axis]), 0.0, 1.0);

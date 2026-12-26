@@ -5,7 +5,7 @@ use oneiroi_graph::{GraphParam, Input, NodeId, NodeKind};
 
 use crate::{
     Host, NEW_PORT, PinType, Side,
-    view::{name_after, unique},
+    info::{name_after, unique},
 };
 
 use super::Document;
@@ -47,7 +47,7 @@ impl<H: Host> Document<H> {
         between.chain(ends).collect()
     }
 
-    /// Moves part `port` of join `node` up (`-1`) or down (`1`) among them.
+    /// Moves member `port` of join `node` up (`-1`) or down (`1`) among them.
     pub fn move_input(&mut self, node: NodeId, port: &str, by: isize) {
         let Ok(from) = port.parse::<usize>() else {
             return;
@@ -73,8 +73,8 @@ impl<H: Host> Document<H> {
     /// copies.
     fn link(&self, from: NodeId, output: &str, to: NodeId, input: &str) -> Option<bool> {
         let port = |id, name: &str, outputs: bool| {
-            let view = self.view(id)?;
-            let ports = if outputs { &view.outputs } else { &view.inputs };
+            let info = self.info(id)?;
+            let ports = if outputs { &info.outputs } else { &info.inputs };
             ports.iter().find(|port| port.name == name)
         };
         let (source, target) = (port(from, output, true)?, port(to, input, false)?);
@@ -93,13 +93,13 @@ impl<H: Host> Document<H> {
             PinType::Unknown => true,
         };
         let converts = |found: &TypeInfo| self.registry.conversion(found, takes).is_some();
-        let several = source.parts.len() > 1;
+        let several = source.members.len() > 1;
         match source.ty {
             PinType::Exact(found) if !takes(&found) => {
                 converts(&found).then_some(found.prototype.is_some())
             }
             _ if several => {
-                let types = || source.parts.iter().map(|part| &part.ty);
+                let types = || source.members.iter().map(|member| &member.ty);
                 let fits = types().all(|ty| takes(ty) || converts(ty));
                 fits.then(|| types().any(|ty| !takes(ty) && ty.prototype.is_some()))
             }
@@ -126,7 +126,7 @@ impl<H: Host> Document<H> {
                     (_, PortType::Exact(ty)) => Some(ty),
                     (Some(Input::Link { node, output, .. }), PortType::Trait(_)) => {
                         match self.carried(*node, output) {
-                            [part] => Some(part.ty),
+                            [member] => Some(member.ty),
                             _ => None,
                         }
                     }
@@ -163,8 +163,8 @@ impl<H: Host> Document<H> {
             }
             (Some(NodeKind::Input), _) if output == NEW_PORT => {
                 let Some(port) = self
-                    .view(to)
-                    .and_then(|view| view.inputs.iter().find(|p| p.name == input))
+                    .info(to)
+                    .and_then(|info| info.inputs.iter().find(|p| p.name == input))
                     .cloned()
                 else {
                     return false;
