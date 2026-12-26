@@ -1,4 +1,4 @@
-// What every primitive shares, the same as `Frame` on the CPU.
+// What every primitive shares, the same as `PrimitivePose` on the CPU.
 
 // The sine and cosine of `turns` whole turns, where 1 is exactly 0: the
 // points where a surface closes on itself are where it starts, to the bit.

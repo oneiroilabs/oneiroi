@@ -568,7 +568,7 @@ fn what_a_graph_shows_is_named_after_the_socket() {
 
 #[test]
 fn types_are_typed_in_by_their_components() {
-    use oneiroi_nodes::curve::{ControlPoint, EvaluatedFrame, nurbs::CurveSegment};
+    use oneiroi_nodes::curve::{ControlPoint, Pose, nurbs::CurveSegment};
 
     let labels = |ty: &TypeInfo| {
         components(ty).map(|all| all.into_iter().map(|c| c.label).collect::<Vec<_>>())
@@ -584,9 +584,9 @@ fn types_are_typed_in_by_their_components() {
         labels(&ControlPoint::INFO),
         Some(vec!["x".into(), "y".into(), "z".into(), "weight".into()])
     );
-    // Curves and frames are linked, never typed in.
+    // Curves and poses are linked, never typed in.
     assert_eq!(labels(&CurveSegment::INFO), None);
-    assert_eq!(labels(&EvaluatedFrame::INFO), None);
+    assert_eq!(labels(&Pose::INFO), None);
 }
 
 #[test]

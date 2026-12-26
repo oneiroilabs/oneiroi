@@ -1005,10 +1005,10 @@ mod tests {
         assert!(matches!(document.shown(), PreviewContent::Items(_)));
         assert!(document.session().lock().unwrap().bounds().unwrap().1 > 0.2);
 
-        // Frames are neither a line nor a surface nor a mesh.
-        let frames = document.add_node("curve.sample", [0.0, 0.0]);
-        document.connect(curve, "segments", frames, "segments");
-        document.set_display(Some(frames));
+        // Poses are neither a line nor a surface nor a mesh.
+        let poses = document.add_node("curve.sample", [0.0, 0.0]);
+        document.connect(curve, "segments", poses, "segments");
+        document.set_display(Some(poses));
         assert_eq!(document.shown(), PreviewContent::Nothing);
         assert_eq!(
             document.message().as_deref(),

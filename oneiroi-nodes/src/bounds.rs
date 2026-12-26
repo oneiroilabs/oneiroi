@@ -7,10 +7,7 @@ use oneiroi_core::{
     types::{Bounds, DataType},
 };
 
-use crate::curve::{
-    ControlPoint, EvaluatedFrame,
-    nurbs::{CurveSegment, MovingFrame},
-};
+use crate::curve::{ControlPoint, Pose, nurbs::CurveSegment};
 
 /// The box input `index` is in: the one its node said, or around the points
 /// themselves where they are numbers the CPU has.
@@ -24,13 +21,9 @@ pub(crate) fn given(known: &Known<'_>, index: usize) -> Option<Bounds> {
     } else if ty.stored_as(&ControlPoint::INFO) {
         let points = known.get::<ControlPoint>(index)?;
         Some(Bounds::around(points.iter().map(|point| point.position)))
-    } else if ty.stored_as(&EvaluatedFrame::INFO) {
-        let frames = known.get::<EvaluatedFrame>(index)?;
-        Some(Bounds::around(
-            frames
-                .iter()
-                .map(|frame| MovingFrame::from(*frame).position),
-        ))
+    } else if ty.stored_as(&Pose::INFO) {
+        let poses = known.get::<Pose>(index)?;
+        Some(Bounds::around(poses.iter().map(|pose| pose.position)))
     } else if ty.stored_as(&CurveSegment::INFO) {
         let segments = known.get::<CurveSegment>(index)?;
         // A curve stays between its control points as long as all of them pull.

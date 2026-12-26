@@ -77,7 +77,7 @@ The editor draws a socket by its items:
 
 3. **Modifiers and conversions keep the count.**
 
-   Translate Curve, To Curve and the conversion of points into frames make an
+   Translate Curve, To Curve and the conversion of points into poses make an
    item per item: one curve in gives one curve out, a list gives a list.
 
    So do Transform and Realize: a curve which was moved is still one curve, and
@@ -86,8 +86,8 @@ The editor draws a socket by its items:
 4. **Many shapes are asked for.**
 
    - Instance on Points copies one shape (or a list of them) onto each point.
-     Points are frames, and plain vectors become frames on their own (the new
-     conversion **Points to Frames**), so a shape can go onto any vectors.
+     Points are poses, and plain vectors become poses on their own (the new
+     conversion **Points to Poses**), so a shape can go onto any vectors.
    - A graph used as a node can run for each element of an input. That makes
      a different shape per element.
    - Join makes one value of shapes from different nodes.
@@ -99,9 +99,9 @@ to read it:
 
 | Linked | Into | Becomes |
 |---|---|---|
-| Vectors | points | frames which are not turned |
-| Frames | vectors | where the frames are |
-| Vectors or frames | control points | control points of weight 1 |
+| Vectors | points | poses which are not turned |
+| Poses | vectors | where the poses are |
+| Vectors or poses | control points | control points of weight 1 |
 | Circle, rectangle | a curve | its outline |
 | Copies of a shape | a shape | the shapes, each in its place |
 | Copies of a circle | a curve | the curve of each circle, four segments in its place |

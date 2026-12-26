@@ -6,7 +6,7 @@ struct CurvePoint {
     velocity: vec3<f32>,
 }
 
-struct CurveFrame {
+struct CurvePose {
     position: vec3<f32>,
     tangent: vec3<f32>,
     normal: vec3<f32>,
@@ -120,7 +120,7 @@ fn curve_turn(from_: vec3<f32>, to: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return curve_reference_normal(to);
 }
 
-fn curve_frame(segment: CurveSegment, u: f32) -> CurveFrame {
+fn curve_pose(segment: CurveSegment, u: f32) -> CurvePose {
     let position = curve_point(segment, u).position;
     let tangent = curve_tangent(segment, u);
 
@@ -138,7 +138,7 @@ fn curve_frame(segment: CurveSegment, u: f32) -> CurveFrame {
     }
     let binormal = curve_normalize_or_zero(cross(tangent, normal));
 
-    return CurveFrame(position, tangent, normal, binormal);
+    return CurvePose(position, tangent, normal, binormal);
 }
 
 fn curve_speed(segment: CurveSegment, u: f32) -> f32 {

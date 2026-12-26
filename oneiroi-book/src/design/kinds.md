@@ -8,7 +8,7 @@ people see says one of seven **kinds**:
 |---|---|
 | Number | numbers, whole numbers, numbers per pixel |
 | Vector | vectors, 2D vectors, vectors per pixel |
-| Points | frames, control points, points spread over a surface |
+| Points | poses, control points, points spread over a surface |
 | Curve | segments, circles, rectangles, and copies of them |
 | Surface | primitives, tubes, swept and NURBS surfaces, and copies of them |
 | Material | materials |
@@ -53,7 +53,7 @@ How a value is stored does none of them.
   this is a surface.* `LowerError` itself keeps the ids, for code and for logs.
 - **What a graph shows is named after the label of the socket.** The curve of a
   NURBS node comes out as `curve` and not as `segments`. Names in saved graphs stay.
-- **Conversions are not in the palette:** To Curve, Points to Frames, Realize
+- **Conversions are not in the palette:** To Curve, Points to Poses, Realize
   Instances and To NURBS Surface happen at the link. Files which have them still
   open.
 

@@ -241,7 +241,7 @@ data_type!([f32; 4], "vec4", "vec4<f32>", F32, Vec4);
 
 /// Turning, scaling by the same amount in every direction, and then
 /// moving. Lengths only change by the scale and angles not at all, so
-/// everything a shape keeps about itself, like the lengths and frames of
+/// everything a shape keeps about itself, like the lengths and poses of
 /// a curve, stays true of it once it is placed.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -307,8 +307,8 @@ impl DataType for Similarity {
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
-    /// As the frame there is turned.
-    Frame = 0,
+    /// As the pose there is turned.
+    Pose = 0,
     /// Upright: its `x` along where the curve heads, seen from above, and
     /// its `y` up, like a fence along a path.
     Upright = 1,
@@ -317,10 +317,10 @@ pub enum Align {
 }
 
 impl Align {
-    pub const CHOICES: &[&str] = &["frame", "upright", "position"];
+    pub const CHOICES: &[&str] = &["pose", "upright", "position"];
 
     pub const WGSL: &str = crate::wgsl_words!(Align {
-        Frame,
+        Pose,
         Upright,
         Position,
     });
@@ -330,7 +330,7 @@ impl Align {
     /// shader, anything beyond the last is the last.
     pub fn from_choice(index: usize) -> Self {
         match index {
-            0 => Self::Frame,
+            0 => Self::Pose,
             1 => Self::Upright,
             _ => Self::Position,
         }

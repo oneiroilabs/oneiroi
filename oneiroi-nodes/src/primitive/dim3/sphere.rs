@@ -8,19 +8,19 @@ use oneiroi_core::{
     types::{Bounds, DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
-use super::{Frame, columns, turn};
+use super::{PrimitivePose, columns, turn};
 use crate::{
     instance::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
 
-/// A sphere, or an ellipsoid of three radii: `x`, `y` and `z` of its frame.
+/// A sphere, or an ellipsoid of three radii: `x`, `y` and `z` of its pose.
 /// Its poles are on `y`. One element, `u` from the pole at `-y` to the one
 /// at `y`, `v` once around, starting at `z` and turning towards `x`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct Sphere {
-    frame: Frame,
+    pose: PrimitivePose,
     radii: Vec3,
 }
 
@@ -28,18 +28,18 @@ impl Sphere {
     /// An ellipsoid around the origin. Radii below `0` are their size.
     pub fn new(radii: Vec3) -> Self {
         Self {
-            frame: Frame::IDENTITY,
+            pose: PrimitivePose::IDENTITY,
             radii: radii.abs(),
         }
     }
 
     /// The same, somewhere else.
-    pub fn at(frame: Frame, radii: Vec3) -> Self {
-        Self { frame, radii }
+    pub fn at(pose: PrimitivePose, radii: Vec3) -> Self {
+        Self { pose, radii }
     }
 
-    pub fn frame(&self) -> &Frame {
-        &self.frame
+    pub fn pose(&self) -> &PrimitivePose {
+        &self.pose
     }
 
     pub fn radii(&self) -> Vec3 {
@@ -49,7 +49,7 @@ impl Sphere {
     /// Where `point` is relative to the ellipsoid: `0` on it, below inside
     /// and above outside. Its gradient is the direction of the normal.
     pub fn implicit(&self, point: Vec3) -> f32 {
-        let local = self.frame.rotation().inverse() * (point - self.frame.origin);
+        let local = self.pose.rotation().inverse() * (point - self.pose.origin);
         (local / self.radii).length_squared() - 1.0
     }
 }
@@ -101,22 +101,22 @@ impl Surface for Sphere {
         // product of all radii: a flat ellipsoid divides by nothing.
         let normal = direction * Vec3::new(r.y * r.z, r.x * r.z, r.x * r.y);
         (
-            self.frame.point(self.radii * direction),
-            self.frame.direction(normal.normalize_or_zero()),
+            self.pose.point(self.radii * direction),
+            self.pose.direction(normal.normalize_or_zero()),
         )
     }
 
     /// Exact: half its size along each axis is the length of that row of
     /// its turned and scaled axes.
     fn extent(&self) -> (Vec3, Vec3) {
-        let axes = columns(&self.frame).transpose();
+        let axes = columns(&self.pose).transpose();
         let r = self.radii;
         let half = Vec3::new(
             (axes.x_axis * r).length(),
             (axes.y_axis * r).length(),
             (axes.z_axis * r).length(),
         );
-        (self.frame.origin - half, self.frame.origin + half)
+        (self.pose.origin - half, self.pose.origin + half)
     }
 
     fn uv(&self, u: f32, v: f32) -> Vec2 {
@@ -137,7 +137,7 @@ impl Surface for Sphere {
     /// other: cut into as many pieces as it needs up close.
     const SPLIT: bool = true;
 
-    const WGSL: &'static str = concat!(include_str!("frame.wgsl"), include_str!("sphere.wgsl"));
+    const WGSL: &'static str = concat!(include_str!("primitive.wgsl"), include_str!("sphere.wgsl"));
 }
 
 impl Shape for Sphere {
@@ -158,7 +158,7 @@ impl Shape for Sphere {
 impl Placeable for Sphere {
     fn placed(&self, place: &Placement) -> Self {
         Self {
-            frame: self.frame.placed(place),
+            pose: self.pose.placed(place),
             radii: self.radii * place.scale,
         }
     }
@@ -169,8 +169,8 @@ alias Shape = Sphere;
 
 fn placed(value: Shape, place: Placement) -> Shape {
     return Sphere(
-        frame_rotation_placed(value.rotation, place),
-        frame_origin_placed(value.origin, place),
+        pose_rotation_placed(value.rotation, place),
+        pose_origin_placed(value.origin, place),
         value.radii * place.scale,
     );
 }

@@ -10,7 +10,7 @@ use oneiroi_core::{
     wgsl, wgsl_words,
 };
 
-use super::{Frame, corners, turn, union};
+use super::{PrimitivePose, corners, turn, union};
 use crate::{
     instance::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
@@ -149,9 +149,15 @@ fn round_at(
 }
 
 /// The box around face `face`, exact: around the circles it ends at.
-fn round_extent(frame: &Frame, bottom: f32, top: f32, height: f32, face: Face) -> (Vec3, Vec3) {
-    let low = corners(frame.disc_extent(Vec3::ZERO, bottom));
-    let high = corners(frame.disc_extent(Vec3::Y * height, top));
+fn round_extent(
+    pose: &PrimitivePose,
+    bottom: f32,
+    top: f32,
+    height: f32,
+    face: Face,
+) -> (Vec3, Vec3) {
+    let low = corners(pose.disc_extent(Vec3::ZERO, bottom));
+    let high = corners(pose.disc_extent(Vec3::Y * height, top));
     match face {
         Face::Side => union(low, high),
         Face::Bottom => low,
@@ -210,12 +216,12 @@ fn round_uv(bottom: f32, top: f32, height: f32, face: Face, u: f32, v: f32) -> V
     Vec2::new(v, u * along)
 }
 
-/// A cylinder standing on the origin of its frame and going up its `y`, or
+/// A cylinder standing on the origin of its pose and going up its `y`, or
 /// one of its caps: one element per face.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct Cylinder {
-    frame: Frame,
+    pose: PrimitivePose,
     radius: f32,
     height: f32,
     /// A [`Face`], as the word it is stored as.
@@ -227,16 +233,16 @@ impl Cylinder {
     /// size.
     pub fn new(radius: f32, height: f32, face: Face) -> Self {
         Self {
-            frame: Frame::IDENTITY,
+            pose: PrimitivePose::IDENTITY,
             radius: radius.abs(),
             height: height.abs(),
             face: face as u32,
         }
     }
 
-    pub fn at(frame: Frame, radius: f32, height: f32, face: Face) -> Self {
+    pub fn at(pose: PrimitivePose, radius: f32, height: f32, face: Face) -> Self {
         Self {
-            frame,
+            pose,
             radius,
             height,
             face: face as u32,
@@ -250,8 +256,8 @@ impl Cylinder {
             .collect()
     }
 
-    pub fn frame(&self) -> &Frame {
-        &self.frame
+    pub fn pose(&self) -> &PrimitivePose {
+        &self.pose
     }
 
     pub fn radius(&self) -> f32 {
@@ -296,12 +302,12 @@ impl Surface for Cylinder {
 
     fn at(&self, row: &RoundRow, _u: f32, v: f32) -> (Vec3, Vec3) {
         let (local, normal) = round_at(self.radius, self.radius, self.height, self.face(), row, v);
-        (self.frame.point(local), self.frame.direction(normal))
+        (self.pose.point(local), self.pose.direction(normal))
     }
 
     fn extent(&self) -> (Vec3, Vec3) {
         round_extent(
-            &self.frame,
+            &self.pose,
             self.radius,
             self.radius,
             self.height,
@@ -325,7 +331,7 @@ impl Surface for Cylinder {
 
     const WGSL: &'static str = wgsl!(
         Face::WGSL,
-        include_str!("frame.wgsl"),
+        include_str!("primitive.wgsl"),
         include_str!("round.wgsl"),
         "
 // Every face is cut like the side, so where they meet they are cut alike.
@@ -354,13 +360,13 @@ fn surface_at(shape: Cylinder, row: RoundRow, uv: vec2<f32>) -> SurfacePoint {
     );
 }
 
-/// A cone standing on the origin of its frame and going up its `y`: a
+/// A cone standing on the origin of its pose and going up its `y`: a
 /// circle at the bottom and one at the top, which can be as small as a
 /// point. With both alike it is a cylinder.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct Cone {
-    frame: Frame,
+    pose: PrimitivePose,
     bottom: f32,
     top: f32,
     height: f32,
@@ -372,7 +378,7 @@ impl Cone {
     /// Face `face` of a cone on the origin. Sizes below `0` are their size.
     pub fn new(bottom: f32, top: f32, height: f32, face: Face) -> Self {
         Self {
-            frame: Frame::IDENTITY,
+            pose: PrimitivePose::IDENTITY,
             bottom: bottom.abs(),
             top: top.abs(),
             height: height.abs(),
@@ -380,9 +386,9 @@ impl Cone {
         }
     }
 
-    pub fn at(frame: Frame, bottom: f32, top: f32, height: f32, face: Face) -> Self {
+    pub fn at(pose: PrimitivePose, bottom: f32, top: f32, height: f32, face: Face) -> Self {
         Self {
-            frame,
+            pose,
             bottom,
             top,
             height,
@@ -397,8 +403,8 @@ impl Cone {
             .collect()
     }
 
-    pub fn frame(&self) -> &Frame {
-        &self.frame
+    pub fn pose(&self) -> &PrimitivePose {
+        &self.pose
     }
 
     /// The radius at the bottom and at the top, and the height.
@@ -441,11 +447,11 @@ impl Surface for Cone {
 
     fn at(&self, row: &RoundRow, _u: f32, v: f32) -> (Vec3, Vec3) {
         let (local, normal) = round_at(self.bottom, self.top, self.height, self.face(), row, v);
-        (self.frame.point(local), self.frame.direction(normal))
+        (self.pose.point(local), self.pose.direction(normal))
     }
 
     fn extent(&self) -> (Vec3, Vec3) {
-        round_extent(&self.frame, self.bottom, self.top, self.height, self.face())
+        round_extent(&self.pose, self.bottom, self.top, self.height, self.face())
     }
 
     fn uv(&self, u: f32, v: f32) -> Vec2 {
@@ -463,7 +469,7 @@ impl Surface for Cone {
 
     const WGSL: &'static str = wgsl!(
         Face::WGSL,
-        include_str!("frame.wgsl"),
+        include_str!("primitive.wgsl"),
         include_str!("round.wgsl"),
         "
 // Every face is cut like the side, so where they meet they are cut alike.
@@ -506,7 +512,7 @@ impl Shape for Cylinder {
 impl Placeable for Cylinder {
     fn placed(&self, place: &Placement) -> Self {
         Self {
-            frame: self.frame.placed(place),
+            pose: self.pose.placed(place),
             radius: self.radius * place.scale,
             height: self.height * place.scale,
             face: self.face,
@@ -519,8 +525,8 @@ alias Shape = Cylinder;
 
 fn placed(value: Shape, place: Placement) -> Shape {
     return Cylinder(
-        frame_rotation_placed(value.rotation, place),
-        frame_origin_placed(value.origin, place),
+        pose_rotation_placed(value.rotation, place),
+        pose_origin_placed(value.origin, place),
         value.radius * place.scale,
         value.height * place.scale,
         value.face,
@@ -544,7 +550,7 @@ impl Shape for Cone {
 impl Placeable for Cone {
     fn placed(&self, place: &Placement) -> Self {
         Self {
-            frame: self.frame.placed(place),
+            pose: self.pose.placed(place),
             bottom: self.bottom * place.scale,
             top: self.top * place.scale,
             height: self.height * place.scale,
@@ -558,8 +564,8 @@ alias Shape = Cone;
 
 fn placed(value: Shape, place: Placement) -> Shape {
     return Cone(
-        frame_rotation_placed(value.rotation, place),
-        frame_origin_placed(value.origin, place),
+        pose_rotation_placed(value.rotation, place),
+        pose_origin_placed(value.origin, place),
         value.bottom * place.scale,
         value.top * place.scale,
         value.height * place.scale,

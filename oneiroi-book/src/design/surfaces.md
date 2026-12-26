@@ -15,7 +15,7 @@ is given, and wgpu has the same one on every backend.
 
 ## Exact shapes
 
-A sphere is stored as its frame and its radii, and drawn from that. Torus,
+A sphere is stored as its pose and its radii, and drawn from that. Torus,
 Cylinder, Cone, Disk and Plane are types of their own too.
 - **NURBS patches are only for free-form surfaces**, like those of Revolve and
   Loft.
@@ -29,7 +29,7 @@ Cylinder, Cone, Disk and Plane are types of their own too.
 
 A surface is evaluated in two steps: `row(u)` finds what all points at one `u`
 share, `at(row, u, v)` gives a point. For a sweep, most of the work is the
-frame along the curve, which is the same all around a ring. This made meshes on
+pose along the curve, which is the same all around a ring. This made meshes on
 the CPU nearly twice as fast without changing a bit of the result. Mesh shaders
 keep a row for each ring in workgroup memory for the same reason.
 
@@ -39,7 +39,7 @@ keep a row for each ring in workgroup memory for the same reason.
 - **Tangents at its ends are not stored.** They follow from the coefficients
   with a few additions. Evaluating the curve three times for them was the cost:
   without that, a frame took 60 instead of 109 ns on a cloud machine.
-- **`EvaluatedFrame` has no padding.** It takes 48 instead of 64 bytes, because
+- **`Pose` has no padding.** It takes 48 instead of 64 bytes, because
   the store is read word by word.
 
 ## UVs

@@ -19,7 +19,7 @@ fn varied_rotation(rotation: vec4<f32>, align: u32, random_turn: f32, hash: u32)
     let half = radians(random_turn) * (varied_unit(hash, 2u) - 0.5);
     let s = sin(half);
     var turn = vec4<f32>(0.0, s, 0.0, cos(half));
-    if (align == Align_Frame) {
+    if (align == Align_Pose) {
         // The x of the shape goes along the normal.
         turn = vec4<f32>(s, 0.0, 0.0, cos(half));
     }

@@ -312,10 +312,10 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     if (!candidate.kept) {
         return none;
     }
-    let frame = distribute_frame(index, candidate.p);
+    let pose = distribute_pose(index, candidate.p);
     // Kept where its tier is coarse enough, growing in over the last
     // tier.
-    let depth = depth_of(frame.position);
+    let depth = depth_of(pose.position);
     let grown = clamp(tiers_at(recipe, depth) - f32(tier), 0.0, 1.0);
     if (!(grown > 0.0)) {
         return none;
@@ -324,7 +324,7 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     let hash = pcg(candidate.hash ^ random.seed);
     let scale = varied_scale(scale_of(index), random.scale, hash) * smoothstep(0.0, 1.0, grown);
     let radius = args.reach * abs(scale) * 1.1 + 1e-4;
-    if (scatter_unseen(frame.position, radius)) {
+    if (scatter_unseen(pose.position, radius)) {
         return none;
     }
     if (depth > radius && pixels(radius * 2.0, depth) < args.min_pixels) {
@@ -337,15 +337,15 @@ fn make_point(workgroup_id: vec3<u32>, local: u32) -> Made {
     }
     let align = align_of(index);
     let rotation = varied_rotation(
-        aligned_rotation(frame.normal, cross(frame.tangent, frame.normal), frame.tangent, align),
+        aligned_rotation(pose.normal, cross(pose.tangent, pose.normal), pose.tangent, align),
         align,
         random.turn,
         hash,
     );
     let number = candidate.hash;
-    let list = visible_list(scatter_at(frame.position), radius, abs(scale));
+    let list = visible_list(scatter_at(pose.position), radius, abs(scale));
     for (var g = 0u; g < args.groups; g++) {
-        write_row(first + g, rotation, frame.position, scale, g, number + g);
+        write_row(first + g, rotation, pose.position, scale, g, number + g);
     }
     return Made(first, list);
 }

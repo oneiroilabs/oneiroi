@@ -56,7 +56,7 @@ made, and only compare within their own table.
 | [Work on the GPU](./gpu-work.md) | Levels, passes, readbacks, pipelines, the store |
 | [Work on the CPU](./cpu-work.md) | Threads, SIMD, alignment |
 | [Boxes around values](./boxes.md) | Where something is, known before it is made |
-| [Surfaces](./surfaces.md) | Exact shapes, NURBS, frames along curves |
+| [Surfaces](./surfaces.md) | Exact shapes, NURBS, poses along curves |
 | [Drawing](./drawing.md) | Detail, culling, mesh shaders, shadows |
 | [Placing and varying](./placing.md) | Points on simple shapes, random sizes and turns, math |
 | [Scatter](./scatter.md) | Copies made while drawing |

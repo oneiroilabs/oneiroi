@@ -33,7 +33,7 @@ use oneiroi::{
     material::{ColorSpace, Lighting},
     node::NodeRegistry,
     nodes::{
-        curve::{EvaluatedFrame, nurbs::MovingFrame},
+        curve::Pose,
         instance::{self, INSTANCE},
         primitive::dim3::{self, SPHERE},
         surface, with_defaults,
@@ -714,13 +714,11 @@ fn follow_copies(mut studio: Studio) {
         let radius = b.param_one_of::<f32>("radius", 0.4);
         let scale = b.constant(&[math::Vec3::ONE]);
         let sphere = b.node(&SPHERE, &[radius, scale]).unwrap()[0];
-        let points = [-1.0, 1.0].map(|x| {
-            EvaluatedFrame::from(MovingFrame {
-                position: math::Vec3::new(x, 0.0, 0.0),
-                tangent: math::Vec3::Z,
-                normal: math::Vec3::X,
-                binormal: math::Vec3::Y,
-            })
+        let points = [-1.0, 1.0].map(|x| Pose {
+            position: math::Vec3::new(x, 0.0, 0.0),
+            tangent: math::Vec3::Z,
+            normal: math::Vec3::X,
+            binormal: math::Vec3::Y,
         });
         let points = b.constant(&points);
         let registry = oneiroi.registry();

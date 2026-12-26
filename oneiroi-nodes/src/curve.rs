@@ -8,9 +8,10 @@ mod sweep;
 pub use curve2d::{CURVE_2D, Interpolation, curve_through};
 pub(crate) use nodes::example_curves;
 pub use nodes::{
-    ControlPoint, EvaluatedFrame, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH,
-    TO_CONTROL_POINTS, TO_FRAMES, TO_POINTS, TRANSLATE, register,
+    ControlPoint, NURBS, NURBS_BATCH, SAMPLE_CURVE, SAMPLE_CURVE_BATCH, TO_CONTROL_POINTS,
+    TO_POINTS, TO_POSES, TRANSLATE, register,
 };
+pub use nurbs::Pose;
 pub(crate) use profile::{
     LATE, SPIKE, cornered_curve, cornered_spine, example_curve, fractions, sweep_example,
     sweep_example_along, sweep_single_example,
@@ -26,8 +27,8 @@ pub use sweep::{
 pub use {
     curve2d::CURVE_2D_META,
     nodes::{
-        LOCATED_META, NURBS_META, SAMPLE_CURVE_META, TO_CONTROL_POINTS_META, TO_FRAMES_META,
-        TO_POINTS_META, TRANSLATE_META,
+        LOCATED_META, NURBS_META, SAMPLE_CURVE_META, TO_CONTROL_POINTS_META, TO_POINTS_META,
+        TO_POSES_META, TRANSLATE_META,
     },
     profile::PROFILE_META,
     shapes::{OUTLINE_META, POLYLINE_META, TO_CURVE_META},

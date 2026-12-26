@@ -13,7 +13,7 @@ use oneiroi_core::{
     wgsl::ROTATE_WGSL,
 };
 
-use super::{Cone, Cylinder, Disk, Frame, Plane, Sphere, Torus, rotate, round::Face};
+use super::{Cone, Cylinder, Disk, Plane, PrimitivePose, Sphere, Torus, rotate, round::Face};
 use crate::{
     bounds,
     generic::variant,
@@ -60,7 +60,7 @@ macro_rules! kernel {
         wgsl!(
             ROTATE_WGSL,
             Face::WGSL,
-            include_str!("frame.wgsl"),
+            include_str!("primitive.wgsl"),
             include_str!("../../nurbs_arc.wgsl"),
             include_str!("to_nurbs.wgsl"),
             $body
@@ -104,12 +104,12 @@ fn quarter(radius: f32, start: f32, shift: f32, index: u32) -> Profile {
 }
 
 /// `profile` turned around `y` by quarter `turn`, scaled by `scale` and put
-/// where `frame` is.
-fn revolved(profile: &Profile, turn: u32, scale: Vec3, frame: &Frame) -> NurbsPatch {
+/// where `pose` is.
+fn revolved(profile: &Profile, turn: u32, scale: Vec3, pose: &PrimitivePose) -> NurbsPatch {
     let (from, to) = (QUARTER * turn as f32, QUARTER * (turn + 1) as f32);
     let points = profile.points.map(|point| {
         arc_around(point.xyz() / point.w, Vec3::Y, from, to, point.w)
-            .map(|q| (rotate(frame.rotation, q.xyz() * scale) + frame.origin * q.w).extend(q.w))
+            .map(|q| (rotate(pose.rotation, q.xyz() * scale) + pose.origin * q.w).extend(q.w))
     });
     let around = [turn as f32 / 4.0, (turn + 1) as f32 / 4.0];
     NurbsPatch::new(points, profile.along, around)
@@ -138,7 +138,7 @@ fn to_nurbs_patch(index: u32) -> NurbsPatch {
     fn patch(&self, index: u32) -> NurbsPatch {
         let quadrant = index / 4;
         let profile = quarter(1.0, QUARTER * (quadrant as f32 - 1.0), 0.0, quadrant);
-        revolved(&profile, index % 4, self.radii(), self.frame())
+        revolved(&profile, index % 4, self.radii(), self.pose())
     }
 }
 
@@ -164,7 +164,7 @@ fn to_nurbs_patch(index: u32) -> NurbsPatch {
         let (major, minor) = self.radii();
         let quadrant = index / 4;
         let profile = quarter(minor.abs(), QUARTER * quadrant as f32, major, quadrant);
-        revolved(&profile, index % 4, Vec3::ONE, self.frame())
+        revolved(&profile, index % 4, Vec3::ONE, self.pose())
     }
 }
 
@@ -196,7 +196,7 @@ fn to_nurbs_patch(index: u32) -> NurbsPatch {
 
     fn patch(&self, index: u32) -> NurbsPatch {
         let profile = round_profile(self.radius(), self.radius(), self.height(), self.face());
-        revolved(&profile, index, Vec3::ONE, self.frame())
+        revolved(&profile, index, Vec3::ONE, self.pose())
     }
 }
 
@@ -219,7 +219,7 @@ fn to_nurbs_patch(index: u32) -> NurbsPatch {
     fn patch(&self, index: u32) -> NurbsPatch {
         let (bottom, top, height) = self.sizes();
         let profile = round_profile(bottom, top, height, self.face());
-        revolved(&profile, index, Vec3::ONE, self.frame())
+        revolved(&profile, index, Vec3::ONE, self.pose())
     }
 }
 
@@ -241,7 +241,7 @@ fn to_nurbs_patch(index: u32) -> NurbsPatch {
 
     fn patch(&self, index: u32) -> NurbsPatch {
         let profile = line(Vec2::new(self.radius(), 0.0), Vec2::ZERO, 0.0);
-        revolved(&profile, index, Vec3::ONE, self.frame())
+        revolved(&profile, index, Vec3::ONE, self.pose())
     }
 }
 
@@ -275,7 +275,7 @@ fn to_nurbs_patch(index: u32) -> NurbsPatch {
             [0, 1, 2, 3].map(|j| {
                 let (u, v) = (i as f32 / 3.0, j as f32 / 3.0);
                 let local = Vec3::new(size.x * (v - 0.5), 0.0, size.y * (0.5 - u));
-                self.frame().point(local).extend(1.0)
+                self.pose().point(local).extend(1.0)
             })
         });
         NurbsPatch::new(points, [0.0, size.y], [0.0, size.x])

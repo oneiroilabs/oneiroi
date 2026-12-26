@@ -155,7 +155,7 @@ fn cs_probe(@builtin(global_invocation_id) invocation: vec3<u32>) {{
                 if (slot >= args.capacity) {{
                     continue;
                 }}
-                let frame = distribute_frame(index, candidate.p);
+                let pose = distribute_pose(index, candidate.p);
                 let at = 1u + slot * PROBE_WORDS;
                 probe_write(at, id.group);
                 probe_write(at + 1u, id.element);
@@ -166,9 +166,9 @@ fn cs_probe(@builtin(global_invocation_id) invocation: vec3<u32>) {{
                 probe_write(at + 6u, cell.x);
                 probe_write(at + 7u, cell.y);
                 probe_write(at + 8u, cell.z);
-                probe_vec3(at + 9u, frame.position);
-                probe_vec3(at + 12u, frame.tangent);
-                probe_vec3(at + 15u, frame.normal);
+                probe_vec3(at + 9u, pose.position);
+                probe_vec3(at + 12u, pose.tangent);
+                probe_vec3(at + 15u, pose.normal);
             }}
         }}
     }}

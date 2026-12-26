@@ -6,10 +6,10 @@ fn surface_row(shape: SweptPatch, u: f32) -> SweepRow {
 
 fn surface_at(shape: SweptPatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
     let outline = curve_point(shape.profile, uv.y).position;
-    let frame = row.frame;
-    let across = frame.normal * outline.x + frame.binormal * outline.y;
+    let pose = row.pose;
+    let across = pose.normal * outline.x + pose.binormal * outline.y;
     if (shape.kind != PatchKind_Side) {
-        return SurfacePoint(frame.position + across * row.scale * shape.scale.x, row.facing);
+        return SurfacePoint(pose.position + across * row.scale * shape.scale.x, row.facing);
     }
     let tangent = curve_tangent(shape.profile, uv.y).xy;
 
@@ -19,16 +19,16 @@ fn surface_at(shape: SweptPatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
     if (len > 1e-30) {
         flat_out = vec2<f32>(tangent.y, -tangent.x) / len;
     }
-    let outwards = frame.normal * flat_out.x + frame.binormal * flat_out.y;
+    let outwards = pose.normal * flat_out.x + pose.binormal * flat_out.y;
     let offset = across * row.scale;
     let along = mix(
-        sweep_cut(offset, frame.tangent, shape.miter_start),
-        sweep_cut(offset, frame.tangent, shape.miter_end),
+        sweep_cut(offset, pose.tangent, shape.miter_start),
+        sweep_cut(offset, pose.tangent, shape.miter_end),
         uv.x,
     );
     return SurfacePoint(
-        frame.position + offset + frame.tangent * along,
-        sweep_leaning(outwards, across, frame.tangent, row.speed, row.growth),
+        pose.position + offset + pose.tangent * along,
+        sweep_leaning(outwards, across, pose.tangent, row.speed, row.growth),
     );
 }
 

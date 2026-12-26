@@ -7,7 +7,7 @@
 //!
 //! All of them stand on the `x`-`z` plane with `y` up, like the profiles
 //! [`REVOLVE`](crate::nurbs_surface::REVOLVE) turns around `y`. Each has a
-//! [`Frame`] of its own, so that a realized copy of it is still the same
+//! [`PrimitivePose`] of its own, so that a realized copy of it is still the same
 //! exact shape, only somewhere else.
 //!
 //! A value is one element per face, `u` along a face and `v` around it:
@@ -51,13 +51,13 @@ use crate::instance::{Placement, quat_from_basis};
 /// moved to `origin`. Its size is part of the primitive.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
-pub struct Frame {
+pub struct PrimitivePose {
     /// A unit quaternion, `x`, `y`, `z` and then `w`.
     pub rotation: [f32; 4],
     pub origin: Vec3,
 }
 
-impl Frame {
+impl PrimitivePose {
     /// At the origin, not turned.
     pub const IDENTITY: Self = Self {
         rotation: [0.0, 0.0, 0.0, 1.0],
@@ -78,7 +78,7 @@ impl Frame {
         rotate(self.rotation, local)
     }
 
-    /// The same frame put where `place` puts things. Its scale is the
+    /// The same pose put where `place` puts things. Its scale is the
     /// primitive's to apply to its size. With a negative scale, which
     /// mirrors, normals turn along but are not flipped, like those of every
     /// other placed surface.
@@ -126,12 +126,12 @@ fn union(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> (Vec3, Vec3) {
     (a.0.min(b.0), a.1.max(b.1))
 }
 
-/// The rotation of `frame` as columns, for boxes.
-fn columns(frame: &Frame) -> Mat3 {
+/// The rotation of `pose` as columns, for boxes.
+fn columns(pose: &PrimitivePose) -> Mat3 {
     Mat3::from_cols(
-        frame.direction(Vec3::X),
-        frame.direction(Vec3::Y),
-        frame.direction(Vec3::Z),
+        pose.direction(Vec3::X),
+        pose.direction(Vec3::Y),
+        pose.direction(Vec3::Z),
     )
 }
 

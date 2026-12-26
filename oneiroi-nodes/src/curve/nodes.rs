@@ -15,22 +15,13 @@ use oneiroi_core::{
 };
 
 use super::nurbs::{
-    CurveSegment, MovingFrame, UnjoinedSegment, clamped_uniform_knots, extract_segments, spans,
+    CurveSegment, Pose, UnjoinedSegment, clamped_uniform_knots, extract_segments, spans,
 };
 
-/// A [`MovingFrame`] in the layout of the WGSL struct with the same name.
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable, PartialEq)]
-pub struct EvaluatedFrame {
-    position: Vec3,
-    tangent: Vec3,
-    normal: Vec3,
-    binormal: Vec3,
-}
-
-impl DataType for EvaluatedFrame {
+impl DataType for Pose {
+    // Part of the ids of nodes in saved graphs.
     const NAME: &'static str = "evaluated_frame";
-    const WGSL: &'static str = "EvaluatedFrame";
+    const WGSL: &'static str = "Pose";
     const SCALAR: Scalar = Scalar::F32;
     const LAYOUT: Layout = Layout::Struct(&[
         Field::new("position", FieldType::Vec3),
@@ -42,9 +33,9 @@ impl DataType for EvaluatedFrame {
 
 describe_type! {
     /// A place on a curve: where it is, the direction the curve heads
-    /// there, and its normal and binormal across. Frames along a curve
+    /// there, and its normal and binormal across. Poses along a curve
     /// twist as little as they can.
-    EvaluatedFrame { label: "Frame", kind: Points }
+    Pose { label: "Pose", kind: Points }
 }
 
 /// A control point of a curve: where it is, and how strongly it pulls
@@ -102,28 +93,6 @@ describe_type! {
     /// A control point of a curve: its `position`, and its `weight`, the
     /// larger the closer the curve comes to it.
     ControlPoint { label: "Control point", kind: Points }
-}
-
-impl From<MovingFrame> for EvaluatedFrame {
-    fn from(frame: MovingFrame) -> Self {
-        Self {
-            position: frame.position,
-            tangent: frame.tangent,
-            normal: frame.normal,
-            binormal: frame.binormal,
-        }
-    }
-}
-
-impl From<EvaluatedFrame> for MovingFrame {
-    fn from(frame: EvaluatedFrame) -> Self {
-        Self {
-            position: frame.position,
-            tangent: frame.tangent,
-            normal: frame.normal,
-            binormal: frame.binormal,
-        }
-    }
 }
 
 node! {
@@ -246,7 +215,7 @@ const NURBS_WGSL: &str = concat!(include_str!("curve.wgsl"), include_str!("nurbs
 /// A curve stays between its control points as long as all of them pull.
 fn nurbs_bounds(known: &Known<'_>) -> Option<Bounds> {
     let points = known.get::<ControlPoint>(0);
-    // Points which are only on the GPU were made of vectors or frames, or their node
+    // Points which are only on the GPU were made of vectors or poses, or their node
     // has no box for them.
     let pulls = points.is_none_or(|points| points.iter().all(|point| point.weight > 0.0));
     pulls.then(|| bounds::given(known, 0))?
@@ -439,7 +408,7 @@ fn nurbs(inputs: &Inputs<'_>, outputs: &mut Outputs) {
 }
 
 node! {
-    /// Frames along every curve: where it is, where it heads and which way is
+    /// Poses along every curve: where it is, where it heads and which way is
     /// up there. Where they are is told by the first of these which is given:
     ///
     /// - `t`: at these fractions of the length of the curve,
@@ -447,35 +416,35 @@ node! {
     /// - `count`: as many as `count`, from the start to the end, with the same
     ///   distance between them.
     ///
-    /// Every place is measured along the curve, so the frames do not bunch up
+    /// Every place is measured along the curve, so the poses do not bunch up
     /// where its control points do.
     pub static SAMPLE_CURVE = "curve.sample" {
         label: "Sample Curve",
         category: "Curve",
         version: 4,
         inputs {
-            /// The curve to put frames on.
+            /// The curve to put poses on.
             port PortDecl::new::<CurveSegment>("segments").required().one(), "Curve";
-            /// How many frames, from the start of the curve to its end. Used only
+            /// How many poses, from the start of the curve to its end. Used only
             /// without `t` and `spacing`.
             port PortDecl::new::<u32>("count").with_default(&[32u32]).one() => Count;
-            /// The distance between two frames along the curve, from its start. A
-            /// longer curve gets more frames. `0` turns it off.
+            /// The distance between two poses along the curve, from its start. A
+            /// longer curve gets more poses. `0` turns it off.
             port PortDecl::new::<f32>("spacing").with_default(&[0.0f32]).one() => Size;
-            /// Where the frames are, as fractions of the length of the curve: `0` is
+            /// Where the poses are, as fractions of the length of the curve: `0` is
             /// its start, `1` its end.
             port PortDecl::new::<f32>("t"), "Positions" => Fraction;
         }
         outputs {
-            /// The frames, from the start of the curve to its end.
-            port PortDecl::new::<EvaluatedFrame>("frames");
+            /// The poses, from the start of the curve to its end.
+            port PortDecl::new::<Pose>("frames"), "Poses";
         }
         cpu: sample_curve,
         bounds: bounds::as_given,
         gpu: &[GpuKernel {
             wgsl: SAMPLE_WGSL,
             outputs: &[GpuOutput {
-                entry: "sample_curve_frames",
+                entry: "sample_curve_poses",
                 len: |inputs| per_curve(inputs),
                 words: None,
             }],
@@ -497,7 +466,7 @@ node! {
     }
 }
 
-/// [`SAMPLE_CURVE`] on many curves at once, a group of frames for each.
+/// [`SAMPLE_CURVE`] on many curves at once, a group of poses for each.
 /// Not for the palette, see [`NURBS_BATCH`]. `t` is the same for every
 /// curve.
 pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
@@ -513,14 +482,14 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
             .one(),
         PortDecl::new::<f32>("t"),
     ],
-    outputs: &[PortDecl::new::<EvaluatedFrame>("frames").grouped()],
+    outputs: &[PortDecl::new::<Pose>("frames").grouped()],
     cpu: sample_curve,
     bounds: Some(bounds::as_given),
     gpu: &[GpuKernel {
         wgsl: SAMPLE_WGSL,
         outputs: &[
             GpuOutput {
-                entry: "sample_curve_frames",
+                entry: "sample_curve_poses",
                 len: |inputs| inputs.group_count(0) * per_curve(inputs),
                 words: None,
             },
@@ -548,7 +517,7 @@ pub static SAMPLE_CURVE_BATCH: NodeDef = NodeDef {
 
 const SAMPLE_WGSL: &str = concat!(include_str!("curve.wgsl"), include_str!("sample.wgsl"));
 
-/// How many frames come of a spacing depends on how long the curves are,
+/// How many poses come of a spacing depends on how long the curves are,
 /// which only the CPU knows before they are made.
 fn sample_accepts(inputs: &Inputs<'_>) -> bool {
     inputs.value::<f32>(2) <= 0.0 && inputs.groups(0).iter().all(|curve| !curve.is_empty())
@@ -612,7 +581,7 @@ fn sample_batch_example(points: &[usize], count: u32, spacing: f32, t: &[f32]) -
     ]
 }
 
-/// How many frames every curve gets unless they are spaced.
+/// How many poses every curve gets unless they are spaced.
 fn per_curve(inputs: &Inputs<'_>) -> usize {
     match inputs.len(3) {
         0 => inputs.value::<u32>(1) as usize,
@@ -620,7 +589,7 @@ fn per_curve(inputs: &Inputs<'_>) -> usize {
     }
 }
 
-/// No more frames than these on a single curve, however small the spacing.
+/// No more poses than these on a single curve, however small the spacing.
 const MAX_SPACED: usize = 1 << 16;
 
 fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
@@ -629,8 +598,8 @@ fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
     let ts = inputs.get::<f32>(3);
     let per = per_curve(inputs);
 
-    // As many frames as there will be, roughly, without finding them.
-    let frames_of = |curve: &std::ops::Range<usize>| {
+    // As many poses as there will be, roughly, without finding them.
+    let poses_of = |curve: &std::ops::Range<usize>| {
         let curve = &segments[curve.clone()];
         let (Some(first), Some(last)) = (curve.first(), curve.last()) else {
             return 0;
@@ -642,11 +611,11 @@ fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
             (true, false) => per,
         }
     };
-    let (frames, offsets) = per_group(
+    let (poses, offsets) = per_group(
         inputs.tasks(),
         inputs.groups(0),
         ElementCost::Evaluate,
-        frames_of,
+        poses_of,
         |_, curve| {
             let curve = &segments[curve];
             let (Some(first), Some(last)) = (curve.first(), curve.last()) else {
@@ -654,7 +623,7 @@ fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
             };
             let start = first.cumulative_length() - first.length();
             let length = last.cumulative_length() - start;
-            let at = |distance: f32| -> EvaluatedFrame { frame_at(curve, distance).into() };
+            let at = |distance: f32| pose_at(curve, distance);
             if !ts.is_empty() {
                 ts.iter()
                     .map(|t| at(t.clamp(0.0, 1.0) * length + start))
@@ -671,19 +640,19 @@ fn sample_curve(inputs: &Inputs<'_>, outputs: &mut Outputs) {
             }
         },
     );
-    outputs.set(0, &frames);
+    outputs.set(0, &poses);
     outputs.set_groups(0, &offsets);
 }
 
-/// The frame `distance` along the segments of a curve, measured as their
+/// The pose `distance` along the segments of a curve, measured as their
 /// lengths are: from the start of the whole curve.
-fn frame_at(curve: &[CurveSegment], distance: f32) -> MovingFrame {
+fn pose_at(curve: &[CurveSegment], distance: f32) -> Pose {
     let index = curve
         .partition_point(|segment| distance >= segment.cumulative_length())
         .min(curve.len() - 1);
     let segment = &curve[index];
     let local = distance - (segment.cumulative_length() - segment.length());
-    segment.frame(segment.u_at_distance(local))
+    segment.pose(segment.u_at_distance(local))
 }
 
 node! {
@@ -790,40 +759,40 @@ fn curve_bounds(words: &[u32]) -> Option<(Vec3, f32)> {
 }
 
 generic_node! {
-    /// Frames at points, each where its point is and not turned at all: its
+    /// Poses at points, each where its point is and not turned at all: its
     /// tangent along `z`, its normal along `x` and its binormal along `y`.
     ///
-    /// Points linked to a port which takes frames go through this on their own,
+    /// Points linked to a port which takes poses go through this on their own,
     /// so shapes can be put onto any points.
-    pub static TO_FRAMES = "curve.to_frames" {
-        label: "Points to Frames",
+    pub static TO_POSES = "curve.to_frames" {
+        label: "Points to Poses",
         category: "Curve",
         inputs {
             /// The points.
             port GenericPort::exact::<Vec3>("points").required();
         }
         outputs {
-            /// A frame at each point.
-            port GenericPort::exact::<EvaluatedFrame>("frames");
+            /// A pose at each point.
+            port GenericPort::exact::<Pose>("frames"), "Poses";
         }
     }
 }
 
-/// The only variant of [`TO_FRAMES`].
-static TO_FRAMES_VEC3: NodeDef = NodeDef {
+/// The only variant of [`TO_POSES`].
+static TO_POSES_VEC3: NodeDef = NodeDef {
     id: "curve.to_frames<vec3>",
     version: 1,
     inputs: &[PortDecl::new::<Vec3>("points").required()],
-    outputs: &[PortDecl::new::<EvaluatedFrame>("frames").follows(&[0])],
-    cpu: to_frames,
+    outputs: &[PortDecl::new::<Pose>("frames").follows(&[0])],
+    cpu: to_poses,
     bounds: Some(bounds::as_given),
     gpu: &[GpuKernel {
         wgsl: "
-fn to_frame(index: u32) -> EvaluatedFrame {
-    return EvaluatedFrame(in_points(index), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0));
+fn to_pose(index: u32) -> Pose {
+    return Pose(in_points(index), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0));
 }",
         outputs: &[GpuOutput {
-            entry: "to_frame",
+            entry: "to_pose",
             len: |inputs| inputs.len(0),
             words: None,
         }],
@@ -840,33 +809,33 @@ fn to_frame(index: u32) -> EvaluatedFrame {
 };
 
 generic_node! {
-    /// Where frames are, without which way they are turned.
+    /// Where poses are, without which way they are turned.
     ///
-    /// Frames linked to a port which takes vectors go through this on their
+    /// Poses linked to a port which takes vectors go through this on their
     /// own.
     pub static TO_POINTS = "curve.to_points" {
-        label: "Frames to Points",
+        label: "Poses to Points",
         category: "Curve",
         inputs {
-            /// The frames.
-            port GenericPort::exact::<EvaluatedFrame>("frames").required();
+            /// The poses.
+            port GenericPort::exact::<Pose>("frames").required(), "Poses";
         }
         outputs {
-            /// The point of each frame.
+            /// The point of each pose.
             port GenericPort::exact::<Vec3>("points");
         }
     }
 }
 
 /// The only variant of [`TO_POINTS`].
-static TO_POINTS_FRAME: NodeDef = NodeDef {
+static TO_POINTS_POSE: NodeDef = NodeDef {
     id: "curve.to_points<evaluated_frame>",
     version: 1,
-    inputs: &[PortDecl::new::<EvaluatedFrame>("frames").required()],
+    inputs: &[PortDecl::new::<Pose>("frames").required()],
     outputs: &[PortDecl::new::<Vec3>("points").follows(&[0])],
     cpu: |inputs, outputs| {
-        let frames = inputs.get::<EvaluatedFrame>(0);
-        let points: Vec<Vec3> = frames.iter().map(|frame| frame.position).collect();
+        let poses = inputs.get::<Pose>(0);
+        let points: Vec<Vec3> = poses.iter().map(|pose| pose.position).collect();
         outputs.set(0, &points);
     },
     bounds: Some(bounds::as_given),
@@ -880,7 +849,7 @@ static TO_POINTS_FRAME: NodeDef = NodeDef {
         requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
-        examples: &[|| vec![example_frames()], || vec![Vec::new()]],
+        examples: &[|| vec![example_poses()], || vec![Vec::new()]],
         work: cost::write,
         stages: &[],
     }],
@@ -896,7 +865,7 @@ generic_node! {
         label: "Points to Control Points",
         category: "Curve",
         inputs {
-            /// Vectors, or frames.
+            /// Vectors, or poses.
             port GenericPort::implementing("points", LOCATED).required();
         }
         outputs {
@@ -907,7 +876,7 @@ generic_node! {
 }
 
 describe_trait! {
-    /// Something which is at a place: a vector or a frame.
+    /// Something which is at a place: a vector or a pose.
     pub const LOCATED = "located" { kinds: [Points] }
 }
 
@@ -948,17 +917,17 @@ fn to_control_point(index: u32) -> ControlPoint {
     }],
 };
 
-/// [`TO_CONTROL_POINTS`] of frames.
-static TO_CONTROL_POINTS_FRAME: NodeDef = NodeDef {
+/// [`TO_CONTROL_POINTS`] of poses.
+static TO_CONTROL_POINTS_POSE: NodeDef = NodeDef {
     id: "curve.to_control_points<evaluated_frame>",
     version: 1,
-    inputs: &[PortDecl::new::<EvaluatedFrame>("points").required()],
+    inputs: &[PortDecl::new::<Pose>("points").required()],
     outputs: &[PortDecl::new::<ControlPoint>("control_points").follows(&[0])],
     cpu: |inputs, outputs| {
-        let frames = inputs.get::<EvaluatedFrame>(0);
-        let points: Vec<_> = frames
+        let poses = inputs.get::<Pose>(0);
+        let points: Vec<_> = poses
             .iter()
-            .map(|frame| ControlPoint::at(frame.position))
+            .map(|pose| ControlPoint::at(pose.position))
             .collect();
         outputs.set(0, &points);
     },
@@ -976,38 +945,37 @@ fn to_control_point(index: u32) -> ControlPoint {
         requires: DeviceCaps::NONE,
         reads: &[],
         accepts: None,
-        examples: &[|| vec![example_frames()], || vec![Vec::new()]],
+        examples: &[|| vec![example_poses()], || vec![Vec::new()]],
         work: cost::write,
         stages: &[],
     }],
 };
 
-/// Two frames as words, to compare kernels with.
-fn example_frames() -> Vec<u32> {
-    let frames = [Vec3::new(1.0, 2.0, 3.0), Vec3::NEG_Y].map(EvaluatedFrame::at);
-    bytemuck::cast_slice(&frames).to_vec()
+/// Two poses as words, to compare kernels with.
+fn example_poses() -> Vec<u32> {
+    let poses = [Vec3::new(1.0, 2.0, 3.0), Vec3::NEG_Y].map(Pose::at);
+    bytemuck::cast_slice(&poses).to_vec()
 }
 
-impl EvaluatedFrame {
-    /// The frame at `position` which is not turned, see [`TO_FRAMES`].
+impl Pose {
+    /// The pose at `position` which is not turned, see [`TO_POSES`].
     pub fn at(position: Vec3) -> Self {
-        MovingFrame {
+        Pose {
             position,
             tangent: Vec3::Z,
             normal: Vec3::X,
             binormal: Vec3::Y,
         }
-        .into()
     }
 }
 
-fn to_frames(inputs: &Inputs<'_>, outputs: &mut Outputs) {
-    let frames: Vec<_> = inputs
+fn to_poses(inputs: &Inputs<'_>, outputs: &mut Outputs) {
+    let poses: Vec<_> = inputs
         .get::<Vec3>(0)
         .iter()
-        .map(|point| EvaluatedFrame::at(*point))
+        .map(|point| Pose::at(*point))
         .collect();
-    outputs.set(0, &frames);
+    outputs.set(0, &poses);
 }
 
 pub fn register(registry: &mut NodeRegistry) {
@@ -1034,15 +1002,15 @@ pub fn register(registry: &mut NodeRegistry) {
         registry.hide(batch.id);
     }
     registry.register(&TRANSLATE);
-    registry.register_variant(&TO_FRAMES, &TO_FRAMES_VEC3);
-    registry.add_conversion(&TO_FRAMES);
-    registry.register_variant(&TO_POINTS, &TO_POINTS_FRAME);
+    registry.register_variant(&TO_POSES, &TO_POSES_VEC3);
+    registry.add_conversion(&TO_POSES);
+    registry.register_variant(&TO_POINTS, &TO_POINTS_POSE);
     registry.add_conversion(&TO_POINTS);
     registry.register_variant(&TO_CONTROL_POINTS, &TO_CONTROL_POINTS_VEC3);
-    registry.register_variant(&TO_CONTROL_POINTS, &TO_CONTROL_POINTS_FRAME);
+    registry.register_variant(&TO_CONTROL_POINTS, &TO_CONTROL_POINTS_POSE);
     registry.add_conversion(&TO_CONTROL_POINTS);
     // Links do these on their own, nobody has to place them.
-    registry.hide(TO_FRAMES.id);
+    registry.hide(TO_POSES.id);
     registry.hide(TO_POINTS.id);
     registry.hide(TO_CONTROL_POINTS.id);
     registry.register(&crate::primitive::CIRCLE);
@@ -1075,7 +1043,7 @@ mod tests {
         .into()
     }
 
-    /// The control points are exposed, the knots are fixed. Frames by
+    /// The control points are exposed, the knots are fixed. Poses by
     /// count and at a few places.
     fn program() -> oneiroi_core::program::Program {
         let mut b = ProgramBuilder::new("tube spine");
@@ -1087,13 +1055,13 @@ mod tests {
         let ts = b.constant::<f32>(&[0.0, 0.5, 1.0]);
 
         let segments = b.node(&NURBS, &[points, knots]).unwrap()[0];
-        let frames = b
+        let poses = b
             .node(&SAMPLE_CURVE, &[segments, count, no_spacing, no_ts])
             .unwrap()[0];
         let at = b
             .node(&SAMPLE_CURVE, &[segments, count, no_spacing, ts])
             .unwrap()[0];
-        b.output("frames", frames);
+        b.output("frames", poses);
         b.output("at", at);
         b.finish()
     }
@@ -1108,7 +1076,7 @@ mod tests {
         )
     }
 
-    fn close(a: MovingFrame, b: MovingFrame) -> bool {
+    fn close(a: Pose, b: Pose) -> bool {
         a.position.distance(b.position) < 1e-4 && a.tangent.distance(b.tangent) < 1e-4
     }
 
@@ -1121,23 +1089,23 @@ mod tests {
         let curve = curve();
 
         // Places are measured along the curve, the same as the curve does.
-        let at = engine.read::<EvaluatedFrame>(&instance, "at").unwrap();
+        let at = engine.read::<Pose>(&instance, "at").unwrap();
         let length = curve.length();
-        for (frame, t) in at.iter().zip([0.0, 0.5, 1.0]) {
-            let expected = curve.frame(curve.t_at_distance(t * length));
-            assert!(close((*frame).into(), expected), "{t}");
+        for (pose, t) in at.iter().zip([0.0, 0.5, 1.0]) {
+            let expected = curve.pose(curve.t_at_distance(t * length));
+            assert!(close(*pose, expected), "{t}");
         }
 
-        let frames = engine.read::<EvaluatedFrame>(&instance, "frames").unwrap();
+        let poses = engine.read::<Pose>(&instance, "frames").unwrap();
         let expected = curve.sample_equidistant(8);
-        assert_eq!(frames.len(), 8);
-        for (frame, expected) in frames.iter().zip(expected) {
-            assert!(close((*frame).into(), expected));
+        assert_eq!(poses.len(), 8);
+        for (pose, expected) in poses.iter().zip(expected) {
+            assert!(close(*pose, expected));
         }
     }
 
     #[test]
-    fn frames_can_be_spaced() {
+    fn poses_can_be_spaced() {
         let mut b = ProgramBuilder::new("spaced");
         let points = b.param("points", &points());
         let knots = b.constant(&clamped_uniform_knots(6));
@@ -1145,10 +1113,10 @@ mod tests {
         let spacing = b.param_one_of::<f32>("spacing", 0.5);
         let no_ts = b.constant::<f32>(&[]);
         let segments = b.node(&NURBS, &[points, knots]).unwrap()[0];
-        let frames = b
+        let poses = b
             .node(&SAMPLE_CURVE, &[segments, count, spacing, no_ts])
             .unwrap()[0];
-        b.output("frames", frames);
+        b.output("frames", poses);
 
         let mut engine = Engine::default();
         let id = engine.add_program(b.finish());
@@ -1156,14 +1124,14 @@ mod tests {
         engine.evaluate([&mut instance]);
 
         let length = curve().length();
-        let frames = engine.read::<EvaluatedFrame>(&instance, "frames").unwrap();
-        assert_eq!(frames.len(), (length / 0.5) as usize + 1);
+        let poses = engine.read::<Pose>(&instance, "frames").unwrap();
+        assert_eq!(poses.len(), (length / 0.5) as usize + 1);
         // Along a single curve, so no groups.
         assert_eq!(engine.groups(&instance, "frames"), None);
         // Neighbours are about as far apart as asked, a bit less where the
         // curve bends between them.
-        for pair in frames.windows(2) {
-            let (a, b) = (MovingFrame::from(pair[0]), MovingFrame::from(pair[1]));
+        for pair in poses.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
             let distance = a.position.distance(b.position);
             assert!(distance <= 0.5 + 1e-3 && distance > 0.4, "{distance}");
         }
@@ -1196,14 +1164,8 @@ mod tests {
             .unwrap();
         engine.evaluate([&mut instance]);
 
-        assert_eq!(
-            engine.read::<EvaluatedFrame>(&instance, "frames"),
-            Some(&[][..])
-        );
-        assert_eq!(
-            engine.read::<EvaluatedFrame>(&instance, "at"),
-            Some(&[][..])
-        );
+        assert_eq!(engine.read::<Pose>(&instance, "frames"), Some(&[][..]));
+        assert_eq!(engine.read::<Pose>(&instance, "at"), Some(&[][..]));
     }
 
     #[test]
@@ -1225,8 +1187,8 @@ mod tests {
         // Polyline came later, then Distribute Points for each of the 9
         // surfaces and Instance on Points of each of the 11 shapes on them,
         // and Separate XYZ, Mix and Noise of lists. Then what links do on
-        // their own: points of frames, control points of vectors and of
-        // frames, and the curve of placed circles. Then points on a line, a
+        // their own: points of poses, control points of vectors and of
+        // poses, and the curve of placed circles. Then points on a line, a
         // grid and a circle, Random Value, and Map Range, Vector Math and
         // Distance of lists.
         assert_eq!(
@@ -1240,7 +1202,7 @@ mod tests {
         let mut registry = NodeRegistry::new();
         crate::register(&mut registry);
         crate::register(&mut registry);
-        // 8 nodes of curves and the batches of 2 of them, frames of points,
+        // 8 nodes of curves and the batches of 2 of them, poses of points,
         // a curve of each of the 2 outlines, a mesh for each of the 2
         // surfaces, a sweep and its batch for each of the 2 profiles and 4
         // values. For each of the 4 shapes Instance on Points and
@@ -1255,7 +1217,7 @@ mod tests {
         // are 7 inputs of materials, Material Output, Standard Material,
         // Image Texture, Triplanar Texture and Set Material for each of the
         // 121 types which can be drawn. The conversions which only links use
-        // are points of frames, control points of 2 types, the curve of placed
+        // are points of poses, control points of 2 types, the curve of placed
         // circles, whole numbers and numbers of them. Points come on 3 simple
         // shapes, and of values there are Random Value, and Map Range, Vector
         // Math and Distance of lists and per pixel.

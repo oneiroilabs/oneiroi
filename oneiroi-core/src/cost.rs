@@ -23,7 +23,7 @@ pub enum ElementCost {
     Write = 5,
     /// Moving an element with many numbers, like a patch.
     Place = 30,
-    /// Finding a frame along a curve or a point on a patch.
+    /// Finding a pose along a curve or a point on a patch.
     Evaluate = 150,
     /// Turning a control point into a segment, measuring its length on the
     /// way.

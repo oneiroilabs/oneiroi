@@ -382,26 +382,26 @@ fn a_choice_in_a_shader_is_picked_not_linked() {
 #[test]
 fn copies_of_a_shape_keep_its_material() {
     let (mut graph, nodes) = tube(true);
-    let frames = graph.add("curve.sample");
+    let poses = graph.add("curve.sample");
     graph
-        .connect(nodes.curve, "segments", frames, "segments")
+        .connect(nodes.curve, "segments", poses, "segments")
         .unwrap();
-    graph.set(frames, "count", 4u32).unwrap();
+    graph.set(poses, "count", 4u32).unwrap();
     let copies = graph.add("instance.on_points");
-    graph.connect(frames, "frames", copies, "points").unwrap();
+    graph.connect(poses, "frames", copies, "points").unwrap();
     graph
         .connect(nodes.set.unwrap(), "shape", copies, "shape")
         .unwrap();
     let moved = graph.add("instance.transform");
     graph.connect(copies, "instances", moved, "shape").unwrap();
     graph.add_output("copies", moved, "instances").unwrap();
-    // The frames have nothing to do with the material.
-    graph.add_output("frames", frames, "frames").unwrap();
+    // The poses have nothing to do with the material.
+    graph.add_output("poses", poses, "frames").unwrap();
     let program = lower(&graph, &ProgramSet::default()).unwrap();
     let material = |name: &str| program.outputs[program.output_index(name).unwrap()].material;
     assert_eq!(material("surface"), Some(0));
     assert_eq!(material("copies"), Some(0));
-    assert_eq!(material("frames"), None);
+    assert_eq!(material("poses"), None);
     // One material, however many outputs are drawn with it.
     assert_eq!(program.materials.len(), 1);
 }

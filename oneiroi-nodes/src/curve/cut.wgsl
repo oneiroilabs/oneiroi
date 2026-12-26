@@ -11,7 +11,7 @@ fn sweep_cut(offset: vec3<f32>, tangent: vec3<f32>, miter: vec4<f32>) -> f32 {
 }
 
 struct SweepCap {
-    frame: CurveFrame,
+    pose: CurvePose,
     scale: f32,
     facing: vec3<f32>,
 }
@@ -20,14 +20,14 @@ struct SweepCap {
 // the CPU.
 fn sweep_cap(segment: CurveSegment, kind: u32, u: f32) -> SweepCap {
     let at_end = kind == PatchKind_End;
-    let frame = curve_frame(segment, select(0.0, 1.0, at_end));
+    let pose = curve_pose(segment, select(0.0, 1.0, at_end));
     var scale = 0.0;
     if (kind == PatchKind_Start) {
         scale = u;
     } else if (kind == PatchKind_End) {
         scale = 1.0 - u;
     }
-    return SweepCap(frame, scale, select(-frame.tangent, frame.tangent, at_end));
+    return SweepCap(pose, scale, select(-pose.tangent, pose.tangent, at_end));
 }
 
 // The scale `a + b u + c u² + d u³` at `u`, and how fast it changes.
@@ -50,11 +50,11 @@ fn sweep_leaning(outwards: vec3<f32>, offset: vec3<f32>, tangent: vec3<f32>, spe
 }
 
 // What every point of a ring of a sweep shares, the same as `SweepRow` on
-// the CPU: the frame of the spine, how fast it runs, how large the profile
+// the CPU: the pose of the spine, how fast it runs, how large the profile
 // is and how fast that changes. On a cap `scale` is how far out the ring
 // is, and `facing` where the cap faces.
 struct SweepRow {
-    frame: CurveFrame,
+    pose: CurvePose,
     speed: f32,
     scale: f32,
     growth: f32,
@@ -65,12 +65,12 @@ struct SweepRow {
 fn sweep_row(spine: CurveSegment, kind: u32, span: vec2<f32>, scale: vec4<f32>, u: f32) -> SweepRow {
     if (kind != PatchKind_Side) {
         let cap = sweep_cap(spine, kind, u);
-        return SweepRow(cap.frame, 0.0, cap.scale, 0.0, cap.facing);
+        return SweepRow(cap.pose, 0.0, cap.scale, 0.0, cap.facing);
     }
     let t = mix(span.x, span.y, u);
     let sized = sweep_scale(scale, u);
     return SweepRow(
-        curve_frame(spine, t),
+        curve_pose(spine, t),
         curve_speed(spine, t) * (span.y - span.x),
         sized.x,
         sized.y,
@@ -84,7 +84,7 @@ fn sweep_spine_meters(spine: CurveSegment, span: vec2<f32>, u: f32) -> f32 {
     return spine.cumulative_length - spine.length + curve_length_until(spine, mix(span.x, span.y, u));
 }
 
-// The scale of `sweep_row` alone, without the frame of the spine: how
+// The scale of `sweep_row` alone, without the pose of the spine: how
 // large the profile is at `u` of a side, how far out a ring of a cap is.
 fn sweep_row_scale(kind: u32, scale: vec4<f32>, u: f32) -> f32 {
     if (kind == PatchKind_Start) {

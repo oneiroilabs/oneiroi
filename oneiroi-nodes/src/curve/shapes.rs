@@ -515,8 +515,8 @@ mod tests {
                 let (a, b) = (line.evaluate(u), through.evaluate(u));
                 assert!(a.0.distance(b.0) < 1e-5 && a.0.distance(start.lerp(end, u)) < 1e-6);
                 assert!(a.2.distance(b.2) < 1e-5);
-                let (frame, expected) = (line.frame(u), through.frame(u));
-                assert!(frame.normal.distance(expected.normal) < 1e-4, "{u}");
+                let (pose, expected) = (line.pose(u), through.pose(u));
+                assert!(pose.normal.distance(expected.normal) < 1e-4, "{u}");
             }
         }
     }
@@ -547,7 +547,7 @@ mod tests {
                 assert!((segment.cumulative_length() - expected.cumulative_length()).abs() < 1e-4);
                 for step in 0..=4 {
                     let u = step as f32 / 4.0;
-                    let (a, b) = (segment.frame(u), expected.frame(u));
+                    let (a, b) = (segment.pose(u), expected.pose(u));
                     assert!(a.position.distance(b.position) < 1e-5);
                     assert!(a.tangent.distance(b.tangent) < 1e-5);
                     assert!(a.normal.distance(b.normal) < 1e-3, "{u}: {a:?} {b:?}");
@@ -557,16 +557,16 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_point_is_an_edge_of_no_length_in_the_frame_before() {
+    fn a_repeated_point_is_an_edge_of_no_length_in_the_pose_before() {
         let p = [Vec3::ZERO, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)];
         let segments = polyline_segments(&[p[0], p[0], p[1], p[1], p[2]], false);
         assert_eq!(segments.len(), 4);
         let lengths: Vec<f32> = segments.iter().map(|s| s.length()).collect();
         assert_eq!(lengths, [0.0, 1.0, 0.0, 1.0]);
-        // The first stands still in the frame of the first edge which heads
-        // anywhere, the other in the frame of the edge before it.
-        assert_eq!(segments[0].frame(0.5).normal, segments[1].frame(0.0).normal);
-        assert_eq!(segments[2].frame(0.5).normal, segments[1].frame(1.0).normal);
+        // The first stands still in the pose of the first edge which heads
+        // anywhere, the other in the pose of the edge before it.
+        assert_eq!(segments[0].pose(0.5).normal, segments[1].pose(0.0).normal);
+        assert_eq!(segments[2].pose(0.5).normal, segments[1].pose(1.0).normal);
         assert_eq!(segments[3].cumulative_length(), 2.0);
         // Closed it runs back from the last point to the first.
         assert_eq!(polyline_segments(&p, true).len(), 3);

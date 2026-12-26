@@ -1,13 +1,13 @@
 // Where a shape put onto point `point` goes, turned as `align` says and
 // varied. The same as `Placing::onto` on the CPU. Needs `aligned_rotation`
 // and `varied_rotation`.
-fn copy_frame(point: u32) -> Similarity {
-    let frame = in_points(point);
+fn copy_pose(point: u32) -> Similarity {
+    let pose = in_points(point);
     var scale = 1.0;
     if (in_scale_len() > 0u) {
         scale = in_scale(0u);
     }
-    var align = Align_Frame;
+    var align = Align_Pose;
     if (in_align_len() > 0u) {
         align = min(in_align(0u), Align_Position);
     }
@@ -25,7 +25,7 @@ fn copy_frame(point: u32) -> Similarity {
     }
     let hash = pcg(point ^ pcg(seed));
     scale = varied_scale(scale, random_scale, hash);
-    let turned = aligned_rotation(frame.normal, frame.binormal, frame.tangent, align);
+    let turned = aligned_rotation(pose.normal, pose.binormal, pose.tangent, align);
     let rotation = varied_rotation(turned, align, random_turn, hash);
-    return Similarity(rotation, frame.position, scale);
+    return Similarity(rotation, pose.position, scale);
 }

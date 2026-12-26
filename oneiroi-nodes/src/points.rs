@@ -16,11 +16,11 @@ use oneiroi_core::{
 };
 
 use crate::{
-    curve::{EvaluatedFrame, nurbs::MovingFrame},
+    curve::Pose,
     distribute::{pcg, unit},
 };
 
-const FRAMES: &str = include_str!("points.wgsl");
+const POSES: &str = include_str!("points.wgsl");
 
 node! {
     /// Points along a straight line, from one end to the other, as far apart
@@ -43,13 +43,13 @@ node! {
         }
         outputs {
             /// The points, from the start of the line to its end.
-            port PortDecl::new::<EvaluatedFrame>("points");
+            port PortDecl::new::<Pose>("points");
         }
         cpu: line,
         bounds: |known| Some(Bounds::around([known.value(0, Vec3::ZERO)?, known.value(1, Vec3::ZERO)?])),
         gpu: &[GpuKernel {
-            wgsl: wgsl!(FRAMES, "
-fn line_points(index: u32) -> EvaluatedFrame {
+            wgsl: wgsl!(POSES, "
+fn line_points(index: u32) -> Pose {
     let start = in_from(0u);
     let end = in_to(0u);
     let t = f32(index) / f32(max(in_count(0u), 2u) - 1u);
@@ -102,7 +102,7 @@ node! {
         }
         outputs {
             /// The points, row by row: along `x` first, then along `z`.
-            port PortDecl::new::<EvaluatedFrame>("points");
+            port PortDecl::new::<Pose>("points");
         }
         cpu: grid,
         bounds: |known| {
@@ -113,8 +113,8 @@ node! {
             Some(Bounds::centered(size * 0.5 * known.value(2, 0.0)?))
         },
         gpu: &[GpuKernel {
-            wgsl: wgsl!(FRAMES, PCG, "
-fn grid_points(index: u32) -> EvaluatedFrame {
+            wgsl: wgsl!(POSES, PCG, "
+fn grid_points(index: u32) -> Pose {
     let count = vec2<u32>(in_count_x(0u), in_count_z(0u));
     let cell = vec2<u32>(index % count.x, index / count.x);
     let hash = pcg(cell.x ^ pcg(cell.y ^ pcg(in_seed(0u))));
@@ -163,7 +163,7 @@ node! {
         }
         outputs {
             /// The points, from the one along `x` on towards `z`.
-            port PortDecl::new::<EvaluatedFrame>("points");
+            port PortDecl::new::<Pose>("points");
         }
         cpu: circle,
         bounds: |known| {
@@ -171,8 +171,8 @@ node! {
             Some(Bounds::centered(Vec3::new(radius, 0.0, radius)))
         },
         gpu: &[GpuKernel {
-            wgsl: wgsl!(FRAMES, "
-fn circle_points(index: u32) -> EvaluatedFrame {
+            wgsl: wgsl!(POSES, "
+fn circle_points(index: u32) -> Pose {
     let angle = f32(index) / f32(in_count(0u)) * 6.283185307179586;
     let outward = vec3<f32>(cos(angle), 0.0, sin(angle));
     return points_on_ground(outward * in_radius(0u), outward);
@@ -205,18 +205,18 @@ fn cells(inputs: &Inputs<'_>) -> usize {
     (inputs.value::<u32>(0) as usize).saturating_mul(inputs.value::<u32>(1) as usize)
 }
 
-/// A frame which stands on the ground and heads for `heading`, which is flat.
-fn on_ground(position: Vec3, heading: Vec3) -> EvaluatedFrame {
-    EvaluatedFrame::from(MovingFrame {
+/// A pose which stands on the ground and heads for `heading`, which is flat.
+fn on_ground(position: Vec3, heading: Vec3) -> Pose {
+    Pose {
         position,
         tangent: heading,
         normal: Vec3::Y,
         binormal: heading.cross(Vec3::Y),
-    })
+    }
 }
 
 /// Along `direction`, with a normal which points up as far as it can.
-fn along(position: Vec3, direction: Vec3) -> EvaluatedFrame {
+fn along(position: Vec3, direction: Vec3) -> Pose {
     let tangent = match direction.length() {
         size if size > 0.0 => direction / size,
         _ => Vec3::X,
@@ -226,12 +226,12 @@ fn along(position: Vec3, direction: Vec3) -> EvaluatedFrame {
         false => Vec3::Y,
     };
     let normal = (up - tangent * up.dot(tangent)).normalize();
-    EvaluatedFrame::from(MovingFrame {
+    Pose {
         position,
         tangent,
         normal,
         binormal: tangent.cross(normal),
-    })
+    }
 }
 
 fn line(inputs: &Inputs<'_>, outputs: &mut Outputs) {
@@ -292,7 +292,7 @@ mod tests {
     use super::*;
 
     /// The points of `node` on the CPU, given its inputs as words.
-    fn points(node: &'static NodeDef, inputs: &[Vec<u32>]) -> Vec<MovingFrame> {
+    fn points(node: &'static NodeDef, inputs: &[Vec<u32>]) -> Vec<Pose> {
         let mut b = ProgramBuilder::new("points");
         let given: Vec<_> = node
             .inputs
@@ -306,19 +306,16 @@ mod tests {
         let id = engine.add_program(b.finish());
         let mut instance = engine.instantiate(id);
         engine.evaluate([&mut instance]);
-        let frames = engine.read::<EvaluatedFrame>(&instance, "points").unwrap();
-        frames
-            .iter()
-            .map(|frame| MovingFrame::from(*frame))
-            .collect()
+        let poses = engine.read::<Pose>(&instance, "points").unwrap();
+        poses.to_vec()
     }
 
-    /// Copies are turned by the three axes of a frame, which only works
+    /// Copies are turned by the three axes of a pose, which only works
     /// where they are at right angles and turn the same way round as x, y
     /// and z.
-    fn assert_turns(frame: &MovingFrame) {
-        let across = frame.normal.cross(frame.binormal);
-        assert!(across.distance(frame.tangent) < 1e-5, "{frame:?}");
+    fn assert_turns(pose: &Pose) {
+        let across = pose.normal.cross(pose.binormal);
+        assert!(across.distance(pose.tangent) < 1e-5, "{pose:?}");
     }
 
     #[test]
@@ -326,10 +323,10 @@ mod tests {
         for to in [Vec3::new(3.0, 6.0, -6.0), Vec3::new(0.0, -9.0, 0.0)] {
             let line = points(&LINE, &[words(&[Vec3::ZERO]), words(&[to]), vec![4]]);
             assert_eq!(line.len(), 4);
-            for (index, frame) in line.iter().enumerate() {
-                assert!(frame.position.distance(to * index as f32 / 3.0) < 1e-5);
-                assert!(frame.tangent.distance(to / 9.0) < 1e-5);
-                assert_turns(frame);
+            for (index, pose) in line.iter().enumerate() {
+                assert!(pose.position.distance(to * index as f32 / 3.0) < 1e-5);
+                assert!(pose.tangent.distance(to / 9.0) < 1e-5);
+                assert_turns(pose);
             }
         }
         let single = points(&LINE, &[words(&[Vec3::ONE]), words(&[Vec3::ZERO]), vec![1]]);
@@ -354,7 +351,7 @@ mod tests {
         };
         let (even, loose, other) = (grid(0.0, 0), grid(1.0, 0), grid(1.0, 1));
         assert_eq!((even.len(), loose.len()), (28, 28));
-        let middle: Vec3 = even.iter().map(|frame| frame.position).sum();
+        let middle: Vec3 = even.iter().map(|pose| pose.position).sum();
         assert!(middle.length() < 1e-4, "around the origin");
         assert_eq!(even[1].position - even[0].position, Vec3::X * 2.0);
         assert_eq!(even[7].position - even[0].position, Vec3::Z * 2.0);
@@ -370,12 +367,12 @@ mod tests {
     fn points_around_a_circle_head_outward() {
         let circle = points(&CIRCLE, &[words(&[3.0f32]), vec![5]]);
         let step = circle[0].position.distance(circle[1].position);
-        for (index, frame) in circle.iter().enumerate() {
-            assert!(frame.position.distance(frame.tangent * 3.0) < 1e-5);
+        for (index, pose) in circle.iter().enumerate() {
+            assert!(pose.position.distance(pose.tangent * 3.0) < 1e-5);
             // The last one is as far from the first as from its neighbour.
             let next = circle[(index + 1) % 5].position;
-            assert!((frame.position.distance(next) - step).abs() < 1e-5);
-            assert_turns(frame);
+            assert!((pose.position.distance(next) - step).abs() < 1e-5);
+            assert_turns(pose);
         }
     }
 }

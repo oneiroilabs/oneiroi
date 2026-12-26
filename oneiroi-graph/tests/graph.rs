@@ -12,11 +12,7 @@ use oneiroi_graph::{
     JOINED, Library, LibraryError, LowerErrorKind, NodeId, NodeKind, Note, Value, examples,
 };
 use oneiroi_nodes::{
-    curve::{
-        ControlPoint, EvaluatedFrame, NURBS,
-        nurbs::{MovingFrame, clamped_uniform_knots},
-        swept,
-    },
+    curve::{ControlPoint, NURBS, Pose, nurbs::clamped_uniform_knots, swept},
     primitive::CIRCLE,
     surface,
 };
@@ -1604,9 +1600,9 @@ fn nodes_after_a_join_run_once_for_each_type() {
     assert_eq!(engine.evaluate([&mut instance]), 5);
 }
 
-/// Where `frame` is.
-fn at(frame: &EvaluatedFrame) -> Vec3 {
-    MovingFrame::from(*frame).position
+/// Where `pose` is.
+fn at(pose: &Pose) -> Vec3 {
+    pose.position
 }
 
 /// A copy of `shape` in each of two places.
@@ -1774,10 +1770,10 @@ fn a_moved_circle_is_a_curve() {
     let id = lower(&graph, &mut engine);
     let mut instance = engine.instantiate(id);
     engine.evaluate([&mut instance]);
-    let frames = engine.read::<EvaluatedFrame>(&instance, "frames").unwrap();
-    assert_eq!(frames.len(), 9);
-    for frame in frames {
-        let at = at(frame) - Vec3::new(0.0, 0.0, 7.0);
+    let poses = engine.read::<Pose>(&instance, "frames").unwrap();
+    assert_eq!(poses.len(), 9);
+    for pose in poses {
+        let at = at(pose) - Vec3::new(0.0, 0.0, 7.0);
         assert!(
             (at.length() - 6.0).abs() < 1e-4 && at.z.abs() < 1e-4,
             "{at}"
@@ -1806,7 +1802,7 @@ fn points_go_where_control_points_are_taken() {
     graph.add_output("linked", linked, "segments").unwrap();
     let typed = lifted_curve(&mut graph, 0.0);
     graph.add_output("typed", typed, "segments").unwrap();
-    // Frames along it are points of another curve, and of a polyline.
+    // Poses along it are points of another curve, and of a polyline.
     let sample = graph.add("curve.sample");
     graph.set(sample, "count", 6u32).unwrap();
     graph
@@ -1827,13 +1823,13 @@ fn points_go_where_control_points_are_taken() {
         engine.read::<CurveSegment>(&instance, "linked"),
         engine.read::<CurveSegment>(&instance, "typed")
     );
-    let frames = engine.read::<EvaluatedFrame>(&instance, "frames").unwrap();
+    let poses = engine.read::<Pose>(&instance, "frames").unwrap();
     for name in ["through", "line"] {
         let segments = engine.read::<CurveSegment>(&instance, name).unwrap();
         // A clamped curve starts and ends on its first and last point.
         let ends = [
-            (segments[0].evaluate(0.0).0, at(&frames[0])),
-            (segments[segments.len() - 1].evaluate(1.0).0, at(&frames[5])),
+            (segments[0].evaluate(0.0).0, at(&poses[0])),
+            (segments[segments.len() - 1].evaluate(1.0).0, at(&poses[5])),
         ];
         for (at, expected) in ends {
             assert!(at.distance(expected) < 1e-4, "{name}: {at} {expected}");
@@ -1868,8 +1864,8 @@ fn a_number_is_a_count_unless_it_is_measured() {
     for (many, count) in [(4.0f32, 4), (6.6, 7), (-3.0, 0)] {
         engine.set_param(&mut instance, "many", &[many]).unwrap();
         engine.evaluate([&mut instance]);
-        let frames = engine.read::<EvaluatedFrame>(&instance, "frames").unwrap();
-        assert_eq!(frames.len(), count, "{many}");
+        let poses = engine.read::<Pose>(&instance, "frames").unwrap();
+        assert_eq!(poses.len(), count, "{many}");
     }
 
     // How high a point of a curve is may only be known by the device.

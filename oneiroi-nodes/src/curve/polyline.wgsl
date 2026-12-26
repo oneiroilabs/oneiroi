@@ -1,7 +1,7 @@
 
 // The polyline node: a straight segment for every edge between two points,
 // as `polyline_segments`. Every segment walks the edges before it, to
-// carry the frame and to add up the length.
+// carry the pose and to add up the length.
 
 fn polyline_edge(index: u32) -> vec3<f32> {
     let n = in_points_len();
@@ -16,7 +16,7 @@ fn polyline_direction(index: u32) -> vec4<f32> {
 }
 
 fn polyline_segment(index: u32) -> CurveSegment {
-    // The frame starts at the first edge which heads somewhere.
+    // The pose starts at the first edge which heads somewhere.
     var tangent = vec3<f32>(0.0);
     let count = stage_directions_len();
     for (var at = 0u; at < count; at++) {

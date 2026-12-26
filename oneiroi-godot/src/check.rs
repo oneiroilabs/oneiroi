@@ -12,7 +12,6 @@ use oneiroi::{
     node::{Cardinality, NodeDef, NodeRegistry},
     nodes::{
         self,
-        curve::nurbs::MovingFrame,
         distribute::{Domain, Settings, Spacing, Strategy, distribute},
         instance::Align,
         primitive::dim3::Plane,
@@ -251,7 +250,7 @@ impl OneiroiCheck {
         let plane = Plane::new(SPREAD.0, SPREAD.0);
         distribute(&[plane], std::slice::from_ref(&(0..1)), &settings)
             .iter()
-            .map(|point| MovingFrame::from(point.frame).position.to_array())
+            .map(|point| point.pose.position.to_array())
             .map(Vector3::from_array)
             .collect()
     }

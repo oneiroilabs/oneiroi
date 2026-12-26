@@ -1,5 +1,5 @@
 // Primitives as NURBS surfaces on the GPU, the same as `ToNurbs` on the
-// CPU. Needs `frame.wgsl` and `nurbs_arc.wgsl`.
+// CPU. Needs `pose.wgsl` and `nurbs_arc.wgsl`.
 
 const TO_NURBS_QUARTER: f32 = 1.5707964;
 

@@ -105,7 +105,7 @@ mod tests {
     #[test]
     fn a_shape_made_of_parts_is_one() {
         use oneiroi_nodes::{
-            curve::{EvaluatedFrame, nurbs::CurveSegment},
+            curve::{Pose, nurbs::CurveSegment},
             instance::Shape,
             primitive::Circle,
         };
@@ -117,10 +117,10 @@ mod tests {
             brackets_of(Cardinality::Grouped, curve),
             PinBrackets::Square
         );
-        // Frames are each one, so in groups they are a list of lists.
-        let frame = EvaluatedFrame::INFO;
-        assert_eq!(brackets_of(Cardinality::Many, frame), PinBrackets::Square);
-        assert_eq!(brackets_of(Cardinality::Grouped, frame), PinBrackets::Curly);
+        // Poses are each one, so in groups they are a list of lists.
+        let pose = Pose::INFO;
+        assert_eq!(brackets_of(Cardinality::Many, pose), PinBrackets::Square);
+        assert_eq!(brackets_of(Cardinality::Grouped, pose), PinBrackets::Curly);
         assert_eq!(brackets_of(Cardinality::One, f32::INFO), PinBrackets::None);
         // Copies are a list of shapes, and one which was only moved is one.
         let copies = Circle::COPIES;

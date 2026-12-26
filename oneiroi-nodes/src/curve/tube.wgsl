@@ -6,19 +6,19 @@ fn surface_row(shape: TubePatch, u: f32) -> SweepRow {
 
 fn surface_at(shape: TubePatch, row: SweepRow, uv: vec2<f32>) -> SurfacePoint {
     let angle = uv.y * 6.2831855;
-    let frame = row.frame;
-    let outwards = frame.normal * cos(angle) + frame.binormal * sin(angle);
+    let pose = row.pose;
+    let outwards = pose.normal * cos(angle) + pose.binormal * sin(angle);
     if (shape.kind != PatchKind_Side) {
-        return SurfacePoint(frame.position + outwards * shape.radius * row.scale * shape.scale.x, row.facing);
+        return SurfacePoint(pose.position + outwards * shape.radius * row.scale * shape.scale.x, row.facing);
     }
     let offset = outwards * shape.radius * row.scale;
     let along = mix(
-        sweep_cut(offset, frame.tangent, shape.miter_start),
-        sweep_cut(offset, frame.tangent, shape.miter_end),
+        sweep_cut(offset, pose.tangent, shape.miter_start),
+        sweep_cut(offset, pose.tangent, shape.miter_end),
         uv.x,
     );
-    let normal = sweep_leaning(outwards, outwards * shape.radius, frame.tangent, row.speed, row.growth);
-    return SurfacePoint(frame.position + offset + frame.tangent * along, normal);
+    let normal = sweep_leaning(outwards, outwards * shape.radius, pose.tangent, row.speed, row.growth);
+    return SurfacePoint(pose.position + offset + pose.tangent * along, normal);
 }
 
 // The same as `TubePatch::meters`.

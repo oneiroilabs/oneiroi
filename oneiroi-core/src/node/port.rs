@@ -156,7 +156,7 @@ pub enum Cardinality {
 pub enum Items {
     One,
     Many,
-    /// A list of lists: elements in groups, like the frames along each of
+    /// A list of lists: elements in groups, like the poses along each of
     /// several curves.
     Nested,
 }

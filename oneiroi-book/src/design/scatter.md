@@ -28,9 +28,9 @@ takes as long to edit as one with ten thousand.
 - **Random numbers of a copy** come from its point. They once came from its row,
   which the GPU hands out anew each frame, and flowers changed their colours.
   The [size and turn](./placing.md) of a copy come from the same number.
-- **The frame of a point turns the same way round as the frame of a curve:** normal,
+- **The pose of a point turns the same way round as the pose of a curve:** normal,
   binormal and tangent like `x`, `y` and `z`. It once was the mirror image, which no
-  rotation can be, and copies turned as their frame lay in odd directions.
+  rotation can be, and copies turned as their pose lay in odd directions.
 
 ## Limits on the GPU
 

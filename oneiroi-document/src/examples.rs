@@ -72,7 +72,7 @@ pub fn tube() -> Graph {
 }
 
 /// Small rings, a thin tube swept around a circle of a curve, put onto
-/// frames along the curve of the tube.
+/// poses along the curve of the tube.
 pub fn copies() -> Graph {
     let mut graph = Graph::new("instances");
     let curve = example_curve(&mut graph);

@@ -348,7 +348,7 @@ mod tests {
     use glam::Vec4;
 
     use super::*;
-    use crate::primitive::dim3::{Frame, Plane, Sphere};
+    use crate::primitive::dim3::{Plane, PrimitivePose, Sphere};
 
     fn quad_of<S: Surface>(patches: &[S]) -> ShapeQuad {
         quad::<S>(bytemuck::cast_slice(patches)).unwrap()
@@ -371,7 +371,7 @@ mod tests {
 
     #[test]
     fn a_sheet_is_as_long_as_it_is_and_seen_from_everywhere() {
-        let quad = quad_of(&[Plane::at(Frame::IDENTITY, Vec2::new(3.0, 1.0))]);
+        let quad = quad_of(&[Plane::at(PrimitivePose::IDENTITY, Vec2::new(3.0, 1.0))]);
         let [x, y, z, half_length] = quad.center;
         assert!(Vec3::new(x, y, z).length() < 1e-4, "{:?}", quad.center);
         assert!((half_length - 1.5).abs() < 1e-3, "{half_length}");
@@ -402,7 +402,7 @@ mod tests {
 
     #[test]
     fn half_of_a_ball_is_seen_from_every_side() {
-        let quad = quad_of(&[Sphere::at(Frame::IDENTITY, Vec3::splat(2.0))]);
+        let quad = quad_of(&[Sphere::at(PrimitivePose::IDENTITY, Vec3::splat(2.0))]);
         for (node, looking) in nodes() {
             let (points, part) = quad.seen_from(node);
             assert!((part - 0.5).abs() < 0.03, "from {looking}: {part}");
@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_shape_is_as_thick_as_its_shortest_side() {
-        let of = |radii| quad_of(&[Sphere::at(Frame::IDENTITY, radii)]).thickness();
+        let of = |radii| quad_of(&[Sphere::at(PrimitivePose::IDENTITY, radii)]).thickness();
         for (radii, expected) in [
             (Vec3::splat(3.0), 1.0),
             (Vec3::new(1.0, 4.0, 2.0), 0.25),
@@ -449,11 +449,11 @@ mod tests {
     #[test]
     fn what_is_behind_something_else_is_not_seen() {
         let sheet = |height: f32, size: f32| {
-            let frame = Frame {
+            let pose = PrimitivePose {
                 origin: Vec3::Y * height,
-                ..Frame::IDENTITY
+                ..PrimitivePose::IDENTITY
             };
-            Plane::at(frame, Vec2::splat(size))
+            Plane::at(pose, Vec2::splat(size))
         };
         // The lower one is hidden from above, and seen around the upper one from
         // no other side than from below.
@@ -482,8 +482,8 @@ mod tests {
 
     #[test]
     fn nothing_and_far_too_much_have_no_quad() {
-        let sheet = Plane::at(Frame::IDENTITY, Vec2::ONE);
-        let none = Plane::at(Frame::IDENTITY, Vec2::ZERO);
+        let sheet = Plane::at(PrimitivePose::IDENTITY, Vec2::ONE);
+        let none = Plane::at(PrimitivePose::IDENTITY, Vec2::ZERO);
         let words = |sheets: &[Plane]| bytemuck::cast_slice::<_, u32>(sheets).to_vec();
         assert_eq!(quad::<Plane>(&words(&[])), None);
         assert_eq!(quad::<Plane>(&words(&[none])), None);

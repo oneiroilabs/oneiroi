@@ -1,5 +1,5 @@
 //! Flat primitives: disks and planes, lying in the `x`-`z` plane of their
-//! frame and facing up its `y`.
+//! pose and facing up its `y`.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
@@ -9,19 +9,19 @@ use oneiroi_core::{
     types::{Bounds, DataType, Field, FieldType, Layout, Scalar, TypeInfo},
 };
 
-use super::{Frame, corners, turn};
+use super::{PrimitivePose, corners, turn};
 use crate::{
     instance::{Placeable, Placement, Shape, register_placeable},
     surface::{Surface, register_surface},
 };
 
-/// A disk around the origin of its frame, facing up its `y`. One element,
+/// A disk around the origin of its pose, facing up its `y`. One element,
 /// `u` from the rim to the middle, `v` once around, the same as the top
 /// cap of a cylinder.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct Disk {
-    frame: Frame,
+    pose: PrimitivePose,
     radius: f32,
 }
 
@@ -29,17 +29,17 @@ impl Disk {
     /// A disk around the origin. A radius below `0` is its size.
     pub fn new(radius: f32) -> Self {
         Self {
-            frame: Frame::IDENTITY,
+            pose: PrimitivePose::IDENTITY,
             radius: radius.abs(),
         }
     }
 
-    pub fn at(frame: Frame, radius: f32) -> Self {
-        Self { frame, radius }
+    pub fn at(pose: PrimitivePose, radius: f32) -> Self {
+        Self { pose, radius }
     }
 
-    pub fn frame(&self) -> &Frame {
-        &self.frame
+    pub fn pose(&self) -> &PrimitivePose {
+        &self.pose
     }
 
     pub fn radius(&self) -> f32 {
@@ -76,11 +76,11 @@ impl Surface for Disk {
     fn at(&self, &radius: &f32, _u: f32, v: f32) -> (Vec3, Vec3) {
         let (sin, cos) = turn(v);
         let local = Vec3::new(sin, 0.0, cos) * radius;
-        (self.frame.point(local), self.frame.direction(Vec3::Y))
+        (self.pose.point(local), self.pose.direction(Vec3::Y))
     }
 
     fn extent(&self) -> (Vec3, Vec3) {
-        corners(self.frame.disc_extent(Vec3::ZERO, self.radius))
+        corners(self.pose.disc_extent(Vec3::ZERO, self.radius))
     }
 
     fn uv(&self, u: f32, v: f32) -> Vec2 {
@@ -100,7 +100,7 @@ impl Surface for Disk {
     const SPLIT: bool = true;
 
     const WGSL: &'static str = concat!(
-        include_str!("frame.wgsl"),
+        include_str!("primitive.wgsl"),
         "
 fn surface_split_from(shape: Disk) -> Disk {
     return shape;
@@ -130,13 +130,13 @@ fn surface_at(shape: Disk, row: f32, uv: vec2<f32>) -> SurfacePoint {
     );
 }
 
-/// A rectangle around the origin of its frame, facing up its `y`: `width`
+/// A rectangle around the origin of its pose, facing up its `y`: `width`
 /// along `x` and `depth` along `z`. One element, `u` from `z` towards `-z`
 /// and `v` from `-x` towards `x`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct Plane {
-    frame: Frame,
+    pose: PrimitivePose,
     size: Vec2,
 }
 
@@ -144,17 +144,17 @@ impl Plane {
     /// A plane around the origin. Sizes below `0` are their size.
     pub fn new(width: f32, depth: f32) -> Self {
         Self {
-            frame: Frame::IDENTITY,
+            pose: PrimitivePose::IDENTITY,
             size: Vec2::new(width, depth).abs(),
         }
     }
 
-    pub fn at(frame: Frame, size: Vec2) -> Self {
-        Self { frame, size }
+    pub fn at(pose: PrimitivePose, size: Vec2) -> Self {
+        Self { pose, size }
     }
 
-    pub fn frame(&self) -> &Frame {
-        &self.frame
+    pub fn pose(&self) -> &PrimitivePose {
+        &self.pose
     }
 
     /// Its width along `x` and its depth along `z`.
@@ -190,13 +190,13 @@ impl Surface for Plane {
 
     fn at(&self, &z: &f32, _u: f32, v: f32) -> (Vec3, Vec3) {
         let local = Vec3::new(self.size.x * (v - 0.5), 0.0, z);
-        (self.frame.point(local), self.frame.direction(Vec3::Y))
+        (self.pose.point(local), self.pose.direction(Vec3::Y))
     }
 
     fn extent(&self) -> (Vec3, Vec3) {
         let half = self.size * 0.5;
         [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)]
-            .map(|(x, z)| self.frame.point(Vec3::new(half.x * x, 0.0, half.y * z)))
+            .map(|(x, z)| self.pose.point(Vec3::new(half.x * x, 0.0, half.y * z)))
             .into_iter()
             .fold((Vec3::MAX, Vec3::MIN), |(min, max), corner| {
                 (min.min(corner), max.max(corner))
@@ -214,7 +214,7 @@ impl Surface for Plane {
     }
 
     const WGSL: &'static str = concat!(
-        include_str!("frame.wgsl"),
+        include_str!("primitive.wgsl"),
         "
 // A plane, the same as `Plane` on the CPU: how far along `z` a row is.
 alias SurfaceRow = f32;
@@ -251,7 +251,7 @@ impl Shape for Disk {
 impl Placeable for Disk {
     fn placed(&self, place: &Placement) -> Self {
         Self {
-            frame: self.frame.placed(place),
+            pose: self.pose.placed(place),
             radius: self.radius * place.scale,
         }
     }
@@ -262,8 +262,8 @@ alias Shape = Disk;
 
 fn placed(value: Shape, place: Placement) -> Shape {
     return Disk(
-        frame_rotation_placed(value.rotation, place),
-        frame_origin_placed(value.origin, place),
+        pose_rotation_placed(value.rotation, place),
+        pose_origin_placed(value.origin, place),
         value.radius * place.scale,
     );
 }
@@ -286,7 +286,7 @@ impl Shape for Plane {
 impl Placeable for Plane {
     fn placed(&self, place: &Placement) -> Self {
         Self {
-            frame: self.frame.placed(place),
+            pose: self.pose.placed(place),
             size: self.size * place.scale,
         }
     }
@@ -297,8 +297,8 @@ alias Shape = Plane;
 
 fn placed(value: Shape, place: Placement) -> Shape {
     return Plane(
-        frame_rotation_placed(value.rotation, place),
-        frame_origin_placed(value.origin, place),
+        pose_rotation_placed(value.rotation, place),
+        pose_origin_placed(value.origin, place),
         value.size * place.scale,
     );
 }

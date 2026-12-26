@@ -1321,7 +1321,7 @@ fn there_are_no_cracks_between_patches() {
             .collect(),
             clamped_uniform_knots(5),
         );
-        let seam = curve.segments()[0].frame(1.0);
+        let seam = curve.segments()[0].pose(1.0);
         scene.camera.frame(seam.position, 1.1);
 
         let mut fixed = shared_renderer(&scene.device);
@@ -1819,7 +1819,7 @@ fn instances_scene_on((device, queue): (wgpu::Device, wgpu::Queue)) -> Option<Sc
     let count = b.constant(&[3u32]);
     let spacing = b.constant(&[0.0f32]);
     let t = b.constant::<f32>(&[]);
-    let frames = b
+    let poses = b
         .node(
             &oneiroi_nodes::curve::SAMPLE_CURVE,
             &[line, count, spacing, t],
@@ -1830,7 +1830,7 @@ fn instances_scene_on((device, queue): (wgpu::Device, wgpu::Queue)) -> Option<Sc
         &mut b,
         &registry,
         &instance::INSTANCE,
-        &[frames, tube, scale],
+        &[poses, tube, scale],
     )
     .unwrap()[0];
     let copies = b.generic(&registry, &instance::REALIZE, &[placed]).unwrap()[0];
